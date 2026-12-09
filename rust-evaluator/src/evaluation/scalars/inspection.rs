@@ -126,9 +126,13 @@ enum DrawableNumericOwnerKind {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum CoordinateKey {
+enum DrawableNumericKey {
     X,
     Y,
+    AngleDeg,
+    Distance,
+    Ratio,
+    FontSize,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -137,7 +141,7 @@ pub(crate) struct DrawableNumericInspectionSelector {
     owner_kind: DrawableNumericOwnerKind,
     pub(crate) mode: InspectionMode,
     pub(crate) element_id: String,
-    parameter_key: CoordinateKey,
+    parameter_key: DrawableNumericKey,
     root_span: Span,
     target_path: Vec<Role>,
     target_span: Span,
@@ -146,8 +150,12 @@ pub(crate) struct DrawableNumericInspectionSelector {
 impl DrawableNumericInspectionSelector {
     pub(crate) fn parameter_key(&self) -> &'static str {
         match self.parameter_key {
-            CoordinateKey::X => "x",
-            CoordinateKey::Y => "y",
+            DrawableNumericKey::X => "x",
+            DrawableNumericKey::Y => "y",
+            DrawableNumericKey::AngleDeg => "angleDeg",
+            DrawableNumericKey::Distance => "distance",
+            DrawableNumericKey::Ratio => "ratio",
+            DrawableNumericKey::FontSize => "fontSize",
         }
     }
 
@@ -158,8 +166,28 @@ impl DrawableNumericInspectionSelector {
         )
     }
 
-    pub(crate) fn literal_owner_is_ordinary(&self, state: &EvaluationState) -> bool {
-        self.is_literal() && drawable_provenance(state)(&self.element_id)
+    pub(crate) fn owner_is_ordinary(&self, state: &EvaluationState) -> bool {
+        drawable_provenance(state)(&self.element_id)
+    }
+
+    pub(crate) fn terminal_kind(&self, element: &Value) -> Option<&'static str> {
+        let key = self.parameter_key();
+        if self.is_literal() {
+            return (element_type(element) == Some("freePoint") && matches!(key, "x" | "y"))
+                .then_some("point");
+        }
+        match (element_type(element)?, key) {
+            ("freePoint", "x" | "y") | ("polarOffsetPoint", "angleDeg" | "distance") => {
+                Some("point")
+            }
+            ("divisionPoint", "ratio" | "distance")
+                if element.pointer("/placement/kind").and_then(Value::as_str) == Some(key) =>
+            {
+                Some("point")
+            }
+            ("text", "fontSize" | "angleDeg") => Some("text"),
+            _ => None,
+        }
     }
 
     pub(crate) fn parse(input: &Value) -> Option<Self> {
@@ -191,7 +219,10 @@ impl DrawableNumericInspectionSelector {
         if selector.root_span.end as u64 > MAX_SAFE_INTEGER
             || !selector.root_span.contains(selector.target_span)
             || selector.is_literal()
-                && (selector.root_span.start != 0
+                && (!matches!(
+                    selector.parameter_key,
+                    DrawableNumericKey::X | DrawableNumericKey::Y
+                ) || selector.root_span.start != 0
                     || selector.root_span != selector.target_span
                     || !selector.target_path.is_empty())
             || selector.bound()? > MAX_BYTES
@@ -849,7 +880,7 @@ impl InspectionFrame {
         )
     }
 
-    pub(crate) fn for_coordinate(
+    pub(crate) fn for_drawable_numeric(
         selector: &DrawableNumericInspectionSelector,
         root: &Node,
         state: &EvaluationState,
@@ -1061,7 +1092,7 @@ impl InspectionFrame {
         self.result_for(selector, selector.bound()?, published_owner)
     }
 
-    pub(crate) fn coordinate_result(
+    pub(crate) fn drawable_numeric_result(
         &self,
         selector: &DrawableNumericInspectionSelector,
         applied: f64,

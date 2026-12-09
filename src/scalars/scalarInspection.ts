@@ -2,7 +2,7 @@ import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isDrawableNumericInspectionKey, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
@@ -81,9 +81,9 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
       !Array.isArray(wire.targetPath) || wire.targetPath.length >= MAX_NODES) return false;
   if (drawable) {
     if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" || typeof wire.elementId !== "string" || !wire.elementId ||
-        (wire.parameterKey !== "x" && wire.parameterKey !== "y")) return false;
+        !isDrawableNumericInspectionKey(wire.parameterKey)) return false;
     if (wire.ownerKind === "drawableNumericLiteral" &&
-        (wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
+        (wire.parameterKey !== "x" && wire.parameterKey !== "y" || wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
   } else if (typeof wire.bindingId !== "string" || !wire.bindingId || !natural(wire.sourceOrder) ||
       wire.mode === "ordinary" && Object.hasOwn(wire, "statementId") ||
       wire.mode === "ordered" &&

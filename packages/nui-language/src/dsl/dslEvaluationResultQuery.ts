@@ -1,5 +1,6 @@
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
-import { isNumericExpression } from "../geometry/numericExpressions";
+import { getParameterValue } from "../parameters/parameterAccess";
+import type { CadElement } from "../model/cadDocumentTypes";
 import { argNameForParameter } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -35,15 +36,32 @@ export type DeclarationScalarInspectionSelector = ScalarInspectionAddress & {
   | { mode: "ordered"; versionId: string; statementId: string }
 );
 
+const drawableNumericKeys = ["x", "y", "angleDeg", "distance", "ratio", "fontSize"] as const;
+export type DrawableNumericInspectionKey = typeof drawableNumericKeys[number];
+
+export const isDrawableNumericInspectionKey = (value: unknown): value is DrawableNumericInspectionKey =>
+  (drawableNumericKeys as readonly unknown[]).includes(value);
+
+export const acceptsDrawableNumericInspectionKey = (element: CadElement, key: DrawableNumericInspectionKey): boolean => {
+  switch (element.type) {
+    case "freePoint": return key === "x" || key === "y";
+    case "polarOffsetPoint": return key === "angleDeg" || key === "distance";
+    case "divisionPoint": return (key === "ratio" || key === "distance") && element.placement?.kind === key;
+    case "text": return key === "fontSize" || key === "angleDeg";
+    default: return false;
+  }
+};
+
 export type DrawableNumericInspectionSelector = ScalarInspectionAddress & {
   ownerKind: "drawableNumeric";
   mode: "ordinary" | "ordered";
   elementId: string;
-  parameterKey: "x" | "y";
+  parameterKey: DrawableNumericInspectionKey;
 };
 
-export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspectionSelector, "ownerKind" | "targetPath"> & {
+export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspectionSelector, "ownerKind" | "targetPath" | "parameterKey"> & {
   ownerKind: "drawableNumericLiteral";
+  parameterKey: "x" | "y";
   targetPath: readonly [];
 };
 
@@ -499,24 +517,25 @@ export type DslDrawableNumericEvaluationResultTarget = {
   authored: { node: TypedScalarExpression; logical: LogicalStatement; argumentSpan: DslSpan };
 };
 
-const coordinateSlotFor = (
-  compiled: CompiledDslDocument, index: number, key: "x" | "y", proveDrawable: DrawableProof
+const typedDrawableSlotFor = (
+  compiled: CompiledDslDocument, index: number, key: DrawableNumericInspectionKey, proveDrawable: DrawableProof
 ) => {
   const statement = compiled.statements[index];
   const id = compiled.statementMap?.elementIdByStatementIndex.get(index);
   const element = compiled.sourceElementsByStatementIndex.get(index);
-  if (statement?.kind !== "element" || statement.type !== "freePoint" || !id ||
-      element?.id !== id || element.type !== "freePoint" || !proveDrawable(id) ||
+  if (statement?.kind !== "element" || !id || element?.id !== id || element.type !== statement.type ||
+      !acceptsDrawableNumericInspectionKey(element, key) || !proveDrawable(id) ||
       !getParameterDefinitions(element).some(definition => definition.key === key && definition.kind === "number")) return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   const argName = argNameForParameter(element.type, key);
   const arg = argName ? statement.payloadSpans[argName] : undefined;
   const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(index, key));
-  const value = element[key];
+  const value = getParameterValue(element, key);
   const root = binding?.typedExpression;
   if (!logical || !arg || arg.start < 0 || arg.start >= arg.end || arg.end > logical.logicalText.length ||
       arg.end - arg.start > maxInspectionBytes || !root || root.type?.kind !== "number" ||
-      binding?.parameterKey !== key || !isNumericExpression(value) || value.expression !== binding.expression ||
+      binding?.parameterKey !== key || !value || typeof value !== "object" || !("kind" in value) ||
+      value.kind !== "expression" || !("expression" in value) || value.expression !== binding.expression ||
       root.span.start < 0 || root.span.start >= root.span.end || root.span.end > arg.end - arg.start) return null;
   return { id, root, arg, logical };
 };
@@ -530,7 +549,7 @@ export const isCurrentDrawableNumericInspectionSelector = (
       selector.targetPath.length >= maxInspectionNodes) return false;
   const statement = compiled.statementMap?.byElementId.get(selector.elementId);
   if (!statement) return false;
-  const slot = coordinateSlotFor(compiled, statement.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
+  const slot = typedDrawableSlotFor(compiled, statement.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
   if (!slot || slot.id !== selector.elementId || !sameSpan(slot.root.span, selector.rootSpan)) return false;
   // Reject a structurally valid wire request if this compiled argument is
   // outside the scalar-only slice, before any evaluation is dispatched.
@@ -567,15 +586,16 @@ export const queryDslDrawableNumericEvaluationResult = (
   let index: number | undefined;
   for (let i = start; i < end; i++) {
     const statement = statements[i];
-    if (statement?.kind !== "element" || statement.type !== "freePoint") continue;
+    if (statement?.kind !== "element" || !statement.type ||
+        !["freePoint", "polarOffsetPoint", "divisionPoint", "text"].includes(statement.type)) continue;
     if (index !== undefined) return null;
     index = i;
   }
   if (index === undefined) return null;
   const hits: Array<DslDrawableNumericEvaluationResultTarget & { span: { from: number; to: number } }> = [];
   const proveDrawable = sourceDrawableProof(compiled);
-  for (const key of ["x", "y"] as const) {
-    const slot = coordinateSlotFor(compiled, index, key, proveDrawable);
+  for (const key of drawableNumericKeys) {
+    const slot = typedDrawableSlotFor(compiled, index, key, proveDrawable);
     if (!slot || slot.logical !== logical) continue;
     const { id, arg, root } = slot;
     const text = logical.logicalText.slice(arg.start, arg.end);

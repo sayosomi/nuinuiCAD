@@ -664,3 +664,19 @@ it("#2148 shows the one true coordinate literal result and copies its value, not
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("100");
 });
+
+it("#2148 displays and copies the applied label size rather than label text", async () => {
+  const label = 'text L = label(text: "probe", anchor: A, size: n * 3)';
+  const { fixture, run, pickers, request } = setup(["nui 1", "const n: number = 2",
+    "point A = coordinate(x: 0, y: 0)", label].join("\n"));
+  fixture.editor.selection.active = { line: 3, character: label.indexOf("*") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumeric", parameterKey: "fontSize", targetPath: []
+  });
+  expect(pickers[0]?.items.map(row => row.label)).toEqual(["6", "2", "3"]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("6");
+});

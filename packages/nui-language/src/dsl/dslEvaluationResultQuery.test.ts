@@ -433,3 +433,32 @@ it("#2148 literal inspection excludes generated coordinate and never invents a d
   expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 2, character: lines[2]!.indexOf("coordinate") }))
     .toBeNull();
 });
+
+it("#2148 binds flat typed parameters to canonical keys and only the active between mode", () => {
+  const lines = [
+    "nui 1", "const n: number = 2", "group G {",
+    "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
+    "  point P = polar(from: A,", "    angle: n * 45, distance: n + 3)",
+    "  point Q = between(start: A, end: B, ratio: n / 4)",
+    "  point R = between(start: A, end: B, distance: n + 3)",
+    '  text L = label(text: "probe", anchor: A, size: n * 3, angleDeg: n * 15)', "}"
+  ];
+  const doc = compiled(lines.join("\r\n"));
+  const at = (line: number, text: string) =>
+    queryDslDrawableNumericEvaluationResult(doc, { line, character: lines[line]!.indexOf(text) });
+  for (const [line, label, terminal, key] of [
+    [6, "angle:", "45", "angleDeg"], [6, "distance:", "3)", "distance"],
+    [7, "ratio:", "4)", "ratio"], [8, "distance:", "3)", "distance"],
+    [9, "size:", "3,", "fontSize"], [9, "angleDeg:", "15", "angleDeg"]
+  ] as const) {
+    expect(at(line, label)).toBeNull();
+    const matched = at(line, terminal)!;
+    expect(matched.selector).toMatchObject({ ownerKind: "drawableNumeric", parameterKey: key, targetPath: [{ role: "right" }] });
+    expect(doc.spans.sourceMap.source.slice(matched.token.from, matched.token.to)).toBe(terminal.replace(/[),]$/, ""));
+  }
+  expect(at(5, "from:")).toBeNull();
+  expect(at(9, "probe")).toBeNull();
+  const metadataLine = "point P = polar(from: A, angle: n * 45(step: 5), distance: n + 3)";
+  const metadata = compiled(["nui 1", "const n: number = 2", "point A = coordinate(x: 0, y: 0)", metadataLine].join("\n"));
+  expect(queryDslDrawableNumericEvaluationResult(metadata, { line: 3, character: metadataLine.indexOf("step") })).toBeNull();
+});

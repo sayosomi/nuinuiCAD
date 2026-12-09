@@ -436,3 +436,12 @@ it("#2148 literal observation never accepts another attempt or a fabricated type
   expect(failed.computedGeometry.has(failedSelector.elementId)).toBe(false);
   expect(failed.inspectionResult).toMatchObject({ status: "unavailable" });
 });
+
+it("#2148 wider typed drawable keys never enter the literal wire kind", () => {
+  const f = fixtureFromSource("nui 1\npoint P = coordinate(x: 3, y: 4)");
+  const literal = queryDslDrawableNumericLiteralEvaluationResult(f.compiled!.doc, { line: 1, character: 24 })!.selector;
+  for (const key of ["angleDeg", "distance", "ratio", "fontSize"] as const) {
+    expect(isScalarInspectionSelector({ ...literal, parameterKey: key })).toBe(false);
+    expect(isScalarInspectionSelector({ ...literal, parameterKey: key, ownerKind: "drawableNumeric" })).toBe(true);
+  }
+});

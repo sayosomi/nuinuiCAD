@@ -5,7 +5,7 @@
 // parser runs.  It never inserts a typed value into a name map || resolves a
 // typed name at runtime.
 import type { CadElement, DependencyError, ElementId, NumericValue } from "../types/geometry";
-import type { BindingId } from "@nuinuicad/nui-language";
+import type { BindingId, DrawableNumericInspectionKey } from "@nuinuicad/nui-language";
 import type { CompiledNumericBinding } from "@nuinuicad/nui-language";
 import type { CompiledTransformationNumericBinding } from "@nuinuicad/nui-language";
 import { propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
@@ -197,7 +197,7 @@ export const materializeNumericBindingElement = (
   canonicalSourceElement?: CadElement,
   serviceGeometryDemand?: GeometryMaterializationService,
   inspection?: {
-    key: "x" | "y";
+    key: DrawableNumericInspectionKey;
     capture: ScalarInspectionCapture;
     applied: (frame: ScalarInspectionFrame, value: ScalarEvaluation) => void;
   }

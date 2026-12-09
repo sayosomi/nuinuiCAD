@@ -178,8 +178,8 @@ use line_geometry_input::{
 use line_intersections::is_self_intersecting_closed_path;
 use line_tangent_offset_point_evaluator::evaluate_line_tangent_offset_point;
 use numeric_binding_runtime::{
-    apply_numeric_bindings, apply_numeric_bindings_for_coordinate, apply_numeric_bindings_in_frame,
-    validate_numeric_bindings_payload, ValidatedNumericBinding,
+    apply_numeric_bindings, apply_numeric_bindings_for_drawable_inspection,
+    apply_numeric_bindings_in_frame, validate_numeric_bindings_payload, ValidatedNumericBinding,
 };
 use numeric_expression::{evaluate_numeric_or_push, numeric_value};
 use offset_line_evaluator::evaluate_offset_line;
@@ -4529,7 +4529,8 @@ fn evaluate_document_input_with_scalar_program(
 
         let selected_coordinate = drawable_inspection_selector.as_ref().filter(|selector| {
             selector.element_id == id
-                && element_type(&element) == Some("freePoint")
+                && selector.terminal_kind(&element).is_some()
+                && selector.owner_is_ordinary(&state)
                 && selector.mode
                     == if scalar_mutation_resolver.is_some() {
                         InspectionMode::Ordered
@@ -4537,13 +4538,15 @@ fn evaluate_document_input_with_scalar_program(
                         InspectionMode::Ordinary
                     }
         });
+        let expected_inspected_geometry_kind =
+            selected_coordinate.and_then(|selector| selector.terminal_kind(&element));
         if selected_coordinate.is_some() {
             coordinate_attempts = coordinate_attempts.saturating_add(1).min(2);
         }
         let literal_key = selected_coordinate
             .filter(|selector| {
                 coordinate_attempts == 1
-                    && selector.literal_owner_is_ordinary(&state)
+                    && selector.is_literal()
                     && element
                         .get(selector.parameter_key())
                         .and_then(Value::as_f64)
@@ -4623,7 +4626,7 @@ fn evaluate_document_input_with_scalar_program(
                 let outcome = if let Some(selector) = selected_coordinate
                     .filter(|selector| coordinate_attempts == 1 && !selector.is_literal())
                 {
-                    apply_numeric_bindings_for_coordinate(
+                    apply_numeric_bindings_for_drawable_inspection(
                         &element,
                         Some(entries),
                         resolver,
@@ -4949,7 +4952,7 @@ fn evaluate_document_input_with_scalar_program(
                 .get(&id)
                 .and_then(|value| value.get("kind"))
                 .and_then(Value::as_str)
-                == Some("point")
+                == expected_inspected_geometry_kind
         {
             if let Some(observation) = coordinate_observation {
                 inspected_coordinate = Some(observation);
@@ -5384,7 +5387,7 @@ fn evaluate_document_input_with_scalar_program(
                 .or_else(|| selector.unavailable())
         } else if coordinate_attempts == 1 {
             inspected_coordinate
-                .and_then(|(frame, value)| frame.coordinate_result(selector, value))
+                .and_then(|(frame, value)| frame.drawable_numeric_result(selector, value))
                 .or_else(|| selector.unavailable())
         } else {
             selector.unavailable()

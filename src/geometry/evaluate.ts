@@ -1,3 +1,4 @@
+import { acceptsDrawableNumericInspectionKey } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
@@ -2456,8 +2457,10 @@ export const evaluateElements = (
     const selectedCoordinate = inspectionSelector?.ownerKind !== undefined &&
       inspectionSelector.elementId === element.id &&
       inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-      element.type === "freePoint" && !sourceElement && !ancestorOccurrencePath.length &&
-      inspection?.beginDrawableAttempt(element.id)
+      (inspectionSelector.ownerKind === "drawableNumericLiteral"
+        ? element.type === "freePoint"
+        : acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey)) &&
+      !sourceElement && !ancestorOccurrencePath.length && inspection?.beginDrawableAttempt(element.id)
       ? inspectionSelector : undefined;
     const unavailableModulePrerequisite = unavailableModulePrerequisiteForElement(sourceElementId);
     if (unavailableModulePrerequisite) {
@@ -3347,7 +3350,8 @@ export const evaluateElements = (
     }
     if ((inspectedCoordinate || inspectedLiteral !== undefined) && errors.length === inspectionErrorCount) {
       const geometry = computedGeometry.get(elementToEvaluate.id);
-      if (geometry?.kind === "point" && geometry !== previousInspectedGeometry) {
+      if (geometry && geometry.kind === (elementToEvaluate.type === "text" ? "text" : "point") &&
+          geometry !== previousInspectedGeometry) {
         if (inspectedCoordinate) {
           inspection?.accept(inspectedCoordinate.frame, true);
           publishedDrawableInspection = inspectedCoordinate.value;

@@ -662,7 +662,7 @@ pub(crate) fn apply_numeric_bindings_in_frame(
     )
 }
 
-pub(crate) fn apply_numeric_bindings_for_coordinate(
+pub(crate) fn apply_numeric_bindings_for_drawable_inspection(
     element: &Value,
     entries: Option<&Vec<ValidatedNumericBinding>>,
     resolver: &dyn ScalarDocumentBindingResolver,
@@ -724,9 +724,10 @@ fn apply_numeric_bindings_with_inspection(
         if let Some(expression) = entry.typed_expression.as_ref() {
             let mut frame = inspection.as_ref().and_then(|(selector, _)| {
                 (selector.element_id == entry.element_id
-                    && selector.parameter_key() == entry.parameter_key)
-                    .then(|| InspectionFrame::for_coordinate(selector, expression, state))
-                    .flatten()
+                    && selector.parameter_key() == entry.parameter_key
+                    && selector.terminal_kind(&materialized).is_some())
+                .then(|| InspectionFrame::for_drawable_numeric(selector, expression, state))
+                .flatten()
             });
             let evaluation = evaluate_document_typed_expression_with_optional_observer(
                 expression,
