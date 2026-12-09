@@ -44,6 +44,7 @@ export type NuiRuntimeEvaluationRequest = {
   source: SourceSnapshot;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  allowRustFallback?: boolean;
   isCancelled?: () => boolean;
 };
 
@@ -57,6 +58,7 @@ type CapturedDocument = {
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  allowRustFallback: boolean;
 };
 
 type CachedDocument = {
@@ -84,6 +86,7 @@ const sameProof = (left: NuiRuntimeEvaluationProof, right: NuiRuntimeEvaluationP
 
 const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): boolean =>
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
+  left.allowRustFallback === right.allowRustFallback &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector);
 
 const mustFailClosedAfterRustError = (
@@ -93,7 +96,7 @@ const mustFailClosedAfterRustError = (
 
 export class NuiRuntimeEvaluationService {
   private readonly cachedByDocument = new Map<string, CachedDocument>();
-  private readonly inFlightByDocument = new Map<string, InFlightDocument>();
+  private readonly inFlightByDocument = new Map<string, Set<InFlightDocument>>();
   private readonly epochByDocument = new Map<string, number>();
   private disposed = false;
 
@@ -112,9 +115,9 @@ export class NuiRuntimeEvaluationService {
       return this.forCaller(request, Promise.resolve(cached.snapshot));
     }
 
-    const inFlight = this.inFlightByDocument.get(request.documentKey);
-    if (inFlight && sameCapturedDocument(inFlight.captured, captured)) {
-      return this.forCaller(request, inFlight.promise);
+    const flights = this.inFlightByDocument.get(request.documentKey) ?? new Set<InFlightDocument>();
+    for (const inFlight of flights) {
+      if (sameCapturedDocument(inFlight.captured, captured)) return this.forCaller(request, inFlight.promise);
     }
 
     const capturedEpoch = this.epochFor(request.documentKey);
@@ -133,12 +136,15 @@ export class NuiRuntimeEvaluationService {
         return snapshot;
       })
       .finally(() => {
-        if (this.inFlightByDocument.get(request.documentKey)?.captured === captured) {
+        flights.delete(flight);
+        if (flights.size === 0 && this.inFlightByDocument.get(request.documentKey) === flights) {
           this.inFlightByDocument.delete(request.documentKey);
         }
       });
 
-    this.inFlightByDocument.set(request.documentKey, { captured, promise: guardedPromise });
+    const flight = { captured, promise: guardedPromise };
+    flights.add(flight);
+    this.inFlightByDocument.set(request.documentKey, flights);
     return this.forCaller(request, guardedPromise);
   }
 
@@ -189,6 +195,7 @@ export class NuiRuntimeEvaluationService {
       },
       compiled: semantic.compiled,
       session: request.session,
+      allowRustFallback: request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {})
     };
   }
@@ -253,7 +260,7 @@ export class NuiRuntimeEvaluationService {
       // failures may use the TypeScript reference path, while scalar-program
       // or scalar-output failures must fail closed rather than inventing
       // current runtime values.
-      if (selector || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
+      if (!captured.allowRustFallback || selector || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
       return {
         evaluation: evaluateElementsReference(elements, options),
         source: "fallback",

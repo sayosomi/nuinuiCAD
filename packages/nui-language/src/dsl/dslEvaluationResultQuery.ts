@@ -1,6 +1,7 @@
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement } from "../model/cadDocumentTypes";
+import { isPointElement } from "../model/pointAnchors";
 import { argNameForParameter } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -376,6 +377,69 @@ const locateCaret = (compiled: CompiledDslDocument, caret: { line: number; chara
   const start = lowerBound(statements.length, (i) => startAt(i) < logical.range.from);
   const end = lowerBound(statements.length, (i) => startAt(i) <= logical.range.from);
   return { map, logical, offset, local, start, end };
+};
+
+export type DslPointEvaluationResultTarget = {
+  elementId: string;
+  statementIndex: number;
+  sourceRevision: number;
+  token: { from: number; to: number };
+  offset: number;
+};
+
+export const queryDslPointEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslPointEvaluationResultTarget | null => {
+  if (compiled.moduleRuntimeContext) return null;
+  const site = locateCaret(compiled, caret);
+  const mapping = compiled.statementMap;
+  if (!site || !mapping || mapping.sourceRevision !== site.map.sourceRevision) return null;
+  const { logical, map, offset, start, end } = site;
+  if (end - start > maxInspectionNodes || logical.range.sourceRevision !== map.sourceRevision) return null;
+  // Select the authored owner before filtering runtime identities. An
+  // unproven competing owner at this site cannot make the other one unique.
+  const hits: Array<{ index: number; span: DslPointEvaluationResultTarget["token"] }> = [];
+  for (let index = start; index < end; index++) {
+    const statement = compiled.statements[index];
+    if (statement?.kind !== "element" || statement.category !== "point" || statement.exported || statement.extractPart ||
+        !statement.name || statement.name.includes("::") || !statement.nameSpan ||
+        compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
+        logical.logicalText.slice(statement.nameSpan.start, statement.nameSpan.end) !== statement.name) continue;
+    const projected = physicalSpanForLogicalRange(map, logical, statement.nameSpan);
+    if (projected?.segments.length !== 1 || projected.sourceRevision !== map.sourceRevision) continue;
+    const span = projected.segments[0]!;
+    if (map.source.slice(span.from, span.to) === statement.name) hits.push({ index, span });
+  }
+  const hit = selectDslCaretTarget(hits, offset, map.source.length);
+  if (!hit) return null;
+  const { index, span: token } = hit;
+  const statement = compiled.statements[index]!;
+  const physical = statement.namePhysicalSpan;
+  if (!physical || physical.sourceRevision !== map.sourceRevision || physical.segments.length !== 1 ||
+      physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const scope = namespace?.scopeIndex.scopeOfStatement.get(index);
+  const sameName = scope && statement.name && namespace?.declarationsByScopeAndName.get(scope)?.get(statement.name);
+  if (!sameName || sameName.length > maxInspectionNodes) return null;
+  const authored = sameName.filter(declaration => declaration.kind === "geometry");
+  if (authored.length !== 1 || authored[0]!.statementIndex !== index ||
+      authored[0]!.statementId !== mapping.statementIdByStatementIndex?.get(index)) return null;
+  const id = mapping.elementIdByStatementIndex.get(index);
+  const element = compiled.sourceElementsByStatementIndex.get(index);
+  if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
+      element.type === "materializedPoint" || !isPointElement(element) ||
+      mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
+  return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset };
+};
+
+/** Resolve point/scalar competition with the same authored caret rule. */
+export const preferDslPointEvaluationResult = (
+  point: DslPointEvaluationResultTarget, scalarToken: { from: number; to: number }, sourceLength: number
+): "point" | "scalar" | null => {
+  const hit = selectDslCaretTarget([
+    { kind: "point" as const, span: point.token }, { kind: "scalar" as const, span: scalarToken }
+  ], point.offset, sourceLength);
+  return hit?.kind ?? null;
 };
 
 export type DslConditionEvaluationResultTarget = {

@@ -488,3 +488,91 @@ it("#2148 routes a flat between literal once through no-program Rust and rejects
     service.dispose();
   }
 });
+
+it("#2187 separates strict point invocations from legacy fallback in flight and cache", async () => {
+  const session = createLanguageAnalysisSession(validSource);
+  const request = requestFor({ session, sourceRevision: session.getSourceRevision() });
+  const first = deferred<EvaluationPayload>();
+  const second = deferred<EvaluationPayload>();
+  const requestRust = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: requestRust }) } as never,
+    isDocumentCurrent: () => true
+  });
+  try {
+    const legacy = service.evaluateCurrent(request);
+    const strict = service.evaluateCurrent({ ...request, allowRustFallback: false });
+    const joined = service.evaluateCurrent({ ...request, allowRustFallback: false });
+    expect(requestRust).toHaveBeenCalledTimes(2);
+    first.reject(new Error("ordinary transport unavailable"));
+    second.reject(new Error("strict transport unavailable"));
+    expect(await legacy).toMatchObject({ source: "fallback", rustEligible: true });
+    expect(await strict).toBeUndefined();
+    expect(await joined).toBeUndefined();
+    expect((await service.evaluateCurrent(request))?.source).toBe("fallback");
+    expect(requestRust).toHaveBeenCalledTimes(2);
+    requestRust.mockResolvedValueOnce(payloadFor(session, request.source));
+    const exact = await service.evaluateCurrent({ ...request, allowRustFallback: false });
+    expect(exact?.source).toBe("rust");
+    expect(await service.evaluateCurrent({ ...request, allowRustFallback: false })).toBe(exact);
+    expect(requestRust).toHaveBeenCalledTimes(3);
+  } finally {
+    service.dispose();
+  }
+});
+
+it.each([false, true])("#2187 joins the first policy through an interleaved other policy (lead fallback=%s)", async leadFallback => {
+  const session = createLanguageAnalysisSession(validSource);
+  const request = requestFor({ session, sourceRevision: session.getSourceRevision() });
+  const lead = { ...request, allowRustFallback: leadFallback };
+  const other = { ...request, allowRustFallback: !leadFallback };
+  const first = deferred<EvaluationPayload>();
+  const second = deferred<EvaluationPayload>();
+  const requestRust = vi.fn()
+    .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    .mockRejectedValue(new Error("unexpected additional request"));
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: requestRust }) } as never,
+    isDocumentCurrent: () => true
+  });
+  try {
+    const a = service.evaluateCurrent(lead);
+    const b = service.evaluateCurrent(other);
+    const c = service.evaluateCurrent(lead);
+    const d = service.evaluateCurrent(other);
+    expect(requestRust).toHaveBeenCalledTimes(2);
+    second.reject(new Error("other transport failed"));
+    first.reject(new Error("lead transport failed"));
+    const [initial, middle, joinedInitial, joinedMiddle] = await Promise.all([a, b, c, d]);
+    expect(joinedInitial).toBe(initial);
+    expect(joinedMiddle).toBe(middle);
+    expect(leadFallback ? initial?.source : middle?.source).toBe("fallback");
+    expect(leadFallback ? middle : initial).toBeUndefined();
+    expect((await service.evaluateCurrent({ ...request, allowRustFallback: true }))?.source).toBe("fallback");
+    expect(requestRust).toHaveBeenCalledTimes(2);
+    requestRust.mockResolvedValueOnce(payloadFor(session, request.source));
+    expect((await service.evaluateCurrent({ ...request, allowRustFallback: false }))?.source).toBe("rust");
+    expect(requestRust).toHaveBeenCalledTimes(3);
+  } finally {
+    service.dispose();
+  }
+});
+
+it("#2187 strict point requests use the reference evaluator when Rust is ineligible from the start", async () => {
+  const source = "nui 1\npoint A = coordinate(x: 1, y: 2)\npoint Broken = polar(from: Missing, angle: 0, distance: 5)";
+  const session = createLanguageAnalysisSession(source);
+  const request = requestFor({ session, source, sourceRevision: session.getSourceRevision() });
+  const rust = vi.fn();
+  const service = createNuiRuntimeEvaluationService({ rustProcessOwner: { get: rust }, isDocumentCurrent: () => true });
+  try {
+    const strict = { ...request, allowRustFallback: false };
+    const result = await service.evaluateCurrent(strict);
+    expect(result).toMatchObject({ source: "reference", rustEligible: false });
+    const point = [...result!.evaluation.computedGeometry.values()].find(entry => entry.name === "A");
+    expect(point).toMatchObject({ kind: "point", x: 1, y: 2 });
+    expect(await service.evaluateCurrent(strict)).toBe(result);
+    expect(rust).not.toHaveBeenCalled();
+  } finally {
+    service.dispose();
+  }
+});

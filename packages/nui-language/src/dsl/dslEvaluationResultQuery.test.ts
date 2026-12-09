@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
-import { isCurrentDrawableNumericInspectionSelector, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { compileDslDocument } from "./dslDocument";
+import { parseDslSnapshot } from "./dslParser";
+import { isCurrentDrawableNumericInspectionSelector, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -697,4 +699,71 @@ it("#2186 refuses malformed typed key proof without weakening the supported valu
     expect(query(mutated, "x:")).toBeNull();
     expect(query(mutated, "+")?.selector).toEqual(value.selector);
   }
+});
+
+it("#2187 admits only the authored exact point name in an ordinary group", () => {
+  const lines = ["nui 1", "// 🧵", "group G {",
+    "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 100, y: 40)",
+    "  point Ratio = between(start: A,", "    end: B, ratio: 0.25) // Ratio",
+    "  line Edge = segment(start: A, end: B)", "}"];
+  const doc = compiled(lines.join("\r\n"));
+  const query = (line: number, character: number) => queryDslPointEvaluationResult(doc, { line, character });
+  const name = "Ratio";
+  const column = lines[5]!.indexOf(name);
+  const from = lines.slice(0, 5).join("\n").length + 1 + column;
+  const index = doc.statements.findIndex(s => s.kind === "element" && s.name === name);
+  const elementId = doc.statementMap?.elementIdByStatementIndex.get(index);
+  expect(elementId).toBeDefined();
+  for (const delta of [0, 2, name.length]) expect(query(5, column + delta)).toEqual({
+    elementId, statementIndex: index, sourceRevision: doc.spans.sourceMap.sourceRevision,
+    token: { from, to: from + name.length }, offset: from + delta
+  });
+  for (const [line, col] of [[5, 3], [5, column - 1], [5, column + name.length + 1],
+    [5, lines[5]!.indexOf("=")], [6, lines[6]!.indexOf("Ratio")], [7, lines[7]!.indexOf("Edge")]]) {
+    expect(query(line!, col!)).toBeNull();
+  }
+  const terminal = query(5, column + name.length)!;
+  expect(preferDslPointEvaluationResult(terminal, { from: terminal.offset, to: terminal.offset + 1 }, doc.spans.sourceMap.source.length)).toBe("scalar");
+  expect(preferDslPointEvaluationResult(terminal, terminal.token, doc.spans.sourceMap.source.length)).toBeNull();
+  const wrongMap = { ...doc, statementMap: { ...doc.statementMap!, sourceRevision: doc.statementMap!.sourceRevision + 1 } };
+  expect(queryDslPointEvaluationResult(wrongMap, { line: 5, character: column })).toBeNull();
+});
+
+it("#2187 excludes conditional, generated, immutable and Module targets", () => {
+  const lines = ["nui 1", "const Saved: point = coordinate(x: 0, y: 0)",
+    "module M() {", "  export point ModulePoint = coordinate(x: 3, y: 4)", "}",
+    "if (2 < 3) {", "  point Conditional = coordinate(x: 1, y: 1)", "}",
+    "for i in range(min: 0, max: 1, step: 1) {", "  point Generated = coordinate(x: 2, y: 2)", "}"];
+  const doc = compiled(lines.join("\n"));
+  for (const [line, name] of [[1, "Saved"], [3, "ModulePoint"], [6, "Conditional"], [9, "Generated"]] as const) {
+    expect(queryDslPointEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) })).toBeNull();
+  }
+});
+
+it("#2187 rejects conflicting authored ownership even if only one owner has a current runtime ID", () => {
+  const source = "nui 1\npoint A = coordinate(x: 1, y: 2)";
+  const doc = compiled(source);
+  const statement = doc.statements.at(-1)!;
+  const at = { line: 1, character: "point A".length };
+  expect(queryDslPointEvaluationResult(doc, at)).not.toBeNull();
+  const duplicate = { ...doc, statements: [...doc.statements, { ...statement }] };
+  expect(queryDslPointEvaluationResult(duplicate, at)).toBeNull();
+  const grouped = compiled(["nui 1", "group First {", "  point A = coordinate(x: 1, y: 2)", "}",
+    "group Second {", "  point A = coordinate(x: 1, y: 2)", "}"].join("\n"));
+  const a = queryDslPointEvaluationResult(grouped, { line: 2, character: "  point A".length });
+  const b = queryDslPointEvaluationResult(grouped, { line: 5, character: "  point A".length });
+  expect(a?.elementId).toBeDefined();
+  expect(b?.elementId).toBeDefined();
+  expect(a?.elementId).not.toBe(b?.elementId);
+});
+
+it("#2187 rejects both compiler-authored declarations with a duplicate name in one scope", () => {
+  const source = "nui 1\npoint A = coordinate(x: 1, y: 2)\npoint A = coordinate(x: 3, y: 4)";
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+  const raw = compileDslDocument(source, {
+    preparsed: parsed, assignedStatementIds: new Map(parsed.statements.map((_, i) => [i, "duplicate:" + i]))
+  });
+  expect(raw.diagnostics.map(d => d.code)).toContain("duplicate-element-name");
+  expect(queryDslPointEvaluationResult(raw, { line: 1, character: "point A".length })).toBeNull();
+  expect(queryDslPointEvaluationResult(raw, { line: 2, character: "point A".length })).toBeNull();
 });

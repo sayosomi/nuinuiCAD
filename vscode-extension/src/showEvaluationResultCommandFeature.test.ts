@@ -78,7 +78,9 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   const doc = createDocument(text);
   const session = createNuiLanguageSession(text);
   let liveSession = session;
-  const fixture = { doc, editor: { document: doc, selection: { active: { line: 1, character: 7 } } }, active: true, generation: 1 };
+  const selection: { active: { line: number; character: number }; anchor?: { line: number; character: number } } =
+    { active: { line: 1, character: 7 } };
+  const fixture = { doc, editor: { document: doc, selection }, active: true, generation: 1 };
   mocks.documents = [doc as unknown as vscode.TextDocument];
   const payload = (input?: EvaluateDocumentInput) => {
     const compiled = liveSession.runtimeEvaluationSnapshot()!.compiled;
@@ -814,4 +816,116 @@ it.each(["wrong owner", "malformed nodes"] as const)("#2186 refuses a key-origin
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#2187 presents and copies the canonical point declaration position", async () => {
+  const lines = [
+    "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 40)",
+    "point Ratio = between(start: A, end: B, ratio: 0.25)"
+  ];
+  const { fixture, run, request, pickers } = setup(lines.join("\n"));
+  fixture.editor.selection.active = { line: 3, character: "point Ratio".length };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+  const picker = pickers[0]!;
+  expect(picker.items.map(item => [item.label, item.description])).toEqual([
+    ["(25, 10)", "Coordinates"], ["25", "x"], ["10", "y"]
+  ]);
+  expect(picker.activeItems).toEqual([picker.items[0]]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("(25, 10)");
+});
+
+it.each([[0, "(0, -2.125)"], [1, "0"], [2, "-2.125"]] as const)(
+  "#2187 lets only the explicitly accepted point row write the clipboard (%s)", async (row, expected) => {
+    const line = "point Hidden = coordinate(x: 0, y: -2.125, visible: false)";
+    const { fixture, run, request, pickers } = setup("nui 1\n" + line);
+    fixture.editor.selection.active = { line: 1, character: line.indexOf("Hidden") };
+    await run();
+    let picker = pickers[0]!;
+    picker.esc();
+    picker.accept();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    await run();
+    picker = pickers[1]!;
+    expect(picker.items).toHaveLength(3);
+    picker.select(row);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(request).toHaveBeenCalledTimes(2);
+  }
+);
+
+it("#2187 refuses point failure, outside-name and disabled without fallback copy", async () => {
+  const a = "point A = coordinate(x: 0, y: 1)";
+  const b = "point B = coordinate(x: 3, y: 2, enabled: false)";
+  const { fixture, run, request, pickers } = setup(["nui 1", a, b].join("\n"));
+  fixture.editor.selection.active = { line: 1, character: a.indexOf("=") };
+  await run();
+  expect(request).not.toHaveBeenCalled();
+  fixture.editor.selection.active = { line: 1, character: a.indexOf("A") };
+  request.mockRejectedValueOnce(new Error("Rust offline"));
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  fixture.editor.selection.active = { line: 2, character: b.indexOf("B") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(2);
+  const picker = pickers.at(-1)!;
+  expect(picker.items.map(row => row.label)).toEqual(["Close"]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#2187 shares matching point work but isolates a legacy no-selector command with different fallback policy", async () => {
+  const point = "point P = coordinate(x: 7, y: 8)";
+  const constant = "const Width: number = 12";
+  const { fixture, run, request, payload, pickers } = setup(["nui 1", point, constant].join("\n"));
+  let release!: (result: EvaluationPayload) => void;
+  request.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  fixture.editor.selection.active = { line: 1, character: point.indexOf("P") };
+  const first = run();
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  const same = run();
+  expect(request).toHaveBeenCalledOnce();
+  fixture.editor.selection.active = { line: 2, character: constant.indexOf("Width") };
+  const legacy = run();
+  expect(request).toHaveBeenCalledOnce();
+  release(payload(request.mock.calls[0]![0]));
+  await Promise.all([first, same, legacy]);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls.map(call => call[0].inspectionSelector)).toEqual([undefined, undefined]);
+  expect(pickers.map(p => p.items.map(row => row.label))).toEqual([[], [], ["12"]]);
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#2187 refuses a stale accepted point row after a Host generation change", async () => {
+  const { fixture, run, pickers } = setup("nui 1\npoint P = coordinate(x: 7, y: 8)");
+  fixture.editor.selection.active = { line: 1, character: "point ".length };
+  await run();
+  expect(pickers[0]?.items.map(row => row.label)).toEqual(["(7, 8)", "7", "8"]);
+  pickers[0]!.select(0);
+  fixture.generation++;
+  pickers[0]!.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+
+it("#2187 uses the active end of a nonempty point selection, not its anchor", async () => {
+  const point = "point P = coordinate(x: 4, y: -5)";
+  const other = "point Q = coordinate(x: 20, y: 30)";
+  const { fixture, run, request, pickers } = setup(["nui 1", point, other].join("\n"));
+  fixture.editor.selection.anchor = { line: 2, character: other.indexOf("Q") };
+  fixture.editor.selection.active = { line: 1, character: "point P".length };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers[0]?.items.map(row => row.label)).toEqual(["(4, -5)", "4", "-5"]);
+  // Reverse the selection: the former anchor is now the active end.
+  [fixture.editor.selection.active, fixture.editor.selection.anchor] =
+    [fixture.editor.selection.anchor, fixture.editor.selection.active];
+  await run();
+  expect(pickers[1]?.items.map(row => row.label)).toEqual(["(20, 30)", "20", "30"]);
 });
