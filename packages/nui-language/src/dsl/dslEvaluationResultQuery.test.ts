@@ -347,3 +347,39 @@ it("#2148 refuses two authored owners covering the same logical coordinate state
   const ambiguous = { ...doc, statements: [...doc.statements, owner] };
   expect(queryDslDrawableNumericEvaluationResult(ambiguous, caret)).toBeNull();
 });
+
+it("#2148 never projects typed coordinate literal metadata onto an inspection node", () => {
+  const metadata = "(step: 0.5, min: 1, max: 9)";
+  const prefix = "nui 1\nconst n: number = 2\n";
+  const line = `point P = coordinate(x: n + 3${metadata}, y: n * 4)`;
+  const session = createNuiLanguageSession(prefix + line);
+  expect(session.diagnostics().filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  const doc = session.runtimeEvaluationSnapshot()!.compiled;
+  const sourceIndex = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === "P");
+  const id = doc.statementMap!.elementIdByStatementIndex.get(sourceIndex);
+  const x = [...doc.numericBindings!.values()].find(binding => binding.parameterKey === "x");
+  expect(id).toBeDefined();
+  expect(x).toMatchObject({ expression: "n + 3", typedExpression: { kind: "binary", type: { kind: "number" } } });
+
+  const at = (character: number) => queryDslDrawableNumericEvaluationResult(doc, { line: 2, character });
+  const reference = line.indexOf("n +");
+  const yLiteral = line.lastIndexOf("4");
+  expect(at(reference)).toMatchObject({
+    expression: "n", token: { from: prefix.length + reference, to: prefix.length + reference + 1 },
+    selector: { elementId: id, parameterKey: "x", targetPath: [{ role: "left" }] }
+  });
+  expect(at(yLiteral)).toMatchObject({
+    expression: "4", selector: { elementId: id, parameterKey: "y", targetPath: [{ role: "right" }] }
+  });
+
+  const suffix = line.indexOf(metadata);
+  // Cover the annotated literal start, opening/closing delimiters, every key
+  // and value, and the terminal boundary before the next coordinate argument.
+  for (let column = suffix - 1; column <= suffix + metadata.length; column++) {
+    expect(at(column), `column ${column} (${line[column]})`).toBeNull();
+  }
+  const plain = compiled(prefix + line.replace(metadata, ""));
+  expect(queryDslDrawableNumericEvaluationResult(plain, { line: 2, character: suffix - 1 })).toMatchObject({
+    expression: "3", selector: { parameterKey: "x", targetPath: [{ role: "right" }] }
+  });
+});
