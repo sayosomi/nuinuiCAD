@@ -1,3 +1,4 @@
+import { sourceEditSession } from "../editor/sourceEditSession";
 import {
   elementIdByOffset,
   selectionRangeIds,
@@ -381,16 +382,32 @@ export const canvasMembersInDeclarationOrder = (
 export const selectAllElements = (recordHistory = false, activeElements?: readonly CadElement[]) => {
   const elements = activeElements ?? useCadDocumentStore.getState().elements;
   const before = canvasSelectionSnapshot();
-  const members = canvasMembersInDeclarationOrder(elements);
+  const eligible = canvasMembersInDeclarationOrder(elements);
+  const hasGenerated = eligible.some(member => member.kind === "generated");
+  const remaining = new Map(eligible.map(member => [canvasSelectionMemberId(member), member]));
+  const existing = before.canvasMembers ?? before.selectedElementIds.map(elementId => ({ kind: "ordinary" as const, elementId }));
+  const retained = hasGenerated ? existing.flatMap(member => {
+    const id = canvasSelectionMemberId(member);
+    const current = remaining.get(id);
+    if (!current || current.kind !== member.kind) return [];
+    if (current.kind === "generated" && member.kind === "generated" &&
+        (current.frame !== member.frame || current.visibilityToken !== member.visibilityToken)) return [];
+    remaining.delete(id);
+    return [current];
+  }) : [];
+  const members = [...retained, ...remaining.values()];
   const first = members[0];
   if (!first) return;
   const previousPrimary = before.canvasPrimaryId ?? before.selectedElementId;
+  const previousAnchor = before.canvasAnchorId ?? before.selectionAnchorElementId;
   const primary = previousPrimary && members.some(member => canvasSelectionMemberId(member) === previousPrimary)
     ? previousPrimary : canvasSelectionMemberId(first);
   const state = useCadUiStore.getState();
   state.applySelection(elements, {
     selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
-    canvasMembers: members, canvasPrimaryId: primary, canvasAnchorId: primary
+    canvasMembers: members, canvasPrimaryId: primary,
+    canvasAnchorId: hasGenerated && previousAnchor && members.some(member => canvasSelectionMemberId(member) === previousAnchor)
+      ? previousAnchor : primary
   });
   if (recordHistory) useCadDocumentStore.getState().recordCanvasSelection(before);
   clearTransientSelectionUi();
@@ -537,7 +554,7 @@ export const moveElementsToInsertionIndexWithParent = (
 export const moveSelectedElementsByOffset = (direction: -1 | 1, context?: CommandContext) => {
   const document = useCadDocumentStore.getState();
   const { elements } = document;
-  const source = context?.foldedSourceMove;
+  const source = sourceEditSession.consumeFoldedSourceMove(context, direction);
   if (source) {
     if (document.sourceRevision !== source.sourceRevision || document.sourceText !== source.sourceText ||
         document.docText !== source.sourceText || !document.doc.statementMap.byElementId.has(source.elementId) ||

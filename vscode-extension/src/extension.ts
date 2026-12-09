@@ -3299,7 +3299,7 @@ export const activate = (
     ) return;
 
     const sourceDefinitionRequestIsCurrent = () =>
-      pending.ordinarySelectionIsCurrent?.() !== false && nextNavigationRequestId === message.requestId + 1 &&
+      pending.ordinarySelectionIsCurrent?.() === true && nextNavigationRequestId === message.requestId + 1 &&
       sessions.get(session.documentUri, "canvas") === session &&
       session.document.version === message.documentVersion &&
       session.inFlightCanvasHistory === null && canvasHistoryHandoffSession === null;
@@ -5460,17 +5460,34 @@ export const activate = (
           captured["nuinuiCAD.canvasOrdinaryDefinitionIncarnation"] !==
             surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession)) return;
     }
-    if (selectedCapability &&
-        (selectedCapability.count !== 1 || selectedCapability.containsGenerated)) return;
-    if (!generated && observation && observation.selectedElementIds.length !== 1) return;
+    const ordinaryElementId = observation?.selectedElementIds[0];
+    if (!generated && (!session.panel.visible || !observation || !observation.isCurrent || observation.isStale ||
+        observation.documentVersion !== session.document.version || observation.selectionSubject.kind !== "elements" ||
+        !selectedCapability || selectedCapability.count !== 1 || selectedCapability.containsGenerated ||
+        observation.selectedElementIds.length !== 1 || !ordinaryElementId)) return;
+    const ordinaryNoticeGraph = observation ? ordinaryDefinitionGraph(session) : undefined;
+    const ordinaryIncarnation = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
     const ordinarySelectionIsCurrent = observation && selectedCapability ? () => {
       const current = ordinaryDefinitionObservation(session);
-      return current?.nativeSelection?.generation === selectedCapability.generation &&
+      const currentPublication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+      const samePublication = publication?.status === "current"
+        ? currentPublication?.status === "current" && currentPublication.graph === publication.graph &&
+          currentPublication.documentVersion === publication.documentVersion
+        : currentPublication === publication;
+      return Boolean(ordinaryIncarnation &&
+        surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, ordinaryIncarnation) &&
+        !canvasRefusalEditableSessions.has(session) &&
+        canvasRefusalGateFor(session, "overlap") === undefined && !session.generatedSelection &&
+        current?.isCurrent && !current.isStale && current.documentVersion === observation.documentVersion &&
+        current.documentVersion === session.authoritativeDocumentVersion &&
+        current.selectionSubject.kind === "elements" && current.selectedElementIds.length === 1 &&
+        current.selectedElementIds[0] === ordinaryElementId &&
+        current.nativeSelection?.generation === selectedCapability.generation &&
         current.nativeSelection.count === 1 && !current.nativeSelection.containsGenerated &&
         current.compiledDocumentRevision === observation.compiledDocumentRevision &&
-        current.evaluationRequestRevision === observation.evaluationRequestRevision;
+        current.evaluationRequestRevision === observation.evaluationRequestRevision &&
+        samePublication && ordinaryDefinitionGraph(session)?.graph === ordinaryNoticeGraph?.graph);
     } : undefined;
-    const ordinaryNoticeGraph = observation ? ordinaryDefinitionGraph(session) : undefined;
     const feedbackVersion = canvasMissingDefinitionOfferedVersion.get(session);
     if (feedbackVersion !== undefined) {
       // Classify this invocation at actual handler entry. The native contexts
@@ -5488,6 +5505,7 @@ export const activate = (
       if (!verified) return;
       canvasMissingDefinitionOfferedVersion.delete(session);
     }
+    if (!generated && ordinarySelectionIsCurrent?.() !== true) return;
     const focus = generated ? generatedDefinitionFocusFor(session.panel) : undefined;
     if (generated && !focus) return;
     const requestId = nextNavigationRequestId++;
@@ -5517,8 +5535,7 @@ export const activate = (
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
       ...(generated ? { generatedGeneration: generated.generation }
-        : selectedCapability ? { selectionGeneration: selectedCapability.generation,
-            selectedRuntimeElementId: observation?.selectedElementIds[0] } : {})
+        : { selectionGeneration: selectedCapability!.generation, selectedRuntimeElementId: ordinaryElementId! })
     } satisfies ExtensionToVscodeMessage);
   };
 

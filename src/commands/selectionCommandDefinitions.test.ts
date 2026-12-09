@@ -11,41 +11,17 @@ describe("selection move commands", () => {
     useCadUiStore.setState(initialCadUiState());
   });
 
-  it("moves only the cursor-owned group and its complete subtree", () => {
-    useCadDocumentStore.getState().commitText([
-      "nui 1",
-      "point Before = coordinate(x: 0, y: 0)",
-      "group G {",
-      "  point Child = coordinate(x: 1, y: 1)",
-      "}",
-      "point After = coordinate(x: 2, y: 2)"
-    ].join("\n"), "test");
+  it("reorders an ordinary editable Canvas selection", () => {
+    useCadDocumentStore.getState().commitText(
+      "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 1, y: 1)", "test"
+    );
     const elements = useCadDocumentStore.getState().elements;
     publishTestCanvasSelectionEligibility(elements);
-    const group = elements.find((element) => element.name === "G")!;
-    useCadUiStore.getState().setSelectedElementIds(elements.map((element) => element.id), elements[0]!.id);
-
-    const current = useCadDocumentStore.getState();
-    selectionCommandDefinitions.moveSelectedElementUp.run({
-      foldedSourceMove: {
-        elementId: group.id, sourceRevision: current.sourceRevision, sourceText: current.sourceText,
-        isCurrent: () => true
-      }
-    });
-
-    expect(useCadDocumentStore.getState().elements.map((element) => element.name)).toEqual([
-      "G", "Child", "Before", "After"
-    ]);
-    expect(useCadUiStore.getState().selectedElementIds).toEqual([
-      elements.find((element) => element.name === "Before")!.id,
-      elements.find((element) => element.name === "Child")!.id,
-      elements.find((element) => element.name === "After")!.id
-    ]);
-    expect(useCadUiStore.getState().selectedElementId).toBe(elements.find((element) => element.name === "Before")!.id);
-    expect(useCadDocumentStore.getState().sourceText).toMatch(
-      /group G \{\n {2}point Child = coordinate\(x: 1, y: 1\)\n\}\npoint Before/
-    );
+    useCadUiStore.getState().setSelectedElementId(elements[1]!.id);
+    selectionCommandDefinitions.moveSelectedElementUp.run(undefined);
+    expect(useCadDocumentStore.getState().elements.map(element => element.name)).toEqual(["B", "A"]);
   });
+
   it("#2161 refuses an imported read-only member without dropping it from moves, even with a bare Source flag", () => {
     useCadDocumentStore.getState().commitText([
       "nui 1",
@@ -74,13 +50,13 @@ describe("selection move commands", () => {
     const proof = {
       elementId: group.id, sourceRevision: current.sourceRevision, sourceText: current.sourceText, isCurrent: () => false
     };
-    expect(selectionCommandDefinitions.moveSelectedElementUp.run({ foldedSourceMove: proof })).toBe(false);
-    expect(useCadDocumentStore.getState().sourceText).toBe(current.sourceText);
-    expect(useCadDocumentStore.getState().sourceRevision).toBe(current.sourceRevision);
-    expect(useCadUiStore.getState().selectedElementIds).toEqual([after.id, imported.id]);
-
-    selectionCommandDefinitions.moveSelectedElementUp.run({ foldedSourceMove: { ...proof, isCurrent: () => true } });
-    expect(useCadDocumentStore.getState().elements.map(element => element.name)).toEqual(["G", "Child", "Before", "After"]);
+    for (const isCurrent of [() => false, () => true]) {
+      const outsideEditor = { ...bareFlag, foldedSourceMove: { ...proof, isCurrent } };
+      expect(selectionCommandDefinitions.moveSelectedElementUp.run(outsideEditor)).toBe(false);
+      expect(useCadDocumentStore.getState().sourceText).toBe(current.sourceText);
+      expect(useCadDocumentStore.getState().sourceRevision).toBe(current.sourceRevision);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([after.id, imported.id]);
+    }
   });
 
 });

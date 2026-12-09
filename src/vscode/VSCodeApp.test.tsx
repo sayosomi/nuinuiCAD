@@ -534,6 +534,21 @@ const revealMaterializationFor = (
   evaluationLimitIndex: 2
 });
 
+const observedOrdinaryDefinitionRequest = (
+  api: { postMessage: { mock: { calls: readonly (readonly unknown[])[] } } }, requestId: number
+) => {
+  const publication = api.postMessage.mock.calls.map(([message]) => message as {
+    type?: string;
+    snapshot?: { selectedElementIds: readonly string[]; nativeSelection?: { generation: number; count: number } } | null;
+  }).reverse().find(message => message.type === "canvasObservationPublication");
+  const snapshot = publication?.snapshot;
+  if (!snapshot?.nativeSelection || snapshot.nativeSelection.count !== 1 || snapshot.selectedElementIds.length !== 1) {
+    throw new Error("Expected exact single Canvas observation before requesting a definition");
+  }
+  return { type: "canvasSourceDefinitionRequest", requestId,
+    selectionGeneration: snapshot.nativeSelection.generation, selectedRuntimeElementId: snapshot.selectedElementIds[0] };
+};
+
 describe("VSCodeApp Canvas history coordinator", () => {
   beforeEach(() => {
     useCadDocumentStore.setState(initialCadDocumentState());
@@ -1391,14 +1406,14 @@ describe("VSCodeApp Canvas history coordinator", () => {
     useCadUiStore.setState({
       selectedElementId: selectedHostElement.id,
       selectedElementIds: [selectedHostElement.id],
-      selectionAnchorElementId: selectedHostElement.id
+      selectionAnchorElementId: selectedHostElement.id,
+      selectionSubject: { kind: "elements" },
+      canvasSelectionEligibleElementIds: new Set([selectedHostElement.id])
     });
+    await act(async () => {});
+    const request = observedOrdinaryDefinitionRequest(api, 16090 + (testCase === "F" ? 1 : 0));
     api.postMessage.mockClear();
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasSourceDefinitionRequest", requestId: 16090 + (testCase === "F" ? 1 : 0) }
-      }));
-    });
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: request })); });
     expect(api.postMessage).toHaveBeenCalledWith({
       type: "canvasSourceDefinitionResult",
       requestId: 16090 + (testCase === "F" ? 1 : 0),
@@ -1513,7 +1528,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(api.postMessage).toHaveBeenCalledWith({
       type: "canvasSourceDefinitionResult",
       requestId: 16092,
-      documentVersion: initial.documentVersion,
+      documentVersion: null,
       runtimeElementId: null,
       range: null
     });
@@ -1598,7 +1613,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       coordinatePointConversionTargetIds: [],
       canvasCanSelectInstance: false
     });
-    await send({ type: "canvasSourceDefinitionRequest", requestId: 18370 });
+    await send(observedOrdinaryDefinitionRequest(api, 18370));
     expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "canvasSourceDefinitionResult",
       requestId: 18370,
@@ -1747,7 +1762,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
         useCadUiStore.getState().setCanvasSelectionEligibility(elements, eligible);
         replaceCanvasSelection([point.id], point.id, false, "requested", eligible, elements);
       });
-      await send({ type: "canvasSourceDefinitionRequest", requestId: 18371 + index });
+      await send(observedOrdinaryDefinitionRequest(api, 18371 + index));
       expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: "canvasObservationPublication",
         snapshot: expect.objectContaining({ selectedElementIds: [point.id] })
@@ -2702,11 +2717,11 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const root = useCadDocumentStore.getState().elements.find((element) => element.name === "Root");
     expect(root).toBeDefined();
     if (!root) return;
-    useCadUiStore.getState().setSelectedElementId(root.id);
+    await act(async () => { useCadUiStore.getState().setSelectedElementId(root.id); });
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasSourceDefinitionRequest", requestId: 9043 }
+        data: observedOrdinaryDefinitionRequest(api, 9043)
       }));
     });
 
@@ -2801,9 +2816,10 @@ describe("VSCodeApp Canvas history coordinator", () => {
         selectionSubject: { kind: "elements" },
         canvasSelectionEligibleElementIds: new Set([localElement.id])
       });
+      await act(async () => {});
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "canvasSourceDefinitionRequest", requestId }
+          data: observedOrdinaryDefinitionRequest(api, requestId)
         }));
       });
       expect(api.postMessage).toHaveBeenCalledWith({
@@ -2833,7 +2849,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(api.postMessage).toHaveBeenCalledWith({
       type: "canvasSourceDefinitionResult",
       requestId: 9046,
-      documentVersion: 7,
+      documentVersion: null,
       runtimeElementId: null,
       range: null
     });
@@ -2849,9 +2865,10 @@ describe("VSCodeApp Canvas history coordinator", () => {
       selectionSubject: { kind: "elements" },
       canvasSelectionEligibleElementIds: new Set([localPoint.id])
     });
+    await act(async () => {});
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
-        data: { type: "canvasSourceDefinitionRequest", requestId: 9047 }
+        data: observedOrdinaryDefinitionRequest(api, 9047)
       }));
     });
     expect(api.postMessage).toHaveBeenCalledWith({
@@ -4318,10 +4335,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
       selectElement(guide.id, "replace", true);
       await send({ type: "canvasHistoryResult", direction: "undo", status: "completed", documentVersion: 3 });
 
-      await send({
-        type: "canvasSourceDefinitionRequest",
-        requestId: 316
-      });
+      await send(observedOrdinaryDefinitionRequest(api, 316));
 
       expect(messagesOfType("canvasSourceDefinitionResult")).toEqual([expect.objectContaining({
         requestId: 316,
@@ -5162,7 +5176,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     expect(useCadUiStore.getState().canvasViewport).toEqual(beforeViewport);
   });
 
-  it("synchronizes a successful Duplicate as Snapshot through current host authority", async () => {
+  it("refuses read-only selection then synchronizes ordinary Duplicate as Snapshot through current Host authority", async () => {
     const source = "nui 1\nline AB = segment(start: (2, 4), end: (12, 4))";
     const api = { postMessage: vi.fn() };
     const view = render(<VSCodeAppForTest api={api} />);
@@ -5199,12 +5213,36 @@ describe("VSCodeApp Canvas history coordinator", () => {
     } as EvaluationResult;
     await act(async () => { view.rerender(<VSCodeAppForTest api={api} />); });
 
-    await act(async () => {
+    const duplicate = () => act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-selection.nui",
           sourcePosition: { documentVersion: 41, line: source.split("\n").length - 1, character: source.split("\n").at(-1)!.length } }
       }));
     });
+
+    const projectedReadOnly = { ...line, id: "imported-read-only-runtime" };
+    const presentation = [...state.elements, projectedReadOnly];
+    await act(async () => {
+      const ui = useCadUiStore.getState();
+      ui.setCanvasSelectionEligibility(presentation, new Set(presentation.map(element => element.id)), new Set([projectedReadOnly.id]));
+      ui.applySelection(presentation, {
+        selectedElementId: line.id, selectedElementIds: [line.id, projectedReadOnly.id], selectionAnchorElementId: line.id
+      });
+    });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([line.id, projectedReadOnly.id]);
+    const before = useCadDocumentStore.getState();
+    await duplicate();
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasCommit" }));
+    expect(useCadUiStore.getState().commandErrorMessage).toContain("編集できません");
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(useCadDocumentStore.getState().sourceRevision).toBe(before.sourceRevision);
+    expect(useCadDocumentStore.getState().selectionPast).toBe(before.selectionPast);
+
+    await act(async () => {
+      useCadUiStore.getState().setCanvasSelectionEligibility(state.elements, new Set(state.elements.map(element => element.id)));
+      selectElement(line.id, "replace");
+    });
+    await duplicate();
 
     const commits = api.postMessage.mock.calls
       .map(([message]) => message)

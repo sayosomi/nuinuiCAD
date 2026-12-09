@@ -323,7 +323,8 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
   expect(ids()).toEqual([c, mark.generatedElementId, a]);
   const selectedSnapshot = state();
   for (const id of [
-    "reverseSelectedPath", "renameSelectedElement", "groupSelectedElements", "ungroupSelectedGroup",
+    "reverseSelectedPath", "moveSelectedElementUp", "moveSelectedElementDown", "movePointElementByDelta",
+    "moveBezierHandleByDelta", "renameSelectedElement", "groupSelectedElements", "ungroupSelectedGroup",
     "wrapSelectedElementsInConditionalGroup", "addElseBranchToSelectedConditionalGroup",
     "deleteElseBranchFromSelectedConditionalGroup", "wrapSelectedElementsInForGroup",
     "toggleSelectedForGroupGenerated", "indentSelectedElements", "outdentSelectedElements",
@@ -333,19 +334,61 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
     "addBezierIntermediatePoint", "deleteBezierIntermediatePoint"
   ] as const) {
     useCadUiStore.getState().setCommandErrorMessage(null);
-    commands[id].run({ elementId: a, activity: "hidden", insertionIndex: 0 });
+    commands[id].run({ elementId: a, activity: "hidden", insertionIndex: 0, dx: 4, dy: 1, bezierHandleRole: "start" });
     expect(useCadUiStore.getState().commandErrorMessage, id).toContain("編集できません");
+    const currentDocument = useCadDocumentStore.getState();
+    expect(currentDocument.sourceText, id).toBe(docBefore.sourceText);
+    expect(currentDocument.sourceRevision, id).toBe(docBefore.sourceRevision);
+    expect(currentDocument.previewElements, id).toBe(docBefore.previewElements);
+    expect(currentDocument.selectionPast, id).toBe(docBefore.selectionPast);
     expect(state(), id).toEqual(selectedSnapshot);
   }
   const numericTarget = { elementId: a, parameterKey: "x" as const };
   expect(startNumericReferencePick(numericTarget)).toBe(false);
   expect(useCadUiStore.getState().activeNumericReferencePickTarget).toBeNull();
-  // A late response handed the old edit target must also be refused.
-  useCadUiStore.getState().setActiveNumericReferencePickTarget({ ...numericTarget, mode: "replace", property: "length" });
-  commands.applyPickedNumericReference.run({ numericReferenceExpression: "2", pickModeFinish: true });
-  expect(useCadDocumentStore.getState().elements).toBe(docBefore.elements);
-  expect(useCadDocumentStore.getState().sourceRevision).toBe(docBefore.sourceRevision);
-  useCadUiStore.getState().clearPickMode();
+  for (const id of [
+    "applyNumericExpressionReference", "insertNumericExpressionSnippet", "setMeasurementInsertMode",
+    "startMeasurementFunctionInsert", "startMeasurementPointPick", "startMeasurementLinePick",
+    "insertSelectedMeasurement", "startNumericReferencePick", "startNumericReferenceInsertPick",
+    "startPointPick", "startLineEndpointPairPick", "startEndpointPairPick", "startEndpointAndPointPick",
+    "startLinePick", "startLineAndPointPick"
+  ] as const) {
+    const ui = useCadUiStore.getState();
+    ui.setCommandErrorMessage(null);
+    commands[id].run({
+      ...numericTarget, numericExpression: "2", numericExpressionSnippet: "2", measurementInsertMode: "distance",
+      measurementPointSlot: "point1"
+    });
+    const current = useCadUiStore.getState();
+    expect(current.commandErrorMessage, id).toContain("編集できません");
+    expect(current.activePickModeSession, id).toBeNull();
+    expect(current.activeMeasurementInsertTarget, id).toBeNull();
+    expect(state(), id).toEqual(selectedSnapshot);
+  }
+  // Deliver the distinct late draft/commit routes with the old editable target.
+  const late = useCadUiStore.getState();
+  const activePoint = { ...numericTarget, parameterKey: "start" as const };
+  for (const [id, arm] of [
+    ["setNumericReferencePickProperty", () => late.setActiveNumericReferencePickTarget({ ...numericTarget, mode: "replace", property: "length" })],
+    ["applyPickedNumericReference", () => late.setActiveNumericReferencePickTarget({ ...numericTarget, mode: "replace", property: "length" })],
+    ["applySelectedPickCandidate", () => late.setActivePointPickTarget(activePoint)],
+    ["finishPickMode", () => late.setActivePointPickTarget(activePoint)],
+    ["finishPointPick", () => late.setActivePointPickTarget(activePoint)],
+    ["finishLinePick", () => late.setActiveLinePickTarget(activePoint)],
+    ["applyPickedPoint", () => late.setActivePointPickTarget(activePoint)],
+    ["applyPickedLine", () => late.setActiveLinePickTarget(activePoint)]
+  ] as const) {
+    late.clearPickMode();
+    late.setCommandErrorMessage(null);
+    arm();
+    commands[id].run({ numericReferenceExpression: "2", numericReferenceProperty: "length", pickModeFinish: true,
+      pickedPointAnchor: { mode: "reference", pointId: c }, pickedLineId: c });
+    expect(useCadUiStore.getState().commandErrorMessage, id).toContain("編集できません");
+    expect(useCadDocumentStore.getState().sourceRevision, id).toBe(docBefore.sourceRevision);
+    expect(useCadDocumentStore.getState().elements, id).toBe(docBefore.elements);
+    expect(state(), id).toEqual(selectedSnapshot);
+  }
+  late.clearPickMode();
   previewCanvasSelection(state(), mark.generatedElementId, "toggle", fixture.elements);
   expect(ids()).toEqual([c, a]);
   previewCanvasSelection(state(), mark.generatedElementId, "add", fixture.elements);
@@ -374,6 +417,143 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
   expect(ids()).toEqual([c, mark0.generatedElementId, mark2.generatedElementId]);
   expect(commitCanvasRectangleSelection([mark2.generatedElementId, a, mark.generatedElementId], "toggle", true)).toBe(true);
   expect(ids()).toEqual([c, mark0.generatedElementId, a, mark.generatedElementId]);
+  const retained = [c, mark0.generatedElementId, a, mark.generatedElementId];
+  const { canvasPrimaryId, canvasAnchorId } = state();
   selectAllElements(true);
-  expect(ids()).toEqual([a, c, mark0.generatedElementId, mark.generatedElementId, mark2.generatedElementId]);
+  expect(state()).toMatchObject({ canvasPrimaryId, canvasAnchorId });
+  expect(ids()).toEqual([...retained, mark2.generatedElementId]);
+  useCadDocumentStore.getState().undoCanvasSelection();
+  expect(ids()).toEqual(retained);
+  useCadDocumentStore.getState().redoCanvasSelection();
+  expect(ids()).toEqual([...retained, mark2.generatedElementId]);
+});
+
+describe("#2161 editable Canvas controls remain available", () => {
+  const setup = (lines: string[]) => {
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    useCadDocumentStore.getState().commitText(["nui 1", ...lines].join("\n"), "test");
+    const current = () => useCadDocumentStore.getState();
+    const named = (name: string) => {
+      const element = current().elements.find(element => element.name === name);
+      if (!element) throw Error("Expected authored element " + name);
+      return element;
+    };
+    const select = (...names: string[]) => {
+      const ids = names.map(name => named(name).id);
+      publishTestCanvasSelectionEligibility(current().elements);
+      // The shared commands are also used by the authored Outline.
+      useCadUiStore.setState({
+        selectedElementId: ids[0]!, selectedElementIds: ids, selectionAnchorElementId: ids[0]!,
+        selectionSubject: { kind: "elements" }
+      });
+    };
+    return { current, named, select };
+  };
+  const a = "point A = coordinate(x: 1, y: 2)";
+  const b = "point B = coordinate(x: 3, y: 4)";
+
+  it("groups and ungroups authored points, preserving their order", () => {
+    const { current, named, select } = setup([a, b]);
+    select("A", "B");
+    commands.groupSelectedElements.run();
+    const group = current().elements.find(element => element.type === "group")!;
+    expect(group).toBeDefined();
+    expect([named("A").parentGroupId, named("B").parentGroupId]).toEqual([group.id, group.id]);
+    useCadUiStore.setState({ selectedElementId: group.id, selectedElementIds: [group.id] });
+    commands.ungroupSelectedGroup.run();
+    expect(current().elements.map(element => [element.name, element.parentGroupId])).toEqual([["A", undefined], ["B", undefined]]);
+  });
+
+  it("wraps authored points in a conditional and moves a point into and out of else", () => {
+    const { current, named, select } = setup([a, b]);
+    select("A", "B");
+    commands.wrapSelectedElementsInConditionalGroup.run();
+    const group = current().elements.find(element => element.type === "conditionalGroup")!;
+    expect(group).toBeDefined();
+    expect(named("B")).toMatchObject({ parentGroupId: group.id, conditionalBranch: "then" });
+    select("B");
+    commands.addElseBranchToSelectedConditionalGroup.run();
+    expect(named("B")).toMatchObject({ parentGroupId: group.id, conditionalBranch: "else" });
+    useCadUiStore.setState({ selectedElementId: group.id, selectedElementIds: [group.id] });
+    commands.deleteElseBranchFromSelectedConditionalGroup.run();
+    expect(named("B")).toMatchObject({ parentGroupId: group.id, conditionalBranch: "then" });
+  });
+
+  it("wraps an authored point in a loop and changes the loop's generated display", () => {
+    const { current, named, select } = setup([a, b]);
+    select("A");
+    commands.wrapSelectedElementsInForGroup.run();
+    const loop = current().elements.find(element => element.type === "forGroup");
+    if (loop?.type !== "forGroup") throw Error("expected a new authored loop");
+    expect(named("A").parentGroupId).toBe(loop.id);
+    useCadUiStore.setState({ selectedElementId: loop.id, selectedElementIds: [loop.id] });
+    commands.toggleSelectedForGroupGenerated.run();
+    expect(current().elements.find(element => element.id === loop.id)).toMatchObject({ showGenerated: !loop.showGenerated });
+  });
+
+  it("indents, outdents, and reorders an authored point", () => {
+    const { current, named, select } = setup(["group G {", "  " + a, "}", b]);
+    select("B");
+    commands.indentSelectedElements.run();
+    expect(named("B").parentGroupId).toBe(named("G").id);
+    select("B");
+    commands.outdentSelectedElements.run();
+    expect(named("B").parentGroupId).toBeUndefined();
+    select("B");
+    commands.moveElementToInsertionIndex.run({ elementId: named("B").id, insertionIndex: 0 });
+    expect(current().elements.map(element => element.name)).toEqual(["B", "G", "A"]);
+    const plain = setup([a, b]);
+    plain.select("A");
+    commands.moveSelectedElementDown.run(undefined);
+    expect(plain.current().elements.map(element => element.name)).toEqual(["B", "A"]);
+  });
+
+  it("renames and changes activity for ordinary Canvas targets through the shared registry", () => {
+    const { named, select } = setup([a, b]);
+    select("A");
+    expect(commands.renameSelectedElement.run(undefined)).toBe(true);
+    expect(useCadUiStore.getState().renameElementPromptTargetId).toBe(named("A").id);
+    commands.cycleElementActivity.run({ elementId: named("A").id });
+    expect(named("A").activity).toBe("hidden");
+    commands.setElementActivity.run({ elementId: named("A").id, activity: "visible" });
+    expect(named("A").activity).toBe("visible");
+    for (const [id, activity] of [
+      ["setSelectedElementsHidden", "hidden"], ["setSelectedElementsDisabled", "disabled"],
+      ["setSelectedElementsVisible", "visible"]
+    ] as const) {
+      select("A", "B");
+      commands[id].run();
+      expect([named("A").activity, named("B").activity], id).toEqual([activity, activity]);
+    }
+  });
+
+  it("adds and removes an intermediate point on an ordinary selected Bezier", () => {
+    const { named, select } = setup([
+      a, b, "point Mid = coordinate(x: 8, y: 6)",
+      "curve Curve = bezier(start: A, end: B, startAngle: 0, startLength: 1, endAngle: 180, endLength: 1)"
+    ]);
+    select("Curve");
+    commands.addBezierIntermediatePoint.run();
+    expect(named("Curve")).toMatchObject({ intermediatePoints: [expect.anything()] });
+    select("Curve");
+    commands.deleteBezierIntermediatePoint.run(undefined);
+    expect(named("Curve")).toMatchObject({ intermediatePoints: [] });
+  });
+
+  it("inserts a path reverse, duplicates an authored point, and removes an ordinary selection", () => {
+    const { current, named, select } = setup(["line AB = segment(start: (1, 2), end: (3, 4))", a, b]);
+    select("AB");
+    const reversed = commands.reverseSelectedPath.run();
+    expect(reversed, useCadUiStore.getState().commandErrorMessage ?? undefined).toBe(true);
+    expect(current().sourceText).toContain("reverse AB(");
+    select("B");
+    const count = current().elements.length;
+    commands.duplicateSelectedElement.run();
+    expect(current().elements).toHaveLength(count + 1);
+    select("A");
+    const id = named("A").id;
+    commands.deleteSelectedElement.run();
+    expect(current().elements.some(element => element.id === id)).toBe(false);
+  });
 });

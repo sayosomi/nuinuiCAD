@@ -1461,6 +1461,18 @@ const publishCanvasObservation = (
   snapshot
 });
 
+const publishSingleNativeDefinitionSelection = async (
+  panel: TestPanel, document: TestDocument, runtimeElementId: string, generation = 1
+): Promise<void> => {
+  const handle = messageHandlerFor(panel);
+  if (!panel.incarnationId) await handle({ type: "webviewReady" });
+  await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+  await publishCanvasObservation(panel, {
+    ...canvasObservationSnapshotFor(document.version), selectedElementIds: [runtimeElementId],
+    nativeSelection: { generation, count: 1, containsGenerated: false }
+  });
+};
+
 const publishCanvasTheme = (
   panel: TestPanel,
   documentVersion: number,
@@ -3052,6 +3064,9 @@ describe("VS Code production document lifecycle", () => {
     { name: "#2086 no-selection shortcut", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, emptyCopyProbe: true, expected: ["Straight"] },
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
     { name: "#2161 multiple Canvas selections", multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#2161 multiple imported Canvas selections", multiCopyProbe: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#2161 identity-only multi selection (graph before Rust)", multiCopyProbe: true, imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#2161 identity-only multi selection (Rust before graph)", multiCopyProbe: true, imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated local", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated identity-only (graph before Rust)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1797 generated identity-only (Rust before graph)", imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -3224,6 +3239,8 @@ describe("VS Code production document lifecycle", () => {
       let holdOverlapFocusLost = false;
       const heldDefinitionRequests: ExtensionToVscodeMessage[] = [];
       let heldGraphReplacementMessages: ExtensionToVscodeMessage[] | undefined;
+      let holdReplacementObservation = false;
+      let heldReplacementObservation: Extract<VscodeToExtensionMessage, { type: "canvasObservationPublication" }> | undefined;
       let holdOrdinaryDefinitionResponse = false;
       let heldOrdinaryDefinitionResponse: Extract<VscodeToExtensionMessage, { type: "canvasSourceDefinitionResult" }> | undefined;
       const postToView = (message: ExtensionToVscodeMessage) => {
@@ -3265,6 +3282,10 @@ describe("VS Code production document lifecycle", () => {
       const api: VscodeWebviewApi = {
         postMessage: message => {
           toHost.push(message);
+          if (holdReplacementObservation && message.type === "canvasObservationPublication" && message.snapshot) {
+            heldReplacementObservation = message;
+            return;
+          }
           if (holdOrdinaryDefinitionResponse && message.type === "canvasSourceDefinitionResult") {
             heldOrdinaryDefinitionResponse = message;
             return;
@@ -3432,14 +3453,17 @@ describe("VS Code production document lifecycle", () => {
         });
         const notices = () => mocks.showErrorMessage.mock.calls.length;
         const args = { canvasCopyShortcut: true };
+        const eligibleIndex = useCadUiStore.getState().generatedCanvasSelectionEligibility;
+        const lastMixed = imported ? [20, 45] as const : [20, 5] as const;
         for (const [first, last] of [
-          [[5, -20], [5, -30]], [[10, 5], [30, 5]], [[5, -20], [20, 5]]
+          [[5, -20], [5, -30]], [[10, 5], [30, 5]], [[5, -20], lastMixed]
         ] as const) {
           await click(...first);
           await click(...last, true);
           await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
           expect(latestContextValueFor("nuinuiCAD.canvasCanExplainEmptyCopy")).toBe(false);
           const noticeCount = notices();
+          const startQueries = selectedQuery.mock.calls.length;
           await invoke(args);
           await vi.waitFor(() => expect(notices()).toBe(noticeCount + 1));
           expect(mocks.showErrorMessage.mock.calls.at(-1)).toEqual([notice]);
@@ -3463,10 +3487,11 @@ describe("VS Code production document lifecycle", () => {
           expect(mocks.showTextDocument.mock.calls).toHaveLength(shows);
           expect(toView.filter(m => m.type === "canvasReferenceCopyOpen")).toHaveLength(0);
           expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+          expect(selectedQuery.mock.calls.length).toBe(startQueries);
         }
 
         // An old menu or a held renderer response must not be accepted as a new attempt.
-        const cursor = pointer(20, 5);
+        const cursor = pointer(...lastMixed);
         fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
         const oldMenu = JSON.parse(viewport.dataset.vscodeContext!);
         holdRefusalCheck = true;
@@ -3510,6 +3535,27 @@ describe("VS Code production document lifecycle", () => {
         expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(requestCount);
         expect(mocks.showTextDocument.mock.calls).toHaveLength(oldShowCount);
         expect(editor.selection).toBe(previousCaret);
+        // Selection invalidation reaches the Host before the replacement observation.
+        holdReplacementObservation = true;
+        await click(5, -20);
+        expect(heldReplacementObservation).toBeDefined();
+        const requestCountWithoutObservation = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
+        await act(async () => { await f12(); await Promise.all([...pending]); });
+        expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(requestCountWithoutObservation);
+        holdOrdinaryDefinitionResponse = true;
+        await act(async () => {
+          postToView({ type: "canvasSourceDefinitionRequest", requestId: 2161 });
+        });
+        await vi.waitFor(() => expect(heldOrdinaryDefinitionResponse).toMatchObject({
+          requestId: 2161, runtimeElementId: null, range: null
+        }));
+        holdOrdinaryDefinitionResponse = false;
+        holdReplacementObservation = false;
+        await act(async () => { await handle(heldReplacementObservation!); await Promise.all([...pending]); });
+        expect(editor.selection).toBe(previousCaret);
+        expect(mocks.showTextDocument.mock.calls).toHaveLength(oldShowCount);
+        expect(counts()).toEqual(beforeCopy);
+        expect(useCadUiStore.getState().generatedCanvasSelectionEligibility).toBe(eligibleIndex);
         expect(errors).toEqual([]);
         return;
       }
@@ -13944,6 +13990,7 @@ describe("VS Code production document lifecycle", () => {
     await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
 
     const sourceDefinitionStart = h3Source.indexOf("Guide");
+    await publishSingleNativeDefinitionSelection(panel, document, "guide-runtime");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const sourceDefinitionRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -16123,6 +16170,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     mocks.activeTextEditor = editorA;
     mocks.visibleTextEditors = [editorA, editorB];
     mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
+    await publishSingleNativeDefinitionSelection(panelA, documentA, "point-a");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panelA.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -16172,6 +16220,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     mocks.openTextDocument.mockResolvedValue(targetDocument);
     mocks.showTextDocument.mockResolvedValue(targetEditor);
 
+    await publishSingleNativeDefinitionSelection(panel, rootDocument, "dependency-runtime");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -16188,9 +16237,10 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     expect(mocks.showTextDocument).toHaveBeenCalledWith(targetDocument, expect.objectContaining({
       viewColumn: targetEditor.viewColumn,
       preserveFocus: false,
-      preview: false,
-      selection: expect.objectContaining({ start: targetStart, end: targetStart })
+      preview: false
     }));
+    expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
+    expect(targetEditor.selection.active).toMatchObject(targetStart);
     expect(mocks.showTextDocument.mock.calls[0]?.[1].viewColumn).not.toBe(rootEditor.viewColumn);
     expect(mocks.executeCommand).toHaveBeenCalledWith("editor.unfold");
     expect(targetEditor.revealRange).toHaveBeenCalledWith(
@@ -16230,6 +16280,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     mocks.openTextDocument.mockResolvedValue(targetDocument);
     mocks.showTextDocument.mockResolvedValue(targetEditor);
 
+    await publishSingleNativeDefinitionSelection(panel, rootDocument, "dependency-runtime");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -16246,9 +16297,10 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     expect(mocks.showTextDocument).toHaveBeenCalledWith(targetDocument, expect.objectContaining({
       viewColumn: rootEditor.viewColumn,
       preserveFocus: false,
-      preview: false,
-      selection: expect.objectContaining({ start: targetStart, end: targetStart })
+      preview: false
     }));
+    expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
+    expect(targetEditor.selection.active).toMatchObject(targetStart);
     expect(mocks.executeCommand).toHaveBeenCalledWith("editor.unfold");
     expect(targetEditor.revealRange).toHaveBeenCalledWith(
       expect.objectContaining({ start: targetStart, end: targetDocument.positionAt(targetFrom + "Dependency".length) }),
@@ -16336,6 +16388,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       mocks.activeTabInput = canvasInput;
       panel.active = true;
       emitTabsChange();
+      await publishSingleNativeDefinitionSelection(panel, root, "destination");
       commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
       const request = [...panel.webview.postMessage.mock.calls].reverse().find(([m]) => m?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
       const navigation = messageHandlerFor(panel)({
@@ -16371,12 +16424,8 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     expect(tabCount()).toBe(beforeTargetTabs + (exact ? 0 : 1));
     const start = target.positionAt(range.from);
     expect(mocks.showTextDocument).toHaveBeenLastCalledWith(target, expect.objectContaining({ preserveFocus: false, preview: false }));
-    if (exact && !visible) {
-      expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
-      expect(targetEditor.selection.active).toMatchObject(start);
-    } else {
-      expect(mocks.showTextDocument.mock.lastCall?.[1]).toHaveProperty("selection", expect.objectContaining({ start, end: start }));
-    }
+    expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
+    expect(targetEditor.selection.active).toMatchObject(start);
     expect(targetEditor.revealRange).toHaveBeenLastCalledWith(expect.objectContaining({
       start, end: target.positionAt(range.to)
     }), 1);
@@ -16424,7 +16473,8 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       mocks.executeCommand.mockImplementation((...args) => args[0] === "editor.unfold" && !completeUnfold
         ? new Promise<void>(resolve => { completeUnfold = resolve; })
         : execute?.(...args));
-      const navigate = (name: "Old" | "New") => {
+      const navigate = async (name: "Old" | "New") => {
+        await publishSingleNativeDefinitionSelection(panel, doc, name, name === "Old" ? 1 : 2);
         commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
         const request = [...panel.webview.postMessage.mock.calls].reverse().find(([m]) => m?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
         const from = source.indexOf(name);
@@ -16434,6 +16484,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
         });
       };
       const old = navigate("Old");
+      await vi.waitFor(() => expect(completions).toHaveLength(1));
       const latest = navigate("New");
       await vi.waitFor(() => expect(completions).toHaveLength(2));
       completions[1]!();
@@ -16476,6 +16527,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
     const handler = messageHandlerFor(panel);
+    await publishSingleNativeDefinitionSelection(panel, document, "webview-local-runtime");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panel.webview.postMessage.mock.calls.find(([message]) => message?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
     const range = { from: source.indexOf("Root"), to: source.indexOf("Root") + "Root".length };
@@ -16493,13 +16545,9 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       document,
       "webview-local-runtime"
     );
-    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({
-      preserveFocus: false,
-      selection: expect.objectContaining({
-        start: document.positionAt(range.from),
-        end: document.positionAt(range.from)
-      })
-    }));
+    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({ preserveFocus: false }));
+    expect(mocks.showTextDocument.mock.lastCall?.[1]).not.toHaveProperty("selection");
+    expect(editor.selection.active).toMatchObject(document.positionAt(range.from));
   });
 
   it("does not use a Webview range when the host owns the request without a target", async () => {
@@ -16515,6 +16563,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const panel = openPanelFor(editor);
     const requestRange = { from: source.indexOf("Root"), to: source.indexOf("Root") + "Root".length };
 
+    await publishSingleNativeDefinitionSelection(panel, document, "graph-owned-runtime");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panel.webview.postMessage.mock.calls.find(([message]) => message?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
 
@@ -16567,6 +16616,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     mocks.openTextDocument.mockResolvedValue(document);
     mocks.showTextDocument.mockResolvedValue(editor);
 
+    await publishSingleNativeDefinitionSelection(panel, document, graphRuntimeId);
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -16626,6 +16676,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       return editor;
     });
     const before = editor.selection;
+    await publishSingleNativeDefinitionSelection(panel, document, "imported-runtime");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panel.webview.postMessage.mock.calls.map(([message]) => message)
       .find((message) => message?.type === "canvasSourceDefinitionRequest") as { requestId: number };
@@ -16703,6 +16754,8 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
         return id;
       };
       const invoke = async (runtimeElementId: string) => {
+        const state = await settled();
+        await publishSingleNativeDefinitionSelection(panel!, doc, runtimeElementId, state.graph.revision);
         await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
         const request = panel!.webview.postMessage.mock.calls.map(([message]) => message)
           .findLast(message => message.type === "canvasSourceDefinitionRequest");
@@ -16776,6 +16829,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
 
+    await publishSingleNativeDefinitionSelection(panel, document, "point-a", document.version);
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const sourceRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -16790,6 +16844,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     expect(mocks.showTextDocument).not.toHaveBeenCalled();
     expect(editor.selection.active).toEqual(initialActive);
 
+    await publishSingleNativeDefinitionSelection(panel, document, "point-a", document.version);
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const noTargetRequest = panel.webview.postMessage.mock.calls
       .map(([message]) => message)
@@ -16876,7 +16931,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     await historyRequest;
   });
 
-  it("establishes the main-thread Rename caret through showTextDocument for named Canvas navigation", async () => {
+  it("establishes the Rename caret only after a current native Canvas handoff", async () => {
     const source = [
       "nui 1",
       "point A = coordinate(",
@@ -16902,18 +16957,16 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     await messageHandlerFor(panel)({ type: "webviewReady" });
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1 });
 
+    await publishSingleNativeDefinitionSelection(panel, document, "line-baseline");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panel.webview.postMessage.mock.calls.find(([message]) => message?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
     expect(request).toBeDefined();
 
-    let mainThreadPosition: MockPosition | null = null;
     mocks.showTextDocument.mockImplementation(async (
       _document: TestDocument,
       options: { selection?: { start: MockPosition; end: MockPosition } }
     ) => {
-      const selection = options.selection;
-      expect(selection).toBeDefined();
-      mainThreadPosition = selection!.end;
+      expect(options).not.toHaveProperty("selection");
       panel.active = false;
       mocks.activeTextEditor = editor;
       return editor;
@@ -16929,10 +16982,8 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       range: { from: identifierFrom, to: identifierTo }
     });
 
-    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({
-      preserveFocus: false,
-      selection: expect.objectContaining({ start: identifierStart, end: identifierStart })
-    }));
+    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({ preserveFocus: false }));
+    const mainThreadPosition = editor.selection.active;
     expect(mocks.activeTextEditor).toBe(editor);
     expect(panel.active).toBe(false);
     expect(mainThreadPosition).toEqual(identifierStart);
@@ -16980,18 +17031,16 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
 
+    await publishSingleNativeDefinitionSelection(panel, document, "point-unnamed");
     commandHandlerFor("nuinuiCAD.goToSourceDefinition")?.();
     const request = panel.webview.postMessage.mock.calls.find(([message]) => message?.type === "canvasSourceDefinitionRequest")?.[0] as { requestId: number };
     expect(request).toBeDefined();
 
-    let mainThreadPosition: MockPosition | null = null;
     mocks.showTextDocument.mockImplementation(async (
       _document: TestDocument,
       options: { selection?: { start: MockPosition; end: MockPosition } }
     ) => {
-      const selection = options.selection;
-      expect(selection).toBeDefined();
-      mainThreadPosition = selection!.end;
+      expect(options).not.toHaveProperty("selection");
       return editor;
     });
     await messageHandlerFor(panel)({
@@ -17003,9 +17052,8 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
 
     const keywordStart = document.positionAt(source.indexOf("point"));
     const keywordEnd = document.positionAt(source.indexOf("point") + "point".length);
-    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({
-      selection: expect.objectContaining({ start: keywordStart, end: keywordStart })
-    }));
+    expect(mocks.showTextDocument).toHaveBeenCalledWith(document, expect.objectContaining({ preserveFocus: false }));
+    const mainThreadPosition = editor.selection.active;
     expect(mainThreadPosition).toEqual(keywordStart);
     const renameProvider = mocks.renameRegistrations[0]!.provider as {
       prepareRename: (document: TestDocument, position: { line: number; character: number }) => unknown;
@@ -20577,4 +20625,30 @@ it("#1624 measures native Source/Canvas work separately from explicit conversion
       await rm(folder, { recursive: true, force: true });
     }
   }
+});
+
+
+it("#2161 classifies every native and hidden command registration", async () => {
+  const inventory = {
+    "Canvas mutation": "inlineModuleInstance extractModule convertPointToXYOffset convertPointToAngleDistanceOffset duplicateAsSnapshot",
+    "Single proof": "copyCanvasReference goToSourceDefinition",
+    "Selection": "clearCanvasSelection selectParentGroup selectInstance",
+    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber",
+    "Open/find": "openCanvas findUnusedItems",
+    "Output": "openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
+    "Canvas history/view/create": "canvasUndo canvasRedo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
+    "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
+  };
+  const manifestIds = Object.values(inventory).flatMap(ids => ids.split(" ").map(id => "nuinuiCAD." + id));
+  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
+    .map(id => "nuinuiCAD." + id);
+  const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
+    contributes: { commands: Array<{ command: string }> };
+  };
+  expect(manifestIds).toHaveLength(59);
+  expect(new Set(manifestIds).size).toBe(59);
+  expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
+  setup(false);
+  const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));
+  expect(registered.sort()).toEqual([...manifestIds, ...hiddenIds].sort());
 });

@@ -21,6 +21,7 @@ import {
 import { completionStatus } from "@codemirror/autocomplete";
 import { forceLinting, setDiagnostics } from "@codemirror/lint";
 import { dispatchCommand } from "../commands/commands";
+import type { CommandContext } from "../commands/commandTypes";
 import {
   bindingMatchesEvent,
   crossFocusShortcutBindings,
@@ -53,7 +54,7 @@ import {
   type SourceEditorViewportSnapshot
 } from "./sourceEditorViewportStability";
 import { lineSplicesToSourceTextChanges } from "./lineSpliceChanges";
-import { registerSourceEditSession, type FlushReason, type SourceEditFlushResult } from "./sourceEditSession";
+import { registerSourceEditSession, type FlushReason, type SourceEditFlushResult, type FoldedSourceMove } from "./sourceEditSession";
 import {
   beginSourceComposition,
   createSourceUpdateProtocol,
@@ -228,6 +229,7 @@ export class SourceEditorController implements SourceEditorHandle {
   private readonly uiStore: UiStore;
   private readonly unsubscribeUi: () => void;
   private readonly unregisterSession: () => void;
+  private readonly foldedSourceMoveContexts = new WeakMap<object, FoldedSourceMove>();
   private readonly historyCompartment = new Compartment();
   private readonly sourceEditorShortcutCompartment = new Compartment();
   private readonly options: SourceEditorControllerOptions;
@@ -431,7 +433,12 @@ export class SourceEditorController implements SourceEditorHandle {
       isComposing: () => this.protocol.composing,
       flush: (reason) => this.flush(reason),
       stepValue: (direction) => this.stepSourceValue(direction),
-      startPickFromSelection: () => this.startPickFromSelection()
+      startPickFromSelection: () => this.startPickFromSelection(),
+      consumeFoldedSourceMove: (context, direction) => {
+        const proof = this.foldedSourceMoveContexts.get(context);
+        this.foldedSourceMoveContexts.delete(context);
+        return proof?.direction === direction ? proof : undefined;
+      }
     });
     this.unsubscribe = store.subscribe((next, previous) => {
       if (next.sourceRevision === previous.sourceRevision) return;
@@ -1600,7 +1607,7 @@ export class SourceEditorController implements SourceEditorHandle {
     commandId: "moveSelectedElementUp" | "moveSelectedElementDown"
   ) {
     const foldedTargetForCurrentRow = () => {
-      if (this.destroyed || this.protocol.composing || view.compositionStarted ||
+      if (this.destroyed || !view.hasFocus || this.protocol.composing || view.compositionStarted ||
           view.state.selection.ranges.length !== 1) return null;
       const ui = this.uiStore.getState();
       if (pickModeIsActive(ui)) return null;
@@ -1615,14 +1622,19 @@ export class SourceEditorController implements SourceEditorHandle {
     if (target?.elementId !== initialTarget.elementId || docText !== sourceText ||
         view.state.doc.toString() !== sourceText) return true;
     const head = view.state.selection.main.head;
-    dispatchCommand(commandId, {
-      foldedSourceMove: {
-        elementId: target.elementId, sourceRevision, sourceText,
-        isCurrent: () => this.store.getState().sourceRevision === sourceRevision &&
-          view.state.selection.main.head === head && view.state.doc.toString() === sourceText &&
-          foldedTargetForCurrentRow()?.elementId === target.elementId
-      }
+    const context: CommandContext = {};
+    this.foldedSourceMoveContexts.set(context, {
+      direction: commandId === "moveSelectedElementUp" ? -1 : 1,
+      elementId: target.elementId, sourceRevision, sourceText,
+      isCurrent: () => this.store.getState().sourceRevision === sourceRevision &&
+        view.state.selection.main.head === head && view.state.doc.toString() === sourceText &&
+        foldedTargetForCurrentRow()?.elementId === target.elementId
     });
+    try {
+      dispatchCommand(commandId, context);
+    } finally {
+      this.foldedSourceMoveContexts.delete(context);
+    }
     // Once the folded move owns the gesture, a rejected proof must not fall
     // through to CodeMirror's line-only move and split the folded block.
     return true;

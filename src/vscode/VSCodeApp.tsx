@@ -2809,7 +2809,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         if (expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
             drawingCanvasRef.current?.hasProvisionalOverlap?.() ||
             (generatedGeneration !== undefined ? !generatedProof :
-              message.selectionGeneration !== undefined && message.selectionGeneration !== nativeSelectionGenerationRef.current)) {
+              message.selectionGeneration !== nativeSelectionGenerationRef.current)) {
           api.postMessage({
             type: "canvasSourceDefinitionResult",
             ...generatedHandoff,
@@ -2821,7 +2821,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           return;
         }
         if (generatedGeneration === undefined && (!singleOrdinary ||
-            (message.selectedRuntimeElementId !== undefined && message.selectedRuntimeElementId !== currentSelection.selectedElementId))) {
+            (!message.selectedRuntimeElementId || message.selectedRuntimeElementId !== currentSelection.selectedElementId))) {
           api.postMessage({
             type: "canvasSourceDefinitionResult", requestId: message.requestId,
             documentVersion: expectedDocumentVersion, runtimeElementId: null, range: null

@@ -249,13 +249,6 @@ export type CommandContext = {
     canvasLayerPresentation?: CanvasLayerPresentation;
   };
   selectionMode?: "replace" | "add" | "toggle" | "range";
-  /** Proof from the editor that still owns a current folded Source row. */
-  foldedSourceMove?: {
-    elementId: ElementId;
-    sourceRevision: number;
-    sourceText: string;
-    isCurrent: () => boolean;
-  };
   dx?: number;
   dy?: number;
   angleLocked?: boolean;

@@ -203,7 +203,9 @@ const postApplyCanvasLifecycleFixtureFor = () => {
   editor.document.getText = () => currentSource;
   const first = initial.compiled.document?.elements.find((element) => element.name === "First");
   if (!first) throw new Error("expected a concrete Module instance fixture");
-  let currentObservation = observationFor({
+  let currentObservation: ReturnType<typeof observationFor> & {
+    nativeSelection?: { generation: number; count: number; containsGenerated: boolean };
+  } = observationFor({
     selectedElementIds: [first.id],
     selectedElementSources: selectedElementSourcesForCanvasObservation(
       [first.id],
@@ -271,6 +273,12 @@ const postApplyCanvasLifecycleFixtureFor = () => {
     feature,
     navigate,
     setActiveEndpoint: (next: ExtractModuleCanvasEndpoint | null) => { activeEndpoint = next; },
+    setNativeSelection: (generation: number, containsGenerated = false) => {
+      currentObservation = { ...currentObservation, nativeSelection: {
+        generation, count: containsGenerated ? 2 : 1, containsGenerated
+      } };
+      feature.handleCanvasObservationPublication(editor.document as never);
+    },
     setAuthoritativeReady: (next: boolean) => { authoritativeReady = next; },
     setDropEndpointAfterApply: (next: boolean) => { dropEndpointAfterApply = next; },
     setNavigationResult: (next: CanvasNavigationHandoffResult) => { navigationResult = next; },
@@ -1059,6 +1067,39 @@ describe("VS Code Extract Module command feature", () => {
     expect(latestContextValueFor("nuinuiCAD.extractModuleSourceTarget")).toBe(true);
     expect(latestContextValueFor("nuinuiCAD.extractModuleCanvasTarget")).toBe(false);
     feature.dispose();
+  });
+
+  it("#2161 refuses Extract with hidden generated members and retires naming on same-target reselection", async () => {
+    const fixture = postApplyCanvasLifecycleFixtureFor();
+    const before = fixture.currentSource();
+    try {
+      fixture.setNativeSelection(1, true);
+      await mocks.commandHandler?.();
+      await flushCommand();
+      expect(mocks.showInputBox).not.toHaveBeenCalled();
+      expect(fixture.apply).not.toHaveBeenCalled();
+
+      fixture.setNativeSelection(2);
+      let release!: (value: { label: string }) => void;
+      mocks.showQuickPick.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+      const attempt = mocks.commandHandler?.();
+      await flushCommand();
+      expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+      fixture.setNativeSelection(3, true);
+      fixture.setNativeSelection(4); // Same authored projection; different selection authority.
+      release({ label: "Use module name: PartModule" });
+      await attempt;
+      await flushCommand();
+      expect(fixture.apply).not.toHaveBeenCalled();
+      expect(fixture.currentSource()).toBe(before);
+
+      await mocks.commandHandler?.();
+      await flushCommand();
+      expect(fixture.apply).toHaveBeenCalledTimes(1);
+      expect(fixture.currentSource()).not.toBe(before);
+    } finally {
+      fixture.feature.dispose();
+    }
   });
 
   it("retains post-apply navigation while Canvas is unavailable and delivers once on view-state reentry", async () => {

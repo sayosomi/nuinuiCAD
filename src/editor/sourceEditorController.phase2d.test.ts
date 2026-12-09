@@ -24,7 +24,7 @@ vi.mock("../commands/commands", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commands/commands")>()),
   dispatchCommand: vi.fn()
 }));
-import { dispatchCommand } from "../commands/commands";
+import { commands, dispatchCommand } from "../commands/commands";
 
 type ControllerInternals = {
   view: {
@@ -517,27 +517,46 @@ describe("SourceEditorController structural shortcuts", () => {
     ].join("\n"), "test");
     const group = useCadDocumentStore.getState().elements.find((element) => element.name === "G")!;
     useCadUiStore.getState().setGroupFold(group.id, { expanded: false });
-    const { controller, content } = buildController();
+    const parent = document.body.appendChild(document.createElement("div"));
+    const controller = new SourceEditorController(parent);
+    const content = parent.querySelector<HTMLElement>(".cm-content")!;
     const internals = controller as unknown as ControllerInternals;
+    content.focus();
+    expect(document.activeElement).toBe(content);
+
+    const { elements } = useCadDocumentStore.getState();
+    const extra = { ...elements[0]!, id: "read-only-runtime" };
+    const presentation = [...elements, extra];
+    const ui = useCadUiStore.getState();
+    ui.setCanvasSelectionEligibility(presentation, new Set(presentation.map(element => element.id)), new Set([extra.id]));
+    ui.applySelection(presentation, {
+      selectedElementId: elements[0]!.id, selectedElementIds: [elements[0]!.id, extra.id],
+      selectionAnchorElementId: elements[0]!.id
+    });
+    const directMove = commands.moveSelectedElementUp;
+    expect(directMove.run()).toBe(false);
     const closingBrace = internals.view.state.doc.line(5);
     internals.view.dispatch({ selection: { anchor: closingBrace.from } });
-
+    expect(internals.view.state.selection.main.head).toBe(closingBrace.from);
+    expect(useCadUiStore.getState().groupFoldById.get(group.id)?.expanded).toBe(false);
+    vi.mocked(dispatchCommand).mockImplementationOnce((id, context) => commands[id].run(context));
     fireEvent.keyDown(content, { key: "ArrowUp", altKey: true });
-    fireEvent.keyDown(content, { key: "ArrowDown", altKey: true });
-
-    const source = useCadDocumentStore.getState();
-    for (const id of ["moveSelectedElementUp", "moveSelectedElementDown"] as const) {
-      expect(dispatchCommand).toHaveBeenCalledWith(id, {
-        foldedSourceMove: { elementId: group.id, sourceRevision: source.sourceRevision, sourceText: source.sourceText,
-          isCurrent: expect.any(Function) }
-      });
-      const proof = vi.mocked(dispatchCommand).mock.calls.find(([called]) => called === id)?.[1]?.foldedSourceMove;
-      expect(proof?.isCurrent()).toBe(true);
-    }
-    const proof = vi.mocked(dispatchCommand).mock.calls.find(([called]) => called === "moveSelectedElementUp")?.[1]?.foldedSourceMove;
-    internals.view.dispatch({ selection: { anchor: 0 } });
-    expect(proof?.isCurrent()).toBe(false);
+    expect(dispatchedCommandIds()).toContain("moveSelectedElementUp");
+    expect(useCadDocumentStore.getState().elements.map(element => element.name)).toEqual(["G", "Child", "Before", "After"]);
+    const prior = vi.mocked(dispatchCommand).mock.calls.find(([called]) => called === "moveSelectedElementUp")?.[1];
+    expect(prior).toBeDefined();
+    // That same context did not survive the Source gesture.
+    const applied = useCadDocumentStore.getState().sourceText;
+    const currentUi = useCadUiStore.getState();
+    currentUi.setCanvasSelectionEligibility(presentation, new Set(presentation.map(element => element.id)), new Set([extra.id]));
+    currentUi.applySelection(presentation, {
+      selectedElementId: elements[0]!.id, selectedElementIds: [elements[0]!.id, extra.id],
+      selectionAnchorElementId: elements[0]!.id
+    });
+    expect(commands.moveSelectedElementDown.run(prior)).toBe(false);
+    expect(useCadDocumentStore.getState().sourceText).toBe(applied);
     controller.destroy();
+    parent.remove();
   });
 
   it("leaves Option+Arrow to CodeMirror when the current row is not folded", () => {
