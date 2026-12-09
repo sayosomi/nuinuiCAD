@@ -247,18 +247,20 @@ export const registerVscodeShowEvaluationResultFeature = ({
     }
     if (target.kind === "drawableNumericLiteral") {
       const rows = readDslDrawableNumericLiteralInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
-      return rows?.length ? setItems(rows.map(row => resultItemFor(row.value, row.expression)), true) : setReason(text.noValue);
+      const selected = rows?.[0];
+      return selected ? setItems([resultItemFor(selected.value, selected.expression)], true) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumeric") {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
-      return rows?.length ? setItems(rows.map(row => resultItemFor(row.value, row.expression)), true) : setReason(text.noValue);
+      const selected = rows?.[0];
+      return selected ? setItems([resultItemFor(selected.value, selected.expression)], true) : setReason(text.noValue);
     }
     const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
     if (selector) {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, value);
-      if (!rows?.length) return setReason(text.noValue);
-      return setItems(rows.map(row => resultItemFor(row.value, row.expression)), true);
+      const selected = rows?.[0];
+      return selected ? setItems([resultItemFor(selected.value, selected.expression)], true) : setReason(text.noValue);
     }
     return setItems([resultItemFor(value, target.value.expression)], true);
   });
