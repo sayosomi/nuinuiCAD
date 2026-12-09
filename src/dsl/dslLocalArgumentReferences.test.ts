@@ -244,7 +244,7 @@ describe("#1677 typed construction scopes", () => {
 });
 
 describe("#1677 knot scopes", () => {
-  const knots = "intermediates: [knot(point: (25, 10), angle: 0, incoming: 4, outgoing: .incoming), " +
+  const knots = "intermediates: [knot(point: (25, 10), angle: 12, incoming: .angle / 3, outgoing: .incoming), " +
     "knot(point: (75, 10), angle: 0, incoming: 8, outgoing: .incoming)]";
   it.each([
     (args: string) => receiver(args),
@@ -266,12 +266,13 @@ describe("#1677 knot scopes", () => {
       expect(curve).toBeDefined();
       return curve?.segments.map(segment => [segment.control1.x, segment.control1.y, segment.control2.x, segment.control2.y]);
     };
-    const control = make(knots.replace("outgoing: .incoming", "outgoing: 4").replace("outgoing: .incoming", "outgoing: 8"));
+    const control = make("intermediates: [knot(point: (25, 10), angle: 12, incoming: 4, outgoing: 4), " +
+      "knot(point: (75, 10), angle: 0, incoming: 8, outgoing: 8)]");
     expect(project(make(knots))).toEqual(project(control));
   });
   it("rejects access to an outside Bezier argument and to a later knot argument", () => {
     expect(compile(receiver("startLength: 4, " + knots.replace(".incoming", ".startLength"))).status).toBe("fatal");
-    expect(compile(receiver(knots.replace("incoming: 4, outgoing: .incoming", "outgoing: .incoming, incoming: 4"))).status).toBe("fatal");
+    expect(compile(receiver(knots.replace("incoming: .angle / 3, outgoing: .incoming", "outgoing: .incoming, incoming: .angle / 3"))).status).toBe("fatal");
   });
 });
 
@@ -346,8 +347,12 @@ it.each([
 ])("#1677 does not offer an exclusive earlier slot: %s", line => {
   const source = "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 10, y: 0)\n" +
     "line Edge = segment(start: A, end: B)\n" + line;
-  expect(createNuiLanguageSession(source).completion(source.lastIndexOf(".d") + 2)?.candidates.map(c => c.label)
-    ?? []).not.toContain("distance");
+  const incoming = source.lastIndexOf(".d") + 1;
+  expect(createNuiLanguageSession(source).completion(incoming + 1)).toMatchObject({
+    context: { kind: "keyword", candidateKind: "literal", options: [] },
+    replacementRange: { from: incoming, to: incoming + 1 },
+    candidates: []
+  });
 });
 
 it("#1677 resolves same-spelled point and line offset against different signatures", () => {
@@ -360,8 +365,23 @@ it("#1677 resolves same-spelled point and line offset against different signatur
   expect(session.definition(first + 2)).toEqual({
     referenceRange: { from: first + 1, to: first + 3 }, declarationRange: { from: key, to: key + 2 }
   });
-  expect(session.completion(last + 2)?.candidates.map(c => c.label) ?? []).not.toContain("dx");
+  expect(session.completion(last + 2)).toMatchObject({
+    context: { kind: "keyword", candidateKind: "literal", options: [] },
+    replacementRange: { from: last + 1, to: last + 3 },
+    candidates: []
+  });
   expect(session.definition(last + 2)).toBeNull();
+});
+
+it("#1677 does not create a local completion context in an out-of-scope scalar call", () => {
+  const source = "nui 1\nconst d: number = 12\nconst Value: number = abs(.d)";
+  const from = source.lastIndexOf(".d") + 1;
+  const session = createNuiLanguageSession(source);
+  expect(session.completion(from + 1)).not.toMatchObject({
+    context: { kind: "keyword", candidateKind: "literal" },
+    replacementRange: { from, to: from + 1 }
+  });
+  expect(session.definition(from + 1)).toBeNull();
 });
 
 it("#1677 keeps two knot definition targets and their exact Source spans separate", () => {
