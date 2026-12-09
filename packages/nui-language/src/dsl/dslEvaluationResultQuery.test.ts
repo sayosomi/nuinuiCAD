@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
-import { queryDslEvaluationResult, readDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -272,4 +272,38 @@ it("#2149 does not admit generated or collection geometry arguments", () => {
   const version = doc.bindingVersions!.versionsById.get(owner!.owner.versionId);
   expect(version?.kind === "declare" && version.initializer?.type?.kind).toBe("number");
   expect(queryDslEvaluationResult(doc, { line: 3, character: lines[3]!.indexOf("distance") })).toBeNull();
+});
+
+it("#2148 finds the selected authored typed coordinate subtree without using normalized spelling", () => {
+  const point = "  point P = coordinate(x: n + 3, y: n * 4)";
+  const source = ["nui 1", "const n: number = 2", "group G {", point, "}"].join("\n");
+  const doc = compiled(source);
+  const caret = (character: number) => queryDslDrawableNumericEvaluationResult(doc, { line: 3, character });
+  const x = point.indexOf("n + 3");
+  const y = point.indexOf("n * 4");
+  const index = doc.statements.findIndex(statement => statement.name === "P");
+  const elementId = doc.statementMap!.elementIdByStatementIndex.get(index);
+  expect(elementId).toBeDefined();
+  expect(doc.numericBindings?.size).toBeGreaterThanOrEqual(2);
+  expect(caret(x + 2)?.selector).toEqual({
+    ownerKind: "drawableNumeric", mode: "ordinary", elementId, parameterKey: "x",
+    rootSpan: { start: 0, end: 5 }, targetSpan: { start: 0, end: 5 }, targetPath: []
+  });
+  expect(caret(x)?.selector.targetPath).toEqual([{ role: "left" }]);
+  expect(caret(x + 1)?.selector.targetPath).toEqual([{ role: "left" }]);
+  expect(caret(y + 4)?.selector).toMatchObject({
+    elementId, parameterKey: "y", rootSpan: { start: 0, end: 5 },
+    targetSpan: { start: 4, end: 5 }, targetPath: [{ role: "right" }]
+  });
+  expect(caret(y + 4)?.expression).toBe("4");
+  expect(caret(point.indexOf("x:"))).toBeNull();
+  expect(caret(point.indexOf(":"))).toBeNull();
+});
+
+it("#2148 does not treat literal-only coordinates or generated template parameters as typed authored slots", () => {
+  const doc = compiled("nui 1\nconst n: number = 2\npoint A = coordinate(x: 3, y: 4)\nfor i in range(min: 0, max: 1, step: 1, showGenerated: true) {\n  point B = coordinate(x: n + 3, y: 4)\n}");
+  const at = (line: number, text: string) =>
+    queryDslDrawableNumericEvaluationResult(doc, { line, character: doc.spans.sourceMap.source.split("\n")[line]!.indexOf(text) });
+  expect(at(2, "3")).toBeNull();
+  expect(at(4, "n + 3")).toBeNull();
 });

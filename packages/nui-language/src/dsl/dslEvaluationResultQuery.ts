@@ -1,3 +1,6 @@
+import { getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { isNumericExpression } from "../geometry/numericExpressions";
+import { argNameForParameter } from "./dslConstructions";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
@@ -218,13 +221,13 @@ const spanOf = (token: ScalarExpressionToken): DslSpan =>
 const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
 
 const selectionForInitializer = (
-  logical: LogicalStatement, initializer: DslSpan, root: TypedScalarExpression, local: number, proveDrawable?: DrawableProof
+  logicalText: string, initializer: DslSpan, root: TypedScalarExpression, local: number, proveDrawable?: DrawableProof
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
-  const length = logical.logicalText.length;
+  const length = logicalText.length;
   if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
       initializer.end - initializer.start > maxInspectionBytes || root.span.start < initializer.start ||
       root.span.end > initializer.end) return null;
-  const { tokens, error } = tokenizeScalarExpression(logical.logicalText, initializer);
+  const { tokens, error } = tokenizeScalarExpression(logicalText, initializer);
   if (error) return null;
   // At most the exact terminal token and the adjacent inside token can own
   // this caret. Eligibility is proved against the AST before prioritization.
@@ -366,7 +369,7 @@ export const queryDslConditionEvaluationResult = (
   if (!condition || !elementId || !root || root.type?.kind !== "boolean" ||
       spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
       compiled.sourceElementsByStatementIndex.get(index)?.id !== elementId) return null;
-  const selected = selectionForInitializer(logical, condition, root, local);
+  const selected = selectionForInitializer(logical.logicalText, condition, root, local);
   if (!selected || !primitive(selected.node.type?.kind)) return null;
   const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
@@ -433,7 +436,7 @@ export const queryDslEvaluationResult = (
     const root = owner.version.initializer;
     const initializer = owner.statement.payloadSpans.initializer;
     if (!root || !initializer) return null;
-    const selected = selectionForInitializer(logical, initializer, root, local,
+    const selected = selectionForInitializer(logical.logicalText, initializer, root, local,
       owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined);
     if (!selected) return null;
     if (root.kind === "reference" && root.bindingId) {
@@ -466,6 +469,77 @@ export const queryDslEvaluationResult = (
     requiresExecutionOrdering,
     ...(selector && authored ? { selector, authored } : {})
   };
+};
+
+/** Source-only proof for a single actual typed coordinate argument. */
+export type DslDrawableNumericEvaluationResultTarget = {
+  selector: {
+    ownerKind: "drawableNumeric";
+    mode: "ordinary" | "ordered";
+    elementId: string;
+    parameterKey: "x" | "y";
+    rootSpan: DslSpan;
+    targetSpan: DslSpan;
+    targetPath: readonly ScalarInspectionRole[];
+  };
+  token: { from: number; to: number };
+  expression: string;
+  authored: { node: TypedScalarExpression; logical: LogicalStatement; argumentSpan: DslSpan };
+};
+
+export const queryDslDrawableNumericEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslDrawableNumericEvaluationResultTarget | null => {
+  const { statementMap, spans, statements, numericBindings, bindingVersions } = compiled;
+  if (!statementMap || !numericBindings || !bindingVersions || compiled.moduleRuntimeContext) return null;
+  const site = locateCaret(compiled, caret);
+  if (!site) return null;
+  const { map, logical, offset, local, start, end } = site;
+  let index: number | undefined;
+  for (let i = start; i < end; i++) {
+    const statement = statements[i];
+    if (statement?.kind !== "element" || statement.type !== "freePoint") continue;
+    if (index !== undefined) return null;
+    index = i;
+  }
+  if (index === undefined) return null;
+  const statement = statements[index]!;
+  const id = statementMap.elementIdByStatementIndex.get(index);
+  const element = compiled.sourceElementsByStatementIndex.get(index);
+  if (!id || element?.id !== id || element.type !== "freePoint" ||
+      !sourceDrawableProof(compiled)(id) || spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical) return null;
+  const hits: Array<DslDrawableNumericEvaluationResultTarget & { span: { from: number; to: number } }> = [];
+  const definitions = getParameterDefinitions(element);
+  for (const key of ["x", "y"] as const) {
+    if (!definitions.some(definition => definition.key === key && definition.kind === "number")) continue;
+    const argName = argNameForParameter(element.type, key);
+    const arg = argName ? statement.payloadSpans[argName] : undefined;
+    const binding = numericBindings.get(propertyBindingOccurrenceKey(index, key));
+    const value = element[key];
+    const root = binding?.typedExpression;
+    if (!arg || arg.start < 0 || arg.start >= arg.end || arg.end > logical.logicalText.length ||
+        arg.end - arg.start > maxInspectionBytes || !root || root.type?.kind !== "number" || binding?.parameterKey !== key ||
+        !value || !isNumericExpression(value) || value.expression !== binding.expression) continue;
+    const text = logical.logicalText.slice(arg.start, arg.end);
+    const selected = selectionForInitializer(text, { start: 0, end: text.length }, root, local - arg.start);
+    if (!selected || !primitive(selected.node.type?.kind)) continue;
+    const physical = physicalSpanForLogicalRange(map, logical, {
+      start: arg.start + selected.tokenSpan.start, end: arg.start + selected.tokenSpan.end
+    });
+    const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+    if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") continue;
+    hits.push({
+      span: token, token,
+      selector: {
+        ownerKind: "drawableNumeric", mode: bindingVersions.requiresExecutionOrdering ? "ordered" : "ordinary",
+        elementId: id, parameterKey: key, rootSpan: root.span, targetSpan: selected.node.span, targetPath: selected.path
+      },
+      expression: text.slice(selected.tokenSpan.start, selected.tokenSpan.end),
+      authored: { node: selected.node, logical, argumentSpan: arg }
+    });
+  }
+  const hit = selectDslCaretTarget(hits, offset, map.source.length);
+  return hit ? { selector: hit.selector, token: hit.token, expression: hit.expression, authored: hit.authored } : null;
 };
 
 type RuntimeScalarResults = {
