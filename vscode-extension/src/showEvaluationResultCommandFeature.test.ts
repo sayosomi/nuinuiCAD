@@ -762,3 +762,56 @@ it.each([false, true])("#2186 selects and copies a single exact key or expressio
   expect(request).toHaveBeenCalledTimes(cases.length);
   expect(mocks.clipboard).toHaveBeenCalledTimes(cases.length);
 });
+
+it("#2186 preserves distinct equal-valued owners and mixed typed/literal slots", async () => {
+  const source = [
+    "nui 1", "const n: number = 2",
+    "point P = coordinate(x: n + 3, y: 5)",
+    "point Q = coordinate(x: 7 - n, y: 5)"
+  ];
+  const { fixture, run, request, pickers } = setup(source.join("\n"));
+  const ids: string[] = [];
+  for (const [line, operator, expr] of [[2, "+", "n + 3"], [3, "-", "7 - n"]] as const) {
+    const first = request.mock.calls.length;
+    for (const [token, expression] of [["x:", expr], [operator, expr], ["y:", "5"], ["5)", "5"]]) {
+      fixture.editor.selection.active = { line, character: source[line]!.indexOf(token!) };
+      await run();
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(item => [item.label, item.description])).toEqual([["5", expression]]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith("5");
+    }
+    const [xKey, xValue, yKey, yValue] = request.mock.calls.slice(first).map(c => c[0].inspectionSelector);
+    expect(xKey).toEqual(xValue);
+    expect(yKey).toEqual(yValue);
+    expect(xKey).toMatchObject({ ownerKind: "drawableNumeric", parameterKey: "x" });
+    expect(yKey).toMatchObject({ ownerKind: "drawableNumericLiteral", parameterKey: "y" });
+    if (xKey?.ownerKind !== "drawableNumeric" || yKey?.ownerKind !== "drawableNumericLiteral") throw new Error("Missing expected carriers");
+    expect(xKey.elementId).toBe(yKey.elementId);
+    ids.push(xKey.elementId);
+  }
+  expect(ids[0]).not.toBe(ids[1]);
+  expect(request).toHaveBeenCalledTimes(8);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(8);
+});
+
+it.each(["wrong owner", "malformed nodes"] as const)("#2186 refuses a key-origin literal result with %s", async corruption => {
+  const line = "point P = coordinate(x: 0, y: 0)";
+  const { fixture, run, request, payload, pickers } = setup("nui 1\n" + line);
+  fixture.editor.selection.active = { line: 1, character: line.indexOf("x:") + 1 };
+  request.mockImplementationOnce(async input => {
+    const actual = payload(input);
+    const value = actual.inspectionResult;
+    if (value?.status !== "ok" || value.selector.ownerKind !== "drawableNumericLiteral") throw new Error("Missing key carrier");
+    return { ...actual, inspectionResult: corruption === "wrong owner"
+      ? { ...value, selector: { ...value.selector, parameterKey: "y" } }
+      : { ...value, nodes: [] } };
+  });
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers[0]?.items.map(row => row.label)).toEqual(["Close"]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
