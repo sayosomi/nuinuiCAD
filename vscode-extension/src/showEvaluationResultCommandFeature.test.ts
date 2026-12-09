@@ -72,7 +72,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number = width") {
+function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number = width", language: "en" | "ja" = "en") {
   const host = {};
   const createDocument = (source: string) => ({
     languageId: "nui", fileName: "/tmp/inspection.nui", version: 1,
@@ -126,7 +126,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
     activeSourceEditor: () => fixture.active ? fixture.editor as unknown as vscode.TextEditor : undefined,
     authorityFor: authority,
     rustProcessOwner: rust as never,
-    language: () => "en"
+    language: () => language
   });
   featureDisposables.push(feature);
   expect(mocks.register.mock.lastCall?.[0]).toBe(VSCODE_SHOW_EVALUATION_RESULT);
@@ -182,7 +182,7 @@ describe("#2167 graph-backed picker", () => {
     await run();
     expect(request).toHaveBeenCalledTimes(1);
     expect(verifySaved).toHaveBeenCalledTimes(2);
-    expect(pickers[0]!.items).toMatchObject([{ label: "12", description: "7 + 5" }]);
+    expect(pickers[0]!.items).toMatchObject([{ label: "12", description: "= 7 + 5" }]);
     pickers[0]!.select(0);
     pickers[0]!.accept();
     pickers[0]!.accept();
@@ -318,7 +318,7 @@ describe("Show Evaluation Result Source command (#1950)", () => {
     expect(mocks.selection.listeners.size).toBe(0);
     await run();
     expect(request).toHaveBeenCalledTimes(1);
-    expect(pickers[0]?.items[0]?.label).toBe(label);
+    expect(pickers[0]?.items).toMatchObject([{ label, description: "= " + declaration.split(" = ")[1] }]);
     expect(pickers[0]?.activeItems).toEqual(pickers[0]?.items);
     expect(mocks.clipboard).not.toHaveBeenCalled();
     pickers[0]!.select(0);
@@ -469,9 +469,9 @@ describe("#1939 selected expression results in the actual command", () => {
   const source = "nui 1\nconst a: number = 100\nconst b: number = 125\nconst result: number = abs(a - b)";
   const at = (character: number) => ({ line: 3, character });
   it.each([
-    [23, [["25", "abs(a - b)"]]],
-    [29, [["-25", "a - b"]]],
-    [27, [["100", "a"]]]
+    [23, [["25", "= abs(a - b)"]]],
+    [29, [["-25", "= a - b"]]],
+    [27, [["100", "= a"]]]
   ] as const)("displays only the reached selected node at column %s", async (column, expected) => {
     const { run, fixture, pickers, request } = setup(source);
     fixture.editor.selection.active = at(column);
@@ -531,7 +531,7 @@ describe("#1939 selected expression results in the actual command", () => {
     await run();
     const picker = pickers[0]!;
     expect(picker.items[0]?.label).toBe('"\\u0024(check)\\nraw"');
-    expect(picker.items[0]?.description).toBe('"\\u0024(check)\\nraw"');
+    expect(picker.items[0]?.description).toBe('= "\\u0024(check)\\nraw"');
     picker.select(0);
     picker.accept();
     expect(mocks.clipboard.mock.calls).toEqual([["$(check)\nraw"]]);
@@ -551,7 +551,7 @@ it("#1939 projects multiline source fragments without comments or indentation", 
   await run();
   expect(request).toHaveBeenCalledTimes(1);
   expect(pickers[0]?.items.map(item => [item.label, item.description])).toEqual([
-    ["25", "abs( a - b )"]
+    ["25", "= abs( a - b )"]
   ]);
 });
 
@@ -693,7 +693,7 @@ it("#1940 uses the existing condition trace for an ordinary Group and a resolved
   const { fixture, run, pickers, request } = setup(source);
   fixture.editor.selection.active = { line: 6, character: line.indexOf("==") };
   await run();
-  expect(pickers[0]?.items.map(item => item.label)).toEqual(["true"]);
+  expect(pickers[0]?.items).toMatchObject([{ label: "true", description: "= AB.length == 5" }]);
   fixture.editor.selection.active = { line: 6, character: line.indexOf("length") };
   await run();
   expect(request.mock.calls.length).toBeLessThanOrEqual(2);
@@ -802,7 +802,7 @@ it.each([false, true])("#2148 shows authored coordinate expression rows and copi
     ownerKind: "drawableNumeric", mode: ordered ? "ordered" : "ordinary", parameterKey: "y"
   });
   expect(pickers[0]?.items.map(row => row.label)).toEqual(["8"]);
-  expect(pickers[0]?.items[0]?.description).toBe("n * 4");
+  expect(pickers[0]?.items[0]?.description).toBe("= n * 4");
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledWith("8");
@@ -833,7 +833,7 @@ it("#2148 shows the one true coordinate literal result and copies its value, not
   expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
     ownerKind: "drawableNumericLiteral", parameterKey: "x", targetPath: []
   });
-  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["100", "1e2"]]);
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["100", "= 1e2"]]);
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("100");
@@ -866,7 +866,7 @@ it("#2148 shows the static property leaf rather than the receiving drawable or t
   expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
     ownerKind: "drawableNumeric", parameterKey: "x", targetPath: [{ role: "right" }]
   });
-  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["5", "AB.length"]]);
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["5", "= AB.length"]]);
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
@@ -881,7 +881,7 @@ it("#2148 reads the applied flat label literal and copies a single numeric row",
   expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
     ownerKind: "drawableNumericLiteral", parameterKey: "angleDeg", targetPath: []
   });
-  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["-30", "-30"]]);
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["-30", "= -30"]]);
   pickers[0]!.select(0);
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("-30");
@@ -922,7 +922,7 @@ it.each([false, true])("#2186 selects and copies a single exact key or expressio
       else proof.set(pair, selector);
     }
     const picker = pickers.at(-1)!;
-    expect(picker.items.map(item => [item.label, item.description])).toEqual([[value, expression]]);
+    expect(picker.items.map(item => [item.label, item.description])).toEqual([[value, "= " + expression]]);
     picker.select(0);
     picker.accept();
     expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
@@ -951,7 +951,7 @@ it("#2186 preserves distinct equal-valued owners and mixed typed/literal slots",
       fixture.editor.selection.active = { line, character: source[line]!.indexOf(token!) };
       await run();
       const picker = pickers.at(-1)!;
-      expect(picker.items.map(item => [item.label, item.description])).toEqual([["5", expression]]);
+      expect(picker.items.map(item => [item.label, item.description])).toEqual([["5", "= " + expression]]);
       picker.select(0);
       picker.accept();
       expect(mocks.clipboard).toHaveBeenLastCalledWith("5");
@@ -990,25 +990,51 @@ it.each(["wrong owner", "malformed nodes"] as const)("#2186 refuses a key-origin
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
 
-it("#2187 presents and copies the canonical point declaration position", async () => {
-  const lines = [
-    "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 40)",
-    "point Ratio = between(start: A, end: B, ratio: 0.25)"
-  ];
-  const { fixture, run, request, pickers } = setup(lines.join("\n"));
-  fixture.editor.selection.active = { line: 3, character: "point Ratio".length };
+it.each(["en", "ja"] as const)("#2194 relates the scalar value to its authored expression (%s)", async language => {
+  const line = "point P = coordinate(x: n + 3, y: 7 - n)";
+  const { fixture, run, pickers } = setup("nui 1\nconst n: number = 2\n" + line, language);
+  fixture.editor.selection.active = { line: 2, character: line.indexOf("y:") };
   await run();
-  expect(request).toHaveBeenCalledOnce();
-  expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
   const picker = pickers[0]!;
-  expect(picker.items.map(item => [item.label, item.description])).toEqual([
-    ["(25, 10)", "Coordinates"], ["25", "x"], ["10", "y"]
-  ]);
-  expect(picker.activeItems).toEqual([picker.items[0]]);
+  expect(picker.items.map(row => [row.label, row.description])).toEqual([["5", "= 7 - n"]]);
   picker.select(0);
   picker.accept();
-  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("(25, 10)");
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
 });
+
+it("#2194 prefixes a scalar reference named x, independently of the geometry x field", async () => {
+  const line = "point P = coordinate(x: 0, y: x)";
+  const { fixture, run, pickers } = setup("nui 1\nconst x: number = 17\n" + line);
+  fixture.editor.selection.active = { line: 2, character: line.lastIndexOf("x") };
+  await run();
+  const picker = pickers[0]!;
+  expect(picker.items.map(row => [row.label, row.description])).toEqual([["17", "= x"]]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("17");
+});
+
+it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
+  "#2187 presents and copies the canonical point declaration position (%s)", async (language, coordinates) => {
+    const lines = [
+      "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 100, y: 40)",
+      "point Ratio = between(start: A, end: B, ratio: 0.25)"
+    ];
+    const { fixture, run, request, pickers } = setup(lines.join("\n"), language);
+    fixture.editor.selection.active = { line: 3, character: "point Ratio".length };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+    const picker = pickers[0]!;
+    expect(picker.items.map(item => [item.label, item.description])).toEqual([
+      ["(25, 10)", coordinates], ["25", "x"], ["10", "y"]
+    ]);
+    expect(picker.activeItems).toEqual([picker.items[0]]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("(25, 10)");
+  }
+);
 
 it.each([[0, "(0, -2.125)"], [1, "0"], [2, "-2.125"]] as const)(
   "#2187 lets only the explicitly accepted point row write the clipboard (%s)", async (row, expected) => {
