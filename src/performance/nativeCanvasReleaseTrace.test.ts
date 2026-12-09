@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import { NativeCanvasReleaseTrace } from "./nativeCanvasReleaseTrace";
+
+const rootUri = "file:///tmp/synthetic/main.nui";
+const before = { rootUri, documentVersion: 7 };
+const after = { rootUri, documentVersion: 8, sourceRevision: 23, graphRevision: 40 };
+const evaluation = { ...after, evaluationRequestRevision: 92 };
+const formal = { ...evaluation, projected: false, current: true, geometryMatches: true };
+const source0 = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+const source1 = source0.replace("x: 0", "x: 3");
+
+const trial = () => {
+  let time = 200;
+  const trace = new NativeCanvasReleaseTrace(before, source0, () => time);
+  const step = (fn: () => void) => { time += 5; fn(); };
+  return { trace, step };
+};
+
+describe("native release benchmark correlation", () => {
+  it.each(["ack first", "Source first"] as const)("waits for the exact native and formal paths (%s)", order => {
+    const { trace, step } = trial();
+    step(() => trace.observeCommitPost(-9, source1, before));
+    step(() => trace.observeGraph({ ...after, documentVersion: 7 }, source0));
+    step(() => {
+      if (order === "ack first") trace.observeAck(-9, 8, true);
+      else trace.observeSource(after, source1);
+    });
+    step(() => trace.observeGraph(after, source1));
+    step(() => trace.observeRustReady(evaluation));
+    expect(trace.observeDraw({ ...formal, projected: true, current: false })).toBe(false);
+    expect(trace.observeDraw({ ...formal, evaluationRequestRevision: 91 })).toBe(false);
+    expect(trace.observeDraw(formal)).toBe(false);
+    expect(trace.complete()).toBeNull();
+    step(() => {
+      if (order === "ack first") trace.observeSource(after, source1);
+      else trace.observeAck(-9, 8, true);
+    });
+    step(() => expect(trace.observeDraw(formal)).toBe(true));
+    step(() => expect(trace.complete()).toEqual({
+      operationId: -9, documentVersion: 8, sourceRevision: 23, graphRevision: 40, evaluationRequestRevision: 92,
+      webview: {
+        releaseToCommitPostMs: 5,
+        releaseToNativeSourceMs: order === "ack first" ? 30 : 15,
+        releaseToHostAckMs: order === "ack first" ? 15 : 30,
+        releaseToGraphMs: 20,
+        releaseToRustReadyMs: 25,
+        releaseToFormalDrawMs: 35,
+        releaseToFrameMs: 40
+      },
+      counts: { postedCommits: 1, observedRustEvaluations: 1, projectedDraws: 1 }
+    }));
+  });
+
+  it.each([
+    ["no-op", "release posted no Source edit"],
+    ["rejected", "Host rejected release"],
+    ["wrong Source", "native Source superseded the release"],
+    ["wrong graph", "graph superseded the release"],
+    ["duplicate post", "duplicate or superseding commit post"],
+    ["bad geometry", "formal geometry did not match the release oracle"]
+  ] as const)("does not sample %s", (mode, reason) => {
+    const { trace } = trial();
+    trace.observeCommitPost(-9, mode === "no-op" ? source0 : source1, before);
+    trace.observeAck(-8, 8, true);
+    expect(trace.complete()).toBeNull();
+    if (mode === "rejected") trace.observeAck(-9, 8, false);
+    if (mode === "wrong Source") trace.observeSource(after, source0);
+    if (mode === "wrong graph") {
+      trace.observeGraph(after, source1);
+      trace.observeGraph({ ...after, graphRevision: 41 }, source1);
+    }
+    if (mode === "duplicate post") trace.observeCommitPost(-10, source1, before);
+    trace.observeSource(after, source1);
+    trace.observeAck(-9, 8, true);
+    trace.observeGraph(after, source1);
+    trace.observeRustReady(evaluation);
+    trace.observeDraw({ ...formal, geometryMatches: mode !== "bad geometry" });
+    expect(trace.failure).toBe(reason);
+    expect(trace.complete()).toBeNull();
+  });
+});
