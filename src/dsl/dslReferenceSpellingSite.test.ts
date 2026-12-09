@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryDslReferenceSpellingEdits, type GeometryInputTarget } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 
@@ -309,7 +309,7 @@ describe("#2119 exact locality and fail-closed boundaries", () => {
     const [, probe] = element(compiled, "Probe");
     const first = { kind: "drawable", elementId: target.id, geometryType: "line", stagePath: ["final"] } as const;
     const second = { kind: "drawable", elementId: other.id, geometryType: "line" } as const;
-    const candidate = (sidecar: readonly import("../../packages/nui-language/src/model/cadDocumentTypes").GeometryInputTarget[]) =>
+    const candidate = (sidecar: readonly GeometryInputTarget[]) =>
       queryDslReferenceSpellingEdits(source, { ...compiled, geometryInputTargetsByElementId:
         new Map([[probe.id, new Map([["pathIds", sidecar]])]]) }, from);
     expect(candidate([first, second]).shorten?.newText).toBe("AB");
@@ -592,7 +592,7 @@ describe("#2211 review: ordered member correspondence and shared authority", () 
       [...members.slice(0, 3), rootTarget(c.id)]
     ];
     const run = (snapshot: Compiled) => queryDslReferenceSpellingEdits(source, snapshot, from + 3);
-    const withRoot = (targets: readonly import("../../packages/nui-language/src/model/cadDocumentTypes").GeometryInputTarget[]) =>
+    const withRoot = (targets: readonly GeometryInputTarget[]) =>
       ({ ...compiled, geometryInputTargetsByElementId: new Map([[probe.id, new Map([["points", targets]])]]) });
     expect(run(withRoot(members)).shorten?.newText).toBe("B");
     for (const wrong of conflicted) {
