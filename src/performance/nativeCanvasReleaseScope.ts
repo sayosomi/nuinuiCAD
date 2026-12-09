@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { linkSync, lstatSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 
 export const NATIVE_CANVAS_RELEASE_SANDBOX_PREFIX = "nuinuicad-native-release-";
@@ -70,4 +70,16 @@ export const isScopedNativeCanvasReleaseCommit = (
   }
   return capture.purpose === "release" && message.mutationKind === "model-patch" &&
     message.sourceText !== expected.originalSource;
+};
+
+
+/** Make the completed payload visible at once, without ever replacing an entry. */
+export const publishNativeCanvasReleaseResult = (path: string, payload: string): void => {
+  const pending = `${path}.pending`;
+  writeFileSync(pending, payload, { encoding: "utf8", flag: "wx" });
+  try {
+    linkSync(pending, path);
+  } finally {
+    unlinkSync(pending);
+  }
 };

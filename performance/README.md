@@ -185,3 +185,18 @@ unchanged medium/large v3 documents, and a large imported fixture made from
 the existing 256 Panel instances plus the small release group. Hash the root
 and each saved dependency. All cases target the coordinate point, the offset
 point with its original `from` reference, and the Bézier start handle.
+
+On a machine that can launch an isolated VS Code Development Host:
+
+```sh
+npm run bench:capture:vscode -- --native-release --smoke --fixture release-small-v1 --output /tmp/release-small-smoke.json
+```
+
+Omit `--smoke` for five warmups and 21 measured trials per target. The launcher
+requires a clean checkout, a Rust release binary, and an output file outside
+the repository; it does not overwrite a prior result. Use a supported display
+environment without operating your normal VS Code instance. An incomplete run
+retains any raw evidence reported by the Host but exits unsuccessfully. The
+GUI-free smoke tests exercise the production Webview and renderer with a
+simulated Host; the optional prebuilt Rust binary crosses persistent stdio but
+does not make these results native VS Code timings.

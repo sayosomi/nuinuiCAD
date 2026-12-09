@@ -6,6 +6,10 @@ import {
   type BrowserBenchmarkCaptureConfig,
   type BrowserBenchmarkCaptureDependencies
 } from "../performance/browserBenchmarkCapture";
+import { createNativeCanvasReleaseDomDriver } from "../performance/nativeCanvasReleaseDomDriver";
+import { assembleNativeReleaseResult } from "../performance/nativeCanvasReleaseResult";
+import { runNativeReleaseTrials } from "../performance/nativeCanvasReleaseRunner";
+import type { NativeCanvasReleaseWebview } from "../performance/nativeCanvasReleaseWebview";
 import { waitForCurrentDrawAndFrame } from "../performance/benchmarkFrameObserver";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
@@ -20,6 +24,9 @@ type VSCodeBenchmarkCaptureRunnerProps = {
   compiledDocumentRevision: number;
   canvasFocusRef: RefObject<HTMLDivElement | null>;
   api: VscodeWebviewApi;
+  getNativeReleaseCapture?: (runId: string) => NativeCanvasReleaseWebview | null;
+  closeNativeReleaseCapture?: (runId: string) => void;
+  resetNativeReleaseFixture?: (operationId: number, documentVersion: number) => boolean;
 };
 
 const sameRenderSurface = (
@@ -50,7 +57,7 @@ export const VSCodeBenchmarkCaptureRunner = ({
   evaluationState,
   compiledDocumentRevision,
   canvasFocusRef,
-  api
+  api, getNativeReleaseCapture, closeNativeReleaseCapture, resetNativeReleaseFixture
 }: VSCodeBenchmarkCaptureRunnerProps) => {
   const latestEvaluation = useRef({ evaluation, evaluationState, compiledDocumentRevision });
   const evaluationWaiters = useRef(new Set<{
@@ -110,6 +117,37 @@ export const VSCodeBenchmarkCaptureRunner = ({
       }
       return surface;
     };
+    if (config.nativeRelease) {
+      const capture = getNativeReleaseCapture?.(config.runId);
+      if (!capture || !resetNativeReleaseFixture) {
+        api.postMessage({ type: "benchmarkError", error: "Native release Webview is not connected" });
+        return;
+      }
+      const { smoke, fileSha256, rustBinarySha256 } = config.nativeRelease;
+      const driver = createNativeCanvasReleaseDomDriver({
+        capture, fixtureSource: config.fixtureSource,
+        viewportFor: () => canvasFocusRef.current,
+        resetFixture: resetNativeReleaseFixture
+      });
+      const mode = smoke ? "smoke" : "measurement";
+      void runNativeReleaseTrials(mode, driver).then(({ trials, resetFailure }) => {
+        const view = canvasFocusRef.current;
+        const renderSurface = view?.querySelector("canvas") ? getRenderSurface() : null;
+        api.postMessage({
+          type: "nativeReleaseBenchmarkResult", runId: config.runId,
+          result: assembleNativeReleaseResult({
+            runId: config.runId, mode, execution: "vscode-development-host",
+            fixture: { id: config.fixtureId, hash: config.fixtureHash, fileSha256 },
+            build: { gitCommit: config.build.gitCommit, appVersion: config.build.appVersion, rustBinarySha256 },
+            environment: { machine: config.build.machine, webviewUserAgent: navigator.userAgent, renderSurface },
+            trials, resetFailure
+          })
+        });
+      }).catch(error => api.postMessage({ type: "benchmarkError", error: errorMessageFor(error) }))
+        .finally(() => closeNativeReleaseCapture?.(config.runId));
+      return;
+    }
+
     const baseDependencies: BrowserBenchmarkCaptureDependencies = {
       instrumentation: browserBenchmarkDefaultInstrumentation(),
       frameObserver: { waitForCurrentDrawAndFrame },
@@ -178,7 +216,7 @@ export const VSCodeBenchmarkCaptureRunner = ({
         type: "benchmarkError",
         error: error instanceof Error ? error.message : String(error)
       }));
-  }, [api, canvasFocusRef, config]);
+  }, [api, canvasFocusRef, config, getNativeReleaseCapture, closeNativeReleaseCapture, resetNativeReleaseFixture]);
 
   return null;
 };

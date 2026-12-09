@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NATIVE_CANVAS_RELEASE_SANDBOX_PREFIX, isScopedNativeCanvasReleaseCommit, resolveNativeCanvasReleaseSandbox } from "./nativeCanvasReleaseScope";
+import { NATIVE_CANVAS_RELEASE_SANDBOX_PREFIX, isScopedNativeCanvasReleaseCommit, publishNativeCanvasReleaseResult, resolveNativeCanvasReleaseSandbox } from "./nativeCanvasReleaseScope";
 
 const pathsToClean: string[] = [];
 afterEach(() => {
@@ -61,4 +61,13 @@ it("admits only scoped mutation posts or an exact restoration", () => {
   expect(isScopedNativeCanvasReleaseCommit({ ...release, mutationKind: "reset" }, root)).toBe(false);
   expect(isScopedNativeCanvasReleaseCommit({ ...restore, sourceText: "another edit" }, root)).toBe(false);
   expect(isScopedNativeCanvasReleaseCommit({ ...restore, operationId: undefined }, root)).toBe(false);
+});
+
+
+it("publishes only a complete result and does not replace an existing output", () => {
+  const { config } = sandbox();
+  publishNativeCanvasReleaseResult(config.resultPath, '{"ok":true}');
+  expect(readFileSync(config.resultPath, "utf8")).toBe('{"ok":true}');
+  expect(() => publishNativeCanvasReleaseResult(config.resultPath, '{"ok":false}')).toThrow();
+  expect(readFileSync(config.resultPath, "utf8")).toBe('{"ok":true}');
 });

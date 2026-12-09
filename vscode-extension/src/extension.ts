@@ -26,7 +26,7 @@ import {
 } from "../../src/performance/canvasOpenCapture";
 import { analyzeCanvasOpenPhaseEvidence, createCanvasOpenPhaseRecorder, type CanvasOpenPhaseRecorder } from "../../src/performance/canvasOpenPhaseTracker";
 import type { CanvasOpenFrameAcknowledgement } from "../../src/performance/canvasOpenFrameObserver";
-import { isScopedNativeCanvasReleaseCommit, resolveNativeCanvasReleaseSandbox } from "../../src/performance/nativeCanvasReleaseScope";
+import { isScopedNativeCanvasReleaseCommit, publishNativeCanvasReleaseResult, resolveNativeCanvasReleaseSandbox } from "../../src/performance/nativeCanvasReleaseScope";
 import { tmpdir } from "node:os";
 import { createNuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { registerVscodeShowEvaluationResultFeature } from "./showEvaluationResultCommandFeature";
@@ -780,6 +780,7 @@ export const activate = (
     return process;
   });
   const benchmarkConfig = benchmarkConfigFromEnvironment();
+  const legacyBenchmark = Boolean(benchmarkConfig && !benchmarkConfig.nativeRelease);
   const nativeReleaseSandbox = benchmarkConfig?.nativeRelease && context.extensionMode === vscode.ExtensionMode.Development
     ? resolveNativeCanvasReleaseSandbox({
       fixturePath: benchmarkConfig.nativeRelease.fixturePath, resultPath: benchmarkConfig.resultPath
@@ -931,7 +932,7 @@ export const activate = (
     message: Extract<VscodeToExtensionMessage, { type: "rustEvaluationRequest" }>
   ): CanvasStaleCopyEvaluation | null => {
     const identity = message.canvasStaleGraphIdentity;
-    if (!identity || message.canvasGraphIdentity || benchmarkConfig || canvasOpenConfig ||
+    if (!identity || message.canvasGraphIdentity || legacyBenchmark || canvasOpenConfig ||
         identity.hostDocumentUri !== session.hostDocumentUri ||
         identity.documentVersion !== session.document.version ||
         sessions.get(session.documentUri, "canvas") !== session) return null;
@@ -1019,7 +1020,7 @@ export const activate = (
     try {
       const process = rustProcessOwner.get();
       const send = () => process.request(message.input) as Promise<EvaluationPayload>;
-      const reusable = !benchmarkConfig && !canvasOpenConfig && session.surfaceKind === "canvas" && graphRequest && inputWire !== null &&
+      const reusable = !legacyBenchmark && !canvasOpenConfig && session.surfaceKind === "canvas" && graphRequest && inputWire !== null &&
         isReusableReferencePickGraphPublication(graphRequest.publication) &&
         sessions.get(session.documentUri, "canvas") === session && vscode.workspace.textDocuments.includes(session.document)
         ? session.referencePickGraphReuse : undefined;
@@ -3989,7 +3990,7 @@ export const activate = (
       });
     };
     session.trackMultiDocumentGraphDelivery = (publication, delivered) => {
-      if (benchmarkConfig || canvasOpenConfig) return;
+      if (legacyBenchmark || canvasOpenConfig) return;
       const owner = session.referencePickGraphReuse ??= new ReferencePickGraphEvaluationReuse();
       owner.trackDelivery(publication, delivered, () =>
         publication.status === "current" && isReusableReferencePickGraphPublication(publication) &&
@@ -4677,6 +4678,16 @@ export const activate = (
         handleCanvasOpenFrameAcknowledgement(session, message.acknowledgement);
         return;
       }
+      if (message.type === "nativeReleaseBenchmarkResult") {
+        if (!benchmarkConfig?.nativeRelease || !isNativeReleaseBenchmarkSession(session) ||
+            message.runId !== benchmarkConfig.runId) return;
+        const result = message.result as { schema?: unknown; runId?: unknown; execution?: unknown } | null;
+        if (!result || result.schema !== "native-canvas-release-v1" ||
+            result.runId !== benchmarkConfig.runId || result.execution !== "vscode-development-host" ||
+            existsSync(benchmarkConfig.resultPath)) return;
+        publishNativeCanvasReleaseResult(benchmarkConfig.resultPath, `${JSON.stringify(result, null, 2)}\n`);
+        return;
+      }
       if (message.type === "benchmarkResult") {
         if (!benchmarkConfig || benchmarkConfig.nativeRelease) return; // Legacy schema only.
         mkdirSync(resolve(benchmarkConfig.resultPath, ".."), { recursive: true });
@@ -4685,7 +4696,11 @@ export const activate = (
       }
       if (message.type === "benchmarkError") {
         if (!benchmarkConfig || (benchmarkConfig.nativeRelease && !isNativeReleaseBenchmarkSession(session))) return;
-        writeFileSync(`${benchmarkConfig.resultPath}.error.json`, JSON.stringify({ runId: benchmarkConfig.runId, error: message.error }, null, 2), "utf8");
+        const errorPath = `${benchmarkConfig.resultPath}.error.json`;
+        if (benchmarkConfig.nativeRelease && existsSync(errorPath)) return;
+        writeFileSync(errorPath, JSON.stringify({ runId: benchmarkConfig.runId, error: message.error }, null, 2), {
+          encoding: "utf8", flag: benchmarkConfig.nativeRelease ? "wx" : "w"
+        });
       }
     }));
     const editableFocusAttachment = webviewEditableFocusContext?.attach(panel.webview);

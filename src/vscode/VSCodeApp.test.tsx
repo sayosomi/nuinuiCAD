@@ -1,3 +1,5 @@
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import type { NativeCanvasReleaseWebview } from "../performance/nativeCanvasReleaseWebview";
 import type { CanvasDragReleaseHostStatus, CanvasDragReleaseTarget } from "./VSCodeDrawingCanvas";
 import type { CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import type { VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
@@ -287,8 +289,21 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
   };
 });
 
+const nativeBenchmarkPort = vi.hoisted(() => ({
+  get: undefined as ((runId: string) => NativeCanvasReleaseWebview | null) | undefined,
+  close: undefined as ((runId: string) => void) | undefined,
+  reset: undefined as ((operationId: number, documentVersion: number) => boolean) | undefined
+}));
+
 vi.mock("./VSCodeBenchmarkCaptureRunner", () => ({
-  VSCodeBenchmarkCaptureRunner: () => null
+  VSCodeBenchmarkCaptureRunner: (props: import("react").ComponentProps<
+    typeof import("./VSCodeBenchmarkCaptureRunner").VSCodeBenchmarkCaptureRunner
+  >) => {
+    nativeBenchmarkPort.get = props.getNativeReleaseCapture;
+    nativeBenchmarkPort.close = props.closeNativeReleaseCapture;
+    nativeBenchmarkPort.reset = props.resetNativeReleaseFixture;
+    return null;
+  }
 }));
 
 vi.mock("./useVscodeMultiDocumentRuntimeEvaluation", async (importOriginal) => {
@@ -6306,7 +6321,10 @@ it.each(["ack-first", "source-first", "reject", "unrelated-source", "wrong-ack-v
 );
 
 describe("#2227 release through native Host messages and DrawingCanvas", () => {
+  let releaseRust: ReturnType<typeof createRustStdioParityClient> | undefined;
   afterEach(() => {
+    releaseRust?.dispose();
+    releaseRust = undefined;
     cleanup();
     vi.useRealTimers();
     dragReleaseIntegration.useRealCanvas = false;
@@ -6323,7 +6341,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
   it.each([
     ["root point", "source-first"], ["root point", "predecessor before ACK and Source"],
     ["root point", "predecessor after ACK before Source"], ["point", "ack-first"], ["point", "source-first"],
-    ["handle", "ack-first"], ["handle", "source-first"],
+    ["handle", "ack-first"], ["handle", "source-first"], ["point", "native benchmark"],
     ["point", "changed dependency at commit"], ["point", "superseding dependency"],
     ["point", "superseding Source"], ["handle", "reopen"]
   ] as const)("preserves each rendered %s frame until %s", async (kind, order) => {
@@ -6400,8 +6418,18 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
           .map(m => [m.id, m.canvasGraphIdentity]))}`);
       return message;
     };
+    const releaseRustBinary = process.env.NUINUICAD_RUST_EVALUATION_BINARY;
+    if (order === "native benchmark" && releaseRustBinary) {
+      releaseRust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: releaseRustBinary });
+    }
     const complete = async (publication: typeof initial) => {
       const request = rustRequest(publication.graph.revision);
+      if (releaseRust) {
+        const payload = await releaseRust.evaluateInput(request.input);
+        expect(payload.errors).toEqual([]);
+        await send({ type: "rustEvaluationResponse", id: request.id, payload });
+        return;
+      }
       const evaluation = evaluateElements(publication.canvasRuntime!.preparedRustEvaluation.input.elements);
       expect(evaluation.errors).toEqual([]);
       await send({ type: "rustEvaluationResponse", id: request.id, payload: evaluationResultToPayload(evaluation) });
@@ -6419,6 +6447,16 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       await complete(initial);
     }
     const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const nativeRunId = "synthetic-run";
+    if (order === "native benchmark") {
+      await send({ type: "benchmarkConfig", config: {
+        runId: nativeRunId,
+        fixtureSource: source,
+        nativeRelease: { fixturePath: "/tmp/root.nui", smoke: true, fileSha256: {}, rustBinarySha256: "test" }
+      } });
+    }
+    const nativeCapture = order === "native benchmark" ? nativeBenchmarkPort.get?.(nativeRunId) : null;
+    if (order === "native benchmark") expect(nativeCapture).toBeDefined();
     if (kind === "handle") {
       const elements = initial.canvasRuntime!.preparedRustEvaluation.input.elements;
       const bend = elements.find(element => element.name === "Bend")!;
@@ -6464,6 +6502,15 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     };
     const redrawFrame = async () => { await act(async () => redraw()); };
     clear();
+    const nativeElement = initial.canvasRuntime?.preparedRustEvaluation.input.elements.find(element => element.name === "A");
+    const nativeTrace = nativeCapture?.arm({
+      document: { rootUri: uri, documentVersion: initialVersion }, originalSource: source,
+      elementId: nativeElement!.id, expectedSource: text => text === source.replace("x: 0, y: 0", "x: 22, y: 0"),
+      expectedGeometry: result => {
+        const point = result.computedGeometry.get(nativeElement!.id);
+        return point?.kind === "point" && point.x === 22 && point.y === 0;
+      }
+    });
     await act(async () => {
       fireEvent.pointerUp(viewport, { buttons: 0, clientX: startX + 22, clientY: 200, pointerId: 1 });
     });
@@ -6472,6 +6519,12 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     expect(commits).toHaveLength(1);
     const commit = commits[0]!;
     expect(commit).toMatchObject({ expectedDocumentVersion: initialVersion, hostDocumentUri: uri });
+    if (nativeCapture) {
+      expect(commit.nativeReleaseCapture).toEqual({ runId: nativeCapture.runId, purpose: "release" });
+      expect(nativeTrace?.complete()).toBeNull();
+    } else {
+      expect(commit.nativeReleaseCapture).toBeUndefined();
+    }
     expect(commit.graphAuthority).toEqual(rootOnly ? undefined : { rootDocumentId: uri, graphRevision: 41 });
     const updated = useCadDocumentStore.getState().sourceText;
     expect(commit.sourceText).toBe(updated);
@@ -6522,6 +6575,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     const formal = await publicationFor(updated, nextVersion, 42, changedBeforeEvaluation);
     clear();
     await send(formal);
+    if (nativeCapture) await send({ type: "canvasUpdateProgress", generation: 2, documentVersion: nextVersion });
     await flushSourceQuietWindow();
     const oldRequest = rustRequest(42); // Keep the commit's evaluation in flight.
     await redrawFrame();
@@ -6575,6 +6629,27 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     await complete(formal);
     assertFrames(startX + 22, surroundingX, "formal");
     expect(api.postMessage.mock.calls.filter(([msg]) => msg.type === "canvasCommit")).toHaveLength(1);
+    if (nativeCapture && nativeTrace) {
+      await act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+      const measurement = nativeTrace.complete();
+      expect(measurement).toMatchObject({
+        documentVersion: nextVersion, graphRevision: 42, counts: { postedCommits: 1, observedRustEvaluations: 1 }
+      });
+      if (releaseRust && process.env.NUINUICAD_NATIVE_RELEASE_SMOKE_EVIDENCE === "1") {
+        console.info("NATIVE_RELEASE_SMOKE", JSON.stringify({
+          execution: "gui-free-harness", scenario: "coordinate", simulatedHost: true, measurement
+        }));
+      }
+      nativeCapture.close(nativeTrace);
+      expect(nativeBenchmarkPort.reset?.(10_000, initialVersion)).toBe(false);
+      expect(nativeBenchmarkPort.reset?.(10_000, nextVersion)).toBe(true);
+      expect(api.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({
+        type: "canvasCommit", nativeReleaseCapture: { runId: nativeCapture.runId, purpose: "reset" },
+        sourceText: source, expectedDocumentVersion: nextVersion
+      });
+      nativeBenchmarkPort.close?.(nativeRunId);
+      return;
+    }
     if (kind === "point") {
       // The next interaction is admitted by the current formal frame.
       await act(async () => {

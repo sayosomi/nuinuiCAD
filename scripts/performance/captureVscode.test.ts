@@ -254,3 +254,13 @@ describe("captureVscode", () => {
     expect(events).not.toContain("write-result");
   });
 });
+
+
+it("makes native release smoke explicit and keeps v1 baselines separate", () => {
+  const args = ["--fixture", "release-small-v1", "--output", "/tmp/smoke.json"];
+  expect(parseCaptureVscodeArgs([...args, "--native-release", "--smoke"])).toEqual({
+    fixtureId: "release-small-v1", outputPath: "/tmp/smoke.json", nativeRelease: true, smoke: true
+  });
+  expect(() => parseCaptureVscodeArgs([...args, "--smoke"])).toThrow("--native-release");
+  expect(() => parseCaptureVscodeArgs([...args, "--native-release", "--baseline", "legacy.json"])).toThrow("separate result format");
+});

@@ -418,6 +418,7 @@ export type VscodeToExtensionMessage =
       expectedDocumentVersion: number;
     }
   | { type: "benchmarkResult"; result: unknown }
+  | { type: "nativeReleaseBenchmarkResult"; runId: string; result: unknown }
   | { type: "benchmarkError"; error: string }
   | {
       type: "canvasOpenFrameAcknowledgement";
@@ -464,7 +465,12 @@ export type VscodeBenchmarkConfig = {
     machine: BenchmarkMachine;
   };
   expectedRenderSurface?: BenchmarkRenderSurface;
-  nativeRelease?: { fixturePath: string; smoke: boolean };
+  nativeRelease?: {
+    fixturePath: string;
+    smoke: boolean;
+    fileSha256: Readonly<Record<string, string>>;
+    rustBinarySha256: string;
+  };
   resultPath: string;
 };
 

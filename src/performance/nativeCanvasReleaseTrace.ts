@@ -147,9 +147,13 @@ export class NativeCanvasReleaseTrace {
     }
   }
 
+  observeProjection(): void {
+    if (!this.terminal && this.posted) this.counts.projectedDraws++;
+  }
+
   observeDraw(frame: NativeReleaseFrame): boolean {
     if (this.terminal || !this.posted) return false;
-    if (frame.projected) this.counts.projectedDraws++;
+    if (frame.projected) this.observeProjection();
     if (frame.projected || !frame.current || !this.source || !this.rust ||
         !sameGraph(this.rust.identity, frame) || frame.documentVersion !== this.source.documentVersion ||
         (this.ack && frame.documentVersion !== this.ack.documentVersion) ||

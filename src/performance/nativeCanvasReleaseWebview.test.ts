@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { emptyEvaluationResult } from "../geometry/evaluationEngine";
+import { NativeCanvasReleaseWebview } from "./nativeCanvasReleaseWebview";
+import { nativeReleaseSourceChangeIsIsolated } from "./nativeCanvasReleaseGeometry";
+
+const rootUri = "file:///fixture/root.nui";
+const before = { rootUri, documentVersion: 7 };
+const after = { rootUri, documentVersion: 8, sourceRevision: 8, graphRevision: 5, evaluationRequestRevision: 6 };
+const originalSource = "nui 1\npoint DragPoint = coordinate(x: 0, y: 0)";
+const next = originalSource.replace("x: 0", "x: 12");
+const source = (candidate: string) => nativeReleaseSourceChangeIsIsolated(originalSource, candidate, "coordinate");
+const evaluation = emptyEvaluationResult([]);
+
+describe("native release capture Webview boundary", () => {
+  it("admits only one expected target and mutation at the armed root and version", () => {
+    const capture = new NativeCanvasReleaseWebview("capture-1", () => 1);
+    const trace = capture.arm({ document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source });
+    const request = { document: before, elementId: "point", operationId: -12, source: next };
+    expect(capture.takeReleaseCommit({ ...request, source: next + "\nconst junk: number = 2" })).toBeNull();
+    expect(capture.takeReleaseCommit({ ...request, elementId: "other" })).toBeNull();
+    expect(capture.takeReleaseCommit({ ...request, document: { ...before, documentVersion: 6 } })).toBeNull();
+    expect(capture.takeReleaseCommit(request)).toEqual({ runId: "capture-1", purpose: "release" });
+    expect(capture.takeReleaseCommit(request)).toBeNull();
+    capture.close(trace);
+    expect(capture.takeReleaseCommit(request)).toBeNull();
+  });
+
+  it("settles only the matching Rust formal frame after rAF, independent of a late Host ACK", () => {
+    let clock = 0;
+    const capture = new NativeCanvasReleaseWebview("capture-1", () => ++clock);
+    capture.observeSource(before, originalSource);
+    const trace = capture.arm({ document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source });
+    capture.takeReleaseCommit({ document: before, elementId: "point", operationId: -12, source: next });
+    capture.observeSource(after, next);
+    capture.observeGraph(after, next);
+    capture.observeRustReady(after);
+    const frameCallbacks: Array<() => void> = [];
+    capture.observeFormalDraw(after, evaluation, callback => frameCallbacks.push(callback));
+    expect(trace.complete()).toBeNull();
+    expect(capture.settled()).toBeNull();
+    frameCallbacks.splice(0).forEach(callback => callback());
+    expect(capture.settled()?.document).toMatchObject({ documentVersion: 8, text: next });
+    expect(trace.complete()).toBeNull();
+    capture.observeAck(-12, 8, true);
+    const measured = trace.complete();
+    expect(measured?.webview.releaseToHostAckMs).toBeGreaterThan(measured?.webview.releaseToFrameMs ?? Infinity);
+  });
+
+  it("does not accept a changed offset anchor or unrelated edit", () => {
+    const before = "nui 1\npoint CurveEnd = offset(from: DragPoint, dx: 120, dy: 40)";
+    const after = before.replace("dx: 120", "dx: 132");
+    expect(nativeReleaseSourceChangeIsIsolated(before, after, "offset")).toBe(true);
+    expect(nativeReleaseSourceChangeIsIsolated(before, after.replace("from: DragPoint", "from: Other"), "offset")).toBe(false);
+    expect(nativeReleaseSourceChangeIsIsolated(before, after + "\n", "offset")).toBe(false);
+  });
+});

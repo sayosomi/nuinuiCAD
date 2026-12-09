@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import process from "node:process";
@@ -16,6 +16,9 @@ import {
   type BenchmarkRenderSurface,
   type BenchmarkResult
 } from "../../src/performance/benchmarkResultSchema";
+import { NATIVE_CANVAS_RELEASE_SANDBOX_PREFIX } from "../../src/performance/nativeCanvasReleaseScope";
+import { assembleNativeReleaseResult, type NativeReleaseCaptureInput } from "../../src/performance/nativeCanvasReleaseResult";
+import { loadNativeReleaseFixture, NATIVE_RELEASE_FIXTURE_IDS, type NativeReleaseFixtureId } from "./nativeReleaseFixtures";
 import { readBenchmarkResultFile, writeBenchmarkResultFile } from "./benchmarkResultIo";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -29,6 +32,8 @@ export const createVscodeTempDirectory = (platform: NodeJS.Platform = process.pl
 export type CaptureVscodeOptions = {
   fixtureId: string;
   baselinePath?: string;
+  nativeRelease?: true;
+  smoke?: true;
   outputPath: string;
   manifestPath?: string;
   repositoryPath?: string;
@@ -48,6 +53,12 @@ export type VscodeBenchmarkCaptureConfig = {
     machine: BenchmarkMachine;
   };
   expectedRenderSurface?: BenchmarkRenderSurface;
+  nativeRelease?: {
+    fixturePath: string;
+    smoke: boolean;
+    fileSha256: Readonly<Record<string, string>>;
+    rustBinarySha256: string;
+  };
 };
 
 export type VscodeLaunchHandle = {
@@ -119,8 +130,10 @@ export const launchVscode = (
   const extensionsPath = resolve(config.resultPath, "..", "extensions");
   mkdirSync(userDataPath, { recursive: true });
   mkdirSync(extensionsPath, { recursive: true });
+  if (config.nativeRelease) mkdirSync(join(userDataPath, "User", "globalStorage"), { recursive: true });
   const child = spawnProcess(command, [
     "--new-window",
+    ...(config.nativeRelease ? ["--wait"] : []),
     "--user-data-dir", userDataPath,
     "--extensions-dir", extensionsPath,
     `--extensionDevelopmentPath=${extensionPath}`,
@@ -136,7 +149,8 @@ export const launchVscode = (
       NUINUICAD_VSCODE_BENCHMARK_CONFIG: JSON.stringify(config),
       NUINUICAD_RUST_EVALUATION_BINARY: rustBinaryPath
     },
-    stdio: "inherit"
+    stdio: "inherit",
+    ...(config.nativeRelease && process.platform !== "win32" ? { detached: true } : {})
   });
   const exit = new Promise<number>((resolveExit, reject) => {
     child.once("error", reject);
@@ -144,7 +158,12 @@ export const launchVscode = (
   });
   return {
     exit,
-    terminate: () => child.kill()
+    terminate: () => {
+      if (config.nativeRelease && process.platform !== "win32" && child.pid) {
+        try { process.kill(-child.pid, "SIGTERM"); } catch { /* may already have exited */ }
+      }
+      child.kill();
+    }
   };
 };
 
@@ -152,19 +171,27 @@ export const parseCaptureVscodeArgs = (argv: readonly string[]): CaptureVscodeOp
   let fixtureId: string | undefined;
   let baselinePath: string | undefined;
   let outputPath: string | undefined;
+  let nativeRelease = false;
+  let smoke = false;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--fixture") fixtureId = argv[++index];
     else if (argument === "--baseline") baselinePath = argv[++index];
     else if (argument === "--output") outputPath = argv[++index];
+    else if (argument === "--native-release") nativeRelease = true;
+    else if (argument === "--smoke") smoke = true;
     else throw new Error(`Unknown capture option: ${argument}`);
   }
   if (!fixtureId) throw new Error("Missing required --fixture <fixture-id>");
   if (!outputPath) throw new Error("Missing required --output <path>");
+  if (nativeRelease && baselinePath) throw new Error("--native-release has a separate result format; --baseline is not supported");
+  if (smoke && !nativeRelease) throw new Error("--smoke must be combined with --native-release");
   return {
     fixtureId,
     outputPath,
-    ...(baselinePath ? { baselinePath } : {})
+    ...(baselinePath ? { baselinePath } : {}),
+    ...(nativeRelease ? { nativeRelease: true } as const : {}),
+    ...(smoke ? { smoke: true } as const : {})
   };
 };
 
@@ -271,8 +298,90 @@ export const captureVscode = async (
   }
 };
 
+const captureNativeRelease = async (options: CaptureVscodeOptions): Promise<void> => {
+  const repositoryPath = options.repositoryPath ?? repositoryRoot;
+  const extensionPath = options.extensionPath ?? resolve(repositoryPath, "vscode-extension");
+  if (!NATIVE_RELEASE_FIXTURE_IDS.includes(options.fixtureId as NativeReleaseFixtureId)) {
+    throw new Error(`Unknown native release fixture: ${options.fixtureId}`);
+  }
+  const requestedOutput = resolve(options.outputPath);
+  const outputPath = join(realpathSync(dirname(requestedOutput)), basename(requestedOutput));
+  const relativeOutput = relative(realpathSync(repositoryPath), outputPath);
+  if (!isAbsolute(relativeOutput) && relativeOutput !== ".." && !relativeOutput.startsWith(`..${sep}`)) {
+    throw new Error("Native release capture output must be outside the product checkout");
+  }
+  if (execFileSync("git", ["status", "--porcelain=v1"], { cwd: repositoryPath, encoding: "utf8" }).trim()) {
+    throw new Error("Native release evidence requires a clean checkout");
+  }
+  const deps = defaultDependencies();
+  const gitCommit = deps.getGitCommit(repositoryPath);
+  const fixtureDirectory = resolve(repositoryPath, "performance/fixtures");
+  const fixture = loadNativeReleaseFixture(fixtureDirectory, options.fixtureId as NativeReleaseFixtureId);
+  // Native capture does not use the v1 actions. This read preserves the shared
+  // config shape; original scenarios and their fixture hashes are untouched.
+  const manifest = JSON.parse(readFileSync(resolve(fixtureDirectory, "manifest.json"), "utf8")) as unknown;
+  assertBenchmarkFixtureManifest(manifest);
+  const legacyFixture = manifestEntryFor(manifest, "interactive-medium-v3");
+  const scratch = mkdtempSync(join(os.tmpdir(), NATIVE_CANVAS_RELEASE_SANDBOX_PREFIX));
+  let launch: VscodeLaunchHandle | undefined;
+  try {
+    const runId = deps.createRunId();
+    const resultPath = join(scratch, "result.json");
+    const fixturePath = join(scratch, fixture.root.name);
+    for (const file of fixture.files) writeFileSync(join(scratch, file.name), file.source, { encoding: "utf8", flag: "wx" });
+    deps.buildExtension(repositoryPath);
+    const target = join(scratch, "rust-target");
+    execFileSync("cargo", ["build", "--release", "--target-dir", target, "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], {
+      cwd: repositoryPath, stdio: "inherit"
+    });
+    const binary = join(target, "release", process.platform === "win32" ? "evaluation_stdio.exe" : "evaluation_stdio");
+    const rustBinarySha256 = createHash("sha256").update(readFileSync(binary)).digest("hex");
+    const fileSha256 = Object.fromEntries(fixture.files.map(file => [file.name, file.sha256]));
+    const build = { gitCommit, appVersion: deps.getExtensionVersion(extensionPath), machine: deps.getMachine() };
+    const config: VscodeBenchmarkCaptureConfig = {
+      runId, resultPath, fixtureId: fixture.id, fixtureHash: fixture.hash, fixtureSource: fixture.root.source, build,
+      fixture: legacyFixture,
+      nativeRelease: { fixturePath, smoke: options.smoke === true, fileSha256, rustBinarySha256 }
+    };
+    launch = launchVscode(config, repositoryPath, extensionPath, fixturePath, binary);
+    const stop = launch.exit.then(exit => ({ exit }), error => ({ error }));
+    const deadline = Date.now() + CAPTURE_VSCODE_COMPLETION_TIMEOUT_MS;
+    while (!existsSync(resultPath) && !existsSync(`${resultPath}.error.json`)) {
+      if (Date.now() >= deadline) throw new Error("Native release capture did not complete");
+      const done = await Promise.race([stop, new Promise<null>(resolveDelay => setTimeout(() => resolveDelay(null), 100))]);
+      if (done && !existsSync(resultPath) && !existsSync(`${resultPath}.error.json`)) {
+        throw new Error("error" in done ? String(done.error) : `Development Host exited before capture (${done.exit})`);
+      }
+    }
+    if (existsSync(`${resultPath}.error.json`)) throw new Error(readFileSync(`${resultPath}.error.json`, "utf8"));
+    const result = JSON.parse(readFileSync(resultPath, "utf8")) as NativeReleaseCaptureInput & { schema?: unknown };
+    if (result.schema !== "native-canvas-release-v1" || result.runId !== runId ||
+        result.execution !== "vscode-development-host" || result.build.gitCommit !== gitCommit ||
+        result.fixture.id !== fixture.id || result.fixture.hash !== fixture.hash ||
+        result.build.rustBinarySha256 !== rustBinarySha256 || JSON.stringify(result.fixture.fileSha256) !== JSON.stringify(fileSha256)) {
+      throw new Error("Native release result does not match the isolated fixture and build");
+    }
+    if (result.mode !== (options.smoke ? "smoke" : "measurement")) {
+      throw new Error("Native release result has the wrong trial mode");
+    }
+    const evidence = assembleNativeReleaseResult(result);
+    writeFileSync(outputPath, `${JSON.stringify(evidence, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    if (evidence.resetFailure !== null || evidence.summaries.some(caseResult =>
+      caseResult.failed > 0 || caseResult.timedOut > 0 || caseResult.unmeasured > 0)) {
+      throw new Error("Native release capture was incomplete; see the saved raw evidence");
+    }
+  } finally {
+    if (launch) {
+      launch.terminate();
+      await Promise.race([launch.exit.catch(() => undefined), new Promise(resolveDelay => setTimeout(resolveDelay, CAPTURE_VSCODE_SHUTDOWN_TIMEOUT_MS))]);
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
 export const main = async (argv: readonly string[] = process.argv.slice(2)): Promise<void> => {
-  await captureVscode(parseCaptureVscodeArgs(argv));
+  const options = parseCaptureVscodeArgs(argv);
+  await (options.nativeRelease ? captureNativeRelease(options) : captureVscode(options));
 };
 
 if (import.meta.url === `file://${process.argv[1]}`) {

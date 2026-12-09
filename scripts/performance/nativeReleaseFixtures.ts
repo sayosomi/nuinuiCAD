@@ -1,3 +1,4 @@
+import { NATIVE_RELEASE_TARGETS } from "../../src/performance/nativeCanvasReleaseGeometry";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,12 +11,6 @@ export const NATIVE_RELEASE_FIXTURE_IDS = [
 ] as const;
 
 export type NativeReleaseFixtureId = (typeof NATIVE_RELEASE_FIXTURE_IDS)[number];
-
-export const NATIVE_RELEASE_TARGETS = {
-  coordinate: { elementPath: "Benchmark::DragPoint", pointerDeltaCssPx: { x: 12, y: 8 } },
-  offset: { elementPath: "Benchmark::CurveEnd", pointerDeltaCssPx: { x: 12, y: 8 }, from: "DragPoint" },
-  bezier: { elementPath: "Benchmark::DragCurve", pointerDeltaCssPx: { x: 12, y: -8 }, handleRole: "start" }
-} as const;
 
 type File = { name: string; source: string; sha256: string };
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");

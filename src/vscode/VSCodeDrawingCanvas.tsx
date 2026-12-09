@@ -136,6 +136,8 @@ type VSCodeDrawingCanvasProps = {
   imageResources?: VscodeCanvasImageResources;
   evaluation: EvaluationResult;
   evaluationState?: EvaluationEngineState;
+  onNativeProjectedReleaseDraw?: () => void;
+  onNativeReleaseFormalDraw?: (identity: VscodeCanvasFrameIdentity, evaluation: EvaluationResult) => void;
   onProductionDrawCompleted?: (draw: {
     drawablePrimitiveCount: number;
     isCurrentDraw: boolean;
@@ -239,6 +241,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     evaluation,
     evaluationState,
     onProductionDrawCompleted,
+    onNativeReleaseFormalDraw,
+    onNativeProjectedReleaseDraw,
     canvasUpdateProgress = null,
     surfaceFeedbackIncarnationId = VSCODE_SURFACE_FEEDBACK_INCARNATION_ID,
     canvasUpdateTerminal = null,
@@ -834,10 +838,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       sourceHasCurrentErrors
     ]);
     const onCanvasFrameDrawn = useCallback(() => {
-      const api = vscodeWebviewApi();
-      if (!api || !frameIdentity) return;
-      api.postMessage({ type: "canvasFrameDrawn", incarnationId: surfaceFeedbackIncarnationId, ...frameIdentity });
-    }, [frameIdentity, surfaceFeedbackIncarnationId]);
+      if (!frameIdentity) return;
+      if (onNativeReleaseFormalDraw && frameEvaluationState?.source === "rust") {
+        onNativeReleaseFormalDraw(frameIdentity, frameEvaluationState.evaluation);
+      }
+      vscodeWebviewApi()?.postMessage({ type: "canvasFrameDrawn", incarnationId: surfaceFeedbackIncarnationId, ...frameIdentity });
+    }, [frameIdentity, frameEvaluationState, onNativeReleaseFormalDraw, surfaceFeedbackIncarnationId]);
     useLayoutEffect(() => {
       const api = vscodeWebviewApi();
       if (!api || documentVersion === null) return;
@@ -2705,6 +2711,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           evaluationState={canvasPresentation.renderEvaluationState}
           onProductionDrawCompleted={onProductionDrawCompleted}
           onCanvasFrameDrawn={frameIdentity ? onCanvasFrameDrawn : undefined}
+          onProjectedReleaseDraw={onNativeProjectedReleaseDraw}
           canvasFocusRef={canvasFocusRef}
           hostAdapter={hostAdapter}
           retainedImageSourceUrl={graphFramePinned ? canvasPresentation.resolveImageSourceUrl : undefined}

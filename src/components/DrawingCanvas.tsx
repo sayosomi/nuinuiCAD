@@ -133,6 +133,7 @@ type DrawingCanvasProps = {
   }) => void;
   /** Lightweight signal for a successful, current, non-projected Canvas frame. */
   onCanvasFrameDrawn?: () => void;
+  onProjectedReleaseDraw?: () => void;
   canvasFocusRef: RefObject<HTMLDivElement | null>;
   hostAdapter: CanvasHostAdapter;
   nativePointerBoundaryFallback?: boolean;
@@ -511,6 +512,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   evaluationState,
   onProductionDrawCompleted,
   onCanvasFrameDrawn,
+  onProjectedReleaseDraw,
   canvasFocusRef,
   hostAdapter,
   nativePointerBoundaryFallback = false,
@@ -1318,6 +1320,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             isProjectedDraw: Boolean(projectedDrawing)
           });
         }
+        if (projectedDrawing) onProjectedReleaseDraw?.();
         if (isCurrent && !projectedDrawing) onCanvasFrameDrawn?.();
         return result;
       }
@@ -1337,6 +1340,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     evaluationState,
     onProductionDrawCompleted,
     onCanvasFrameDrawn,
+    onProjectedReleaseDraw,
     imageRenderVersion,
     offsetLines,
     joinedPaths,
