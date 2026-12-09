@@ -12,7 +12,7 @@ import { splitDslList, unquoteDslString } from "./dslTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import { isQuotedLabelScalarExpression, scanLabelTextTemplate } from "../scalars/textTemplateScan";
-import { isScalarExpressionCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
+import { isPointOffsetPairCandidateSource, isScalarExpressionCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import {
@@ -76,6 +76,7 @@ type ResolveGeometry = (
   expected: "point" | "line",
   options?: {
     allowCoordinate?: boolean;
+    allowPointOffset?: boolean;
     expectedInterfaceType?: import("./moduleGeometryInterfaces").ModuleGeometryInterfaceType;
     role?: ModuleGeometryReferenceRole;
     scalarResolver?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
@@ -676,9 +677,10 @@ export const analyzeModuleBody = ({
         if (initializerSpan) {
           const source = sourceTextFor(statementIndex) || statement.initializer;
           const initializerSource = source.slice(initializerSpan.start, initializerSpan.end).trim();
-          const dynamicCandidate = optionalGeometry || /^(?:if\s*\(|match\b)/.test(initializerSource) || initializerSource.includes("??");
+          const offsetCandidate = geometryInterfaceType === "point" && isPointOffsetPairCandidateSource(initializerSource);
+          const dynamicCandidate = optionalGeometry || /^(?:if\s*\(|match\b)/.test(initializerSource) || initializerSource.includes("??") || offsetCandidate;
           const parsedExpression = dynamicCandidate
-            ? parseScalarExpression(source, initializerSpan, { allowOpaqueNamedCalls: true })
+            ? parseScalarExpression(source, initializerSpan, { allowOpaqueNamedCalls: true, allowPointOffsetPair: offsetCandidate })
             : { ast: null, diagnostics: [] };
           if (dynamicCandidate) {
             for (const diagnostic of parsedExpression.diagnostics) {
@@ -689,13 +691,15 @@ export const analyzeModuleBody = ({
               });
             }
           }
-          const dynamicExpression = parsedExpression.ast && (parsedExpression.ast.kind === "reference" || parsedExpression.ast.kind === "noneLiteral" || parsedExpression.ast.kind === "binary" || parsedExpression.ast.kind === "valueIf" || parsedExpression.ast.kind === "valueMatch")
+          const dynamicExpression = parsedExpression.ast && (parsedExpression.ast.kind === "reference" || parsedExpression.ast.kind === "noneLiteral" || parsedExpression.ast.kind === "binary" || parsedExpression.ast.kind === "valueIf" || parsedExpression.ast.kind === "valueMatch" || parsedExpression.ast.kind === "pointOffset" || offsetCandidate && parsedExpression.ast.kind === "group")
             ? parsedExpression.ast
             : null;
           const isConstruction = /^[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(statement.initializer.trim());
           const containsConstruction = (node: ScalarExpressionAst): boolean => {
             switch (node.kind) {
+              case "pointOffset":
               case "call": return true;
+              case "group": return containsConstruction(node.expression);
               case "valueIf": return containsConstruction(node.thenBranch) || (node.elseBranch ? containsConstruction(node.elseBranch) : false);
               case "valueMatch": return node.arms.some((arm) => containsConstruction(arm.expression));
               default: return false;
@@ -737,7 +741,7 @@ export const analyzeModuleBody = ({
                   {
                     expectedInterfaceType: geometryInterfaceType,
                     allowCoordinate: false,
-                    expectedValueType: statement.valueType ?? undefined,
+                    expectedValueType: referenceOptions?.expectedValueType ?? statement.valueType ?? undefined,
                     requireOptional: referenceOptions?.requireOptional,
                     role: geometryInterfaceType === "point" ? "pointReference" : "lineReference"
                   }
@@ -1081,6 +1085,7 @@ export const analyzeModuleBody = ({
             } else {
                 const reference = resolveGeometry(statementIndex, definition.statementIndex, value, valueSpan, expected, {
                 allowCoordinate: parameter.allowCoordinate === true,
+                allowPointOffset: parameter.kind === "reference",
                 expectedValueType: dslValueTypeForParameterDefinition(parameter) ?? undefined,
                 role: parameter.kind === "reference" ? "pointReference" : parameter.kind === "lineEndpointReference" ? "lineEndpointReference" : "lineReference",
                 scalarResolver: (reference) => resolveBodyScalar(statementIndex, reference),

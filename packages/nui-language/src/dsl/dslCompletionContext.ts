@@ -1,3 +1,4 @@
+import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { scanScalarLiteral } from "../scalars/literalScanner";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { transformationElementType } from "./transformationRecipes";
@@ -574,6 +575,35 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
 
 /** Classifies one logical statement (or physical line when projection is
  * unavailable). Existing parser/scanner owners supply tolerant editing spans. */
+/** A point offset component is numeric even though its containing slot is a point. */
+const pointOffsetComponentCompletionAt = (code: string, pos: number): DslCompletionContext => {
+  if (!isPointOffsetPairCandidateSource(code)) return null;
+  const declaration = geometryValueInitializerCompletionContextAt(code, pos);
+  let span: DslSpan | null = declaration?.declaredType === "point"
+    ? { start: declaration.from, end: declaration.to } : null;
+  if (!span) {
+    const statement = dslLineElementStatement(code);
+    const elementType = statement ? dslStatementElementType(statement) : null;
+    if (!elementType) return null;
+    const metadata = dslCompletionMetadataForType(elementType);
+    const slot = dslLineLabeledValueSpans(code).find(candidate =>
+      pos >= candidate.start && pos <= candidate.end &&
+      metadata.parameters.some(parameter => parameter.source === candidate.source &&
+        parameter.key === candidate.key && parameter.definition.kind === "reference"));
+    if (!slot) return null;
+    span = { start: slot.start, end: slot.end };
+  }
+  let node = parseScalarExpression(code, span, { allowPointOffsetPair: true }).ast;
+  while (node?.kind === "group") node = node.expression;
+  if (node?.kind !== "pointOffset") return null;
+  const active = [node.dx.span, node.dy.span].find(component => pos >= component.start && pos <= component.end);
+  if (!active) return null;
+  const declaredType = { kind: "number" } as const;
+  const positionContext = scalarExpressionCompletionContextAt(code, pos, active, declaredType);
+  if (!positionContext) return null;
+  return { kind: "typedInitializer", from: positionContext.from, to: positionContext.to, declaredType, positionContext };
+};
+
 export const dslCompletionContextAt = (
   lineText: string,
   pos: number,
@@ -599,6 +629,8 @@ export const dslCompletionContextAt = (
     if (hole) numericOptions = numericOptionsInTemplateHole(code, hole, pos);
   }
   if (numericOptions) return { kind: "numericLiteralOption", ...numericOptions };
+  const offsetComponent = pointOffsetComponentCompletionAt(code, pos);
+  if (offsetComponent) return offsetComponent;
   const layer = layerReferenceContextAt(code, pos);
   if (layer) return layer;
   if (/^(extract|transformCopy)\b/.test(code.trimStart())) {

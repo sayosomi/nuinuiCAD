@@ -203,6 +203,16 @@ export interface ScalarValueMatchExpressionNode {
   readonly arms: readonly ScalarValueMatchArmNode[];
 }
 
+/** Parsed only in a geometry-value context: not a general tuple or scalar operator. */
+export interface PointOffsetExpressionNode {
+  readonly kind: "pointOffset";
+  readonly span: ScalarSpan;
+  readonly operator: "+" | "-";
+  readonly from: ScalarExpressionAst;
+  readonly dx: ScalarExpressionAst;
+  readonly dy: ScalarExpressionAst;
+}
+
 export type ScalarExpressionAst =
   | ScalarNumberLiteralNode
   | ScalarStringLiteralNode
@@ -216,6 +226,7 @@ export type ScalarExpressionAst =
   | ScalarOptionalMemberExpressionNode
   | ScalarUnaryExpressionNode
   | ScalarBinaryExpressionNode
+  | PointOffsetExpressionNode
   | ScalarGroupExpressionNode
   | ScalarCallExpressionNode
   | ScalarValueIfExpressionNode

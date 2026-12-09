@@ -113,6 +113,25 @@ zero when several exist. The same authored occurrence spelling is used for
 geometry targets, scalar geometry-property reads, and generated-candidate
 insertion.
 
+### Point offsets
+
+Use `P + (dx, dy)` to add a coordinate offset, or `P - (dx, dy)` to subtract
+both components. The result is a point value, not a new drawable. It follows
+the source point if that point changes.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point Origin = coordinate(x: 100, y: 50)
+const Shift: number = 5
+const Shifted: point = Origin + (Shift, -10)
+text Label = label(text: "close", anchor: Origin - (10, -10), size: 3)
+```
+
+`Shifted` is (105, 40); the label anchor is (90, 60). Offsets use the same
+millimetre units and Y-up axes as `offset(from: ..., dx: ..., dy: ...)`.
+The two components are numeric expressions, not a standalone tuple.
+
 ### Construction-input members
 
 An accessible geometry declaration exposes supported construction inputs

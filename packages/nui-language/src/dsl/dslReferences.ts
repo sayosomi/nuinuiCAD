@@ -16,7 +16,7 @@ import {
 } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
-import { parseScalarExpression } from "../scalars/expressionParser";
+import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { isKnownNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 
@@ -349,6 +349,12 @@ export const resolveAnchor = (
   // boundary once the typed index and collection target are available.
   if (parseScalarExpression(value, { start: 0, end: value.length }).ast?.kind === "collectionIndex") {
     return referenceAnchor(value.trim());
+  }
+  if (isPointOffsetPairCandidateSource(value)) {
+    let expression = parseScalarExpression(value, { start: 0, end: value.length }, { allowPointOffsetPair: true }).ast;
+    while (expression?.kind === "group") expression = expression.expression;
+    // The geometry semantic pass owns the checked anonymous point value.
+    if (expression?.kind === "pointOffset") return referenceAnchor(value.trim());
   }
   const reference = sourceReference(value, line, diagnostics, sourceSpan);
   if (!reference) return referenceAnchor(value.trim());

@@ -35,6 +35,30 @@ describe("parseScalarExpression / exclusive success-failure contract", () => {
   });
 });
 
+describe("point offset operand syntax", () => {
+  it("parses only in a geometry-value context and retains authored component spans", () => {
+    const source = "Outer::P - (max(2, width) * 3, -height)";
+    expect(parseScalarExpression(source, fullSpan(source)).ast).toBeNull();
+    const parsed = parseScalarExpression(source, fullSpan(source), { allowPointOffsetPair: true });
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.ast?.kind).toBe("pointOffset");
+    if (parsed.ast?.kind !== "pointOffset") throw new Error("expected a point offset");
+    expect(parsed.ast.operator).toBe("-");
+    expect([parsed.ast.from, parsed.ast.dx, parsed.ast.dy].map(node => source.slice(node.span.start, node.span.end)))
+      .toEqual(["Outer::P", "max(2, width) * 3", "-height"]);
+  });
+
+  it.each(["P + (1,)", "P - (,1)", "P + (1, 2, 3)", "P - (1, 2"])("rejects malformed offset %s", source => {
+    expect(parseScalarExpression(source, fullSpan(source), { allowPointOffsetPair: true }).ast).toBeNull();
+  });
+
+  it("does not reinterpret a regular grouped scalar addition", () => {
+    const source = "2 + (max(1, 2)) * 3";
+    expect(parseScalarExpression(source, fullSpan(source), { allowPointOffsetPair: true }))
+      .toEqual(parseScalarExpression(source, fullSpan(source)));
+  });
+});
+
 describe("parseScalarExpression / literal nodes", () => {
   it("parses a number literal", () => {
     expect(parseOk("42")).toEqual({ kind: "numberLiteral", span: { start: 0, end: 2 }, value: 42 });

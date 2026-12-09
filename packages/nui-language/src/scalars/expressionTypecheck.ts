@@ -426,6 +426,14 @@ const checkNode = (
   state: TraversalState
 ): TypedScalarExpression => {
   switch (node.kind) {
+    case "pointOffset":
+      addDiagnostic(state, {
+        code: "scalar-type-mismatch",
+        span: node.span,
+        message: "point オフセットは scalar 式では使用できません。"
+      });
+      return { kind: "noneLiteral", span: node.span, type: null };
+
     case "numberLiteral":
       return { kind: "numberLiteral", span: node.span, value: node.value, type: NUMBER_TYPE };
 

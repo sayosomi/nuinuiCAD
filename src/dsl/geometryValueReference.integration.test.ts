@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, planDslRenameEditsResult, queryDslDefinition, queryDslFormatting, queryDslReferences } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { unwrapModuleGeometrySourceTarget } from "@nuinuicad/nui-language";
 import { pureGeometryValueConstructionCandidates } from "@nuinuicad/nui-language";
@@ -17,6 +17,57 @@ const errorCodes = (compiled: ReturnType<typeof compile>) =>
     .filter((diagnostic) => diagnostic.severity === "error")
     .map((diagnostic) => diagnostic.code)
     .filter((code): code is string => Boolean(code));
+
+describe("#1653 point-offset source tooling", () => {
+  const source = [
+    "nui 1",
+    "point Origin = coordinate(x: 100, y: 50)",
+    "const Shift: number = 5",
+    "const P: point = Origin + (Shift, -10)",
+    'text Label = label(text: "close", anchor: Origin - (Shift, -10), size: 3)'
+  ].join("\n");
+  const editable = (text: string, edits: readonly { from: number; to: number; newText: string }[]) =>
+    [...edits].sort((a, b) => b.from - a.from)
+      .reduce((s, edit) => s.slice(0, edit.from) + edit.newText + s.slice(edit.to), text);
+
+  it.each(["Origin", "Shift"])("resolves and renames %s in both typed and inline operands", name => {
+    const compiled = compile(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const snapshot = {
+      source: { normalizedSource: source, sourceRevision },
+      semantic: { sourceText: source, sourceRevision, compiled }
+    };
+    const declaration = source.indexOf(name);
+    const firstUse = source.indexOf(name, declaration + name.length);
+    const secondUse = source.indexOf(name, firstUse + name.length);
+    for (const from of [firstUse, secondUse]) {
+      const definition = queryDslDefinition({ ...snapshot, position: from + 1 });
+      expect(definition?.declarationRange).toEqual({ from: declaration, to: declaration + name.length });
+      const references = queryDslReferences({ ...snapshot, position: from + 1 });
+      expect(references?.referenceRanges).toEqual([firstUse, secondUse].map(start => ({ from: start, to: start + name.length })));
+    }
+    const renamed = planDslRenameEditsResult(snapshot, secondUse + 1, `New${name}`);
+    expect(renamed.status).toBe("ok");
+    if (renamed.status !== "ok") return;
+    const expected = source.replaceAll(name, `New${name}`);
+    expect(editable(source, renamed.plan.edits)).toBe(expected);
+    expect(compile(expected).diagnostics).toEqual([]);
+  });
+
+  it("formats without changing the offset syntax or silently repairing a malformed pair", () => {
+    const options = { tabSize: 2, insertSpaces: true };
+    for (const text of [source, source.replace("Origin - (Shift, -10)", "Origin - (Shift,)")]) {
+      const result = queryDslFormatting({ normalizedSource: text, options });
+      const changed = editable(text, result.map(edit => ({ ...edit.range, newText: edit.newText })));
+      const omitConstructorTrailingCommas = (value: string) => value.replace(/\s/gu, "")
+        .replace(/(y:50|size:3),\)/gu, "$1)");
+      expect(omitConstructorTrailingCommas(changed)).toBe(omitConstructorTrailingCommas(text));
+      expect(queryDslFormatting({ normalizedSource: changed, options })).toEqual([]);
+      expect(errorCodes(compile(changed)).length > 0).toBe(text.includes("Shift,)"));
+    }
+  });
+});
 
 describe("immutable single-geometry reference values", () => {
   it("preserves point/line/path interfaces through root aliases and chains", () => {

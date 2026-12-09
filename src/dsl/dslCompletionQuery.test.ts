@@ -38,6 +38,18 @@ const queryIncomplete = (source: string, position = source.length) => queryDslCo
 });
 
 describe("queryDslCompletion", () => {
+  it("#1653 completes numeric members inside authored offset components", () => {
+    const head = "nui 1\npoint Origin = coordinate(x: 0, y: 0)\nconst Shift: number = 5\n";
+    for (const line of [
+      "const P: point = Origin + (Shi, -10)",
+      'text Label = label(text: "x", anchor: Origin - (1, Shi), size: 3)'
+    ]) {
+      const source = head + line;
+      const result = exactQuery(source, line.includes("Shi,") ? "Shi," : "Shi)", 3);
+      expect(labels(result)).toContain("Shift");
+    }
+  });
+
   it("#1831 completes the partial option key in an unfinished template at end of input", () => {
     const source = 'nui 1\ntext T = label(text: "${5(m';
     const completion = queryIncomplete(source);

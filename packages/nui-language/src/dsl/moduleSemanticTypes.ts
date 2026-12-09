@@ -880,6 +880,8 @@ export type ModuleGeometryValueSemantic = {
   statementIndex: number;
   identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
   name: string;
+  /** Compiler-owned argument occurrence; not an authored or exported name. */
+  inlinePointOffset?: true;
   declaredInterfaceType: ModuleGeometryInterfaceType;
   /** Full canonical declaration type, including the optional wrapper. */
   declaredValueType?: DslValueType;
