@@ -76,7 +76,7 @@ const messages = {
   en: {
     title: "Show Evaluation Result", busy: "Calculating…", close: "Close", coordinates: "Coordinates",
     unavailable: "The current Source document is not ready for evaluation.",
-    unsupported: "Place the cursor on a supported point name, const name, or expression token, such as a coordinate argument.",
+    unsupported: "Place the cursor on a supported const name, point name, or expression token, such as a coordinate argument.",
     noValue: "No current evaluated value is available."
   },
   ja: {
