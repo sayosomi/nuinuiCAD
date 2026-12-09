@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { notifyDiscordReviewReady } from "./discordReviewReady.mjs";
-import { reportMappingForFailure } from "./structuredTestResults.mjs";
 
 const repo = "sayosomi/nuinuiCAD";
 const old = "a".repeat(40);
@@ -266,12 +265,20 @@ test("the notifier uses PR-scoped write permission without Issues write", () => 
   assert.deepEqual(permissions.trim().split(/\n +/u).sort(), ["contents: read", "pull-requests: write"]);
 });
 
-test("the registered CI helper step retains structured failure detail", () => {
+test("CI runs both surviving Discord notifier tests and uploads their JUnit report", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const stepName = workflow.match(/^\s*- name: (Test Discord PR notification helpers?)$/mu)?.[1];
-  assert.ok(stepName);
-  assert.deepEqual(reportMappingForFailure("Classify changes", stepName)?.reportNames,
-    ["classification-discord-notification.xml"]);
+  const testStep = workflow.split(/\n      - name: /u)
+    .find((step) => step.startsWith("Test Discord review-ready and out-of-date notifications\n"));
+  assert.ok(testStep);
+  assert.match(testStep, /node --test/u);
+  assert.match(testStep, /^          scripts\/ci\/discordReviewReady\.node-test\.mjs$/mu);
+  assert.match(testStep, /^          scripts\/ci\/discordPrNotification\.node-test\.mjs$/mu);
+  const report = testStep.match(/--test-reporter-destination=\$\{\{ runner.temp \}\}\/([a-z-]+\.xml)/u)?.[1];
+  assert.ok(report);
+  const uploadStep = workflow.split(/\n      - name: /u)
+    .find((step) => step.startsWith("Upload structured test results\n") && step.includes("test-results-classification-"));
+  assert.ok(uploadStep);
+  assert.ok(uploadStep.split("\n").some((line) => line.trim() === "${{ runner.temp }}/" + report));
 });
 
 test("an old-head rerun cannot evict the pending valid new-head event", async () => {
