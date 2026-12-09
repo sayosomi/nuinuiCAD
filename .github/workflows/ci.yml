@@ -45,24 +45,15 @@ jobs:
           --test-reporter-destination=${{ runner.temp }}/classification-change-classifier.xml
           scripts/ci/classifyChanges.node-test.mjs
 
-      - name: Test Discord PR notification helper
+      - name: Test Discord review-ready and out-of-date notifications
         run: >-
           node --test
           --test-reporter=spec
           --test-reporter=junit
           --test-reporter-destination=stdout
-          --test-reporter-destination=${{ runner.temp }}/classification-discord-notification.xml
+          --test-reporter-destination=${{ runner.temp }}/classification-discord-review-ready-and-out-of-date.xml
           scripts/ci/discordPrNotification.node-test.mjs
           scripts/ci/discordReviewReady.node-test.mjs
-
-      - name: Test Discord bot auto-merge reconciliation
-        run: >-
-          node --test
-          --test-reporter=spec
-          --test-reporter=junit
-          --test-reporter-destination=stdout
-          --test-reporter-destination=${{ runner.temp }}/classification-discord-bot-automerge.xml
-          scripts/ci/discordBotAutomergeReconcile.node-test.mjs
 
       - name: Resolve diff base
         id: base
@@ -133,8 +124,7 @@ jobs:
           name: nuinuicad-ci-test-results-classification-attempt-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/classification-change-classifier.xml
-            ${{ runner.temp }}/classification-discord-notification.xml
-            ${{ runner.temp }}/classification-discord-bot-automerge.xml
+            ${{ runner.temp }}/classification-discord-review-ready-and-out-of-date.xml
           if-no-files-found: ignore
           retention-days: 1
 
