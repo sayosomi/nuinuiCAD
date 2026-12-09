@@ -4809,10 +4809,26 @@ line Joined = join(paths: ${paths}, closed: false)`;
           expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
         } else {
           const sourceLines = source.split("\n");
-          await send({
+          const observation = messages().findLast(message => message.type === "canvasObservationPublication")?.snapshot;
+          const watch = messages().findLast(message => message.type === "canvasOverlapFocusWatch");
+          if (!observation?.nativeSelection || watch?.active !== true) throw Error("missing provisional Snapshot authority");
+          const message = {
             type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: rootUri,
-            sourcePosition: { documentVersion: 1, line: sourceLines.length - 1, character: sourceLines.at(-1)!.length }
-          });
+            sourcePosition: { documentVersion: 1, line: sourceLines.length - 1, character: sourceLines.at(-1)!.length },
+            snapshotSelection: {
+              incarnationId: watch.incarnationId,
+              generation: observation.nativeSelection.generation,
+              compiledDocumentRevision: observation.compiledDocumentRevision,
+              evaluationRequestRevision: observation.evaluationRequestRevision,
+              overlapMenuToken: watch.menuToken
+            }
+          };
+          // A delayed command for a different menu cannot cancel this one or edit.
+          await send({ ...message, snapshotSelection: { ...message.snapshotSelection, overlapMenuToken: watch.menuToken + 1 } });
+          expect(menu()).toBeInTheDocument();
+          expect(useCadDocumentStore.getState().sourceText).toBe(source);
+          expect(messages().filter(message => message.type === "canvasCommit")).toHaveLength(0);
+          await send(message);
           await waitFor(() => expect(messages().filter(message => message.type === "canvasCommit")).toHaveLength(1));
           const committed = useCadDocumentStore.getState().sourceText;
           expect(committed.slice(source.length)).toContain("x: 50");

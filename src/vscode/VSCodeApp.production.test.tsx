@@ -5,6 +5,9 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
+import { canvasSelectionSnapshot, previewCanvasSelection } from "../commands/selectionCommands";
+import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
+import type { VscodeToExtensionMessage } from "./protocol";
 import type { EvaluationResult } from "../types/geometry";
 import { VSCodeApp } from "./VSCodeApp";
 
@@ -32,7 +35,10 @@ const source = [
   "  start: A,",
   "  end: B,",
   "  ratio: 0.25,",
-  ")"
+  ")",
+  "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+  "  point Mark = coordinate(x: i * 6, y: 5)",
+  "}"
 ].join("\n");
 
 const rustBinary = process.env.NUINUICAD_RUST_EVALUATION_BINARY ?? resolve(
@@ -42,7 +48,7 @@ const rustBinary = process.env.NUINUICAD_RUST_EVALUATION_BINARY ?? resolve(
 
 const productionApi = () => {
   const api = {
-    postMessage: vi.fn((message: { type?: string; id?: number; input?: unknown }) => {
+    postMessage: vi.fn((message: VscodeToExtensionMessage) => {
       if (message.type !== "rustEvaluationRequest" || message.id === undefined) return;
       const response = JSON.parse(execFileSync(rustBinary, [], {
         encoding: "utf8",
@@ -98,6 +104,58 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     const initialRustRequestCount = api.postMessage.mock.calls
       .filter(([message]) => message?.type === "rustEvaluationRequest").length;
 
+    const latestSelection = () => {
+      const messages = api.postMessage.mock.calls.map(([message]) => message);
+      const snapshot = messages.filter(message => message.type === "canvasObservationPublication").at(-1)?.snapshot;
+      const ready = messages.find(message => message.type === "webviewReady");
+      const incarnationId = ready && "incarnationId" in ready ? ready.incarnationId : undefined;
+      if (!snapshot?.nativeSelection || !incarnationId) throw new Error("Expected a current Canvas observation");
+      return {
+        ...snapshot.nativeSelection, incarnationId, compiledDocumentRevision: snapshot.compiledDocumentRevision,
+        evaluationRequestRevision: snapshot.evaluationRequestRevision
+      };
+    };
+    const heldOrdinary = latestSelection();
+    expect(heldOrdinary).toMatchObject({ count: 1, containsGenerated: false });
+    const evaluation = canvasCapture.evaluation as EvaluationResult;
+    const generated = indexGeneratedCanvasSelection({ elements: initialState.elements, evaluation, frame: {} });
+    const mark = [...generated.values()].find(proof => proof.ordinal === 1)!;
+    expect(evaluation.computedGeometry.get(mark.generatedElementId)).toMatchObject({ kind: "point", x: 6, y: 5 });
+    act(() => {
+      useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(generated);
+      expect(previewCanvasSelection(canvasSelectionSnapshot(), mark.generatedElementId, "add", initialState.elements)).toBe(true);
+    });
+    const heldMixed = latestSelection();
+    expect(heldMixed).toMatchObject({ count: 2, containsGenerated: true });
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
+    act(() => {
+      expect(previewCanvasSelection(canvasSelectionSnapshot(), derived.id, "replace", initialState.elements)).toBe(true);
+    });
+    const selection = latestSelection();
+    expect(selection).toMatchObject({ count: 1, containsGenerated: false });
+    expect(selection.generation).not.toBe(heldOrdinary.generation);
+    expect(selection.generation).not.toBe(heldMixed.generation);
+    for (const snapshotSelection of [
+      undefined, heldMixed, heldOrdinary,
+      { ...selection, incarnationId: "retired-incarnation" },
+      { ...selection, evaluationRequestRevision: selection.evaluationRequestRevision - 1 }
+    ]) {
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: {
+            type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-production.nui",
+            sourcePosition: { documentVersion: 1, line: 4, character: 12 }, snapshotSelection
+          }
+        }));
+      });
+      expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
+      expect(useCadDocumentStore.getState().sourceRevision).toBe(initialState.sourceRevision);
+      expect(useCadDocumentStore.getState().past).toHaveLength(initialHistoryLength);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([derived.id]);
+      expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasCommit")).toBe(false);
+    }
+    const snapshotSelection = selection;
+
     for (const [hostDocumentUri, sourcePosition] of [
       ["file:///tmp/snapshot-production.nui", null],
       ["file:///tmp/snapshot-production.nui", { documentVersion: 0, line: 4, character: 12 }],
@@ -105,7 +163,7 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     ] as const) {
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
-          data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri, sourcePosition }
+          data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri, sourcePosition, snapshotSelection }
         }));
       });
       expect(useCadDocumentStore.getState().sourceText).toBe(originalSourceText);
@@ -117,7 +175,7 @@ describe.skipIf(!existsSync(rustBinary))("VS Code production Snapshot path", () 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-production.nui",
-          sourcePosition: { documentVersion: 1, line: 4, character: 12 } }
+          sourcePosition: { documentVersion: 1, line: 4, character: 12 }, snapshotSelection }
       }));
     });
 

@@ -549,6 +549,29 @@ const observedOrdinaryDefinitionRequest = (
     selectionGeneration: snapshot.nativeSelection.generation, selectedRuntimeElementId: snapshot.selectedElementIds[0] };
 };
 
+const observedSnapshotSelection = (
+  api: { postMessage: { mock: { calls: readonly (readonly unknown[])[] } } }
+) => {
+  const messages = api.postMessage.mock.calls.map(([message]) => message as {
+    type?: string;
+    incarnationId?: string;
+    snapshot?: {
+      nativeSelection?: { generation: number };
+      compiledDocumentRevision: number;
+      evaluationRequestRevision: number;
+    } | null;
+  }).reverse();
+  const snapshot = messages.find(message => message.type === "canvasObservationPublication" && message.snapshot)?.snapshot;
+  const incarnationId = messages.find(message => message.type === "webviewReady")?.incarnationId;
+  if (!snapshot?.nativeSelection || !incarnationId) throw new Error("Expected a Canvas selection observation");
+  return {
+    incarnationId,
+    generation: snapshot.nativeSelection.generation,
+    compiledDocumentRevision: snapshot.compiledDocumentRevision,
+    evaluationRequestRevision: snapshot.evaluationRequestRevision
+  };
+};
+
 describe("VSCodeApp Canvas history coordinator", () => {
   beforeEach(() => {
     useCadDocumentStore.setState(initialCadDocumentState());
@@ -5213,9 +5236,11 @@ describe("VSCodeApp Canvas history coordinator", () => {
     } as EvaluationResult;
     await act(async () => { view.rerender(<VSCodeAppForTest api={api} />); });
 
-    const duplicate = () => act(async () => {
+    const heldOrdinary = observedSnapshotSelection(api);
+    const duplicate = (snapshotSelection = observedSnapshotSelection(api)) => act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-selection.nui",
+          snapshotSelection,
           sourcePosition: { documentVersion: 41, line: source.split("\n").length - 1, character: source.split("\n").at(-1)!.length } }
       }));
     });
@@ -5231,7 +5256,9 @@ describe("VSCodeApp Canvas history coordinator", () => {
     });
     expect(useCadUiStore.getState().selectedElementIds).toEqual([line.id, projectedReadOnly.id]);
     const before = useCadDocumentStore.getState();
-    await duplicate();
+    const heldMixed = observedSnapshotSelection(api);
+    expect(heldMixed.generation).not.toBe(heldOrdinary.generation);
+    await duplicate(heldMixed);
     expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasCommit" }));
     expect(useCadUiStore.getState().commandErrorMessage).toContain("編集できません");
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
@@ -5242,6 +5269,16 @@ describe("VSCodeApp Canvas history coordinator", () => {
       useCadUiStore.getState().setCanvasSelectionEligibility(state.elements, new Set(state.elements.map(element => element.id)));
       selectElement(line.id, "replace");
     });
+    const afterReplacement = useCadDocumentStore.getState();
+    expect(observedSnapshotSelection(api).generation).not.toBe(heldMixed.generation);
+    // The authored member and Source version are unchanged; neither invocation is fresh.
+    await duplicate(heldMixed);
+    await duplicate(heldOrdinary);
+    expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasCommit" }));
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(useCadDocumentStore.getState().sourceRevision).toBe(afterReplacement.sourceRevision);
+    expect(useCadDocumentStore.getState().selectionPast).toBe(afterReplacement.selectionPast);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([line.id]);
     await duplicate();
 
     const commits = api.postMessage.mock.calls
@@ -5319,11 +5356,13 @@ describe("VSCodeApp Canvas history coordinator", () => {
       selectionAnchorElementId: useCadUiStore.getState().selectionAnchorElementId,
       selectionSubject: useCadUiStore.getState().selectionSubject
     };
+    const snapshotSelection = observedSnapshotSelection(api);
     api.postMessage.mockClear();
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: "file:///tmp/snapshot-reject.nui",
+          snapshotSelection,
           sourcePosition: { documentVersion: 51, line: source.split("\n").length - 1, character: source.split("\n").at(-1)!.length } }
       }));
     });
@@ -5413,11 +5452,13 @@ describe("VSCodeApp Canvas history coordinator", () => {
 
     act(() => useCadUiStore.getState().setCommandErrorMessage("stale snapshot rejection"));
     expect(screen.queryByRole("alert")).toBeNull();
+    const snapshotSelection = observedSnapshotSelection(api);
     api.postMessage.mockClear();
     evaluationRevisionCapture.revisions = [];
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: issue1651RootDocumentUri,
+          snapshotSelection,
           sourcePosition: { documentVersion: issue1651DocumentVersion, line: fixture.source.split("\n").length - 1, character: fixture.source.split("\n").at(-1)!.length } }
       }));
     });
@@ -5563,12 +5604,14 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const selectionPastBefore = useCadDocumentStore.getState().selectionPast;
     const selectionFutureBefore = useCadDocumentStore.getState().selectionFuture;
     const selectionBefore = useCadUiStore.getState().selectedElementIds;
+    const snapshotSelection = observedSnapshotSelection(api);
     api.postMessage.mockClear();
     evaluationRevisionCapture.revisions = [];
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent("message", {
         data: { type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: issue1651RootDocumentUri,
+          snapshotSelection,
           sourcePosition: { documentVersion: issue1651DocumentVersion, line: fixture.source.split("\n").length - 1, character: fixture.source.split("\n").at(-1)!.length } }
       }));
     });

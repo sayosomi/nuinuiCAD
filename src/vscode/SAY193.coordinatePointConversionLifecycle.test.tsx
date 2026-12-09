@@ -8,7 +8,7 @@ import { sourceOwnerByRuntimeElementId } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, applyLineSplices } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { VSCodeApp } from "./VSCodeApp";
-import { setVscodeWebviewApi } from "./vscodeWebviewApiContext";
+import { setVscodeWebviewApi, vscodeWebviewApi } from "./vscodeWebviewApiContext";
 import { activePickCandidates } from "../commands/pickCommands";
 
 const lifecycle = vi.hoisted(() => ({ evaluationCurrent: true }));
@@ -173,6 +173,112 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       expect(commits()).toHaveLength(1);
     } finally { mounted.unmount(); setVscodeWebviewApi({postMessage:()=>undefined}); }
   });
+
+  it.each(["xy", "angle-distance"] as const)(
+    "retires a pending start and Base-pick confirmation after same-version Canvas reselection (%s)",
+    async (mode) => {
+      const hostDocumentUri = "file:///tmp/2161-conversion.nui";
+      const messages: VscodeToExtensionMessage[] = [];
+      const api: VscodeWebviewApi = { postMessage: message => { messages.push(message); } };
+      const previousApi = vscodeWebviewApi();
+      setVscodeWebviewApi(api);
+      const mounted = render(<VSCodeApp api={api} />);
+      try {
+        post({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri });
+        await flush();
+        const initial = useCadDocumentStore.getState();
+        const target = initial.elements.find(element => element.name === "TargetA")!;
+        const alternative = initial.elements.find(element => element.name === "TargetB")!;
+        const select = (id: string) => act(() => {
+          const ui = useCadUiStore.getState();
+          ui.setCanvasSelectionEligibility(initial.elements, new Set(initial.elements.map(element => element.id)));
+          ui.setSelectedElementIds([id], id);
+        });
+        const generation = () => {
+          const observed = messages.filter(
+            (message): message is Extract<VscodeToExtensionMessage, { type: "canvasObservationPublication" }> =>
+              message.type === "canvasObservationPublication"
+          ).at(-1)?.snapshot;
+          expect(observed).toMatchObject({ documentVersion: 1, selectedElementIds: [target.id] });
+          expect(observed?.nativeSelection?.count).toBe(1);
+          return observed!.nativeSelection!.generation;
+        };
+        const start = (requestId: number, selectionGeneration: number) => post({
+          type: "coordinatePointConversionStart", requestId, documentVersion: 1, documentUri: hostDocumentUri,
+          mode, origin: "canvas", targetIds: [target.id], canvasBasePick: true, selectionGeneration
+        });
+        const commits = () => messages.filter(message => message.type === "canvasCommit");
+        const unchanged = () => {
+          expect(commits()).toHaveLength(0);
+          expect(useCadDocumentStore.getState().sourceText).toBe(source);
+          expect(useCadDocumentStore.getState().sourceRevision).toBe(initial.sourceRevision);
+          expect(useCadDocumentStore.getState().past).toBe(initial.past);
+          expect(useCadUiStore.getState().selectedElementIds).toEqual([target.id]);
+        };
+        const pickBase = (pointerId: number) => {
+          const viewport = mounted.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+          const base = [...mounted.container.querySelectorAll<SVGCircleElement>(".overlay-draggable-point")]
+            .find(point => point.getAttribute("cx") === "210" && point.getAttribute("cy") === "240")!;
+          expect(base).toBeTruthy();
+          viewport.focus();
+          fireEvent.pointerDown(base, { button: 0, buttons: 1, clientX: 210, clientY: 240, pointerId });
+          fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 210, clientY: 240, pointerId });
+          expect(useCadUiStore.getState().activePickModeSession?.draft).toHaveLength(1);
+          return viewport;
+        };
+
+        select(target.id);
+        await flush();
+        const pendingGeneration = generation();
+        lifecycle.evaluationCurrent = false;
+        mounted.rerender(<VSCodeApp api={api} />);
+        start(21610, pendingGeneration);
+        expect(useCadUiStore.getState().activePointPickTarget).toBeNull();
+        select(alternative.id);
+        select(target.id);
+        lifecycle.evaluationCurrent = true;
+        mounted.rerender(<VSCodeApp api={api} />);
+        await flush();
+        expect(messages).toContainEqual(expect.objectContaining({
+          type: "coordinatePointConversionResult", requestId: 21610, status: "rejected"
+        }));
+        expect(generation()).not.toBe(pendingGeneration);
+        expect(useCadUiStore.getState().activePointPickTarget).toBeNull();
+        unchanged();
+
+        const activeGeneration = generation();
+        start(21611, activeGeneration);
+        await flush();
+        const viewport = pickBase(17);
+        // Reselect the same authored target and invoke the real Canvas Enter route.
+        act(() => {
+          const ui = useCadUiStore.getState();
+          ui.setSelectedElementIds([alternative.id], alternative.id);
+          ui.setSelectedElementIds([target.id], target.id);
+          fireEvent.keyDown(viewport, { key: "Enter" });
+        });
+        await flush();
+        expect(generation()).not.toBe(activeGeneration);
+        expect(useCadUiStore.getState().activePointPickTarget).toBeNull();
+        unchanged();
+
+        start(21612, generation());
+        await flush();
+        fireEvent.keyDown(pickBase(18), { key: "Enter" });
+        await flush();
+        expect(commits()).toHaveLength(1);
+        expect(commits()[0]).toMatchObject({
+          mutationKind: "model-patch", expectedDocumentVersion: 1, coordinatePointConversionRequestId: 21612
+        });
+        expect(commits()[0]!.sourceText).toMatch(mode === "xy"
+          ? /point TargetA = offset\(\s*from: Base,\s*dx: 80,\s*dy: 40/
+          : /point TargetA = polar\(\s*from: Base,\s*angle: 26\.565[0-9]*,\s*distance: 89\.442[0-9]*/);
+      } finally {
+        mounted.unmount();
+        if (previousApi) setVscodeWebviewApi(previousApi);
+      }
+    }
+  );
 
   it("keeps successful post-edit targets after a late terminal Base-pick delivery", async () => {
     const messages: VscodeToExtensionMessage[] = [];

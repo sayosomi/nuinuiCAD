@@ -2084,6 +2084,22 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
     ) => {
       if (message.commandId !== "duplicateAsSnapshot") return;
+      const invocation = message.snapshotSelection;
+      let operationSelectionGeneration = invocation?.generation;
+      const currentSnapshotSelection = () => invocation?.incarnationId === surfaceFeedbackIncarnationId &&
+        nativeSelectionGenerationRef.current === operationSelectionGeneration &&
+        evaluationStateRef.current.evaluationRequestRevision === invocation.evaluationRequestRevision &&
+        (multiDocumentRuntimePresentationRef.current?.graphRevision ??
+          useCadDocumentStore.getState().compiledDocumentRevision) === invocation.compiledDocumentRevision &&
+        !canvasSelectionContainsReadOnly(useCadUiStore.getState());
+      if (!currentSnapshotSelection()) {
+        useCadUiStore.getState().setCommandErrorMessage(
+          canvasSelectionContainsReadOnly(useCadUiStore.getState())
+            ? "編集できない図形を含む選択は、キャンバスから編集できません。"
+            : "現在のSource、Canvas選択、評価結果を確認できないため、スナップショットを中止しました。"
+        );
+        return;
+      }
       const expectedDocumentVersion = latestHostDocumentVersionRef.current;
       const sourceCursor = message.sourcePosition;
       const hostUri = lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
@@ -2129,13 +2145,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const initialEvaluationRevision = graphBacked
         ? runtimePresentation?.graphRevision
         : initialCompiledDocumentRevision;
-      drawingCanvasRef.current?.cancelProvisionalOverlap?.();
-      const initialSelectionState = useCadUiStore.getState();
-      const selectionGeneration = nativeSelectionGenerationRef.current;
-      if (canvasSelectionContainsReadOnly(initialSelectionState)) {
-        initialSelectionState.setCommandErrorMessage("編集できない図形を含む選択は、キャンバスから編集できません。");
-        return;
+      const canvas = drawingCanvasRef.current;
+      const menuToken = invocation.overlapMenuToken;
+      if (menuToken === undefined) {
+        if (canvas?.hasProvisionalOverlap?.()) return;
+      } else {
+        // A fresh invocation may cancel only its own provisional menu and use
+        // the committed selection restored by that synchronous transaction.
+        if (!canvas?.hasProvisionalOverlap?.(menuToken) ||
+            !canvas.cancelProvisionalOverlap?.(menuToken)) return;
+        operationSelectionGeneration = nativeSelectionGenerationRef.current;
       }
+      const initialSelectionState = useCadUiStore.getState();
+      if (!currentSnapshotSelection()) return;
       const selectedElementIds = graphBacked
         ? initialSelectionState.selectionSubject?.kind === "elements"
           ? [...initialSelectionState.selectedElementIds]
@@ -2152,8 +2174,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const canvasUi = useCadUiStore.getState();
       const selectionIsCurrent = () => {
         const currentUi = useCadUiStore.getState();
-        if (nativeSelectionGenerationRef.current !== selectionGeneration ||
-            canvasSelectionContainsReadOnly(currentUi)) return false;
+        if (!currentSnapshotSelection()) return false;
         const currentSelection = graphBacked
           ? currentUi.selectionSubject?.kind === "elements" ? currentUi.selectedElementIds : []
           : getSelectedElementIds();

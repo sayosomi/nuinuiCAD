@@ -4272,6 +4272,7 @@ export const activate = (
         }
         coordinatePointCreationModeRuns.delete(session);
         session.authoritativeDocumentVersion = null;
+        observationFeature.invalidateDocumentRuntime(session.documentUri);
         updateCanvasMissingDefinitionContext();
         session.pendingCanvasFocus = null;
         session.pendingCoordinatePointCreationStart = null;
@@ -5410,14 +5411,41 @@ export const activate = (
       void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas", extensionDisplayLanguage()));
       return;
     }
-    void session.panel.webview.postMessage({
-      type: "canvasCommand",
-      commandId,
-      ...(commandId === "duplicateAsSnapshot" ? {
+    if (commandId === "duplicateAsSnapshot") {
+      const observation = ordinaryDefinitionObservation(session);
+      const selected = observation?.nativeSelection;
+      const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+      if (!session.webviewReady || !isOpenDocument(session.document) ||
+          sessions.get(session.documentUri, "canvas") !== session ||
+          session.authoritativeDocumentVersion !== session.document.version ||
+          session.inFlightCanvasHistory !== null || canvasHistoryHandoffSession !== null ||
+          observation?.documentVersion !== session.document.version || !incarnationId ||
+          !observation.isCurrent || observation.isStale || observation.previewActive ||
+          !selected || !Number.isSafeInteger(selected.generation) || selected.count < 1 ||
+          selected.containsGenerated || selected.containsReadOnlyOrdinary ||
+          selected.count !== observation.selectedElementIds.length) {
+        void vscode.window.showErrorMessage(canvasPresentationTextFor(
+          "canvas.snapshotSelectionRequired", extensionDisplayLanguage()
+        ));
+        return;
+      }
+      const overlapMenuToken = canvasRefusalGateFor(session, "overlap");
+      void session.panel.webview.postMessage({
+        type: "canvasCommand",
+        commandId,
         hostDocumentUri: session.documentUri,
-        sourcePosition: sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document)
-      } : {})
-    } satisfies ExtensionToVscodeMessage);
+        sourcePosition: sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document),
+        snapshotSelection: {
+          incarnationId,
+          generation: selected.generation,
+          compiledDocumentRevision: observation.compiledDocumentRevision,
+          evaluationRequestRevision: observation.evaluationRequestRevision,
+          ...(overlapMenuToken === undefined ? {} : { overlapMenuToken })
+        }
+      } satisfies ExtensionToVscodeMessage);
+      return;
+    }
+    void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);
   };
 
   const goToSourceDefinition = (context?: unknown): void => {

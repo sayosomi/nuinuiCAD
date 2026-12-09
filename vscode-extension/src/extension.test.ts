@@ -3063,7 +3063,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#2053 generated overlap", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2086 no-selection shortcut", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, emptyCopyProbe: true, expected: ["Straight"] },
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
-    { name: "#2161 multiple Canvas selections", multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#2161 multiple Canvas selections and held native Snapshot", snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2161 multiple imported Canvas selections", multiCopyProbe: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2161 identity-only multi selection (graph before Rust)", multiCopyProbe: true, imported: false, generated: true, identityOnly: true, rustBeforeGraph: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2161 identity-only multi selection (Rust before graph)", multiCopyProbe: true, imported: false, generated: true, identityOnly: true, rustBeforeGraph: true, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -3077,7 +3077,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, reuseInactiveDefinitionTab, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, snapshotProbe, reuseInactiveDefinitionTab, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3222,6 +3222,9 @@ describe("VS Code production document lifecycle", () => {
       const handle = messageHandlerFor(panel);
       const toHost: VscodeToExtensionMessage[] = [];
       const toView: ExtensionToVscodeMessage[] = [];
+      const heldSnapshots: Extract<ExtensionToVscodeMessage, { type: "canvasCommand"; commandId: "duplicateAsSnapshot" }>[] = [];
+      let holdSnapshot = false;
+      let holdSnapshotCommit = false;
       let orderIdentityOnlyStartup = identityOnly;
       const heldStartup: ExtensionToVscodeMessage[] = [];
       const isIdentityOnlyGraph = (m: ExtensionToVscodeMessage) =>
@@ -3252,6 +3255,10 @@ describe("VS Code production document lifecycle", () => {
       };
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if (holdSnapshot && message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot") {
+          heldSnapshots.push(message);
+          return Promise.resolve(true);
+        }
         if (heldGraphReplacementMessages) {
           heldGraphReplacementMessages.push(message);
           return Promise.resolve(true);
@@ -3282,6 +3289,7 @@ describe("VS Code production document lifecycle", () => {
       const api: VscodeWebviewApi = {
         postMessage: message => {
           toHost.push(message);
+          if (holdSnapshotCommit && message.type === "canvasCommit") return;
           if (holdReplacementObservation && message.type === "canvasObservationPublication" && message.snapshot) {
             heldReplacementObservation = message;
             return;
@@ -3556,6 +3564,54 @@ describe("VS Code production document lifecycle", () => {
         expect(mocks.showTextDocument.mock.calls).toHaveLength(oldShowCount);
         expect(counts()).toEqual(beforeCopy);
         expect(useCadUiStore.getState().generatedCanvasSelectionEligibility).toBe(eligibleIndex);
+        if (snapshotProbe) {
+          const snapshot = commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")!;
+          const invokeSnapshot = () => act(async () => { await snapshot(); await Promise.all([...pending]); });
+          const startCursor = source.split("\n").findIndex(line => line.startsWith("line RailA"));
+          editor.selection.active.line = startCursor;
+          editor.selection.active.character = 0;
+          for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
+          const latestObservation = () => toHost.findLast(message => message.type === "canvasObservationPublication")?.snapshot;
+          const expectWholeSelection = (count: number, containsGenerated: boolean) =>
+            vi.waitFor(() => expect(latestObservation()).toMatchObject({
+              documentVersion: 1, isCurrent: true, nativeSelection: { count, containsGenerated }
+            }));
+          await click(5, -20);
+          await expectWholeSelection(1, false);
+          const selected = useCadUiStore.getState().selectedElementIds;
+          expect(selected).toHaveLength(1);
+          holdSnapshot = true;
+          await invokeSnapshot();
+          expect(heldSnapshots).toHaveLength(1);
+          expect(heldSnapshots[0]).toMatchObject({
+            sourcePosition: { documentVersion: 1, line: startCursor, character: 0 },
+            snapshotSelection: { generation: latestObservation()?.nativeSelection?.generation }
+          });
+          await click(20, 5, true);
+          await expectWholeSelection(2, true);
+          expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+          await invokeSnapshot();
+          expect(heldSnapshots).toHaveLength(1);
+          await click(5, -20);
+          await expectWholeSelection(1, false);
+          const before = useCadDocumentStore.getState();
+          const edits = mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length;
+          const commits = () => toHost.filter(message => message.type === "canvasCommit");
+          await act(async () => { postToView(heldSnapshots[0]!); await Promise.all([...pending]); });
+          expect(commits()).toHaveLength(0);
+          expect(mocks.applyEdit.mock.calls.length + editor.edit.mock.calls.length).toBe(edits);
+          expect(useCadDocumentStore.getState().sourceText).toBe(source);
+          expect(useCadDocumentStore.getState().sourceRevision).toBe(before.sourceRevision);
+          expect(useCadDocumentStore.getState().past).toBe(before.past);
+          expect(useCadUiStore.getState().selectedElementIds).toEqual(selected);
+          // Inspect the single fresh commit before its native write ACK.
+          holdSnapshot = false;
+          holdSnapshotCommit = true;
+          await invokeSnapshot();
+          await vi.waitFor(() => expect(commits()).toHaveLength(1));
+          expect(commits()[0]).toMatchObject({ mutationKind: "model-patch", expectedDocumentVersion: 1 });
+          expect(commits()[0]?.sourceText).toContain("group {\n  line = segment(start: (0, -20), end: (10, -20))\n}");
+        }
         expect(errors).toEqual([]);
         return;
       }
@@ -11928,8 +11984,7 @@ describe("VS Code production document lifecycle", () => {
       "nuinuiCAD.toggleCanvasGeometryNames",
       "nuinuiCAD.toggleCanvasDirectionArrows",
       "nuinuiCAD.toggleCanvasElementNames",
-      "nuinuiCAD.toggleCanvasPoints",
-      "nuinuiCAD.duplicateAsSnapshot"
+      "nuinuiCAD.toggleCanvasPoints"
     ]) {
       commandHandlerFor(command)?.();
     }
@@ -11944,13 +11999,9 @@ describe("VS Code production document lifecycle", () => {
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "toggleCanvasDirectionArrows" });
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "toggleCanvasElementNames" });
     expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommand", commandId: "toggleCanvasPoints" });
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasCommand", commandId: "duplicateAsSnapshot",
-      hostDocumentUri: mocks.activeTextEditor!.document.uri.toString(), sourcePosition: null
-    });
   });
 
-  it("routes the explicit cursor of the Canvas document to Duplicate as Snapshot (#1716)", async () => {
+  it("requires current whole Canvas selection and captures it with the explicit Source cursor for Snapshot (#2161)", async () => {
     const uri = "file:///tmp/snapshot-cursor.nui";
     const source = "nui 1\n// insert here\npoint P = coordinate(x: 1, y: 2)\n";
     const document = documentFor("/tmp/snapshot-cursor.nui", uri, source);
@@ -11970,22 +12021,37 @@ describe("VS Code production document lifecycle", () => {
     for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 2 });
 
     mocks.activeTabInput = new mocks.TabInputWebview("mainThreadWebview-nuinuiCAD.canvas");
-    commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")?.();
+    const invoke = commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")!;
+    const posted = () => panel.webview.postMessage.mock.calls.flatMap(([message]) =>
+      message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot" ? [message] : []);
+    invoke();
+    for (const nativeSelection of [
+      { generation: 11, count: 2, containsGenerated: true },
+      { generation: 12, count: 2, containsGenerated: false, containsReadOnlyOrdinary: true as const }
+    ]) {
+      await publishCanvasObservation(panel, { ...canvasObservationSnapshotFor(1), nativeSelection });
+      invoke();
+    }
+    expect(posted()).toHaveLength(0);
+    await publishSingleNativeDefinitionSelection(panel, document, "point-p", 13);
+    invoke();
 
     expect(panel.webview.postMessage).toHaveBeenCalledWith({
       type: "canvasCommand",
       commandId: "duplicateAsSnapshot",
       hostDocumentUri: uri,
-      sourcePosition: { documentVersion: 1, line: 1, character: 0 }
+      sourcePosition: { documentVersion: 1, line: 1, character: 0 },
+      snapshotSelection: {
+        incarnationId: panel.incarnationId, generation: 13,
+        compiledDocumentRevision: 8, evaluationRequestRevision: 13
+      }
     });
 
     document.version = 2;
     emitDocumentChange(document);
     panel.webview.postMessage.mockClear();
     commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")?.();
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: uri, sourcePosition: null
-    });
+    expect(posted()).toHaveLength(0);
   });
 
   it("accepts the direct Canvas TabInputWebview representation", () => {

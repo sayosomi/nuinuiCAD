@@ -539,9 +539,21 @@ export type ExtensionToVscodeMessage =
     }
   | {
       type: "canvasCommand";
-      commandId: VscodeCanvasCommandId;
-      hostDocumentUri?: string;
-      sourcePosition?: { documentVersion: number; line: number; character: number } | null;
+      commandId: Exclude<VscodeCanvasCommandId, "duplicateAsSnapshot">;
+    }
+  | {
+      type: "canvasCommand";
+      commandId: "duplicateAsSnapshot";
+      hostDocumentUri: string;
+      sourcePosition: { documentVersion: number; line: number; character: number } | null;
+      /** Native Snapshot must operate on the whole selection observed at invocation. */
+      snapshotSelection: {
+        incarnationId: string;
+        generation: number;
+        compiledDocumentRevision: number;
+        evaluationRequestRevision: number;
+        overlapMenuToken?: number;
+      };
     }
   | {
     type: "rustEvaluationResponse"; id: number; payload: unknown;
