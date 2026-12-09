@@ -163,11 +163,13 @@ interface OperatorMatch {
 export type ScalarExpressionParserOptions = {
   readonly allowOpaqueNamedCalls?: boolean;
   readonly allowPointOffsetPair?: boolean;
+  readonly allowLocalArgumentReference?: boolean;
 };
 
 class Parser {
   private index = 0;
   private depth = 0;
+  private localArgumentCallDepth = 0;
 
   constructor(
     private readonly tokens: readonly ScalarExpressionToken[],
@@ -353,7 +355,9 @@ class Parser {
         return this.parseValueMatch(token);
       }
       if (token.literal.kind === "choice" && this.peek(1)?.kind === "leftParen") {
-        return this.parseCall(token);
+        this.localArgumentCallDepth += 1;
+        try { return this.parseCall(token); }
+        finally { this.localArgumentCallDepth -= 1; }
       }
       this.consume();
       if (token.literal.kind === "choice" && token.literal.raw !== "none") {
@@ -367,6 +371,17 @@ class Parser {
       this.consume();
       if (this.peek()?.kind === "leftBracket") return this.parseCollectionIndex(token);
       return { kind: "reference", span: token.span, nameSpan: token.nameSpan, name: token.name };
+    }
+
+    if (token.kind === "postfixProperty" && this.options.allowLocalArgumentReference) {
+      if (this.localArgumentCallDepth > 0) {
+        return fail("local-argument-nested-call", token.span, "ネストした呼び出しから外側の数値引数を参照できません。");
+      }
+      this.consume();
+      return {
+        kind: "reference", name: token.property, span: token.span, nameSpan: token.propertySpan,
+        localArgumentDotSpan: { start: token.span.start, end: token.span.start + 1 }
+      };
     }
 
     if (token.kind === "geometryProperty") {

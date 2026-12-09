@@ -1,3 +1,4 @@
+import { parseBezierLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
@@ -226,7 +227,8 @@ const resolveAndTypecheck = ({
   resolveBareReference,
   resolveGeometryProperty,
   resolveOptionalMember,
-  resolveGeometryBuiltin
+  resolveGeometryBuiltin,
+  earlierBezierArguments
 }: {
   ast: ScalarExpressionAst;
   sourceText?: string;
@@ -238,9 +240,11 @@ const resolveAndTypecheck = ({
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
+  earlierBezierArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
 }): { semantic: ModuleScalarExpressionSemantic; diagnostics: ModuleScalarLocalDiagnostic[] } => {
   const diagnostics: ModuleScalarLocalDiagnostic[] = [];
   const resolvedReferences: ModuleScalarReference[] = [];
+  const localArgumentOccurrences = new Map<number, ModuleScalarExpressionSemantic>();
   const geometryProperties: ModuleGeometryPropertyReference[] = [];
   const geometryBuiltinArguments: ModuleGeometryBuiltinArgumentSemantic[] = [];
   const geometryPropertyReferences = new Map<number, ScalarExpressionResolvedGeometryProperty | null>();
@@ -295,6 +299,7 @@ const resolveAndTypecheck = ({
         return node;
       }
       case "reference":
+        if (node.localArgumentDotSpan) return node;
         if (!boundNames.has(node.name)) {
           const collectionMatch = optionalCollectionMatchesBySpanStart.get(node.span.start);
           if (!collectionMatch) {
@@ -709,10 +714,18 @@ const resolveAndTypecheck = ({
     geometryEndpointArguments: geometryEndpointArgumentTargets,
     geometryPropertyReferences,
     optionalMemberReferences,
+    resolveLocalArgument: (name, useSpan) => {
+      const prior = earlierBezierArguments?.get(name);
+      if (!prior?.checkedBezierArgument || prior.type?.kind !== "number") return undefined;
+      localArgumentOccurrences.set(useSpan.start, prior);
+      return prior.checkedBezierArgument;
+    },
     resolveChoiceLiteral: (_raw, _expected, span) => resolvedChoiceTypes.get(span.start)
   });
   for (const diagnostic of checked.diagnostics) {
-    const code = diagnostic.code === "invalid-choice-literal"
+    const code = diagnostic.code === "local-argument-unavailable"
+      ? diagnostic.code
+      : diagnostic.code === "invalid-choice-literal"
       ? "module-invalid-choice-literal"
       : diagnostic.code === "unknown-function"
         ? "module-unknown-function"
@@ -739,7 +752,14 @@ const resolveAndTypecheck = ({
     ));
   }
   const type = diagnostics.length === 0 && !invalidGeometryProperty ? checked.type : null;
-  return { semantic: { ast, type, references: resolvedReferences, geometryProperties, optionalMembers, geometryBuiltinArguments }, diagnostics };
+  return {
+    semantic: {
+      ast, type, references: resolvedReferences, geometryProperties, optionalMembers, geometryBuiltinArguments,
+      ...(localArgumentOccurrences.size ? { localArgumentOccurrences } : {}),
+      ...(earlierBezierArguments && type?.kind === "number" ? { checkedBezierArgument: checked.typed } : {})
+    },
+    diagnostics
+  };
 };
 
 const typecheckGeometryTarget = (
@@ -902,6 +922,7 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveGeometryProperty,
   resolveOptionalMember,
   resolveGeometryBuiltin,
+  earlierBezierArguments,
   diagnostics
 }: {
   raw: string;
@@ -914,12 +935,13 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
+  earlierBezierArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
   diagnostics: ModuleScalarLocalDiagnostic[];
 }): ModuleScalarExpressionSemantic | null => {
   const sourceText = `${" ".repeat(span.start)}${raw}`;
-  const parsed = parseScalarExpression(sourceText, span);
+  const parsed = earlierBezierArguments ? parseBezierLocalArgumentExpression(sourceText, span) : parseScalarExpression(sourceText, span);
   if (!parsed.ast) {
-    diagnostics.push(...parsed.diagnostics.map((item) => localIssue(`module-${item.code}`, item.span, item.message)));
+    diagnostics.push(...parsed.diagnostics.map((item) => localIssue(item.code === "local-argument-nested-call" ? item.code : `module-${item.code}`, item.span, item.message)));
     return null;
   }
   const checked = resolveAndTypecheck({
@@ -932,7 +954,8 @@ export const parseAndCheckModuleScalarExpression = ({
     resolveBareReference,
     resolveGeometryProperty,
     resolveOptionalMember,
-    resolveGeometryBuiltin
+    resolveGeometryBuiltin,
+    earlierBezierArguments
   });
   diagnostics.push(...checked.diagnostics);
   return checked.semantic;

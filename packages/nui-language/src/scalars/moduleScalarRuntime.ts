@@ -1815,6 +1815,7 @@ export const lowerExpression = (
   ): void => {
     switch (node.kind) {
       case "reference": {
+        if (node.localArgumentDotSpan) return;
         if (boundNames.has(node.name)) return;
         const reference = semanticReferenceFor(node.span.start);
         if (reference?.optionalCollectionMatch) {
@@ -2052,7 +2053,17 @@ export const lowerExpression = (
     }
   };
   collectTypecheckResolutions(runtimeAst);
+  const inheritedAtUse = new Map<number, ReturnType<typeof lowerExpression>>();
   const checked = typecheckScalarExpression(runtimeAst, {
+    resolveLocalArgument: (_name, span) => {
+      const prior = semantic.localArgumentOccurrences?.get(span.start);
+      if (!prior) return undefined;
+      const inherited = lowerExpression(prior, bindingForTarget, catalogBindings, geometryPropertyForTarget,
+        collectionLengthForTarget, geometryBuiltinForTarget, collectionValueIdFor, collectionSourceOrderFor,
+        recordParameterCollectionForTarget, rootInputTarget);
+      inheritedAtUse.set(span.start, inherited);
+      return inherited.expression;
+    },
     expectedType: semantic.type,
     references: typecheckResolutions,
     geometryBuiltinArguments: geometryBuiltinArgumentTargets,
@@ -2135,6 +2146,10 @@ export const lowerExpression = (
       return { node: { ...node, left: left.node, right: right.node }, references: [...left.references, ...right.references] };
     }
     if (node.kind === "group") {
+      const inherited = inheritedAtUse.get(node.span.start);
+      if (inherited && node.expression === inherited.expression) {
+        return { node, references: inherited.references.map(reference => ({ ...reference, span: node.span })) };
+      }
       const expression = lowerGeometryProperties(node.expression);
       return { node: { ...node, expression: expression.node }, references: expression.references };
     }
@@ -6897,7 +6912,22 @@ export const compileModuleScalarRuntime = ({
           (target) => resolvedBindingForContext(target, context),
           loweredSiteExpression.expression
         );
-        if (numeric) materializedNumericBindings.push({ elementId: runtime.elementId, binding: numeric });
+        if (numeric) {
+          const inherited = loweredSiteExpression.references.flatMap(reference => {
+            const span = reference.span;
+            if (!span || !site.expression.localArgumentOccurrences?.has(span.start) ||
+                reference.resolution.kind !== "resolved") return [];
+            return [{
+              bindingId: reference.resolution.binding.id, name: reference.name,
+              span, nameSpan: span, physicalNameSpan: null, expressionStart: null, expressionEnd: null,
+              site: { scopeId: "module-runtime", statementIndex: body.statementIndex }
+            }];
+          });
+          const binding = inherited.length ? {
+            ...numeric, references: [...numeric.references, ...inherited].sort((a, b) => a.span.start - b.span.start)
+          } : numeric;
+          materializedNumericBindings.push({ elementId: runtime.elementId, binding });
+        }
       }
       // A geometry parameter can carry a coordinate anchor. When that alias
       // is consumed by a body element, keep its x/y expressions on the same

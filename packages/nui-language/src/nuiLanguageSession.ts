@@ -28,6 +28,7 @@ import {
   queryDslGeometryHoverDeclarationRange,
   queryDslGeometryHoverTarget,
   queryDslPlaceMirrorHoverTarget,
+  queryDslLocalArgumentHoverTarget,
   queryDslComputedRecordHoverTarget,
   queryDslNumericConstructionInputHoverTarget,
   queryDslTransformationHoverTarget,
@@ -393,6 +394,12 @@ export class NuiLanguageSession {
     const source = exactSourceFor(this.getSource(), this.getSourceRevision());
     const semantic = completionSemanticFor(state, source) as DslHoverSemanticSnapshot | null;
     return queryDslNumericConstructionInputHoverTarget({ source, position: offset, ...(semantic ? { semantic } : {}) });
+  }
+
+  localArgumentHover(offset: number): DslPlaceMirrorHoverTarget | null {
+    const source = exactSourceFor(this.getSource(), this.getSourceRevision());
+    const semantic = completionSemanticFor(this.document.getState(), source);
+    return queryDslLocalArgumentHoverTarget({ source, position: offset, ...(semantic ? { semantic } : {}) });
   }
 
   placeMirrorHover(offset: number): DslPlaceMirrorHoverTarget | null {

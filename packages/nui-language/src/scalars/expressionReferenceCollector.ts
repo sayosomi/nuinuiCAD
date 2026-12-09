@@ -5,17 +5,22 @@ export type ScalarExpressionReference = {
   span: { start: number; end: number };
   /** Present only when the occurrence is resolved by a scalar expression-local binder. */
   localBindingName?: string;
+  callLocalArgument?: true;
 };
 
 /** Collects scalar `@name` references without binding || runtime knowledge. */
 export const collectScalarExpressionReferences = (
   ast: ScalarExpressionAst,
-  options: { includeLocalBindings?: boolean } = {}
+  options: { includeLocalBindings?: boolean; includeCallLocalArguments?: boolean } = {}
 ): readonly ScalarExpressionReference[] => {
   const references: ScalarExpressionReference[] = [];
   const visit = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): void => {
     switch (node.kind) {
       case "reference": {
+        if (node.localArgumentDotSpan) {
+          if (options.includeCallLocalArguments) references.push({ name: node.name, span: node.span, callLocalArgument: true });
+          return;
+        }
         const localBindingName = boundNames.has(node.name) ? node.name : undefined;
         if (localBindingName === undefined || options.includeLocalBindings) {
           references.push({ name: node.name, span: node.span, ...(localBindingName === undefined ? {} : { localBindingName }) });

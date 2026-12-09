@@ -490,6 +490,9 @@ export type ModuleScalarReference = {
 
 export type ModuleScalarExpressionSemantic = {
   ast: ScalarExpressionAst;
+  /** Compile-only earlier argument references, keyed by primary use offset. */
+  localArgumentOccurrences?: ReadonlyMap<number, ModuleScalarExpressionSemantic>;
+  checkedBezierArgument?: import("../scalars/typedExpressionAst").TypedScalarExpression;
   type: ScalarExpressionType | null;
   references: readonly ModuleScalarReference[];
   geometryProperties: readonly ModuleGeometryPropertyReference[];

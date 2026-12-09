@@ -205,7 +205,7 @@ const addNumericGeometryPropertyOccurrences = (
   if (!numeric.typedExpression) return;
   const valueSpan = numericValueSpan(compiled, statementIndex, numeric.parameterKey);
   if (!valueSpan) return;
-  for (const reference of geometryPropertiesIn(numeric.typedExpression)) {
+  for (const reference of geometryPropertiesIn(numeric.typedExpression, { authoredOnly: true })) {
     const identity = elementIdentity(compiled, reference.elementId);
     if (!identity) continue;
     addQualifiedPathOccurrences(
@@ -230,7 +230,7 @@ const addTypedGeometryPropertyOccurrences = (
     finalTarget: DslSemanticIdentity | null
   ) => void
 ) => {
-  for (const reference of geometryPropertiesIn(expression)) {
+  for (const reference of geometryPropertiesIn(expression, { authoredOnly: true })) {
     const identity = elementIdentity(compiled, reference.elementId);
     if (identity) addQualifiedPathOccurrences(statementIndex, reference.elementNameSpan, identity);
   }

@@ -63,6 +63,7 @@ import {
 import {
   queryDslCanvasSourceDefinitionQualified,
   queryDslDefinition,
+  queryDslLocalArgumentHoverTarget,
   queryDslNumericConstructionInputHoverTarget,
   queryDslReferences,
   type DslPlaceMirrorHoverTarget,
@@ -1291,9 +1292,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   /** Static Hover may read a settled graph but does not activate a root or
    * build a search index. Revalidate saved bytes before publishing a match. */
-  async numericConstructionInputHoverFor(
+  numericConstructionInputHoverFor(document: vscode.TextDocument, normalizedPosition: number) {
+    return this.staticSourceHoverFor(document, normalizedPosition, queryDslNumericConstructionInputHoverTarget);
+  }
+
+  localArgumentHoverFor(document: vscode.TextDocument, normalizedPosition: number) {
+    return this.staticSourceHoverFor(document, normalizedPosition, queryDslLocalArgumentHoverTarget);
+  }
+
+  private async staticSourceHoverFor(
     document: vscode.TextDocument,
-    normalizedPosition: number
+    normalizedPosition: number,
+    query: typeof queryDslNumericConstructionInputHoverTarget
   ): Promise<VscodeMultiDocumentHandled<DslPlaceMirrorHoverTarget | null>> {
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current") return { handled: true, value: null };
@@ -1303,7 +1313,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const { compiled, graph } = snapshot;
     const { normalizedSource, sourceRevision } = graph.rootSource;
     if (!compiled) return { handled: true, value: null };
-    const value = queryDslNumericConstructionInputHoverTarget({
+    const value = query({
       source: { normalizedSource, sourceRevision },
       position: normalizedPosition,
       semantic: { compiled, sourceRevision }

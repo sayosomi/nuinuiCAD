@@ -1,3 +1,4 @@
+import { bezierLocalArgumentParameter, containsCallLocalArgument, parseBezierLocalArgumentExpression } from "./callLocalArgumentReferences";
 // One-pass integration of Tasks 11–15 for typed declarations. Task 19
 // lowering consumes this result directly && never repeats this work.
 import { buildDslBindingAdapterSeeds } from "../dsl/bindingCatalogAdapter";
@@ -903,6 +904,9 @@ export const analyzeTypedDeclarations = ({
     const element = elementId ? elementsById.get(elementId) : undefined;
     if (!element) return false;
     if (element.type === "conditionalGroup" || element.type === "forGroup") return true;
+    if (statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve" &&
+        statement.attrs.some(arg => bezierLocalArgumentParameter(arg.key) &&
+          containsCallLocalArgument(parseBezierLocalArgumentExpression(arg.value)))) return true;
     // An authored choice marker in a number input requires the scalar
     // typechecker even when the document declares no scalar bindings.
     if (statement.attrs.some(attr => attr.value.includes("@")) &&

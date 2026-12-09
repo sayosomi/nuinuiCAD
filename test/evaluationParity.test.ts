@@ -283,6 +283,38 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     });
   });
 
+  it("#1661 preserves prior numeric Bezier dependencies in actual Rust and TS", async () => {
+    const cases = [
+      ["zero drawable", "curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: 0, endLength: .startLength)", 0, 100],
+      ["root drawable", "const L: number = 6\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)", 6, 95.2],
+      ["edited root drawable", "const L: number = 10\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)", 10, 92],
+      ["inherited root geometry property", "line startLength = segment(start: (0, 0), end: (12, 0))\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: (startLength.length), endLength: .startLength)", 12, 88],
+      ["reversed root value", "const Probe: path = bezier(start: (0, 0), end: (100, 0), endLength: 10, startLength: (.endLength * 0.6))", 6, 90],
+      ["Module drawable", "module Build(L: number) {\n  export curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n}\ninstance Use = Build(L: 6)", 6, 95.2],
+      ["Module value", "module Build(L: number) {\n  export const Probe: path = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n}\ninstance Use = Build(L: 6)", 6, 95.2],
+      ["Module value branch", "module Build(L: number) {\n  export const Probe: path = if (L > 0) { bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8) } else { bezier(start: (0, 0), end: (100, 0)) }\n}\ninstance Use = Build(L: 6)", 6, 95.2]
+    ] as const;
+    for (const [name, source, x1, x2] of cases) {
+      const fixture = fixtureFromSource(`nui 1\n${source}`);
+      expect(fixture.compiled?.diagnostics, name).toEqual([]);
+      expect(isRustEligibleFixture(fixture), name).toBe(true);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(input));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors, name).toEqual([]);
+        expect(result.geometryValueErrors ?? [], name).toEqual([]);
+        const geometries = [...result.computedGeometry.values(), ...[...result.computedGeometryValues?.values() ?? []].map(entry => entry.value)];
+        const bezier = geometries.find(value => value.kind === "bezierCurve");
+        expect(bezier, name).toBeDefined();
+        if (bezier?.kind !== "bezierCurve") continue;
+        expect(bezier.segments[0]?.control1.x, name).toBeCloseTo(x1, 9);
+        expect(bezier.segments[0]?.control2.x, name).toBeCloseTo(x2, 9);
+      }
+    }
+  }, 30000);
+
   it("#1705 gives the formal Rust oracle for three Bezier handle positions", async () => {
     const samples = [
       [25, 0, "100"], [35, 10, "100.569"], [45, 20, "102.067"], [55, 30, "104.383"]

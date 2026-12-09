@@ -1,3 +1,4 @@
+import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
@@ -1764,6 +1765,13 @@ const attachModuleDocumentation = (
  */
 export const queryDslCompletion = ({ source, position, semantic, recovery: requestedRecovery }: DslCompletionQueryInput): DslCompletionQueryResult | null => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
+  const local = queryDslLocalArgumentCompletion(source, position);
+  if (local) return {
+    context: { kind: "keyword", ...local.range, options: local.names, candidateKind: "literal" },
+    category: "keyword",
+    replacementRange: local.range,
+    candidates: local.names.map(label => ({ kind: "literal", label, detail: "number · earlier Bézier argument" }))
+  };
   const modifierContext = dslModifierCompletionContextAt(source.normalizedSource, position, semantic?.compiled);
   if (modifierContext) {
     return {
