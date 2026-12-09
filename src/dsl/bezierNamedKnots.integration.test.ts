@@ -364,13 +364,11 @@ it.each([
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   try {
-    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, opt));
-    const ru = evaluationPayloadToResult(await rust.evaluateInput(input));
     const near = (p: { x: number; y: number }, x: number, y: number) => {
       expect(p.x).toBeCloseTo(x, 9);
       expect(p.y).toBeCloseTo(y, 9);
     };
-    for (const result of [ts, ru]) {
+    const assertGeometry = (result: ReturnType<typeof evaluationPayloadToResult>) => {
       expect(result.errors).toEqual([]);
       const value = result.computedGeometry.get(curve.id);
       if (value?.kind !== "bezierCurve") throw new Error("no canonical curve");
@@ -385,7 +383,9 @@ it.each([
         near(value.segments[2]!.start, 9, 4);
         near(value.segments[2]!.control1, 14, 4);
       }
-    }
+    };
+    assertGeometry(evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, opt)));
+    assertGeometry(evaluationPayloadToResult(await rust.evaluateInput(input)));
   } finally {
     await rust.dispose();
   }
