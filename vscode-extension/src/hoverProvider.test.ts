@@ -143,9 +143,15 @@ describe("VS Code native nui Hover provider", () => {
     const evaluateCurrent = vi.fn();
     const provider = createNuiHoverProvider(() => session, { evaluateCurrent } as NuiHoverRuntimeEvaluationService);
     const from = line.lastIndexOf(".startLength") + 1;
-    const hover = await provider.provideHover(document as vscode.TextDocument, new vscode.Position(2, from + 2), tokenFor());
-    expect(hover?.range).toMatchObject({ start: { line: 2, character: from }, end: { line: 2, character: from + 11 } });
-    expect((hover?.contents as unknown as vscode.MarkdownString).value).toContain('`number`');
+    const to = from + 11;
+    for (const caret of [from, from + 2, to]) {
+      const hover = await provider.provideHover(document as vscode.TextDocument, new vscode.Position(2, caret), tokenFor());
+      expect(hover?.range).toMatchObject({ start: { line: 2, character: from }, end: { line: 2, character: to } });
+      expect((hover?.contents as unknown as vscode.MarkdownString).value).toContain('`number`');
+    }
+    for (const caret of [from - 1, to + 1]) {
+      expect(await provider.provideHover(document as vscode.TextDocument, new vscode.Position(2, caret), tokenFor())).toBeUndefined();
+    }
     expect(evaluateCurrent).not.toHaveBeenCalled();
   });
 

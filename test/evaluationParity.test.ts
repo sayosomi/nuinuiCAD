@@ -288,6 +288,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       ["zero drawable", "curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: 0, endLength: .startLength)", 0, 100],
       ["root drawable", "const L: number = 6\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)", 6, 95.2],
       ["edited root drawable", "const L: number = 10\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)", 10, 92],
+      ["inherited root geometry property", "line startLength = segment(start: (0, 0), end: (12, 0))\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: (startLength.length), endLength: .startLength)", 12, 88],
       ["reversed root value", "const Probe: path = bezier(start: (0, 0), end: (100, 0), endLength: 10, startLength: (.endLength * 0.6))", 6, 90],
       ["Module drawable", "module Build(L: number) {\n  export curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n}\ninstance Use = Build(L: 6)", 6, 95.2],
       ["Module value", "module Build(L: number) {\n  export const Probe: path = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n}\ninstance Use = Build(L: 6)", 6, 95.2],

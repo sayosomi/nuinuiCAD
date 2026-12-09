@@ -1,5 +1,6 @@
 import { bezierLocalArgumentParameter, parseBezierLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
+import { selectDslCaretTarget } from "./dslCaretTarget";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
@@ -107,10 +108,17 @@ export const queryDslLocalArgumentUse = (source: SourceSnapshot, position: numbe
   if (!mayHaveDslLocalArgumentAt(source.normalizedSource, position)) return null;
   const context = enclosingBezierArgument(source, position);
   if (!context) return null;
-  const { text, active, caret, prior, physical, call } = context;
-  const ref = localReferences(text, active.valueSpan).find(ref => ref.span.start + 1 <= caret && caret <= ref.span.end);
-  const declaration = ref && prior.find(arg => arg.key === ref.name);
-  if (!ref || !declaration?.keySpan) return null;
+  const { text, active, prior, physical, call } = context;
+  // The label text (not its leading dot) owns the target. Project all proven
+  // candidates before applying the shared inside/terminal/tie relation.
+  const candidates = localReferences(text, active.valueSpan).flatMap(ref => {
+    const keySpan = prior.find(arg => arg.key === ref.name)?.keySpan;
+    const span = physical({ start: ref.span.start + 1, end: ref.span.end });
+    const declarationRange = keySpan && physical(keySpan);
+    return span && declarationRange ? [{ name: ref.name, span, declarationRange }] : [];
+  });
+  const target = selectDslCaretTarget(candidates, position, source.normalizedSource.length);
+  if (!target) return null;
   const callStart = physical({ start: call.span.start - 1, end: call.span.start });
   const callEnd = physical({ start: call.span.end, end: call.span.end + 1 });
   if (!callStart || !callEnd || compiled.diagnostics.some(diagnostic =>
@@ -118,7 +126,5 @@ export const queryDslLocalArgumentUse = (source: SourceSnapshot, position: numbe
       segment.from < callEnd.to && segment.to > callStart.from
     )
   )) return null;
-  const referenceRange = physical({ start: ref.span.start + 1, end: ref.span.end });
-  const declarationRange = physical(declaration.keySpan);
-  return referenceRange && declarationRange ? { name: ref.name, referenceRange, declarationRange } : null;
+  return { name: target.name, referenceRange: target.span, declarationRange: target.declarationRange };
 };

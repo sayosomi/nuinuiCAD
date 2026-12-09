@@ -135,7 +135,7 @@ const hasTypedChoiceGeometryPath = (
   elementId: string
 ): boolean => {
   const matchesExpression = (statementIndex: number, expression: TypedScalarExpression) =>
-    geometryPropertiesIn(expression).some((property) => {
+    geometryPropertiesIn(expression, { authoredOnly: true }).some((property) => {
       if (property.type?.kind !== "choice" || property.elementId !== elementId) return false;
       const name = exactPhysicalRange(compiled, statementIndex, property.elementNameSpan);
       return name?.from === pathRange.from && name.to === pathRange.to;

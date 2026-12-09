@@ -27,6 +27,7 @@ import {
   type BuiltinParameterType,
   type BuiltinScalarParameterType
 } from "./builtinFunctions";
+import { inheritedCallLocalArgument, type TypedScalarGroupExpressionNode } from "./typedExpressionAst";
 import type {
   ScalarExpressionResolvedGeometryTarget,
   ScalarExpressionResolvedGeometryProperty,
@@ -497,7 +498,9 @@ const checkNode = (
         if (prior?.type?.kind === "number") {
           // The transparent group records the use span without turning the
           // earlier subtree's external references into new source occurrences.
-          return { kind: "group", span: node.span, expression: prior, type: prior.type };
+          return {
+            kind: "group", span: node.span, expression: prior, type: prior.type, [inheritedCallLocalArgument]: true
+          } satisfies TypedScalarGroupExpressionNode;
         }
         addDiagnostic(state, {
           code: "local-argument-unavailable",

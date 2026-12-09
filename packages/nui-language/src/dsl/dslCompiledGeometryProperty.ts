@@ -82,7 +82,7 @@ export const rootCompiledGeometryPropertyOccurrences = (
 ): readonly RootCompiledGeometryPropertyOccurrence[] => {
   const result: RootCompiledGeometryPropertyOccurrence[] = [];
   const addExpression = (statementIndex: number, expression: TypedScalarExpression, offset: number) => {
-    for (const reference of geometryPropertiesIn(expression)) {
+    for (const reference of geometryPropertiesIn(expression, { authoredOnly: true })) {
       const occurrence = resolvedOccurrence(statementIndex, reference, offset);
       if (occurrence) result.push(occurrence);
     }

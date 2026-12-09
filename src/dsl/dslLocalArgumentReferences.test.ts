@@ -109,6 +109,26 @@ describe("#1661 Source tooling through the production language session", () => {
     expect(session.prepareRename(dot + 4)).toBeNull();
   });
 
+  it("uses the physical label span for Definition and Hover at start, inside and terminal only", () => {
+    const source = `nui 1\n${receiver("startLength: 6, endAngle: 45, endLength: .startLength + .endAngle")}`;
+    const session = createNuiLanguageSession(source);
+    for (const label of ["startLength", "endAngle"]) {
+      const from = source.lastIndexOf("." + label) + 1;
+      const to = from + label.length;
+      const target = source.indexOf(label + ":");
+      for (const caret of [from, from + 2, to]) {
+        expect(session.definition(caret)).toEqual({
+          referenceRange: { from, to }, declarationRange: { from: target, to: target + label.length }
+        });
+        expect(session.localArgumentHover(caret)?.range).toEqual({ from, to });
+      }
+      for (const outside of [from - 1, to + 1]) {
+        expect(session.definition(outside)).toBeNull();
+        expect(session.localArgumentHover(outside)).toBeNull();
+      }
+    }
+  });
+
   it("does not navigate from stale, unavailable, self, or duplicated argument targets", () => {
     const original = `nui 1\n${receiver("startLength: 6, endLength: .startLength")}`;
     const compiled = compileDslDocument(original);
@@ -162,4 +182,30 @@ it("#1661 preserves authored argument order and neighboring comments on format",
     .reduce((text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), source);
   expect(formatted).toMatch(/endLength: 6,\s*\/\/ keep this note\n\s*startLength: \(\.endLength \* 0\.5\)/);
   expect(createNuiLanguageSession(formatted).definition(formatted.lastIndexOf(".endLength") + 4)).not.toBeNull();
+});
+
+it("#1661 inherits geometry dependencies without inventing Source occurrences in the receiving argument", () => {
+  const source = [
+    "nui 1",
+    "line startLength = segment(start: (0, 0), end: (12, 0))",
+    receiver("startLength: (startLength.length), endLength: .startLength")
+  ].join("\n");
+  const session = createNuiLanguageSession(source);
+  const authored = source.indexOf("startLength.length");
+  const local = source.lastIndexOf(".startLength") + 1;
+  const argumentKey = source.indexOf("startLength:");
+  const geometryKey = source.indexOf("startLength");
+  expect(session.prepareRename(local + 3)).toBeNull();
+  expect(session.hover(local + 3)).toBeNull();
+  expect(session.definition(local + 3)).toEqual({
+    referenceRange: { from: local, to: local + 11 },
+    declarationRange: { from: argumentKey, to: argumentKey + 11 }
+  });
+  expect(session.localArgumentHover(local + 3)?.range).toEqual({ from: local, to: local + 11 });
+  expect(session.definition(authored + 3)?.declarationRange).toEqual({ from: geometryKey, to: geometryKey + 11 });
+  const result = session.rename(authored + 3, "Measure");
+  expect(result).toMatchObject({ status: "ok" });
+  if (result.status === "ok") {
+    expect(result.plan.edits.map(edit => edit.from).sort((a, b) => a - b)).toEqual([geometryKey, authored]);
+  }
 });

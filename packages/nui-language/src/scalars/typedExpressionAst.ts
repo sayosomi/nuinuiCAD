@@ -340,9 +340,14 @@ export interface TypedScalarBinaryExpressionNode {
   readonly type: ScalarExpressionType | null;
 }
 
-/** `span` includes both parenthesis characters (mirrors the source node). */
+/** Source-provenance metadata only; symbol keys are not sent to the Rust evaluator. */
+export const inheritedCallLocalArgument = Symbol("inheritedCallLocalArgument");
+
+/** An authored group spans its parentheses; an expansion spans the local use. */
 export interface TypedScalarGroupExpressionNode {
   readonly kind: "group";
+  /** The child's spans belong to a different, earlier argument carrier. */
+  readonly [inheritedCallLocalArgument]?: true;
   readonly span: ScalarSpan;
   readonly expression: TypedScalarExpression;
   readonly type: ScalarExpressionType | null;
