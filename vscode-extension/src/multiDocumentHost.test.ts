@@ -2203,6 +2203,44 @@ instance One = Shape()`;
     };
   };
 
+
+  it.each([[false, false], [true, false], [false, true], [true, true]])("#1648 native Host restores a fully deleted numeric member (live=%s, saved graph=%s)", async (live, graph) => {
+    const complete = ["nui 1", ...(graph ? ['import "./lib-1648.nui" as lib', "instance Mark = lib::Mark()"] : []),
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "point Lower = onLine(from: Center.end, distance: 10)",
+      "point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)"].join("\n");
+    const incomplete = complete.replace("Lower.input.distance + 28", "Lower.input. + 28");
+    const prefix = "Lower.input.";
+    const caret = incomplete.indexOf(prefix) + prefix.length;
+    if (graph) mocks.files.set("/workspace/lib-1648.nui", encoder.encode(
+      "nui 1\nexport module Mark() {\n  point Marker = coordinate(x: 40, y: 40)\n}\n"
+    ));
+    const test = completionDocument(live ? complete : incomplete);
+    const snapshotFor = vi.spyOn(test.host, "completionSemanticSnapshotFor");
+    try {
+      if (live) {
+        await test.items(prefix);
+        if (graph) await vi.waitFor(() => expect(latestCurrentGraphFor(test.root.uri.toString())?.nodes).toHaveLength(2));
+        test.edit(incomplete);
+      }
+      const result = await test.items(prefix);
+      const items = Array.isArray(result) ? result : (result as unknown as vscode.CompletionList)?.items ?? [];
+      expect(snapshotFor).toHaveBeenCalledWith(test.root);
+      const snapshot = await test.host.completionSemanticSnapshotFor(test.root);
+      expect(snapshot?.sourceText).toBe(incomplete);
+      expect(snapshot?.sourceRevision).toBe(live ? 2 : 1);
+      expect(test.session().getSource()).toBe(incomplete);
+      const candidate = items.find(item => item.label === "distance");
+      expect(candidate).toBeDefined();
+      const position = normalizedPositionAt(incomplete, caret);
+      expect(candidate?.range).toMatchObject({ start: position, end: position });
+      expect(candidate?.insertText).toBe("distance");
+      expect(incomplete.slice(0, caret) + candidate!.insertText + incomplete.slice(caret)).toBe(complete);
+    } finally {
+      test.host.dispose();
+    }
+  });
+
   it.each([
     { fixture: "minimal", mode: "cold", call: "lineAngle(Horizontal.|, Arc.start)", member: "" },
     { fixture: "human", mode: "cold", call: "lineAngle(Horizontal.start, Arc.|)", member: "" },

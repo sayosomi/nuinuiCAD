@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument,
+  createNuiLanguageSession,
   dslCompletionInsertionTextFor,
   parseDslSnapshot,
   parseDslSourceReference,
@@ -252,9 +253,16 @@ describe("numeric construction-input completion", () => {
     const result = completionResult(qualified, "G::Lower.input.dx", "G::Lower.input.".length);
     expect(result?.candidates.map(c => c.label)).toEqual(["dx", "dy"]);
     if (!result) throw new Error("Missing qualified numeric input completion");
-    const memberStart = qualified.indexOf("input.dx");
-    expect(result.replacementRange).toEqual({ from: memberStart, to: memberStart + "input.dx".length });
+    const memberStart = qualified.indexOf("input.dx") + "input.".length;
+    const memberRange = { from: memberStart, to: memberStart + "dx".length };
+    expect(result.replacementRange).toEqual(memberRange);
     expect(applyCompletion(qualified, result, "dy")).toBe(qualified.replace("input.dx", "input.dy"));
+
+    const inside = completionResult(qualified, "G::Lower.input.dx", "G::Lower.input.d".length);
+    expect(inside?.replacementRange).toEqual(memberRange);
+    expect(inside?.candidates.map(candidate => candidate.label)).toEqual(["dx", "dy"]);
+    if (!inside) throw new Error("Missing numeric member-prefix completion");
+    expect(applyCompletion(qualified, inside, "dy")).toBe(qualified.replace("input.dx", "input.dy"));
 
     const exported = [
       "nui 1",
@@ -737,5 +745,30 @@ describe("SAY-357 construction-input references", () => {
     });
     expect(definition).not.toBeNull();
     expect(source.slice(definition!.declarationRange.from, definition!.declarationRange.to)).toBe("B");
+  });
+});
+
+describe("#1648 deleted numeric construction-input member with a remaining operand", () => {
+  it.each([false, true])("preserves the arithmetic suffix in core and live Source (multiline=%s)", multiline => {
+    const tail = multiline
+      ? "point Upper = onLine(\n  from: Center.end,\n  distance: Lower.input.distance + 28\n)"
+      : "point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)";
+    const complete = ["nui 1", "line Center = segment(start: (0, 0), end: (100, 0))",
+      "point Lower = onLine(from: Center.end, distance: 10)", tail].join("\n");
+    const incomplete = complete.replace("Lower.input.distance + 28", "Lower.input. + 28");
+    const caret = incomplete.indexOf("Lower.input.") + "Lower.input.".length;
+    const result = completionResult(incomplete, "Lower.input.");
+    const live = createNuiLanguageSession(complete);
+    expect(live.completion(caret)?.candidates.map(item => item.label)).toContain("distance");
+    live.replaceSource(incomplete);
+    const inSession = live.completion(caret);
+    for (const completion of [result, inSession, createNuiLanguageSession(incomplete).completion(caret)]) {
+      expect(completion).not.toBeNull();
+      if (!completion) throw new Error("No exact numeric input completion");
+      expect(completion.candidates.map(item => item.label)).toEqual(["distance"]);
+      expect(completion.candidates[0]?.detail).toBe("number");
+      expect(completion.replacementRange).toEqual({ from: caret, to: caret });
+      expect(applyCompletion(incomplete, completion, "distance")).toBe(complete);
+    }
   });
 });
