@@ -1225,3 +1225,32 @@ describe("Bezier knot native completion projection (#1537)", () => {
     expect(items.map(item => item.insertText)).toEqual(["point: ", "angle: ", "incoming: ", "outgoing: "]);
   });
 });
+
+describe("#1648 native numeric construction-input completion", () => {
+  it.each([false, true])("restores the complete token through the actual provider (live=%s)", async live => {
+    const complete = ["nui 1",
+      "line Center = segment(start: (0, 0), end: (100, 0))",
+      "point Lower = onLine(from: Center.end, distance: 10)",
+      "point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)"].join("\n");
+    const incomplete = complete.replace("Lower.input.distance + 28", "Lower.input. + 28");
+    const source = live ? complete : incomplete;
+    const session = createLanguageAnalysisSession(source);
+    const provider = createNuiCompletionProvider(() => session);
+    const prefix = "Lower.input.";
+    const caret = incomplete.indexOf(prefix) + prefix.length;
+    const provides = (text: string) => provider.provideCompletionItems(
+      documentFor(text) as vscode.TextDocument, normalizedPositionAt(text, caret), undefined as never, undefined as never
+    );
+    if (live) {
+      await provides(complete);
+      session.replaceSource(incomplete);
+    }
+    const result = await provides(incomplete);
+    const items = Array.isArray(result) ? result : result?.items ?? [];
+    const candidate = items.find(item => item.label === "distance");
+    expect(candidate).toBeDefined();
+    expect(candidate?.range).toEqual(new vscode.Range(normalizedPositionAt(incomplete, caret), normalizedPositionAt(incomplete, caret)));
+    expect(candidate?.insertText).toBe("distance");
+    expect(incomplete.slice(0, caret) + candidate!.insertText + incomplete.slice(caret)).toBe(complete);
+  });
+});

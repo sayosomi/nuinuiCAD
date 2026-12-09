@@ -681,8 +681,7 @@ const sourceNumericConstructionInputCandidates = (
     label: argument.arg,
     detail: "number",
     authoredNumericInput: "argument",
-    identity: `${declaration.statementId}:input:${argument.arg}`,
-    sourceText: `input.${argument.arg}`
+    identity: `${declaration.statementId}:input:${argument.arg}`
   }));
 };
 
@@ -1867,6 +1866,13 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   );
 
   const logicalRange = replacementRangeInLogicalText(input.lineText, context);
+  if (context.kind === "elementParameter" && candidates.length > 0 &&
+      candidates.every((candidate) => candidate.authoredNumericInput === "argument") &&
+      input.lineText.slice(logicalRange.from, logicalRange.to).startsWith("input.")) {
+    // Native completion ranks the label against this range. Keep the fixed
+    // namespace outside it so only the member prefix is ranked/replaced.
+    logicalRange.from += "input.".length;
+  }
   if (candidates.some((candidate) => candidate.authoredNumericInput)) {
     // The prefix ends at the caret for candidate selection. Applying the
     // candidate replaces the rest of that identifier, not adjacent syntax.
