@@ -39,12 +39,12 @@ const stdioBinaryName = process.platform === "win32" ? "evaluation_stdio.exe" : 
 const fixtureTargetFiles = [
   targetFile("test/arithmeticOperatorNumericRuntimeRust.integration.test.ts"),
   targetFile("test/recordScalarNumericFallbackRust.integration.test.ts"),
-  targetFile("test/geometryValueForRust.integration.test.ts"),
-  targetFile("src/dsl/bezierNamedKnots.integration.test.ts")
+  targetFile("test/geometryValueForRust.integration.test.ts")
 ];
+const namedKnotTargetFile = targetFile("src/dsl/bezierNamedKnots.integration.test.ts");
 const fixtureBinaryKey = "rustFixtureParityBinaryPath";
 const fixtureBinaryName = process.platform === "win32" ? "evaluate_fixture.exe" : "evaluate_fixture";
-const mixedTargetFiles = [...allTargetFiles, ...fixtureTargetFiles];
+const mixedTargetFiles = [...allTargetFiles, ...fixtureTargetFiles, namedKnotTargetFile];
 const stdioSnapshot = (generation: number) => ({
   directory: `/tmp/nuinuicad-rust-snapshot-generation-${generation}`,
   binary: `/tmp/nuinuicad-rust-snapshot-generation-${generation}/${stdioBinaryName}`
@@ -221,7 +221,7 @@ describe("Rust stdio global prebuild selection", () => {
     cleanup?.();
   });
 
-  it.each(fixtureTargetFiles.map(file => `${file}.backup`))(
+  it.each([...fixtureTargetFiles, namedKnotTargetFile].map(file => `${file}.backup`))(
     "does not select an unrelated or similarly named fixture test: %s",
     async file => {
       const dependencies = createDependencies();
@@ -235,6 +235,19 @@ describe("Rust stdio global prebuild selection", () => {
       expect(cleanup).toBeUndefined();
     }
   );
+
+  it("builds both immutable artifacts for the exact named Bezier knot suite", async () => {
+    const dependencies = createDependencies();
+    const { project, provided } = createProject([namedKnotTargetFile]);
+
+    const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+
+    expect(dependencies.runCargoBuild.mock.calls.map(([artifact]) => artifact)).toEqual(["stdio", "fixture"]);
+    expect(dependencies.createSnapshot.mock.calls.map(([artifact]) => artifact)).toEqual(["stdio", "fixture"]);
+    expect(provided.filter(([key]) => key === binaryKey).at(-1)?.[1]).toBe(stdioSnapshot(1).binary);
+    expect(provided.filter(([key]) => key === fixtureBinaryKey).at(-1)?.[1]).toBe(fixtureSnapshot(1).binary);
+    cleanup?.();
+  });
 
   it("builds both selected artifacts once and sequentially in the shared setup queue", async () => {
     const dependencies = createDependencies();
@@ -537,7 +550,8 @@ describe("Rust stdio global prebuild selection", () => {
 
   it("refreshes only the fixture artifact for example changes and preserves old snapshots until teardown", async () => {
     const dependencies = createDependencies(1, 2);
-    const harness = createProject([fixtureTargetFiles[3]!], true);
+    const onlyFixture = targetFile("test/geometryValueForRust.integration.test.ts");
+    const harness = createProject([onlyFixture], true);
     const cleanup = await createRustStdioGlobalSetup(dependencies)(harness.project);
     const firstPath = harness.provided.filter(([key]) => key === fixtureBinaryKey).at(-1)?.[1];
     expect(firstPath).toBe(fixtureSnapshot(1).binary);
@@ -546,7 +560,7 @@ describe("Rust stdio global prebuild selection", () => {
       trigger.pattern.test(targetFile("rust-evaluator/examples/evaluate_fixture.rs").replace(/\\/g, "/"))
     );
     expect(fixtureTrigger).toBeDefined();
-    expect(fixtureTrigger?.testsToRun()).toEqual([relative(repositoryRoot, fixtureTargetFiles[3]!).replace(/\\/g, "/")]);
+    expect(fixtureTrigger?.testsToRun()).toEqual([relative(repositoryRoot, onlyFixture).replace(/\\/g, "/")]);
     const commonTrigger = harness.config.watchTriggerPatterns.find(trigger =>
       trigger.pattern.test(targetFile("rust-evaluator/Cargo.toml").replace(/\\/g, "/"))
     );
@@ -560,9 +574,9 @@ describe("Rust stdio global prebuild selection", () => {
       expect(commonTrigger?.pattern.test(targetFile(changedRustInput).replace(/\\/g, "/"))).toBe(true);
     }
     expect(fixtureTrigger?.pattern.test(targetFile("rust-evaluator/src/evaluator.rs").replace(/\\/g, "/"))).toBe(false);
-    expect(commonTrigger?.testsToRun()).toEqual([relative(repositoryRoot, fixtureTargetFiles[3]!).replace(/\\/g, "/")]);
+    expect(commonTrigger?.testsToRun()).toEqual([relative(repositoryRoot, onlyFixture).replace(/\\/g, "/")]);
 
-    await harness.rerunHandler!(specificationsFor([fixtureTargetFiles[3]!]));
+    await harness.rerunHandler!(specificationsFor([onlyFixture]));
 
     expect(dependencies.runCargoBuild.mock.calls.map(([artifact]) => artifact)).toEqual(["fixture", "fixture"]);
     expect(harness.provided.filter(([key, value]) => key === fixtureBinaryKey && typeof value === "string" && value.length > 0)
