@@ -9696,6 +9696,12 @@ it.skipIf(!runRustParity).each([
     expect(entry.expression).toEqual(binding?.expression);
     expect(entry.references).toEqual(binding?.references.map(({ bindingId, expressionStart, expressionEnd }) => expect.objectContaining({ bindingId, expressionStart, expressionEnd })));
   }
+  const seed = fixture.elements.find(element => element.name === "Seed")!;
+  const seedIndex = doc.statements.findIndex(statement => statement.name === "Seed");
+  expect(entries.filter(entry => entry.elementId === seed.id).map(entry => entry.parameterKey).sort()).toEqual(["x", "y"]);
+  for (const key of ["x", "y"]) {
+    expect(doc.numericBindings?.get(propertyBindingOccurrenceKey(seedIndex, key))?.typedExpression).toBeDefined();
+  }
   expect(entries.filter(entry => entry.elementId === control.id).map(entry => entry.parameterKey).sort()).toEqual(["startPoint:x", "startPoint:y"]);
   for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(fixture.elements, options)], ["Rust", await rustStdio!.evaluateInput(input)]] as const) {
     const evaluation = evaluationPayloadToResult(payload);
@@ -9721,5 +9727,73 @@ it.skipIf(!runRustParity)("#2176 unresolved anchor input follows the existing tu
       expect(result.computedGeometry.has(id), engine).toBe(false);
       expect(result.errors.some(error => error.elementId === id), engine).toBe(true);
     }
+  }
+}, 30_000);
+
+it.skipIf(!runRustParity).each([
+  ["offset", "offset(from: (n + 3, n + 5), dx: 1, dy: 2)", 6, 9],
+  ["polar", "polar(from: (n + 3, n + 5), angle: 0, distance: 2)", 7, 7],
+] as const)("#2176 exact minimal %s fixture preserves the declaration and raw axis identity", async (_label, construction, x, y) => {
+  const source = `nui 1\nconst n: number = 2\npoint P = ${construction}`;
+  const fixture = fixtureFromSource(source);
+  const doc = fixture.compiled!.doc;
+  expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const declaration = doc.bindingAnalysis!.catalog.bindings.filter(binding => binding.kind === "typed" && binding.name === "n");
+  expect(declaration).toHaveLength(1);
+  const declarationId = declaration[0]!.id;
+  const p = fixture.elements.find(element => element.name === "P")!;
+  if (p.type !== "offsetPoint" && p.type !== "polarOffsetPoint") throw new Error("expected an authored offset point");
+  const statementIndex = doc.statements.findIndex(statement => statement.name === "P");
+  expect(doc.statementMap?.elementIdByStatementIndex.get(statementIndex)).toEqual(p.id);
+  const options = optionsFor(fixture);
+  const wire = buildRustEvaluationInput(fixture.elements, options);
+  expect(wire.inspectionSelector).toBeUndefined();
+  const wirePoint = wire.elements.find(element => element.id === p.id);
+  const optionEntries = options.numericBindingEntries?.filter(entry => entry.elementId === p.id) ?? [];
+  const wireEntries = wire.scalarExpressionPayload?.numericBindings.filter(entry => entry.elementId === p.id) ?? [];
+  for (const entries of [optionEntries, wireEntries]) {
+    expect(entries.map(entry => entry.parameterKey).sort()).toEqual(["fromPoint:x", "fromPoint:y"]);
+  }
+  for (const [axis, spelling, addend] of [["x", "n + 3", 3], ["y", "n + 5", 5]] as const) {
+    const key = `fromPoint:${axis}`;
+    const from = source.indexOf(spelling);
+    const to = from + spelling.length;
+    expect(from).toBeGreaterThan(source.indexOf("point P"));
+    const raw = p.fromPoint?.mode === "coordinate" ? p.fromPoint[axis] : undefined;
+    expect(raw).toMatchObject({ kind: "expression", expression: spelling });
+    expect(wirePoint).toMatchObject({ fromPoint: { mode: "coordinate", [axis]: { kind: "expression", expression: spelling } } });
+    const binding = doc.numericBindings?.get(propertyBindingOccurrenceKey(statementIndex, key));
+    expect(binding).toMatchObject({
+      parameterKey: key,
+      expression: spelling,
+      references: [{
+        bindingId: declarationId,
+        name: "n",
+        site: { statementIndex },
+        physicalNameSpan: { segments: [{ from, to: from + 1 }] }
+      }],
+      typedExpression: {
+        kind: "binary", operator: "+", type: { kind: "number" },
+        left: { kind: "reference", bindingId: declarationId },
+        right: { kind: "numberLiteral", value: addend }
+      }
+    });
+    expect(source.slice(from, to)).toBe(spelling);
+    for (const entries of [optionEntries, wireEntries]) {
+      expect(entries.find(entry => entry.parameterKey === key)).toMatchObject({
+        elementId: p.id, parameterKey: key, expression: spelling,
+        typedExpression: {
+          kind: "binary", operator: "+", left: { kind: "reference", bindingId: declarationId },
+          right: { kind: "numberLiteral", value: addend }
+        },
+        references: [{ bindingId: declarationId, expressionStart: 0, expressionEnd: 1 }]
+      });
+    }
+  }
+  for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(fixture.elements, options)], ["Rust", await rustStdio!.evaluateInput(wire)]] as const) {
+    const evaluation = evaluationPayloadToResult(payload);
+    expect(evaluation.errors, engine).toEqual([]);
+    expect(evaluation.computedGeometry.get(p.id), engine).toMatchObject({ kind: "point", x, y });
   }
 }, 30_000);

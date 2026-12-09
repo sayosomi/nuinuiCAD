@@ -189,7 +189,10 @@ describe("#2176 offset typed tuple anchors", () => {
       expect(binding.references[0]).toMatchObject({ name: "n", bindingId: expect.any(String) });
       expect(binding.typedExpression).toMatchObject({ left: { bindingId: binding.references[0]!.bindingId } });
     }
-    expect(left.references[0]?.bindingId).toBe(right.references[0]?.bindingId);
+    const declaration = result.doc.bindingAnalysis!.catalog.bindings.filter(binding => binding.kind === "typed" && binding.name === "n");
+    expect(declaration).toHaveLength(1);
+    expect(left.references[0]?.bindingId).toBe(declaration[0]!.id);
+    expect(right.references[0]?.bindingId).toBe(declaration[0]!.id);
     const first = source.indexOf("n + 3");
     const second = source.lastIndexOf("n + 3");
     expect(left.references[0]?.physicalNameSpan?.segments).toEqual([expect.objectContaining({ from: first, to: first + 1 })]);
