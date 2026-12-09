@@ -21,6 +21,7 @@ import {
   isConditionalGroupElement,
   isForGroupElement,
   isContainerElement,
+  elementTypesWithoutOwnDrawableGeometry,
   moduleRecordCollectionBinderFieldIdForPath,
   elementDisplayName
 } from "@nuinuicad/nui-language";
@@ -749,6 +750,35 @@ export const evaluateElements = (
           .map(entry => [entry.elementId, entry] as const)
       : []
   );
+  const boundEnabledEntries = new Map(
+    linearMutationEnabled
+      ? (options.propertyBindingEntries ?? []).filter(entry => entry.parameterKey === "enabled")
+        .map(entry => [entry.elementId, entry] as const)
+      : []
+  );
+  const orderedEnabledEntries = new Map<ElementId, PropertyBindingRuntimeEntry>();
+  for (const [id, entry] of boundEnabledEntries) {
+    let element = elementsById.get(id);
+    if (!element || templateDescendantIds.has(id) || isContainerElement(element) ||
+        elementTypesWithoutOwnDrawableGeometry.has(element.type) ||
+        element.type === "materializedPoint" || element.type === "materializedLine" ||
+        element.type === "materializedPath" || element.type === "splitLine" ||
+        element.type === "copyLine" || element.type === "symmetricCopyLine") continue;
+    // Only local authored leaves under ordinary, statically gated groups.
+    const visited = new Set<ElementId>();
+    while (element?.parentGroupId) {
+      const parentId = element.parentGroupId;
+      const parent = elementsById.get(parentId);
+      if (visited.has(parentId) || boundEnabledEntries.has(parentId) || parent?.type !== "group") {
+        element = undefined;
+        break;
+      }
+      visited.add(parentId);
+      element = parent;
+    }
+    if (element) orderedEnabledEntries.set(id, entry);
+  }
+  const orderedEnabledValues = new Map<ElementId, boolean>();
   const orderedVisibilityValues = new Map<ElementId, boolean>();
   const orderedGeneratedVisibility: {
     id: ElementId;
@@ -758,9 +788,10 @@ export const evaluateElements = (
 
   const gateElements = elements.map((element) => ({
     ...element,
-    enabled: gateValueFor(element, "enabled") ?? (element.enabled ?? element.activity !== "disabled"),
+    enabled: (orderedEnabledEntries.has(element.id) ? element.enabled : gateValueFor(element, "enabled")) ??
+      (element.activity !== "disabled"),
     visible: (orderedVisibleEntries.has(element.id) ? undefined : gateValueFor(element, "visible")) ??
-      (element.visible ?? element.activity === "visible")
+      (element.visible ?? (orderedEnabledEntries.has(element.id) ? element.activity !== "hidden" : element.activity === "visible"))
   }));
   drawingModifierRuntime = effectiveDrawingModifierRuntimeById(
     gateElements,
@@ -2354,7 +2385,7 @@ export const evaluateElements = (
     showGenerated: boolean,
     forGroupElement: CadElement
   ) => {
-    if (showGenerated && orderedVisibleEntries.size) {
+    if (showGenerated && (orderedVisibleEntries.size || orderedEnabledEntries.size)) {
       orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
     }
     if (
@@ -2445,35 +2476,61 @@ export const evaluateElements = (
       return;
     }
 
-    const enabled = sourceElement
-      ? baseEffectiveEnabledIds.has(sourceElement.id)
-      : baseEffectiveEnabledIds.has(element.id);
-    if (!enabled) {
-      return;
-    }
-    effectiveEnabledIds.add(element.id);
-
     const sourceElementId = (sourceElement ?? element).id;
-    const selectedCoordinate = inspectionSelector?.ownerKind !== undefined &&
-      inspectionSelector.elementId === element.id &&
-      inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-      acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey) &&
-      !sourceElement && !ancestorOccurrencePath.length && inspection?.beginDrawableAttempt(element.id)
-      ? inspectionSelector : undefined;
-    const unavailableModulePrerequisite = unavailableModulePrerequisiteForElement(sourceElementId);
-    if (unavailableModulePrerequisite) {
-      if (unavailableModulePrerequisite.failed) failedElementIds.add(element.id);
-      if (unavailableModulePrerequisite.excluded) evaluationLimitExcludedElementIds.add(element.id);
+    const enabledEntry = !sourceElement ? orderedEnabledEntries.get(element.id) : undefined;
+    // Discount only this leaf's own pending gate; a disabled ancestor and an
+    // element outside the evaluated prefix are still ineligible.
+    const deferredOwnDisabled = enabledEntry && evaluatedElementIds.has(element.id) &&
+      effectiveElementActivity(element, activities).disabledByElementId === element.id;
+    if (!baseEffectiveEnabledIds.has(sourceElementId) && !deferredOwnDisabled) {
       return;
     }
+    const unavailableModulePrerequisite = unavailableModulePrerequisiteForElement(sourceElementId);
     const sourceOrder = options.scalarExecutionPositionByElementId?.get(sourceElementId) ??
       options.scalarExecutionPositionByElementId?.get(element.id) ??
       options.statementInfoByElementId?.get(sourceElementId)?.statementIndex ??
       options.sourceExecutionPositionByElementId?.get(sourceElementId) ??
       options.sourceExecutionPositionByElementId?.get(element.id) ??
       Number.POSITIVE_INFINITY;
-    const localVariables = iterationLocalVariables(ancestorIterationVariables);
     const lookupBinding = scalarBindingLookupFor(ancestorIterationVariables);
+    const resolveScalarGeometryProperty = (
+      reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>
+    ): ScalarEvaluation => resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding);
+
+    if (enabledEntry) {
+      if (unavailableModulePrerequisite) {
+        if (unavailableModulePrerequisite.failed) failedElementIds.add(element.id);
+        if (unavailableModulePrerequisite.excluded) evaluationLimitExcludedElementIds.add(element.id);
+        return;
+      }
+      const applied = materializePropertyBoundElement(element, [enabledEntry], lookupBinding, resolveScalarGeometryProperty);
+      if (!applied.ok) {
+        orderedEnabledValues.set(element.id, false);
+        runtimeElementsById.set(element.id, { ...element, enabled: false });
+        errors.push(applied.error);
+        failedElementIds.add(element.id);
+        return;
+      }
+      const enabled = applied.element.enabled === true;
+      orderedEnabledValues.set(element.id, enabled);
+      runtimeElementsById.set(element.id, applied.element);
+      if (!enabled) return;
+      element = applied.element;
+    }
+    effectiveEnabledIds.add(element.id);
+
+    const selectedCoordinate = inspectionSelector?.ownerKind !== undefined &&
+      inspectionSelector.elementId === element.id &&
+      inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
+      acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey) &&
+      !sourceElement && !ancestorOccurrencePath.length && inspection?.beginDrawableAttempt(element.id)
+      ? inspectionSelector : undefined;
+    if (unavailableModulePrerequisite) {
+      if (unavailableModulePrerequisite.failed) failedElementIds.add(element.id);
+      if (unavailableModulePrerequisite.excluded) evaluationLimitExcludedElementIds.add(element.id);
+      return;
+    }
+    const localVariables = iterationLocalVariables(ancestorIterationVariables);
     // Module arguments are read in this call's scalar environment, before
     // evaluation advances into the callee's body.
     for (const request of parameterRequestsByInstance.get(element.id) ?? []) {
@@ -2482,10 +2539,6 @@ export const evaluateElements = (
         moduleParameterOccurrences.set(request.bindingKey, selected.elementId);
       }
     }
-    const resolveScalarGeometryProperty = (
-      reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>
-    ): ScalarEvaluation => resolveGeometryPropertyForEvaluation(reference, sourceOrder, lookupBinding);
-
     const visibleEntry = !sourceElement ? orderedVisibleEntries.get(element.id) : undefined;
     if (visibleEntry) {
       const result = visibleEntry.expression
@@ -3252,8 +3305,10 @@ export const evaluateElements = (
     // bindings never vary per iteration; that is loop-mutation territory,
     // out of scope here).
     const propertyEntries = propertyBindingEntriesByElementId?.get((sourceElement ?? element).id);
-    const propertyBindingEntriesForElement = visibleEntry
-      ? propertyEntries?.filter(entry => entry.parameterKey !== "visible")
+    const propertyBindingEntriesForElement = visibleEntry || enabledEntry
+      ? propertyEntries?.filter(entry =>
+          (!visibleEntry || entry.parameterKey !== "visible") &&
+          (!enabledEntry || entry.parameterKey !== "enabled"))
       : propertyEntries;
     let elementToEvaluate: CadElement = element;
     if (propertyBindingEntriesForElement?.length) {
@@ -4372,11 +4427,17 @@ export const evaluateElements = (
     }
   }
 
-  if (orderedVisibilityValues.size) {
+  if (orderedVisibilityValues.size || orderedEnabledEntries.size) {
     const finalDrawingRuntime = effectiveDrawingModifierRuntimeById(
       gateElements.map(element => {
         const visible = orderedVisibilityValues.get(element.id);
-        return visible === undefined ? element : { ...element, visible };
+        const enabled = orderedEnabledEntries.has(element.id)
+          ? orderedEnabledValues.get(element.id) ?? false : undefined;
+        return {
+          ...element,
+          ...(enabled === undefined ? {} : { enabled }),
+          ...(visible === undefined ? {} : { visible })
+        };
       }),
       options.drawingModifiers
     );

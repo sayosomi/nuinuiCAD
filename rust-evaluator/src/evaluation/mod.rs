@@ -2827,6 +2827,58 @@ struct GeneratedVisibilityAdmission {
     template_id: ElementId,
 }
 
+fn ordered_enabled_drawable(
+    id: &str,
+    state: &EvaluationState,
+    bound_enabled_ids: &HashSet<ElementId>,
+) -> bool {
+    let lookup = |id| {
+        state
+            .elements_by_id
+            .get(id)
+            .and_then(|index| state.elements.get(*index))
+    };
+    let Some(mut element) = lookup(id) else {
+        return false;
+    };
+    let kind = element_type(element);
+    if kind.is_none()
+        || types::element_type_without_own_drawable_geometry(kind)
+        || matches!(
+            kind,
+            Some(
+                "group"
+                    | "conditionalGroup"
+                    | "forGroup"
+                    | "moduleInstance"
+                    | "materializedPoint"
+                    | "materializedLine"
+                    | "materializedPath"
+                    | "splitLine"
+                    | "copyLine"
+                    | "symmetricCopyLine"
+            )
+        )
+    {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    while let Some(parent_field) = element.get("parentGroupId").filter(|v| !v.is_null()) {
+        let Some(parent_id) = parent_field.as_str() else {
+            return false;
+        };
+        if bound_enabled_ids.contains(parent_id) || !seen.insert(parent_id) {
+            return false;
+        }
+        let Some(parent) = lookup(parent_id).filter(|parent| element_type(parent) == Some("group"))
+        else {
+            return false;
+        };
+        element = parent;
+    }
+    true
+}
+
 fn evaluate_document_input_with_scalar_program(
     input: EvaluationInput,
     decoded: DecodedScalarPayloads,
@@ -3383,8 +3435,22 @@ fn evaluate_document_input_with_scalar_program(
                 .filter(|selector| selector.mode == InspectionMode::Ordered),
         )
     });
-    // Ordered presentation gates read the version current at the consumer,
-    // never the empty pre-execution snapshot used for computation admission.
+    // Ordered gates must read the version current at the consumer. Only
+    // ordinary drawable enabled gates move out of prepass admission here.
+    let bound_enabled_ids = scalar_mutation_resolver
+        .as_ref()
+        .map(|_| {
+            property_bindings
+                .iter()
+                .flatten()
+                .filter(|entry| entry.parameter_key == "enabled")
+                .map(|entry| entry.element_id.clone())
+                .collect::<HashSet<_>>()
+        })
+        .unwrap_or_default();
+    let mut ordered_enabled_by_element_id =
+        HashMap::<ElementId, Vec<ValidatedPropertyBinding>>::new();
+    let mut ordered_enabled_values = HashMap::<ElementId, bool>::new();
     let mut ordered_visible_by_element_id =
         HashMap::<ElementId, Vec<ValidatedPropertyBinding>>::new();
     let mut ordered_visibility_values = HashMap::<ElementId, bool>::new();
@@ -3394,7 +3460,15 @@ fn evaluate_document_input_with_scalar_program(
             .flatten()
             .chain(text_property_bindings.into_iter().flatten())
             .fold(HashMap::new(), |mut map, entry| {
-                if scalar_mutation_resolver.is_some()
+                if entry.parameter_key == "enabled"
+                    && bound_enabled_ids.contains(&entry.element_id)
+                    && ordered_enabled_drawable(&entry.element_id, &state, &bound_enabled_ids)
+                {
+                    ordered_enabled_by_element_id
+                        .entry(entry.element_id.clone())
+                        .or_default()
+                        .push(entry);
+                } else if scalar_mutation_resolver.is_some()
                     && entry.parameter_key == "visible"
                     && !template_descendant_ids.contains(&entry.element_id)
                 {
@@ -3407,8 +3481,9 @@ fn evaluate_document_input_with_scalar_program(
                 }
                 map
             });
-    let mut generated_visibility_admissions =
-        (!ordered_visible_by_element_id.is_empty()).then(Vec::new);
+    let mut generated_visibility_admissions = (!ordered_visible_by_element_id.is_empty()
+        || !ordered_enabled_by_element_id.is_empty())
+    .then(Vec::new);
     let numeric_entries_by_element_id: HashMap<ElementId, Vec<ValidatedNumericBinding>> =
         numeric_bindings
             .into_iter()
@@ -4538,9 +4613,65 @@ fn evaluate_document_input_with_scalar_program(
             run_ready_transformation_recipes!();
             complete_attempt_and_continue!();
         }
-        if !base_effective_enabled_ids.contains(&id) {
+        let ordered_enabled_entries = ordered_enabled_by_element_id.get(&id);
+        // The unevaluated authored gate may have disabled this leaf in the
+        // initial projection. Only discount its own placeholder, never a
+        // disabled ancestor or an element outside the evaluated prefix.
+        let deferred_own_disabled = ordered_enabled_entries.is_some()
+            && evaluated_ids.contains(&id)
+            && gated_activities
+                .get(&id)
+                .and_then(|activity| activity.disabled_by_element_id.as_ref())
+                == Some(&id);
+        if !base_effective_enabled_ids.contains(&id) && !deferred_own_disabled {
             run_ready_transformation_recipes!();
             complete_attempt_and_continue!();
+        }
+        let unavailable_module_prerequisite =
+            conditional_dependency_graph.as_ref().and_then(|graph| {
+                graph.unavailable_module_instance_prerequisite(
+                    &format!("element:{id}"),
+                    &conditional_branch_selections,
+                    &failed_instance_ids,
+                    &module_instance_ids_within_evaluation_limit,
+                )
+            });
+        if let Some(entries) = ordered_enabled_entries {
+            if let Some((_, failed)) = unavailable_module_prerequisite.as_ref() {
+                if *failed {
+                    failed_element_ids.insert(id.clone());
+                } else {
+                    evaluation_limit_excluded_element_ids.insert(id.clone());
+                }
+                complete_attempt_and_continue!();
+            }
+            match apply_gate_bindings(
+                &element,
+                Some(entries),
+                geometry_input_scalar_binding_resolver,
+                &state,
+                current_source_order,
+            ) {
+                Ok(materialized) => {
+                    let enabled =
+                        materialized.get("enabled").and_then(Value::as_bool) == Some(true);
+                    ordered_enabled_values.insert(id.clone(), enabled);
+                    state.elements[index] = materialized.clone();
+                    if !enabled {
+                        complete_attempt_and_continue!();
+                    }
+                    element = materialized;
+                }
+                Err(error) => {
+                    ordered_enabled_values.insert(id.clone(), false);
+                    if let Some(object) = state.elements[index].as_object_mut() {
+                        object.insert("enabled".to_owned(), Value::Bool(false));
+                    }
+                    state.errors.push(error);
+                    failed_element_ids.insert(id.clone());
+                    complete_attempt_and_continue!();
+                }
+            }
         }
         if effective_enabled_ids.insert(id.clone()) {
             effective_enabled_order.push(id.clone());
@@ -4568,15 +4699,6 @@ fn evaluate_document_input_with_scalar_program(
             })
             .map(DrawableNumericInspectionSelector::parameter_key);
         let mut literal_observation = None;
-        let unavailable_module_prerequisite =
-            conditional_dependency_graph.as_ref().and_then(|graph| {
-                graph.unavailable_module_instance_prerequisite(
-                    &format!("element:{id}"),
-                    &conditional_branch_selections,
-                    &failed_instance_ids,
-                    &module_instance_ids_within_evaluation_limit,
-                )
-            });
         if let Some((_, failed)) = unavailable_module_prerequisite {
             if failed {
                 failed_element_ids.insert(id.clone());
@@ -5416,15 +5538,23 @@ fn evaluate_document_input_with_scalar_program(
         })
     };
 
-    if !ordered_visibility_values.is_empty() {
+    if !ordered_visibility_values.is_empty() || !ordered_enabled_by_element_id.is_empty() {
         let mut visible_elements = original_elements.clone();
         for element in &mut visible_elements {
-            if let Some(visible) =
-                element_id(element).and_then(|id| ordered_visibility_values.get(&id))
-            {
-                if let Some(object) = element.as_object_mut() {
-                    object.insert("visible".to_owned(), Value::Bool(*visible));
-                }
+            let Some(id) = element_id(element) else {
+                continue;
+            };
+            let Some(object) = element.as_object_mut() else {
+                continue;
+            };
+            if ordered_enabled_by_element_id.contains_key(&id) {
+                object.insert(
+                    "enabled".to_owned(),
+                    Value::Bool(ordered_enabled_values.get(&id).copied().unwrap_or(false)),
+                );
+            }
+            if let Some(visible) = ordered_visibility_values.get(&id) {
+                object.insert("visible".to_owned(), Value::Bool(*visible));
             }
         }
         let drawing_runtime = effective_drawing_modifier_runtime_by_element_id(

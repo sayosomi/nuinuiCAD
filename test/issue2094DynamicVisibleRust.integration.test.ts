@@ -6,6 +6,7 @@ import {
   analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost
 } from "@nuinuicad/nui-language/workspace";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -278,6 +279,271 @@ it.each([
       expect.soft(currentCanvasFitDrawingBounds(input), engine).toEqual(expectedVisible
         ? { minX: 0, minY: 0, maxX: 20, maxY: 1 }
         : null);
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);
+
+
+it("#2177 admits an ordered authored point with a true bound enabled gate before visibility", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+    "  next total = total + 1",
+    "}",
+    "const on: boolean = true",
+    "const off: boolean = false",
+    "point P = coordinate(x: 5, y: 7, enabled: on, visible: off)",
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const { elements } = fixture;
+  const p = elements.find(element => element.name === "P")!;
+  const options = optionsFor(fixture);
+  expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  expect(options.propertyBindingEntries?.filter(entry => entry.elementId === p.id).map(entry => entry.parameterKey).sort())
+    .toEqual(["enabled", "visible"]);
+  const rust = exactRust();
+  try {
+    const ts = evaluateElementsReferencePayload(elements, options);
+    const wire = await rust.evaluate(elements, options);
+    for (const [name, payload] of [["TS", ts], ["Rust", wire]] as const) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors, name).toEqual([]);
+      expect(result.computedGeometry.get(p.id), name).toMatchObject({ kind: "point", x: 5, y: 7 });
+      expect(payload.effectiveEnabledElementIds.includes(p.id), name).toBe(true);
+      expect(payload.effectiveVisibleElementIds.includes(p.id), name).toBe(false);
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);
+
+const orderedEnabledPrefix = [
+  "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+  "  next total = total + 1",
+  "}",
+];
+const enabledDeclarations = ["const on: boolean = true", "const off: boolean = false"];
+
+it.each([
+  ["enabled only", true, "enabled: on", true, true, "direct"],
+  ["disabled with visible true", true, "enabled: off, visible: on", false, false, "direct"],
+  ["ordered literal true", true, "enabled: true", true, true, null],
+  ["ordered literal false", true, "enabled: false", false, false, null],
+  ["visible-only bound", true, "visible: off", true, false, null],
+  ["visible-only comparison", true, "visible: 1 == 1", true, true, null],
+  ["ordinary true hidden", false, "enabled: on, visible: off", true, false, "direct"],
+  ["ordinary false visible", false, "enabled: off, visible: on", false, false, "direct"],
+  ["typed true", true, "enabled: on == true", true, true, "expression"],
+  ["typed false", true, "enabled: on == false", false, false, "expression"],
+  ["logical true", true, "enabled: (on and not off)", true, true, "expression"],
+  ["logical false", true, "enabled: (off and not on)", false, false, "expression"],
+] as const)("#2177 %s has independent geometry and activity oracles", async (_label, ordered, gates, enabled, visible, carrier) => {
+  const fixture = fixtureFromSource([
+    "nui 1", ...(ordered ? orderedEnabledPrefix : []), ...enabledDeclarations,
+    `point P = coordinate(x: 5, y: 7, ${gates})`,
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const { elements } = fixture;
+  const id = elements.find(element => element.name === "P")!.id;
+  const options = optionsFor(fixture);
+  const wire = buildRustEvaluationInput(elements, options);
+  expect(Boolean(wire.bindingVersions)).toBe(ordered);
+  if (!ordered) expect(wire.scalarProgram).toBeDefined();
+  expect(wire.inspectionSelector).toBeUndefined();
+  const entry = options.propertyBindingEntries?.find(candidate => candidate.elementId === id && candidate.parameterKey === "enabled");
+  if (carrier === "direct") expect(entry?.bindingId).toEqual(expect.any(String));
+  else if (carrier === "expression") expect(entry?.expression).toBeDefined();
+  else expect(entry).toBeUndefined();
+  const rust = exactRust();
+  try {
+    const results = [["TS", evaluateElementsReferencePayload(elements, options)], ["Rust", await rust.evaluateInput(wire)]] as const;
+    for (const [engine, payload] of results) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors, engine).toEqual([]);
+      if (enabled) expect(result.computedGeometry.get(id), engine).toMatchObject({ kind: "point", x: 5, y: 7 });
+      else expect(result.computedGeometry.has(id)).toBe(false);
+      expect(payload.effectiveEnabledElementIds.includes(id)).toBe(enabled);
+      expect(payload.effectiveVisibleElementIds.includes(id)).toBe(visible);
+      expect(payload.effectiveDrawingModifierResolutions?.find(entry => entry.elementId === id)?.resolution.visible.value, engine).toBe(visible);
+      if (ordered) {
+        const total = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "total")!;
+        expect(payload.computedScalarBindings?.find(binding => binding.bindingId === total.id)?.evaluation, engine)
+          .toMatchObject({ status: "ok", value: { kind: "number", value: 1 } });
+      }
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);
+
+it("#2177 does not make an enabled hidden point unavailable to a dependent", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1", ...orderedEnabledPrefix, ...enabledDeclarations,
+    "point P = coordinate(x: 5, y: 7, enabled: on, visible: off)",
+    "line Use = segment(start: P, end: (10, 7))",
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  const p = fixture.elements.find(element => element.name === "P")!.id;
+  const use = fixture.elements.find(element => element.name === "Use")!.id;
+  const rust = exactRust();
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluate(fixture.elements, options)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(use)).toMatchObject({ kind: "line", start: { x: 5, y: 7 }, end: { x: 10, y: 7 } });
+      expect(payload.effectiveEnabledElementIds).toContain(p);
+      expect(payload.effectiveVisibleElementIds).not.toContain(p);
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);
+
+it.each([[false, true], [true, false]] as const)("#2177 ordered carry uses its current version (%s → %s)", async (initial, next) => {
+  const fixture = fixtureFromSource([
+    "nui 1",
+    `for i in range(min: 0, max: 0, step: 1) carry gate: boolean = ${initial} {`,
+    `  next gate = ${next}`,
+    "}",
+    ...enabledDeclarations,
+    "point P = coordinate(x: 5, y: 7, enabled: gate)",
+    "point OrdinaryOn = coordinate(x: 8, y: 9, enabled: on)",
+    "point OrdinaryOff = coordinate(x: 10, y: 11, enabled: off)",
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const { elements } = fixture;
+  const idFor = (name: string) => elements.find(element => element.name === name)!.id;
+  const options = optionsFor(fixture);
+  expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  const rust = exactRust();
+  try {
+    for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(elements, options)], ["Rust", await rust.evaluate(elements, options)]] as const) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors, engine).toEqual([]);
+      for (const [name, enabled] of [["P", next], ["OrdinaryOn", true], ["OrdinaryOff", false]] as const) {
+        const id = idFor(name);
+        expect(result.computedGeometry.has(id), engine).toBe(enabled);
+        expect(payload.effectiveEnabledElementIds.includes(id), engine).toBe(enabled);
+        expect(payload.effectiveVisibleElementIds.includes(id), engine).toBe(enabled);
+      }
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);
+
+it("#2177 preserves inherited gates, Style, and evaluation limits", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1", ...orderedEnabledPrefix, ...enabledDeclarations,
+    "style Hidden {", "  visible: false,", "}",
+    "group Shown (enabled: true) {",
+    "  point P = coordinate(x: 5, y: 7, enabled: on)",
+    "}",
+    "group HiddenParent (enabled: true, visible: false) {",
+    "  point Q = coordinate(x: 5, y: 8, enabled: on)",
+    "}",
+    "group DisabledParent (enabled: false) {",
+    "  point R = coordinate(x: 5, y: 9, enabled: on)",
+    "}",
+    "line Styled[Hidden] = segment(start: (0, 0), end: (10, 0), enabled: on)",
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const { elements } = fixture;
+  const opts = optionsFor(fixture);
+  const idFor = (name: string) => elements.find(element => element.name === name)!.id;
+  const rust = exactRust();
+  try {
+    for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(elements, opts)], ["Rust", await rust.evaluate(elements, opts)]] as const) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors, engine).toEqual([]);
+      for (const [name, enabled, visible] of [["P", true, true], ["Q", true, false], ["R", false, false], ["Styled", true, false]] as const) {
+        const id = idFor(name);
+        expect(result.computedGeometry.has(id), engine).toBe(enabled);
+        expect(payload.effectiveEnabledElementIds.includes(id), engine).toBe(enabled);
+        expect(payload.effectiveVisibleElementIds.includes(id), engine).toBe(visible);
+      }
+    }
+    const limited = { ...opts, evaluationLimitIndex: elements.findIndex(element => element.name === "P") };
+    for (const payload of [evaluateElementsReferencePayload(elements, limited), await rust.evaluate(elements, limited)]) {
+      const id = idFor("P");
+      expect(evaluationPayloadToResult(payload).computedGeometry.has(id)).toBe(false);
+      expect(payload.effectiveEnabledElementIds).not.toContain(id);
+      expect(payload.effectiveVisibleElementIds).not.toContain(id);
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);
+
+it("#2177 a false gate skips the broken remaining input, and an unavailable gate stays fail-closed", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1", ...orderedEnabledPrefix, ...enabledDeclarations,
+    "const zero: number = 0",
+    "const bad: boolean = (1 / zero) > 0",
+    "point Skipped = coordinate(x: 1 / zero, y: 7, enabled: off)",
+    "point Broken = coordinate(x: 5, y: 7, enabled: bad)",
+    "line Dependent = segment(start: Skipped, end: (10, 7))",
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  const { elements } = fixture;
+  const opts = optionsFor(fixture);
+  const idFor = (name: string) => elements.find(element => element.name === name)!.id;
+  const rust = exactRust();
+  try {
+    for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(elements, opts)], ["Rust", await rust.evaluate(elements, opts)]] as const) {
+      const result = evaluationPayloadToResult(payload);
+      for (const name of ["Skipped", "Broken"] as const) {
+        const id = idFor(name);
+        expect(result.computedGeometry.has(id), engine).toBe(false);
+        expect(payload.effectiveEnabledElementIds.includes(id), engine).toBe(false);
+        expect(payload.effectiveVisibleElementIds.includes(id), engine).toBe(false);
+      }
+      expect(result.computedGeometry.has(idFor("Dependent")), engine).toBe(false);
+      expect(result.errors.some(error => error.elementId === idFor("Skipped")), engine).toBe(false);
+      expect(result.errors.some(error => error.elementId === idFor("Dependent")), engine).toBe(true);
+      const entry = opts.propertyBindingEntries!.find(item => item.elementId === idFor("Broken") && item.parameterKey === "enabled")!;
+      expect(payload.computedScalarBindings?.find(value => value.bindingId === entry.bindingId)?.evaluation.status, engine).toBe("error");
+      expect(result.errors.some(error => error.elementId === idFor("Broken")), engine).toBe(true);
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);
+
+it.each([true, false] as const)("#2177 applies ordered enabled=%s to an ordinary line", async enabled => {
+  const fixture = fixtureFromSource([
+    "nui 1", ...orderedEnabledPrefix, ...enabledDeclarations,
+    `line L = segment(start: (5, 7), end: (10, 7), enabled: ${enabled ? "on" : "off"})`,
+  ].join("\n"));
+  const compiled = fixture.compiled!;
+  expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const { elements } = fixture;
+  const id = elements.find(element => element.name === "L")!.id;
+  const options = optionsFor(fixture);
+  const wire = buildRustEvaluationInput(elements, options);
+  expect(wire.bindingVersions?.versions.length).toBeGreaterThan(0);
+  expect(wire.inspectionSelector).toBeUndefined();
+  const gate = compiled.doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === (enabled ? "on" : "off"))!;
+  expect(options.propertyBindingEntries?.filter(entry => entry.elementId === id)).toEqual([
+    expect.objectContaining({ parameterKey: "enabled", bindingId: gate.id })
+  ]);
+  const rust = exactRust();
+  try {
+    for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(elements, options)], ["Rust", await rust.evaluateInput(wire)]] as const) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors, engine).toEqual([]);
+      if (enabled) expect(result.computedGeometry.get(id), engine).toMatchObject({
+        kind: "line", start: { x: 5, y: 7 }, end: { x: 10, y: 7 }
+      });
+      else expect(result.computedGeometry.has(id), engine).toBe(false);
+      expect(payload.effectiveEnabledElementIds.includes(id), engine).toBe(enabled);
+      expect(payload.effectiveVisibleElementIds.includes(id), engine).toBe(enabled);
+      expect(payload.effectiveDrawingModifierResolutions?.find(entry => entry.elementId === id)?.resolution.visible.value, engine).toBe(enabled);
     }
   } finally {
     rust.dispose();
