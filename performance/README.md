@@ -213,3 +213,19 @@ work is not recorded. Mutation spans contain their nested patch/compile spans
 and must not be added together. Imported mutations distinguish module patch
 generation and canonical compile; the root-only model commit is a combined
 interval. No timer is inherited by a delayed Rust response.
+
+For the separate, GUI-free component comparison with a prebuilt Rust release
+binary, run the optional graph/Rust matrix:
+
+```sh
+NUINUICAD_RUST_EVALUATION_BINARY=/path/to/release/evaluation_stdio \
+NUINUICAD_RELEASE_MATRIX=1 npx vitest run --disableConsoleIntercept \
+  src/performance/nativeReleaseFixtures.test.ts -t 'GUI-free graph/Rust matrix'
+```
+
+Each machine-readable `NATIVE_RELEASE_MATRIX` line is one fixture/target pair
+with five warmup and 21 measured records. It uses freshly assembled graphs and
+a persistent Rust process, with exact independent geometry assertions. The
+graph/compile, Rust preparation and stdio segments are component measurements
+only: no native editor, pointer event, formal draw, or display is timed by
+this matrix. The normal suite does not run these optional repetitions.

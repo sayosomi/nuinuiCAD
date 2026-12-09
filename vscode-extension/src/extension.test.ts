@@ -598,6 +598,7 @@ vi.mock("vscode", () => {
       }))
     },
     ViewColumn: { Beside: 2 },
+    ExtensionMode: { Production: 1, Development: 2, Test: 3 },
     StatusBarAlignment: { Left: 1, Right: 2 },
     FileSystemError: class extends Error {},
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2 },
@@ -13126,6 +13127,79 @@ describe("VS Code production document lifecycle", () => {
     // creation still observe edits. The retired tree no longer listens.
     expect(mocks.onDidChangeTextDocument).toHaveBeenCalledTimes(4);
     expect(mocks.activeTextEditor!.edit).not.toHaveBeenCalled();
+  });
+
+  it("routes a tagged native capture write and restore through the real isolated Host handler", async () => {
+    const root = await mkdtemp(join(tmpdir(), "nuinuicad-native-release-"));
+    const fixturePath = join(root, "small.nui");
+    const resultPath = join(root, "sample.json");
+    const storage = join(root, "user-data", "User", "globalStorage");
+    const original = "nui 1\npoint A = coordinate(x: 0, y: 0)\n// following Source";
+    const updated = original.replace("x: 0", "x: 12");
+    const fixture = documentFor(fixturePath, `file://${fixturePath}`, original);
+    const editor = editorFor(fixture);
+    const runId = "native-release-test";
+    try {
+      await mkdir(storage, { recursive: true });
+      await writeFile(fixturePath, original);
+      editor.edit.mockImplementation(async (apply) => {
+        const edits: Array<{ start: number; end: number; text: string }> = [];
+        apply({
+          ...editor.editBuilder,
+          replace(range: vscode.Range, text: string) {
+            edits.push({ start: fixture.offsetAt(range.start), end: fixture.offsetAt(range.end), text });
+          }
+        });
+        expect(edits).toHaveLength(1);
+        const edit = edits[0]!;
+        const before = fixture.getText();
+        fixture.setSourceText(before.slice(0, edit.start) + edit.text + before.slice(edit.end));
+        fixture.version += 1;
+        emitDocumentChange(fixture);
+        return true;
+      });
+      setup(false, editor, [fixture], undefined, undefined, (context, focus, analysis) => {
+        process.env.NUINUICAD_VSCODE_BENCHMARK_CONFIG = JSON.stringify({
+          runId, fixtureSource: original, resultPath, nativeRelease: { fixturePath, smoke: true }
+        });
+        activate({ ...context, extensionMode: vscode.ExtensionMode.Development,
+          globalStorageUri: vscode.Uri.file(join(storage, "test.nui")) }, focus, analysis);
+      });
+      const panel = mocks.panels[0]!;
+      await messageHandlerFor(panel)({ type: "webviewReady" });
+      const hostDocumentUri = String(canonicalVscodeDocumentId(fixture.uri));
+      const release = {
+        type: "canvasCommit", sourceText: updated, expectedDocumentVersion: 1, hostDocumentUri,
+        mutationKind: "model-patch", operationId: -17,
+        splices: [{ startLine: 2, endLine: 2, replacementLines: [updated.split("\n")[1]!] }]
+      } as const;
+      await messageHandlerFor(panel)(release);
+      expect(editor.edit).not.toHaveBeenCalled();
+      await messageHandlerFor(panel)({ ...release, nativeReleaseCapture: { runId: "different", purpose: "release" } });
+      expect(editor.edit).not.toHaveBeenCalled();
+      await messageHandlerFor(panel)({ ...release, nativeReleaseCapture: { runId, purpose: "release" } });
+      expect(editor.edit).toHaveBeenCalledTimes(1);
+      expect(fixture.getText()).toBe(updated);
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "commitText", documentVersion: 2, sourceText: updated
+      }));
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "nativeReleaseHostEvidence", runId,
+        evidence: expect.objectContaining({ operationId: -17, documentVersion: 2, editorEditMs: expect.any(Number) })
+      }));
+      expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: "canvasCommitResult", operationId: -17, documentVersion: 2, status: "accepted"
+      }));
+      await messageHandlerFor(panel)({
+        type: "canvasCommit", mutationKind: "reset", nativeReleaseCapture: { runId, purpose: "reset" },
+        sourceText: original, operationId: 20, expectedDocumentVersion: 2, hostDocumentUri
+      });
+      expect(editor.edit).toHaveBeenCalledTimes(2);
+      expect(fixture.getText()).toBe(original);
+    } finally {
+      delete process.env.NUINUICAD_VSCODE_BENCHMARK_CONFIG;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("hydrates from the current authoritative document and ignores unrelated changes", async () => {
