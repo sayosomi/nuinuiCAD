@@ -139,13 +139,44 @@ const normalizedSourceFor = (sourceText: string): string => sourceText.replace(/
 
 type CurrentCanvasGraph = Extract<VscodeMultiDocumentGraphPublication, { status: "current" }>;
 type TrackedCanvasDragRelease = CanvasDragReleaseHostStatus & {
+  baseSourceText: string;
   baseGraph: CurrentCanvasGraph | null;
   committedGraph: CurrentCanvasGraph | null;
+};
+
+// A root-only drag can start before graph publication. A delayed first
+// publication of that exact original document is a predecessor, not another
+// commit or a conflicting graph. Admit it only once as the release's base.
+const graphCompletesCanvasDragBase = (release: TrackedCanvasDragRelease, publication: CurrentCanvasGraph) => {
+  const { graph } = publication;
+  return release.baseGraph === null && release.committedGraph === null &&
+    release.authoritativeDocumentVersion === null &&
+    publication.documentVersion === release.expectedDocumentVersion &&
+    publication.hostDocumentUri === release.rootDocumentId && graph.rootDocumentId === release.rootDocumentId &&
+    graph.rootSource.documentId === graph.rootDocumentId && graph.rootSource.normalizedSource === release.baseSourceText &&
+    graph.valid && graph.nodes.length === 1 && graph.edges.length === 0 && graph.dependencyFingerprints.length === 0 &&
+    !publication.canvasRuntime?.staleForCurrent && !publication.canvasRuntime?.evaluationOnly;
+};
+
+// The Host emits the graph's "building" notification synchronously when
+// Source changes, before publishing the completed snapshot. It does not
+// attest to graph identity or replace either graph tracked by the release.
+const graphBuildMayBelongToCanvasDragRelease = (release: TrackedCanvasDragRelease, publication: VscodeMultiDocumentGraphPublication) => {
+  const version = publication.documentVersion;
+  if (publication.status !== "building" || publication.hostDocumentUri !== release.rootDocumentId ||
+      version === null || release.committedGraph !== null) return false;
+  if (version === release.expectedDocumentVersion) {
+    return release.baseGraph === null && release.authoritativeDocumentVersion === null;
+  }
+  return version > release.expectedDocumentVersion &&
+    (release.authoritativeDocumentVersion === null || version === release.authoritativeDocumentVersion) &&
+    (release.acknowledgedDocumentVersion === null || version === release.acknowledgedDocumentVersion);
 };
 
 const graphAdvancesCanvasDragRelease = (release: TrackedCanvasDragRelease, graph: VscodeMultiDocumentGraphPublication) => {
   if (graph.status !== "current" || !graph.graph.valid ||
       graph.hostDocumentUri !== release.rootDocumentId || graph.graph.rootDocumentId !== release.rootDocumentId ||
+      graph.graph.rootSource.documentId !== graph.graph.rootDocumentId ||
       graph.documentVersion === null || graph.documentVersion <= release.expectedDocumentVersion ||
       graph.graph.rootSource.normalizedSource !== normalizedSourceFor(release.sourceText) ||
       (release.authoritativeDocumentVersion !== null && graph.documentVersion !== release.authoritativeDocumentVersion) ||
@@ -1188,7 +1219,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           rootDocumentId: lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri ?? null,
           baseEvaluationRevision: evaluationStateRef.current.evaluationRevision,
           baseEvaluationRequestRevision: evaluationStateRef.current.evaluationRequestRevision,
-          baseGraph, committedGraph: null, committedGraphRevision: null,
+          baseSourceText: previousSourceText, baseGraph, committedGraph: null, committedGraphRevision: null,
           target: releaseTarget
         }
       : null);
@@ -2743,8 +2774,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           lastGraphPublicationRef.current = { rootDocumentId, revision };
         }
         setCanvasDragReleaseHostStatus(current => {
-          if (!current || current.baseGraph === message || current.committedGraph === message) return current;
-          if (message.status !== "current" || !graphAdvancesCanvasDragRelease(current, message)) return null;
+          if (!current || current.baseGraph === message || current.committedGraph === message ||
+              graphBuildMayBelongToCanvasDragRelease(current, message)) return current;
+          if (message.status !== "current") return null;
+          if (graphCompletesCanvasDragBase(current, message)) return { ...current, baseGraph: message };
+          if (!graphAdvancesCanvasDragRelease(current, message)) return null;
           return { ...current, committedGraph: message, committedGraphRevision: message.graph.revision };
         });
         useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(null);

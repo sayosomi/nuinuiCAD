@@ -6321,7 +6321,8 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
   });
 
   it.each([
-    ["root point", "source-first"], ["point", "ack-first"], ["point", "source-first"],
+    ["root point", "source-first"], ["root point", "predecessor before ACK and Source"],
+    ["root point", "predecessor after ACK before Source"], ["point", "ack-first"], ["point", "source-first"],
     ["handle", "ack-first"], ["handle", "source-first"],
     ["point", "changed dependency at commit"], ["point", "superseding dependency"],
     ["point", "superseding Source"], ["handle", "reopen"]
@@ -6477,10 +6478,26 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     const nextVersion = initialVersion + 1;
     const sourceMessage = { type: "commitText", sourceText: updated, documentVersion: nextVersion, hostDocumentUri: uri, reason: "edit" };
     const ack = { type: "canvasCommitResult", operationId: commit.operationId, status: "accepted", documentVersion: nextVersion };
-    for (const message of order === "ack-first" ? [ack, sourceMessage] : [sourceMessage, ack]) {
+    const predecessorAfterAck = order === "predecessor after ACK before Source";
+    const stages: unknown[] = [];
+    if (predecessorAfterAck) stages.push(ack);
+    const building = (version: number) => ({
+      type: "multiDocumentGraphPublication", documentVersion: version,
+      hostDocumentUri: uri, status: "building", graph: null
+    });
+    if (order === "predecessor before ACK and Source" || predecessorAfterAck) {
+      // The first graph for V travels independently of the write/ACK for V+1.
+      stages.push(building(initialVersion), await publicationFor(source, initialVersion, 41));
+    }
+    // The actual Host publishes this advisory before its Source callback.
+    stages.push(building(nextVersion));
+    stages.push(...(predecessorAfterAck ? [sourceMessage] :
+      order === "ack-first" ? [ack, sourceMessage] : [sourceMessage, ack]));
+    for (const message of stages) {
       clear();
       await send(message);
-      assertFrames(startX + 22, surroundingX, "projected", false);
+      await redrawFrame();
+      assertFrames(startX + 22, surroundingX, "projected");
     }
 
     if (rootOnly) {
