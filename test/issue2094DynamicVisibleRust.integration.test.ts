@@ -286,6 +286,13 @@ it.each([
 }, 30_000);
 
 
+const catalogId2177 = (fixture: ReturnType<typeof fixtureFromSource>, name: string) => {
+  const rows = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings.filter(binding => binding.name === name);
+  expect(rows).toHaveLength(1);
+  return rows[0]!.id;
+};
+const reference2177 = (bindingId: string) => ({ kind: "reference", bindingId, type: { kind: "boolean" } });
+
 it("#2177 admits an ordered authored point with a true bound enabled gate before visibility", async () => {
   const fixture = fixtureFromSource([
     "nui 1",
@@ -301,13 +308,26 @@ it("#2177 admits an ordered authored point with a true bound enabled gate before
   const p = elements.find(element => element.name === "P")!;
   const options = optionsFor(fixture);
   expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
-  expect(options.propertyBindingEntries?.filter(entry => entry.elementId === p.id).map(entry => entry.parameterKey).sort())
-    .toEqual(["enabled", "visible"]);
+  const input = buildRustEvaluationInput(elements, options);
+  expect(input.bindingVersions?.versions.length).toBeGreaterThan(0);
+  expect(input.inspectionSelector).toBeUndefined();
+  for (const entries of [options.propertyBindingEntries, input.propertyBindings]) {
+    const own = entries?.filter(entry => entry.elementId === p.id);
+    expect(own).toHaveLength(2);
+    expect(own).toEqual(expect.arrayContaining([
+      expect.objectContaining({ parameterKey: "enabled", bindingId: catalogId2177(fixture, "on"), expectedType: { kind: "boolean" } }),
+      expect.objectContaining({ parameterKey: "visible", bindingId: catalogId2177(fixture, "off"), expectedType: { kind: "boolean" } })
+    ]));
+  }
   const rust = exactRust();
   try {
     const ts = evaluateElementsReferencePayload(elements, options);
-    const wire = await rust.evaluate(elements, options);
+    const wire = await rust.evaluateInput(input);
     for (const [name, payload] of [["TS", ts], ["Rust", wire]] as const) {
+      for (const [binding, kind, value] of [["total", "number", 1], ["on", "boolean", true], ["off", "boolean", false]] as const) {
+        expect(payload.computedScalarBindings?.find(item => item.bindingId === catalogId2177(fixture, binding))?.evaluation, name)
+          .toMatchObject({ status: "ok", value: { kind, value } });
+      }
       const result = evaluationPayloadToResult(payload);
       expect(result.errors, name).toEqual([]);
       expect(result.computedGeometry.get(p.id), name).toMatchObject({ kind: "point", x: 5, y: 7 });
@@ -353,10 +373,25 @@ it.each([
   expect(Boolean(wire.bindingVersions)).toBe(ordered);
   if (!ordered) expect(wire.scalarProgram).toBeDefined();
   expect(wire.inspectionSelector).toBeUndefined();
-  const entry = options.propertyBindingEntries?.find(candidate => candidate.elementId === id && candidate.parameterKey === "enabled");
-  if (carrier === "direct") expect(entry?.bindingId).toEqual(expect.any(String));
-  else if (carrier === "expression") expect(entry?.expression).toBeDefined();
-  else expect(entry).toBeUndefined();
+  for (const entries of [options.propertyBindingEntries, wire.propertyBindings]) {
+    const enabledEntries = entries?.filter(entry => entry.elementId === id && entry.parameterKey === "enabled") ?? [];
+    expect(enabledEntries).toHaveLength(carrier === null ? 0 : 1);
+    const entry = enabledEntries[0];
+    if (carrier === "direct") {
+      const name = gates.startsWith("enabled: on") ? "on" : "off";
+      expect(entry).toMatchObject({ bindingId: catalogId2177(fixture, name), expectedType: { kind: "boolean" } });
+      expect(entry?.expression).toBeUndefined();
+    } else if (carrier === "expression") {
+      const logical = _label.startsWith("logical");
+      const left = reference2177(catalogId2177(fixture, _label === "logical false" ? "off" : "on"));
+      const expression = entry?.expression;
+      const core = expression?.kind === "group" ? expression.expression : expression;
+      const right = logical
+        ? { kind: "unary", operator: "!", operand: reference2177(catalogId2177(fixture, _label === "logical false" ? "on" : "off")) }
+        : { kind: "booleanLiteral", value: _label === "typed true" };
+      expect(core).toMatchObject({ kind: "binary", operator: logical ? "&&" : "==", left, right, type: { kind: "boolean" } });
+    }
+  }
   const rust = exactRust();
   try {
     const results = [["TS", evaluateElementsReferencePayload(elements, options)], ["Rust", await rust.evaluateInput(wire)]] as const;
@@ -419,14 +454,29 @@ it.each([[false, true], [true, false]] as const)("#2177 ordered carry uses its c
   const idFor = (name: string) => elements.find(element => element.name === name)!.id;
   const options = optionsFor(fixture);
   expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+  const wire = buildRustEvaluationInput(elements, options);
+  expect(wire.bindingVersions?.versions.length).toBeGreaterThan(0);
+  expect(wire.inspectionSelector).toBeUndefined();
+  for (const entries of [options.propertyBindingEntries, wire.propertyBindings]) {
+    for (const [point, binding] of [["P", "gate"], ["OrdinaryOn", "on"], ["OrdinaryOff", "off"]] as const) {
+      expect(entries?.filter(entry => entry.elementId === idFor(point) && entry.parameterKey === "enabled")).toEqual([
+        expect.objectContaining({ bindingId: catalogId2177(fixture, binding), expectedType: { kind: "boolean" } })
+      ]);
+    }
+  }
   const rust = exactRust();
   try {
-    for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(elements, options)], ["Rust", await rust.evaluate(elements, options)]] as const) {
+    for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(elements, options)], ["Rust", await rust.evaluateInput(wire)]] as const) {
       const result = evaluationPayloadToResult(payload);
       expect(result.errors, engine).toEqual([]);
-      for (const [name, enabled] of [["P", next], ["OrdinaryOn", true], ["OrdinaryOff", false]] as const) {
+      for (const [binding, expected] of [["gate", next], ["on", true], ["off", false]] as const) {
+        expect(payload.computedScalarBindings?.find(entry => entry.bindingId === catalogId2177(fixture, binding))?.evaluation, engine)
+          .toMatchObject({ status: "ok", value: { kind: "boolean", value: expected } });
+      }
+      for (const [name, enabled, x, y] of [["P", next, 5, 7], ["OrdinaryOn", true, 8, 9], ["OrdinaryOff", false, 10, 11]] as const) {
         const id = idFor(name);
-        expect(result.computedGeometry.has(id), engine).toBe(enabled);
+        if (enabled) expect(result.computedGeometry.get(id), engine).toMatchObject({ kind: "point", x, y });
+        else expect(result.computedGeometry.has(id), engine).toBe(false);
         expect(payload.effectiveEnabledElementIds.includes(id), engine).toBe(enabled);
         expect(payload.effectiveVisibleElementIds.includes(id), engine).toBe(enabled);
       }
@@ -544,6 +594,55 @@ it.each([true, false] as const)("#2177 applies ordered enabled=%s to an ordinary
       expect(payload.effectiveEnabledElementIds.includes(id), engine).toBe(enabled);
       expect(payload.effectiveVisibleElementIds.includes(id), engine).toBe(enabled);
       expect(payload.effectiveDrawingModifierResolutions?.find(entry => entry.elementId === id)?.resolution.visible.value, engine).toBe(enabled);
+    }
+  } finally {
+    rust.dispose();
+  }
+}, 30_000);
+
+it("#2177 applies a gate only once its consumer is within the evaluation limit", async () => {
+  const fixture = fixtureFromSource([
+    "nui 1", ...orderedEnabledPrefix, ...enabledDeclarations,
+    "const zero: number = 0",
+    "const bad: boolean = (1 / zero) > 0",
+    "point P = coordinate(x: 5, y: 7, enabled: on)",
+    "point Broken = coordinate(x: 8, y: 9, enabled: bad)",
+    "point Tail = coordinate(x: 10, y: 11)",
+  ].join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  expect(isRustEligibleFixture(fixture)).toBe(true);
+  const { elements } = fixture;
+  const pointIndex = elements.findIndex(element => element.name === "P");
+  const brokenIndex = elements.findIndex(element => element.name === "Broken");
+  const pointId = elements[pointIndex]!.id;
+  const brokenId = elements[brokenIndex]!.id;
+  expect(brokenIndex).toBe(pointIndex + 1);
+  const rust = exactRust();
+  try {
+    for (const [limit, includesPoint, reachesFailure] of [
+      [pointIndex, false, false],
+      [brokenIndex, true, false],
+      [brokenIndex + 1, true, true]
+    ] as const) {
+      const options = { ...optionsFor(fixture), evaluationLimitIndex: limit };
+      const wire = buildRustEvaluationInput(elements, options);
+      expect(wire.inspectionSelector).toBeUndefined();
+      expect(wire.propertyBindings?.find(entry => entry.elementId === brokenId && entry.parameterKey === "enabled"))
+        .toMatchObject({ bindingId: catalogId2177(fixture, "bad"), expectedType: { kind: "boolean" } });
+      for (const [engine, payload] of [["TS", evaluateElementsReferencePayload(elements, options)], ["Rust", await rust.evaluateInput(wire)]] as const) {
+        const result = evaluationPayloadToResult(payload);
+        if (includesPoint) expect(result.computedGeometry.get(pointId), engine).toMatchObject({ kind: "point", x: 5, y: 7 });
+        else expect(result.computedGeometry.has(pointId), engine).toBe(false);
+        expect(payload.effectiveEnabledElementIds.includes(pointId), engine).toBe(includesPoint);
+        expect(payload.effectiveVisibleElementIds.includes(pointId), engine).toBe(includesPoint);
+        expect(result.computedGeometry.has(brokenId), engine).toBe(false);
+        expect(payload.effectiveEnabledElementIds.includes(brokenId), engine).toBe(false);
+        expect(payload.effectiveVisibleElementIds.includes(brokenId), engine).toBe(false);
+        expect(result.errors.filter(error => error.elementId === brokenId), engine).toHaveLength(reachesFailure ? 1 : 0);
+        if (reachesFailure) {
+          expect(payload.computedScalarBindings?.find(item => item.bindingId === catalogId2177(fixture, "bad"))?.evaluation.status, engine).toBe("error");
+        }
+      }
     }
   } finally {
     rust.dispose();
