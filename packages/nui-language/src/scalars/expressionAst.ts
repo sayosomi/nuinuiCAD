@@ -77,6 +77,9 @@ export interface ScalarReferenceNode {
   readonly span: ScalarSpan;
   readonly nameSpan: ScalarSpan;
   readonly name: string;
+  /** Source-only primary `.name`; never a lexical BindingId. Only an admitted
+   * call owner enables this syntax and supplies authored-order resolution. */
+  readonly localArgumentDotSpan?: ScalarSpan;
 }
 
 /** A first-class zero-based lookup into a declared one-dimensional collection. */
@@ -235,6 +238,7 @@ export type ScalarExpressionAst =
 export type ScalarExpressionIssueCode =
   | "unexpected-token"
   | "invalid-number-literal-options"
+  | "local-argument-nested-call"
   | "missing-operand"
   | "unterminated-group"
   | "unterminated-index"

@@ -1,3 +1,4 @@
+import { bezierLocalArgumentParameter, containsCallLocalArgument, parseBezierLocalArgumentExpression } from "./callLocalArgumentReferences";
 // Compiles numeric inputs with canonical binding and geometry operand
 // identities. Typed construction expressions share scalar evaluation;
 // remaining legacy expressions retain their source-splice binding sidecars.
@@ -122,6 +123,8 @@ type Candidate = {
   /** Absent for layout/output/place occurrences. */
   elementId?: ElementId;
   transformationIdentity?: { recipeId: string; parameterPath: string };
+  localArgumentSources?: ReadonlyMap<string, string>;
+  literalLocalArgumentSource?: true;
 };
 
 export const transformationNumericBindingOccurrenceKey = (recipeId: string, parameterPath: string) =>
@@ -410,24 +413,29 @@ export const compileNumericBindings = ({
     logicalText: string,
     valueSpan: DslSpan | null,
     elementId?: ElementId,
-    transformationIdentity?: { recipeId: string; parameterPath: string }
+    transformationIdentity?: { recipeId: string; parameterPath: string },
+    localArgumentSources?: ReadonlyMap<string, string>
   ) => {
-    if (!value || !isNumericExpression(value) || !valueSpan) return;
+    if (value === undefined || (!isNumericExpression(value) && !localArgumentSources) || !valueSpan) return;
     const source = logicalText.slice(valueSpan.start, valueSpan.end);
-    const scalarParseResult = parseScalarExpression(source, { start: 0, end: source.length });
+    const scalarParseResult = localArgumentSources
+      ? parseBezierLocalArgumentExpression(source)
+      : parseScalarExpression(source, { start: 0, end: source.length });
     const refs = referencesIn(scalarParseResult.ast, source, valueSpan);
     candidates.push({
       key,
       statement,
       statementIndex,
       parameterKey,
-      expression: value.expression,
+      expression: isNumericExpression(value) ? value.expression : source,
       source: logicalText.slice(valueSpan.start, valueSpan.end),
       valueSpan,
       references: refs,
       scalarParseResult,
       elementId,
-      transformationIdentity
+      transformationIdentity,
+      localArgumentSources,
+      ...(!isNumericExpression(value) ? { literalLocalArgumentSource: true as const } : {})
     });
     const scopeId = bindingAnalysis.catalog.scopeIndex.scopeOfStatement.get(statementIndex) ?? bindingAnalysis.catalog.scopeIndex.rootScopeId;
     refs.forEach((reference, index) => requests.push({
@@ -445,7 +453,26 @@ export const compileNumericBindings = ({
       const element = byId.get(elementIdByStatementIndex.get(statementIndex) ?? "");
       const logical = spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
       if (!element || !logical) return;
+      const localArguments = new Set<string>();
+      if (statement.kind === "element" && element.type === "bezierCurve" && statement.construction === "bezier") {
+        const slots = statement.attrs.filter(arg => bezierLocalArgumentParameter(arg.key));
+        if (slots.some(arg => containsCallLocalArgument(parseBezierLocalArgumentExpression(arg.value)))) {
+          const seen = new Map<string, string>();
+          const unique = new Set(slots.filter(arg => slots.filter(other => other.key === arg.key).length === 1).map(arg => arg.key));
+          for (const slot of slots) {
+            if (!unique.has(slot.key)) continue; // The construction scanner rejects duplicate keys.
+            const parameterKey = bezierLocalArgumentParameter(slot.key)!;
+            const key = propertyBindingOccurrenceKey(statementIndex, parameterKey);
+            localArguments.add(parameterKey);
+            pushCandidate(key, statement, statementIndex, parameterKey,
+              getParameterValue(element, parameterKey) as NumericValue, logical.logicalText,
+              { start: slot.valueStart, end: slot.valueEnd }, element.id, undefined, new Map(seen));
+            seen.set(slot.key, key);
+          }
+        }
+      }
       for (const definition of getParameterDefinitions(element)) {
+        if (localArguments.has(definition.key)) continue;
         if (definition.kind !== "number" || (element.type === "conditionalGroup" && definition.key === "condition")) continue;
         if (materializedKeys.has(JSON.stringify([element.id, definition.key]))) continue;
         const value = getParameterValue(element, definition.key) as NumericValue | undefined;
@@ -538,6 +565,7 @@ export const compileNumericBindings = ({
 
   const resolutions = resolveReferencesAtSites(bindingAnalysis.catalog, requests);
   const sourcesByOccurrenceKey = new Map<string, CompiledNumericBinding>();
+  const localArgumentSourceBindings = new Map<string, CompiledNumericBinding>();
   const transformationBindings: CompiledTransformationNumericBinding[] = [];
   const diagnostics: DslDiagnostic[] = [];
   const sourceDeclarationsByStatementId = new Map(sourceNamespace?.allDeclarations.map(declaration => [declaration.statementId, declaration]));
@@ -690,6 +718,7 @@ export const compileNumericBindings = ({
       resolution.kind === "resolved" || resolution.kind === "resolvedType" || resolution.kind === "resolvedGeometry"
     );
     let typedExpression: TypedScalarExpression | undefined;
+    const inheritedReferences: CompiledNumericBindingReference[] = [];
     let typedReferenceSpans: { name: string; span: { start: number; end: number } }[] = [];
     if (canTypecheckScalarReferences) {
       // Typecheck the authored DSL spelling. Numeric normalization may replace
@@ -700,7 +729,7 @@ export const compileNumericBindings = ({
         const issue = typedParsed.diagnostics[0];
         // Legacy measurement/function syntax remains owned by the numeric
         // evaluator when no standalone typed route is possible.
-        if (issue && typedRefs.length > 0) diagnostics.push(diagnosticAt(
+        if (issue && (typedRefs.length > 0 || candidate.localArgumentSources)) diagnostics.push(diagnosticAt(
           spans,
           candidate.statement,
           { start: candidate.valueSpan.start + issue.span.start, end: candidate.valueSpan.start + issue.span.end },
@@ -759,11 +788,21 @@ export const compileNumericBindings = ({
             .map(([span, target]) => [span, runtimeGeometryTarget(target)])),
           geometryEndpointArguments: geometryResolution && new Map([...geometryResolution.geometryEndpointTargets]
             .map(([span, endpoint]) => [span, { ...endpoint, target: runtimeGeometryTarget(endpoint.target) }])),
-          geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences
+          geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences,
+          resolveLocalArgument: (name, localSpan) => {
+            const priorKey = candidate.localArgumentSources?.get(name);
+            const prior = priorKey ? localArgumentSourceBindings.get(priorKey) : undefined;
+            if (!prior?.typedExpression) return undefined;
+            const span = { start: candidate.valueSpan.start + localSpan.start, end: candidate.valueSpan.start + localSpan.end };
+            inheritedReferences.push(...prior.references.map(ref => ({
+              ...ref, span, nameSpan: span, physicalNameSpan: null, expressionStart: null, expressionEnd: null
+            })));
+            return prior.typedExpression;
+          }
         });
         if (typedChecked.diagnostics.length > 0 || typedChecked.type === null) {
           const hasInvalidChoiceLiteral = typedChecked.diagnostics.some((issue) => issue.code === "invalid-choice-literal");
-          if (geometryResolution || hasLegacyOwnedReference || hasGeometryProperty || hasInvalidChoiceLiteral) {
+          if (candidate.localArgumentSources || geometryResolution || hasLegacyOwnedReference || hasGeometryProperty || hasInvalidChoiceLiteral) {
             for (const issue of typedChecked.diagnostics) diagnostics.push(diagnosticAt(
               spans,
               candidate.statement,
@@ -773,7 +812,7 @@ export const compileNumericBindings = ({
               issue.presentation
             ));
           }
-          if (typedRefs.length === 0 || !hasLegacyOwnedReference) continue;
+          if (candidate.localArgumentSources || typedRefs.length === 0 || !hasLegacyOwnedReference) continue;
         }
         if (typedChecked.diagnostics.length === 0 && typedChecked.type?.kind === "number") {
           for (const dependency of prepared.dependencies) {
@@ -802,6 +841,11 @@ export const compileNumericBindings = ({
           typedExpression = typedChecked.typed;
         }
       }
+    }
+    if (candidate.localArgumentSources && !typedExpression) {
+      diagnostics.push(diagnosticAt(spans, candidate.statement, candidate.valueSpan,
+        "local-argument-unavailable", "このBezier引数を正準の number 式に解決できません。"));
+      continue;
     }
     if (candidate.scalarParseResult.ast && typedRefs.length > 0) {
       typedReferenceSpans = typedRefs.flatMap(({ reference }) => {
@@ -877,6 +921,10 @@ export const compileNumericBindings = ({
           statementIndex: candidate.statementIndex,
         } });
     }
+    if (typedExpression && inheritedReferences.length) {
+      references.push(...inheritedReferences);
+      references.sort((a, b) => a.span.start - b.span.start);
+    }
     if (!rejected && (references.length || typedExpression)) {
       if (candidate.transformationIdentity && references.length === 0) continue;
       const binding: CompiledNumericBinding = {
@@ -887,6 +935,8 @@ export const compileNumericBindings = ({
         ...(typedExpression && references.some(reference => isRootNumericConstructionInputBinding(reference.bindingId))
           ? { hasTypedNumericInputSlot: true as const } : {})
       };
+      if (candidate.localArgumentSources) localArgumentSourceBindings.set(candidate.key, binding);
+      if (candidate.literalLocalArgumentSource) continue;
       if (candidate.transformationIdentity) {
         transformationBindings.push({ ...candidate.transformationIdentity, binding });
       } else {

@@ -1257,6 +1257,7 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   const rewrite = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): ScalarExpressionAst => {
     switch (node.kind) {
       case "reference": {
+        if (node.localArgumentDotSpan) return node;
         if (boundNames.has(node.name)) return node;
         const resolution = referenceResolutions[referenceCursor];
         if (!resolution) throw new Error(`recordScalarLowering: no resolution supplied for @${node.name} at ${node.span.start}`);
