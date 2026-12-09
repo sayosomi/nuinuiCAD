@@ -1,0 +1,296 @@
+import type { DocumentId } from "../document/multiDocumentPrimitives";
+import type { CadElement, LineEndpointReference, PointAnchor } from "../types/geometry";
+import { isDerivedPointKeyForGeometryCategory, isLineEndpointPointKey, isLineLikeElement, isPointElement } from "../model/pointAnchors";
+import { getParameterValue, getPointAnchor } from "../parameters/parameterAccess";
+import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { constructionFor } from "./dslConstructions";
+import { parseBezierKnots } from "./dslBezierKnots";
+import { selectDslCaretTarget } from "./dslCaretTarget";
+import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import type { CompiledDslDocument } from "./dslDocument";
+import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import type { DslSpan, DslStatement } from "./dslTypes";
+import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
+import type { ModuleGeometryReferenceSemantic } from "./moduleSemanticTypes";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+
+type Slot =
+  | { role: "point"; key: string; anchor: PointAnchor | null; ordinal?: number; count?: number; memberKey?: string }
+  | { role: "endpoint"; key: string; endpoint: LineEndpointReference | null }
+  | { role: "path"; key: string; id: unknown; ordinal?: number; count?: number }
+  | { role: "materialized"; key: "source"; expected: ModuleGeometryInterfaceType }
+  | { role: "initializer"; key: null; expected: ModuleGeometryInterfaceType; semantic: ModuleGeometryReferenceSemantic }
+  | { role: "named"; key: null; expected: "point" | "path"; proofs: ModuleGeometryReferenceSemantic[] };
+type Operand = { span: DslSpan; slot: Slot };
+
+const inlineMembers = (text: string, span: DslSpan, permitSingle: boolean): DslSpan[] | null => {
+  span = trimDslSpan(text, span);
+  if (text[span.start] !== "[") return permitSingle && span.start < span.end ? [span] : null;
+  if (text[span.end - 1] !== "]") return null;
+  const parts = splitDslTopLevelSpans(text, { start: span.start + 1, end: span.end - 1 }, ",");
+  if (parts.at(-1)?.start === parts.at(-1)?.end) parts.pop();
+  return parts.every(part => part.start < part.end) ? parts : null;
+};
+const endpoint = (value: unknown): LineEndpointReference | null =>
+  value !== null && typeof value === "object" && "lineId" in value && typeof value.lineId === "string" &&
+  "endpointKey" in value && (value.endpointKey === "start" || value.endpointKey === "end")
+    ? { lineId: value.lineId, endpointKey: value.endpointKey } : null;
+
+const elementOperands = (
+  statement: Extract<DslStatement, { kind: "element" }>, element: CadElement, text: string
+): Operand[] => {
+  const construction = constructionFor(statement.category, statement.construction);
+  const definitions = getParameterDefinitions(element);
+  return construction?.args.flatMap((arg): Operand[] => {
+    const span = statement.payloadSpans[arg.arg];
+    if (!span) return [];
+    const key = arg.parameterKey ?? arg.arg;
+    if (construction.construction === "from" && key === "source" &&
+        (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath")) {
+      const expected = moduleGeometryInterfaceTypeOfElement(statement);
+      return expected ? [{ span, slot: { role: "materialized", key: "source", expected } }] : [];
+    }
+    if (arg.special === "points" && element.type === "polyline") {
+      const members = inlineMembers(text, span, false);
+      if (!members || members.length !== element.points.length) return [];
+      return members.map((member, ordinal) => ({
+        span: member, slot: { role: "point", key, anchor: element.points[ordinal] ?? null, ordinal, count: members.length, memberKey: `points:${ordinal}` }
+      }));
+    }
+    if (arg.special === "intermediates" && element.type === "bezierCurve") {
+      const parsed = parseBezierKnots(text, span);
+      if (parsed.diagnostics.length || parsed.knots.length !== element.intermediatePoints.length) return [];
+      return parsed.knots.flatMap((knot, ordinal): Operand[] => {
+        const point = knot.args.find(item => item.key === "point");
+        const compiledKnot = element.intermediatePoints[ordinal];
+        return point && compiledKnot ? [{
+          span: point.valueSpan,
+          slot: { role: "point", key, anchor: compiledKnot.point, ordinal, memberKey: `intermediate:${compiledKnot.id}:point` }
+        }] : [];
+      });
+    }
+    const definition = definitions.find(item => item.key === key);
+    const type = dslValueTypeForParameterDefinition(definition);
+    if (definition?.kind === "reference" && (type?.kind === "point" || type?.kind === "optional"))
+      return [{ span, slot: { role: "point", key, anchor: getPointAnchor(element, key) } }];
+    if (definition?.kind === "lineEndpointReference")
+      return [{ span, slot: { role: "endpoint", key, endpoint: endpoint(getParameterValue(element, key)) } }];
+    if (definition?.kind === "lineReference")
+      return [{ span, slot: { role: "path", key, id: getParameterValue(element, key) } }];
+    if (definition?.kind === "lineReferenceList" && type?.kind === "array") {
+      const members = inlineMembers(text, span, true);
+      const ids: unknown = getParameterValue(element, key);
+      if (!members || !Array.isArray(ids) || members.length !== ids.length) return [];
+      return members.map((member, ordinal) => ({
+        span: member, slot: { role: "path", key, id: ids[ordinal], ordinal, count: members.length }
+      }));
+    }
+    return [];
+  }) ?? [];
+};
+
+const finalStage = (path: readonly string[] | undefined) => !path?.length || path.length === 1 && path[0] === "final";
+const rawSidecarIs = (candidate: unknown, elementId: string, property: string | null, kind: "point" | "line") =>
+  !!candidate && typeof candidate === "object" && "kind" in candidate && candidate.kind === "drawable" &&
+  "elementId" in candidate && candidate.elementId === elementId && "geometryType" in candidate &&
+  (kind === "line" ? candidate.geometryType === "line" || candidate.geometryType === "path" : candidate.geometryType === "point") &&
+  ("pointKey" in candidate ? candidate.pointKey ?? null : null) === property &&
+  (!("stagePath" in candidate) || candidate.stagePath === undefined ||
+    Array.isArray(candidate.stagePath) && finalStage(candidate.stagePath));
+
+const sidecarAllows = (
+  compiled: CompiledDslDocument,
+  useId: string | undefined,
+  slot: Slot,
+  targetId: string,
+  property: string | null,
+  kind: "point" | "line"
+) => {
+  if (!useId || slot.key === null) return slot.role !== "materialized";
+  const runtime = compiled.moduleGeometryRuntime;
+  const loweredFor = (key: string) => runtime?.geometryInputTargetsByRuntimeElementId.get(useId)?.get(key) ??
+    compiled.geometryInputTargetsByElementId?.get(useId)?.get(key);
+  const pendingFor = (key: string) => runtime?.geometryInputTargetSourcesByRuntimeElementId.get(useId)?.get(key);
+  const lowered = loweredFor(slot.key);
+  const pending = pendingFor(slot.key);
+  if (slot.role === "point" && slot.memberKey) {
+    for (const member of [loweredFor(slot.memberKey), pendingFor(slot.memberKey)]) {
+      if (member !== undefined && !rawSidecarIs(member, targetId, property, kind)) return false;
+    }
+  }
+  if (slot.role === "materialized" && lowered === undefined) return false;
+  for (const candidate of [lowered, pending]) {
+    if (candidate === undefined) continue;
+    if (Array.isArray(candidate)) {
+      if (!("count" in slot) || candidate.length !== slot.count || slot.ordinal === undefined ||
+          !rawSidecarIs(candidate[slot.ordinal], targetId, property, kind)) return false;
+    } else if ("count" in slot && slot.count !== undefined || !rawSidecarIs(candidate, targetId, property, kind)) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const semanticIs = (
+  semantic: ModuleGeometryReferenceSemantic,
+  index: number,
+  statementId: string,
+  property: string | null,
+  rootDocumentId: DocumentId | undefined
+) => semantic.resolution === "resolved" && semantic.target?.kind === "sourceGeometry" &&
+  semantic.target.statementIndex === index && semantic.target.statementId === statementId &&
+  (semantic.target.pointKey ?? null) === property && finalStage(semantic.target.stagePath) &&
+  (semantic.target.identity === undefined || semantic.target.identity.localIdentity === statementId &&
+    semantic.target.identity.documentId === rootDocumentId);
+
+const sameSpan = (left: DslSpan, right: DslSpan) => left.start === right.start && left.end === right.end;
+
+const namedOperands = (
+  compiled: CompiledDslDocument, head: Extract<DslStatement, { kind: "extract" }>, useIndex: number
+): Operand[] => {
+  const map = compiled.statementMap;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (!map || !semantic || !head.parts.length) return [];
+  const groups = new Map<string, { span: DslSpan; slot: Extract<Slot, { role: "named" }> }>();
+  const add = (span: DslSpan | undefined, expected: "point" | "path", proof: ModuleGeometryReferenceSemantic | null) => {
+    if (!span || !proof || !sameSpan(span, proof.span)) return false;
+    const key = `${span.start}:${span.end}`;
+    const existing = groups.get(key);
+    if (existing) {
+      if (existing.slot.expected !== expected) return false;
+      existing.slot.proofs.push(proof);
+    } else groups.set(key, { span, slot: { role: "named", key: null, expected, proofs: [proof] } });
+    return true;
+  };
+  for (const [partIndex, part] of head.parts.entries()) {
+    const index = useIndex + partIndex + 1;
+    const member = compiled.statements[index];
+    const statementId = map.statementIdByStatementIndex?.get(index);
+    const elementId = map.elementIdByStatementIndex.get(index);
+    const value = semantic.geometryValuesByStatementIndex.get(index);
+    if (member?.kind !== "element" || member.extractPart?.declarationIndex !== useIndex ||
+        member.extractPart.partIndex !== partIndex || member.extractPart.declaration !== head.declaration ||
+        member.name !== part.name || member.sourceRevision !== head.sourceRevision ||
+        member.documentRange.from !== head.documentRange.from || member.documentRange.to !== head.documentRange.to ||
+        !elementId || compiled.sourceElementsByStatementIndex.get(index)?.id !== elementId ||
+        !statementId || map.statementIndexByStatementId?.get(statementId) !== index ||
+        value?.statementId !== statementId || value.statementIndex !== index) return [];
+    const construction = value.construction;
+    if (part.kind === "interval" && construction?.kind === "extractInterval") {
+      if (!add(head.payloadSpans.source, "path", construction.source)) return [];
+      if (typeof construction.left !== "string" && !add(part.leftSpan, "point", construction.left)) return [];
+      if (typeof construction.right !== "string" && !add(part.rightSpan, "point", construction.right)) return [];
+    } else if (part.kind === "source" && construction?.kind === "transformCopy") {
+      if (!add(part.sourceSpan, "path", construction.source) ||
+          !add(head.payloadSpans.startPoint, "point", construction.startPoint)) return [];
+      if (head.payloadSpans.endPoint && !add(head.payloadSpans.endPoint, "point", construction.endPoint)) return [];
+    } else return [];
+  }
+  return [...groups.values()];
+};
+
+export const ordinaryReferenceSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, useIndex: number, caret: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const use = compiled.statements[useIndex];
+  if (!map || !namespace || map.sourceRevision !== source.sourceRevision ||
+      !use || use.sourceRevision !== source.sourceRevision || use.documentRange.to < caret) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(use.documentRange.from);
+  if (!logical) return null;
+  const text = logical.logicalText;
+  const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const rootDocumentId = compiled.moduleRuntimeContext?.rootDocumentId ?? semantic?.documentId;
+  if (compiled.moduleRuntimeContext && semantic?.documentId !== rootDocumentId) return null;
+  const statementId = map.statementIdByStatementIndex?.get(useIndex);
+  if (statementId !== undefined && map.statementIndexByStatementId?.get(statementId) !== useIndex) return null;
+  const useId = map.elementIdByStatementIndex.get(useIndex);
+  let operands: Operand[];
+  if (use.kind === "element" && !use.extractPart) {
+    const element = compiled.sourceElementsByStatementIndex.get(useIndex);
+    if (!useId || element?.id !== useId || map.byElementId.get(useId)?.statementIndex !== useIndex) return null;
+    operands = elementOperands(use, element, text);
+  } else if (use.kind === "extract") {
+    operands = namedOperands(compiled, use, useIndex);
+  } else if (use.kind === "typedDeclaration") {
+    const type = use.valueType?.kind;
+    const initializer = semantic?.geometryValuesByStatementIndex.get(useIndex)?.initializer;
+    if (!initializer || (type !== "point" && type !== "line" && type !== "path") ||
+        text.slice(initializer.span.start, initializer.span.end) !== use.initializer) return null;
+    operands = [{ span: initializer.span, slot: { role: "initializer", key: null, expected: type, semantic: initializer } }];
+  } else {
+    return null;
+  }
+
+  const candidates = operands.flatMap(operand => {
+    const parsed = parseDslSourceReference(text.slice(operand.span.start, operand.span.end));
+    if (parsed.kind !== "valid" || parsed.reference.occurrenceIndex !== null) return [];
+    const { reference } = parsed;
+    const relative = (span: DslSpan): DslSpan => ({
+      start: operand.span.start + span.start, end: operand.span.start + span.end
+    });
+    const full = exactPhysicalSpan(compiled.spans, use, relative(reference.fullRange));
+    const token = full?.segments[0];
+    if (full?.sourceRevision !== source.sourceRevision || full.segments.length !== 1 || !token ||
+        source.normalizedSource.slice(token.from, token.to) !== reference.source) return [];
+    return [{ ...operand, reference, span: token, pathSpan: relative(reference.pathRange) }];
+  });
+  if (candidates.filter(candidate => candidate.span.from <= caret && caret <= candidate.span.to).length > 1) return null;
+  const selected = selectDslCaretTarget(candidates, caret, source.normalizedSource.length);
+  if (!selected) return null;
+  const { reference, slot, pathSpan } = selected;
+  const lookup = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry") return null;
+  const declaration = lookup.declaration;
+  const targetId = map.elementIdByStatementIndex.get(declaration.statementIndex);
+  const target = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex);
+  const targetStatementId = map.statementIdByStatementIndex?.get(declaration.statementIndex);
+  if (!targetId || target?.id !== targetId || map.byElementId.get(targetId)?.statementIndex !== declaration.statementIndex ||
+      targetStatementId !== undefined && (targetStatementId !== declaration.statementId ||
+        map.statementIndexByStatementId?.get(targetStatementId) !== declaration.statementIndex)) return null;
+  const targetStatement = declaration.statement;
+  if (targetStatement.kind !== "element" || target.type === "symmetricCopyLine") return null;
+  const property = reference.property;
+  const actual = moduleGeometryInterfaceTypeOfElement(targetStatement);
+  const shape = property === null
+    ? isPointElement(target) ? "point" : isLineLikeElement(target) ? actual : null
+    : isDerivedPointKeyForGeometryCategory(targetStatement.category as Parameters<typeof isDerivedPointKeyForGeometryCategory>[0], property) &&
+      isLineLikeElement(target) ? "point" : null;
+  if (shape === null) return null;
+  const semanticSites = statementId === undefined ? [] : semantic?.rootGeometryReferencesByStatementId.get(statementId) ?? [];
+  const exactSites = semanticSites.filter(site => site.parameterKey === slot.key &&
+    (site.reference.nameSpan ?? site.span).start === pathSpan.start &&
+    (site.reference.nameSpan ?? site.span).end === pathSpan.end);
+  const roleMatches = (reference: ModuleGeometryReferenceSemantic) => {
+    if (slot.role === "point") return reference.role === (property === null ? "pointReference" : "derivedPoint");
+    if (slot.role === "endpoint") return reference.role === "lineEndpointReference";
+    if (slot.role === "path") return reference.role === (slot.count === undefined ? "lineReference" : "lineReferenceList");
+    return true;
+  };
+  if (exactSites.length > 1 || exactSites.some(site => site.runtimeOnly || !roleMatches(site.reference) ||
+      !semanticIs(site.reference, declaration.statementIndex, declaration.statementId, property, rootDocumentId))) return null;
+  if (slot.role === "point" &&
+      (shape !== "point" || (property === null
+        ? slot.anchor?.mode !== "reference" || slot.anchor.pointId !== targetId
+        : slot.anchor?.mode !== "derived" || slot.anchor.elementId !== targetId || slot.anchor.pointKey !== property))) return null;
+  if (slot.role === "endpoint" &&
+      (property === null || !isLineEndpointPointKey(property) || slot.endpoint?.lineId !== targetId ||
+       slot.endpoint.endpointKey !== property)) return null;
+  if (slot.role === "path" && (property !== null || shape === "point" || slot.id !== targetId)) return null;
+  if (slot.role === "materialized" && (!isModuleGeometryInterfaceAssignable(shape, slot.expected) || exactSites.length !== 1))
+    return null;
+  if (slot.role === "initializer" && (!isModuleGeometryInterfaceAssignable(shape, slot.expected) ||
+      !semanticIs(slot.semantic, declaration.statementIndex, declaration.statementId, property, rootDocumentId))) return null;
+  if (slot.role === "named" && (!isModuleGeometryInterfaceAssignable(shape, slot.expected) ||
+      !slot.proofs.every(proof => semanticIs(proof, declaration.statementIndex, declaration.statementId, property, rootDocumentId)))) return null;
+  const geometryKind = actual === "point" ? "point" : "line";
+  if (!sidecarAllows(compiled, useId, slot, targetId, property, geometryKind)) return null;
+  const path = exactPhysicalSpan(compiled.spans, use, pathSpan);
+  const range = path?.segments[0];
+  if (path?.sourceRevision !== source.sourceRevision || path.segments.length !== 1 || !range ||
+      source.normalizedSource.slice(range.from, range.to) !== reference.pathText) return null;
+  return { declaration, targetId, reference, range };
+};
