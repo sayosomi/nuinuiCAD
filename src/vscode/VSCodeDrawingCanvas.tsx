@@ -1,3 +1,4 @@
+import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
 import type { CanvasDragReleaseReceipt } from "../components/canvasHostAdapter";
 import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidateBoundary";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
@@ -530,7 +531,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         );
       }
 
-      const patch = buildModuleModelPatch({
+      const patch = measureNativeReleaseWork("module-patch", () => buildModuleModelPatch({
         sourceText,
         docText: sourceEditing.sourceText,
         doc: sourceEditing.compiled as LastGoodDslDocument,
@@ -539,7 +540,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       }, {
         ...sourceEditing.compiled.document,
         elements: nextElements
-      });
+      }));
       if (patch.status === "noop") return { status: "noop" } as const;
       if (patch.status !== "ready") return reject(patch.reason);
       const previousCommandError = useCadUiStore.getState().commandErrorMessage;
@@ -1997,7 +1998,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (prepared?.elementId === action.elementId) preparedGraphCommitAuthorityRef.current = null;
         const graphBacked = graphAuthority !== undefined || Boolean(multiDocumentRuntimePresentation?.sourceEditing);
         const previousCommandError = useCadUiStore.getState().commandErrorMessage;
-        const result = dragPreviewScheduler.dispatchCommit(action);
+        const result = measureNativeReleaseWork("dispatch-mutation", () => dragPreviewScheduler.dispatchCommit(action));
         if (mutationWasApplied(result)) {
           return postRelease(result, action.elementId, graphBacked, graphAuthority);
         } else if (graphBacked &&
@@ -2023,7 +2024,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (prepared?.elementId === action.elementId) preparedGraphCommitAuthorityRef.current = null;
         const graphBacked = graphAuthority !== undefined || Boolean(multiDocumentRuntimePresentation?.sourceEditing);
         const previousCommandError = useCadUiStore.getState().commandErrorMessage;
-        const result = dragPreviewScheduler.dispatchCommit(action);
+        const result = measureNativeReleaseWork("dispatch-mutation", () => dragPreviewScheduler.dispatchCommit(action));
         if (mutationWasApplied(result)) {
           return postRelease(result, action.elementId, graphBacked, graphAuthority);
         } else if (graphBacked &&

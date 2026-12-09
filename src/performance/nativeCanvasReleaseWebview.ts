@@ -1,3 +1,4 @@
+import type { NativeReleaseHostEvidence } from "./nativeCanvasReleaseHostTimeline";
 import type { ElementId, EvaluationResult } from "../types/geometry";
 import type { NativeReleaseDocument, NativeReleaseEvaluationIdentity, NativeReleaseGraphIdentity } from "./nativeCanvasReleaseTrace";
 import { NativeCanvasReleaseTrace } from "./nativeCanvasReleaseTrace";
@@ -17,6 +18,8 @@ export class NativeCanvasReleaseWebview {
     expectedGeometry: (evaluation: EvaluationResult) => boolean;
     expectedSource: (source: string) => boolean;
     posted: boolean;
+    operationId?: number;
+    host?: NativeReleaseHostEvidence;
   } | null = null;
 
   constructor(readonly runId: string, private readonly now: () => number) {}
@@ -52,7 +55,18 @@ export class NativeCanvasReleaseWebview {
     trial.trace.observeCommitPost(input.operationId, input.source, input.document);
     if (trial.trace.failure) return null;
     trial.posted = true;
+    trial.operationId = input.operationId;
     return { runId: this.runId, purpose: "release" };
+  }
+
+  observeHostEvidence(runId: string, evidence: NativeReleaseHostEvidence): void {
+    if (runId === this.runId && this.trial?.operationId === evidence.operationId) this.trial.host = evidence;
+  }
+
+  hostEvidenceFor(trace: NativeCanvasReleaseTrace, documentVersion: number, graphRevision: number): NativeReleaseHostEvidence | null {
+    const trial = this.trial;
+    return trial?.trace === trace && trial.host?.documentVersion === documentVersion && trial.host.graphRevision === graphRevision
+      ? trial.host : null;
   }
 
   observeSource(document: NativeReleaseDocument, source: string): void {

@@ -3623,6 +3623,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         publishInlineModuleCanvasTargets(message.documentVersion);
         tryApplyPendingCanvasSelectionRestore();
         applyPendingCoordinatePointConversionSelection();
+      } else if (message.type === "nativeReleaseHostEvidence") {
+        nativeReleaseCaptureRef.current?.observeHostEvidence(message.runId, message.evidence);
       } else if (message.type === "benchmarkConfig") {
         if (message.config.nativeRelease && nativeReleaseCaptureRef.current?.runId !== message.config.runId) {
           const capture = new NativeCanvasReleaseWebview(message.config.runId, () => performance.now());

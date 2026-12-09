@@ -1,3 +1,4 @@
+import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
 import { create } from "zustand";
 import { NEW_DOCUMENT_DSL_MAJOR_VERSION, type DslDocumentData } from "@nuinuicad/nui-language";
 import type {
@@ -633,7 +634,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
     }
     let result: DocumentMutationResult = { status: "noop" };
     set((state) => {
-      const outcome = modelCommit(state, change);
+      const outcome = measureNativeReleaseWork("root-model-commit", () => modelCommit(state, change));
       result = outcome.result;
       return outcome.state;
     });
@@ -706,9 +707,9 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
       }
 
       const previousSelection = useCadUiStore.getState();
-      const compiled = compileCanonicalText(state, nextText, {
+      const compiled = measureNativeReleaseWork("canonical-compile", () => compileCanonicalText(state, nextText, {
         ...(options?.createdElementIds ? { createdElementIds: options.createdElementIds } : {})
-      });
+      }));
       result = { status: "applied" };
       return {
         ...canonicalFields(compiled),

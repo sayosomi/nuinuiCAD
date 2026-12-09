@@ -87,7 +87,11 @@ export const assembleNativeReleaseResult = (input: NativeReleaseCaptureInput) =>
   return {
     schema: "native-canvas-release-v1" as const, ...input, summaries,
     // Only filled timings are emitted; unobserved phases are not zero.
-    unavailable: ["physical-scanout", "host-domain-breakdown", "rust-domain-breakdown"] as const
+    unavailable: [
+      "physical-scanout", "inside-rust-process",
+      ...(!input.trials.some(trial => trial.status === "complete" && trial.timing.host)
+        ? ["host-domain-breakdown"] : [])
+    ]
   };
 };
 export type NativeReleaseCaptureResult = ReturnType<typeof assembleNativeReleaseResult>;

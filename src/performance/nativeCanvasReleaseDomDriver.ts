@@ -1,3 +1,4 @@
+import { recordNativeReleasePointerUp } from "./nativeCanvasReleaseWebviewTiming";
 import { worldToScreen } from "../geometry/viewport";
 import { useCadUiStore } from "../state/cadUiStore";
 import { nativeReleaseGeometry, nativeReleaseSourceChangeIsIsolated, NATIVE_RELEASE_TARGETS } from "./nativeCanvasReleaseGeometry";
@@ -96,12 +97,18 @@ export const createNativeCanvasReleaseDomDriver = ({
           });
           let pointerReleased = false;
           try {
-            pointer("pointerup", end, 0);
+            const synchronousWebview = recordNativeReleasePointerUp(() => pointer("pointerup", end, 0));
             pointerReleased = true;
             return await poll(() => {
               if (trace.failure) return { status: "failed", reason: trace.failure } as const;
               const timing = trace.complete();
-              return timing ? { status: "complete", timing } as const : null;
+              return timing ? {
+                status: "complete",
+                timing: {
+                  ...timing, synchronousWebview,
+                  host: capture.hostEvidenceFor(trace, timing.documentVersion, timing.graphRevision)
+                }
+              } as const : null;
             }, `No matching Source, acknowledgement, graph, Rust and formal draw for ${scenario}`);
           } catch (error) {
             if (error instanceof NativeReleaseTimeout) return { status: "timeout", reason: error.message };

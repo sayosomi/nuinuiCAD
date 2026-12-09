@@ -1,3 +1,4 @@
+import { NativeCanvasReleaseHostTimeline } from "../../src/performance/nativeCanvasReleaseHostTimeline";
 import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
   validCanvasGeneratedSelectionProof, type CanvasGeneratedSelectionProof
@@ -792,6 +793,15 @@ export const activate = (
   let nativeReleaseBenchmarkDocument: vscode.TextDocument | null = null;
   const isNativeReleaseBenchmarkSession = (session: DocumentSession) =>
     nativeReleaseBenchmarkDocument !== null && session.document === nativeReleaseBenchmarkDocument;
+  const nativeReleaseHostTimelines = new WeakMap<DocumentSession, NativeCanvasReleaseHostTimeline>();
+  const publishNativeReleaseHostTimeline = (session: DocumentSession, timeline: NativeCanvasReleaseHostTimeline): void => {
+    if (benchmarkConfig?.nativeRelease && nativeReleaseHostTimelines.get(session) === timeline &&
+        isNativeReleaseBenchmarkSession(session) && sessions.get(session.documentUri, "canvas") === session) {
+      void session.panel.webview.postMessage({
+        type: "nativeReleaseHostEvidence", runId: benchmarkConfig.runId, evidence: timeline.evidence()
+      } satisfies ExtensionToVscodeMessage);
+    }
+  };
   const canvasOpenConfig = canvasOpenCaptureConfigFromEnvironment();
   if (benchmarkConfig && canvasOpenConfig) throw new Error("Only one VS Code benchmark capture protocol can be active");
   let canvasOpenRun: {
@@ -1001,6 +1011,14 @@ export const activate = (
       session.referenceCopy?.invalidate();
       session.graphDiagnosticRequest = graphRequest;
     }
+    const nativeOwner = session.surfaceKind === "canvas" ? session : null;
+    const nativeTimeline = nativeOwner ? nativeReleaseHostTimelines.get(nativeOwner) : undefined;
+    // Association for imported roots is authoritative on this request. A
+    // root-only request without that identity remains unclassified rather
+    // than being attributed to a nearby graph or preview.
+    const nativeRequest = nativeTimeline && graphRequest && identity &&
+      nativeTimeline.beginRustRequest(message.id, identity.documentVersion, identity.graphRevision)
+      ? nativeTimeline : undefined;
     const requestStartedAt = performance.now();
     const authority = capture ? activeVscodeMultiDocumentHost()?.canvasOpenMeasurementAuthorityFor(session.document) : null;
     const rustIdentity = {
@@ -1019,7 +1037,10 @@ export const activate = (
     } = { failed: false };
     try {
       const process = rustProcessOwner.get();
-      const send = () => process.request(message.input) as Promise<EvaluationPayload>;
+      const send = () => {
+        nativeRequest?.rustSent(message.id);
+        return process.request(message.input) as Promise<EvaluationPayload>;
+      };
       const reusable = !legacyBenchmark && !canvasOpenConfig && session.surfaceKind === "canvas" && graphRequest && inputWire !== null &&
         isReusableReferencePickGraphPublication(graphRequest.publication) &&
         sessions.get(session.documentUri, "canvas") === session && vscode.workspace.textDocuments.includes(session.document)
@@ -1058,6 +1079,10 @@ export const activate = (
       }
       const payload = await (reuseAttempt.shared?.entry.payload ?? ordinary ?? send());
       if (senderRetired()) return;
+      if (nativeOwner && nativeRequest) {
+        nativeRequest.rustFinished(message.id, false);
+        publishNativeReleaseHostTimeline(nativeOwner, nativeRequest);
+      }
       let retainedErrorGeometry: ReturnType<VscodeMultiDocumentHost["recordCanvasEvaluationShapes"]> | undefined;
       if (session.surfaceKind === "canvas" && graphRequest && session.graphDiagnosticRequest === graphRequest &&
         sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
@@ -1099,6 +1124,10 @@ export const activate = (
         recordCanvasOpenHostPhase(session as DocumentSession, "rustResponseDispatched", rustIdentity, responseAt);
       }
     } catch (error) {
+      if (nativeOwner && nativeRequest) {
+        nativeRequest.rustFinished(message.id, true);
+        publishNativeReleaseHostTimeline(nativeOwner, nativeRequest);
+      }
       reuseAttempt.failed = true;
       const shared = reuseAttempt.shared;
       if (shared) shared.owner.retireIfCurrent(shared.entry);
@@ -2810,6 +2839,13 @@ export const activate = (
     publication: VscodeMultiDocumentGraphPublication
   ): void => {
     if (publication.hostDocumentUri !== session.hostDocumentUri) return;
+    const nativeTimeline = nativeReleaseHostTimelines.get(session);
+    if (nativeTimeline && publication.status === "current" && publication.graph.valid &&
+        publication.documentVersion !== null && nativeTimeline.observeGraph(
+          publication.documentVersion, publication.graph.revision, publication.graph.rootSource.normalizedSource
+        )) {
+      publishNativeReleaseHostTimeline(session, nativeTimeline);
+    }
     const observationKey = JSON.stringify({
       documentVersion: publication.documentVersion,
       status: publication.status,
@@ -3570,6 +3606,7 @@ export const activate = (
     const document = session.document;
     const documentUri = document.uri.toString();
     const sourceText = document.getText();
+    const nativeTimeline = nativeReleaseHostTimelines.get(session);
     const canvasSessionAndDocumentAreCurrent = (): boolean =>
       sessions.get(session.documentUri, "canvas") === session &&
       session.document === document &&
@@ -3691,6 +3728,7 @@ export const activate = (
     }
     let editResult: Thenable<boolean>;
     try {
+      nativeTimeline?.beginEditorEdit();
       editResult = editor.edit((editBuilder) => {
         if (message.mutationKind === "model-patch") {
           for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
@@ -3710,6 +3748,10 @@ export const activate = (
 
     try {
       const editCompleted = await editResult;
+      if (nativeTimeline) {
+        nativeTimeline.editorEditFinished();
+        publishNativeReleaseHostTimeline(session, nativeTimeline);
+      }
       if (!editCompleted) {
         resync(session);
         postCanvasCommitResult(session, message, "rejected");
@@ -4030,6 +4072,10 @@ export const activate = (
         if (event.document === session.document && openDocumentAnalysis.isOpen(event.document) &&
             sessions.get(session.documentUri, "canvas") === session) {
           if (event.contentChanges.length === 0) return;
+          const nativeTimeline = nativeReleaseHostTimelines.get(session);
+          if (nativeTimeline?.observeDocumentChange(event.document.version, normalizedSourceFor(event.document.getText()))) {
+            publishNativeReleaseHostTimeline(session, nativeTimeline);
+          }
           session.referencePickGraphReuse?.invalidateDelivery();
           clearCanvasReferenceCopy(session);
 
@@ -4552,6 +4598,13 @@ export const activate = (
             !isScopedNativeCanvasReleaseCommit(message, {
               runId: benchmarkConfig.runId, hostDocumentUri: session.hostDocumentUri, originalSource: benchmarkConfig.fixtureSource
             }))) return;
+        if (message.nativeReleaseCapture?.purpose === "release" && message.operationId !== undefined) {
+          nativeReleaseHostTimelines.set(session, new NativeCanvasReleaseHostTimeline(
+            message.operationId, message.expectedDocumentVersion, normalizedSourceFor(message.sourceText), () => performance.now()
+          ));
+        } else if (message.nativeReleaseCapture?.purpose === "reset") {
+          nativeReleaseHostTimelines.delete(session);
+        }
         await applyCanvasCommit(session, message);
         return;
       }

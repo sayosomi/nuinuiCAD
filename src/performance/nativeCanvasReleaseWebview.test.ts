@@ -44,6 +44,17 @@ describe("native release capture Webview boundary", () => {
     capture.observeAck(-12, 8, true);
     const measured = trace.complete();
     expect(measured?.webview.releaseToHostAckMs).toBeGreaterThan(measured?.webview.releaseToFrameMs ?? Infinity);
+    const host = {
+      operationId: -12, documentVersion: 8, graphRevision: 5,
+      authorityAndPatchMs: 4, editorEditMs: 5, commitToDocumentChangeMs: 6, documentChangeToGraphMs: 7, rustRequests: []
+    };
+    capture.observeHostEvidence("different-run", host);
+    capture.observeHostEvidence(capture.runId, { ...host, operationId: -99 });
+    expect(capture.hostEvidenceFor(trace, 8, 5)).toBeNull();
+    capture.observeHostEvidence(capture.runId, host);
+    expect(capture.hostEvidenceFor(trace, 9, 5)).toBeNull();
+    expect(capture.hostEvidenceFor(trace, 8, 6)).toBeNull();
+    expect(capture.hostEvidenceFor(trace, 8, 5)).toEqual(host);
   });
 
   it("does not accept a changed offset anchor or unrelated edit", () => {

@@ -200,3 +200,16 @@ retains any raw evidence reported by the Host but exits unsuccessfully. The
 GUI-free smoke tests exercise the production Webview and renderer with a
 simulated Host; the optional prebuilt Rust binary crosses persistent stdio but
 does not make these results native VS Code timings.
+
+The optional `host` evidence reports authority/patch preparation, editor apply,
+native change and graph publication from the Extension Host clock. Identified
+Rust requests report time to dispatch and Node-to-Rust-to-Node stdio round
+trip (including IPC and evaluator work, not Rust CPU time). A reused response
+or a root-only request without the exact graph identity does not get a
+fabricated send interval. Do not subtract these durations from Webview events.
+
+The synchronous Webview spans are scoped only to pointerup: normal application
+work is not recorded. Mutation spans contain their nested patch/compile spans
+and must not be added together. Imported mutations distinguish module patch
+generation and canonical compile; the root-only model commit is a combined
+interval. No timer is inherited by a delayed Rust response.

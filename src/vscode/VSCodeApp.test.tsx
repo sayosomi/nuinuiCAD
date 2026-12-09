@@ -1,3 +1,4 @@
+import { recordNativeReleasePointerUp, type NativeReleaseSyncSpan } from "../performance/nativeCanvasReleaseWebviewTiming";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import type { NativeCanvasReleaseWebview } from "../performance/nativeCanvasReleaseWebview";
 import type { CanvasDragReleaseHostStatus, CanvasDragReleaseTarget } from "./VSCodeDrawingCanvas";
@@ -6342,6 +6343,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     ["root point", "source-first"], ["root point", "predecessor before ACK and Source"],
     ["root point", "predecessor after ACK before Source"], ["point", "ack-first"], ["point", "source-first"],
     ["handle", "ack-first"], ["handle", "source-first"], ["point", "native benchmark"],
+    ["offset", "native benchmark"], ["handle", "native benchmark"],
     ["point", "changed dependency at commit"], ["point", "superseding dependency"],
     ["point", "superseding Source"], ["handle", "reopen"]
   ] as const)("preserves each rendered %s frame until %s", async (kind, order) => {
@@ -6354,7 +6356,13 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     const baseFixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
     const uri = issue1651RootDocumentUri;
     const initialVersion = issue1651DocumentVersion;
-    const source = (rootOnly ? "nui 1\npoint A = coordinate(x: 0, y: 0)" : baseFixture.source) +
+    const rootSource = rootOnly ? "nui 1\npoint A = coordinate(x: 0, y: 0)" : baseFixture.source;
+    const source = (kind === "offset"
+      ? rootSource.replace("point A = coordinate(x: 0, y: 0)", [
+        "point Seed = coordinate(x: -60, y: 0)",
+        "point A = offset(from: Seed, dx: 60, dy: 0)"
+      ].join("\n"))
+      : rootSource) +
       "\npoint B = coordinate(x: 100, y: 0)" +
       "\ncurve Bend = bezier(start: A, startAngle: 0, startLength: 25, end: B, endAngle: 0, endLength: 20)";
     let rootIdentities: ReadonlyMap<number, string> | undefined;
@@ -6502,17 +6510,26 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     };
     const redrawFrame = async () => { await act(async () => redraw()); };
     clear();
-    const nativeElement = initial.canvasRuntime?.preparedRustEvaluation.input.elements.find(element => element.name === "A");
+    const nativeElement = initial.canvasRuntime?.preparedRustEvaluation.input.elements.find(element =>
+      element.name === (kind === "handle" ? "Bend" : "A"));
     const nativeTrace = nativeCapture?.arm({
       document: { rootUri: uri, documentVersion: initialVersion }, originalSource: source,
-      elementId: nativeElement!.id, expectedSource: text => text === source.replace("x: 0, y: 0", "x: 22, y: 0"),
+      elementId: nativeElement!.id, expectedSource: text => text === (
+        kind === "handle" ? source.replace("startLength: 25", "startLength: 47")
+          : kind === "offset" ? source.replace("dx: 60", "dx: 82")
+          : source.replace("x: 0, y: 0", "x: 22, y: 0")),
       expectedGeometry: result => {
-        const point = result.computedGeometry.get(nativeElement!.id);
-        return point?.kind === "point" && point.x === 22 && point.y === 0;
+        const value = result.computedGeometry.get(nativeElement!.id);
+        if (kind === "handle") return value?.kind === "bezierCurve" &&
+          value.segments[0]?.control1.x === 47 && value.segments[0].control1.y === 0;
+        return value?.kind === "point" && value.x === 22 && value.y === 0;
       }
     });
+    let syncSpans: readonly NativeReleaseSyncSpan[] = [];
     await act(async () => {
-      fireEvent.pointerUp(viewport, { buttons: 0, clientX: startX + 22, clientY: 200, pointerId: 1 });
+      const fire = () => { fireEvent.pointerUp(viewport, { buttons: 0, clientX: startX + 22, clientY: 200, pointerId: 1 }); };
+      if (nativeCapture) syncSpans = recordNativeReleasePointerUp(fire);
+      else fire();
     });
     assertFrames(startX + 22, surroundingX, "projected");
     const commits = api.postMessage.mock.calls.map(([msg]) => msg).filter(msg => msg.type === "canvasCommit");
@@ -6635,9 +6652,11 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       expect(measurement).toMatchObject({
         documentVersion: nextVersion, graphRevision: 42, counts: { postedCommits: 1, observedRustEvaluations: 1 }
       });
+      expect(syncSpans.map(span => span.phase)).toEqual(["module-patch", "canonical-compile", "dispatch-mutation", "pointerup"]);
       if (releaseRust && process.env.NUINUICAD_NATIVE_RELEASE_SMOKE_EVIDENCE === "1") {
         console.info("NATIVE_RELEASE_SMOKE", JSON.stringify({
-          execution: "gui-free-harness", scenario: "coordinate", simulatedHost: true, measurement
+          execution: "gui-free-harness", scenario: kind === "handle" ? "bezier" : kind === "offset" ? "offset" : "coordinate", simulatedHost: true,
+          measurement: { ...measurement, synchronousWebview: syncSpans }
         }));
       }
       nativeCapture.close(nativeTrace);

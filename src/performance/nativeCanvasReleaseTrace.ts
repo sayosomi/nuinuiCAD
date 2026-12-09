@@ -1,3 +1,6 @@
+import type { NativeReleaseSyncSpan } from "./nativeCanvasReleaseWebviewTiming";
+import type { NativeReleaseHostEvidence } from "./nativeCanvasReleaseHostTimeline";
+
 export type NativeReleaseDocument = {
   rootUri: string;
   documentVersion: number;
@@ -22,6 +25,8 @@ export type NativeReleaseFrame = NativeReleaseEvaluationIdentity & {
 
 export type NativeReleaseTiming = {
   operationId: number;
+  host?: NativeReleaseHostEvidence | null;
+  synchronousWebview?: readonly NativeReleaseSyncSpan[];
   documentVersion: number;
   sourceRevision: number;
   graphRevision: number;

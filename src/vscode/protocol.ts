@@ -1,3 +1,4 @@
+import type { NativeReleaseHostEvidence } from "../performance/nativeCanvasReleaseHostTimeline";
 import type {
   CanvasGeneratedDefinitionConfirm, CanvasGeneratedDefinitionConfirmation,
   CanvasGeneratedSelectionProof, CanvasGeneratedSelectionPublication
@@ -478,6 +479,7 @@ export type VscodeBenchmarkConfig = {
 export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
+  | { type: "nativeReleaseHostEvidence"; runId: string; evidence: NativeReleaseHostEvidence }
   | CanvasReferenceCopyToWebview
   | { type: "webviewPresentation"; presentation: VscodeWebviewPresentation }
   | VscodeSurfaceFeedbackIncarnationChallenge
