@@ -3141,7 +3141,11 @@ describe("Canvas drag frame continuity", () => {
     const Harness = ({ evaluation, revision, version }: { evaluation: typeof baseEvaluation; revision: number; version: number }) => {
       const [status, setStatus] = useState<HostStatus | null>(null);
       publish = setStatus;
+      const graphIdentity = version === 11 ? { hostDocumentUri: "file:///test.nui", graphRevision: 42, sourceRevision: revision } : null;
       return <VSCodeDrawingCanvas
+        hostRootDocumentId="file:///test.nui"
+        feedbackGraphIdentity={graphIdentity}
+        verifiedLocalFrameGraphAssociation={graphIdentity && { graphIdentity, normalizedSource: useCadDocumentStore.getState().sourceText }}
         canvasFocusRef={canvasFocusRef}
         currentReferencePickAuthorityFor={() => null}
         evaluation={evaluation}
@@ -3156,7 +3160,11 @@ describe("Canvas drag frame continuity", () => {
           receipt = {
             operationId, expectedDocumentVersion: version, authoritativeDocumentVersion: null,
             acknowledgedDocumentVersion: null, sourceText, sourceRevision: doc.currentSourceRevision,
-            documentEpoch: 0
+            documentEpoch: 0,
+            rootDocumentId: "file:///test.nui",
+            baseEvaluationRevision: original.compiledDocumentRevision,
+            baseEvaluationRequestRevision: original.compiledDocumentRevision,
+            target: { elementId: original.elements.find(element => element.name === "A")!.id }
           };
           setStatus(receipt);
           return true;
@@ -3192,7 +3200,7 @@ describe("Canvas drag frame continuity", () => {
     } else {
       act(() => publish({ ...receipt, acknowledgedDocumentVersion: 11 }));
       expect(observedDraw).toHaveBeenLastCalledWith(expect.objectContaining({ isProjectedDraw: true }));
-      act(() => publish({ ...receipt, acknowledgedDocumentVersion: 11, authoritativeDocumentVersion: 11 }));
+      act(() => publish({ ...receipt, acknowledgedDocumentVersion: 11, authoritativeDocumentVersion: 11, committedGraphRevision: 42 }));
       view.rerender(<Harness evaluation={formal} revision={committed.compiledDocumentRevision} version={11} />);
       expect(drawing.arc.mock.calls.some(([x, y]) => x === 272 && y === 200)).toBe(true);
       expect(drawing.arc.mock.calls.some(([x, y]) => x === 250 && y === 200)).toBe(false);

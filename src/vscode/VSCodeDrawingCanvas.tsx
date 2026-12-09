@@ -128,9 +128,8 @@ export type CanvasDragReleaseHostStatus = {
   rootDocumentId?: string | null;
   baseEvaluationRevision?: number;
   baseEvaluationRequestRevision?: number;
-  baseGraphRevision?: number;
   committedGraphRevision?: number | null;
-  target?: CanvasDragReleaseTarget;
+  target: CanvasDragReleaseTarget;
 };
 
 type VSCodeDrawingCanvasProps = {
@@ -690,13 +689,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ? (target?.sourceStatementId === undefined ? target?.elementId : undefined)
       : formalStatements?.elementIdByStatementIndex.get(formalTargetIndex);
     const releaseTargetIsFormal = Boolean(releaseEvaluationSettled &&
-      (!target || (formalTargetId && evaluation.computedGeometry.has(formalTargetId))));
+      formalTargetId && evaluation.computedGeometry.has(formalTargetId));
     // A graph that completed without the committed occurrence is not a reason
     // to keep a provisional shape. Let the ordinary current frame own display.
     const invalidatedReleaseEvaluation = evaluationState?.status === "failed" ||
       (releaseEvaluationSettled && !releaseTargetIsFormal);
+    // Root-only drag can start before the first Host graph. Its local
+    // evaluation is not a matching formal frame until that graph arrives.
     const waitingForReleaseEvaluation = Boolean(releasePresentationAvailable && canvasDragReleaseHostStatus &&
-      canvasDragReleaseHostStatus.baseGraphRevision !== undefined &&
       !releaseTargetIsFormal && !invalidatedReleaseEvaluation);
     const canvasPresentation = useRevisionCoherentCanvasPresentation({
       current: currentCanvasPresentation,

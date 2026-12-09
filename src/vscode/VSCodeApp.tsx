@@ -1188,7 +1188,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           rootDocumentId: lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri ?? null,
           baseEvaluationRevision: evaluationStateRef.current.evaluationRevision,
           baseEvaluationRequestRevision: evaluationStateRef.current.evaluationRequestRevision,
-          baseGraph, baseGraphRevision: baseGraph?.graph.revision, committedGraph: null, committedGraphRevision: null,
+          baseGraph, committedGraph: null, committedGraphRevision: null,
           target: releaseTarget
         }
       : null);
