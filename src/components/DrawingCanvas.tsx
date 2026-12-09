@@ -8,6 +8,7 @@ import type {
   WheelEvent as ReactWheelEvent
 } from "react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { prepareBezierDragLabels, renderBezierDragLabels, type BezierDragLabelPlan } from "../geometry/bezierDragLabelPreview";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import { creationPlacementForTarget } from "../model/elementCreationPlacement";
 import type { CanvasRectangleSelectionUpdateMode } from "../commands/canvasRectangleSelectionCommands";
@@ -80,6 +81,7 @@ import { canvasDrawingBoundsForVisibleIds } from "../geometry/canvasDrawingBound
 import { canvasThemeCssVariables } from "./canvasTheme";
 import type {
   CanvasOverlayData,
+  CanvasOverlayText,
   CanvasOverlapCandidateSession,
   CanvasHoverIdentityState,
   CanvasIdentityCandidate,
@@ -176,10 +178,19 @@ type PointDragState = DragBase & {
   overlapSelectionMode?: CanvasSelectionMode;
 };
 
+type BezierLabelPreview = {
+  plan: BezierDragLabelPlan;
+  compiled: CanvasHostAdapter["compiledDocument"];
+  formalTexts: CanvasOverlayText[];
+  origin: DragBase;
+  evaluationRequestRevision?: number;
+};
+
 type BezierHandleDragState = DragBase & {
   pointerId: number;
   elementId: ElementId;
   role: CommandBezierHandleRole;
+  labelPreview?: BezierLabelPreview;
   intermediatePointId?: string;
   startClientX: number;
   startClientY: number;
@@ -188,7 +199,7 @@ type BezierHandleDragState = DragBase & {
   zoom: number;
 };
 
-type VisualDragAction = CanvasPointDragAction | CanvasBezierHandleDragAction;
+type VisualDragAction = CanvasPointDragAction | (CanvasBezierHandleDragAction & { labelPreview?: BezierLabelPreview });
 
 type CanvasOverlapSessionState = CanvasOverlapCandidateSession & {
   generatedVisibilityTokens?: ReadonlyMap<ElementId, object>;
@@ -434,14 +445,15 @@ const projectDragDrawing = (
     const original = baseEvaluation?.preMutationGeometry?.get(elementId);
     const final = baseEvaluation?.computedGeometry.get(elementId);
     if (!authored || original?.kind !== "bezierCurve") return null;
-    return {
-      authored,
-      points,
-      lines,
-      curves: final?.kind === "bezierCurve" && sameBezierShape(original, final)
-        ? curves.map((curve) => curve.elementId === elementId ? authored : curve)
-        : curves
-    };
+    let drawnBezier: ComputedBezierCurve | null = null;
+    const projectedCurves = final?.kind === "bezierCurve" && sameBezierShape(original, final)
+      ? curves.map(curve => {
+          if (curve.elementId !== elementId) return curve;
+          drawnBezier = authored;
+          return authored;
+        })
+      : curves;
+    return { authored, drawnBezier, points, lines, curves: projectedCurves };
   }
 
   const movedPoint = projectedPointForDrag(visualDragAction);
@@ -882,6 +894,39 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     () => projectDragDrawing(visualDragAction, { points, lines, curves }),
     [visualDragAction, curves, lines, points]
   );
+  const labelPreviewAction = visualDragAction && "bezierHandleRole" in visualDragAction ? visualDragAction : null;
+  const labelPreview = labelPreviewAction?.labelPreview;
+  const labelPreviewDocument = labelPreview ? hostAdapter.getCurrentCanonicalDocument() : undefined;
+  const labelPreviewCurrent = Boolean(labelPreview && labelPreviewAction && labelPreviewDocument &&
+    !canvasModalMode && labelPreview.compiled === hostAdapter.compiledDocument &&
+    labelPreview.formalTexts === overlayTexts && labelPreviewAction.baseEvaluation === evaluation &&
+    !hostAdapter.runtimeElementIds?.has(labelPreviewAction.elementId) &&
+    labelPreviewDocument.elements === labelPreview.origin.baseElements &&
+    labelPreviewDocument.sourceRevision === labelPreview.origin.sourceRevision &&
+    labelPreviewDocument.sourceText === labelPreview.origin.sourceText &&
+    labelPreviewDocument.compiledDocumentRevision === labelPreview.origin.compiledDocumentRevision &&
+    evaluationStateIsCurrentFor(evaluationState, labelPreviewDocument.compiledDocumentRevision) &&
+    (!evaluationState || (evaluationState.evaluation === evaluation &&
+      evaluationState.evaluationRequestRevision === labelPreview.evaluationRequestRevision &&
+      (evaluationState.status === "ready" || evaluationState.status === "idle"))));
+  useLayoutEffect(() => {
+    if (!labelPreview || labelPreviewCurrent) return;
+    // Do not resurrect an old plan when a stale or hidden frame reappears.
+    const drag = bezierHandleDragRef.current;
+    if (drag?.labelPreview === labelPreview) drag.labelPreview = undefined;
+    setVisualDragAction(action => action && "bezierHandleRole" in action && action.labelPreview === labelPreview
+      ? { ...action, labelPreview: undefined }
+      : action);
+  }, [labelPreview, labelPreviewCurrent]);
+  const displayOverlayTexts = useMemo(() => {
+    const projected = projectedDrawing && "drawnBezier" in projectedDrawing ? projectedDrawing.drawnBezier : null;
+    if (!labelPreview || !labelPreviewCurrent || !projected) return overlayTexts;
+    const labels = renderBezierDragLabels(labelPreview.plan, projected);
+    return overlayTexts.map(label => {
+      const text = labels.get(label.text.elementId);
+      return text === undefined ? label : { ...label, text: { ...label.text, text } };
+    });
+  }, [labelPreview, labelPreviewCurrent, overlayTexts, projectedDrawing]);
   const displayBezierHandles = useMemo(() => {
     const curve = projectedDrawing?.authored;
     if (!curve) return selectedBezierHandles;
@@ -1378,7 +1423,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         cancelGeometryDrag(drag.pointerId);
         return;
       }
-      setVisualDragAction({ ...action, baseEvaluation: drag.visualBaseEvaluation });
+      setVisualDragAction({ ...action, baseEvaluation: drag.visualBaseEvaluation, labelPreview: drag.labelPreview });
       if (!cancelHostDragPreview) return;
     }
     if (commitMode === "commit" && renderDragProjection && action.dx === 0 && action.dy === 0) return;
@@ -2248,7 +2293,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       }
       scheduleEditorFocus(intent.pointerId, false);
       beginCapture();
+      const compiled = hostAdapter.compiledDocument;
+      const plan = renderDragProjection && !hostAdapter.runtimeElementIds?.has(handle.curveId) &&
+        (!evaluationState || evaluationState.status === "ready" || evaluationState.status === "idle")
+        ? prepareBezierDragLabels(compiled, dragBase.visualBaseEvaluation, handle.curveId,
+            new Set(overlayTexts.map(label => label.text.elementId)))
+        : null;
       bezierHandleDragRef.current = {
+        labelPreview: plan ? {
+          plan, compiled, formalTexts: overlayTexts, origin: dragBase,
+          evaluationRequestRevision: evaluationState?.evaluationRequestRevision
+        } : undefined,
         pointerId: intent.pointerId,
         elementId: handle.curveId,
         role: handle.role,
@@ -2403,8 +2458,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     generatedHitEligibility,
     identityCandidatesForHits,
     overlayPointPickCandidates,
+    overlayTexts,
+    renderDragProjection,
     interactiveOverlayPoints,
     evaluation,
+    evaluationState,
     scheduleEditorFocus,
     selectStaleReference,
     selectedBezierHandles,
@@ -3405,7 +3463,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                 : "crossing"
             } : null}
             overlayPoints={displayOverlayPoints}
-            overlayTexts={overlayTexts}
+            overlayTexts={displayOverlayTexts}
             selectedBezierHandles={displayBezierHandles}
             selectedBezierEditingHelper={displayBezierEditingHelper}
             selectedExtractEditingHelper={selectedExtractEditingHelper}
