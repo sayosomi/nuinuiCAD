@@ -67,12 +67,13 @@ const numberText = (number: number): string => Object.is(number, -0) ? "-0" : St
 
 const resultItemFor = (
   value: { kind: "number"; value: number } | { kind: "boolean"; value: boolean } | { kind: "string"; value: string },
-  expression: string
+  description: { expression: string } | { field: string }
 ): Item => {
   const copy = value.kind === "number" ? numberText(value.value) : String(value.value);
   return {
     label: value.kind === "string" ? displayText(JSON.stringify(value.value)) : copy,
-    description: displayText(expression),
+    description: "expression" in description
+      ? "= " + displayText(description.expression) : displayText(description.field),
     copy
   };
 };
@@ -325,33 +326,33 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "point") {
       const rows = pointEvaluationResultRows(evaluated.evaluation, target.value.elementId);
       return rows ? setItems(rows.map((row): Item => {
-        if (row.field !== "coordinates") return resultItemFor({ kind: "number", value: row.value }, row.field);
+        if (row.field !== "coordinates") return resultItemFor({ kind: "number", value: row.value }, { field: row.field });
         const copy = `(${numberText(row.value[0])}, ${numberText(row.value[1])})`;
         return { label: copy, description: text.coordinates, copy };
       }), true) : setReason(text.noValue);
     }
     if (target.kind === "condition") {
       const value = readDslConditionEvaluationResult(target.value, evaluated.evaluation.conditionEvaluationTraces);
-      return value ? setItems([resultItemFor(value, target.value.expression)], true) : setReason(text.noValue);
+      return value ? setItems([resultItemFor(value, { expression: target.value.expression })], true) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumericLiteral") {
       const rows = readDslDrawableNumericLiteralInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
       const selected = rows?.[0];
-      return selected ? setItems([resultItemFor(selected.value, selected.expression)], true) : setReason(text.noValue);
+      return selected ? setItems([resultItemFor(selected.value, { expression: selected.expression })], true) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumeric") {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
       const selected = rows?.[0];
-      return selected ? setItems([resultItemFor(selected.value, selected.expression)], true) : setReason(text.noValue);
+      return selected ? setItems([resultItemFor(selected.value, { expression: selected.expression })], true) : setReason(text.noValue);
     }
     const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
     if (selector) {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, value);
       const selected = rows?.[0];
-      return selected ? setItems([resultItemFor(selected.value, selected.expression)], true) : setReason(text.noValue);
+      return selected ? setItems([resultItemFor(selected.value, { expression: selected.expression })], true) : setReason(text.noValue);
     }
-    return setItems([resultItemFor(value, target.value.expression)], true);
+    return setItems([resultItemFor(value, { expression: target.value.expression })], true);
   });
   return { dispose() {
     disposed = true;
