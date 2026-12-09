@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { createNuiLanguageSession } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, createNuiLanguageSession } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import type { VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
@@ -94,7 +98,8 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
     .mockImplementation(async input => payload(input));
   const sharedProcess = { request, dispose: vi.fn() };
   const rust = { get: vi.fn(() => sharedProcess) };
-  const authority = vi.fn((): { host: object; rootGeneration: number; session: typeof session } | null =>
+  const authority = vi.fn((): { host: object; rootGeneration: number; session: typeof session;
+    graphAuthority?: VscodeGraphScalarEvaluationAuthority } | null =>
     ({ host, rootGeneration: fixture.generation, session: liveSession }));
   const pickers: Array<ReturnType<typeof pickerFor>> = [];
   function pickerFor() {
@@ -131,6 +136,126 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
     replaceSession: (newSession: typeof session) => { liveSession = newSession; }
   };
 }
+
+const graphSetup = async () => {
+  const source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5';
+  const harness = setup(source);
+  harness.fixture.editor.selection.active.line = 2;
+  const local = harness.authority();
+  if (!local) throw new Error("missing local session");
+  harness.authority.mockClear();
+  const root = { kind: "root-current" as const, sourceRevision: local.session.getSourceRevision(), normalizedSource: source,
+    documentId: documentIdFromHost("file:///tmp/inspection.nui") };
+  const graph = await buildMultiDocumentImportGraph({
+    root, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///tmp/parts.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("graph-command-test"),
+      normalizedSource: "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}"
+    } }) }
+  });
+  const artifact = graph.nodes.get(root.documentId)!.artifact;
+  const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+  const compiled = compileDslDocument(source, { preparsed: artifact.parsed, sourceRevision: root.sourceRevision,
+    assignedStatementIds: artifact.statementIdByStatementIndex, moduleRuntimeContext: context });
+  if (!context.valid || !isLastGoodDslDocument(compiled)) throw new Error("invalid graph test fixture");
+  const verifySaved = vi.fn<(current: () => boolean) => Promise<boolean>>().mockImplementation(async current => current());
+  let current = true;
+  const authority: VscodeGraphScalarEvaluationAuthority = {
+    snapshot: { documentVersion: 1, rootGeneration: 1, graphRevision: 3, graph, compiled, diagnostics: [] },
+    compiled, session: local.session, isCurrent: () => current, verifySaved
+  };
+  harness.authority.mockReturnValue({ ...local, graphAuthority: authority });
+  harness.request.mockImplementation(async input => {
+    const options = buildEvaluationOptions({ compiledDocument: compiled,
+      evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    return evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,
+      input.inspectionSelector ? { ...options, inspectionSelector: input.inspectionSelector } : options));
+  });
+  return { ...harness, verifySaved, retire: () => { current = false; } };
+};
+
+describe("#2167 graph-backed picker", () => {
+  it("verifies before dispatch, publication and accept, then copies only once", async () => {
+    const { run, pickers, request, verifySaved } = await graphSetup();
+    expect(verifySaved).not.toHaveBeenCalled();
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(verifySaved).toHaveBeenCalledTimes(2);
+    expect(pickers[0]!.items).toMatchObject([{ label: "12", description: "7 + 5" }]);
+    pickers[0]!.select(0);
+    pickers[0]!.accept();
+    pickers[0]!.accept();
+    await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([["12"]]));
+    expect(verifySaved).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejects unverified bytes at every boundary and never substitutes another evaluation", async () => {
+    const { run, pickers, request, verifySaved } = await graphSetup();
+    verifySaved.mockResolvedValueOnce(false);
+    await run();
+    expect(request).not.toHaveBeenCalled();
+    expect(pickers[0]!.items[0]?.label).toBe("Close");
+    verifySaved.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(pickers[1]!.items[0]?.label).toBe("Close");
+    await run();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(pickers[2]!.items[0]?.label).toBe("12");
+    verifySaved.mockResolvedValueOnce(false);
+    pickers[2]!.select(0);
+    pickers[2]!.accept();
+    await vi.waitFor(() => expect(pickers[2]!.dispose).toHaveBeenCalled());
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    request.mockRejectedValueOnce(new Error("transport closed"));
+    await run();
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(pickers[3]!.items[0]?.label).toBe("Close");
+  });
+
+  it("joins the same current graph flight after an old picker is superseded", async () => {
+    const { run, pickers, request, verifySaved } = await graphSetup();
+    const evaluate = request.getMockImplementation()!;
+    let release!: () => void;
+    request.mockImplementationOnce(async input => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return await evaluate(input);
+    });
+    const old = run();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const latest = run();
+    expect(pickers[0]!.dispose).toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([old, latest]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(verifySaved).toHaveBeenCalledTimes(2);
+    expect(pickers[1]!.items[0]?.label).toBe("12");
+  });
+
+  it("serializes a superseded accept check before new I/O and cannot copy from the old picker", async () => {
+    const { run, pickers, request, verifySaved } = await graphSetup();
+    await run();
+    let release!: () => void;
+    verifySaved.mockImplementationOnce(async current => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return current();
+    });
+    pickers[0]!.select(0);
+    pickers[0]!.accept();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const next = run();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(verifySaved).toHaveBeenCalledTimes(3);
+    release();
+    await next;
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(verifySaved).toHaveBeenCalledTimes(5);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    expect(pickers[1]!.items[0]?.label).toBe("12");
+  });
+});
 
 describe("Show Evaluation Result Source command (#1950)", () => {
   it.each([

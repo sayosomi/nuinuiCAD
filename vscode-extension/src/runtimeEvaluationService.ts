@@ -18,6 +18,7 @@ import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import type { EvaluationResult } from "../../src/types/geometry";
 import type { NuiLanguageSession } from "@nuinuicad/nui-language";
 import type { RustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
+import type { VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
 
 export type NuiRuntimeEvaluationSource = "reference" | "rust" | "fallback";
 
@@ -26,9 +27,10 @@ export type NuiRuntimeEvaluationProof = {
   documentVersion: number;
   sourceRevision: number;
   normalizedSource: string;
-  documentRevision: number;
-  compiledDocumentRevision: number;
-};
+} & (
+  | { graph?: never; documentRevision: number; compiledDocumentRevision: number }
+  | { graph: VscodeGraphScalarEvaluationAuthority["snapshot"]; documentRevision?: never; compiledDocumentRevision?: never }
+);
 
 export type NuiRuntimeEvaluationSnapshot = {
   proof: NuiRuntimeEvaluationProof;
@@ -43,6 +45,7 @@ export type NuiRuntimeEvaluationRequest = {
   documentVersion: number;
   source: SourceSnapshot;
   session: NuiLanguageSession;
+  graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
   allowRustFallback?: boolean;
   isCancelled?: () => boolean;
@@ -80,7 +83,7 @@ const sameProof = (left: NuiRuntimeEvaluationProof, right: NuiRuntimeEvaluationP
   left.documentKey === right.documentKey &&
   left.documentVersion === right.documentVersion &&
   left.sourceRevision === right.sourceRevision &&
-  left.normalizedSource === right.normalizedSource &&
+  left.normalizedSource === right.normalizedSource && left.graph === right.graph &&
   left.documentRevision === right.documentRevision &&
   left.compiledDocumentRevision === right.compiledDocumentRevision;
 
@@ -174,28 +177,43 @@ export class NuiRuntimeEvaluationService {
     }
 
     if (request.inspectionSelector !== undefined && !isScalarInspectionSelector(request.inspectionSelector)) return undefined;
-    const semantic = request.session.runtimeEvaluationSnapshot();
-    if (!semantic ||
-      semantic.sourceRevision !== request.source.sourceRevision ||
-      semantic.sourceText !== request.source.normalizedSource ||
-      request.inspectionSelector?.ownerKind === "drawableNumeric" &&
-        !isCurrentDrawableNumericInspectionSelector(semantic.compiled, request.inspectionSelector) ||
-      request.inspectionSelector?.ownerKind === "drawableNumericLiteral" &&
-        !isCurrentDrawableNumericLiteralInspectionSelector(semantic.compiled, request.inspectionSelector)
+    const graph = request.graphAuthority;
+    const local = graph ? null : request.session.runtimeEvaluationSnapshot();
+    const compiled = graph?.compiled ?? local?.compiled;
+    if (!compiled) return undefined;
+    const graphSource = graph?.snapshot.graph.rootSource;
+    const normalizedSource = graphSource?.normalizedSource ?? local?.sourceText;
+    const sourceRevision = graphSource?.sourceRevision ?? local?.sourceRevision;
+    if (normalizedSource === undefined || sourceRevision === undefined ||
+        normalizedSource !== request.source.normalizedSource || sourceRevision !== request.source.sourceRevision ||
+        graph && (graph.session !== request.session || !graph.isCurrent() ||
+          graph.snapshot.documentVersion !== request.documentVersion || graph.snapshot.compiled !== compiled ||
+          compiled.moduleRuntimeContext?.graph !== graph.snapshot.graph ||
+          !compiled.moduleRuntimeContext.valid || !graph.snapshot.graph.valid ||
+          compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
+          compiled.spans.sourceMap.source !== normalizedSource ||
+          compiled.statementMap.sourceRevision !== sourceRevision ||
+          request.inspectionSelector?.ownerKind !== undefined) ||
+        request.inspectionSelector?.ownerKind === "drawableNumeric" &&
+          !isCurrentDrawableNumericInspectionSelector(compiled, request.inspectionSelector) ||
+        request.inspectionSelector?.ownerKind === "drawableNumericLiteral" &&
+          !isCurrentDrawableNumericLiteralInspectionSelector(compiled, request.inspectionSelector)
     ) return undefined;
 
     return {
       proof: {
         documentKey: request.documentKey,
         documentVersion: request.documentVersion,
-        sourceRevision: semantic.sourceRevision,
-        normalizedSource: semantic.sourceText,
-        documentRevision: semantic.documentRevision,
-        compiledDocumentRevision: semantic.compiledDocumentRevision
+        sourceRevision,
+        normalizedSource,
+        ...(graph ? { graph: graph.snapshot } : {
+          documentRevision: local!.documentRevision,
+          compiledDocumentRevision: local!.compiledDocumentRevision
+        })
       },
-      compiled: semantic.compiled,
+      compiled,
       session: request.session,
-      allowRustFallback: request.allowRustFallback !== false,
+      allowRustFallback: !graph && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {})
     };
   }

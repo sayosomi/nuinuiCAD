@@ -20,10 +20,12 @@ import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, type NuiRuntimeEvaluationServiceDependencies,
   type NuiRuntimeEvaluationSnapshot } from "./runtimeEvaluationService";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
+import type { VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
 
 export const VSCODE_SHOW_EVALUATION_RESULT = "nuinuiCAD.showEvaluationResult";
 
-type Authority = { host: object; rootGeneration: number; session: NuiLanguageSession };
+type Authority = { host: object; rootGeneration: number; session: NuiLanguageSession;
+  graphAuthority?: VscodeGraphScalarEvaluationAuthority };
 type Options = {
   activeSourceEditor: () => vscode.TextEditor | undefined;
   authorityFor: (document: vscode.TextDocument) => Authority | null;
@@ -36,10 +38,11 @@ type Capture = Authority & {
   documentKey: string;
   documentVersion: number;
   raw: string;
-  semantic: NuiEvaluableDocumentSnapshot;
+  semantic: Pick<NuiEvaluableDocumentSnapshot, "sourceRevision" | "sourceText" | "compiled"> &
+    Partial<Pick<NuiEvaluableDocumentSnapshot, "documentRevision" | "compiledDocumentRevision">>;
 };
 
-const sameSemantic = (a: NuiEvaluableDocumentSnapshot, b: NuiEvaluableDocumentSnapshot | null) =>
+const sameSemantic = (a: Capture["semantic"], b: Capture["semantic"] | null) =>
   b !== null && a.compiled === b.compiled && a.sourceRevision === b.sourceRevision &&
   a.documentRevision === b.documentRevision && a.compiledDocumentRevision === b.compiledDocumentRevision &&
   a.sourceText === b.sourceText;
@@ -47,6 +50,8 @@ const sameSemantic = (a: NuiEvaluableDocumentSnapshot, b: NuiEvaluableDocumentSn
 const sameCapture = (a: Capture, b: Capture) =>
   a.document === b.document && a.documentVersion === b.documentVersion && a.raw === b.raw &&
   a.host === b.host && a.rootGeneration === b.rootGeneration && a.session === b.session &&
+  a.graphAuthority?.snapshot === b.graphAuthority?.snapshot &&
+  (!a.graphAuthority || a.graphAuthority.isCurrent()) &&
   sameSemantic(a.semantic, b.semantic);
 
 type Item = vscode.QuickPickItem & { copy?: string };
@@ -93,6 +98,7 @@ const snapshotMatches = (capture: Capture, result: NuiRuntimeEvaluationSnapshot)
   result.proof.documentVersion === capture.documentVersion &&
   result.proof.normalizedSource === capture.semantic.sourceText &&
   result.proof.sourceRevision === capture.semantic.sourceRevision &&
+  result.proof.graph === capture.graphAuthority?.snapshot &&
   result.proof.documentRevision === capture.semantic.documentRevision &&
   result.proof.compiledDocumentRevision === capture.semantic.compiledDocumentRevision;
 
@@ -102,8 +108,17 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let disposed = false;
   let closeActive: (() => void) | undefined;
   let flight: {
-    captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>
+    captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
+    waiter: () => boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
   } | undefined;
+  let graphBoundary: Promise<void> | undefined;
+  const atGraphBoundary = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = (graphBoundary ?? Promise.resolve()).then(operation);
+    const settled = result.then(() => undefined, () => undefined);
+    graphBoundary = settled;
+    void settled.then(() => { if (graphBoundary === settled) graphBoundary = undefined; });
+    return result;
+  };
 
   const capture = (document: vscode.TextDocument): Capture | null => {
     if (!vscode.workspace.textDocuments.includes(document)) return null;
@@ -111,40 +126,59 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (!authority) return null;
     const raw = document.getText();
     if (authority.session.getSource() !== raw) return null;
-    const semantic = authority.session.runtimeEvaluationSnapshot();
-    if (!semantic || semantic.sourceText !== normalizedSourceFor(raw) || semantic.compiled.moduleRuntimeContext) return null;
+    const graph = authority.graphAuthority;
+    const semantic = graph ? {
+      compiled: graph.compiled,
+      sourceText: graph.snapshot.graph.rootSource.normalizedSource,
+      sourceRevision: graph.snapshot.graph.rootSource.sourceRevision
+    } : authority.session.runtimeEvaluationSnapshot();
+    if (!semantic || semantic.sourceText !== normalizedSourceFor(raw) ||
+        (graph ? !graph.isCurrent() : !!semantic.compiled.moduleRuntimeContext)) return null;
     return { ...authority, document, documentKey: document.uri.toString(), documentVersion: document.version, raw, semantic };
   };
 
   const proofIsCurrent = (proof: Capture): boolean => {
     if (disposed || proof.document.version !== proof.documentVersion ||
         !vscode.workspace.textDocuments.includes(proof.document) || proof.document.getText() !== proof.raw) return false;
+    if (proof.graphAuthority) return proof.graphAuthority.isCurrent();
     const current = authorityFor(proof.document);
     return current?.host === proof.host && current.session === proof.session &&
-      current.rootGeneration === proof.rootGeneration && sameSemantic(proof.semantic, current.session.runtimeEvaluationSnapshot());
+      current.rootGeneration === proof.rootGeneration && !current.graphAuthority &&
+      sameSemantic(proof.semantic, current.session.runtimeEvaluationSnapshot());
   };
 
-  const start = (captured: Capture, selector: ScalarInspectionSelector | undefined, allowRustFallback: boolean): NonNullable<typeof flight> => {
+  const start = (
+    captured: Capture, selector: ScalarInspectionSelector | undefined,
+    allowRustFallback: boolean, waiter: () => boolean
+  ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
       isDocumentCurrent: (key, version) => key === captured.documentKey &&
         version === captured.documentVersion && proofIsCurrent(captured)
     });
-    // One owner and one canonical evaluation. A dismissed picker does not
-    // stop transport or invalidate equivalent requests waiting on this work.
-    const result = Promise.resolve().then(() => service.evaluateCurrent({
-      documentKey: captured.documentKey,
-      documentVersion: captured.documentVersion,
-      source: { sourceRevision: captured.semantic.sourceRevision, normalizedSource: captured.semantic.sourceText },
-      session: captured.session,
-      ...(allowRustFallback ? {} : { allowRustFallback: false }),
-      ...(selector ? { inspectionSelector: selector } : {})
-    })).catch(() => undefined).finally(() => {
+    const graph = captured.graphAuthority;
+    const run = async (): Promise<NuiRuntimeEvaluationSnapshot | undefined> => {
+      const requestCurrent = () => active.waiter() && proofIsCurrent(captured);
+      if (graph && (!requestCurrent() || !await graph.verifySaved(requestCurrent) || !requestCurrent())) return undefined;
+      const evaluated = await service.evaluateCurrent({
+        documentKey: captured.documentKey,
+        documentVersion: captured.documentVersion,
+        source: { sourceRevision: captured.semantic.sourceRevision, normalizedSource: captured.semantic.sourceText },
+        session: captured.session,
+        ...(graph ? { graphAuthority: graph } : {}),
+        ...(allowRustFallback ? {} : { allowRustFallback: false }),
+        ...(selector ? { inspectionSelector: selector } : {})
+      });
+      if (graph && (!evaluated || !requestCurrent() || !await graph.verifySaved(requestCurrent) || !requestCurrent())) return undefined;
+      return evaluated;
+    };
+    const result = (graph ? atGraphBoundary(run) : Promise.resolve().then(run)).catch(() => undefined).finally(() => {
       service.dispose();
       if (flight?.result === result) flight = undefined;
     });
-    flight = { captured, selector, allowRustFallback, result };
-    return flight;
+    const active = { captured, selector, allowRustFallback, waiter, result };
+    flight = active;
+    return active;
   };
 
   const command = vscode.commands.registerCommand(VSCODE_SHOW_EVALUATION_RESULT, async () => {
@@ -203,10 +237,19 @@ export const registerVscodeShowEvaluationResultFeature = ({
         if (selected === reason) return close();
         if (!ready?.has(selected) || selected.copy === undefined) return;
         accepting = true;
+        const captured = proof;
+        const current = () => selectionIsCurrent() && !!captured && proofIsCurrent(captured);
+        const graph = captured?.graphAuthority;
+        const copy = selected.copy;
+        if (graph) {
+          return atGraphBoundary(async () => {
+            if (!current() || !await graph.verifySaved(current) || !current()) return;
+            await vscode.env.clipboard.writeText(copy);
+          }).catch(() => undefined).finally(close);
+        }
         try {
-          if (!selectionIsCurrent() || !proof || !proofIsCurrent(proof)) return;
-          if (!selectionIsCurrent() || !proofIsCurrent(proof)) return;
-          return Promise.resolve(vscode.env.clipboard.writeText(selected.copy)).catch(() => undefined);
+          if (!current()) return;
+          return Promise.resolve(vscode.env.clipboard.writeText(copy)).catch(() => undefined);
         } catch {
           return;
         } finally {
@@ -228,21 +271,22 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const semantic = proof.semantic.compiled;
     const caret = { line, character };
     const declaration = queryDslEvaluationResult(semantic, caret);
-    const condition = declaration ? null : queryDslConditionEvaluationResult(semantic, caret);
-    const drawable = declaration || condition ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
-    const literal = declaration || condition || drawable ? null : queryDslDrawableNumericLiteralEvaluationResult(semantic, caret);
+    const graph = proof.graphAuthority;
+    const condition = declaration || graph ? null : queryDslConditionEvaluationResult(semantic, caret);
+    const drawable = declaration || condition || graph ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
+    const literal = declaration || condition || drawable || graph ? null : queryDslDrawableNumericLiteralEvaluationResult(semantic, caret);
     const scalarTarget = declaration ? { kind: "declaration" as const, value: declaration }
       : condition ? { kind: "condition" as const, value: condition }
       : drawable ? { kind: "drawableNumeric" as const, value: drawable }
       : literal ? { kind: "drawableNumericLiteral" as const, value: literal } : null;
-    const point = queryDslPointEvaluationResult(semantic, caret);
+    const point = graph ? null : queryDslPointEvaluationResult(semantic, caret);
     const chosen = point && scalarTarget
       ? preferDslPointEvaluationResult(point, scalarTarget.value.token, proof.semantic.sourceText.length)
       : point ? "point" : scalarTarget ? "scalar" : null;
     const target = chosen === "point" && point ? { kind: "point" as const, value: point }
       : chosen === "scalar" ? scalarTarget : null;
     if (!target) return setReason(text.unsupported);
-    const allowRustFallback = target.kind !== "point";
+    const allowRustFallback = !graph && target.kind !== "point";
     const selector = target.kind === "point" ? undefined : target.value.selector;
 
     while (flight && (!sameCapture(flight.captured, proof) ||
@@ -250,8 +294,14 @@ export const registerVscodeShowEvaluationResultFeature = ({
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     }
+    while (!flight && graphBoundary) {
+      await graphBoundary;
+      if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
+    }
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
-    const evaluated = await (flight ?? start(proof, selector, allowRustFallback)).result;
+    const active = flight ?? start(proof, selector, allowRustFallback, selectionIsCurrent);
+    active.waiter = selectionIsCurrent;
+    const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
     if (target.kind === "point") {

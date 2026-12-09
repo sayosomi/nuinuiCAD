@@ -274,7 +274,7 @@ const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
 
 const selectionForInitializer = (
   logicalText: string, initializer: DslSpan, root: TypedScalarExpression, local: number, proveDrawable?: DrawableProof,
-  staticDrawableOnly = false
+  staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
@@ -308,7 +308,7 @@ const selectionForInitializer = (
     if (visited.size >= maxInspectionNodes || visited.has(node) ||
         node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
     visited.add(node);
-    if (staticDrawableOnly && !isStaticDrawableNumericInspectionNode(node)) return null;
+    if (staticDrawableOnly && !isStaticDrawableNumericInspectionNode(node) || admitsNode && !admitsNode(node)) return null;
     const children = inspectionChildren(node, proveDrawable);
     if (!children || visited.size + stack.length + children.length > maxInspectionNodes) return null;
     for (const child of children) {
@@ -501,7 +501,18 @@ export const queryDslEvaluationResult = (
   caret: { line: number; character: number }
 ): DslEvaluationResultTarget | null => {
   const { statementMap, bindingAnalysis, bindingVersions, spans, statements } = compiled;
-  if (!statementMap || !bindingAnalysis || !bindingVersions || compiled.moduleRuntimeContext) return null;
+  if (!statementMap || !bindingAnalysis || !bindingVersions) return null;
+  const runtime = compiled.moduleRuntimeContext;
+  if (runtime) {
+    const { graph, rootDocumentId } = runtime;
+    const root = graph.rootSource;
+    if (!runtime.valid || !graph.valid || graph.dependencyFingerprints.size === 0 ||
+        rootDocumentId !== graph.rootDocumentId || root.documentId !== rootDocumentId ||
+        root.kind !== "root-current" || graph.nodes.get(rootDocumentId)?.artifact.source !== root ||
+        root.normalizedSource !== spans.sourceMap.source ||
+        root.sourceRevision !== spans.sourceMap.sourceRevision ||
+        root.sourceRevision !== statementMap.sourceRevision) return null;
+  }
   const site = locateCaret(compiled, caret);
   if (!site) return null;
   const { map, logical, offset, local, start, end } = site;
@@ -553,8 +564,18 @@ export const queryDslEvaluationResult = (
     const root = owner.version.initializer;
     const initializer = owner.statement.payloadSpans.initializer;
     if (!root || !initializer) return null;
+    const admitsGraphNode = (node: TypedScalarExpression): boolean => {
+      if (node.kind === "geometryProperty" || node.kind === "call" && node.args.some(arg => arg.kind !== "scalar")) {
+        return false;
+      }
+      if (node.kind !== "reference") return true;
+      const bindingId = node.bindingId;
+      const binding = typeof bindingId === "string" ? catalog.bindingsById.get(bindingId) : undefined;
+      return !!binding && plainDeclaration(binding.statementIndex)?.proof.bindingId === bindingId;
+    };
     const selected = selectionForInitializer(logical.logicalText, initializer, root, local,
-      owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined);
+      !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
+      false, runtime ? admitsGraphNode : undefined);
     if (!selected) return null;
     if (root.kind === "reference" && root.bindingId) {
       const binding = catalog.bindingsById.get(root.bindingId);

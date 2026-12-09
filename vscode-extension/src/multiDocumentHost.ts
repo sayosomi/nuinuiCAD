@@ -5,7 +5,9 @@ import {
 import type { StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { constants as fileFlags, realpathSync, type BigIntStats } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
+import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import * as path from "node:path";
 import { TextDecoder } from "node:util";
 import * as vscode from "vscode";
@@ -127,6 +129,14 @@ export type VscodeMultiDocumentDiagnosticSnapshot = {
   compiled: CompiledDslDocument | null;
   diagnostics: readonly VscodeMultiDocumentDiagnostic[];
   formalOutput?: VscodeMultiDocumentDiagnosticSnapshot;
+};
+
+export type VscodeGraphScalarEvaluationAuthority = {
+  snapshot: VscodeMultiDocumentDiagnosticSnapshot;
+  compiled: LastGoodDslDocument;
+  session: NonNullable<ReturnType<OpenDocumentAnalysisRegistry["peek"]>>;
+  isCurrent: () => boolean;
+  verifySaved: (requestIsCurrent: () => boolean) => Promise<boolean>;
 };
 
 export type VscodeMultiDocumentDiagnosticsState =
@@ -491,6 +501,54 @@ export const canonicalVscodeDocumentId = (uri: vscode.Uri): DocumentId =>
 const fingerprintFor = (bytes: Uint8Array): ReturnType<typeof savedSourceFingerprintFromHost> =>
   savedSourceFingerprintFromHost(`sha256:${createHash("sha256").update(bytes).digest("hex")}`);
 
+const maxScalarInspectionDependencies = 64;
+const maxScalarInspectionEdges = 256;
+const maxScalarInspectionFileBytes = 1024 * 1024;
+const maxScalarInspectionTotalBytes = 8 * maxScalarInspectionFileBytes;
+const maxScalarInspectionFileReads = 16;
+
+const sameRegularFile = (a: BigIntStats, b: BigIntStats): boolean =>
+  a.isFile() && b.isFile() && a.dev === b.dev && a.ino === b.ino &&
+  a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+
+const readBoundedInspectionFile = async (
+  filePath: string, budget: number, isCurrent: () => boolean, openFile: typeof open
+): Promise<Buffer | null> => {
+  if (!isCurrent() || budget < 1 || !Number.isInteger(fileFlags.O_NONBLOCK) ||
+      fileFlags.O_NONBLOCK <= 0 || !Number.isInteger(fileFlags.O_NOFOLLOW) ||
+      fileFlags.O_NOFOLLOW <= 0) return null;
+  const canonicalBefore = await realpath(filePath);
+  if (!isCurrent()) return null;
+  const before = await stat(canonicalBefore, { bigint: true });
+  if (!isCurrent() || !before.isFile() || before.size >= BigInt(budget)) return null;
+  const handle = await openFile(canonicalBefore, fileFlags.O_RDONLY | fileFlags.O_NONBLOCK | fileFlags.O_NOFOLLOW);
+  try {
+    if (!isCurrent()) return null;
+    const opened = await handle.stat({ bigint: true });
+    if (!isCurrent() || !sameRegularFile(before, opened)) return null;
+    const buffer = Buffer.allocUnsafe(budget);
+    let length = 0;
+    for (let count = 0; count < maxScalarInspectionFileReads && length < budget; count++) {
+      if (!isCurrent()) return null;
+      const { bytesRead } = await handle.read(buffer, length, budget - length, length);
+      if (!isCurrent()) return null;
+      if (bytesRead !== 0) {
+        length += bytesRead;
+        continue;
+      }
+      if (BigInt(length) !== opened.size ||
+          !sameRegularFile(opened, await handle.stat({ bigint: true })) || !isCurrent()) return null;
+      const canonicalAfter = await realpath(filePath);
+      if (!isCurrent() || canonicalBefore !== canonicalAfter ||
+          !sameRegularFile(opened, await stat(canonicalAfter, { bigint: true })) || !isCurrent()) return null;
+      return buffer.subarray(0, length);
+    }
+    return null; // The read budget must leave room to prove EOF.
+  } finally {
+    await handle.close();
+  }
+};
+
 const fileNotFound = (error: unknown): boolean => {
   if (error instanceof vscode.FileSystemError && error.code === "FileNotFound") return true;
   if (typeof error !== "object" || error === null) return false;
@@ -761,6 +819,71 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       owner: "local",
       documentVersion: state.documentVersion,
       rootGeneration: state.rootGeneration
+    };
+  }
+
+  private readonly openScalarInspectionFile = open;
+
+  /** Capture an exact active root without requesting a graph build or a saved-file read. */
+  captureGraphScalarEvaluation(document: vscode.TextDocument): VscodeGraphScalarEvaluationAuthority | null {
+    const diagnostic = this.diagnosticsStateFor(document);
+    if (diagnostic.status !== "current" || diagnostic.owner !== "multi-document") return null;
+    const { snapshot } = diagnostic;
+    const { graph, compiled } = snapshot;
+    const { rootSource } = graph;
+    const state = this.rootByDocumentId.get(graph.rootDocumentId);
+    const session = this.openDocumentAnalysis.peek(document);
+    if (!session || !state || !compiled || !isLastGoodDslDocument(compiled) ||
+        !graph.valid || rootSource.kind !== "root-current" || rootSource.documentId !== graph.rootDocumentId ||
+        compiled.moduleRuntimeContext?.graph !== graph || !compiled.moduleRuntimeContext.valid ||
+        compiled.moduleRuntimeContext.rootDocumentId !== graph.rootDocumentId ||
+        compiled.statementMap.sourceRevision !== rootSource.sourceRevision ||
+        graph.dependencyFingerprints.size === 0 ||
+        graph.dependencyFingerprints.size > maxScalarInspectionDependencies ||
+        graph.nodes.size !== graph.dependencyFingerprints.size + 1 ||
+        graph.edges.length > maxScalarInspectionEdges) return null;
+    const observationsAreCurrent = this.captureStaleReferenceObservations(graph);
+    const isCurrent = (): boolean => {
+      const current = this.diagnosticsStateFor(document);
+      return current.status === "current" && current.owner === "multi-document" &&
+        current.snapshot === snapshot && state.diagnostics === snapshot && state.graph === graph &&
+        state.compiled === compiled && state.rootGeneration === snapshot.rootGeneration &&
+        state.graphRevision === snapshot.graphRevision && this.openDocumentAnalysis.peek(document) === session &&
+        this.settledRootIsCurrent(document, state) && observationsAreCurrent();
+    };
+    if (!isCurrent()) return null;
+    return {
+      snapshot, compiled, session, isCurrent,
+      verifySaved: async (requestIsCurrent) => {
+        const current = () => requestIsCurrent() && isCurrent();
+        if (!current()) return false;
+        let remaining = maxScalarInspectionTotalBytes;
+        try {
+          for (const [id, fingerprint] of graph.dependencyFingerprints) {
+            if (!current()) return false;
+            const saved = graph.nodes.get(id)?.artifact.source;
+            const uri = vscode.Uri.parse(String(id));
+            if (saved?.kind !== "dependency-saved" || saved.documentId !== id ||
+                saved.savedSourceFingerprint !== fingerprint || !supportedUri(uri)) return false;
+            const budget = Math.min(maxScalarInspectionFileBytes, remaining);
+            const bytes = await readBoundedInspectionFile(uri.fsPath, budget, current, this.openScalarInspectionFile);
+            if (!current() || !bytes || fingerprintFor(bytes) !== fingerprint ||
+                normalizedSourceFor(utf8Decoder.decode(bytes)) !== saved.normalizedSource) return false;
+            remaining -= bytes.length + 1; // Charge space for the EOF sentinel, even on an empty file.
+          }
+          for (const edge of graph.edges) {
+            if (!current() || edge.status !== "resolved" || !edge.targetDocumentId ||
+                !graph.dependencyFingerprints.has(edge.targetDocumentId)) return false;
+            const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
+            if (!uri || !supportedUri(uri)) return false;
+            const canonicalTarget = vscode.Uri.file(await realpath(uri.fsPath)).toString();
+            if (!current() || canonicalTarget !== String(edge.targetDocumentId)) return false;
+          }
+          return current();
+        } catch {
+          return false;
+        }
+      }
     };
   }
 
