@@ -98,6 +98,25 @@ export type CanvasCanonicalDocumentSnapshot = {
   docText: string;
 };
 
+/** Render-only correlation for a successfully posted geometry release. */
+export type CanvasDragReleaseReceipt = {
+  operationId: number | null;
+  sourceText: string;
+  sourceRevision: number;
+  documentEpoch: number;
+};
+
+export const canvasDragReleaseReceipt = (result: unknown): CanvasDragReleaseReceipt | null => {
+  if (typeof result !== "object" || !result || !("releaseReceipt" in result)) return null;
+  const receipt = result.releaseReceipt;
+  if (typeof receipt !== "object" || !receipt ||
+      !("operationId" in receipt) || (receipt.operationId !== null && typeof receipt.operationId !== "number") ||
+      !("sourceText" in receipt) || typeof receipt.sourceText !== "string" ||
+      !("sourceRevision" in receipt) || typeof receipt.sourceRevision !== "number" ||
+      !("documentEpoch" in receipt) || typeof receipt.documentEpoch !== "number") return null;
+  return receipt as CanvasDragReleaseReceipt;
+};
+
 export type CanvasHostAdapter = {
   /** Exact presentation compiler snapshot for source-owned editing helpers. */
   compiledDocument?: CompiledDslDocument;

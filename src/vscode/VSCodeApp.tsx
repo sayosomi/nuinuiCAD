@@ -22,7 +22,7 @@ import {
 } from "../state/cadDocumentStore";
 import { canvasSelectionContainsReadOnly, canvasSelectionMemberCount, MAX_CANVAS_ZOOM, useCadUiStore } from "../state/cadUiStore";
 import { VSCodeDrawingCanvas } from "./VSCodeDrawingCanvas";
-import type { VSCodeDrawingCanvasHandle } from "./VSCodeDrawingCanvas";
+import type { CanvasDragReleaseHostStatus, VSCodeDrawingCanvasHandle } from "./VSCodeDrawingCanvas";
 import { dispatchCommand } from "../commands/commands";
 import { VSCodeBenchmarkCaptureRunner } from "./VSCodeBenchmarkCaptureRunner";
 import { VscodeRustTransport } from "./vscodeRustTransport";
@@ -359,6 +359,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const pendingCanvasSelectionRestoreRef = useRef<PendingCanvasSelectionRestore | null>(null);
   const pendingCoordinatePointConversionSelectionRef = useRef<PendingCoordinatePointConversionSelection | null>(null);
   const pendingCanvasSourceCommitRef = useRef<PendingCanvasSourceCommit | null>(null);
+  const [canvasDragReleaseHostStatus, setCanvasDragReleaseHostStatus] = useState<CanvasDragReleaseHostStatus | null>(null);
   const lastCanvasSourceHistoryCommitRef = useRef<{
     documentVersion: number;
     normalizedSource: string;
@@ -1128,11 +1129,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     operationId?: number,
     coordinatePointConversionRequestId?: number,
     sourceTextOverride?: string,
-    graphAuthority?: VscodeCanvasGraphCommitAuthority
+    graphAuthority?: VscodeCanvasGraphCommitAuthority,
+    trackGeometryRelease = false
   ) => {
-    if (benchmarkConfig) return;
+    if (benchmarkConfig) return false;
     const expectedDocumentVersion = latestHostDocumentVersionRef.current;
-    if (expectedDocumentVersion === null || currentGraphIsEvaluationOnly(expectedDocumentVersion)) return;
+    if (expectedDocumentVersion === null || currentGraphIsEvaluationOnly(expectedDocumentVersion)) return false;
     const sourceText = sourceTextOverride ?? useCadDocumentStore.getState().sourceText;
     const sourceUpdate = useCadDocumentStore.getState().sourceUpdate;
     const mutationKind = sourceUpdate.kind === "model-patch"
@@ -1150,6 +1152,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       accepted: operationId === undefined,
       authoritativeDocumentVersion: null
     };
+    setCanvasDragReleaseHostStatus(trackGeometryRelease && operationId !== undefined
+      ? {
+          operationId, expectedDocumentVersion, authoritativeDocumentVersion: null, acknowledgedDocumentVersion: null,
+          sourceText, sourceRevision: useCadDocumentStore.getState().currentSourceRevision,
+          documentEpoch: canvasDocumentEpochRef.current
+        }
+      : null);
     api.postMessage({
       type: "canvasCommit",
       sourceText,
@@ -1170,6 +1179,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       ...(coordinatePointConversionRequestId === undefined ? {} : { coordinatePointConversionRequestId }),
       ...(sourceUpdate.kind === "model-patch" ? { splices: sourceUpdate.splices } : {})
     });
+    return true;
   }, [api, benchmarkConfig, currentGraphIsEvaluationOnly]);
 
   const currentHostSourceAuthorityFor = useCallback((expectedDocumentVersion: number) => {
@@ -2050,6 +2060,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         pending.previousSourceText === pending.expectedSourceText
       ) return false;
       pending.authoritativeDocumentVersion = message.documentVersion;
+      setCanvasDragReleaseHostStatus(current => {
+        if (!current || current.operationId !== pending.operationId) return current;
+        if (current.acknowledgedDocumentVersion !== null && current.acknowledgedDocumentVersion !== message.documentVersion) return null;
+        return { ...current, authoritativeDocumentVersion: message.documentVersion };
+      });
       completePendingCanvasSourceCommit();
       return true;
     };
@@ -2061,6 +2076,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       if (!pending || pending.operationId !== message.operationId) return;
       if (message.status === "rejected") {
         pendingCanvasSourceCommitRef.current = null;
+        setCanvasDragReleaseHostStatus(current => current?.operationId === message.operationId ? null : current);
         useCadUiStore.getState().setCommandErrorMessage(staleSourceAnchorError);
         return;
       }
@@ -2077,6 +2093,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       ) {
         pending.authoritativeDocumentVersion = message.documentVersion;
       }
+      setCanvasDragReleaseHostStatus(current => {
+        if (!current || current.operationId !== message.operationId) return current;
+        if (pending.authoritativeDocumentVersion !== null && pending.authoritativeDocumentVersion !== message.documentVersion) return null;
+        return {
+          ...current, acknowledgedDocumentVersion: message.documentVersion,
+          authoritativeDocumentVersion: pending.authoritativeDocumentVersion
+        };
+      });
       completePendingCanvasSourceCommit();
     };
 
@@ -3274,6 +3298,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           sourceRevision: replacedSourceRevision
         });
         pendingCanvasSourceCommitRef.current = null;
+        setCanvasDragReleaseHostStatus(null);
         lastCanvasSourceHistoryCommitRef.current = null;
         invalidateCanvasHistory();
         recordCanvasOpenWebviewPhase("documentReadyAcknowledgementDispatched", {
@@ -3634,6 +3659,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         evaluateReferencePickCandidate={evaluateReferencePickCandidate}
         currentCoordinatePointConversionAuthorityFor={currentReferencePickAuthorityFor}
         postCanvasCommit={postCanvasCommit}
+        canvasDragReleaseHostStatus={canvasDragReleaseHostStatus}
+        postTrackedGeometryRelease={(sourceText, operationId, graphAuthority) =>
+          postCanvasCommit(operationId, undefined, sourceText, graphAuthority, true)}
         postCanonicalSourceText={(sourceText, operationId, graphAuthority) => {
           if (benchmarkConfig) return;
           postCanvasCommit(operationId, undefined, sourceText, graphAuthority);

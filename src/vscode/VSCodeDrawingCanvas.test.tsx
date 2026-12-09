@@ -1,5 +1,5 @@
 import { issue1705HandleOracle } from "../../test/fixtures/evaluation/issue1705HandleOracle";
-import { createRef, type ComponentProps, type ReactElement } from "react";
+import { createRef, useState, type ComponentProps, type ReactElement } from "react";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
@@ -3030,6 +3030,148 @@ describe("Canvas drag frame continuity", () => {
     expect(useCadDocumentStore.getState().previewElements).toBeNull();
   });
 
+  it.each(["coordinate", "offset", "handle", "end handle", "snapped Shift point"] as const)("#2227 keeps the released %s in every draw until its formal frame", (kind) => {
+    const drawing = useRealCanvas();
+    const handleDrag = kind === "handle" || kind === "end handle";
+    const snappedShift = kind === "snapped Shift point";
+    const source = kind === "offset" ? dragSource.replace(
+      "point A = coordinate(x: 0, y: 0)",
+      "point Base = coordinate(x: -30, y: 0)\npoint A = offset(from: Base, dx: 30, dy: 0)"
+    ) : dragSource;
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const original = useCadDocumentStore.getState();
+    const evaluated = evaluateElements(original.elements);
+    expect(evaluated.errors).toEqual([]);
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const postCanonicalSourceText = vi.fn();
+    const props = { canvasFocusRef, postCanonicalSourceText, currentReferencePickAuthorityFor: () => null,
+      ...(snappedShift ? { canvasGridSettings: { ...DEFAULT_CANVAS_GRID_SETTINGS, snapEnabled: true, spacingMm: 10 } } : {})
+    };
+    const view = render(<VSCodeDrawingCanvas {...props} evaluation={evaluated}
+      evaluationState={makeEvaluationState(evaluated, original.compiledDocumentRevision, { status: "ready" })} />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    if (handleDrag) {
+      const bend = original.elements.find(element => element.name === "Bend")!;
+      act(() => useCadUiStore.getState().setSelectedElementId(bend.id));
+    }
+    const calls = handleDrag ? drawing.bezierCurveTo : drawing.arc;
+    const x0 = kind === "handle" ? 275 : kind === "end handle" ? 330 : 250;
+    const controlIndex = kind === "end handle" ? 2 : 0;
+    const pos = () => calls.mock.calls.map(call => [
+      Number(call[controlIndex].toFixed(3)), Number(call[controlIndex + 1].toFixed(3))
+    ]);
+    const releaseDelta = snappedShift ? 20 : 22;
+    expect(pos()).toContainEqual([x0, 200]);
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: x0, clientY: 200, pointerId: 1 });
+    calls.mockClear();
+    if (snappedShift) fireEvent.keyDown(viewport, { key: "Shift", shiftKey: true });
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: x0 + 15, clientY: 200, pointerId: 1, shiftKey: snappedShift });
+    expect(pos()).toContainEqual([x0 + (snappedShift ? 20 : 15), 200]);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+
+    calls.mockClear();
+    fireEvent.pointerUp(viewport, {
+      buttons: 0, clientX: x0 + 22, clientY: snappedShift ? 190 : 200, pointerId: 1, shiftKey: snappedShift
+    });
+    const release = pos();
+    const committed = useCadDocumentStore.getState();
+    expect(postCanonicalSourceText).toHaveBeenCalledExactlyOnceWith(committed.sourceText);
+    if (kind === "offset") {
+      expect(committed.sourceText).toMatch(/point A = offset\(\s*from: Base,\s*dx: 52,\s*dy: 0,?\s*\)/);
+    }
+    const pending = emptyEvaluationResult([]);
+    calls.mockClear();
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluation={pending}
+      evaluationState={makeEvaluationState(pending, committed.compiledDocumentRevision)} />);
+    const beforeEvaluation = pos();
+
+    const completed = evaluateElements(committed.elements);
+    calls.mockClear();
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluation={completed}
+      evaluationState={makeEvaluationState(completed, committed.compiledDocumentRevision, { status: "ready" })} />);
+    const formal = pos();
+    expect(formal).toContainEqual([x0 + releaseDelta, 200]);
+    expect({ release, beforeEvaluation }, JSON.stringify({ kind, release, beforeEvaluation, formal })).toEqual({
+      release: expect.not.arrayContaining([[x0, 200]]),
+      beforeEvaluation: expect.not.arrayContaining([[x0, 200]])
+    });
+    expect([...release, ...beforeEvaluation]).toContainEqual([x0 + releaseDelta, 200]);
+  });
+
+  it.each(["accepted", "rejected"] as const)("#2227 keeps the provisional target render-only until an exact Host outcome (%s)", (outcome) => {
+    const drawing = useRealCanvas();
+    const source = dragSource;
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const original = useCadDocumentStore.getState();
+    const baseEvaluation = evaluateElements(original.elements);
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const observedDraw = vi.fn();
+    const post = vi.fn();
+    type HostStatus = NonNullable<ComponentProps<typeof VSCodeDrawingCanvas>["canvasDragReleaseHostStatus"]>;
+    let publish!: (status: HostStatus | null) => void;
+    let receipt!: HostStatus;
+    const Harness = ({ evaluation, revision, version }: { evaluation: typeof baseEvaluation; revision: number; version: number }) => {
+      const [status, setStatus] = useState<HostStatus | null>(null);
+      publish = setStatus;
+      return <VSCodeDrawingCanvas
+        canvasFocusRef={canvasFocusRef}
+        currentReferencePickAuthorityFor={() => null}
+        evaluation={evaluation}
+        evaluationState={makeEvaluationState(evaluation, revision, { status: "ready" })}
+        documentVersion={version}
+        suppressUnverifiedGeometry={status !== null && status.authoritativeDocumentVersion === null}
+        postCanonicalSourceText={post}
+        onProductionDrawCompleted={observedDraw}
+        canvasDragReleaseHostStatus={status}
+        postTrackedGeometryRelease={(sourceText, operationId) => {
+          const doc = useCadDocumentStore.getState();
+          receipt = {
+            operationId, expectedDocumentVersion: version, authoritativeDocumentVersion: null,
+            acknowledgedDocumentVersion: null, sourceText, sourceRevision: doc.currentSourceRevision,
+            documentEpoch: 0
+          };
+          setStatus(receipt);
+          return true;
+        }}
+      />;
+    };
+    const view = render(<Harness evaluation={baseEvaluation} revision={original.compiledDocumentRevision} version={10} />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 250, clientY: 200, pointerId: 1 });
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 265, clientY: 200, pointerId: 1 });
+    observedDraw.mockClear();
+    fireEvent.pointerUp(viewport, { buttons: 0, clientX: 272, clientY: 200, pointerId: 1 });
+    const committed = useCadDocumentStore.getState();
+    expect(post).not.toHaveBeenCalled();
+    expect(receipt.sourceText).toBe(committed.sourceText);
+    expect(observedDraw).toHaveBeenLastCalledWith(expect.objectContaining({ isProjectedDraw: true, isCurrentDraw: false }));
+    const formal = evaluateElements(committed.elements);
+    observedDraw.mockClear();
+    view.rerender(<Harness evaluation={formal} revision={committed.compiledDocumentRevision} version={10} />);
+    expect(observedDraw).toHaveBeenLastCalledWith(expect.objectContaining({ isProjectedDraw: true, isCurrentDraw: false }));
+
+    drawing.arc.mockClear();
+    if (outcome === "rejected") {
+      act(() => {
+        publish(null);
+        useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+      });
+      const restored = useCadDocumentStore.getState();
+      view.rerender(<Harness evaluation={evaluateElements(restored.elements)} revision={restored.compiledDocumentRevision} version={10} />);
+      expect(drawing.arc.mock.calls.some(([x, y]) => x === 250 && y === 200)).toBe(true);
+      expect(observedDraw).toHaveBeenLastCalledWith(expect.objectContaining({ isProjectedDraw: false }));
+    } else {
+      act(() => publish({ ...receipt, acknowledgedDocumentVersion: 11 }));
+      expect(observedDraw).toHaveBeenLastCalledWith(expect.objectContaining({ isProjectedDraw: true }));
+      act(() => publish({ ...receipt, acknowledgedDocumentVersion: 11, authoritativeDocumentVersion: 11 }));
+      view.rerender(<Harness evaluation={formal} revision={committed.compiledDocumentRevision} version={11} />);
+      expect(drawing.arc.mock.calls.some(([x, y]) => x === 272 && y === 200)).toBe(true);
+      expect(drawing.arc.mock.calls.some(([x, y]) => x === 250 && y === 200)).toBe(false);
+      expect(observedDraw).toHaveBeenLastCalledWith(expect.objectContaining({ isProjectedDraw: false, isCurrentDraw: true }));
+    }
+  });
+
   it("retains the previous root-only drawing after a committed point drag", () => {
     const drawing = useRealCanvas();
     const source = [
@@ -3082,6 +3224,76 @@ describe("Canvas drag frame continuity", () => {
     expect(drawing.arc.mock.calls.some(([x, y]) => x === 265 && y === 200)).toBe(true);
   });
 
+  it("#2227 keeps a released Bezier control while an actual imported Module graph is replaced", async () => {
+    const drawing = useRealCanvas();
+    const dependency = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+    const source = dependency.source + "\n" + dragSource.split("\n").slice(2).join("\n");
+    const rootId = documentIdFromHost(dependency.runtimePresentation.rootDocumentId);
+    const libraryId = documentIdFromHost("file:///workspace/module_test_lib.nui");
+    const createGraph = async (normalizedSource: string, revision: number) => {
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootId, normalizedSource, sourceRevision: revision },
+        declarationContributors: [moduleDeclarationContributor],
+        loader: { loadSavedDependency: async () => ({
+          status: "loaded",
+          snapshot: {
+            kind: "dependency-saved", documentId: libraryId, normalizedSource: dependency.librarySource,
+            savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:fixture-2227")
+          }
+        }) }
+      });
+      expect(graph.valid).toBe(true);
+      const moduleRuntimeContext = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+      const root = graph.nodes.get(rootId)!;
+      const compiled = compileDslDocument(normalizedSource, {
+        preparsed: root.artifact.parsed, assignedStatementIds: root.artifact.statementIdByStatementIndex,
+        sourceRevision: revision, moduleRuntimeContext
+      });
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const projected = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: revision });
+      if (!projected) throw new Error("Expected valid imported runtime");
+      return canvasRuntimePresentationFor(projected);
+    };
+    const graph = await createGraph(source, 41);
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const evaluation = evaluateElements(graph.elements);
+    expect(evaluation.errors).toEqual([]);
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const postCanonicalSourceText = vi.fn();
+    const props = { canvasFocusRef, postCanonicalSourceText, currentReferencePickAuthorityFor: () => null,
+      hostRootDocumentId: graph.rootDocumentId };
+    const view = render(<VSCodeDrawingCanvas {...props} evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation, graph.graphRevision, { status: "ready" })}
+      multiDocumentRuntimePresentation={graph} />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    const bend = graph.elements.find(e => e.name === "Bend")!;
+    act(() => { expect(mocks.hostAdapter!.selectElement(bend.id, "replace")).toBe(true); });
+    expect(viewport.querySelector(".overlay-bezier-handle-point")).toHaveAttribute("cx", "275");
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 1 });
+    expect(viewport).toHaveClass("is-bezier-handle-dragging");
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 290, clientY: 200, pointerId: 1 });
+    drawing.bezierCurveTo.mockClear();
+    fireEvent.pointerUp(viewport, { buttons: 0, clientX: 297, clientY: 200, pointerId: 1 });
+    expect(postCanonicalSourceText, JSON.stringify({ error: useCadUiStore.getState().commandErrorMessage, source: useCadDocumentStore.getState().sourceText })).toHaveBeenCalledTimes(1);
+    expect(drawing.bezierCurveTo.mock.calls.some(([x, y]) => x === 297 && y === 200)).toBe(true);
+    expect(drawing.bezierCurveTo.mock.calls.some(([x, y]) => x === 275 && y === 200)).toBe(false);
+
+    const pending = emptyEvaluationResult([]);
+    drawing.bezierCurveTo.mockClear();
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluation={pending} awaitingHostGraph
+      evaluationState={makeEvaluationState(pending, useCadDocumentStore.getState().compiledDocumentRevision)} />);
+    expect(drawing.bezierCurveTo.mock.calls.some(([x, y]) => x === 275 && y === 200)).toBe(false);
+
+    const completed = await createGraph(useCadDocumentStore.getState().sourceText, 42);
+    const formal = evaluateElements(completed.elements);
+    expect(formal.errors).toEqual([]);
+    drawing.bezierCurveTo.mockClear();
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluation={formal}
+      evaluationState={makeEvaluationState(formal, completed.graphRevision, { status: "ready" })}
+      multiDocumentRuntimePresentation={completed} />);
+    expect(drawing.bezierCurveTo.mock.calls.some(([x, y]) => x === 297 && y === 200)).toBe(true);
+  });
+
   it("draws the previous imported-Module frame while the next graph evaluation is pending after release", async () => {
     const drawing = useRealCanvas();
     const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
@@ -3132,6 +3344,8 @@ describe("Canvas drag frame continuity", () => {
       awaitingHostGraph
     />);
     expect(drawing.arc.mock.calls.some(([x, y]) => x === 300 && y === 200)).toBe(true);
+    expect(drawing.arc.mock.calls.some(([x, y]) => x === 265 && y === 200)).toBe(true);
+    expect(drawing.arc.mock.calls.some(([x, y]) => x === 250 && y === 200)).toBe(false);
     const imported = graph.elements.find((element) => element.name === "Imported");
     expect(imported).toBeDefined();
     expect(mocks.hostAdapter?.selectElement(imported!.id, "replace")).toBe(false);

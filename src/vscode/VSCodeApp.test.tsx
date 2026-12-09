@@ -1,3 +1,4 @@
+import type { CanvasDragReleaseHostStatus } from "./VSCodeDrawingCanvas";
 import type { CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import type { VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
 import type { VscodeCanvasImageResources } from "./protocol";
@@ -67,6 +68,8 @@ const drawingCanvasProps = vi.hoisted(() => ({
   imageResources: {} as VscodeCanvasImageResources,
   postCanvasCommit: null as ((operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postCanonicalSourceText: null as ((sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
+  postTrackedGeometryRelease: null as ((sourceText: string, operationId: number) => boolean) | null,
+  canvasDragReleaseHostStatus: null as CanvasDragReleaseHostStatus | null,
   postCoordinatePointCreationClick: null as ((pointer: { x: number; y: number }) => void) | null,
   evaluateReferencePickCandidate: null as ((compiled: unknown) => Promise<EvaluationResult>) | null,
   onFinishCoordinatePointCreation: null as (() => void) | null,
@@ -176,6 +179,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     canvasFocusRef: RefObject<HTMLDivElement | null>;
     postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
     postCanonicalSourceText: (sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
+    postTrackedGeometryRelease: (sourceText: string, operationId: number) => boolean;
+    canvasDragReleaseHostStatus: CanvasDragReleaseHostStatus | null;
     currentReferencePickAuthorityFor: VscodeReferencePickAuthorityFor;
     multiDocumentRuntimePresentation?: VscodeMultiDocumentCanvasRuntimePresentation | null;
     hostRootDocumentId: string | null;
@@ -201,6 +206,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     canvasFocusRef,
     postCanvasCommit,
     postCanonicalSourceText,
+    postTrackedGeometryRelease,
+    canvasDragReleaseHostStatus,
     currentReferencePickAuthorityFor,
     multiDocumentRuntimePresentation,
     hostRootDocumentId,
@@ -232,6 +239,8 @@ vi.mock("./VSCodeDrawingCanvas", async () => {
     drawingCanvasProps.imageResources = imageResources ?? {};
     drawingCanvasProps.postCanvasCommit = postCanvasCommit;
     drawingCanvasProps.postCanonicalSourceText = postCanonicalSourceText;
+    drawingCanvasProps.postTrackedGeometryRelease = postTrackedGeometryRelease;
+    drawingCanvasProps.canvasDragReleaseHostStatus = canvasDragReleaseHostStatus;
     drawingCanvasProps.currentReferencePickAuthorityFor = currentReferencePickAuthorityFor;
     drawingCanvasProps.multiDocumentRuntimePresentation = multiDocumentRuntimePresentation ?? null;
     drawingCanvasProps.hostRootDocumentId = hostRootDocumentId;
@@ -6209,3 +6218,60 @@ it("supplies the open Host root across a graph gap and rejects a superseded publ
   expect(drawingCanvasProps.hostRootDocumentId).toBeNull();
   view.unmount();
 });
+
+it.each(["ack-first", "source-first", "reject", "unrelated-source", "wrong-ack-version"] as const)(
+  "#2227 keeps native source, exact operation ack and rejection independent (%s)", async (order) => {
+    const source = "nui 1\npoint P = coordinate(x: 0, y: 0)";
+    const updated = source.replace("x: 0", "x: 22");
+    const api = { postMessage: vi.fn() };
+    const send = async (data: unknown) => {
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    render(<VSCodeAppForTest api={api} />);
+    await send({ type: "replaceTextDocument", sourceText: source, documentVersion: 10 });
+    act(() => {
+      useCadDocumentStore.getState().commitText(updated, "command");
+      expect(drawingCanvasProps.postTrackedGeometryRelease!(updated, -21)).toBe(true);
+    });
+    expect(api.postMessage.mock.calls.filter(([m]) => m?.type === "canvasCommit")).toEqual([[expect.objectContaining({
+      operationId: -21, expectedDocumentVersion: 10, sourceText: updated
+    })]]);
+    const status = () => drawingCanvasProps.canvasDragReleaseHostStatus;
+    expect(status()).toMatchObject({ operationId: -21, authoritativeDocumentVersion: null, acknowledgedDocumentVersion: null });
+    const ack = { type: "canvasCommitResult", operationId: -21, status: "accepted", documentVersion: 11 };
+    const sourceObserved = { type: "commitText", sourceText: updated, reason: "edit", documentVersion: 11 };
+    await send({ ...ack, operationId: -20, status: "rejected" });
+    expect(status()?.operationId).toBe(-21);
+    if (order === "reject") {
+      await send({ ...ack, status: "rejected", documentVersion: 10 });
+      expect(status()).toBeNull();
+      await send(ack);
+      expect(status()).toBeNull();
+      return;
+    }
+    if (order === "unrelated-source") {
+      const replacement = source.replace("x: 0", "x: 9");
+      await send({ type: "replaceTextDocument", sourceText: replacement, documentVersion: 11 });
+      expect(status()).toBeNull();
+      await send(ack);
+      expect(status()).toBeNull();
+      return;
+    }
+    if (order === "wrong-ack-version") {
+      await send({ ...ack, documentVersion: 12 });
+      await send(sourceObserved);
+      expect(status()).toBeNull();
+      return;
+    }
+    if (order === "ack-first") {
+      await send(ack);
+      expect(status()).toMatchObject({ operationId: -21, authoritativeDocumentVersion: null, acknowledgedDocumentVersion: 11 });
+      await send(sourceObserved);
+    } else {
+      await send(sourceObserved);
+      expect(status()).toMatchObject({ operationId: -21, authoritativeDocumentVersion: 11, acknowledgedDocumentVersion: null });
+      await send(ack);
+    }
+    expect(status()).toMatchObject({ operationId: -21, authoritativeDocumentVersion: 11, acknowledgedDocumentVersion: 11 });
+  }
+);

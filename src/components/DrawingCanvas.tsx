@@ -114,6 +114,7 @@ import {
 import { notifyProductionDrawCompleted } from "../performance/benchmarkFrameObserver";
 import { useNativePointerBoundaryFallback } from "./nativePointerBoundaryFallback";
 import { dispatchCommand } from "../commands/commands";
+import { canvasDragReleaseReceipt, type CanvasDragReleaseReceipt } from "./canvasHostAdapter";
 import type { CanvasPickKeyboardCommandId } from "./canvasHostAdapter";
 import {
   DEFAULT_CANVAS_GRID_SETTINGS,
@@ -138,6 +139,7 @@ type DrawingCanvasProps = {
   suppressEvaluationCountOverlay?: boolean;
   renderDragProjection?: boolean;
   cancelHostDragPreview?: () => void;
+  canRenderReleasedDrag?: (receipt: CanvasDragReleaseReceipt) => boolean;
   retainedImageSourceUrl?: CanvasHostAdapter["resolveImageSourceUrl"];
 };
 
@@ -199,7 +201,9 @@ type BezierHandleDragState = DragBase & {
   zoom: number;
 };
 
-type VisualDragAction = CanvasPointDragAction | (CanvasBezierHandleDragAction & { labelPreview?: BezierLabelPreview });
+type VisualBezierDragAction = CanvasBezierHandleDragAction & { labelPreview?: BezierLabelPreview };
+type VisualDragAction = CanvasPointDragAction | VisualBezierDragAction;
+const isVisualBezierDrag = (action: VisualDragAction): action is VisualBezierDragAction => "bezierHandleRole" in action;
 
 type CanvasOverlapSessionState = CanvasOverlapCandidateSession & {
   generatedVisibilityTokens?: ReadonlyMap<ElementId, object>;
@@ -512,6 +516,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   retainedErrorGeometry,
   renderDragProjection = false,
   cancelHostDragPreview,
+  canRenderReleasedDrag,
   retainedImageSourceUrl
 }, ref) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -521,7 +526,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const applyPendingSpacePickRef = useRef<() => void>(() => undefined);
   const pointDragRef = useRef<PointDragState | null>(null);
   const bezierHandleDragRef = useRef<BezierHandleDragState | null>(null);
-  const [visualDragAction, setVisualDragAction] = useState<VisualDragAction | null>(null);
+  const [activeVisualDrag, setVisualDragAction] = useState<VisualDragAction | null>(null);
+  const [releasedDrag, setReleasedDrag] = useState<{
+    action: VisualDragAction; receipt: CanvasDragReleaseReceipt;
+  } | null>(null);
   const coordinatePointCreationGestureRef = useRef<CoordinatePointCreationGesture | null>(null);
   const pendingEditorFocusRef = useRef<{ pointerId: number } | null>(null);
   const [reactHandledPointerEvents] = useState(() => new WeakSet<Event>());
@@ -890,17 +898,24 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     visibleElementIds,
     viewportSize
   ]);
+  const releaseVisible = Boolean(releasedDrag && !canvasModalMode &&
+    releasedDrag.action.baseEvaluation === evaluation && canRenderReleasedDrag?.(releasedDrag.receipt));
+  const visualDragAction = activeVisualDrag ?? (releaseVisible ? releasedDrag?.action ?? null : null);
+  useLayoutEffect(() => {
+    if (releasedDrag && !releaseVisible) setReleasedDrag(null);
+  }, [releasedDrag, releaseVisible]);
+
   const projectedDrawing = useMemo(
     () => projectDragDrawing(visualDragAction, { points, lines, curves }),
     [visualDragAction, curves, lines, points]
   );
-  const labelPreviewAction = visualDragAction && "bezierHandleRole" in visualDragAction ? visualDragAction : null;
+  const labelPreviewAction = visualDragAction && isVisualBezierDrag(visualDragAction) ? visualDragAction : null;
   const labelPreview = labelPreviewAction?.labelPreview;
   const labelPreviewDocument = labelPreview ? hostAdapter.getCurrentCanonicalDocument() : undefined;
   const labelPreviewCurrent = Boolean(labelPreview && labelPreviewAction && labelPreviewDocument &&
-    !canvasModalMode && labelPreview.compiled === hostAdapter.compiledDocument &&
     labelPreview.formalTexts === overlayTexts && labelPreviewAction.baseEvaluation === evaluation &&
     !hostAdapter.runtimeElementIds?.has(labelPreviewAction.elementId) &&
+    (releaseVisible || (!canvasModalMode && labelPreview.compiled === hostAdapter.compiledDocument &&
     labelPreviewDocument.elements === labelPreview.origin.baseElements &&
     labelPreviewDocument.sourceRevision === labelPreview.origin.sourceRevision &&
     labelPreviewDocument.sourceText === labelPreview.origin.sourceText &&
@@ -908,12 +923,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     evaluationStateIsCurrentFor(evaluationState, labelPreviewDocument.compiledDocumentRevision) &&
     (!evaluationState || (evaluationState.evaluation === evaluation &&
       evaluationState.evaluationRequestRevision === labelPreview.evaluationRequestRevision &&
-      (evaluationState.status === "ready" || evaluationState.status === "idle"))));
+      (evaluationState.status === "ready" || evaluationState.status === "idle"))))));
   useLayoutEffect(() => {
     if (!labelPreview || labelPreviewCurrent) return;
     // Do not resurrect an old plan when a stale or hidden frame reappears.
     const drag = bezierHandleDragRef.current;
-    if (drag?.labelPreview === labelPreview) drag.labelPreview = undefined;
+    if (drag && drag.labelPreview === labelPreview) drag.labelPreview = undefined;
     setVisualDragAction(action => action && "bezierHandleRole" in action && action.labelPreview === labelPreview
       ? { ...action, labelPreview: undefined }
       : action);
@@ -1346,7 +1361,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   const cancelGeometryDrag = useCallback((pointerId?: number) => {
     const drag = pointDragRef.current ?? bezierHandleDragRef.current;
-    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return false;
+    if (!drag) {
+      if (pointerId !== undefined || !releasedDrag) return false;
+      setReleasedDrag(null);
+      return true;
+    }
+    if (pointerId !== undefined && drag.pointerId !== pointerId) return false;
+    setReleasedDrag(null);
     pointDragRef.current = null;
     bezierHandleDragRef.current = null;
     captureLedger.release(drag.pointerId);
@@ -1356,7 +1377,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setVisualDragAction(null);
     cancelHostDragPreview?.();
     return true;
-  }, [cancelHostDragPreview, captureLedger, clearPointDragFeedback]);
+  }, [cancelHostDragPreview, captureLedger, clearPointDragFeedback, releasedDrag]);
 
   useLayoutEffect(() => {
     const drag = pointDragRef.current ?? bezierHandleDragRef.current;
@@ -1427,7 +1448,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (!cancelHostDragPreview) return;
     }
     if (commitMode === "commit" && renderDragProjection && action.dx === 0 && action.dy === 0) return;
-    return hostAdapter.moveBezierHandleByDelta(action);
+    const result = hostAdapter.moveBezierHandleByDelta(action);
+    const receipt = commitMode === "commit" ? canvasDragReleaseReceipt(result) : null;
+    if (renderDragProjection && receipt) setReleasedDrag({
+      action: { ...action, baseEvaluation: drag.visualBaseEvaluation, labelPreview: drag.labelPreview }, receipt
+    });
+    return result;
   }, [cancelGeometryDrag, cancelHostDragPreview, hostAdapter, renderDragProjection]);
 
   const previewBezierHandleDragAtLastPointer = useCallback((drag: BezierHandleDragState) => {
@@ -2703,7 +2729,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     });
 
     if (!renderDragProjection || worldDelta.dx !== 0 || worldDelta.dy !== 0) {
-      hostAdapter.movePointElementByDelta({
+      const action: CanvasPointDragAction = {
         elementId: drag.elementId,
         dx: worldDelta.dx,
         dy: worldDelta.dy,
@@ -2712,6 +2738,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         commitMode: "commit",
         baseElements: drag.baseElements,
         baseEvaluation: drag.baseEvaluation
+      };
+      const receipt = canvasDragReleaseReceipt(hostAdapter.movePointElementByDelta(action));
+      if (renderDragProjection && receipt) setReleasedDrag({
+        action: { ...action, baseEvaluation: drag.visualBaseEvaluation }, receipt
       });
     }
 
