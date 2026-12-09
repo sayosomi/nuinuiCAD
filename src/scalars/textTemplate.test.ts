@@ -267,7 +267,7 @@ describe("compileTextTemplates: typed holes", () => {
 });
 
 describe("compileTextTemplates: numeric-expression holes", () => {
-  it("a bare numeric geometry property compiles as a numeric-expression hole", () => {
+  it("a bare numeric geometry property retains its canonical typed expression", () => {
     const compiled = compileTemplatesFor([
       "const _unused: number = 0",
       "point A = coordinate(x: 0, y: 0)",
@@ -277,7 +277,10 @@ describe("compileTextTemplates: numeric-expression holes", () => {
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
     const template = compiled.templatesByOccurrenceKey.get(propertyBindingOccurrenceKey(4, "text"))!;
-    expect(holeAt(template, 0)).toMatchObject({ holeKind: "numeric", raw: "AB.length" });
+    expect(holeAt(template, 0)).toMatchObject({
+      holeKind: "number",
+      expression: { kind: "geometryProperty", property: "length", stagePath: ["final"] }
+    });
   });
 
   it.each([
@@ -358,7 +361,7 @@ describe("compileTextTemplates: runs without any typed declaration in the docume
     expect(scalarAnalysisCompilation.analysis).toBeUndefined();
   });
 
-  it("still scans brace/escape structure and classifies numeric holes with bindingAnalysis undefined", () => {
+  it("preserves braces and the canonical property even without a binding catalog", () => {
     const parsed = parseDsl(noTypedDeclarationSource);
     const compiled = compileDslToElements(noTypedDeclarationSource, { elements: [], mode: "document", majorVersion: 1 });
     const elementIdByStatementIndex = compiled.elementIdsByStatementIndex ?? new Map();
@@ -373,7 +376,10 @@ describe("compileTextTemplates: runs without any typed declaration in the docume
     const template = result.templatesByOccurrenceKey.get(propertyBindingOccurrenceKey(3, "text"))!;
     expect(template).toBeDefined();
     expect(template.segments[0]).toMatchObject({ kind: "literal", cooked: "length {AB.length} = " });
-    expect(holeAt(template, 0)).toMatchObject({ holeKind: "numeric", raw: "AB.length" });
+    expect(holeAt(template, 0)).toMatchObject({
+      holeKind: "number",
+      expression: { kind: "geometryProperty", property: "length", stagePath: ["final"] }
+    });
     expect(template.dependencies).toEqual([]);
   });
 

@@ -176,7 +176,7 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
       if (!textElement) throw new Error(`Expected text element ${name}.`);
       expect(result.errors.filter((error) => error.elementId === textElement.id)).toEqual([]);
       expect(result.computedGeometry.get(textElement.id)).toMatchObject({ kind: "text", text: "10" });
-      if (name !== "Same") expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+      expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
           kind: "geometry-property",
           from: expect.objectContaining({ kind: "element", id: textElement.id }),
           to: expect.objectContaining({ kind: "geometry-stage", ownerId: line.id, stagePath: ["final"] }),

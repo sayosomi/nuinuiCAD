@@ -282,6 +282,148 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     });
   });
 
+  it("#1704 preserves the nearest geometry identity in a label with or without const dependencies", async () => {
+    for (const [front, back, includeConst, backFirst] of [
+      [10, 20, true, false],
+      [10, 20, false, false],
+      [10, 40, true, false],
+      [30, 20, false, false],
+      [10, 20, true, true]
+    ] as const) {
+      const frontGroup = ["group Front {", `  line Edge = segment(start: (0, 0), end: (${front}, 0))`, "}"];
+      const backGroup = [
+        "group Back {",
+        `  line Edge = segment(start: (0, 0), end: (${back}, 0))`,
+        ...(includeConst ? ["  const via_const: number = Edge.length"] : []),
+        includeConst
+          ? '  text Probe = label(text: "direct=${Edge.length} const=${via_const}", anchor: (0, 10), size: 3)'
+          : '  text Probe = label(text: "direct=${Edge.length}", anchor: (0, 10), size: 3)',
+        "}"
+      ];
+      const fixture = fixtureFromSource(["nui 1", ...(backFirst ? [...backGroup, ...frontGroup] : [...frontGroup, ...backGroup])].join("\n"));
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const backGroupId = fixture.elements.find(element => element.name === "Back")!.id;
+      const edge = fixture.elements.find(element => element.name === "Edge" && element.parentGroupId === backGroupId)!;
+      const probe = fixture.elements.find(element => element.name === "Probe")!;
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      const expected = includeConst ? `direct=${back} const=${back}` : `direct=${back}`;
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(input));
+      for (const [engine, result] of [["TypeScript", ts], ["Rust stdio", rust]] as const) {
+        expect.soft(result.errors, engine).toEqual([]);
+        expect.soft(result.computedGeometry.get(probe.id), engine).toMatchObject({ kind: "text", text: expected });
+      }
+
+      const doc = fixture.compiled!.doc;
+      const producerHole = Array.from(doc.textTemplates?.values() ?? []).flatMap(template => template.segments)
+        .find(segment => segment.kind === "hole");
+      const wireHole = input.textTemplates?.find(entry => entry.elementId === probe.id)?.segments.find(segment => segment.kind === "hole");
+      const canonical = { kind: "geometryProperty", elementId: edge.id, property: "length", stagePath: ["final"] };
+      expect.soft(producerHole, "compiled hole").toMatchObject({ holeKind: "number", expression: canonical });
+      expect.soft(wireHole, "actual Rust wire").toMatchObject({ holeKind: "number", expression: canonical });
+      const edges = doc.typedDependencyGraph?.edges.filter(e => e.from.kind === "element" && e.from.id === probe.id && e.kind === "geometry-property");
+      expect.soft(edges, "direct template edge regardless of const").toEqual([
+        expect.objectContaining({
+          to: expect.objectContaining({ kind: "geometry-stage", ownerId: edge.id, stagePath: ["final"] }),
+          requiredness: "required"
+        })
+      ]);
+    }
+  }, 30000);
+
+  it("#1704 resolves forward shadows and preserves before/after stages in arithmetic label holes", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line AB = segment(start: (1, 0), end: (11, 0))",
+      "group Outer {",
+      "  line AB = segment(start: (2, 0), end: (32, 0))",
+      "  group Inner {",
+      '    text Probe = label(text: "near=${AB.length + 5} x=${AB.startPoint.x} outer=${::Outer::AB.length} root=${::AB.length} pure=${2+3}", anchor: (0, 10), size: 3)',
+      "    line AB = segment(start: (3, 0), end: (23, 0))",
+      "  }",
+      "}",
+      "line Stage = segment(start: (0, 0), end: (10, 0))",
+      "const BeforeLength: number = Stage.length",
+      'text Before = label(text: "${Stage.length}=${BeforeLength}", anchor: (0, 20), size: 3)',
+      "move Stage(from: (0, 0), to: (10, 0), scale: 2)",
+      "const AfterLength: number = Stage.length",
+      'text After = label(text: "${Stage.length}=${AfterLength}", anchor: (0, 30), size: 3)'
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const target = fixture.elements.find(element => element.name === "Stage")!;
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const typedEdges = fixture.compiled!.doc.typedDependencyGraph!.edges;
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(input));
+    for (const [engine, result] of [["TypeScript", ts], ["Rust stdio", rust]] as const) {
+      expect(result.errors, engine).toEqual([]);
+      for (const [name, expected] of [
+        ["Probe", "near=25 x=3 outer=30 root=10 pure=5"],
+        ["Before", "10=10"],
+        ["After", "20=20"]
+      ] as const) {
+        const textId = fixture.elements.find(element => element.name === name)!.id;
+        expect(result.computedGeometry.get(textId), engine).toMatchObject({ kind: "text", text: expected });
+      }
+    }
+    for (const [name, stage] of [["Before", "base"], ["After", options.transformationRecipes![0]!.stageName!]] as const) {
+      const textId = fixture.elements.find(element => element.name === name)!.id;
+      const hole = input.textTemplates?.find(entry => entry.elementId === textId)?.segments.find(segment => segment.kind === "hole");
+      expect(hole).toMatchObject({ holeKind: "number", expression: { kind: "geometryProperty", elementId: target.id, stagePath: [stage] } });
+      expect(typedEdges).toContainEqual(expect.objectContaining({
+        kind: "geometry-property",
+        from: expect.objectContaining({ kind: "element", id: textId }),
+        to: expect.objectContaining({ kind: "geometry-stage", ownerId: target.id, stagePath: [stage] }),
+        requiredness: "required"
+      }));
+    }
+  }, 30000);
+
+  it("#1704 keeps hidden properties readable and distinguishes disabled and failed geometry under lazy dependencies", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line Hidden = segment(start: (0, 0), end: (12, 0), visible: false)",
+      "line Disabled = segment(start: (0, 0), end: (15, 0), enabled: false)",
+      "const chooseDisabled: boolean = Hidden.length < 0",
+      "const Selected: number = if (chooseDisabled) { Disabled.length } else { Hidden.length + 1 }",
+      'text VisibleLabel = label(text: "${Hidden.length}", anchor: (0, 10), size: 3)',
+      'text ConditionalLabel = label(text: "${Selected}", anchor: (0, 20), size: 3)',
+      'text BlockedLabel = label(text: "${Disabled.length}", anchor: (0, 30), size: 3)',
+      "line Disjoint = segment(start: (30, 0), end: (40, 0))",
+      "line Broken = join(paths: [Hidden, Disjoint], closed: false)",
+      'text FailedLabel = label(text: "${Broken.length}", anchor: (0, 40), size: 3)'
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const id = (name: string) => fixture.elements.find(element => element.name === name)!.id;
+    const doc = fixture.compiled!.doc;
+    const selected = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "Selected")!;
+    const disabledEdges = doc.typedDependencyGraph!.edges.filter(edge =>
+      edge.from.kind === "binding" && edge.from.id === selected.id &&
+      edge.to.kind === "geometry-stage" && edge.to.ownerId === id("Disabled"));
+    expect(disabledEdges).toEqual([expect.objectContaining({ kind: "geometry-property", requiredness: "conditional" })]);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const rust = evaluationPayloadToResult(await rustStdio!.evaluate(fixture.elements, options));
+    for (const [engine, result] of [["TypeScript", ts], ["Rust stdio", rust]] as const) {
+      expect(result.effectiveVisibleElementIds.has(id("Hidden")), engine).toBe(false);
+      expect(result.computedGeometry.get(id("VisibleLabel")), engine).toMatchObject({ kind: "text", text: "12" });
+      expect(result.computedGeometry.get(id("ConditionalLabel")), engine).toMatchObject({ kind: "text", text: "13" });
+      for (const name of ["BlockedLabel", "FailedLabel"]) {
+        expect(result.computedGeometry.has(id(name)), engine).toBe(false);
+        expect(result.errors, engine).toContainEqual(expect.objectContaining({
+          elementId: id(name), message: expect.stringContaining("evaluation-geometry-property-unavailable")
+        }));
+      }
+      expect(result.errors.map(error => error.elementId).sort(), engine)
+        .toEqual([id("BlockedLabel"), id("Broken"), id("FailedLabel")].sort());
+    }
+  }, 30000);
+
   it("#1831 does not send numeric editing annotations to the Rust evaluator", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
@@ -344,7 +486,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     });
   });
 
-  it("#1831 rejects template suffixes on nonliteral values without disabling numeric fallback", async () => {
+  it("#1831 rejects template suffixes on nonliteral values and keeps valid template routes", async () => {
     const source = (hole: string) => [
       "nui 1",
       "point Base = coordinate(x: 9, y: 0)",
@@ -384,7 +526,15 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     const options = optionsFor(control);
     const label = control.elements.find(element => element.name === "T")!;
     expect(buildRustEvaluationInput(control.elements, options).textTemplates?.find(entry => entry.elementId === label.id)?.segments)
-      .toEqual([{ kind: "literal", cooked: "n=" }, expect.objectContaining({ kind: "hole", holeKind: "numeric" })]);
+      .toEqual([
+        { kind: "literal", cooked: "n=" },
+        expect.objectContaining({
+          kind: "hole", holeKind: "number",
+          expression: expect.objectContaining({
+            kind: "geometryProperty", elementId: control.elements.find(element => element.name === "Base")!.id, property: "x"
+          })
+        })
+      ]);
     for (const payload of [evaluateElementsReferencePayload(control.elements, options), await rustStdio!.evaluate(control.elements, options)]) {
       const evaluated = evaluationPayloadToResult(payload);
       expect(evaluated.errors).toEqual([]);
