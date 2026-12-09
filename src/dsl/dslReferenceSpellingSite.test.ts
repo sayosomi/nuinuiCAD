@@ -123,6 +123,7 @@ group Front {
       ? semantic?.geometryValuesByStatementIndex.get(useIndex)?.initializer?.target
       : semantic?.rootGeometryReferencesByStatementId.get(`site:${useIndex}`)?.find(site => site.parameterKey === "source")?.reference.target;
     expect(semanticTarget).toMatchObject({ kind: "sourceGeometry", statementIndex: targetIndex, statementId: `site:${targetIndex}` });
+    assertLoweredProducer(compiled, useIndex, targetIndex, declaration.startsWith("const"));
   });
 
   it("ordinary point-offset exact patch: segment-only Base must not already implement it", () => {
@@ -139,7 +140,7 @@ describe("#2119 relative and absolute namespace controls", () => {
   it.each([["::Front::A", 2], ["Front::A", null]] as const)(
     "resolves %s across a nearer instance with the same name",
     (reference, expected) => {
-      const { compiled } = compile(`nui 1
+      const { source, compiled } = compile(`nui 1
 group Front {
   point A = coordinate(x: 3, y: 4)
 }
@@ -155,11 +156,25 @@ group Outer {
       const sem = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
       const probe = compiled.statements.findIndex(s => "name" in s && s.name === "Probe");
       const site = sem?.rootGeometryReferencesByStatementId.get(`site:${probe}`)?.find(s => s.parameterKey === "fromPoint");
+      const drawable = compiled.sourceElementsByStatementIndex.get(probe);
+      const rootA = compiled.sourceElementsByStatementIndex.get(2);
+      if (drawable?.type !== "offsetPoint" || !rootA) throw new Error("Expected root and receiver artifacts");
+      const overlay = effective(compiled, drawable.id, "fromPoint");
+      const anchor = drawable.fromPoint;
+      const effectiveId = overlay && "elementId" in overlay ? overlay.elementId
+        : anchor?.mode === "reference" ? anchor.pointId : undefined;
       if (expected === 2) {
         expect(site?.reference.target).toMatchObject({ kind: "sourceGeometry", statementIndex: 2 });
+        expect(effectiveId).toBe(rootA.id);
       } else {
         expect(site?.reference.target).toMatchObject({ kind: "deferredModuleExport", instanceName: "Front", exportName: "A" });
+        expect(effectiveId).toBeDefined();
+        expect(effectiveId).not.toBe(rootA.id);
+        const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(effectiveId!);
+        expect(origin).toMatchObject({ kind: "moduleBody", sourceStatementIndex: 5, sourceStatementId: "site:5",
+          instancePath: ["site:8"] });
       }
+      expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf(reference))).toEqual({});
     }
   );
 
@@ -175,6 +190,7 @@ group Outer {
           ? semantic?.geometryValuesByStatementIndex.get(2)?.initializer?.target
           : semantic?.rootGeometryReferencesByStatementId.get("site:2")?.find(site => site.parameterKey === "source")?.reference.target;
         expect(target).toMatchObject({ kind: "sourceGeometry", statementIndex: 1, statementId: "site:1" });
+        assertLoweredProducer(compiled, 2, 1, lhs.startsWith("const"));
       }
     }
   });
@@ -346,6 +362,22 @@ const programAt = (compiled: Compiled, statementIndex: number) => {
     entry.occurrence.instancePath.length === 0);
   expect(entries).toHaveLength(1);
   return entries![0]!.construction;
+};
+// The parsed index and evaluator position differ. Use the stable statement
+// ID or actual drawable ID for the lowered proof; never the coordinates.
+const assertLoweredProducer = (compiled: Compiled, useIndex: number, targetIndex: number, typed: boolean) => {
+  const targetId = compiled.statementMap?.statementIdByStatementIndex?.get(targetIndex);
+  const drawableId = compiled.statementMap?.elementIdByStatementIndex.get(targetIndex);
+  expect(targetId).toBe(`site:${targetIndex}`);
+  expect(drawableId).toBeDefined();
+  expect(compiled.sourceElementsByStatementIndex.get(targetIndex)?.id).toBe(drawableId);
+  if (typed) {
+    expect(programAt(compiled, useIndex)).toMatchObject({ kind: "reference", target: { statementId: targetId } });
+  } else {
+    const consumer = compiled.sourceElementsByStatementIndex.get(useIndex);
+    expect(consumer?.id).toBeDefined();
+    expect(effective(compiled, consumer!.id, "source")).toMatchObject({ kind: "drawable", elementId: drawableId });
+  }
 };
 const sourceSemantic = (compiled: Compiled) => compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
 const sourceProof = (compiled: Compiled, declName: string, property?: string) =>
