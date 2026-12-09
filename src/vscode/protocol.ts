@@ -175,13 +175,26 @@ export const vscodeCanvasContextDataFor = (
   hasCoordinatePointConversionTarget = false,
   displayState?: VscodeCanvasDisplayState,
   referenceCopy?: { generation: number; documentUri: string; incarnationId: string },
-  generatedSelection?: Pick<CanvasGeneratedSelectionProof, "generation" | "hostDocumentUri" | "incarnationId" | "canDefine">
+  generatedSelection?: Pick<CanvasGeneratedSelectionProof, "generation" | "hostDocumentUri" | "incarnationId" | "canDefine">,
+  multiCopy?: { generation: number; documentUri: string; incarnationId: string },
+  ordinaryDefinition?: { generation: number; documentUri: string; incarnationId: string }
 ): string => vscodeWebviewContextDataFor(kind, {
   ...((kind === "element" || kind === "staleReferenceCopy") && referenceCopy ? {
     "nuinuiCAD.canvasCanCopyReference": true,
     "nuinuiCAD.canvasReferenceCopyGeneration": referenceCopy.generation,
     "nuinuiCAD.canvasReferenceCopyDocument": referenceCopy.documentUri,
     "nuinuiCAD.canvasReferenceCopyIncarnation": referenceCopy.incarnationId
+  } : {}),
+  ...(kind === "element" && multiCopy ? {
+    "nuinuiCAD.canvasCanExplainMultiCopy": true,
+    "nuinuiCAD.canvasMultiCopyGeneration": multiCopy.generation,
+    "nuinuiCAD.canvasMultiCopyDocument": multiCopy.documentUri,
+    "nuinuiCAD.canvasMultiCopyIncarnation": multiCopy.incarnationId
+  } : {}),
+  ...(kind === "element" && ordinaryDefinition ? {
+    "nuinuiCAD.canvasOrdinaryDefinitionGeneration": ordinaryDefinition.generation,
+    "nuinuiCAD.canvasOrdinaryDefinitionDocument": ordinaryDefinition.documentUri,
+    "nuinuiCAD.canvasOrdinaryDefinitionIncarnation": ordinaryDefinition.incarnationId
   } : {}),
   "nuinuiCAD.canvasHasSelection": hasSelection,
   ...(generatedSelection ? {
@@ -472,14 +485,14 @@ export type ExtensionToVscodeMessage =
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
-  | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number }
+  | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string }
   | CanvasGeneratedDefinitionConfirm
   | VscodeCanvasNavigationRequest
   | VscodeInlineModuleSelectionRequest
   | { type: "focusCanvas"; requestId: number }
   | { type: "canvasOverlapFocusLost"; documentVersion: number; incarnationId: string; menuToken: number }
   | { type: "canvasOperationRefusalCheck"; requestId: number; documentVersion: number; incarnationId: string;
-      reason: "overlap" | "private-module" | "missing-dependency" | "no-copy-selection"; operation: "copy" | "source-definition"; gate: number; phase?: "final" }
+      reason: "overlap" | "private-module" | "missing-dependency" | "no-copy-selection" | "multi-copy-selection"; operation: "copy" | "source-definition"; gate: number; phase?: "final" }
   | {
       type: "canvasHistoryResult";
       direction: "undo" | "redo";
@@ -514,6 +527,7 @@ export type ExtensionToVscodeMessage =
       sourceTarget?: { sourceStatementIndex: number; normalizedSource: string; hostDocumentUri: string };
       /** The existing conversion session is being used as a Canvas base-pick adapter. */
       canvasBasePick?: boolean;
+      selectionGeneration?: number;
     }
   | ({ type: "coordinatePointConversionCheckStarted" } & VscodeCoordinatePointConversionStartIdentity)
   | { type: "coordinatePointConversionCancel"; requestId: number }
@@ -525,9 +539,21 @@ export type ExtensionToVscodeMessage =
     }
   | {
       type: "canvasCommand";
-      commandId: VscodeCanvasCommandId;
-      hostDocumentUri?: string;
-      sourcePosition?: { documentVersion: number; line: number; character: number } | null;
+      commandId: Exclude<VscodeCanvasCommandId, "duplicateAsSnapshot">;
+    }
+  | {
+      type: "canvasCommand";
+      commandId: "duplicateAsSnapshot";
+      hostDocumentUri: string;
+      sourcePosition: { documentVersion: number; line: number; character: number } | null;
+      /** Native Snapshot must operate on the whole selection observed at invocation. */
+      snapshotSelection: {
+        incarnationId: string;
+        generation: number;
+        compiledDocumentRevision: number;
+        evaluationRequestRevision: number;
+        overlapMenuToken?: number;
+      };
     }
   | {
     type: "rustEvaluationResponse"; id: number; payload: unknown;

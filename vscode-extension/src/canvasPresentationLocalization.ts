@@ -34,9 +34,17 @@ export const canvasPresentationTranslationCatalog = {
     en: "nuinuiCAD: Select a geometry element to copy its reference.",
     ja: "nuinuiCAD: コピーする図形を選択してください。"
   },
+  "canvas.refusalMultiCopy": {
+    en: "nuinuiCAD: Copy Reference is not available for multiple selected elements.",
+    ja: "nuinuiCAD: 複数選択の参照コピーには未対応です。"
+  },
   "canvas.refusalPrivateModule": {
     en: "nuinuiCAD: Cannot copy a reference to private Module geometry.",
     ja: "nuinuiCAD: 非公開のModule内図形は参照をコピーできません。"
+  },
+  "canvas.snapshotSelectionRequired": {
+    en: "nuinuiCAD: Select only editable Canvas geometry, then run Duplicate as Snapshot again.",
+    ja: "nuinuiCAD: Canvas で編集できる図形だけを選び直してから、スナップショットとして複製を再実行してください。"
   },
   "canvas.noActiveCanvas": {
     en: "nuinuiCAD: No active Canvas is available. Open Canvas and try again.",

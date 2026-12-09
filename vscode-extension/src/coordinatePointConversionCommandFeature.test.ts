@@ -92,7 +92,8 @@ vi.mock("./runtimeEvaluationService", () => ({
 import {
   VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID,
   VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID,
-  registerVscodeCoordinatePointConversionFeature
+  registerVscodeCoordinatePointConversionFeature,
+  type CoordinatePointConversionCanvasEndpoint
 } from "./coordinatePointConversionCommandFeature";
 
 type TestDocument = {
@@ -120,7 +121,10 @@ const documentFor = (source = "nui 1\n"): TestDocument => ({
   offsetAt: ({ line, character }) => source.split("\n").slice(0, line).reduce((length, text) => length + text.length + 1, character)
 });
 
-const featureFor = (output?: CoordinatePointConversionOutputTarget) => registerVscodeCoordinatePointConversionFeature({
+const featureFor = (
+  output?: CoordinatePointConversionOutputTarget,
+  activeCanvasEndpoint: () => CoordinatePointConversionCanvasEndpoint | null = () => null
+) => registerVscodeCoordinatePointConversionFeature({
   output: output ? () => output : undefined,
   languageAnalysisSessionFor: () => {
     mocks.acquireSession();
@@ -132,7 +136,7 @@ const featureFor = (output?: CoordinatePointConversionOutputTarget) => registerV
   },
   rustProcessOwner: { get: vi.fn() },
   ensureCanvas: mocks.ensureCanvas,
-  activeCanvasEndpoint: () => null,
+  activeCanvasEndpoint,
   applySourceLineSplices: mocks.applySplices,
 });
 
@@ -221,6 +225,94 @@ describe("explicit coordinate Source conversion", () => {
     });
     return { document, editor, compiled, evaluate, snapshotFor };
   };
+
+  it.each([VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID])(
+    "#2161 refuses a proofless Canvas endpoint before starting evaluation: %s", async id => {
+      const { document } = fixtureFor();
+      const feature = featureFor(undefined, () => ({
+        document: document as never, panel: { webview: { postMessage: vi.fn() } } as never,
+        isAuthoritativeReady: () => true,
+        targetSources: () => [{ runtimeElementId: "point-target", sourceStatementIndex: 2 }]
+      }));
+      try {
+        await mocks.commands.get(id)!();
+        await settle();
+        expect(mocks.evaluateCurrent).not.toHaveBeenCalled();
+        expect(mocks.showQuickPick).not.toHaveBeenCalled();
+        expect(mocks.applySplices).not.toHaveBeenCalled();
+      } finally {
+        feature.dispose();
+      }
+    }
+  );
+
+  it.each([VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID])(
+    "#2161 retires Canvas conversion during evaluation and before apply: %s", async id => {
+      const { document, compiled, snapshotFor } = fixtureFor();
+      const target = compiled.doc.document.elements.find(element => element.name === "Target")!;
+      const sourceStatementIndex = [...compiled.doc.statementMap.elementIdByStatementIndex]
+        .find(([, elementId]) => elementId === target.id)?.[0];
+      expect(sourceStatementIndex).toBeTypeOf("number");
+      const panel = { reveal: vi.fn(), webview: { postMessage: vi.fn() } };
+      const targets = [{ runtimeElementId: target.id, sourceStatementIndex: sourceStatementIndex! }];
+      let generation = 1;
+      let containsGenerated = false;
+      const selectGenerated = () => { containsGenerated = true; generation++; };
+      const keepOrdinaryOnly = () => { containsGenerated = false; generation++; };
+      const feature = featureFor(undefined, () => {
+        const captured = generation;
+        return {
+          document: document as never, panel: panel as never, isAuthoritativeReady: () => true,
+          selectionGeneration: captured, targetSources: () => containsGenerated ? [] : targets,
+          canvasSelectionIsCurrent: () => captured === generation && !containsGenerated
+        };
+      });
+      const invoke = () => mocks.commands.get(id)!();
+      const pickBase = (items: Array<{ label: string }>) => items.find(item => item.label === "Base");
+      try {
+        selectGenerated();
+        await invoke();
+        expect(mocks.evaluateCurrent).not.toHaveBeenCalled();
+        keepOrdinaryOnly();
+
+        const lateStart = deferred<void>();
+        mocks.evaluateCurrent.mockImplementationOnce(async (request: NuiRuntimeEvaluationRequest) => {
+          await lateStart.promise;
+          return snapshotFor(request);
+        });
+        await invoke();
+        await vi.waitFor(() => expect(mocks.evaluateCurrent).toHaveBeenCalledTimes(1));
+        selectGenerated();
+        keepOrdinaryOnly();
+        lateStart.resolve();
+        await settle();
+        expect(mocks.showQuickPick).not.toHaveBeenCalled();
+
+        const lateApply = deferred<void>();
+        mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => snapshotFor(request));
+        mocks.showQuickPick.mockImplementationOnce(async items => {
+          await lateApply.promise;
+          return pickBase(items);
+        });
+        await invoke();
+        await vi.waitFor(() => expect(mocks.showQuickPick).toHaveBeenCalledTimes(1));
+        selectGenerated();
+        keepOrdinaryOnly();
+        lateApply.resolve();
+        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
+        expect(mocks.applySplices).not.toHaveBeenCalled();
+        expect(panel.webview.postMessage).not.toHaveBeenCalled();
+        expect(document.getText()).toBe(coordinateFixture);
+
+        mocks.showQuickPick.mockImplementation(async items => pickBase(items));
+        mocks.applySplices.mockResolvedValue(true);
+        await invoke();
+        await vi.waitFor(() => expect(mocks.applySplices).toHaveBeenCalledTimes(1));
+      } finally {
+        feature.dispose();
+      }
+    }
+  );
 
   it.each([
     [VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, /dx: 3,\s+dy: 4/, "fresh"],

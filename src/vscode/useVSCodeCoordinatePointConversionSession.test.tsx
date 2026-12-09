@@ -26,7 +26,8 @@ const request: Extract<ExtensionToVscodeMessage, { type: "coordinatePointConvers
   documentVersion: 1,
   mode: "xy",
   targetIds: [],
-  origin: "canvas"
+  origin: "canvas",
+  selectionGeneration: 1
 };
 
 const currentContextFor = (): VscodeCoordinatePointConversionCurrentContext => {
@@ -91,7 +92,7 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     const index = current.document.doc.statementMap.byElementId.get(ids.goodId)!.statementIndex;
     return {
       ids, current, wire: {
-        ...request, origin: "source", targetIds: [ids.goodId], canvasBasePick: true,
+        ...request, origin: "source", selectionGeneration: undefined, targetIds: [ids.goodId], canvasBasePick: true,
         sourceTarget: { sourceStatementIndex: index, normalizedSource: source, hostDocumentUri: request.documentUri }
       } satisfies typeof request
     };
@@ -164,7 +165,8 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     const { ids, current, wire } = sourceStart();
     const postCanvasCommit = vi.fn();
     const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
-      api: { postMessage: vi.fn() }, currentContextFor: () => current, currentAuthorityFor: sourceAuthority, postCanvasCommit
+      api: { postMessage: vi.fn() }, currentContextFor: () => current, currentAuthorityFor: sourceAuthority,
+      currentSelectionGeneration: () => 1, postCanvasCommit
     }));
     const cancel = { type: "coordinatePointConversionCancel", requestId: wire.requestId } as const;
     dispatch(cancel);
@@ -173,6 +175,8 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     dispatch({ ...request, requestId: wire.requestId + 1, targetIds: [ids.goodId], canvasBasePick: true });
     const canvas = hook.result.current.session;
     expect(canvas?.origin).toBe("canvas");
+    dispatch({ ...request, requestId: wire.requestId + 2, targetIds: [ids.goodId], selectionGeneration: undefined });
+    expect(hook.result.current.session).toBe(canvas);
     dispatch(cancel);
     expect(hook.result.current.session).toBe(canvas);
     dispatch({ ...wire, requestId: wire.requestId + 2 });
@@ -203,6 +207,7 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
       api,
       currentContextFor,
+      currentSelectionGeneration: () => 1,
       currentAuthorityFor: (documentVersion) => ({
         documentVersion,
         normalizedSource: source
@@ -246,6 +251,7 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
       api,
       currentContextFor,
+      currentSelectionGeneration: () => 1,
       currentAuthorityFor: authorityFor,
       postCanvasCommit
     }));
@@ -279,6 +285,7 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
       api,
       currentContextFor,
+      currentSelectionGeneration: () => 1,
       currentAuthorityFor: (documentVersion) => ({
         documentVersion,
         normalizedSource: "nui 1"
@@ -309,6 +316,7 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
       api,
       currentContextFor: currentContext,
+      currentSelectionGeneration: () => 1,
       currentAuthorityFor: authorityFor,
       postCanvasCommit: vi.fn(),
       presentation: webviewCanvasPresentationFor(webviewPresentationFor(language))
@@ -335,6 +343,7 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
       api,
       currentContextFor,
+      currentSelectionGeneration: () => 1,
       currentAuthorityFor: authorityFor,
       postCanvasCommit: vi.fn(),
       presentation: webviewCanvasPresentationFor(webviewPresentationFor(language))
@@ -363,6 +372,7 @@ describe("useVSCodeCoordinatePointConversionSession", () => {
     const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
       api,
       currentContextFor,
+      currentSelectionGeneration: () => 1,
       currentAuthorityFor: authorityFor,
       postCanvasCommit,
       presentation: webviewCanvasPresentationFor(webviewPresentationFor(language))

@@ -4809,10 +4809,26 @@ line Joined = join(paths: ${paths}, closed: false)`;
           expect(useCadDocumentStore.getState().selectionPast).toEqual([]);
         } else {
           const sourceLines = source.split("\n");
-          await send({
+          const observation = messages().findLast(message => message.type === "canvasObservationPublication")?.snapshot;
+          const watch = messages().findLast(message => message.type === "canvasOverlapFocusWatch");
+          if (!observation?.nativeSelection || watch?.active !== true) throw Error("missing provisional Snapshot authority");
+          const message = {
             type: "canvasCommand", commandId: "duplicateAsSnapshot", hostDocumentUri: rootUri,
-            sourcePosition: { documentVersion: 1, line: sourceLines.length - 1, character: sourceLines.at(-1)!.length }
-          });
+            sourcePosition: { documentVersion: 1, line: sourceLines.length - 1, character: sourceLines.at(-1)!.length },
+            snapshotSelection: {
+              incarnationId: watch.incarnationId,
+              generation: observation.nativeSelection.generation,
+              compiledDocumentRevision: observation.compiledDocumentRevision,
+              evaluationRequestRevision: observation.evaluationRequestRevision,
+              overlapMenuToken: watch.menuToken
+            }
+          };
+          // A delayed command for a different menu cannot cancel this one or edit.
+          await send({ ...message, snapshotSelection: { ...message.snapshotSelection, overlapMenuToken: watch.menuToken + 1 } });
+          expect(menu()).toBeInTheDocument();
+          expect(useCadDocumentStore.getState().sourceText).toBe(source);
+          expect(messages().filter(message => message.type === "canvasCommit")).toHaveLength(0);
+          await send(message);
           await waitFor(() => expect(messages().filter(message => message.type === "canvasCommit")).toHaveLength(1));
           const committed = useCadDocumentStore.getState().sourceText;
           expect(committed.slice(source.length)).toContain("x: 50");
@@ -4973,20 +4989,48 @@ line Joined = join(paths: ${paths}, closed: false)`;
 
       await send({ type: "canvasCommand", commandId: "clearCanvasSelection" });
       expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
-      // Modified and rectangle gestures cannot create a generated selection,
-      // even though there are several generated hits in the affected area.
+      // #2161: a modified click can select a generated occurrence, without an authored edit target.
       await act(async () => {
         fireEvent.pointerDown(viewport, { pointerId: 8, button: 0, buttons: 1, shiftKey: true, clientX: 310, clientY: 185 });
         fireEvent.pointerUp(viewport, { pointerId: 8, button: 0, buttons: 0, shiftKey: true, clientX: 310, clientY: 185 });
-        fireEvent.pointerDown(viewport, { pointerId: 9, button: 0, buttons: 1, clientX: 275, clientY: 78 });
-        fireEvent.pointerMove(viewport, { pointerId: 9, buttons: 1, clientX: 350, clientY: 212 });
-        fireEvent.pointerUp(viewport, { pointerId: 9, button: 0, buttons: 0, clientX: 350, clientY: 212 });
       });
-      expect(useCadUiStore.getState().selectionSubject.kind).toBe("elements");
+      expect(useCadUiStore.getState().selectionSubject).toMatchObject({
+        kind: "generated", generatedElementId: hit.elementId, ordinal: 1
+      });
       expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+
+      // Start in blank Canvas space; the window contains only the three Mark lines.
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { pointerId: 9, button: 0, buttons: 1, clientX: 265, clientY: 155 });
+        fireEvent.pointerMove(viewport, { pointerId: 9, buttons: 1, clientX: 355, clientY: 220 });
+        fireEvent.pointerUp(viewport, { pointerId: 9, button: 0, buttons: 0, clientX: 355, clientY: 220 });
+      });
+      const rectangle = useCadUiStore.getState().selectionSubject;
+      expect(rectangle.kind).toBe("canvas");
+      if (rectangle.kind !== "canvas") throw Error("Missing rectangle selection");
+      expect(rectangle.canvasMembers.map(member => member.kind === "generated"
+        ? [member.generatedElementId, member.ordinal] : [member.elementId, null])).toEqual([
+          [authoredGeometry.find(row => row.start.x === 10)!.elementId, 0],
+          [hit.elementId, 1],
+          [last.elementId, 2]
+        ]);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+
       await send({ type: "canvasCommand", commandId: "selectAllElements" });
+      const all = useCadUiStore.getState().selectionSubject;
+      expect(all.kind).toBe("canvas");
+      if (all.kind !== "canvas") throw Error("Missing full Canvas selection");
       const generatedIds = new Set(payload.forGroupGeneratedRows?.map(row => row.generatedElementId));
+      expect(generatedIds.size).toBe(12);
+      const allGeneratedMembers = all.canvasMembers.flatMap(member => member.kind === "generated" ? [member.generatedElementId] : []);
+      expect(allGeneratedMembers).toHaveLength(12);
+      expect(new Set(allGeneratedMembers)).toEqual(generatedIds);
       expect(useCadUiStore.getState().selectedElementIds.some(id => generatedIds.has(id))).toBe(false);
+      const historyBeforeBlockedEdit = useCadDocumentStore.getState().selectionPast;
+      await send({ type: "canvasCommand", commandId: "deleteSelectedElement" });
+      expect(useCadDocumentStore.getState().selectionPast).toBe(historyBeforeBlockedEdit);
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      expect(api.postMessage.mock.calls.some(([call]) => call.type === "canvasCommit")).toBe(false);
       await click(10, 340, 185);
       expect(useCadUiStore.getState().selectionSubject).toMatchObject({ kind: "generated", generatedElementId: last.elementId });
       expect(useCadUiStore.getState().selectedElementIds).toEqual([]);

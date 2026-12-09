@@ -1,7 +1,8 @@
 import type { CadElement, ElementId } from "../types/geometry";
 import { useCadDocumentStore, type SelectionSnapshot } from "../state/cadDocumentStore";
-import { selectionEligibleElementIds, useCadUiStore } from "../state/cadUiStore";
+import { canvasSelectionMemberId, orderedCanvasSelection, selectionEligibleElementIds, useCadUiStore } from "../state/cadUiStore";
 import {
+  canvasMembersInDeclarationOrder,
   canvasSelectionSnapshot,
   clearCanvasSelection,
   replaceCanvasSelection
@@ -28,6 +29,29 @@ export const canvasRectangleSelectionForMembers = (
   memberIds: readonly ElementId[],
   mode: CanvasRectangleSelectionUpdateMode
 ): SelectionSnapshot | null => {
+  const previous = orderedCanvasSelection(selectionBefore);
+  const requested = canvasMembersInDeclarationOrder(elements, new Set(memberIds));
+  if (previous || requested.some(member => member.kind === "generated")) {
+    if (mode !== "replace" && requested.length === 0) return null;
+    const prior = previous?.canvasMembers ?? selectionBefore.selectedElementIds.map(elementId => ({
+      kind: "ordinary" as const, elementId
+    }));
+    const oldIds = new Set(prior.map(canvasSelectionMemberId));
+    const requestedIds = new Set(requested.map(canvasSelectionMemberId));
+    const retained = mode === "toggle" ? prior.filter(member => !requestedIds.has(canvasSelectionMemberId(member))) : prior;
+    const next = mode === "replace" ? requested : [
+      ...retained, ...requested.filter(member => !oldIds.has(canvasSelectionMemberId(member)))
+    ];
+    const first = next[0];
+    const oldPrimary = previous?.canvasPrimaryId ?? selectionBefore.selectedElementId;
+    const primary = mode !== "replace" && oldPrimary !== null &&
+      next.some(member => canvasSelectionMemberId(member) === oldPrimary)
+      ? oldPrimary : first ? canvasSelectionMemberId(first) : null;
+    return {
+      selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
+      canvasMembers: next, canvasPrimaryId: primary, canvasAnchorId: primary
+    };
+  }
   const selectableIds = selectionEligibleElementIds(elements);
   const orderedMembers = rectangleMemberIdsInDocumentOrder(elements, memberIds);
   const existingIds = uniqueIds(selectionBefore.selectedElementIds)
@@ -87,7 +111,7 @@ export const commitCanvasRectangleSelection = (
   );
   if (!selection) return false;
 
-  if (mode === "replace") {
+  if (mode === "replace" && !selection.canvasMembers) {
     if (selection.selectedElementIds.length === 0) {
       clearCanvasSelection(recordHistory);
       return true;

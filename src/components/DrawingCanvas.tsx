@@ -49,7 +49,7 @@ import {
 } from "./DrawingCanvasHitTest";
 import type { LineMeasurementCandidate } from "./DrawingCanvasHitTest";
 import type { ScreenPoint } from "./DrawingCanvasHitTest";
-import { useCadUiStore, type CanvasViewport } from "../state/cadUiStore";
+import { canvasSelectionContainsReadOnly, useCadUiStore, type CanvasViewport } from "../state/cadUiStore";
 import {
   hitTestBezierHandle,
   hitTestPointPickCandidates
@@ -740,17 +740,23 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     dispatchSelectedPickCandidate();
   }, [canvasFocusRef, dispatchSelectedPickCandidate, pickModeSession]);
   applyPendingSpacePickRef.current = applyPendingSpacePick;
+  const selectionContainsReadOnly = useCadUiStore(state => canvasSelectionContainsReadOnly(state));
   const selectedElementIdSet = useMemo(() => new Set(selectedElementIds), [selectedElementIds]);
-  const readOnlyHighlight = hostAdapter.staleReferenceCopy?.highlightedElementId ??
-    hostAdapter.generatedSelection?.highlightedElementId ?? null;
-  const paintedSelection = useMemo(() =>
-    readOnlyHighlight === null ? selectedElementIdSet : new Set([readOnlyHighlight]),
-  [selectedElementIdSet, readOnlyHighlight]);
+  const staleHighlight = hostAdapter.staleReferenceCopy?.highlightedElementId ?? null;
+  const generatedHighlight = hostAdapter.generatedSelection?.highlightedElementId ?? null;
+  const generatedHighlights = hostAdapter.generatedSelection?.highlightedElementIds;
+  const readOnlyHighlight = staleHighlight ?? generatedHighlight;
+  const paintedSelection = useMemo(() => {
+    if (staleHighlight !== null) return new Set([staleHighlight]);
+    if (generatedHighlights?.length) return new Set([...selectedElementIdSet, ...generatedHighlights]);
+    return generatedHighlight === null ? selectedElementIdSet : new Set([...selectedElementIdSet, generatedHighlight]);
+  }, [selectedElementIdSet, staleHighlight, generatedHighlight, generatedHighlights]);
   const generatedHitEligibility = hostAdapter.generatedSelection?.eligible;
   const generatedGesture = useRef<{
     intent: PendingCanvasPointerIntent;
     visibilityToken: object | undefined;
     elementId: ElementId;
+    selectionMode: CanvasSelectionMode;
     cancelled?: boolean;
   } | null>(null);
   const selectStaleReference = hostAdapter.staleReferenceCopy?.onSelect;
@@ -838,7 +844,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     compiledDocument: hostAdapter.compiledDocument,
     evaluation,
     elements,
-    selectedElementId,
+    selectedElementId: selectionContainsReadOnly ? null : selectedElementId,
     pointPickCandidates: isPointPickActive ? pointPickCandidates : [],
     excludedInteractionElementIds: previewElementIds,
     viewportSize,
@@ -974,6 +980,23 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     ),
     [overlayTexts, previewElementIds, selectionEligibleElementIds]
   );
+  const generatedAndAuthoredHitOverlays = useMemo(() => {
+    if (!generatedHitEligibility?.size) return null;
+    const selectable = (id: ElementId) => !previewElementIds.has(id) &&
+      (selectionEligibleElementIds.has(id) || generatedHitEligibility.has(id));
+    return {
+      lines: overlayLines.filter(({ line }) => selectable(line.elementId)),
+      arcs: overlayArcs.filter(({ arc }) => selectable(arc.elementId)),
+      curves: overlayCurves.filter(({ curve }) => selectable(curve.elementId)),
+      offsetLines: overlayOffsetLines.filter(({ line }) => selectable(line.elementId)),
+      joinedPaths: overlayJoinedPaths.filter(({ line }) => selectable(line.elementId)),
+      polylines: overlayPolylines.filter(({ polyline }) => selectable(polyline.elementId)),
+      images: overlayImages.filter(({ image }) => selectable(image.elementId)),
+      texts: overlayTexts.filter(({ text }) => selectable(text.elementId)),
+      points: overlayPoints.filter(({ point }) => selectable(point.elementId))
+    };
+  }, [generatedHitEligibility, overlayArcs, overlayCurves, overlayImages, overlayJoinedPaths, overlayLines,
+    overlayOffsetLines, overlayPoints, overlayPolylines, overlayTexts, previewElementIds, selectionEligibleElementIds]);
   const commitRectangleSelectionAt = useCallback((
     start: ScreenPoint,
     end: ScreenPoint,
@@ -983,18 +1006,19 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const memberIds = canvasRectangleMemberIds({
       rectangle: screenSelectionRectangleBetween(start, end),
       mode: membershipMode,
-      lines: interactiveOverlayLines,
-      arcs: interactiveOverlayArcs,
-      curves: interactiveOverlayCurves,
-      offsetLines: interactiveOverlayOffsetLines,
-      joinedPaths: interactiveOverlayJoinedPaths,
-      polylines: interactiveOverlayPolylines,
-      images: interactiveOverlayImages,
-      texts: interactiveOverlayTexts,
-      points: interactiveOverlayPoints
+      lines: generatedAndAuthoredHitOverlays?.lines ?? interactiveOverlayLines,
+      arcs: generatedAndAuthoredHitOverlays?.arcs ?? interactiveOverlayArcs,
+      curves: generatedAndAuthoredHitOverlays?.curves ?? interactiveOverlayCurves,
+      offsetLines: generatedAndAuthoredHitOverlays?.offsetLines ?? interactiveOverlayOffsetLines,
+      joinedPaths: generatedAndAuthoredHitOverlays?.joinedPaths ?? interactiveOverlayJoinedPaths,
+      polylines: generatedAndAuthoredHitOverlays?.polylines ?? interactiveOverlayPolylines,
+      images: generatedAndAuthoredHitOverlays?.images ?? interactiveOverlayImages,
+      texts: generatedAndAuthoredHitOverlays?.texts ?? interactiveOverlayTexts,
+      points: generatedAndAuthoredHitOverlays?.points ?? interactiveOverlayPoints
     });
     hostAdapter.commitCanvasRectangleSelection(memberIds, updateMode);
   }, [
+    generatedAndAuthoredHitOverlays,
     hostAdapter,
     interactiveOverlayArcs,
     interactiveOverlayCurves,
@@ -1048,23 +1072,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ? { pointer: hoverIdentityState.pointer, candidates: popupCandidates }
       : null;
   }, [hoverIdentityState, primaryIdentityLabelId, showCanvasGeometryNames, showCanvasPointNames]);
-  const generatedAndAuthoredHitOverlays = useMemo(() => {
-    if (!generatedHitEligibility?.size) return null;
-    const selectable = (id: ElementId) => !previewElementIds.has(id) &&
-      (selectionEligibleElementIds.has(id) || generatedHitEligibility.has(id));
-    return {
-      lines: overlayLines.filter(({ line }) => selectable(line.elementId)),
-      arcs: overlayArcs.filter(({ arc }) => selectable(arc.elementId)),
-      curves: overlayCurves.filter(({ curve }) => selectable(curve.elementId)),
-      offsetLines: overlayOffsetLines.filter(({ line }) => selectable(line.elementId)),
-      joinedPaths: overlayJoinedPaths.filter(({ line }) => selectable(line.elementId)),
-      polylines: overlayPolylines.filter(({ polyline }) => selectable(polyline.elementId)),
-      images: overlayImages.filter(({ image }) => selectable(image.elementId)),
-      texts: overlayTexts.filter(({ text }) => selectable(text.elementId)),
-      points: overlayPoints.filter(({ point }) => selectable(point.elementId))
-    };
-  }, [generatedHitEligibility, overlayArcs, overlayCurves, overlayImages, overlayJoinedPaths, overlayLines,
-    overlayOffsetLines, overlayPoints, overlayPolylines, overlayTexts, previewElementIds, selectionEligibleElementIds]);
   const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false) => hitTestCanvasGeometryAll({
     screen,
     ...(includeGenerated && generatedAndAuthoredHitOverlays ? generatedAndAuthoredHitOverlays : {
@@ -1867,8 +1874,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   useEffect(() => {
     if (!evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return;
-    useCadUiStore.getState().setCanvasSelectionEligibility(elements, selectionEligibleElementIds);
-  }, [compiledDocumentRevision, elements, evaluationState, selectionEligibleElementIds]);
+    useCadUiStore.getState().setCanvasSelectionEligibility(elements, selectionEligibleElementIds, hostAdapter.runtimeElementIds);
+  }, [compiledDocumentRevision, elements, evaluationState, hostAdapter.runtimeElementIds, selectionEligibleElementIds]);
 
   useEffect(() => {
     const previous = canvasInvalidationInputsRef.current;
@@ -2211,6 +2218,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setMeasurementCandidateMenu(null);
     if (handle) {
       focusCanvas();
+      if (canvasSelectionContainsReadOnly(useCadUiStore.getState(), handle.curveId)) return;
       hostAdapter.selectElement(handle.curveId, selectionModeFor(intent));
       const dragBase = currentBezierHandleDragBase(handle.curveId);
       if (!dragBase) {
@@ -2257,7 +2265,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
 
     const selectionMode = selectionModeFor(intent);
-    const includeGenerated = allowGenerated && !intent.pointerReleased && selectionMode === "replace";
+    const includeGenerated = allowGenerated && !intent.pointerReleased;
     const hitCandidates = hitCandidatesAt(screen, includeGenerated);
     const identityCandidates = identityCandidatesForHits(hitCandidates, includeGenerated);
     const frontmostCandidate = hitCandidates[0];
@@ -2286,7 +2294,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const generated = includeGenerated ? generatedHitEligibility?.get(frontmostCandidate.elementId) : undefined;
     if (generated) {
       focusCanvas();
-      generatedGesture.current = { intent, visibilityToken: generated.visibilityToken, elementId: generated.generatedElementId };
+      generatedGesture.current = {
+        intent, selectionMode, visibilityToken: generated.visibilityToken, elementId: generated.generatedElementId
+      };
       beginCapture();
       return;
     }
@@ -2309,7 +2319,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       hostAdapter.selectElement(elementId, selectionMode);
       if (selectionMode === "replace") rememberReferenceCopyClick(elementId, screen);
     }
-    if (!interactiveOverlayPoints.some(({ point }) => point.elementId === elementId)) {
+    if (canvasSelectionContainsReadOnly(useCadUiStore.getState(), elementId) ||
+        !interactiveOverlayPoints.some(({ point }) => point.elementId === elementId)) {
       scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
       return;
     }
@@ -3184,7 +3195,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       const { clientX, clientY } = generated.intent.start;
       if (!generated.cancelled && !canvasModalMode && !commandLineSession &&
           !overlapCandidateSessionRef.current && !panDragRef.current && event.button === 0 &&
-          !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
+          !event.altKey &&
+          (event.metaKey || event.ctrlKey ? "toggle" : event.shiftKey ? "add" : "replace") === generated.selectionMode &&
           Math.hypot(event.clientX - clientX, event.clientY - clientY) < POINT_DRAG_THRESHOLD_PX &&
           generated.visibilityToken &&
           generatedHitEligibility?.get(generated.elementId)?.visibilityToken === generated.visibilityToken) {
@@ -3192,10 +3204,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         const hits = hitCandidatesAt(screen, true);
         if (hits[0]?.elementId !== generated.elementId) return;
         const candidates = identityCandidatesForHits(hits, true);
-        if (candidates.length > 1) openOverlapSession(screen, candidates, "replace");
-        else {
+        if (candidates.length > 1) openOverlapSession(screen, candidates, generated.selectionMode);
+        else if (generated.selectionMode === "replace") {
           hostAdapter.generatedSelection?.onSelect(generated.elementId);
           rememberReferenceCopyClick(generated.elementId, screen);
+        } else {
+          hostAdapter.generatedSelection?.onSelect(generated.elementId, generated.selectionMode);
         }
       }
       return;

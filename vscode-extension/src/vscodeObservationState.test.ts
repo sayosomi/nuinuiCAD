@@ -73,6 +73,15 @@ describe("VscodeObservationState", () => {
     expect(accept(state, runtimeSnapshot(), { sessionIsCurrent: false })).toBe(false);
   });
 
+  it("#2161 keeps internal native selection data out of the public observation", () => {
+    const state = new VscodeObservationState();
+    state.replaceHostDocuments([hostDocument()]);
+    const nativeSelection = { generation: 8, count: 2, containsGenerated: true };
+    expect(accept(state, { ...runtimeSnapshot(), nativeSelection })).toBe(true);
+    expect(state.cachedSnapshot().documents[0]?.canvas?.nativeSelection).toEqual(nativeSelection);
+    expect(state.snapshot().documents[0]?.canvas).toEqual(runtimeSnapshot());
+  });
+
   it("invalidates runtime immediately on text change and rejects old publication resurrection", () => {
     const state = new VscodeObservationState();
     state.replaceHostDocuments([hostDocument()]);

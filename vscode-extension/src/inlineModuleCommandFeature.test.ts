@@ -716,6 +716,57 @@ describe("VS Code Inline Module command feature", () => {
     staleStateFeature.dispose();
   });
 
+  it("#2161 rejects stale Inline admission and retires the plan if the same target is reselected", async () => {
+    const source = ["nui 1", "module Stamp() {", "  point Anchor = coordinate(x: 0, y: 0)", "}", "instance Top = Stamp()"].join("\n");
+    const fixture = canvasFixtureFor(source);
+    let generation = 1;
+    mocks.registerCommand.mockImplementation((id: string, handler: () => unknown) => {
+      if (id === VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID) mocks.commandHandler = handler;
+      return { dispose: vi.fn() };
+    });
+    const feature = registerVscodeInlineModuleCommandFeature({
+      languageAnalysisSessionFor: () => fixture.session,
+      activeSourceEditor: () => undefined,
+      sourceEditorForDocument: () => fixture.editor,
+      activeCanvasEndpoint: () => ({ ...fixture.endpoint, selectionGeneration: () => generation }),
+      applySourceLineSplices: fixture.apply
+    });
+    const publish = (targets = fixture.initialPublication.targets) =>
+      feature.handleCanvasTargetsPublication(fixture.document as never, { ...fixture.initialPublication, targets, selectionGeneration: generation });
+    try {
+      publish();
+      generation++;
+      await mocks.commandHandler?.();
+      expect(fixture.apply).not.toHaveBeenCalled();
+      publish([]);
+      await mocks.commandHandler?.();
+      expect(fixture.apply).not.toHaveBeenCalled();
+
+      generation++;
+      publish();
+      let retireDuringPlan = true;
+      mocks.getConfiguration.mockReturnValue({ get: (_key: string, fallback: unknown) => {
+        if (retireDuringPlan) {
+          retireDuringPlan = false;
+          generation++;
+          publish([]);
+          generation++;
+          publish();
+        }
+        return fallback;
+      } });
+      await mocks.commandHandler?.();
+      expect(fixture.apply).not.toHaveBeenCalled();
+      expect(fixture.getCurrentSource()).toBe(source);
+
+      await mocks.commandHandler?.();
+      expect(fixture.apply).toHaveBeenCalledTimes(1);
+      expect(fixture.getCurrentSource()).not.toBe(source);
+    } finally {
+      feature.dispose();
+    }
+  });
+
   it("refreshes a retained Canvas publication when Canvas becomes active", async () => {
     const canvasSource = [
       "nui 1",

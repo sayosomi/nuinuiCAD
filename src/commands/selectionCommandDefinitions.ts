@@ -8,7 +8,7 @@ import { isConditionalGroupElement, subtreeIdsForElement } from "@nuinuicad/nui-
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
 import { moveBezierHandleByDelta, movePointElementByDelta } from "./geometryEditCommands";
-import { getSelectedElement, getSelectedElementIds } from "./commandRuntime";
+import { getSelectedElement, getSelectedElementIds, refuseCanvasSelectionMutation } from "./commandRuntime";
 import { commitDocumentChangeAndSelect } from "./commitDocumentChangeAndSelect";
 import {
   addConditionalGroup,
@@ -27,7 +27,7 @@ import {
   groupSelectedElements,
   indentSelectedElements,
   moveElementToInsertionIndex,
-  moveElementsToInsertionIndex,
+  moveSelectedElementsByOffset,
   moveEvaluationDividerByOffset,
   moveEvaluationDividerToEnd,
   moveEvaluationDividerToSelectedElement,
@@ -73,6 +73,7 @@ const reverseEligible = () => {
  * A target inside all of the reverse statement's enclosing forGroups remains
  * valid, including a target declared in the same nested loop. */
 const insertReverseAfterSelectedPath = () => {
+  if (refuseCanvasSelectionMutation()) return false;
   const selected = reverseEligible();
   const document = useCadDocumentStore.getState();
   if (!selected || document.doc.majorVersion !== NEW_DOCUMENT_DSL_MAJOR_VERSION || document.docText !== document.sourceText) {
@@ -135,6 +136,7 @@ const selectedRenameTargetId = () => {
 };
 
 const openRenameElementPrompt = () => {
+  if (refuseCanvasSelectionMutation()) return false;
   const targetId = selectedRenameTargetId();
   if (!targetId) {
     useCadUiStore.getState().setCommandErrorMessage(
@@ -286,33 +288,14 @@ export const selectionCommandDefinitions = {
     label: "選択要素を上へ",
     palette: { order: 28, keywords: ["move", "up", "上", "並べ替え"] },
     shortcuts: [{ keys: "Mod+ArrowUp / Alt+ArrowUp", label: "選択要素を上へ移動" }],
-    run: (context) => {
-      const { elements } = useCadDocumentStore.getState();
-      const selectedIds = context?.moveCursorElementOnly && context.elementId
-        ? [context.elementId]
-        : getSelectedElementIds();
-      const movingIds = selectedIds.flatMap((id) => subtreeIdsForElement(elements, id));
-      const indexes = selectedIndexes(elements, movingIds);
-      if (indexes.length === 0 || indexes[0] <= 0) return;
-      moveElementsToInsertionIndex(selectedIds, indexes[0] - 1);
-    }
+    run: (context) => moveSelectedElementsByOffset(-1, context)
   },
   moveSelectedElementDown: {
     id: "moveSelectedElementDown",
     label: "選択要素を下へ",
     palette: { order: 29, keywords: ["move", "down", "下", "並べ替え"] },
     shortcuts: [{ keys: "Mod+ArrowDown / Alt+ArrowDown", label: "選択要素を下へ移動" }],
-    run: (context) => {
-      const { elements } = useCadDocumentStore.getState();
-      const selectedIds = context?.moveCursorElementOnly && context.elementId
-        ? [context.elementId]
-        : getSelectedElementIds();
-      const movingIds = selectedIds.flatMap((id) => subtreeIdsForElement(elements, id));
-      const indexes = selectedIndexes(elements, movingIds);
-      const lastIndex = indexes.at(-1) ?? -1;
-      if (indexes.length === 0 || lastIndex >= elements.length - 1) return;
-      moveElementsToInsertionIndex(selectedIds, lastIndex + 2);
-    }
+    run: (context) => moveSelectedElementsByOffset(1, context)
   },
   moveElementToInsertionIndex: {
     id: "moveElementToInsertionIndex",
@@ -522,6 +505,7 @@ export const selectionCommandDefinitions = {
     palette: { order: 42, keywords: ["duplicate", "copy", "複製", "コピー"] },
     shortcuts: [{ keys: "Mod+D" }],
     run: () => {
+      if (refuseCanvasSelectionMutation()) return false;
       const { elements, evaluationLimitIndex } = useCadDocumentStore.getState();
       const selectedIds = getSelectedElementIds();
       const indexes = selectedIndexes(
@@ -551,6 +535,7 @@ export const selectionCommandDefinitions = {
     },
     shortcuts: [{ keys: "d / Delete / Backspace" }],
     run: () => {
+      if (refuseCanvasSelectionMutation()) return false;
       const { elements, evaluationLimitIndex } = useCadDocumentStore.getState();
       const selectedIds = new Set(
         getSelectedElementIds().flatMap((id) => subtreeIdsForElement(elements, id))

@@ -5,7 +5,7 @@ import { useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
 import type { CadElement, ElementId } from "../types/geometry";
 import type { CommandContext } from "./commandTypes";
-import { getSelectedElement, getSelectedElementIds } from "./commandRuntime";
+import { getSelectedElement, getSelectedElementIds, refuseCanvasSelectionMutation } from "./commandRuntime";
 import { commitDocumentChangeAndSelect } from "./commitDocumentChangeAndSelect";
 import { addContainer } from "./containerCreation";
 import { focusCanvasAfterCreation } from "./postCreationFocus";
@@ -30,6 +30,7 @@ export const addConditionalGroup = (
 export const wrapSelectedElementsInConditionalGroup = (
   context?: CommandContext
 ) => {
+  if (refuseCanvasSelectionMutation()) return false;
   const { elements, evaluationLimitIndex } = useCadDocumentStore.getState();
   const selectedIds = new Set(getSelectedElementIds());
   if (selectedIds.size === 0) return;
@@ -76,6 +77,7 @@ export const wrapSelectedElementsInConditionalGroup = (
 };
 
 export const addElseBranchToSelectedConditionalGroup = () => {
+  if (refuseCanvasSelectionMutation()) return false;
   const { elements } = useCadDocumentStore.getState();
   const selectedIds = new Set(getSelectedElementIds());
   const selected = getSelectedElement();
@@ -107,6 +109,7 @@ export const addElseBranchToSelectedConditionalGroup = () => {
 };
 
 export const deleteElseBranchFromSelectedConditionalGroup = () => {
+  if (refuseCanvasSelectionMutation()) return false;
   const selected = getSelectedElement();
   if (!selected || !isConditionalGroupElement(selected)) return;
   const { elements } = useCadDocumentStore.getState();

@@ -38,15 +38,9 @@ import type {
   PrintOutput,
   SvgOutput,
 } from "../types/geometry";
-import { useCadUiStore, type CadElementSelection, type CadSelectionSubject } from "./cadUiStore";
-import type { GeneratedCanvasSelection } from "../model/generatedCanvasSelection";
+import { canvasSelectionMemberId, orderedCanvasSelection, useCadUiStore, type CadElementSelection, type CadSelectionSubject } from "./cadUiStore";
 
-export type SelectionSnapshot = {
-  selectedElementId: ElementId | null;
-  selectedElementIds: ElementId[];
-  selectionAnchorElementId: ElementId | null;
-  generatedSelection?: GeneratedCanvasSelection;
-};
+export type SelectionSnapshot = CadElementSelection;
 
 export type TextSnapshot = {
   text: string;
@@ -236,18 +230,27 @@ const cloneSelection = (selection: SelectionSnapshot): SelectionSnapshot => ({
   selectedElementId: selection.selectedElementId,
   selectedElementIds: [...selection.selectedElementIds],
   selectionAnchorElementId: selection.selectionAnchorElementId,
-  ...(selection.generatedSelection ? { generatedSelection: selection.generatedSelection } : {})
+  ...(selection.generatedSelection ? { generatedSelection: selection.generatedSelection } : {}),
+  ...(selection.canvasMembers ? {
+    canvasMembers: [...selection.canvasMembers],
+    canvasPrimaryId: selection.canvasPrimaryId,
+    canvasAnchorId: selection.canvasAnchorId
+  } : {})
 });
 
 const selectionSnapshot = (selection: CadElementSelection & { selectionSubject?: CadSelectionSubject }): SelectionSnapshot =>
-  cloneSelection(selection.selectionSubject?.kind === "generated"
-    ? { ...selection, generatedSelection: selection.selectionSubject }
-    : selection);
+  cloneSelection({ ...selection, ...orderedCanvasSelection(selection) });
 
 const selectionEqual = (left: SelectionSnapshot, right: SelectionSnapshot) =>
-  left.generatedSelection?.frame === right.generatedSelection?.frame &&
-  left.generatedSelection?.visibilityToken === right.generatedSelection?.visibilityToken &&
-  left.generatedSelection?.generatedElementId === right.generatedSelection?.generatedElementId &&
+  left.canvasPrimaryId === right.canvasPrimaryId &&
+  left.canvasAnchorId === right.canvasAnchorId &&
+  (left.canvasMembers?.length ?? 0) === (right.canvasMembers?.length ?? 0) &&
+  (left.canvasMembers?.every((member, index) => {
+    const other = right.canvasMembers?.[index];
+    return other?.kind === member.kind && canvasSelectionMemberId(other) === canvasSelectionMemberId(member) &&
+      (member.kind !== "generated" || (other.kind === "generated" &&
+        member.frame === other.frame && member.visibilityToken === other.visibilityToken));
+  }) ?? true) &&
   left.selectedElementId === right.selectedElementId &&
   left.selectionAnchorElementId === right.selectionAnchorElementId &&
   left.selectedElementIds.length === right.selectedElementIds.length &&

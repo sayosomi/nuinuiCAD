@@ -162,7 +162,20 @@ export const isElementSelectionEligible = (
   canvasEligibility?: CanvasSelectionEligibility
 ) => selectionEligibleElementIds(elements, canvasEligibility).has(elementId);
 
-export type CadElementSelection = {
+export type CanvasSelectionMember =
+  | { kind: "ordinary"; elementId: ElementId }
+  | ({ kind: "generated" } & GeneratedCanvasSelection);
+
+export const canvasSelectionMemberId = (member: CanvasSelectionMember) =>
+  member.kind === "generated" ? member.generatedElementId : member.elementId;
+
+type OrderedCanvasSelection = {
+  canvasMembers: readonly CanvasSelectionMember[];
+  canvasPrimaryId: ElementId | null;
+  canvasAnchorId: ElementId | null;
+};
+
+export type CadElementSelection = Partial<OrderedCanvasSelection> & {
   selectedElementId: ElementId | null;
   selectedElementIds: ElementId[];
   selectionAnchorElementId: ElementId | null;
@@ -180,7 +193,107 @@ export type CadElementSelection = {
 export type CadSelectionSubject =
   | { kind: "elements" }
   | { kind: "binding"; bindingId: BindingId }
+  | ({ kind: "canvas" } & OrderedCanvasSelection)
   | ({ kind: "generated" } & GeneratedCanvasSelection);
+
+export const canvasSelectionContainsGenerated = (subject: CadSelectionSubject) =>
+  subject.kind === "generated" || subject.kind === "canvas";
+
+export const canvasSelectionContainsReadOnly = (
+  state: Pick<CadUiState, "selectionSubject" | "selectedElementIds" | "canvasReadOnlyElementIds">,
+  explicitElementId?: ElementId
+) => canvasSelectionContainsGenerated(state.selectionSubject) ||
+  state.selectedElementIds.some(id => state.canvasReadOnlyElementIds?.has(id)) ||
+  (explicitElementId !== undefined && state.canvasReadOnlyElementIds?.has(explicitElementId) === true);
+
+export const canvasSelectionMemberCount = (subject: CadSelectionSubject, ordinaryCount: number) =>
+  subject.kind === "canvas" ? subject.canvasMembers.length
+    : subject.kind === "generated" ? 1
+      : subject.kind === "elements" ? ordinaryCount : 0;
+
+export const orderedCanvasSelection = (
+  selection: CadElementSelection & { selectionSubject?: CadSelectionSubject }
+): OrderedCanvasSelection | undefined => {
+  const subject = selection.selectionSubject;
+  if (subject?.kind === "canvas") return {
+    canvasMembers: subject.canvasMembers,
+    canvasPrimaryId: subject.canvasPrimaryId,
+    canvasAnchorId: subject.canvasAnchorId
+  };
+  const generated = subject?.kind === "generated" ? subject : selection.generatedSelection;
+  if (generated) return {
+    canvasMembers: [{ ...generated, kind: "generated" }],
+    canvasPrimaryId: generated.generatedElementId,
+    canvasAnchorId: generated.generatedElementId
+  };
+  return selection.canvasMembers ? {
+    canvasMembers: selection.canvasMembers,
+    canvasPrimaryId: selection.canvasPrimaryId ?? null,
+    canvasAnchorId: selection.canvasAnchorId ?? null
+  } : undefined;
+};
+
+const reconcileOrderedCanvasSelection = (
+  selection: OrderedCanvasSelection,
+  ordinaryIds: ReadonlySet<ElementId>,
+  generatedEligibility: GeneratedCanvasSelectionIndex | null
+): CadElementSelection & { selectionSubject: CadSelectionSubject } => {
+  const ids = new Set<ElementId>();
+  const members: CanvasSelectionMember[] = [];
+  for (const member of selection.canvasMembers) {
+    const id = canvasSelectionMemberId(member);
+    if (ids.has(id)) continue;
+    if (member.kind === "ordinary") {
+      if (!ordinaryIds.has(id)) continue;
+      members.push(member);
+    } else {
+      const proof = generatedEligibility?.get(id);
+      if (!proof?.visibilityToken || proof.visibilityToken !== member.visibilityToken ||
+          proof.frame !== member.frame || proof.generatedElementId !== id) continue;
+      members.push({ ...proof, kind: "generated" });
+    }
+    ids.add(id);
+  }
+  const first = members[0];
+  const fallback = first ? canvasSelectionMemberId(first) : null;
+  const primary = selection.canvasPrimaryId !== null && ids.has(selection.canvasPrimaryId)
+    ? selection.canvasPrimaryId : fallback;
+  const anchor = selection.canvasAnchorId !== null && ids.has(selection.canvasAnchorId)
+    ? selection.canvasAnchorId : primary;
+  const authored = members.flatMap(member => member.kind === "ordinary" ? [member.elementId] : []);
+  const selectedElementId = primary !== null && authored.includes(primary) ? primary : authored[0] ?? null;
+  return {
+    selectedElementId,
+    selectedElementIds: authored,
+    selectionAnchorElementId: anchor !== null && authored.includes(anchor) ? anchor : selectedElementId,
+    selectionSubject: members.length === 1 && first?.kind === "generated"
+      ? first
+      : members.some(member => member.kind === "generated")
+        ? { kind: "canvas", canvasMembers: members, canvasPrimaryId: primary, canvasAnchorId: anchor }
+        : { kind: "elements" }
+  };
+};
+
+const updateOrderedCanvasSelection = (
+  state: CadUiState,
+  ordinaryIds: readonly ElementId[],
+  generatedEligibility: GeneratedCanvasSelectionIndex | null
+) => {
+  const selection = orderedCanvasSelection(state);
+  if (!selection) return {};
+  const next = reconcileOrderedCanvasSelection(selection, new Set(ordinaryIds), generatedEligibility);
+  const orderedNext = orderedCanvasSelection(next);
+  if (orderedNext && selection.canvasPrimaryId === orderedNext.canvasPrimaryId &&
+      selection.canvasAnchorId === orderedNext.canvasAnchorId &&
+      selection.canvasMembers.length === orderedNext.canvasMembers.length &&
+      selection.canvasMembers.every((member, index) => {
+        const other = orderedNext.canvasMembers[index];
+        return member.kind === other.kind && canvasSelectionMemberId(member) === canvasSelectionMemberId(other) &&
+          (member.kind !== "generated" || (other.kind === "generated" &&
+            member.visibilityToken === other.visibilityToken && member.frame === other.frame));
+      })) return {};
+  return next;
+};
 
 const normalizedSelection = (
   elements: readonly CadElement[],
@@ -280,6 +393,7 @@ export type CadUiState = CadElementSelection & {
   /** Latest authoritative normal Canvas presentation boundary. */
   canvasSelectionEligibleElementIds: CanvasSelectionEligibility | null;
   generatedCanvasSelectionEligibility: GeneratedCanvasSelectionIndex | null;
+  canvasReadOnlyElementIds: ReadonlySet<ElementId> | null;
   showShortcutHelp: boolean;
   showShortcutSettings: boolean;
   showCommandRibbonSettings: boolean;
@@ -331,7 +445,8 @@ export type CadUiState = CadElementSelection & {
   setGeneratedCanvasSelectionEligibility: (eligibility: GeneratedCanvasSelectionIndex | null) => void;
   setCanvasSelectionEligibility: (
     elements: readonly CadElement[],
-    canvasSelectionEligibleElementIds: CanvasSelectionEligibility
+    canvasSelectionEligibleElementIds: CanvasSelectionEligibility,
+    canvasReadOnlyElementIds?: ReadonlySet<ElementId>
   ) => void;
   setShowShortcutHelp: (showShortcutHelp: boolean) => void;
   setShowShortcutSettings: (showShortcutSettings: boolean) => void;
@@ -380,7 +495,7 @@ export type CadUiState = CadElementSelection & {
   setSelectedBindingId: (bindingId: BindingId) => void;
   setSourceCursorLine: (sourceCursorLine: number | null) => void;
   applySelection: (
-    elements: CadElement[],
+    elements: readonly CadElement[],
     selection: CadElementSelection,
     canvasEligibility?: CanvasSelectionEligibility
   ) => void;
@@ -473,6 +588,7 @@ export const initialCadUiState = (): Omit<
   hiddenCanvasLayerIds: new Set(),
   canvasSelectionEligibleElementIds: null,
   generatedCanvasSelectionEligibility: null,
+  canvasReadOnlyElementIds: null,
   showShortcutHelp: false,
   showShortcutSettings: false,
   showCommandRibbonSettings: false,
@@ -605,7 +721,7 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
       : {
           canvasSelectionEligibleElementIds: null,
           generatedCanvasSelectionEligibility: null,
-          ...(state.selectionSubject.kind === "generated" ? { selectionSubject: { kind: "elements" as const } } : {})
+          ...updateOrderedCanvasSelection(state, state.selectedElementIds, null)
         }),
   setGeneratedCanvasSelectionEligibility: (presentation) =>
     set((state) => {
@@ -618,17 +734,12 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
           return [id, oldProof?.frame === proof.frame ? oldProof : { ...proof, visibilityToken: {} }] as const;
         })
       );
-      const selected = state.selectionSubject;
-      const proved = selected.kind === "generated"
-        ? generatedCanvasSelectionEligibility?.get(selected.generatedElementId)
-        : undefined;
       return {
         generatedCanvasSelectionEligibility,
-        ...(selected.kind === "generated" && proved?.visibilityToken !== selected.visibilityToken
-          ? { selectionSubject: { kind: "elements" as const } } : {})
+        ...updateOrderedCanvasSelection(state, state.selectedElementIds, generatedCanvasSelectionEligibility)
       };
     }),
-  setCanvasSelectionEligibility: (elements, canvasSelectionEligibleElementIds) =>
+  setCanvasSelectionEligibility: (elements, canvasSelectionEligibleElementIds, canvasReadOnlyElementIds) =>
     set((state) => {
       const nextEligibility = new Set(canvasSelectionEligibleElementIds);
       const currentSelection = {
@@ -640,12 +751,19 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
         ? currentSelection
         : normalizedSelection(elements, currentSelection, nextEligibility);
       const eligibilityUnchanged = eligibilityEqual(state.canvasSelectionEligibleElementIds, nextEligibility);
-      if (eligibilityUnchanged && selectionEqual(currentSelection, nextSelection)) return {};
+      const readOnly = canvasReadOnlyElementIds ?? null;
+      const readOnlyUnchanged = state.canvasReadOnlyElementIds === readOnly ||
+        (readOnly !== null && eligibilityEqual(state.canvasReadOnlyElementIds, readOnly));
+      if (eligibilityUnchanged && readOnlyUnchanged && selectionEqual(currentSelection, nextSelection)) return {};
       return {
+        ...(readOnlyUnchanged ? {} : { canvasReadOnlyElementIds: readOnly }),
         canvasSelectionEligibleElementIds: eligibilityUnchanged
           ? state.canvasSelectionEligibleElementIds!
           : nextEligibility,
-        ...(selectionEqual(currentSelection, nextSelection) ? {} : nextSelection)
+        ...(selectionEqual(currentSelection, nextSelection) ? {} : {
+          ...nextSelection,
+          ...updateOrderedCanvasSelection(state, nextSelection.selectedElementIds, state.generatedCanvasSelectionEligibility)
+        })
       };
     }),
   setShowShortcutHelp: (showShortcutHelp) => set({ showShortcutHelp }),
@@ -777,14 +895,10 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
     }),
   applySelection: (elements, selection, canvasEligibility) =>
     set((state) => {
-      if (selection.generatedSelection) {
-        const desired = selection.generatedSelection;
-        const proved = state.generatedCanvasSelectionEligibility?.get(desired.generatedElementId);
-        return {
-          selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
-          selectionSubject: proved?.visibilityToken && proved.visibilityToken === desired.visibilityToken && proved.frame === desired.frame
-            ? { kind: "generated", ...proved } : { kind: "elements" }
-        };
+      const ordered = orderedCanvasSelection(selection);
+      if (ordered) {
+        return reconcileOrderedCanvasSelection(ordered, selectionEligibleElementIds(elements, canvasEligibility),
+          state.generatedCanvasSelectionEligibility);
       }
       if (selectionHasTargets(selection) &&
         canvasEligibility === undefined && state.canvasSelectionEligibleElementIds === null) return {};
@@ -821,7 +935,10 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
                 : nextEligibility!
             }
           : {}),
-        ...(selectionEqual(currentSelection, nextSelection) ? {} : nextSelection)
+        ...(selectionEqual(currentSelection, nextSelection) ? {} : {
+          ...nextSelection,
+          ...updateOrderedCanvasSelection(state, nextSelection.selectedElementIds, state.generatedCanvasSelectionEligibility)
+        })
       };
     }),
   setSelectedElementId: (selectedElementId) =>

@@ -138,7 +138,7 @@
         "command": "nuinuiCAD.clearCanvasSelection",
         "key": "ctrl+shift+alt+d",
         "mac": "ctrl+shift+d",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection) && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.clearOutputPreviewFocus",
@@ -213,14 +213,14 @@
         "command": "nuinuiCAD.copyCanvasReference",
         "key": "ctrl+c",
         "mac": "cmd+c",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy) && !inputFocus && !nuinuiCAD.webviewEditableFocus",
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy) && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus",
         "args": { "canvasCopyShortcut": true }
       },
       {
         "command": "nuinuiCAD.explainEmptyCanvasCopyShortcut",
         "key": "ctrl+c",
         "mac": "cmd+c",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !nuinuiCAD.canvasCanExplainMultiCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",
@@ -491,7 +491,7 @@
         },
         {
           "command": "nuinuiCAD.clearCanvasSelection",
-          "when": "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && nuinuiCAD.canvasHasGeneratedSelection))",
+          "when": "webviewId == 'nuinuiCAD.canvas' && ((webviewSection == 'blank' && nuinuiCAD.canvasHasSelection) || ((webviewSection == 'blank' || webviewSection == 'element') && (nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)))",
           "group": "4_selection@1"
         },
         {
@@ -511,7 +511,7 @@
         },
         {
           "command": "nuinuiCAD.copyCanvasReference",
-          "when": "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && nuinuiCAD.canvasCanCopyReference",
+          "when": "webviewId == 'nuinuiCAD.canvas' && (webviewSection == 'element' || webviewSection == 'staleReferenceCopy') && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainMultiCopy)",
           "group": "1_modification@5"
         },
         {
@@ -740,7 +740,7 @@
         "command": "nuinuiCAD.copyCanvasReference",
         "title": "%command.copyCanvasReference.title%",
         "category": "nuinuiCAD",
-        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy)"
+        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)"
       },
       {
         "command": "nuinuiCAD.goToSourceDefinition",
@@ -860,7 +860,7 @@
         "title": "%command.clearCanvasSelection.title%",
         "shortTitle": "%command.clearCanvasSelection.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection)"
+        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)"
       },
       {
         "command": "nuinuiCAD.selectParentGroup",

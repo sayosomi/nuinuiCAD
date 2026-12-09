@@ -249,8 +249,6 @@ export type CommandContext = {
     canvasLayerPresentation?: CanvasLayerPresentation;
   };
   selectionMode?: "replace" | "add" | "toggle" | "range";
-  /** Source Editor folded-block move: use elementId alone instead of the current multi-selection. */
-  moveCursorElementOnly?: boolean;
   dx?: number;
   dy?: number;
   angleLocked?: boolean;

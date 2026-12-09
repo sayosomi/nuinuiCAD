@@ -149,10 +149,17 @@ export class VscodeObservationState {
     this.refreshHostDocuments();
     const documents = [...this.hostDocuments.values()].map((document): VscodeDocumentObservation => {
       const runtime = this.canvasByDocument.get(document.documentUri);
+      const currentRuntime = runtime?.documentVersion === document.documentVersion ? runtime : null;
+      let canvas: VscodeCanvasObservationSnapshot | null = null;
+      if (currentRuntime) {
+        const { nativeSelection, ...publicRuntime } = currentRuntime;
+        void nativeSelection;
+        canvas = publicRuntime;
+      }
       return {
         ...document,
         diagnostics: [...document.diagnostics],
-        canvas: runtime?.documentVersion === document.documentVersion ? runtime : null
+        canvas
       };
     });
     return {

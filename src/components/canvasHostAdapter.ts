@@ -136,7 +136,8 @@ export type CanvasHostAdapter = {
   generatedSelection?: {
     eligible: GeneratedCanvasSelectionIndex;
     highlightedElementId: ElementId | null;
-    onSelect: (id: ElementId) => void;
+    highlightedElementIds?: readonly ElementId[];
+    onSelect: (id: ElementId, mode?: CanvasSelectionMode) => void;
   };
   /** A separate, presentation-only gesture. Never updates normal selection. */
   staleReferenceCopy?: {

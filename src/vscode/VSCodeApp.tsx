@@ -20,7 +20,7 @@ import {
   effectiveEvaluationLimitIndex,
   useCadDocumentStore
 } from "../state/cadDocumentStore";
-import { MAX_CANVAS_ZOOM, useCadUiStore } from "../state/cadUiStore";
+import { canvasSelectionContainsReadOnly, canvasSelectionMemberCount, MAX_CANVAS_ZOOM, useCadUiStore } from "../state/cadUiStore";
 import { VSCodeDrawingCanvas } from "./VSCodeDrawingCanvas";
 import type { VSCodeDrawingCanvasHandle } from "./VSCodeDrawingCanvas";
 import { dispatchCommand } from "../commands/commands";
@@ -251,6 +251,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const lastGoodDocumentText = useCadDocumentStore((state) => state.docText);
   const previewActive = useCadDocumentStore((state) => state.previewElements !== null);
   const observationSelectionSubject = useCadUiStore((state) => state.selectionSubject);
+  const observationReadOnlyElementIds = useCadUiStore(state => state.canvasReadOnlyElementIds);
   const observationSelectedElementIds = useCadUiStore((state) => state.selectedElementIds);
   const canvasSelectionEligibleElementIds = useCadUiStore((state) => state.canvasSelectionEligibleElementIds);
   const commandErrorEvent = useCadUiStore((state) => state.commandErrorEvent);
@@ -1661,6 +1662,22 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     tryApplyPendingCanvasSelectionRestore();
   }, [canvasSelectionEligibleElementIds, compiledDocumentRevision, elements, sourceRevision, sourceText, tryApplyPendingCanvasSelectionRestore]);
 
+  const nativeSelectionGenerationRef = useRef(0);
+  const currentSelectionGeneration = useCallback(() => nativeSelectionGenerationRef.current, []);
+  useLayoutEffect(() => useCadUiStore.subscribe((current, previous) => {
+    if (current.selectionSubject === previous.selectionSubject &&
+        current.selectedElementId === previous.selectedElementId &&
+        current.selectionAnchorElementId === previous.selectionAnchorElementId &&
+        current.selectedElementIds.length === previous.selectedElementIds.length &&
+        current.selectedElementIds.every((id, index) => id === previous.selectedElementIds[index] &&
+          Boolean(current.canvasReadOnlyElementIds?.has(id)) === Boolean(previous.canvasReadOnlyElementIds?.has(id)))) return;
+    nativeSelectionGenerationRef.current += 1;
+    const documentVersion = latestHostDocumentVersionRef.current;
+    if (documentVersion !== null) {
+      api.postMessage({ type: "canvasObservationPublication", snapshot: null, documentVersion });
+    }
+  }), [api]);
+
   const publishCanvasObservation = useCallback((documentVersion: number) => {
     const currentHost = currentHostSourceAuthorityFor(documentVersion);
     const publication = multiDocumentGraphPublicationRef.current;
@@ -1696,6 +1713,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           elements: runtimePresentation.elements,
           moduleMaterialization: runtimePresentation.moduleMaterialization,
           selectionSubject: uiState.selectionSubject,
+          selectionGeneration: nativeSelectionGenerationRef.current,
+          canvasReadOnlyElementIds: uiState.canvasReadOnlyElementIds,
           compiledDocumentRevision: runtimePresentation.graphRevision,
           previewActive: currentHost.state.previewElements !== null,
           evaluationState: evaluationStateRef.current,
@@ -1736,6 +1755,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         elements: current.state.elements,
         moduleMaterialization: current.state.doc.moduleMaterialization,
         selectionSubject: uiState.selectionSubject,
+        selectionGeneration: nativeSelectionGenerationRef.current,
+        canvasReadOnlyElementIds: uiState.canvasReadOnlyElementIds,
         compiledDocumentRevision: current.state.compiledDocumentRevision,
         previewActive: current.state.previewElements !== null,
         evaluationState: evaluationStateRef.current
@@ -1785,7 +1806,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const runtimePresentation = multiDocumentRuntimePresentationRef.current;
     const elements = runtimePresentation?.elements ?? current.state.elements;
     const moduleMaterialization = runtimePresentation?.moduleMaterialization ?? current.compiled.moduleMaterialization;
-    const targets = inlineModuleCanvasTargetProofsFor({
+    const targets = canvasSelectionContainsReadOnly(uiState) ? [] : inlineModuleCanvasTargetProofsFor({
       source: current.source,
       compiled: current.compiled,
       elements,
@@ -1796,6 +1817,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       type: "inlineModuleCanvasTargetsPublication",
       documentVersion,
       normalizedSource: current.source.normalizedSource,
+      selectionGeneration: nativeSelectionGenerationRef.current,
       targets
     });
   }, [api, currentAuthoritativeDocument]);
@@ -1925,6 +1947,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     multiDocumentRuntimePresentation,
     observationSelectedElementIds,
     observationSelectionSubject,
+    observationReadOnlyElementIds,
     previewActive,
     publishCanvasObservation
   ]);
@@ -2061,6 +2084,22 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       message: Extract<ExtensionToVscodeMessage, { type: "canvasCommand" }>
     ) => {
       if (message.commandId !== "duplicateAsSnapshot") return;
+      const invocation = message.snapshotSelection;
+      let operationSelectionGeneration = invocation?.generation;
+      const currentSnapshotSelection = () => invocation?.incarnationId === surfaceFeedbackIncarnationId &&
+        nativeSelectionGenerationRef.current === operationSelectionGeneration &&
+        evaluationStateRef.current.evaluationRequestRevision === invocation.evaluationRequestRevision &&
+        (multiDocumentRuntimePresentationRef.current?.graphRevision ??
+          useCadDocumentStore.getState().compiledDocumentRevision) === invocation.compiledDocumentRevision &&
+        !canvasSelectionContainsReadOnly(useCadUiStore.getState());
+      if (!currentSnapshotSelection()) {
+        useCadUiStore.getState().setCommandErrorMessage(
+          canvasSelectionContainsReadOnly(useCadUiStore.getState())
+            ? "編集できない図形を含む選択は、キャンバスから編集できません。"
+            : "現在のSource、Canvas選択、評価結果を確認できないため、スナップショットを中止しました。"
+        );
+        return;
+      }
       const expectedDocumentVersion = latestHostDocumentVersionRef.current;
       const sourceCursor = message.sourcePosition;
       const hostUri = lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
@@ -2106,8 +2145,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const initialEvaluationRevision = graphBacked
         ? runtimePresentation?.graphRevision
         : initialCompiledDocumentRevision;
-      drawingCanvasRef.current?.cancelProvisionalOverlap?.();
+      const canvas = drawingCanvasRef.current;
+      const menuToken = invocation.overlapMenuToken;
+      if (menuToken === undefined) {
+        if (canvas?.hasProvisionalOverlap?.()) return;
+      } else {
+        // A fresh invocation may cancel only its own provisional menu and use
+        // the committed selection restored by that synchronous transaction.
+        if (!canvas?.hasProvisionalOverlap?.(menuToken) ||
+            !canvas.cancelProvisionalOverlap?.(menuToken)) return;
+        operationSelectionGeneration = nativeSelectionGenerationRef.current;
+      }
       const initialSelectionState = useCadUiStore.getState();
+      if (!currentSnapshotSelection()) return;
       const selectedElementIds = graphBacked
         ? initialSelectionState.selectionSubject?.kind === "elements"
           ? [...initialSelectionState.selectedElementIds]
@@ -2124,6 +2174,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const canvasUi = useCadUiStore.getState();
       const selectionIsCurrent = () => {
         const currentUi = useCadUiStore.getState();
+        if (!currentSnapshotSelection()) return false;
         const currentSelection = graphBacked
           ? currentUi.selectionSubject?.kind === "elements" ? currentUi.selectedElementIds : []
           : getSelectedElementIds();
@@ -2542,7 +2593,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                     publication.graph.rootSource.sourceRevision === display.sourceRevision &&
                     drawingCanvasRef.current?.hasCurrentMissingDefinitionDisplay?.(message.gate));
                 })()
-              : message.reason === "no-copy-selection" && message.operation === "copy"
+              : message.reason === "multi-copy-selection" && message.operation === "copy"
+                ? message.gate === nativeSelectionGenerationRef.current &&
+                  drawingCanvasRef.current?.hasCurrentMultiCopyRefusal?.() === true
+                : message.reason === "no-copy-selection" && message.operation === "copy"
                 ? (() => {
                     const display = lastEmptyCopyDisplay.current;
                     const publication = multiDocumentGraphPublicationRef.current;
@@ -2770,9 +2824,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const generatedGeneration = message.generatedGeneration;
         const generatedProof = generatedGeneration === undefined ? null : currentGeneratedDefinitionProof(generatedGeneration);
         const generatedHandoff = generatedGeneration === undefined ? {} : { generatedGeneration };
+        const currentSelection = useCadUiStore.getState();
+        const singleOrdinary = currentSelection.selectionSubject.kind === "elements" &&
+          canvasSelectionMemberCount(currentSelection.selectionSubject, currentSelection.selectedElementIds.length) === 1;
         if (expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
             drawingCanvasRef.current?.hasProvisionalOverlap?.() ||
-            (generatedGeneration !== undefined && !generatedProof)) {
+            (generatedGeneration !== undefined ? !generatedProof :
+              message.selectionGeneration !== nativeSelectionGenerationRef.current)) {
           api.postMessage({
             type: "canvasSourceDefinitionResult",
             ...generatedHandoff,
@@ -2780,6 +2838,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             documentVersion: null,
             runtimeElementId: null,
             range: null
+          });
+          return;
+        }
+        if (generatedGeneration === undefined && (!singleOrdinary ||
+            (!message.selectedRuntimeElementId || message.selectedRuntimeElementId !== currentSelection.selectedElementId))) {
+          api.postMessage({
+            type: "canvasSourceDefinitionResult", requestId: message.requestId,
+            documentVersion: expectedDocumentVersion, runtimeElementId: null, range: null
           });
           return;
         }
@@ -3502,6 +3568,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         compilerFailureMessage={currentCompilerFailure?.message ?? null}
         suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(currentCompilerFailure && !staleCanvasPresentation)}
         documentVersion={latestHostDocumentVersion}
+        currentSelectionGeneration={currentSelectionGeneration}
         emptyCopyDisplay={emptyCopyDisplay}
         publishEmptyCopyDisplay={publishEmptyCopyDisplay}
         missingDefinitionDisplay={missingDefinitionDisplay}

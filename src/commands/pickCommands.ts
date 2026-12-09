@@ -62,7 +62,20 @@ import {
   cancelStaleCommandLineSession,
   fillCommandLineCurrentStep
 } from "./commandLineSessionCommands";
-import { isLineLikeElement } from "./commandRuntime";
+import { isLineLikeElement, refuseCanvasSelectionMutation } from "./commandRuntime";
+
+/** Creation owns its current command-line step; an explicit geometry ID alone is not write authority. */
+const refuseExistingElementPick = (
+  target: Parameters<typeof commandLineStepForPickTarget>[0]
+) => {
+  const ui = useCadUiStore.getState();
+  return commandLineStepForPickTarget(target, ui.commandLineSession) === null && refuseCanvasSelectionMutation(target?.elementId);
+};
+
+const activePickTarget = () => {
+  const ui = useCadUiStore.getState();
+  return ui.activePointPickTarget ?? ui.activeLinePickTarget ?? ui.activeNumericReferencePickTarget;
+};
 
 const sourceReferenceValue = sourceReferenceText;
 
@@ -74,6 +87,7 @@ const endpointForSourceReference = (sourceReference: CommandContext["pickedPoint
 };
 
 export const applyNumericExpressionReference = (context?: CommandContext) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const numericExpression = context?.numericExpression;
   if (!numericExpression) return;
   const { elements } = useCadDocumentStore.getState();
@@ -148,6 +162,7 @@ const textExpressionSnippet = (
 };
 
 export const insertNumericExpressionSnippet = (context?: CommandContext) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const snippet = context?.numericExpressionSnippet;
   if (!snippet) return;
 
@@ -246,6 +261,7 @@ const measurementTargetFromContext = (context?: CommandContext) => {
 };
 
 const ensureMeasurementTarget = (context?: CommandContext) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return null;
   const target = measurementTargetFromContext(context);
   if (!target) return null;
   const current = useCadUiStore.getState().activeMeasurementInsertTarget;
@@ -371,6 +387,7 @@ export const insertSelectedMeasurement = (context?: CommandContext) => {
 };
 
 export const startNumericReferencePick = (context?: CommandContext) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const explicitTarget = numericExpressionTarget(context);
   const selectedElement = explicitTarget?.targetElement;
   const definition = explicitTarget?.definition;
@@ -392,6 +409,7 @@ export const startNumericReferencePick = (context?: CommandContext) => {
 };
 
 export const startNumericReferenceInsertPick = (context?: CommandContext) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const target = numericExpressionTarget(context);
   if (!target) return;
   const currentValue = getParameterValue(target.targetElement, target.definition.key);
@@ -421,6 +439,8 @@ export const startNumericReferenceInsertPick = (context?: CommandContext) => {
 };
 
 export const setNumericReferencePickProperty = (context?: CommandContext) => {
+  const currentTarget = activePickTarget();
+  if (currentTarget && refuseExistingElementPick(currentTarget)) return false;
   const property = context?.numericReferenceProperty;
   const current = useCadUiStore.getState().activeNumericReferencePickTarget;
   if (!current || !property) return;
@@ -434,7 +454,7 @@ export const applyPickedNumericReference = (context?: CommandContext) => {
   const numericExpression = context?.numericReferenceExpression;
   if (!numericExpression) return;
   const { activeNumericReferencePickTarget } = useCadUiStore.getState();
-  if (!activeNumericReferencePickTarget) return;
+  if (!activeNumericReferencePickTarget || refuseExistingElementPick(activeNumericReferencePickTarget)) return;
   if (!context?.pickModeFinish) {
     const draftEntry = numericDraftEntryFor(numericExpression, context);
     if (draftEntry && activatePickModeDraft(draftEntry)) return;
@@ -644,6 +664,8 @@ export const applyPickReference = (
   currentEvaluation?: EvaluationResult,
   context?: CommandContext
 ) => {
+  const currentTarget = activePickTarget();
+  if (currentTarget && refuseExistingElementPick(currentTarget)) return false;
   if (cancelStaleCommandLineSession()) return false;
   const resolved = findPickOptionByRef(activePickCandidates(currentEvaluation), ref);
   if (!resolved) return false;
@@ -691,6 +713,8 @@ export const applySelectedPickCandidate = (
   context?: CommandContext,
   candidateAuthority?: readonly PickCandidate[]
 ) => {
+  const currentTarget = activePickTarget();
+  if (currentTarget && refuseExistingElementPick(currentTarget)) return false;
   const candidates = candidateAuthority ? [...candidateAuthority] : activePickCandidates(currentEvaluation);
   const selected = selectedPickOption(candidates, useCadUiStore.getState().activePickCursor);
   if (!selected) return;
@@ -703,6 +727,7 @@ export const startPointPick = (
     pickFlow?: "lineEndpointPair" | "lineAndPoint" | "endpointPair" | "endpointAndPoint";
   }
 ) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const { elements } = useCadDocumentStore.getState();
   const targetElementId = context?.elementId;
   const selectedElement = targetElementId
@@ -749,6 +774,7 @@ export const startPointPick = (
 };
 
 export const startLineEndpointPairPick = (context?: Pick<CommandContext, "elementId">) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const { elements } = useCadDocumentStore.getState();
   const targetElementId = context?.elementId;
   const targetElement = targetElementId
@@ -767,6 +793,7 @@ export const startLineEndpointPairPick = (context?: Pick<CommandContext, "elemen
 export const startEndpointPairPick = (
   context?: Pick<CommandContext, "elementId" | "parameterKey" | "nextParameterKey">
 ) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const { elements } = useCadDocumentStore.getState();
   const { selectedElementId } = useCadUiStore.getState();
   const targetElementId = context?.elementId ?? selectedElementId;
@@ -790,6 +817,7 @@ export const startEndpointPairPick = (
 export const startEndpointAndPointPick = (
   context?: Pick<CommandContext, "elementId" | "parameterKey" | "nextParameterKey">
 ) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const { elements } = useCadDocumentStore.getState();
   const { selectedElementId } = useCadUiStore.getState();
   const targetElementId = context?.elementId ?? selectedElementId;
@@ -818,7 +846,7 @@ export const applyPickedPoint = (context?: CommandContext) => {
   const hasSourceReference = Boolean(sourceReference);
   const { activePointPickTarget } = useCadUiStore.getState();
   const { elements } = useCadDocumentStore.getState();
-  if (!activePointPickTarget) return;
+  if (!activePointPickTarget || refuseExistingElementPick(activePointPickTarget)) return;
   const commandLineSession = useCadUiStore.getState().commandLineSession;
   const commandLineStep = commandLineStepForPickTarget(activePointPickTarget, commandLineSession);
   if (!context?.pickModeFinish && pickModeSessionForUi()?.kind === "point") {
@@ -1154,6 +1182,7 @@ export const startLinePick = (
     pickFlow?: "lineAndPoint";
   }
 ) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const { elements } = useCadDocumentStore.getState();
   const { selectedElementId } = useCadUiStore.getState();
   const targetElementId = context?.elementId ?? selectedElementId;
@@ -1198,6 +1227,7 @@ export const startLinePick = (
 export const startLineAndPointPick = (
   context?: Pick<CommandContext, "elementId" | "parameterKey" | "nextParameterKey">
 ) => {
+  if (refuseCanvasSelectionMutation(context?.elementId)) return false;
   const { elements } = useCadDocumentStore.getState();
   const { selectedElementId } = useCadUiStore.getState();
   const targetElementId = context?.elementId ?? selectedElementId;
@@ -1226,7 +1256,7 @@ export const applyPickedLine = (context?: CommandContext) => {
   const hasSourceReference = Boolean(context?.pickedLineSourceReference);
   const { activeLinePickTarget } = useCadUiStore.getState();
   const { elements } = useCadDocumentStore.getState();
-  if (!activeLinePickTarget) return;
+  if (!activeLinePickTarget || refuseExistingElementPick(activeLinePickTarget)) return;
   const commandLineSession = useCadUiStore.getState().commandLineSession;
   const commandLineStep = commandLineStepForPickTarget(activeLinePickTarget, commandLineSession);
   if (!context?.pickModeFinish && pickModeSessionForUi()?.kind === "line") {
@@ -1502,6 +1532,8 @@ const finishLineDraft = (session: PickModeSession, context?: CommandContext) => 
 };
 
 export const finishPickMode = (context?: CommandContext) => {
+  const currentTarget = activePickTarget();
+  if (currentTarget && refuseExistingElementPick(currentTarget)) return false;
   const session = pickModeSessionForUi();
   if (!session) return false;
   if (session.draft.length === 0) {

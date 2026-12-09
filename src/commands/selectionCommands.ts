@@ -1,6 +1,8 @@
+import { sourceEditSession } from "../editor/sourceEditSession";
 import {
   elementIdByOffset,
   selectionRangeIds,
+  selectedIndexes,
   toggleSelectionIds
 } from "../model/documentSelection";
 import {
@@ -29,13 +31,16 @@ import {
 } from "@nuinuicad/nui-language";
 import { useCadDocumentStore, type SelectionSnapshot } from "../state/cadDocumentStore";
 import {
+  canvasSelectionMemberId,
+  orderedCanvasSelection,
   selectionEligibleElementIds,
   useCadUiStore,
+  type CanvasSelectionMember,
   type CanvasSelectionEligibility
 } from "../state/cadUiStore";
 import type { CadElement, ElementId } from "../types/geometry";
 import type { CommandContext } from "./commandTypes";
-import { getSelectedElement, getSelectedElementIds } from "./commandRuntime";
+import { getSelectedElement, getSelectedElementIds, refuseCanvasSelectionMutation } from "./commandRuntime";
 import { commitDocumentChangeAndSelect } from "./commitDocumentChangeAndSelect";
 import { focusCanvasAfterCreation } from "./postCreationFocus";
 
@@ -58,6 +63,7 @@ const applyActivityToTargets = (
 };
 
 export const cycleElementActivity = (elementId: ElementId | undefined) => {
+  if (refuseCanvasSelectionMutation(elementId)) return false;
   const { elements } = useCadDocumentStore.getState();
   const target = elements.find((element) => element.id === elementId);
   if (!target) return;
@@ -73,6 +79,7 @@ export const cycleElementActivity = (elementId: ElementId | undefined) => {
 };
 
 export const setElementActivity = (elementId: ElementId | undefined, activity: ElementActivity) => {
+  if (refuseCanvasSelectionMutation(elementId)) return false;
   if (!elementId) return;
   const { elements } = useCadDocumentStore.getState();
   if (!elements.some((element) => element.id === elementId)) return;
@@ -83,6 +90,7 @@ export const setElementActivity = (elementId: ElementId | undefined, activity: E
 };
 
 export const setElementsActivity = (activity: ElementActivity) => {
+  if (refuseCanvasSelectionMutation()) return false;
   const { elements } = useCadDocumentStore.getState();
   const selectedIds = new Set(getSelectedElementIds());
   if (selectedIds.size === 0) return;
@@ -114,7 +122,7 @@ export const canvasSelectionSnapshot = (): SelectionSnapshot => {
     selectedElementId: state.selectedElementId,
     selectedElementIds: [...state.selectedElementIds],
     selectionAnchorElementId: state.selectionAnchorElementId,
-    ...(state.selectionSubject.kind === "generated" ? { generatedSelection: state.selectionSubject } : {})
+    ...orderedCanvasSelection(state)
   };
 };
 
@@ -181,23 +189,52 @@ export const previewCanvasSelection = (
   activeElements?: readonly CadElement[]
 ) => {
   const elements = [...(activeElements ?? useCadDocumentStore.getState().elements)];
-  const generated = useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(elementId);
-  const selection = generated && selectionMode === "replace"
-    ? { selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null, generatedSelection: generated }
-    : canvasSelectionForElement(elements, previousSelection, elementId, selectionMode);
-  if (!selection) return;
-  useCadUiStore.getState().applySelection(elements, selection);
+  const state = useCadUiStore.getState();
+  const generated = state.generatedCanvasSelectionEligibility?.get(elementId);
+  const previous = orderedCanvasSelection(previousSelection);
+  const ordinary = generated ? null : canvasSelectionForElement(elements, previousSelection, elementId, selectionMode);
+  if ((!ordinary && !generated) || (generated && selectionMode === "range")) return false;
+  let selection = ordinary;
+  if (generated || (previous && (selectionMode === "add" || selectionMode === "toggle"))) {
+    const target = generated ? { ...generated, kind: "generated" as const } : { kind: "ordinary" as const, elementId };
+    const members = previous?.canvasMembers ?? previousSelection.selectedElementIds.map(id => ({
+      kind: "ordinary" as const, elementId: id
+    }));
+    const present = members.some(member => canvasSelectionMemberId(member) === elementId);
+    const next = selectionMode === "replace" ? [target]
+      : selectionMode === "toggle" && present ? members.filter(member => canvasSelectionMemberId(member) !== elementId)
+      : present ? members : [...members, target];
+    const last = next.at(-1);
+    const primary = selectionMode === "toggle" && present
+      ? last ? canvasSelectionMemberId(last) : null
+      : elementId;
+    selection = {
+      selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
+      canvasMembers: next, canvasPrimaryId: primary, canvasAnchorId: primary
+    };
+  }
+  if (!selection) return false;
+  state.applySelection(elements, selection);
   clearTransientSelectionUi();
+  return true;
 };
 
-/** Generated selection does not enter the authored mutation command route. */
-export const selectGeneratedCanvasOccurrence = (elementId: ElementId): boolean => {
-  const generated = useCadUiStore.getState().generatedCanvasSelectionEligibility?.get(elementId);
-  if (!generated) return false;
+/** Canvas clicks share the same target and history authority as overlap previews. */
+export const selectCanvasElement = (
+  elementId: ElementId,
+  selectionMode: CanvasSelectionMode,
+  recordHistory: boolean,
+  activeElements?: readonly CadElement[]
+): boolean => {
   const before = canvasSelectionSnapshot();
-  previewCanvasSelection(before, elementId);
-  useCadDocumentStore.getState().recordCanvasSelection(before);
+  if (!previewCanvasSelection(before, elementId, selectionMode, activeElements)) return false;
+  if (recordHistory) useCadDocumentStore.getState().recordCanvasSelection(before);
   return true;
+};
+
+export const selectGeneratedCanvasOccurrence = (elementId: ElementId): boolean => {
+  if (!useCadUiStore.getState().generatedCanvasSelectionEligibility?.has(elementId)) return false;
+  return selectCanvasElement(elementId, "replace", true);
 };
 
 /** Restores a provisional selection through the current Canvas authority, without touching history. */
@@ -321,20 +358,58 @@ export const selectElementByOffset = (offset: number, recordHistory = false) => 
   clearTransientSelectionUi();
 };
 
-export const selectAllElements = (recordHistory = false) => {
-  const { elements } = useCadDocumentStore.getState();
-  const { selectedElementId } = useCadUiStore.getState();
-  const selectableIds = selectionEligibleElementIds(elements);
-  const allElementIds = elements
-    .filter((element) => selectableIds.has(element.id))
-    .map((element) => element.id);
-  if (allElementIds.length === 0) return;
-  const primaryId =
-    selectedElementId && allElementIds.includes(selectedElementId)
-      ? selectedElementId
-      : allElementIds[0] ?? null;
+/** Declaration order comes from the active document, occurrence order from the canonical index. */
+export const canvasMembersInDeclarationOrder = (
+  elements: readonly CadElement[],
+  requested?: ReadonlySet<ElementId>
+): CanvasSelectionMember[] => {
+  const state = useCadUiStore.getState();
+  const ordinary = selectionEligibleElementIds(elements);
+  const generatedByTemplate = new Map<ElementId, Array<Extract<CanvasSelectionMember, { kind: "generated" }>>>();
+  for (const [id, proof] of state.generatedCanvasSelectionEligibility ?? []) {
+    if (!proof.visibilityToken || (requested && !requested.has(id))) continue;
+    const members = generatedByTemplate.get(proof.templateElementId) ?? [];
+    members.push({ ...proof, kind: "generated" });
+    generatedByTemplate.set(proof.templateElementId, members);
+  }
+  return elements.flatMap<CanvasSelectionMember>(({ id }) => {
+    const generated = generatedByTemplate.get(id)?.sort((a, b) => a.ordinal - b.ordinal) ?? [];
+    return ordinary.has(id) && (!requested || requested.has(id))
+      ? [{ kind: "ordinary", elementId: id }, ...generated] : generated;
+  });
+};
 
-  mutateCanvasSelection(recordHistory, () => useCadUiStore.getState().setSelectedElementIds(allElementIds, primaryId));
+export const selectAllElements = (recordHistory = false, activeElements?: readonly CadElement[]) => {
+  const elements = activeElements ?? useCadDocumentStore.getState().elements;
+  const before = canvasSelectionSnapshot();
+  const eligible = canvasMembersInDeclarationOrder(elements);
+  const hasGenerated = eligible.some(member => member.kind === "generated");
+  const remaining = new Map(eligible.map(member => [canvasSelectionMemberId(member), member]));
+  const existing = before.canvasMembers ?? before.selectedElementIds.map(elementId => ({ kind: "ordinary" as const, elementId }));
+  const retained = hasGenerated ? existing.flatMap(member => {
+    const id = canvasSelectionMemberId(member);
+    const current = remaining.get(id);
+    if (!current || current.kind !== member.kind) return [];
+    if (current.kind === "generated" && member.kind === "generated" &&
+        (current.frame !== member.frame || current.visibilityToken !== member.visibilityToken)) return [];
+    remaining.delete(id);
+    return [current];
+  }) : [];
+  const members = [...retained, ...remaining.values()];
+  const first = members[0];
+  if (!first) return;
+  const previousPrimary = before.canvasPrimaryId ?? before.selectedElementId;
+  const previousAnchor = before.canvasAnchorId ?? before.selectionAnchorElementId;
+  const primary = previousPrimary && members.some(member => canvasSelectionMemberId(member) === previousPrimary)
+    ? previousPrimary : canvasSelectionMemberId(first);
+  const state = useCadUiStore.getState();
+  state.applySelection(elements, {
+    selectedElementId: null, selectedElementIds: [], selectionAnchorElementId: null,
+    canvasMembers: members, canvasPrimaryId: primary,
+    canvasAnchorId: hasGenerated && previousAnchor && members.some(member => canvasSelectionMemberId(member) === previousAnchor)
+      ? previousAnchor : primary
+  });
+  if (recordHistory) useCadDocumentStore.getState().recordCanvasSelection(before);
   clearTransientSelectionUi();
 };
 
@@ -385,7 +460,7 @@ const targetParentIsValid = (
   return true;
 };
 
-export const moveElementsToInsertionIndexWithParent = (
+const applyElementsToInsertionIndexWithParent = (
   elementIds: ElementId[],
   insertionIndex: number,
   targetParentGroupId?: ElementId | null
@@ -467,11 +542,40 @@ export const moveElementsToInsertionIndexWithParent = (
   );
 };
 
+export const moveElementsToInsertionIndexWithParent = (
+  elementIds: ElementId[],
+  insertionIndex: number,
+  targetParentGroupId?: ElementId | null
+) => {
+  if (refuseCanvasSelectionMutation() || elementIds.some(id => refuseCanvasSelectionMutation(id))) return false;
+  return applyElementsToInsertionIndexWithParent(elementIds, insertionIndex, targetParentGroupId);
+};
+
+export const moveSelectedElementsByOffset = (direction: -1 | 1, context?: CommandContext) => {
+  const document = useCadDocumentStore.getState();
+  const { elements } = document;
+  const source = sourceEditSession.consumeFoldedSourceMove(context, direction);
+  if (source) {
+    if (document.sourceRevision !== source.sourceRevision || document.sourceText !== source.sourceText ||
+        document.docText !== source.sourceText || !document.doc.statementMap.byElementId.has(source.elementId) ||
+        !source.isCurrent()) return false;
+  } else if (refuseCanvasSelectionMutation()) return false;
+
+  const ids = source ? [source.elementId] : getSelectedElementIds();
+  const indexes = selectedIndexes(elements, ids.flatMap(id => subtreeIdsForElement(elements, id)));
+  const first = indexes[0];
+  const last = indexes.at(-1);
+  if (first === undefined || last === undefined || (direction === -1 ? first === 0 : last === elements.length - 1)) return;
+  if (source && !source.isCurrent()) return false;
+  return applyElementsToInsertionIndexWithParent(ids, direction === -1 ? first - 1 : last + 2);
+};
+
 export const moveElementToInsertionIndex = (
   elementId: ElementId,
   insertionIndex: number,
   targetParentGroupId?: ElementId | null
 ) => {
+  if (refuseCanvasSelectionMutation(elementId)) return false;
   const { elements } = useCadDocumentStore.getState();
   const { selectedElementIds } = useCadUiStore.getState();
   const elementIds = selectedElementIds.includes(elementId) ? selectedElementIds : [elementId];
@@ -522,6 +626,7 @@ const hasSelectedAncestor = (
 };
 
 export const groupSelectedElements = (context?: CommandContext) => {
+  if (refuseCanvasSelectionMutation()) return false;
   const { elements, evaluationLimitIndex } = useCadDocumentStore.getState();
   const selectedIds = new Set(getSelectedElementIds());
   if (selectedIds.size === 0) return;
@@ -576,6 +681,7 @@ export const groupSelectedElements = (context?: CommandContext) => {
 };
 
 export const ungroupSelectedGroup = () => {
+  if (refuseCanvasSelectionMutation()) return false;
   const selectedElement = getSelectedElement();
   if (!selectedElement || selectedElement.type !== "group") return;
 
@@ -621,6 +727,7 @@ export const toggleGroupExpanded = (elementId?: ElementId) => {
 };
 
 export const indentSelectedElements = () => {
+  if (refuseCanvasSelectionMutation()) return false;
   const { elements } = useCadDocumentStore.getState();
   const selectedIds = new Set(getSelectedElementIds());
   if (selectedIds.size === 0) return;
@@ -643,6 +750,7 @@ export const indentSelectedElements = () => {
 };
 
 export const outdentSelectedElements = () => {
+  if (refuseCanvasSelectionMutation()) return false;
   const { elements } = useCadDocumentStore.getState();
   const selectedIds = new Set(getSelectedElementIds());
   if (selectedIds.size === 0) return;
