@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
 import { compileDslDocument } from "./dslDocument";
+import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
 import { isCurrentDrawableNumericInspectionSelector, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
@@ -11,6 +14,54 @@ const compiled = (text: string) => {
   if (!result) throw new Error("fixture did not compile");
   return result.compiled;
 };
+
+describe("#2167 imported-root scalar result selection", () => {
+  it("uses actual saved-import graph compilation for root and ordinary-group primitive selections", async () => {
+    const lines = [
+      "nui 1",
+      'import "./library.nui" as lib',
+      "const Width: number = 7 + 5",
+      "const Flag: boolean = false",
+      'const Text: string = "cotton"',
+      "group Details {",
+      "  const Depth: number = Width + 1",
+      "}",
+      "instance Marker = lib::Mark()",
+      "point Local = coordinate(x: 0, y: 0)"
+    ];
+    const source = lines.join("\n");
+    const root = { kind: "root-current" as const, normalizedSource: source, sourceRevision: 5,
+      documentId: documentIdFromHost("file:///inspection/main.nui") };
+    const graph = await buildMultiDocumentImportGraph({
+      root, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async (_importer, path) => path === "./library.nui"
+        ? { status: "loaded", snapshot: { kind: "dependency-saved",
+          documentId: documentIdFromHost("file:///inspection/library.nui"),
+          savedSourceFingerprint: savedSourceFingerprintFromHost("inspection-saved-fixture"),
+          normalizedSource: "nui 1\nexport module Mark() {\n  point Anchor = coordinate(x: 1, y: 2)\n}\n" } }
+        : { status: "failed", reason: "missing" } }
+    });
+    const artifact = graph.nodes.get(root.documentId)!.artifact;
+    const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+    expect(context.valid).toBe(true);
+    const artifactCompiled = compileDslDocument(source, { preparsed: artifact.parsed,
+      assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: root.sourceRevision,
+      moduleRuntimeContext: context });
+    expect(artifactCompiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(artifactCompiled.document).not.toBeNull();
+    const at = (line: number, lexeme: string, shift = 0) =>
+      queryDslEvaluationResult(artifactCompiled, { line, character: lines[line]!.indexOf(lexeme) + shift });
+    expect(at(2, "Width")).toMatchObject({ expression: "7 + 5", owner: { type: "number" } });
+    expect(at(2, "Width", 3)).toEqual(at(2, "Width"));
+    expect(at(2, "Width", 5)).toEqual(at(2, "Width"));
+    expect(at(2, "Width", 6)).toBeNull();
+    expect(at(3, "Flag")).toMatchObject({ expression: "false", owner: { type: "boolean" } });
+    expect(at(4, "Text")).toMatchObject({ expression: '"cotton"', owner: { type: "string" } });
+    expect(at(6, "Width", 3)).toMatchObject({ expression: "Width", selector: { targetPath: [{ role: "left" }] } });
+    expect(at(8, "Mark")).toBeNull();
+    expect(at(9, "Local")).toBeNull();
+  });
+});
 
 describe("Source const result query", () => {
   it("uses exact authored ranges for a declaration and a direct reference in a CRLF source", () => {

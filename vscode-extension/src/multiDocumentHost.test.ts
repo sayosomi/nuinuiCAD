@@ -3,6 +3,7 @@ import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { proveStaleCanvasReference } from "../../src/model/staleCanvasReferenceProof";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
+import * as promiseFs from "node:fs/promises";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -1520,10 +1521,16 @@ describe("VS Code completion with the active Module host", () => {
       const first = asTextDocument(original);
       const next = asTextDocument(replacement);
       await vi.waitFor(() => expect(host.diagnosticsStateFor(first)).toMatchObject({ status: "current", owner: "multi-document" }));
+      const scalar = host.captureGraphScalarEvaluation(first);
+      expect(scalar).not.toBeNull();
       const state = host.diagnosticsStateFor(first);
       if (state.status !== "current" || state.owner !== "multi-document") throw new Error("expected saved graph proof");
       expect(await host.isSavedGraphSnapshotCurrent(first, state.snapshot)).toBe(true);
       mocks.textDocuments = [replacement];
+      for (const listener of mocks.closeListeners) listener(original);
+      expect(scalar?.isCurrent()).toBe(false);
+      expect(host.captureGraphScalarEvaluation(next)).toBeNull();
+      expect(await scalar?.verifySaved(() => true)).toBe(false);
       const beforeBuild = host.diagnosticsStateFor(next);
       const transferred = await host.isSavedGraphSnapshotCurrent(next, state.snapshot);
       expect(transferred).toBe(false);
@@ -1533,10 +1540,245 @@ describe("VS Code completion with the active Module host", () => {
       const current = host.diagnosticsStateFor(next);
       if (current.status !== "current" || current.owner !== "multi-document") throw new Error("expected new saved graph proof");
       expect(current.snapshot.graph).not.toBe(state.snapshot.graph);
+      expect(host.captureGraphScalarEvaluation(next)?.snapshot).toBe(current.snapshot);
+      expect(scalar?.isCurrent()).toBe(false);
       expect(await host.isSavedGraphSnapshotCurrent(next, state.snapshot)).toBe(false);
       expect(await host.isSavedGraphSnapshotCurrent(next, current.snapshot)).toBe(true);
     } finally {
       host.dispose();
+    }
+  });
+
+  it("#2167 verifies fresh actual saved bytes without refreshing the graph, and rejects edit, delete or retarget", async () => {
+    const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2167-scalar-"));
+    const path = join(folder, "saved.nui");
+    const other = join(folder, "other.nui");
+    const alias = join(folder, "alias.nui");
+    const text = "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}";
+    writeFileSync(path, text);
+    writeFileSync(other, text);
+    symlinkSync(path, alias);
+    const root = documentFor(join(folder, "root.nui"),
+      'nui 1\nimport "./alias.nui" as lib\nconst Value: number = 7 + 5\ninstance M = lib::Mark()\nexample {\n  instance Trial = lib::Mark()\n}');
+    // The open library's unsaved buffer is unrelated to the saved import.
+    const dirty = documentFor(path, text + "\n// unsaved editor contents");
+    dirty.isDirty = true;
+    const unrelated = [1, 2, 3].map(index =>
+      documentFor(join(folder, `unrelated-${index}.nui`), "nui 1\nconst Unrelated: number = 0"));
+    const otherRoot = documentFor(join(folder, "different.nui"),
+      'nui 1\nimport "./saved.nui" as lib\nconst Elsewhere: number = 4');
+    mocks.textDocuments = [...unrelated, otherRoot, root, dirty];
+    mocks.files.set(path, encoder.encode(text));
+    mocks.files.set(alias, encoder.encode(text));
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      const doc = root as unknown as vscode.TextDocument;
+      let authority: ReturnType<typeof host.captureGraphScalarEvaluation>;
+      await vi.waitFor(() => {
+        authority = host.captureGraphScalarEvaluation(doc);
+        expect(authority).not.toBeNull();
+        expect(host.captureGraphScalarEvaluation(asTextDocument(otherRoot))).not.toBeNull();
+      });
+      const captured = authority!;
+      const formal = captured.snapshot.formalOutput;
+      expect(formal).toBeDefined();
+      expect(formal?.compiled).not.toBe(captured.compiled);
+      expect(formal?.graph).not.toBe(captured.snapshot.graph);
+      const different = host.captureGraphScalarEvaluation(asTextDocument(otherRoot));
+      expect(different?.snapshot).not.toBe(captured.snapshot);
+      expect(different?.snapshot.graph.rootDocumentId).not.toBe(captured.snapshot.graph.rootDocumentId);
+      // Actual OS lookup instrumentation: workspace.fs alone cannot detect an
+      // openDocumentFor scan via canonicalVscodeDocumentId/realpathSync.native.
+      const filesystem = vi.spyOn(realpathSync, "native");
+      const read = vi.spyOn(vscode.workspace.fs, "readFile");
+      read.mockClear();
+      expect(await captured.verifySaved(() => true)).toBe(true);
+      expect(await captured.verifySaved(() => false)).toBe(false);
+      writeFileSync(path, text + "\n// unobserved disk edit");
+      expect(await captured.verifySaved(() => true)).toBe(false);
+      expect(host.captureGraphScalarEvaluation(doc)?.snapshot).toBe(captured.snapshot);
+      rmSync(path);
+      expect(await captured.verifySaved(() => true)).toBe(false);
+      mkdirSync(path);
+      expect(await captured.verifySaved(() => true)).toBe(false);
+      rmSync(path, { recursive: true });
+      writeFileSync(path, text);
+      expect(await captured.verifySaved(() => true)).toBe(true);
+      rmSync(alias);
+      symlinkSync(other, alias);
+      expect(await captured.verifySaved(() => true)).toBe(false);
+      expect(host.captureGraphScalarEvaluation(doc)?.snapshot).toBe(captured.snapshot);
+      expect(read).not.toHaveBeenCalled();
+      expect(filesystem.mock.calls.flatMap(([path]) => String(path).includes("unrelated-") ? [path] : [])).toEqual([]);
+      filesystem.mockRestore();
+    } finally {
+      host.dispose();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [64, 64, true], [65, 65, false], [1, 256, true], [1, 257, false]
+  ] as const)("#2167 bounds passive graph capture to saved dependency and edge limits (%d files, %d edges)", async (files, edges, accepted) => {
+    const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2167-budget-"));
+    const content = "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}";
+    for (let index = 0; index < files; index++) {
+      const file = join(folder, `part-${index}.nui`);
+      writeFileSync(file, content);
+      mocks.files.set(file, encoder.encode(content));
+    }
+    const source = ["nui 1", ...Array.from({ length: edges }, (_, index) =>
+      `import "./part-${index % files}.nui" as p${index}`), "const Value: number = 7 + 5"].join("\n");
+    const root = documentFor(join(folder, "root.nui"), source);
+    const doc = root as unknown as vscode.TextDocument;
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      await vi.waitFor(() => {
+        const diagnostics = host.diagnosticsStateFor(doc);
+        expect(diagnostics).toMatchObject({ status: "current", owner: "multi-document" });
+        if (diagnostics.status !== "current" || diagnostics.owner !== "multi-document") return;
+        expect(diagnostics.snapshot.graph.valid).toBe(true);
+        expect(diagnostics.snapshot.graph.dependencyFingerprints.size).toBe(files);
+        expect(diagnostics.snapshot.graph.edges).toHaveLength(edges);
+      });
+      const authority = host.captureGraphScalarEvaluation(doc);
+      expect(authority !== null).toBe(accepted);
+      if (accepted) expect(await authority!.verifySaved(() => true)).toBe(true);
+    } finally {
+      host.dispose();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [1, 1024 * 1024 - 1, true], [1, 1024 * 1024, false],
+    [8, 1024 * 1024 - 1, true], [9, 1024 * 1024 - 1, false]
+  ] as const)("#2167 verifies actual files at the per-file and total budget including EOF (%d files, %d bytes)", async (numberOfFiles, fileBytes, expected) => {
+    const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2167-read-cap-"));
+    const header = "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}\n//";
+    const content = header + "z".repeat(fileBytes - header.length);
+    const bytes = encoder.encode(content);
+    expect(bytes.length).toBe(fileBytes);
+    const lines = ["nui 1"];
+    for (let index = 0; index < numberOfFiles; index++) {
+      const file = join(folder, `part-${index}.nui`);
+      writeFileSync(file, bytes);
+      mocks.files.set(file, bytes);
+      lines.push(`import "./part-${index}.nui" as p${index}`);
+    }
+    lines.push("const Value: number = 12");
+    const root = documentFor(join(folder, "root.nui"), lines.join("\n"));
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      const doc = root as unknown as vscode.TextDocument;
+      await vi.waitFor(() => expect(host.captureGraphScalarEvaluation(doc)).not.toBeNull());
+      const proof = host.captureGraphScalarEvaluation(doc)!;
+      expect(await proof.verifySaved(() => true)).toBe(expected);
+      expect(host.captureGraphScalarEvaluation(doc)?.snapshot).toBe(proof.snapshot);
+    } finally {
+      host.dispose();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("#2167 tolerates bounded short reads, closes on read errors or cancellation, and never attempts a seventeenth read", async () => {
+    const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2167-short-read-"));
+    const file = join(folder, "saved.nui");
+    const text = "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}";
+    writeFileSync(file, text);
+    mocks.files.set(file, encoder.encode(text));
+    const root = documentFor(join(folder, "root.nui"),
+      'nui 1\nimport "./saved.nui" as lib\nconst Value: number = 12');
+    mocks.textDocuments = [root];
+    const doc = root as unknown as vscode.TextDocument;
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    const realOpen = promiseFs.open;
+    try {
+      await vi.waitFor(() => expect(host.captureGraphScalarEvaluation(doc)).not.toBeNull());
+      const authority = host.captureGraphScalarEvaluation(doc)!;
+      for (const [mode, cap, expected] of [
+        ["normal", 8, true], ["too-many", 1, false], ["error", 8, false], ["cancel", 8, false]
+      ] as const) {
+        let current = true;
+        const reads = vi.fn();
+        const closed = vi.fn();
+        const spy = vi.spyOn(host as unknown as { openScalarInspectionFile: typeof realOpen },
+          "openScalarInspectionFile").mockImplementationOnce(async (...args) => {
+          const handle = await realOpen(...args);
+          const read = handle.read.bind(handle);
+          const close = handle.close.bind(handle);
+          vi.spyOn(handle, "read").mockImplementation((async (target: Buffer, offset: number, length: number, position: number) => {
+            reads();
+            if (mode === "error") throw new Error("test read failure");
+            const result = await read(target, offset, Math.min(cap, length), position);
+            if (mode === "cancel") current = false;
+            return result;
+          }) as typeof handle.read);
+          vi.spyOn(handle, "close").mockImplementation(async () => { closed(); await close(); });
+          return handle;
+        });
+        try {
+          expect(await authority.verifySaved(() => current)).toBe(expected);
+          expect(spy).toHaveBeenCalledTimes(1);
+          expect(closed).toHaveBeenCalledTimes(1);
+          if (mode === "too-many") expect(reads).toHaveBeenCalledTimes(16);
+          if (mode === "error" || mode === "cancel") expect(reads).toHaveBeenCalledTimes(1);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    } finally {
+      host.dispose();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("#2167 retires captured proof immediately on a pending saved observation and refuses invalid graphs", async () => {
+    const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2167-pending-"));
+    const file = join(folder, "saved.nui");
+    const text = "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}";
+    writeFileSync(file, text);
+    mocks.files.set(file, encoder.encode(text));
+    const root = documentFor(join(folder, "root.nui"),
+      'nui 1\nimport "./saved.nui" as lib\nconst Value: number = 12\ninstance M = lib::Mark()');
+    const doc = asTextDocument(root);
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      await vi.waitFor(() => expect(host.captureGraphScalarEvaluation(doc)).not.toBeNull());
+      const old = host.captureGraphScalarEvaluation(doc)!;
+      let rejectRead!: (error: Error) => void;
+      const readFile = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementationOnce(() =>
+        new Promise<Uint8Array>((_resolve, reject) => { rejectRead = reject; }));
+      const lifecycle = host as unknown as { savedFileChanged: (uri: vscode.Uri, kind: "change") => Promise<void> };
+      rmSync(file);
+      mocks.files.delete(file);
+      const pending = lifecycle.savedFileChanged(vscode.Uri.file(file), "change");
+      try {
+        expect(host.hasPendingSavedPickGraphObservation(old.snapshot)).toBe(true);
+        expect(old.isCurrent()).toBe(false);
+        expect(host.captureGraphScalarEvaluation(doc)).toBeNull();
+        expect(await old.verifySaved(() => true)).toBe(false);
+      } finally {
+        rejectRead(Object.assign(new Error("dependency removed"), { code: "ENOENT" }));
+        await pending;
+        readFile.mockRestore();
+      }
+      const settled = host.diagnosticsStateFor(doc);
+      expect(settled.status).toBe("current");
+      if (settled.status !== "current" || settled.owner !== "multi-document") throw new Error("missing graph error publication");
+      expect(settled.snapshot.graph.valid).toBe(false);
+      expect(host.captureGraphScalarEvaluation(doc)).toBeNull();
+    } finally {
+      host.dispose();
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 

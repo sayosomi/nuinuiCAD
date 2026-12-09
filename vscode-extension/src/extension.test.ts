@@ -20527,11 +20527,14 @@ it.each([
     await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
       owner: "multi-document", status: "current", documentVersion: document.version
     }));
+    // #2167 now admits a current imported root, but it may not evaluate
+    // after a saved dependency drift the Host has not observed yet.
+    await writeFile(library, "nui 1\nexport module Marker() {\n  export point Tip = coordinate(x: 0, y: 1)\n}\n");
     setCaret(imported.lastIndexOf("width"));
     await commandContext.run(true, () => run());
     expect(pickers[2]?.items[0]).toMatchObject({ label: "Close" });
     expect(runtimeCalls).toHaveLength(1);
-    expect(runtimeDisposals).toHaveLength(1);
+    expect(runtimeDisposals).toHaveLength(2);
     expect(mocks.rustProcesses.every(process => !process.dispose.mock.calls.length)).toBe(true);
     // Drive the production exception containment while the independent
     // multi-document host still successfully publishes local authority.
@@ -20572,8 +20575,9 @@ it.each([
     expect(pickers[4]?.items[0]).toMatchObject({ label: "Close" });
     expect(runtimeCalls).toHaveLength(1);
     expect(trace.slice(beforeInvalid).filter(call => call.fromFeature &&
-      ["target query", "result read", "Rust request", "runtime factory", "compile/update", "graph"].includes(call.operation)))
+      ["result read", "Rust request", "compile/update", "graph"].includes(call.operation)))
       .toEqual([]);
+    expect(trace.slice(beforeInvalid).filter(call => call.fromFeature && call.operation === "target query")).toHaveLength(1);
   } finally {
     observationInstrumentation.evaluationInspection = undefined;
     stateSpy.mockRestore();
@@ -20582,6 +20586,104 @@ it.each([
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+it("#2167 wires the actual saved graph to the native picker and real Rust; rejects stale and mismatched output", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2167-native-")));
+  const path = join(folder, "root.nui");
+  const dependency = join(folder, "library.nui");
+  const library = "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}\n";
+  const source = ['nui 1', 'import "./library.nui" as lib', "const Width: number = 7 + 5",
+    "const Flag: boolean = false", 'const Text: string = "cotton"', "const Depth: number = Width + 1"].join("\n");
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const requests = vi.fn(rust.evaluateInput);
+  let corrupt = false;
+  let driftWhileEvaluating = false;
+  const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
+    accept?: () => unknown; dispose: () => void }> = [];
+  try {
+    await writeFile(path, source);
+    await writeFile(dependency, library);
+    mocks.evaluateRust = async (input) => {
+      const result = await requests(input);
+      if (driftWhileEvaluating) await writeFile(dependency, library + "// changed after Rust replied\n");
+      if (corrupt && result.inspectionResult?.status === "ok") {
+        const { selector } = result.inspectionResult;
+        return { ...result, inspectionResult: { ...result.inspectionResult, selector: {
+          ...selector, targetSpan: { ...selector.targetSpan, end: selector.targetSpan.end + 1 }
+        } } };
+      }
+      return result;
+    };
+    mocks.createEvaluationResultPicker = () => {
+      const picker = {
+        items: [] as readonly vscode.QuickPickItem[],
+        selectedItems: [] as readonly vscode.QuickPickItem[],
+        accept: undefined as (() => unknown) | undefined,
+        show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
+        onDidAccept: (listener: () => unknown) => { picker.accept = listener; return disposable(); },
+        onDidHide: () => disposable()
+      };
+      pickers.push(picker);
+      return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
+    };
+    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    const nativeDoc = document as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+      status: "current", owner: "multi-document"
+    }));
+    requests.mockClear();
+    mocks.writeReferenceClipboard.mockClear();
+    const run = commandHandlerFor("nuinuiCAD.showEvaluationResult")!;
+    const show = async (token: string) => {
+      const position = document.positionAt(source.lastIndexOf(token));
+      editor.selection = { active: position, anchor: position, start: position, end: position };
+      await run();
+      return pickers.at(-1)!;
+    };
+    const choose = async (picker: typeof pickers[number]) => {
+      picker.selectedItems = picker.items.slice(0, 1);
+      await picker.accept?.();
+    };
+    await writeFile(dependency, library + "// changed before dispatch\n");
+    expect((await show("Width + 1")).items[0]?.label).toBe("Close");
+    expect(requests).not.toHaveBeenCalled();
+    expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+    await writeFile(dependency, library);
+    const selected = await show("Width + 1");
+    expect(selected.items).toEqual([expect.objectContaining({ label: "12", description: "Width" })]);
+    await choose(selected);
+    const flag = await show("Flag");
+    expect(flag.items).toEqual([expect.objectContaining({ label: "false", description: "false" })]);
+    await choose(flag);
+    const word = await show("Text");
+    expect(word.items).toEqual([expect.objectContaining({ label: '"cotton"', description: '"cotton"' })]);
+    await choose(word);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["12"], ["false"], ["cotton"]]);
+    corrupt = true;
+    expect((await show("Width + 1")).items[0]?.label).toBe("Close");
+    corrupt = false;
+    driftWhileEvaluating = true;
+    expect((await show("Width + 1")).items[0]?.label).toBe("Close");
+    driftWhileEvaluating = false;
+    await writeFile(dependency, library);
+    const beforeAccept = await show("Width + 1");
+    expect(beforeAccept.items[0]?.label).toBe("12");
+    await writeFile(dependency, library + "// changed before accept\n");
+    await choose(beforeAccept);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["12"], ["false"], ["cotton"]]);
+    expect(requests).toHaveBeenCalledTimes(6);
+    expect(document.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    await rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it("#1950 consumes real ordered Rust execution histories and preserves nested shadowing", async () => {
   const lines = [

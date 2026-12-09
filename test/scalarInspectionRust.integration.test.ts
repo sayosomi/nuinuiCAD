@@ -1,3 +1,8 @@
+import { compileDslDocument, createModuleRuntimeContext, readDslEvaluationResult } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
 import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
@@ -6,6 +11,97 @@ import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+
+describe("#2167 explicit scalar inspection through a real saved Module graph", () => {
+  it.each([false, true])("reads root and group const values from both actual producers (ordered=%s)", async ordered => {
+    const lines = [
+      "nui 1", 'import "./parts.nui" as lib',
+      ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
+        "  next count = count + 1", "}"] : []),
+      "const Width: number = 7 + 5", "const Flag: boolean = false", 'const Text: string = "cotton"',
+      "group Details {", "  const Depth: number = Width + 1", "}",
+      ...(ordered ? ["instance Part = lib::Mark()"] : [])
+    ];
+    const source = lines.join("\n");
+    const root = { kind: "root-current" as const, sourceRevision: 12, normalizedSource: source,
+      documentId: documentIdFromHost("file:///inspection/main.nui") };
+    const graph = await buildMultiDocumentImportGraph({
+      root, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async (_importer, request) => request === "./parts.nui"
+        ? { status: "loaded", snapshot: { kind: "dependency-saved",
+          documentId: documentIdFromHost("file:///inspection/parts.nui"),
+          savedSourceFingerprint: savedSourceFingerprintFromHost("fixture-2167"),
+          normalizedSource: "nui 1\nexport module Mark() {\n  point P = coordinate(x: 1, y: 2)\n}" } }
+        : { status: "failed", reason: "missing" } }
+    });
+    const artifact = graph.nodes.get(root.documentId)!.artifact;
+    const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+    expect(context.valid).toBe(true);
+    const compiled = compileDslDocument(source, { preparsed: artifact.parsed,
+      assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: root.sourceRevision, moduleRuntimeContext: context });
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing current graph compilation");
+    const options = buildEvaluationOptions({ compiledDocument: compiled,
+      evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const elements = compiled.document.elements;
+    expect(Boolean(options.bindingVersions?.requiresExecutionOrdering)).toBe(ordered);
+    const lookup = (prefix: string, token: string) => {
+      const line = lines.findIndex(text => text.includes(prefix));
+      const target = queryDslEvaluationResult(compiled, { line, character: lines[line]!.lastIndexOf(token) });
+      if (!target) throw new Error("missing current primitive selection");
+      return target;
+    };
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      const baseInput = buildRustEvaluationInput(elements, options);
+      const ts = evaluateElementsReferencePayload(elements, options);
+      const ru = await rust.evaluateInput(baseInput);
+      expect(ts.errors).toEqual([]);
+      expect(ru.errors).toEqual([]);
+      expect(ts).not.toHaveProperty("inspectionResult");
+      expect(ru).not.toHaveProperty("inspectionResult");
+      for (const [text, name, expected] of [
+        ["const Width", "Width", { kind: "number", value: 12 }],
+        ["const Flag", "Flag", { kind: "boolean", value: false }],
+        ["const Text", "Text", { kind: "string", value: "cotton" }],
+        ["const Depth", "Depth", { kind: "number", value: 13 }]
+      ] as const) {
+        const target = lookup(text, name);
+        expect(target.selector).toBeUndefined();
+        expect(readDslEvaluationResult(target, evaluationPayloadToResult(ts))).toEqual(expected);
+        expect(readDslEvaluationResult(target, evaluationPayloadToResult(ru))).toEqual(expected);
+      }
+      const selected = lookup("const Depth", "+ 1");
+      if (!selected.selector) throw new Error("missing authored operand selector");
+      const selectedOptions = { ...options, inspectionSelector: selected.selector };
+      const selectedInput = buildRustEvaluationInput(elements, selectedOptions);
+      expect(selectedInput.inspectionSelector).toEqual(selected.selector);
+      for (const [payload, baseline] of [
+        [evaluateElementsReferencePayload(elements, selectedOptions), ts],
+        [await rust.evaluateInput(selectedInput), ru]
+      ] as const) {
+        const { inspectionResult, ...canonical } = payload;
+        expect(canonical).toEqual(baseline);
+        const evaluation = evaluationPayloadToResult(payload);
+        const owner = readDslEvaluationResult(selected, evaluation);
+        expect(owner).toEqual({ kind: "number", value: 13 });
+        expect(readDslScalarInspectionRows(compiled, selected, inspectionResult, owner)).toEqual([
+          { expression: "Width + 1", value: { kind: "number", value: 13 } },
+          { expression: "Width", value: { kind: "number", value: 12 } },
+          { expression: "1", value: { kind: "number", value: 1 } }
+        ]);
+        if (inspectionResult?.status !== "ok") throw new Error("missing graph capture");
+        expect(readDslScalarInspectionRows(compiled, selected, {
+          ...inspectionResult, nodes: inspectionResult.nodes.slice(0, 2)
+        }, owner)).toBeNull();
+      }
+    } finally {
+      await rust.dispose();
+    }
+  });
+});
 
 describe("#1939 selected scalar inspection through production Rust stdio", () => {
   it.each([false, true])("captures reached typed nodes without changing canonical output (ordered=%s)", async ordered => {

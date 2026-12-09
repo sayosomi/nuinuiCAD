@@ -5318,10 +5318,18 @@ export const activate = (
     language: extensionDisplayLanguage,
     authorityFor: (document) => {
       const host = activeVscodeMultiDocumentHost();
-      const state = host?.diagnosticsStateFor(document);
-      if (!host || state?.status !== "current" || state.owner !== "local" ||
-          state.documentVersion !== document.version ||
+      const state = host?.diagnosticsStateFor(document, { exactOpenObject: true });
+      if (!host || state?.status !== "current" || state.documentVersion !== document.version ||
           compilerFailuresByDocument.get(document)?.documentVersion === document.version) return null;
+      if (state.owner === "multi-document") {
+        const graphAuthority = host.captureGraphScalarEvaluation(document);
+        return graphAuthority ? { host, rootGeneration: state.rootGeneration, session: graphAuthority.session,
+          graphAuthority: { ...graphAuthority,
+            isCurrent: () => activeVscodeMultiDocumentHost() === host &&
+              compilerFailuresByDocument.get(document)?.documentVersion !== document.version && graphAuthority.isCurrent()
+          }
+        } : null;
+      }
       const session = openDocumentAnalysis.peek(document);
       return session ? { host, rootGeneration: state.rootGeneration, session } : null;
     }
