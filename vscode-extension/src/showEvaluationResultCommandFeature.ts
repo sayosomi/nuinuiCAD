@@ -4,6 +4,8 @@ import {
   queryDslDrawableNumericEvaluationResult,
   queryDslDrawableNumericLiteralEvaluationResult,
   queryDslEvaluationResult,
+  queryDslPointEvaluationResult,
+  preferDslPointEvaluationResult,
   readDslConditionEvaluationResult,
   readDslEvaluationResult,
   readDslDrawableNumericLiteralInspectionRows,
@@ -12,6 +14,7 @@ import {
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
+import { pointEvaluationResultRows } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, type NuiRuntimeEvaluationServiceDependencies,
@@ -55,11 +58,13 @@ const displayText = (text: string): string => text
   })
   .replace(/\$(?=\()/g, "\\u0024");
 
+const numberText = (number: number): string => Object.is(number, -0) ? "-0" : String(number);
+
 const resultItemFor = (
   value: { kind: "number"; value: number } | { kind: "boolean"; value: boolean } | { kind: "string"; value: string },
   expression: string
 ): Item => {
-  const copy = value.kind === "number" && Object.is(value.value, -0) ? "-0" : String(value.value);
+  const copy = value.kind === "number" ? numberText(value.value) : String(value.value);
   return {
     label: value.kind === "string" ? displayText(JSON.stringify(value.value)) : copy,
     description: displayText(expression),
@@ -69,15 +74,15 @@ const resultItemFor = (
 
 const messages = {
   en: {
-    title: "Show Evaluation Result", busy: "Calculating…", close: "Close",
+    title: "Show Evaluation Result", busy: "Calculating…", close: "Close", coordinates: "Coordinates",
     unavailable: "The current Source document is not ready for evaluation.",
-    unsupported: "Place the cursor on a supported const name or an expression token, such as a coordinate argument.",
+    unsupported: "Place the cursor on a supported point name, const name, or expression token, such as a coordinate argument.",
     noValue: "No current evaluated value is available."
   },
   ja: {
-    title: "計算結果を表示", busy: "計算中…", close: "閉じる",
+    title: "計算結果を表示", busy: "計算中…", close: "閉じる", coordinates: "座標",
     unavailable: "現在のソースは計算できる状態ではありません。",
-    unsupported: "対応するconstの名前か、座標引数などの式のトークンにカーソルを置いてください。",
+    unsupported: "対応する点やconstの名前、または座標引数などの式のトークンにカーソルを置いてください。",
     noValue: "現在の計算結果を取得できませんでした。"
   }
 } as const;
@@ -97,7 +102,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let disposed = false;
   let closeActive: (() => void) | undefined;
   let flight: {
-    captured: Capture; selector?: ScalarInspectionSelector; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>
+    captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>
   } | undefined;
 
   const capture = (document: vscode.TextDocument): Capture | null => {
@@ -119,7 +124,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       current.rootGeneration === proof.rootGeneration && sameSemantic(proof.semantic, current.session.runtimeEvaluationSnapshot());
   };
 
-  const start = (captured: Capture, selector?: ScalarInspectionSelector): NonNullable<typeof flight> => {
+  const start = (captured: Capture, selector: ScalarInspectionSelector | undefined, allowRustFallback: boolean): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
       isDocumentCurrent: (key, version) => key === captured.documentKey &&
@@ -132,12 +137,13 @@ export const registerVscodeShowEvaluationResultFeature = ({
       documentVersion: captured.documentVersion,
       source: { sourceRevision: captured.semantic.sourceRevision, normalizedSource: captured.semantic.sourceText },
       session: captured.session,
+      ...(allowRustFallback ? {} : { allowRustFallback: false }),
       ...(selector ? { inspectionSelector: selector } : {})
     })).catch(() => undefined).finally(() => {
       service.dispose();
       if (flight?.result === result) flight = undefined;
     });
-    flight = { captured, selector, result };
+    flight = { captured, selector, allowRustFallback, result };
     return flight;
   };
 
@@ -225,22 +231,37 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const condition = declaration ? null : queryDslConditionEvaluationResult(semantic, caret);
     const drawable = declaration || condition ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
     const literal = declaration || condition || drawable ? null : queryDslDrawableNumericLiteralEvaluationResult(semantic, caret);
-    const target = declaration ? { kind: "declaration" as const, value: declaration }
+    const scalarTarget = declaration ? { kind: "declaration" as const, value: declaration }
       : condition ? { kind: "condition" as const, value: condition }
       : drawable ? { kind: "drawableNumeric" as const, value: drawable }
       : literal ? { kind: "drawableNumericLiteral" as const, value: literal } : null;
+    const point = queryDslPointEvaluationResult(semantic, caret);
+    const chosen = point && scalarTarget
+      ? preferDslPointEvaluationResult(point, scalarTarget.value.token, proof.semantic.sourceText.length)
+      : point ? "point" : scalarTarget ? "scalar" : null;
+    const target = chosen === "point" && point ? { kind: "point" as const, value: point }
+      : chosen === "scalar" ? scalarTarget : null;
     if (!target) return setReason(text.unsupported);
-    const selector = target.value.selector;
+    const allowRustFallback = target.kind !== "point";
+    const selector = target.kind === "point" ? undefined : target.value.selector;
 
     while (flight && (!sameCapture(flight.captured, proof) ||
-      !sameScalarInspectionSelector(flight.selector, selector))) {
+      flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     }
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
-    const evaluated = await (flight ?? start(proof, selector)).result;
+    const evaluated = await (flight ?? start(proof, selector, allowRustFallback)).result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
+    if (target.kind === "point") {
+      const rows = pointEvaluationResultRows(evaluated.evaluation, target.value.elementId);
+      return rows ? setItems(rows.map((row): Item => {
+        if (row.field !== "coordinates") return resultItemFor({ kind: "number", value: row.value }, row.field);
+        const copy = `(${numberText(row.value[0])}, ${numberText(row.value[1])})`;
+        return { label: copy, description: text.coordinates, copy };
+      }), true) : setReason(text.noValue);
+    }
     if (target.kind === "condition") {
       const value = readDslConditionEvaluationResult(target.value, evaluated.evaluation.conditionEvaluationTraces);
       return value ? setItems([resultItemFor(value, target.value.expression)], true) : setReason(text.noValue);

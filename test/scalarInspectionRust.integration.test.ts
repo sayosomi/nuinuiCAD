@@ -1,9 +1,10 @@
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
+import { pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
 describe("#1939 selected scalar inspection through production Rust stdio", () => {
@@ -918,3 +919,67 @@ it.each(["no-program", "ordinary-program", "ordered"] as const)(
     }
   }, 90_000
 );
+
+it.each(["no-program", "ordinary", "ordered"] as const)("#2187 reads canonical point results on actual Rust stdio (%s)", async mode => {
+  const lines = [
+    "nui 1", ...(mode === "no-program" ? [] : ["const n: number = 2"]),
+    ...(mode === "ordered" ? [
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"
+    ] : []),
+    "group G {",
+    "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 100, y: 40)",
+    "  point Ratio = between(start: A, end: B, ratio: 0.25)",
+    "  point Same = coordinate(x: 25, y: 10)",
+    "  point Polar = polar(from: A, angle: 0, distance: 10)",
+    "  point Hidden = coordinate(x: -2.5, y: 0, visible: false)",
+    "  point Disabled = coordinate(x: 8, y: 9, enabled: false)",
+    ...(mode === "no-program" ? [] : ["  point Error = coordinate(x: n / 0, y: 0)"]),
+    "}"
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"));
+  expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const opts = optionsFor(fixture);
+  const input = buildRustEvaluationInput(fixture.elements, opts);
+  expect(input.inspectionSelector).toBeUndefined();
+  expect(!!input.scalarProgram).toBe(mode === "ordinary");
+  expect(!!input.bindingVersions).toBe(mode === "ordered");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const id = (name: string) => {
+    const line = lines.findIndex(source => source.includes("point " + name + " ="));
+    const character = lines[line]!.indexOf(name) + name.length;
+    const target = queryDslPointEvaluationResult(fixture.compiled!.doc, { line, character });
+    expect(target?.elementId).toBeDefined();
+    return target!.elementId;
+  };
+  try {
+    const rustResult = evaluationPayloadToResult(await rust.evaluateInput(input));
+    const tsResult = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, opts));
+    expect(id("Ratio")).not.toBe(id("Same"));
+    for (const result of [rustResult, tsResult]) {
+      for (const [name, x, y] of [["Ratio", 25, 10], ["Same", 25, 10], ["Polar", 10, 0], ["Hidden", -2.5, 0]] as const) {
+        expect(result.computedGeometry.get(id(name))).toMatchObject({ kind: "point", elementId: id(name), x, y });
+        expect(pointEvaluationResultRows(result, id(name))).toEqual([
+          { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+        ]);
+      }
+      expect(result.effectiveVisibleElementIds?.has(id("Hidden"))).toBe(false);
+      expect(pointEvaluationResultRows(result, id("Disabled"))).toBeNull();
+      if (mode !== "no-program") {
+        expect(result.errors.some(e => e.elementId === id("Error"))).toBe(true);
+        expect(pointEvaluationResultRows(result, id("Error"))).toBeNull();
+      }
+    }
+    const limitedOptions = { ...opts, evaluationLimitIndex: 0 };
+    const limitedInput = buildRustEvaluationInput(fixture.elements, limitedOptions);
+    for (const result of [
+      evaluationPayloadToResult(await rust.evaluateInput(limitedInput)),
+      evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, limitedOptions))
+    ]) {
+      expect(pointEvaluationResultRows(result, id("Ratio"))).toBeNull();
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);

@@ -44,6 +44,7 @@ export type NuiRuntimeEvaluationRequest = {
   source: SourceSnapshot;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  allowRustFallback?: boolean;
   isCancelled?: () => boolean;
 };
 
@@ -57,6 +58,7 @@ type CapturedDocument = {
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  allowRustFallback: boolean;
 };
 
 type CachedDocument = {
@@ -84,6 +86,7 @@ const sameProof = (left: NuiRuntimeEvaluationProof, right: NuiRuntimeEvaluationP
 
 const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): boolean =>
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
+  left.allowRustFallback === right.allowRustFallback &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector);
 
 const mustFailClosedAfterRustError = (
@@ -189,6 +192,7 @@ export class NuiRuntimeEvaluationService {
       },
       compiled: semantic.compiled,
       session: request.session,
+      allowRustFallback: request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {})
     };
   }
@@ -253,7 +257,7 @@ export class NuiRuntimeEvaluationService {
       // failures may use the TypeScript reference path, while scalar-program
       // or scalar-output failures must fail closed rather than inventing
       // current runtime values.
-      if (selector || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
+      if (!captured.allowRustFallback || selector || mustFailClosedAfterRustError(options.scalarProgram, error)) return undefined;
       return {
         evaluation: evaluateElementsReference(elements, options),
         source: "fallback",
