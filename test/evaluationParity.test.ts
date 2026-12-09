@@ -315,6 +315,45 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+  it("#1677 evaluates construction-local numeric inputs through actual Rust and TS", async () => {
+    const knotCurve = "bezier(start: (0, 0), end: (100, 0), intermediates: " +
+      "[knot(point: (25, 10), angle: 0, incoming: 4, outgoing: .incoming), " +
+      "knot(point: (75, 10), outgoing: 8, angle: 0, incoming: .outgoing)])";
+    const cases = [
+      ["point Probe = coordinate(x: 30, y: .x * 2)", "point", { x: 30, y: 60 }],
+      ["const N: number = 7\npoint Base = coordinate(x: 5, y: 7)\npoint Probe = offset(from: Base, dx: N, dy: .dx * 2)", "point", { x: 12, y: 21 }],
+      ["const N: number = 9\npoint Base = coordinate(x: 5, y: 7)\npoint Probe = offset(from: Base, dx: N, dy: .dx * 2)", "point", { x: 14, y: 25 }],
+      ["const Probe: point = coordinate(x: 10, y: .x * 2)", "point", { x: 10, y: 20 }],
+      ["module M() {\n  export point Probe = coordinate(x: 30, y: .x * 2)\n}\ninstance I = M()", "point", { x: 30, y: 60 }],
+      ["module M() {\n  export const Probe: point = coordinate(x: 30, y: .x * 2)\n}\ninstance I = M()", "point", { x: 30, y: 60 }],
+      ["curve Probe = " + knotCurve, "bezierCurve", { segments: [
+        { control2: { x: 21, y: expect.closeTo(10, 9) } }, { control1: { x: 29, y: expect.closeTo(10, 9) }, control2: { x: 67, y: expect.closeTo(10, 9) } }, { control1: { x: 83, y: expect.closeTo(10, 9) } }
+      ] }],
+      ["module M() {\n  export curve Probe = " + knotCurve + "\n}\ninstance I = M()", "bezierCurve", { segments: [
+        { control2: { x: 21, y: expect.closeTo(10, 9) } }, { control1: { x: 29, y: expect.closeTo(10, 9) }, control2: { x: 67, y: expect.closeTo(10, 9) } }, { control1: { x: 83, y: expect.closeTo(10, 9) } }
+      ] }],
+      ["const Probe: path = " + knotCurve, "bezierCurve", { segments: [
+        { control2: { x: 21, y: expect.closeTo(10, 9) } }, { control1: { x: 29, y: expect.closeTo(10, 9) }, control2: { x: 67, y: expect.closeTo(10, 9) } }, { control1: { x: 83, y: expect.closeTo(10, 9) } }
+      ] }]
+    ] as const;
+    for (const [source, kind, expected] of cases) {
+      const fixture = fixtureFromSource("nui 1\n" + source);
+      expect(fixture.compiled?.diagnostics, source).toEqual([]);
+      expect(isRustEligibleFixture(fixture), source).toBe(true);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(input));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors, source).toEqual([]);
+        expect(result.geometryValueErrors ?? [], source).toEqual([]);
+        const geometries = [...result.computedGeometry.values(),
+          ...[...(result.computedGeometryValues?.values() ?? [])].map(entry => entry.value)];
+        expect(geometries.filter(value => value.kind === kind).at(-1), source).toMatchObject(expected);
+      }
+    }
+  }, 30000);
+
   it("#1705 gives the formal Rust oracle for three Bezier handle positions", async () => {
     const samples = [
       [25, 0, "100"], [35, 10, "100.569"], [45, 20, "102.067"], [55, 30, "104.383"]

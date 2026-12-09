@@ -132,16 +132,22 @@ text Label = label(text: "close", anchor: Origin - (10, -10), size: 3)
 millimetre units and Y-up axes as `offset(from: ..., dx: ..., dy: ...)`.
 The two components are numeric expressions, not a standalone tuple.
 
-### Bezier call-local numeric arguments
+### Call-local numeric arguments in geometry constructions
 
-Use a leading dot to reuse an explicitly authored earlier numeric argument
-within the same `bezier(...)` call. For example, `startLength: L, endLength:
-.startLength * 0.8` keeps both lengths dependent on `L`. The supported slots
-are `startAngle`, `startLength`, `endAngle`, and `endLength`. Source order
-matters; omitted defaults, other calls, and nonnumeric arguments are not
-available. Parenthesized arithmetic keeps the same scope, but a nested
-function or `knot(...)` cannot use the outer call's arguments. This applies to
-both drawable curves and pure path values.
+A leading dot reuses an earlier, explicitly written numeric argument in the
+same drawable or pure geometry construction. The selected signature defines
+the eligible arguments. The earlier expression keeps its dependencies;
+omitted defaults, forward references, and arguments from another call are
+not available. Parenthesized arithmetic keeps the same scope. Each
+`knot(...)` has its own scope for `angle`, `incoming`, and `outgoing`, but
+cannot use an argument of the surrounding Bezier call or another knot.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+point A = coordinate(x: 30, y: .x * 2)
+point B = offset(from: A, dx: 10, dy: .dx * 2)
+```
 
 ### Construction-input members
 

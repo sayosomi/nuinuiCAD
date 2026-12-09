@@ -1,6 +1,6 @@
-import { bezierLocalArgumentParameter, containsCallLocalArgument, parseBezierLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
+import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { analyzeExtractMember } from "./extractSemantic";
-import { knotSpans, knotField } from "./dslBezierKnots";
+import { bezierKnotScalarArguments, parseBezierKnots, knotField } from "./dslBezierKnots";
 import {
   bareConstructionFor,
   commonArgSpecs,
@@ -69,7 +69,7 @@ type AnalyzeExpression = (
   geometryPropertyResolver?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution,
   geometryBuiltinResolver?: ModuleGeometryBuiltinReferenceResolver,
   related?: undefined,
-  earlierBezierArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>
+  earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>
 ) => ModuleScalarExpressionSemantic | null;
 type ResolveGeometry = (
   statementIndex: number,
@@ -414,7 +414,8 @@ export const analyzeModuleBody = ({
     valueSpan: DslSpan
   ) => {
     const source = sourceTextFor(statementIndex);
-    for (const [recordIndex, record] of (knotSpans(source, valueSpan) ?? []).entries()) {
+    for (const [recordIndex, knot] of parseBezierKnots(source, valueSpan).knots.entries()) {
+      const record = knot.span;
       const pointSpan = knotField(source, record, 0);
       if (pointSpan) {
         const reference = resolveGeometry(
@@ -433,10 +434,12 @@ export const analyzeModuleBody = ({
         );
         addGeometry(bodySemantic, "intermediates:point", pointSpan, reference);
       }
-      for (const [fieldIndex, field] of [[1, "handleAngleDeg"], [2, "incomingHandleLength"], [3, "outgoingHandleLength"]] as const) {
-        const fieldSpan = knotField(source, record, fieldIndex);
-        if (!fieldSpan) continue;
-        const expression = analyzeExpression(
+      const slots = bezierKnotScalarArguments(knot.args);
+      const earlier = slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))
+        ? new Map<string, ModuleScalarExpressionSemantic>() : undefined;
+      for (const { key, parameter: field, valueSpan: fieldSpan } of slots) {
+        if (slots.filter(other => other.key === key).length !== 1) continue;
+        const expression = analyzeSourceExpression(
           statementIndex,
           definition.statementIndex,
           source.slice(fieldSpan.start, fieldSpan.end),
@@ -445,8 +448,10 @@ export const analyzeModuleBody = ({
           (reference) => resolveBodyScalar(statementIndex, reference),
           (reference) => resolveBodyBareScalar(statementIndex, reference),
           (reference) => resolveBodyGeometryProperty(statementIndex, reference),
-          (reference) => resolveBodyGeometryBuiltin(statementIndex, reference)
+          (reference) => resolveBodyGeometryBuiltin(statementIndex, reference),
+          undefined, earlier
         );
+        if (expression?.type?.kind === "number") earlier?.set(key, expression);
         addScalar(bodySemantic, `intermediates:${recordIndex}:${field}`, fieldSpan, expression);
       }
     }
@@ -1053,15 +1058,16 @@ export const analyzeModuleBody = ({
         const scalarArgs = visibleGate && !spec.args.some(arg => arg.arg === "visible")
           ? [...spec.args, visibleGate]
           : spec.args;
-        const localBezierFields = new Set<string>();
-        if (statement.kind === "element" && statement.construction === "bezier" && spec.elementType === "bezierCurve") {
-          const slots = statement.attrs.filter(arg => bezierLocalArgumentParameter(arg.key));
-          if (slots.some(arg => containsCallLocalArgument(parseBezierLocalArgumentExpression(arg.value)))) {
+        const localArgumentFields = new Set<string>();
+        if (statement.kind === "element" && statement.attrs.some(arg => arg.value.includes("."))) {
+          const localArgumentSlots = geometryLocalArgumentParameters(spec);
+          const slots = statement.attrs.filter(arg => localArgumentSlots.has(arg.key));
+          if (slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
             const earlier = new Map<string, ModuleScalarExpressionSemantic>();
             for (const arg of slots) {
               if (slots.filter(other => other.key === arg.key).length !== 1) continue;
-              const key = bezierLocalArgumentParameter(arg.key)!;
-              localBezierFields.add(key);
+              const key = localArgumentSlots.get(arg.key)!;
+              localArgumentFields.add(key);
               const span = { start: arg.valueStart, end: arg.valueEnd };
               const expression = analyzeSourceExpression(
                 statementIndex, definition.statementIndex, localTextValue(input, statementIndex, span, arg.value), span,
@@ -1080,7 +1086,7 @@ export const analyzeModuleBody = ({
         for (const arg of scalarArgs) {
           if (arg.special || !arg.parameterKey && !definitionsByArg.has(arg.arg)) continue;
           const parameterKey = arg.parameterKey ?? arg.arg;
-          if (localBezierFields.has(parameterKey)) continue;
+          if (localArgumentFields.has(parameterKey)) continue;
           if (statement.kind === "element" && statement.extractPart && parameterKey === "source") continue;
           const parameter = definitionsByArg.get(parameterKey);
           const valueSpan = statement.payloadSpans[arg.arg] ?? statement.payloadSpans[parameterKey];

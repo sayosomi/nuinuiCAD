@@ -330,6 +330,6 @@ export const queryDslLocalArgumentHoverTarget = ({
   const use = queryDslLocalArgumentUse(source, position, semantic.compiled);
   return use ? {
     range: use.referenceRange,
-    markdown: '`.' + use.name + '` · `number`\n\nReferences the earlier argument in this Bézier call.'
+    markdown: '`.' + use.name + '` · `number`\n\nReferences the earlier numeric argument in this call.'
   } : null;
 };

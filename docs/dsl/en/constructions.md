@@ -1,5 +1,10 @@
 # Constructions
 
+Numeric arguments can refer to earlier explicitly written numeric arguments
+of the same geometry construction (for example, `coordinate(x: 10, y: .x)`).
+See [call-local numeric arguments](expressions.md#call-local-numeric-arguments-in-geometry-constructions).
+
+
 A named geometry declaration has the form `category Name = construction(...)`.
 The generated catalog below is the authoritative syntax and argument reference
 for every implemented construction. Its tables intentionally contain only

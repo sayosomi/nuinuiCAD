@@ -1,17 +1,27 @@
-import { constructionSpecsFor } from "../dsl/dslConstructions";
+import { isGeometryDeclarationCategory, type DslConstructionSpec } from "../dsl/dslConstructions";
+import type { CadElement } from "../types/geometry";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { parseScalarExpression } from "./expressionParser";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 
-const numericBezierParameters = new Set(getParameterDefinitions({ type: "bezierCurve", intermediatePoints: [] } as never)
-  .filter(parameter => parameter.kind === "number").map(parameter => parameter.key));
-const bezierSlots = new Map(constructionSpecsFor("bezier").find(spec => spec.elementType === "bezierCurve")?.args
-  .filter(arg => arg.parameterKey && numericBezierParameters.has(arg.parameterKey))
-  .map(arg => [arg.arg, arg.parameterKey!] as const));
+/** Only parameters named by the selected geometry signature are call-local slots. */
+export const geometryLocalArgumentParameters = (
+  spec: DslConstructionSpec,
+  element?: CadElement
+) => {
+  const slots = new Map<string, string>();
+  if (!isGeometryDeclarationCategory(spec.category) || (element && spec.elementType !== element.type)) return slots;
+  const numberKeys = new Set(getParameterDefinitions(element ?? { type: spec.elementType, intermediatePoints: [] } as never)
+    .filter(definition => definition.kind === "number")
+    .map(definition => definition.key));
+  for (const arg of spec.args) {
+    const key = arg.parameterKey ?? arg.arg;
+    if (!arg.special && numberKeys.has(key)) slots.set(arg.arg, key);
+  }
+  return slots;
+};
 
-export const bezierLocalArgumentParameter = (sourceName: string) => bezierSlots.get(sourceName);
-
-export const parseBezierLocalArgumentExpression = (source: string, span = { start: 0, end: source.length }) =>
+export const parseCallLocalArgumentExpression = (source: string, span = { start: 0, end: source.length }) =>
   parseScalarExpression(source, span, { allowLocalArgumentReference: true });
 
 export const containsCallLocalArgument = (parsed: ReturnType<typeof parseScalarExpression>): boolean =>

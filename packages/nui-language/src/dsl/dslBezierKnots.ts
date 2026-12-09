@@ -3,6 +3,16 @@ import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import type { DslDiagnosticPresentation, DslSpan } from "./dslTypes";
 
 export const bezierKnotFields = ["point", "angle", "incoming", "outgoing"] as const;
+const bezierKnotScalarParameters = new Map([
+  ["angle", "handleAngleDeg"], ["incoming", "incomingHandleLength"], ["outgoing", "outgoingHandleLength"]
+]);
+
+/** Scalar fields in actual authored order, never in schema order. */
+export const bezierKnotScalarArguments = (args: readonly ScannedArg[]) => args.flatMap(arg => {
+  if (!arg.key) return [];
+  const parameter = bezierKnotScalarParameters.get(arg.key);
+  return parameter ? [{ key: arg.key, parameter, valueSpan: arg.valueSpan, value: arg.value }] : [];
+});
 export type BezierKnotSyntax = { span: DslSpan; args: readonly ScannedArg[] };
 type KnotDiagnostic = { span: DslSpan; code?: string; message: string; presentation?: DslDiagnosticPresentation };
 

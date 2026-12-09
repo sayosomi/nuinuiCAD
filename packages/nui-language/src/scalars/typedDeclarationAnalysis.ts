@@ -1,4 +1,6 @@
-import { bezierLocalArgumentParameter, containsCallLocalArgument, parseBezierLocalArgumentExpression } from "./callLocalArgumentReferences";
+import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
+import { constructionFor } from "../dsl/dslConstructions";
+import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
 // One-pass integration of Tasks 11–15 for typed declarations. Task 19
 // lowering consumes this result directly && never repeats this work.
 import { buildDslBindingAdapterSeeds } from "../dsl/bindingCatalogAdapter";
@@ -904,9 +906,18 @@ export const analyzeTypedDeclarations = ({
     const element = elementId ? elementsById.get(elementId) : undefined;
     if (!element) return false;
     if (element.type === "conditionalGroup" || element.type === "forGroup") return true;
-    if (statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve" &&
-        statement.attrs.some(arg => bezierLocalArgumentParameter(arg.key) &&
-          containsCallLocalArgument(parseBezierLocalArgumentExpression(arg.value)))) return true;
+    const construction = statement.kind === "element" ? constructionFor(statement.category, statement.construction) : null;
+    if (statement.kind === "element" && construction) {
+      const slots = geometryLocalArgumentParameters(construction, element);
+      if (statement.attrs.some(arg => slots.has(arg.key) &&
+          containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) return true;
+      if (construction.construction === "bezier" && element.type === "bezierCurve") {
+        const knots = statement.attrs.find(arg => arg.key === "intermediates")?.value;
+        if (knots && parseBezierKnots(knots, { start: 0, end: knots.length }).knots.some(knot =>
+          bezierKnotScalarArguments(knot.args).some(arg =>
+            containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value))))) return true;
+      }
+    }
     // An authored choice marker in a number input requires the scalar
     // typechecker even when the document declares no scalar bindings.
     if (statement.attrs.some(attr => attr.value.includes("@")) &&
