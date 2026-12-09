@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
+import { compileDslDocument } from "./dslDocument";
+import { parseDslSnapshot } from "./dslParser";
 import { isCurrentDrawableNumericInspectionSelector, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
@@ -736,4 +738,32 @@ it("#2187 excludes conditional, generated, immutable and Module targets", () => 
   for (const [line, name] of [[1, "Saved"], [3, "ModulePoint"], [6, "Conditional"], [9, "Generated"]] as const) {
     expect(queryDslPointEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) })).toBeNull();
   }
+});
+
+it("#2187 rejects conflicting authored ownership even if only one owner has a current runtime ID", () => {
+  const source = "nui 1\npoint A = coordinate(x: 1, y: 2)";
+  const doc = compiled(source);
+  const statement = doc.statements.at(-1)!;
+  const at = { line: 1, character: "point A".length };
+  expect(queryDslPointEvaluationResult(doc, at)).not.toBeNull();
+  const duplicate = { ...doc, statements: [...doc.statements, { ...statement }] };
+  expect(queryDslPointEvaluationResult(duplicate, at)).toBeNull();
+  const grouped = compiled(["nui 1", "group First {", "  point A = coordinate(x: 1, y: 2)", "}",
+    "group Second {", "  point A = coordinate(x: 1, y: 2)", "}"].join("\n"));
+  const a = queryDslPointEvaluationResult(grouped, { line: 2, character: "  point A".length });
+  const b = queryDslPointEvaluationResult(grouped, { line: 5, character: "  point A".length });
+  expect(a?.elementId).toBeDefined();
+  expect(b?.elementId).toBeDefined();
+  expect(a?.elementId).not.toBe(b?.elementId);
+});
+
+it("#2187 rejects both compiler-authored declarations with a duplicate name in one scope", () => {
+  const source = "nui 1\npoint A = coordinate(x: 1, y: 2)\npoint A = coordinate(x: 3, y: 4)";
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+  const raw = compileDslDocument(source, {
+    preparsed: parsed, assignedStatementIds: new Map(parsed.statements.map((_, i) => [i, "duplicate:" + i]))
+  });
+  expect(raw.diagnostics.map(d => d.code)).toContain("duplicate-element-name");
+  expect(queryDslPointEvaluationResult(raw, { line: 1, character: "point A".length })).toBeNull();
+  expect(queryDslPointEvaluationResult(raw, { line: 2, character: "point A".length })).toBeNull();
 });

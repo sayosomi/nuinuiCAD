@@ -96,7 +96,7 @@ const mustFailClosedAfterRustError = (
 
 export class NuiRuntimeEvaluationService {
   private readonly cachedByDocument = new Map<string, CachedDocument>();
-  private readonly inFlightByDocument = new Map<string, InFlightDocument>();
+  private readonly inFlightByDocument = new Map<string, Set<InFlightDocument>>();
   private readonly epochByDocument = new Map<string, number>();
   private disposed = false;
 
@@ -115,9 +115,9 @@ export class NuiRuntimeEvaluationService {
       return this.forCaller(request, Promise.resolve(cached.snapshot));
     }
 
-    const inFlight = this.inFlightByDocument.get(request.documentKey);
-    if (inFlight && sameCapturedDocument(inFlight.captured, captured)) {
-      return this.forCaller(request, inFlight.promise);
+    const flights = this.inFlightByDocument.get(request.documentKey) ?? new Set<InFlightDocument>();
+    for (const inFlight of flights) {
+      if (sameCapturedDocument(inFlight.captured, captured)) return this.forCaller(request, inFlight.promise);
     }
 
     const capturedEpoch = this.epochFor(request.documentKey);
@@ -136,12 +136,15 @@ export class NuiRuntimeEvaluationService {
         return snapshot;
       })
       .finally(() => {
-        if (this.inFlightByDocument.get(request.documentKey)?.captured === captured) {
+        flights.delete(flight);
+        if (flights.size === 0 && this.inFlightByDocument.get(request.documentKey) === flights) {
           this.inFlightByDocument.delete(request.documentKey);
         }
       });
 
-    this.inFlightByDocument.set(request.documentKey, { captured, promise: guardedPromise });
+    const flight = { captured, promise: guardedPromise };
+    flights.add(flight);
+    this.inFlightByDocument.set(request.documentKey, flights);
     return this.forCaller(request, guardedPromise);
   }
 

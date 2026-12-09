@@ -396,31 +396,40 @@ export const queryDslPointEvaluationResult = (
   if (!site || !mapping || mapping.sourceRevision !== site.map.sourceRevision) return null;
   const { logical, map, offset, start, end } = site;
   if (end - start > maxInspectionNodes || logical.range.sourceRevision !== map.sourceRevision) return null;
-  const prove = sourceDrawableProof(compiled);
-  const hits: Array<DslPointEvaluationResultTarget & { span: DslPointEvaluationResultTarget["token"] }> = [];
+  // Select the authored owner before filtering runtime identities. An
+  // unproven competing owner at this site cannot make the other one unique.
+  const hits: Array<{ index: number; span: DslPointEvaluationResultTarget["token"] }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
-    if (statement?.kind !== "element" || statement.exported || statement.extractPart ||
+    if (statement?.kind !== "element" || statement.category !== "point" || statement.exported || statement.extractPart ||
         !statement.name || statement.name.includes("::") || !statement.nameSpan ||
-        statement.namePhysicalSpan?.sourceRevision !== map.sourceRevision ||
-        statement.namePhysicalSpan.segments.length !== 1 ||
         compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
         logical.logicalText.slice(statement.nameSpan.start, statement.nameSpan.end) !== statement.name) continue;
-    const id = mapping.elementIdByStatementIndex.get(index);
-    const element = compiled.sourceElementsByStatementIndex.get(index);
-    if (!id || !element || element.id !== id || element.type !== statement.type ||
-        element.type === "materializedPoint" || !isPointElement(element) ||
-        mapping.byElementId.get(id)?.statementIndex !== index || !prove(id)) continue;
     const projected = physicalSpanForLogicalRange(map, logical, statement.nameSpan);
-    const token = statement.namePhysicalSpan.segments[0]!;
-    if (projected?.segments.length !== 1 || projected.sourceRevision !== map.sourceRevision ||
-        projected.segments[0]!.from !== token.from || projected.segments[0]!.to !== token.to ||
-        map.source.slice(token.from, token.to) !== statement.name) continue;
-    hits.push({ elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, span: token });
+    if (projected?.segments.length !== 1 || projected.sourceRevision !== map.sourceRevision) continue;
+    const span = projected.segments[0]!;
+    if (map.source.slice(span.from, span.to) === statement.name) hits.push({ index, span });
   }
   const hit = selectDslCaretTarget(hits, offset, map.source.length);
-  return hit ? { elementId: hit.elementId, statementIndex: hit.statementIndex, sourceRevision: hit.sourceRevision,
-    token: hit.token, offset: hit.offset } : null;
+  if (!hit) return null;
+  const { index, span: token } = hit;
+  const statement = compiled.statements[index]!;
+  const physical = statement.namePhysicalSpan;
+  if (!physical || physical.sourceRevision !== map.sourceRevision || physical.segments.length !== 1 ||
+      physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
+  const namespace = compiled.sourceLexicalNamespace;
+  const scope = namespace?.scopeIndex.scopeOfStatement.get(index);
+  const sameName = scope && statement.name && namespace?.declarationsByScopeAndName.get(scope)?.get(statement.name);
+  if (!sameName || sameName.length > maxInspectionNodes) return null;
+  const authored = sameName.filter(declaration => declaration.kind === "geometry");
+  if (authored.length !== 1 || authored[0]!.statementIndex !== index ||
+      authored[0]!.statementId !== mapping.statementIdByStatementIndex?.get(index)) return null;
+  const id = mapping.elementIdByStatementIndex.get(index);
+  const element = compiled.sourceElementsByStatementIndex.get(index);
+  if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
+      element.type === "materializedPoint" || !isPointElement(element) ||
+      mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
+  return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset };
 };
 
 /** Resolve point/scalar competition with the same authored caret rule. */

@@ -78,7 +78,9 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   const doc = createDocument(text);
   const session = createNuiLanguageSession(text);
   let liveSession = session;
-  const fixture = { doc, editor: { document: doc, selection: { active: { line: 1, character: 7 } } }, active: true, generation: 1 };
+  const selection: { active: { line: number; character: number }; anchor?: { line: number; character: number } } =
+    { active: { line: 1, character: 7 } };
+  const fixture = { doc, editor: { document: doc, selection }, active: true, generation: 1 };
   mocks.documents = [doc as unknown as vscode.TextDocument];
   const payload = (input?: EvaluateDocumentInput) => {
     const compiled = liveSession.runtimeEvaluationSnapshot()!.compiled;
@@ -909,4 +911,21 @@ it("#2187 refuses a stale accepted point row after a Host generation change", as
   fixture.generation++;
   pickers[0]!.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+
+it("#2187 uses the active end of a nonempty point selection, not its anchor", async () => {
+  const point = "point P = coordinate(x: 4, y: -5)";
+  const other = "point Q = coordinate(x: 20, y: 30)";
+  const { fixture, run, request, pickers } = setup(["nui 1", point, other].join("\n"));
+  fixture.editor.selection.anchor = { line: 2, character: other.indexOf("Q") };
+  fixture.editor.selection.active = { line: 1, character: "point P".length };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers[0]?.items.map(row => row.label)).toEqual(["(4, -5)", "4", "-5"]);
+  // Reverse the selection: the former anchor is now the active end.
+  [fixture.editor.selection.active, fixture.editor.selection.anchor] =
+    [fixture.editor.selection.anchor, fixture.editor.selection.active];
+  await run();
+  expect(pickers[1]?.items.map(row => row.label)).toEqual(["(20, 30)", "20", "30"]);
 });
