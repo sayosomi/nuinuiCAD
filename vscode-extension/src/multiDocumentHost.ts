@@ -775,14 +775,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * state intentionally exposes no previous graph snapshot, so callers can
    * remove stale imported diagnostics while the exact graph is rebuilt.
    */
-  diagnosticsStateFor(document: vscode.TextDocument): VscodeMultiDocumentDiagnosticsState {
+  diagnosticsStateFor(
+    document: vscode.TextDocument, options?: { exactOpenObject: true }
+  ): VscodeMultiDocumentDiagnosticsState {
     if (!supportedDocument(document)) {
       return { status: "unavailable", documentVersion: null, rootGeneration: 0 };
     }
     const documentId = this.documentIdForUri(document.uri);
     const state = this.rootByDocumentId.get(documentId);
     if (!state || state.document !== document || state.documentUri !== document.uri.toString() ||
-        !this.openDocumentAnalysis.isOpen(document) || this.openDocumentFor(documentId) !== document) {
+        !this.openDocumentAnalysis.isOpen(document) ||
+        (!options?.exactOpenObject && this.openDocumentFor(documentId) !== document)) {
       return { status: "unavailable", documentVersion: null, rootGeneration: 0 };
     }
     if (state.diagnosticsStatus !== "current") {
@@ -826,7 +829,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   /** Capture an exact active root without requesting a graph build or a saved-file read. */
   captureGraphScalarEvaluation(document: vscode.TextDocument): VscodeGraphScalarEvaluationAuthority | null {
-    const diagnostic = this.diagnosticsStateFor(document);
+    const diagnostic = this.diagnosticsStateFor(document, { exactOpenObject: true });
     if (diagnostic.status !== "current" || diagnostic.owner !== "multi-document") return null;
     const { snapshot } = diagnostic;
     const { graph, compiled } = snapshot;
@@ -843,14 +846,25 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         graph.nodes.size !== graph.dependencyFingerprints.size + 1 ||
         graph.edges.length > maxScalarInspectionEdges) return null;
     const observationsAreCurrent = this.captureStaleReferenceObservations(graph);
-    const isCurrent = (): boolean => {
-      const current = this.diagnosticsStateFor(document);
-      return current.status === "current" && current.owner === "multi-document" &&
-        current.snapshot === snapshot && state.diagnostics === snapshot && state.graph === graph &&
-        state.compiled === compiled && state.rootGeneration === snapshot.rootGeneration &&
-        state.graphRevision === snapshot.graphRevision && this.openDocumentAnalysis.peek(document) === session &&
-        this.settledRootIsCurrent(document, state) && observationsAreCurrent();
-    };
+    const sourceText = document.getText();
+    const documentUri = document.uri.toString();
+    if (rootSource.normalizedSource !== normalizedSourceFor(sourceText) ||
+        compiled.spans.sourceMap.source !== rootSource.normalizedSource ||
+        compiled.spans.sourceMap.sourceRevision !== rootSource.sourceRevision ||
+        graph.nodes.get(graph.rootDocumentId)?.artifact.source !== rootSource) return null;
+    // Recheck only the exact published root object and registry entry. Do not call
+    // openDocumentFor or resolve other open URIs during a request or its reads.
+    const isCurrent = (): boolean => !this.disposed &&
+      this.rootByDocumentId.get(graph.rootDocumentId) === state &&
+      state.document === document && state.documentUri === documentUri &&
+      state.documentVersion === snapshot.documentVersion && document.version === snapshot.documentVersion &&
+      document.uri.toString() === documentUri && document.getText() === sourceText &&
+      state.sourceText === sourceText && session.getSource() === sourceText &&
+      session.getSourceRevision() === rootSource.sourceRevision &&
+      state.diagnosticsStatus === "current" && state.pending === null && !state.buildRequest &&
+      state.diagnostics === snapshot && state.graph === graph && state.compiled === compiled &&
+      state.rootGeneration === snapshot.rootGeneration && state.graphRevision === snapshot.graphRevision &&
+      this.openDocumentAnalysis.peek(document) === session && observationsAreCurrent();
     if (!isCurrent()) return null;
     return {
       snapshot, compiled, session, isCurrent,

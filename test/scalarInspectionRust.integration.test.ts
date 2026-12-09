@@ -73,7 +73,7 @@ describe("#2167 explicit scalar inspection through a real saved Module graph", (
         expect(readDslEvaluationResult(target, evaluationPayloadToResult(ts))).toEqual(expected);
         expect(readDslEvaluationResult(target, evaluationPayloadToResult(ru))).toEqual(expected);
       }
-      const selected = lookup("const Depth", "Width");
+      const selected = lookup("const Depth", "+ 1");
       if (!selected.selector) throw new Error("missing authored operand selector");
       const selectedOptions = { ...options, inspectionSelector: selected.selector };
       const selectedInput = buildRustEvaluationInput(elements, selectedOptions);
@@ -87,8 +87,15 @@ describe("#2167 explicit scalar inspection through a real saved Module graph", (
         const evaluation = evaluationPayloadToResult(payload);
         const owner = readDslEvaluationResult(selected, evaluation);
         expect(owner).toEqual({ kind: "number", value: 13 });
-        expect(readDslScalarInspectionRows(compiled, selected, inspectionResult, owner)?.[0])
-          .toMatchObject({ expression: "Width", value: { kind: "number", value: 12 } });
+        expect(readDslScalarInspectionRows(compiled, selected, inspectionResult, owner)).toEqual([
+          { expression: "Width + 1", value: { kind: "number", value: 13 } },
+          { expression: "Width", value: { kind: "number", value: 12 } },
+          { expression: "1", value: { kind: "number", value: 1 } }
+        ]);
+        if (inspectionResult?.status !== "ok") throw new Error("missing graph capture");
+        expect(readDslScalarInspectionRows(compiled, selected, {
+          ...inspectionResult, nodes: inspectionResult.nodes.slice(0, 2)
+        }, owner)).toBeNull();
       }
     } finally {
       await rust.dispose();

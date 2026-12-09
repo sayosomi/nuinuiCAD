@@ -234,6 +234,53 @@ describe("#2167 graph-backed picker", () => {
     expect(pickers[1]!.items[0]?.label).toBe("12");
   });
 
+  it("does not join a same-proof flight after cancellation was observed while closing its handle", async () => {
+    const { run, pickers, request, verifySaved } = await graphSetup();
+    let releaseRead!: () => void;
+    let releaseClose!: () => void;
+    let observed = false;
+    verifySaved.mockImplementationOnce(async current => {
+      await new Promise<void>(resolve => { releaseRead = resolve; });
+      observed = !current();
+      await new Promise<void>(resolve => { releaseClose = resolve; });
+      return false;
+    });
+    const old = run();
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf("function"));
+    pickers[0]!.esc();
+    releaseRead();
+    await vi.waitFor(() => expect(observed).toBe(true));
+    const latest = run();
+    expect(verifySaved).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
+    releaseClose();
+    await Promise.all([old, latest]);
+    expect(verifySaved).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(pickers[0]!.items).toEqual([]);
+    expect(pickers[1]!.items[0]?.label).toBe("12");
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+
+  it("rejects an authority retired during evaluation and does not publish a row", async () => {
+    const { run, pickers, request, verifySaved, retire } = await graphSetup();
+    const evaluate = request.getMockImplementation()!;
+    let release!: () => void;
+    request.mockImplementationOnce(async input => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return await evaluate(input);
+    });
+    const result = run();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    retire();
+    release();
+    await result;
+    expect(verifySaved).toHaveBeenCalledTimes(1);
+    expect(pickers[0]!.dispose).toHaveBeenCalled();
+    expect(pickers[0]!.items).toEqual([]);
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  });
+
   it("serializes a superseded accept check before new I/O and cannot copy from the old picker", async () => {
     const { run, pickers, request, verifySaved } = await graphSetup();
     await run();

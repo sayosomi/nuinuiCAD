@@ -109,7 +109,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let closeActive: (() => void) | undefined;
   let flight: {
     captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
-    waiter: () => boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
+    waiter: () => boolean; joinable: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
   } | undefined;
   let graphBoundary: Promise<void> | undefined;
   const atGraphBoundary = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -158,8 +158,20 @@ export const registerVscodeShowEvaluationResultFeature = ({
     });
     const graph = captured.graphAuthority;
     const run = async (): Promise<NuiRuntimeEvaluationSnapshot | undefined> => {
-      const requestCurrent = () => active.waiter() && proofIsCurrent(captured);
-      if (graph && (!requestCurrent() || !await graph.verifySaved(requestCurrent) || !requestCurrent())) return undefined;
+      const requestCurrent = (): boolean => {
+        if (!active.joinable || !active.waiter() || !proofIsCurrent(captured)) {
+          active.joinable = false;
+          return false;
+        }
+        return true;
+      };
+      const verify = async (): Promise<boolean> => {
+        if (!graph) return true;
+        if (requestCurrent() && await graph.verifySaved(requestCurrent) && requestCurrent()) return true;
+        active.joinable = false;
+        return false;
+      };
+      if (graph && !await verify()) return undefined;
       const evaluated = await service.evaluateCurrent({
         documentKey: captured.documentKey,
         documentVersion: captured.documentVersion,
@@ -169,14 +181,20 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
         ...(selector ? { inspectionSelector: selector } : {})
       });
-      if (graph && (!evaluated || !requestCurrent() || !await graph.verifySaved(requestCurrent) || !requestCurrent())) return undefined;
+      if (graph && (!evaluated || !await verify())) {
+        active.joinable = false;
+        return undefined;
+      }
       return evaluated;
     };
-    const result = (graph ? atGraphBoundary(run) : Promise.resolve().then(run)).catch(() => undefined).finally(() => {
+    const result = (graph ? atGraphBoundary(run) : Promise.resolve().then(run)).catch(() => {
+      active.joinable = false;
+      return undefined;
+    }).finally(() => {
       service.dispose();
       if (flight?.result === result) flight = undefined;
     });
-    const active = { captured, selector, allowRustFallback, waiter, result };
+    const active = { captured, selector, allowRustFallback, waiter, joinable: true, result };
     flight = active;
     return active;
   };
@@ -289,7 +307,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const allowRustFallback = !graph && target.kind !== "point";
     const selector = target.kind === "point" ? undefined : target.value.selector;
 
-    while (flight && (!sameCapture(flight.captured, proof) ||
+    while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
       flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();

@@ -5318,7 +5318,7 @@ export const activate = (
     language: extensionDisplayLanguage,
     authorityFor: (document) => {
       const host = activeVscodeMultiDocumentHost();
-      const state = host?.diagnosticsStateFor(document);
+      const state = host?.diagnosticsStateFor(document, { exactOpenObject: true });
       if (!host || state?.status !== "current" || state.documentVersion !== document.version ||
           compilerFailuresByDocument.get(document)?.documentVersion === document.version) return null;
       if (state.owner === "multi-document") {
