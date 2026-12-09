@@ -90,3 +90,23 @@ describe("parameterDefinitions", () => {
     });
   });
 });
+
+describe("#2176 offset point anchor slots", () => {
+  it.each(["offsetPoint", "polarOffsetPoint"] as const)("uses actual anchor mode for %s", (type) => {
+    const direction = type === "offsetPoint"
+      ? { type, dx: 1, dy: 2 } as const
+      : { type, angleDeg: 0, distance: 2 } as const;
+    const common = { ...direction, id: "p", name: "P", activity: "visible" as const };
+    for (const [element, axes] of [
+      [{ ...common, fromPoint: { mode: "coordinate", x: 5, y: 7 } }, ["fromPoint:x", "fromPoint:y"]],
+      [{ ...common, fromPoint: { mode: "reference", pointId: "q" } }, []],
+      [{ ...common, fromPoint: { mode: "derived", elementId: "line", pointKey: "start" } }, []],
+      [{ ...common, fromPointId: "legacy-q" }, []],
+    ] as const) {
+      const defs = getParameterDefinitions(element);
+      expect(defs.find(def => def.key === "fromPoint")).toMatchObject({ kind: "reference", allowCoordinate: false });
+      expect(defs.filter(def => def.key.startsWith("fromPoint:")).map(def => def.key)).toEqual(axes);
+      expect(defs.filter(def => def.key.startsWith("fromPoint:")).every(def => def.kind === "number")).toBe(true);
+    }
+  });
+});

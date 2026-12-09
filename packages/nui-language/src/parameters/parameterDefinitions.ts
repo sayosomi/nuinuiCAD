@@ -1,3 +1,4 @@
+import { pointAnchorForElement } from "../model/pointAnchors";
 import type { CadElement, PointAnchor } from "../types/geometry";
 import type { ScalarType } from "../scalars/types";
 import type { GeometryArrayType } from "../dsl/geometryArrayTypes";
@@ -189,24 +190,24 @@ const parameterDefinitionsForElement = (
     case "offsetPoint":
       return [
         ...commonParameters,
-        {
+        ...pointAnchorParameters({
+          anchor: pointAnchorForElement(element),
           key: "fromPoint",
           label: "基準点",
-          kind: "reference",
           allowCoordinate: false,
-        },
+        }),
         { key: "dx", label: "dx", kind: "number" },
         { key: "dy", label: "dy", kind: "number" },
       ];
     case "polarOffsetPoint":
       return [
         ...commonParameters,
-        {
+        ...pointAnchorParameters({
+          anchor: pointAnchorForElement(element),
           key: "fromPoint",
           label: "基準点",
-          kind: "reference",
           allowCoordinate: false,
-        },
+        }),
         {
           key: "angleDeg",
           label: "角度",

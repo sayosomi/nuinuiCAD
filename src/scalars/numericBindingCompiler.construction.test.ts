@@ -168,3 +168,44 @@ describe("construction numeric typed-expression bridge", () => {
   });
 
 });
+
+describe("#2176 offset typed tuple anchors", () => {
+  it.each(["offset", "polar"] as const)("compiles both %s axes with separate authored identities", (kind) => {
+    const args = kind === "offset" ? "dx: 1, dy: 2" : "angle: 0, distance: 2";
+    const point = `point P = ${kind}(from: (n + 3, n + 3), ${args})`;
+    const source = ["nui 1", "const n: number = 2", point].join("\n");
+    const result = compile(source);
+    expect(errorCodes(result)).toEqual([]);
+    const bindings = [...(result.doc.numericBindings?.values() ?? [])];
+    expect(bindings.map(binding => binding.parameterKey).sort()).toEqual(["fromPoint:x", "fromPoint:y"]);
+    const left = bindings.find(binding => binding.parameterKey === "fromPoint:x")!;
+    const right = bindings.find(binding => binding.parameterKey === "fromPoint:y")!;
+    for (const binding of [left, right]) {
+      expect(binding.typedExpression).toMatchObject({
+        kind: "binary", operator: "+", type: { kind: "number" },
+        left: { kind: "reference", type: { kind: "number" } },
+      });
+      expect(binding.references).toHaveLength(1);
+      expect(binding.references[0]).toMatchObject({ name: "n", bindingId: expect.any(String) });
+      expect(binding.typedExpression).toMatchObject({ left: { bindingId: binding.references[0]!.bindingId } });
+    }
+    expect(left.references[0]?.bindingId).toBe(right.references[0]?.bindingId);
+    const first = source.indexOf("n + 3");
+    const second = source.lastIndexOf("n + 3");
+    expect(left.references[0]?.physicalNameSpan?.segments).toEqual([expect.objectContaining({ from: first, to: first + 1 })]);
+    expect(right.references[0]?.physicalNameSpan?.segments).toEqual([expect.objectContaining({ from: second, to: second + 1 })]);
+  });
+
+  it.each([
+    ["unresolved binding", "", "Missing"],
+    ["wrong type", 'const Bad: string = "text"', "Bad"],
+  ] as const)("rejects %s via the existing numeric diagnostics", (_label, declaration, name) => {
+    const sourceFor = (construction: string) => ["nui 1", declaration, `point P = ${construction}`].filter(Boolean).join("\n");
+    const direct = errorCodes(compile(sourceFor(`coordinate(x: ${name} + 3, y: 7)`)));
+    const offset = errorCodes(compile(sourceFor(`offset(from: (${name} + 3, 7), dx: 1, dy: 2)`)));
+    const tuple = errorCodes(compile(["nui 1", declaration, `line Path = segment(start: (${name} + 3, 7), end: (10, 10))`].filter(Boolean).join("\n")));
+    expect(direct.length).toBeGreaterThan(0);
+    expect(offset).toEqual(tuple);
+    if (declaration) expect(offset).toEqual(direct);
+  });
+});
