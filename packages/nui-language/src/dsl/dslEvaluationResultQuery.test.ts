@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { isCurrentDrawableNumericInspectionSelector, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -405,7 +405,7 @@ it.each(["3", "-2.5", "0", "+3", "1e2"])("#2148 proves the actual plain coordina
   // The row uses the evaluator value, not a parse of the token spelling.
   expect(readDslDrawableNumericLiteralInspectionRows(doc, target, result)).toEqual([{ expression: spelling, value }]);
   expect(readDslDrawableNumericLiteralInspectionRows(doc, target, {
-    ...result, selector: { ...target.selector, parameterKey: "y" }
+    ...result, selector: { ...target.selector, parameterKey: "y" as const }
   })).toBeNull();
 });
 
@@ -461,4 +461,44 @@ it("#2148 binds flat typed parameters to canonical keys and only the active betw
   const metadataLine = "point P = polar(from: A, angle: n * 45(step: 5), distance: n + 3)";
   const metadata = compiled(["nui 1", "const n: number = 2", "point A = coordinate(x: 0, y: 0)", metadataLine].join("\n"));
   expect(queryDslDrawableNumericEvaluationResult(metadata, { line: 3, character: metadataLine.indexOf("step") })).toBeNull();
+});
+
+it("#2148 selects only exact authored geometry property and callee tokens in flat numeric arguments", () => {
+  const lines = ["nui 1", "// 🧵", "const offset: number = 2", "group G {",
+    "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 3, y: 4)",
+    "  line AB = segment(start: A, end: B)", "  point C = coordinate(",
+    "    x: offset + AB.length,", "    y: offset + distance(AB.start, B)", "  )", "}"];
+  const doc = compiled(lines.join("\r\n"));
+  const at = (line: number, token: string, add = 0) => queryDslDrawableNumericEvaluationResult(doc, {
+    line, character: lines[line]!.indexOf(token) + add
+  });
+  const property = at(8, "length")!;
+  const call = at(9, "distance")!;
+  expect(property.selector).toMatchObject({ ownerKind: "drawableNumeric", parameterKey: "x", targetPath: [{ role: "right" }] });
+  expect(call.selector).toMatchObject({ ownerKind: "drawableNumeric", parameterKey: "y", targetPath: [{ role: "right" }] });
+  expect(doc.spans.sourceMap.source.slice(property.token.from, property.token.to)).toBe("length");
+  expect(doc.spans.sourceMap.source.slice(call.token.from, call.token.to)).toBe("distance");
+  expect(at(8, "AB")).toBeNull();
+  expect(at(9, "AB.start")).toBeNull();
+  expect(at(9, "B)", 0)).toBeNull();
+  expect(isCurrentDrawableNumericInspectionSelector(doc, property.selector)).toBe(true);
+  expect(isCurrentDrawableNumericInspectionSelector(doc, {
+    ...property.selector, targetSpan: { start: property.selector.targetSpan.start + 1, end: property.selector.targetSpan.end }
+  })).toBe(false);
+});
+
+it("#2148 leaves immutable and same-document Module export operands out of typed drawable inspection", () => {
+  const lines = ["nui 1", "const Imm: point = coordinate(x: 3, y: 4)", "module M() {",
+    "  export point P = coordinate(x: 3, y: 4)", "}", "instance Use = M()",
+    "point A = coordinate(x: 3, y: 4)", "point C = coordinate(x: Imm.x, y: Use::P.y)",
+    "point D = coordinate(x: A.x, y: A.y)"];
+  const doc = compiled(lines.join("\n"));
+  for (const token of ["Imm.x", "Use::P.y"]) {
+    expect(queryDslDrawableNumericEvaluationResult(doc, {
+      line: 7, character: lines[7]!.indexOf(token) + token.length - 1
+    })).toBeNull();
+  }
+  expect(queryDslDrawableNumericEvaluationResult(doc, {
+    line: 8, character: lines[8]!.indexOf("A.x") + 2
+  })?.selector.parameterKey).toBe("x");
 });

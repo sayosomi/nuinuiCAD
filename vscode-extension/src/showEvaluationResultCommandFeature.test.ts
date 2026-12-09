@@ -680,3 +680,20 @@ it("#2148 displays and copies the applied label size rather than label text", as
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("6");
 });
+
+it("#2148 shows the static property leaf rather than the receiving drawable or the outer sum", async () => {
+  const point = "point C = coordinate(x: offset + AB.length, y: 0)";
+  const { fixture, run, pickers, request } = setup(["nui 1", "const offset: number = 2",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
+    "line AB = segment(start: A, end: B)", point].join("\n"));
+  fixture.editor.selection.active = { line: 5, character: point.indexOf("length") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumeric", parameterKey: "x", targetPath: [{ role: "right" }]
+  });
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["5", "AB.length"]]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
+});

@@ -621,6 +621,41 @@ fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> boo
     }
 }
 
+fn is_static_drawable_numeric_node(node: &Node) -> bool {
+    match node {
+        Node::GeometryProperty {
+            element_id,
+            property,
+            geometry_value_occurrence,
+            ..
+        } => {
+            !element_id.is_empty()
+                && matches!(property.as_str(), "x" | "y" | "length")
+                && geometry_value_occurrence.is_none()
+        }
+        Node::Call { name, args, .. }
+            if args
+                .iter()
+                .any(|arg| !matches!(arg, TypedBuiltinArgument::Scalar { .. })) =>
+        {
+            matches!(name.as_str(), "distance" | "angle")
+                && args.iter().all(|argument| match argument {
+                    TypedBuiltinArgument::Scalar { .. } => true,
+                    TypedBuiltinArgument::GeometryReference {
+                        target: Some(target),
+                        ..
+                    }
+                    | TypedBuiltinArgument::GeometryEndpoint {
+                        target: Some(target),
+                        ..
+                    } => target.geometry_value_occurrence.is_none(),
+                    _ => false,
+                })
+        }
+        _ => true,
+    }
+}
+
 fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
@@ -895,7 +930,7 @@ impl InspectionFrame {
             &selector.target_path,
             selector.target_span,
             root,
-            |_| false,
+            drawable_provenance(state),
             true,
         )
     }
@@ -906,7 +941,7 @@ impl InspectionFrame {
         target_span: Span,
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
-        scalar_only: bool,
+        static_drawable_only: bool,
     ) -> Option<Self> {
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
@@ -920,8 +955,8 @@ impl InspectionFrame {
         let mut control_witnesses = HashMap::new();
         let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
-            let (span, ty, children) = shape(node, ordinary_numeric && !scalar_only)?;
-            if scalar_only && matches!(node, Node::GeometryProperty { .. })
+            let (span, ty, children) = shape(node, ordinary_numeric)?;
+            if static_drawable_only && !is_static_drawable_numeric_node(node)
                 || !parent.contains(span)
                 || ordinary_numeric && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))

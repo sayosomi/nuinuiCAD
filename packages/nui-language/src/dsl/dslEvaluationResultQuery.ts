@@ -180,6 +180,22 @@ export const canInspectOrdinaryGeometryProperty = (node: TypedScalarGeometryProp
 
 type DrawableProof = (id: string) => boolean;
 
+/** Flat typed numeric owners admit only authored ordinary drawable operands;
+ * the broader declaration geometry-value route intentionally stays separate. */
+export const isStaticDrawableNumericInspectionNode = (node: TypedScalarExpression): boolean => {
+  if (node.kind === "geometryProperty") {
+    return !!node.elementId && (node.property === "x" || node.property === "y" || node.property === "length") &&
+      node.geometryValueOccurrence === undefined && canInspectOrdinaryGeometryProperty(node);
+  }
+  if (node.kind === "call" && node.args.some(argument => argument.kind !== "scalar")) {
+    return (node.name === "distance" || node.name === "angle") && canInspectOrdinaryGeometryCall(node) &&
+      node.args.every(argument => argument.kind === "scalar" ||
+        !!argument.target && (argument.target.kind === undefined || argument.target.kind === "drawable"));
+  }
+  return true;
+};
+
+
 /** A lowered export can have an ordinary-looking operand but no authored
  * element at this source site. Use the current compiler's canonical maps. */
 const sourceDrawableProof = (compiled: CompiledDslDocument): DrawableProof => {
@@ -258,7 +274,7 @@ const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
 
 const selectionForInitializer = (
   logicalText: string, initializer: DslSpan, root: TypedScalarExpression, local: number, proveDrawable?: DrawableProof,
-  scalarOnly = false
+  staticDrawableOnly = false
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
@@ -292,7 +308,7 @@ const selectionForInitializer = (
     if (visited.size >= maxInspectionNodes || visited.has(node) ||
         node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
     visited.add(node);
-    if (scalarOnly && node.kind === "geometryProperty") return null;
+    if (staticDrawableOnly && !isStaticDrawableNumericInspectionNode(node)) return null;
     const children = inspectionChildren(node, proveDrawable);
     if (!children || visited.size + stack.length + children.length > maxInspectionNodes) return null;
     for (const child of children) {
@@ -549,18 +565,19 @@ export const isCurrentDrawableNumericInspectionSelector = (
       selector.targetPath.length >= maxInspectionNodes) return false;
   const statement = compiled.statementMap?.byElementId.get(selector.elementId);
   if (!statement) return false;
-  const slot = typedDrawableSlotFor(compiled, statement.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
+  const proveDrawable = sourceDrawableProof(compiled);
+  const slot = typedDrawableSlotFor(compiled, statement.statementIndex, selector.parameterKey, proveDrawable);
   if (!slot || slot.id !== selector.elementId || !sameSpan(slot.root.span, selector.rootSpan)) return false;
   // Reject a structurally valid wire request if this compiled argument is
-  // outside the scalar-only slice, before any evaluation is dispatched.
+  // outside the ordinary static drawable slice, before dispatch.
   const nodes = [slot.root];
   const visited = new Map<TypedScalarExpression, readonly ChildNode[]>();
   while (nodes.length) {
     const current = nodes.pop()!;
-    if (visited.has(current) || current.kind === "geometryProperty" ||
+    if (visited.has(current) || !isStaticDrawableNumericInspectionNode(current) ||
         current.span.start < slot.root.span.start || current.span.end > slot.root.span.end ||
         current.span.start >= current.span.end) return false;
-    const children = inspectionChildren(current);
+    const children = inspectionChildren(current, proveDrawable);
     if (!children || visited.size + nodes.length + children.length >= maxInspectionNodes ||
         children.some(({ node }) => node.span.start < current.span.start || node.span.end > current.span.end)) return false;
     visited.set(current, children);
@@ -599,7 +616,7 @@ export const queryDslDrawableNumericEvaluationResult = (
     if (!slot || slot.logical !== logical) continue;
     const { id, arg, root } = slot;
     const text = logical.logicalText.slice(arg.start, arg.end);
-    const selected = selectionForInitializer(text, { start: 0, end: text.length }, root, local - arg.start, undefined, true);
+    const selected = selectionForInitializer(text, { start: 0, end: text.length }, root, local - arg.start, proveDrawable, true);
     if (!selected || !primitive(selected.node.type?.kind)) continue;
     const physical = physicalSpanForLogicalRange(map, logical, {
       start: arg.start + selected.tokenSpan.start, end: arg.start + selected.tokenSpan.end
@@ -854,7 +871,8 @@ export const readDslScalarInspectionRows = (
 
   type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole; depth: number };
   const visits: Visit[] = [{ node: authored.node, depth: 0 }];
-  const proveDrawable = "owner" in target && target.owner.type === "number" ? sourceDrawableProof(compiled) : undefined;
+  const proveDrawable = drawable || ("owner" in target && target.owner.type === "number")
+    ? sourceDrawableProof(compiled) : undefined;
   const rows: { expression: string; value: EvaluationValue }[] = [];
   let bytes = 0;
   while (visits.length) {
@@ -875,7 +893,7 @@ export const readDslScalarInspectionRows = (
       expression: logical.logicalText.slice(argumentOffset + captured.span.start, argumentOffset + captured.span.end),
       value: captured.value
     });
-    if (drawable && visit.node.kind === "geometryProperty") return null;
+    if (drawable && !isStaticDrawableNumericInspectionNode(visit.node)) return null;
     const children = inspectionChildren(visit.node, proveDrawable);
     if (!children) return null;
     if (visit.node.kind === "binary" && visit.node.operator === "??") {

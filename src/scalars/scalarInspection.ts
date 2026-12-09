@@ -2,7 +2,7 @@ import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isDrawableNumericInspectionKey, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isDrawableNumericInspectionKey, isStaticDrawableNumericInspectionNode, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
@@ -220,13 +220,13 @@ export const createScalarInspectionCapture = (
       // Index only this owner. Parent paths are not copied during discovery.
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const pending = [root];
-      const proveDrawable = selector.ownerKind !== "drawableNumeric" && root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
+      const proveDrawable = root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
       const controlWitnesses = new Map<TypedScalarExpression, { present: boolean } | { choice: string } | null>();
       while (pending.length) {
         const node = pending.pop()!;
         if (childrenByNode.size + controlWitnesses.size >= MAX_NODES || childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
             node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
-        if (selector.ownerKind === "drawableNumeric" && node.kind === "geometryProperty") return undefined;
+        if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node)) return undefined;
         const children = childrenFor(node, proveDrawable);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
