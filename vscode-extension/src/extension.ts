@@ -26,13 +26,15 @@ import {
 } from "../../src/performance/canvasOpenCapture";
 import { analyzeCanvasOpenPhaseEvidence, createCanvasOpenPhaseRecorder, type CanvasOpenPhaseRecorder } from "../../src/performance/canvasOpenPhaseTracker";
 import type { CanvasOpenFrameAcknowledgement } from "../../src/performance/canvasOpenFrameObserver";
+import { isScopedNativeCanvasReleaseCommit, resolveNativeCanvasReleaseSandbox } from "../../src/performance/nativeCanvasReleaseScope";
+import { tmpdir } from "node:os";
 import { createNuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { registerVscodeShowEvaluationResultFeature } from "./showEvaluationResultCommandFeature";
 import { createOutputPreviewExportValidity } from "./outputPreviewExportValidity";
 import { CanvasImageResources } from "./canvasImageResources";
 import type { VscodeCanvasImageResources, VscodeCanvasStaleRustIdentity } from "../../src/vscode/protocol";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import * as vscode from "vscode";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
@@ -778,6 +780,17 @@ export const activate = (
     return process;
   });
   const benchmarkConfig = benchmarkConfigFromEnvironment();
+  const nativeReleaseSandbox = benchmarkConfig?.nativeRelease && context.extensionMode === vscode.ExtensionMode.Development
+    ? resolveNativeCanvasReleaseSandbox({
+      fixturePath: benchmarkConfig.nativeRelease.fixturePath, resultPath: benchmarkConfig.resultPath
+    }, tmpdir(), context.globalStorageUri.fsPath)
+    : null;
+  if (benchmarkConfig?.nativeRelease && !nativeReleaseSandbox) {
+    throw new Error("Native release capture needs its disposable fixture and isolated development profile");
+  }
+  let nativeReleaseBenchmarkDocument: vscode.TextDocument | null = null;
+  const isNativeReleaseBenchmarkSession = (session: DocumentSession) =>
+    nativeReleaseBenchmarkDocument !== null && session.document === nativeReleaseBenchmarkDocument;
   const canvasOpenConfig = canvasOpenCaptureConfigFromEnvironment();
   if (benchmarkConfig && canvasOpenConfig) throw new Error("Only one VS Code benchmark capture protocol can be active");
   let canvasOpenRun: {
@@ -3842,7 +3855,8 @@ export const activate = (
         canvasOpenRun?.config.runId === capture.config.runId) {
       failCanvasOpenRun("canvas-panel-closed-before-current-frame", canvasOpenRun.latestStatus);
     }
-    if (panelClosed && benchmarkConfig && !existsSync(benchmarkConfig.resultPath) && !existsSync(`${benchmarkConfig.resultPath}.error.json`)) {
+    if (panelClosed && benchmarkConfig && (!benchmarkConfig.nativeRelease || isNativeReleaseBenchmarkSession(session)) &&
+        !existsSync(benchmarkConfig.resultPath) && !existsSync(`${benchmarkConfig.resultPath}.error.json`)) {
       writeFileSync(`${benchmarkConfig.resultPath}.error.json`, JSON.stringify({ runId: benchmarkConfig.runId, error: "Performance PoC panel closed before completion" }, null, 2), "utf8");
     }
   };
@@ -4010,7 +4024,7 @@ export const activate = (
     const post = (message: ExtensionToVscodeMessage) => {
       if (isCurrentCanvasSession()) void panel.webview.postMessage(message);
     };
-    if (!benchmarkConfig) {
+    if (!benchmarkConfig || isNativeReleaseBenchmarkSession(session)) {
       session.disposables.push(vscode.workspace.onDidChangeTextDocument((event) => {
         if (event.document === session.document && openDocumentAnalysis.isOpen(event.document) &&
             sessions.get(session.documentUri, "canvas") === session) {
@@ -4296,7 +4310,9 @@ export const activate = (
         postCanvasGridConfiguration(panel, normalizedCanvasGridConfiguration());
         postCanvasCompilerFailure(session);
         updateCoordinatePointCreationContext();
-        if (benchmarkConfig) post({ type: "benchmarkConfig", config: benchmarkConfig });
+        if (benchmarkConfig && (!benchmarkConfig.nativeRelease || isNativeReleaseBenchmarkSession(session))) {
+          post({ type: "benchmarkConfig", config: benchmarkConfig });
+        }
         return;
       }
       if (message.type === "canvasCoordinatePointCreationState") {
@@ -4530,7 +4546,11 @@ export const activate = (
         return;
       }
       if (message.type === "canvasCommit") {
-        if (benchmarkConfig) return;
+        if (message.nativeReleaseCapture && !benchmarkConfig?.nativeRelease) return;
+        if (benchmarkConfig && (!isNativeReleaseBenchmarkSession(session) ||
+            !isScopedNativeCanvasReleaseCommit(message, {
+              runId: benchmarkConfig.runId, hostDocumentUri: session.hostDocumentUri, originalSource: benchmarkConfig.fixtureSource
+            }))) return;
         await applyCanvasCommit(session, message);
         return;
       }
@@ -4658,13 +4678,13 @@ export const activate = (
         return;
       }
       if (message.type === "benchmarkResult") {
-        if (!benchmarkConfig) return;
+        if (!benchmarkConfig || benchmarkConfig.nativeRelease) return; // Legacy schema only.
         mkdirSync(resolve(benchmarkConfig.resultPath, ".."), { recursive: true });
         writeFileSync(benchmarkConfig.resultPath, `${JSON.stringify(message.result, null, 2)}\n`, "utf8");
         return;
       }
       if (message.type === "benchmarkError") {
-        if (!benchmarkConfig) return;
+        if (!benchmarkConfig || (benchmarkConfig.nativeRelease && !isNativeReleaseBenchmarkSession(session))) return;
         writeFileSync(`${benchmarkConfig.resultPath}.error.json`, JSON.stringify({ runId: benchmarkConfig.runId, error: message.error }, null, 2), "utf8");
       }
     }));
@@ -5652,6 +5672,15 @@ export const activate = (
 
   const startBenchmark = (editor: vscode.TextEditor): void => {
     if (!benchmarkConfig || benchmarkStarted) return;
+    if (nativeReleaseSandbox) {
+      if (editor.document.uri.scheme !== "file" || editor.document.getText() !== benchmarkConfig.fixtureSource) return;
+      try {
+        if (realpathSync(editor.document.uri.fsPath) !== nativeReleaseSandbox.fixturePath) return;
+      } catch {
+        return;
+      }
+      nativeReleaseBenchmarkDocument = editor.document;
+    }
     benchmarkStarted = true;
     benchmarkEditorListener?.dispose();
     benchmarkEditorListener = null;

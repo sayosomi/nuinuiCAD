@@ -389,6 +389,7 @@ export type VscodeToExtensionMessage =
       splices?: readonly LineSplice[];
       textInsertion?: VscodeCanvasTextInsertion;
       operationId?: number;
+      nativeReleaseCapture?: { runId: string; purpose: "release" | "reset" };
       coordinatePointConversionRequestId?: number;
     }
   | ({ type: "coordinatePointConversionStarted"; checked?: true } & VscodeCoordinatePointConversionStartIdentity)
@@ -463,6 +464,7 @@ export type VscodeBenchmarkConfig = {
     machine: BenchmarkMachine;
   };
   expectedRenderSurface?: BenchmarkRenderSurface;
+  nativeRelease?: { fixturePath: string; smoke: boolean };
   resultPath: string;
 };
 

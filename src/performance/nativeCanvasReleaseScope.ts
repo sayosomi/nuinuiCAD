@@ -48,3 +48,26 @@ export const resolveNativeCanvasReleaseSandbox = (
     return null;
   }
 };
+
+type NativeCanvasReleaseScopedCommit = {
+  operationId?: number;
+  nativeReleaseCapture?: { runId: string; purpose: "release" | "reset" };
+  hostDocumentUri?: string;
+  mutationKind: "model-patch" | "text-insertion" | "reset";
+  sourceText: string;
+};
+
+/** Route only the labelled release/reset for the already-bound disposable root. */
+export const isScopedNativeCanvasReleaseCommit = (
+  message: NativeCanvasReleaseScopedCommit,
+  expected: { runId: string; hostDocumentUri: string; originalSource: string }
+): boolean => {
+  const capture = message.nativeReleaseCapture;
+  if (!capture || capture.runId !== expected.runId || message.hostDocumentUri !== expected.hostDocumentUri ||
+      message.operationId === undefined || !Number.isSafeInteger(message.operationId)) return false;
+  if (capture.purpose === "reset") {
+    return message.mutationKind === "reset" && message.sourceText === expected.originalSource;
+  }
+  return capture.purpose === "release" && message.mutationKind === "model-patch" &&
+    message.sourceText !== expected.originalSource;
+};

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NATIVE_CANVAS_RELEASE_SANDBOX_PREFIX, resolveNativeCanvasReleaseSandbox } from "./nativeCanvasReleaseScope";
+import { NATIVE_CANVAS_RELEASE_SANDBOX_PREFIX, isScopedNativeCanvasReleaseCommit, resolveNativeCanvasReleaseSandbox } from "./nativeCanvasReleaseScope";
 
 const pathsToClean: string[] = [];
 afterEach(() => {
@@ -46,4 +46,19 @@ describe("native release capture's disposable document guard", () => {
     linkSync(other.config.fixturePath, current.config.fixturePath);
     expect(resolveNativeCanvasReleaseSandbox(current.config, tmpdir(), current.storage)).toBeNull();
   });
+});
+
+it("admits only scoped mutation posts or an exact restoration", () => {
+  const root = { runId: "capture-1", hostDocumentUri: "file:///tmp/isolated/point.nui", originalSource: "original" };
+  const release = { operationId: -1, hostDocumentUri: root.hostDocumentUri, mutationKind: "model-patch" as const,
+    sourceText: "edited", nativeReleaseCapture: { runId: root.runId, purpose: "release" as const } };
+  const restore = { ...release, mutationKind: "reset" as const, sourceText: root.originalSource,
+    nativeReleaseCapture: { runId: root.runId, purpose: "reset" as const } };
+  expect(isScopedNativeCanvasReleaseCommit(release, root)).toBe(true);
+  expect(isScopedNativeCanvasReleaseCommit(restore, root)).toBe(true);
+  expect(isScopedNativeCanvasReleaseCommit({ ...release, hostDocumentUri: "file:///outside.nui" }, root)).toBe(false);
+  expect(isScopedNativeCanvasReleaseCommit({ ...release, nativeReleaseCapture: undefined }, root)).toBe(false);
+  expect(isScopedNativeCanvasReleaseCommit({ ...release, mutationKind: "reset" }, root)).toBe(false);
+  expect(isScopedNativeCanvasReleaseCommit({ ...restore, sourceText: "another edit" }, root)).toBe(false);
+  expect(isScopedNativeCanvasReleaseCommit({ ...restore, operationId: undefined }, root)).toBe(false);
 });
