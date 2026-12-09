@@ -282,6 +282,32 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     });
   });
 
+  it("#1705 gives the formal Rust oracle for three Bezier handle positions", async () => {
+    const samples = [
+      [25, 0, "100"], [35, 10, "100.569"], [45, 20, "102.067"], [55, 30, "104.383"]
+    ] as const;
+    for (const [x, y, display] of samples) {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        "point A = coordinate(x: 0, y: 0)",
+        "point B = coordinate(x: 100, y: 0)",
+        `curve Bend = bezier(start: A, startAngle: ${Math.atan2(y, x) * 180 / Math.PI}, startLength: ${Math.hypot(x, y)}, end: B, endAngle: 0, endLength: 20)`,
+        "const Current: number = Bend.length",
+        "const Target: number = 120",
+        'text Readout = label(text: "direct=${Bend.length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)'
+      ].join("\n"));
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(input));
+      const label = fixture.elements.find(element => element.name === "Readout")!;
+      expect(rust.errors).toEqual([]);
+      expect(rust.computedGeometry.get(label.id)).toMatchObject({
+        kind: "text", text: `direct=${display} current=${display} target=120`
+      });
+    }
+  }, 30000);
+
   it("#1704 preserves the nearest geometry identity in a label with or without const dependencies", async () => {
     for (const [front, back, includeConst, backFirst] of [
       [10, 20, true, false],

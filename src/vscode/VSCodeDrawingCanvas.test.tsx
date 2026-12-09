@@ -2536,6 +2536,88 @@ describe("Canvas drag frame continuity", () => {
     }
   });
 
+  it("#1705 previews the compiled direct and aliased Bezier length before source commit", async () => {
+    const drawing = useRealCanvas();
+    const source = dragSource + '\nconst Current: number = Bend.length\nconst Target: number = 120\n' +
+      'text Readout = label(text: "direct=${Bend.length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)';
+    const formal = () => {
+      const state = useCadDocumentStore.getState();
+      expect(state.currentCompiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+      const evaluation = evaluateElements(state.doc.document.elements, buildEvaluationOptions({
+        compiledDocument: state.doc, evaluationLimitIndex: undefined
+      }));
+      expect(evaluation.errors).toEqual([]);
+      const labelId = state.elements.find(element => element.name === "Readout")!.id;
+      const label = evaluation.computedGeometry.get(labelId);
+      if (label?.kind !== "text") throw new Error("Missing formal label");
+      return { evaluation, label: label.text };
+    };
+    const loadSource = (text: string) =>
+      useCadDocumentStore.getState().replaceTextDocument(text, { currentFilePath: null, dirtySinceSave: false });
+    const deltas = [[10, 10], [20, 20], [30, 30]] as const;
+    const expected = deltas.map(([dx, dy]) => {
+      // Equivalent source, evaluated through the normal compiler and evaluator.
+      const x = 25 + dx;
+      loadSource(source.replace("startAngle: 0, startLength: 25",
+        `startAngle: ${Math.atan2(dy, x) * 180 / Math.PI}, startLength: ${Math.hypot(x, dy)}`));
+      return formal().label;
+    });
+    expect(new Set(expected).size).toBe(3);
+    loadSource(source);
+    const initial = formal();
+    expect(initial.label).toBe("direct=100 current=100 target=120");
+    const state = useCadDocumentStore.getState();
+    const curve = state.elements.find(element => element.name === "Bend")!;
+    const postCanonicalSourceText = vi.fn();
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    const view = render(<VSCodeDrawingCanvas
+      evaluation={initial.evaluation}
+      evaluationState={makeEvaluationState(initial.evaluation, state.compiledDocumentRevision, { status: "ready" })}
+      canvasFocusRef={canvasFocusRef}
+      postCanonicalSourceText={postCanonicalSourceText}
+      currentReferencePickAuthorityFor={() => null}
+      documentVersion={9}
+    />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    const label = () => view.container.querySelector(".overlay-text")?.textContent;
+    expect(label()).toBe(initial.label);
+    act(() => useCadUiStore.getState().setSelectedElementId(curve.id));
+    expect(viewport.querySelector(".overlay-bezier-handle-point")).toHaveAttribute("cx", "275");
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 1 });
+    expect(viewport).toHaveClass("is-bezier-handle-dragging");
+    const actual = deltas.map(([dx, dy]) => {
+      drawing.bezierCurveTo.mockClear();
+      fireEvent.pointerMove(viewport, { buttons: 1, clientX: 275 + dx, clientY: 200 - dy, pointerId: 1 });
+      expect(drawing.bezierCurveTo.mock.calls.some(([x, y]) =>
+        Math.abs(x - 275 - dx) < 0.001 && Math.abs(y - 200 + dy) < 0.001)).toBe(true);
+      expect(postCanonicalSourceText).not.toHaveBeenCalled();
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      return label();
+    });
+    expect(actual).toEqual(expected);
+    fireEvent.keyDown(viewport, { key: "Shift", shiftKey: true });
+    expect(label()).toBe(initial.label);
+    fireEvent.keyUp(viewport, { key: "Shift" });
+    expect(label()).toBe(expected[2]);
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    expect(label()).toBe(initial.label);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 2 });
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 2 });
+    expect(label()).toBe(expected[2]);
+    fireEvent.pointerUp(viewport, { buttons: 0, clientX: 305, clientY: 170, pointerId: 2 });
+    expect(postCanonicalSourceText).toHaveBeenCalledTimes(1);
+    const committed = formal();
+    expect(committed.label).toBe(expected[2]);
+    expect(useCadDocumentStore.getState().sourceText).not.toBe(source);
+    act(() => useCadDocumentStore.getState().undo());
+    expect(formal().label).toBe(initial.label);
+    act(() => useCadDocumentStore.getState().redo());
+    expect(formal().label).toBe(expected[2]);
+    expect(postCanonicalSourceText).toHaveBeenCalledTimes(1);
+  });
+
   it("acknowledges a current Canvas frame only after the real renderer draws it", async () => {
     useRealCanvas();
     const source = "nui 1\npoint A = coordinate(x: 12, y: 8)";
