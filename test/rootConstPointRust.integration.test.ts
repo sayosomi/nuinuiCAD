@@ -214,6 +214,33 @@ describe("Issue #1541 root immutable point production", () => {
     }
   });
 
+  it.each([
+    ["offset(from: Origin + (1, 2), dx: 3, dy: 4)", 104, 56],
+    ["polar(from: Origin + (1, 2), angle: 0, distance: 3)", 104, 52],
+    ["between(start: Origin + (1, 2), end: Origin - (1, 2), ratio: 0.5)", 100, 50]
+  ] as const)("#1653 lowers pure constructor point inputs: %s", async (expression, x, y) => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 100, y: 50)",
+      `const P: point = ${expression}`,
+      "point Probe = from(source: P)"
+    ].join("\n");
+    for (const graphBacked of [false, true]) {
+      const compiled = await compileRoot(source, graphBacked);
+      const elements = compiled.document.elements;
+      expect(elements.map(element => element.name)).toEqual(["Origin", "Probe"]);
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+      const tsPayload = evaluateElementsReferencePayload(elements, options);
+      const rustPayload = await rust.evaluate(elements, options);
+      expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+      for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors ?? []).toEqual([]);
+        expect(result.computedGeometry.get(elements[1]!.id)).toMatchObject({ kind: "point", x, y });
+      }
+    }
+  });
+
   it("#1653 uses the same point offset inside a Module value", async () => {
     const source = [
       "nui 1",

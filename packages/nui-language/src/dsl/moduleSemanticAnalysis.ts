@@ -3485,6 +3485,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "point",
             {
               expectedInterfaceType: "point",
+              allowPointOffset: true,
               allowCoordinate: true,
               role: "pointReference",
               scalarResolver: options.scalarResolver,
@@ -3552,6 +3553,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "point",
             {
               expectedInterfaceType: "point",
+              allowPointOffset: true,
               allowCoordinate: false,
               role: "pointReference",
               scalarResolver: options.scalarResolver,
@@ -3583,6 +3585,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "point",
             {
               expectedInterfaceType: "point",
+              allowPointOffset: true,
               allowCoordinate: true,
               role: "pointReference",
               scalarResolver: options.scalarResolver,
@@ -3600,6 +3603,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "point",
             {
               expectedInterfaceType: "point",
+              allowPointOffset: true,
               allowCoordinate: true,
               role: "pointReference",
               scalarResolver: options.scalarResolver,
