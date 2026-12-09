@@ -301,3 +301,51 @@ it("#2148 rejects stale slot or subtree proof before dispatching an evaluator", 
   expect(rust).not.toHaveBeenCalled();
   service.dispose();
 });
+
+it.each([false, true])("#2148 dispatches one exact typed coordinate through the real Host service (ordered=%s)", async ordered => {
+  const lines = [
+    "nui 1", "const n: number = 2",
+    ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []),
+    "point A = coordinate(x: n + 3, y: n * 4)"
+  ];
+  const source = lines.join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const request = requestFor({ session, source, sourceRevision: session.getSourceRevision() });
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  const line = lines.length - 1;
+  const x = queryDslDrawableNumericEvaluationResult(compiled, { line, character: lines[line]!.indexOf("+") })!.selector;
+  const y = queryDslDrawableNumericEvaluationResult(compiled, { line, character: lines[line]!.indexOf("*") })!.selector;
+  expect(x.mode).toBe(ordered ? "ordered" : "ordinary");
+  const payload = (inspectionSelector: typeof x) => evaluationResultToPayload(
+    evaluateElementsReference(compiled.document.elements, { ...options, inspectionSelector })
+  );
+
+  const inspect = async (rust: ReturnType<typeof vi.fn>) => {
+    const service = createNuiRuntimeEvaluationService({
+      rustProcessOwner: { get: () => ({ request: rust }) } as never,
+      isDocumentCurrent: () => true
+    });
+    try {
+      return await service.evaluateCurrent({ ...request, inspectionSelector: x });
+    } finally {
+      service.dispose();
+    }
+  };
+  const successful = vi.fn().mockResolvedValue(payload(x));
+  const snapshot = await inspect(successful);
+  expect(successful).toHaveBeenCalledTimes(1);
+  expect(successful.mock.calls[0]![0]).toMatchObject({ inspectionSelector: x });
+  expect(Boolean(successful.mock.calls[0]![0].scalarProgram)).toBe(!ordered);
+  expect(Boolean(successful.mock.calls[0]![0].bindingVersions)).toBe(ordered);
+  expect(snapshot).toMatchObject({ source: "rust", rustEligible: true,
+    evaluation: { inspectionResult: { selector: x, status: "ok", ownerRoot: { kind: "number", value: 5 } } } });
+
+  const wrongSlot = vi.fn().mockResolvedValue(payload(y));
+  expect(await inspect(wrongSlot)).toBeUndefined();
+  expect(wrongSlot).toHaveBeenCalledTimes(1);
+  const failure = vi.fn().mockRejectedValue(new Error("stdio unavailable"));
+  expect(await inspect(failure)).toBeUndefined();
+  expect(failure).toHaveBeenCalledTimes(1);
+});

@@ -566,7 +566,30 @@ it.each([false, true])("#2148 inspects only the typed coordinate slot applied by
       }));
       expect(result.inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
     }
-    for (const invalid of [{ ...x, sourceOrder: 0 }, { ...x, parameterKey: "radius" }, { ...x, ownerKind: "other" }]) {
+    const selected = fixture.elements.find(element => element.id === x.elementId)!;
+    expect(selected.type).toBe("freePoint");
+    const selectedInput = input.elements.find(element => element.id === x.elementId)!;
+    // Keep the canonical per-ID source-order evidence; only the actual element visit is repeated.
+    const duplicate = { ...input, elements: [...input.elements, selectedInput], inspectionSelector: x };
+    expect(duplicate.elements.filter(element => element.id === x.elementId)).toHaveLength(2);
+    const unavailable = { selector: x, status: "unavailable", reason: "not-provable" };
+    if (ordered) {
+      // The ordered wire refuses duplicate identities before any attempt.
+      await expect(rust.evaluateInput(duplicate)).rejects.toThrow("elementSourceOrders must cover every input element");
+    } else {
+      expect((await rust.evaluateInput(duplicate)).inspectionResult).toEqual(unavailable);
+    }
+    const tsOrder = options.evaluationOrder ?? fixture.elements.map(element => element.id);
+    const duplicateTs = evaluateElementsReferencePayload(fixture.elements, {
+      ...options, evaluationOrder: [...tsOrder, x.elementId], inspectionSelector: x
+    });
+    expect(duplicateTs.inspectionResult).toEqual(unavailable);
+
+    for (const invalid of [
+      { ...x, sourceOrder: 0 }, { ...x, parameterKey: "radius" }, { ...x, ownerKind: "other" },
+      { ...x, targetPath: Array.from({ length: 20_000 }, () => ({ role: "left" as const })) },
+      { ...x, elementId: "🧵".repeat(262_145) }
+    ]) {
       const result = await rust.evaluateInput({ ...input, inspectionSelector: invalid as unknown as ScalarInspectionSelector });
       expect(result).toEqual(noSelector);
     }

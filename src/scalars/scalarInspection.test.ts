@@ -147,6 +147,7 @@ it.each([false, true])("#1939 only executes one selected TypeScript observer, wi
   const spy = vi.spyOn(inspection, "createScalarInspectionCapture").mockImplementation(input => {
     const producer = create(input);
     return {
+      ...producer,
       frame: (owner, node) => {
         const frame = producer.frame(owner, node);
         if (!frame) return undefined;
@@ -357,4 +358,49 @@ it.each([false, true])("#2148 observes the selected typed coordinate after its r
   expect(run({ ...y, targetSpan: { start: 0, end: 1 } })).toMatchObject({ status: "unavailable" });
   expect(isScalarInspectionSelector({ ...x, bindingId: "invented", sourceOrder: 0 })).toBe(false);
   expect(isScalarInspectionSelector({ ...x, parameterKey: "radius" })).toBe(false);
+  expect(isScalarInspectionSelector({ ...x, targetPath: Array.from({ length: 20_000 }, () => ({ role: "left" })) })).toBe(false);
+  expect(isScalarInspectionSelector({ ...x, elementId: "🧵".repeat(262_145) })).toBe(false);
+});
+
+it("#2148 counts a selected attempt even if it exits before an observer frame is requested", () => {
+  const source = "nui 1\nconst n: number = 2\npoint A = coordinate(x: n + 3, y: 7)";
+  const fixture = fixtureFromSource(source);
+  const target = queryDslDrawableNumericEvaluationResult(fixture.compiled!.doc, {
+    line: 2, character: source.split("\n")[2]!.indexOf("+")
+  })!;
+  const { selector } = target;
+  const owner = { elementId: selector.elementId, parameterKey: selector.parameterKey };
+  const elements = new Map(fixture.elements.map(element => [element.id, element]));
+  const observed = { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 5 } } as const;
+  const capture = inspection.createScalarInspectionCapture(selector, elements);
+  expect(capture.beginDrawableAttempt("unrelated")).toBe(false);
+  expect(capture.beginDrawableAttempt(selector.elementId)).toBe(true);
+  const root = target.authored.node;
+  if (root.kind !== "binary") throw new Error("expected actual typed x root");
+  const frame = capture.frame(owner, root)!;
+  expect(frame).toBeDefined();
+  frame.observe(root.left, { ...observed, value: { kind: "number", value: 2 } });
+  frame.observe(root.right, { ...observed, value: { kind: "number", value: 3 } });
+  frame.observe(root, observed);
+  capture.accept(frame, true);
+  expect(capture.result(observed)).toMatchObject({ status: "ok" });
+
+  // The second visit can fail a prerequisite without producing a second frame.
+  expect(capture.beginDrawableAttempt(selector.elementId)).toBe(false);
+  expect(capture.result(observed)).toMatchObject({ status: "unavailable" });
+  capture.accept(frame, true); // late completion cannot reinstate proof
+  expect(capture.result(observed)).toMatchObject({ status: "unavailable" });
+});
+
+it("#2148 installs no capture for ordinary evaluation without an inspection selector", () => {
+  const fixture = fixtureFromSource("nui 1\nconst n: number = 2\npoint A = coordinate(x: n + 3, y: n * 4)");
+  const capture = vi.spyOn(inspection, "createScalarInspectionCapture");
+  try {
+    const evaluated = evaluateElementsReference(fixture.elements, optionsFor(fixture));
+    expect([...evaluated.computedGeometry.values()]).toContainEqual(expect.objectContaining({ x: 5, y: 8 }));
+    expect(evaluated.inspectionResult).toBeUndefined();
+    expect(capture).not.toHaveBeenCalled();
+  } finally {
+    capture.mockRestore();
+  }
 });

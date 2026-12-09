@@ -307,3 +307,43 @@ it("#2148 does not treat literal-only coordinates or generated template paramete
   expect(at(2, "3")).toBeNull();
   expect(at(4, "n + 3")).toBeNull();
 });
+
+it("#2148 projects CRLF multiline physical spans and excludes non-argument text", () => {
+  const lines = [
+    "nui 1", "// 日本語 and unicode 🧵", "const n: number = 2", "group G {",
+    "  point P = coordinate(",
+    "    x: n + 3,",
+    "    y: n * 4",
+    "  )",
+    "}"
+  ];
+  const doc = compiled(lines.join("\r\n"));
+  const at = (line: number, token: string, offset = 0) =>
+    queryDslDrawableNumericEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) + offset });
+  for (const [line, token, parameterKey] of [[5, "3", "x"], [6, "4", "y"]] as const) {
+    const start = lines[line]!.indexOf(token);
+    const found = at(line, token);
+    const physicalStart = lines.slice(0, line).join("\n").length + 1 + start;
+    expect(found?.token).toEqual({ from: physicalStart, to: physicalStart + 1 });
+    expect(found?.selector).toMatchObject({ parameterKey, targetPath: [{ role: "right" }] });
+    expect(found?.expression).toBe(token);
+    expect(at(line, token, 1)?.selector).toEqual(found?.selector);
+  }
+  expect(at(1, "日本語")).toBeNull();
+  expect(at(3, "G")).toBeNull();
+  expect(at(4, "coordinate")).toBeNull();
+  expect(at(5, "x:")).toBeNull();
+  expect(at(6, "y:")).toBeNull();
+  expect(at(7, ")")).toBeNull();
+});
+
+it("#2148 refuses two authored owners covering the same logical coordinate statement", () => {
+  const lines = ["nui 1", "const n: number = 2", "point P = coordinate(x: n + 3, y: n * 4)"];
+  const doc = compiled(lines.join("\n"));
+  const caret = { line: 2, character: lines[2]!.indexOf("+") };
+  expect(queryDslDrawableNumericEvaluationResult(doc, caret)?.selector.parameterKey).toBe("x");
+  const owner = doc.statements.find(statement => statement.kind === "element" && statement.name === "P")!;
+  // Isolate ambiguity at the logical-owner boundary, leaving the real compiler's slot and source proof intact.
+  const ambiguous = { ...doc, statements: [...doc.statements, owner] };
+  expect(queryDslDrawableNumericEvaluationResult(ambiguous, caret)).toBeNull();
+});

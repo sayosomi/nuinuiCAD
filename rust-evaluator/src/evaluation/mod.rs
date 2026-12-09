@@ -4504,6 +4504,19 @@ fn evaluate_document_input_with_scalar_program(
             effective_enabled_order.push(id.clone());
         }
 
+        let selected_coordinate = drawable_inspection_selector.as_ref().filter(|selector| {
+            selector.element_id == id
+                && element_type(&element) == Some("freePoint")
+                && selector.mode
+                    == if scalar_mutation_resolver.is_some() {
+                        InspectionMode::Ordered
+                    } else {
+                        InspectionMode::Ordinary
+                    }
+        });
+        if selected_coordinate.is_some() {
+            coordinate_attempts = coordinate_attempts.saturating_add(1).min(2);
+        }
         let unavailable_module_prerequisite =
             conditional_dependency_graph.as_ref().and_then(|graph| {
                 graph.unavailable_module_instance_prerequisite(
@@ -4556,23 +4569,10 @@ fn evaluate_document_input_with_scalar_program(
             }
         }
 
-        let selected_coordinate = drawable_inspection_selector.as_ref().filter(|selector| {
-            selector.element_id == id
-                && element_type(&element) == Some("freePoint")
-                && selector.mode
-                    == if scalar_mutation_resolver.is_some() {
-                        InspectionMode::Ordered
-                    } else {
-                        InspectionMode::Ordinary
-                    }
-        });
         let mut coordinate_observation = None;
         let coordinate_error_count = selected_coordinate.map(|_| state.errors.len());
         let coordinate_was_published =
             selected_coordinate.is_some() && state.computed_geometry.contains_key(&id);
-        if selected_coordinate.is_some() {
-            coordinate_attempts = coordinate_attempts.saturating_add(1).min(2);
-        }
         let numeric_geometry_prerequisites_have_failed = match conditional_dependency_graph.as_ref()
         {
             Some(graph) => !graph.geometry_prerequisites_have_failed(
@@ -4586,7 +4586,9 @@ fn evaluate_document_input_with_scalar_program(
             if let Some(entries) = numeric_entries_by_element_id.get(&id) {
                 let resolver = active_scalar_binding_resolver
                     .expect("scalar_binding_resolver must exist when numeric bindings exist");
-                let outcome = if let Some(selector) = selected_coordinate {
+                let outcome = if let Some(selector) =
+                    selected_coordinate.filter(|_| coordinate_attempts == 1)
+                {
                     apply_numeric_bindings_for_coordinate(
                         &element,
                         Some(entries),

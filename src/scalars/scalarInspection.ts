@@ -174,6 +174,7 @@ export type ScalarInspectionFrame = {
 };
 
 export type ScalarInspectionCapture = {
+  beginDrawableAttempt: (elementId: string) => boolean;
   frame: (owner: { bindingId: string; sourceOrder: number; versionId?: string; statementId?: string } |
     { elementId: string; parameterKey: string },
     node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
@@ -186,16 +187,23 @@ export const createScalarInspectionCapture = (
   elements?: ReadonlyMap<string, CadElement>
 ): ScalarInspectionCapture => {
   let accepted: ScalarInspectionFrame | undefined;
-  let attemptedDrawable = false;
+  let drawableAttempts = 0;
+  let requestedDrawableFrame = false;
   let ambiguousDrawable = false;
   const unavailable = { selector, status: "unavailable", reason: "not-provable" } as const;
   return {
+    beginDrawableAttempt: (elementId) => {
+      if (selector.ownerKind !== "drawableNumeric" || selector.elementId !== elementId) return false;
+      drawableAttempts = Math.min(2, drawableAttempts + 1);
+      if (drawableAttempts !== 1) accepted = undefined;
+      return drawableAttempts === 1;
+    },
     frame: (owner, root) => {
       if (selector.ownerKind === "drawableNumeric") {
         if (!("elementId" in owner) || owner.elementId !== selector.elementId ||
-            owner.parameterKey !== selector.parameterKey) return undefined;
-        if (attemptedDrawable) { ambiguousDrawable = true; accepted = undefined; return undefined; }
-        attemptedDrawable = true;
+            owner.parameterKey !== selector.parameterKey || drawableAttempts !== 1) return undefined;
+        if (requestedDrawableFrame) { ambiguousDrawable = true; accepted = undefined; return undefined; }
+        requestedDrawableFrame = true;
         if (root.type?.kind !== "number" || !runtimeDrawableProof(elements)(owner.elementId)) return undefined;
       } else if (!("bindingId" in owner) || owner.bindingId !== selector.bindingId || owner.sourceOrder !== selector.sourceOrder ||
           (selector.mode === "ordered" &&
@@ -326,7 +334,8 @@ export const createScalarInspectionCapture = (
       };
     },
     accept: (frame, stable) => { accepted = stable ? frame : undefined; },
-    result: (published) => (!ambiguousDrawable && published && accepted?.finish(published)) ||
+    result: (published) => (!ambiguousDrawable && (selector.ownerKind !== "drawableNumeric" || drawableAttempts === 1) &&
+      published && accepted?.finish(published)) ||
       (unavailableBytes(selector) <= MAX_BYTES &&
         new TextEncoder().encode(JSON.stringify(unavailable)).length <= MAX_BYTES ? unavailable : undefined)
   };

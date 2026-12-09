@@ -2453,6 +2453,12 @@ export const evaluateElements = (
     effectiveEnabledIds.add(element.id);
 
     const sourceElementId = (sourceElement ?? element).id;
+    const selectedCoordinate = inspectionSelector?.ownerKind === "drawableNumeric" &&
+      inspectionSelector.elementId === element.id &&
+      inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
+      element.type === "freePoint" && !sourceElement && !ancestorOccurrencePath.length &&
+      inspection?.beginDrawableAttempt(element.id)
+      ? inspectionSelector : undefined;
     const unavailableModulePrerequisite = unavailableModulePrerequisiteForElement(sourceElementId);
     if (unavailableModulePrerequisite) {
       if (unavailableModulePrerequisite.failed) failedElementIds.add(element.id);
@@ -2491,11 +2497,6 @@ export const evaluateElements = (
         result.value.kind === "boolean" && result.value.value);
     }
 
-    const selectedCoordinate = inspectionSelector?.ownerKind === "drawableNumeric" &&
-      inspectionSelector.elementId === element.id &&
-      inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-      element.type === "freePoint" && !sourceElement && !ancestorOccurrencePath.length
-      ? inspectionSelector : undefined;
     let inspectedCoordinate: { frame: ScalarInspectionFrame; value: ScalarEvaluation } | undefined;
     const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
     const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
