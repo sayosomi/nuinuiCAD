@@ -502,3 +502,32 @@ it("#2148 leaves immutable and same-document Module export operands out of typed
     line: 8, character: lines[8]!.indexOf("A.x") + 2
   })?.selector.parameterKey).toBe("x");
 });
+
+it("#2148 proves plain literal spelling for all audited flat keys without inventing a typed carrier", () => {
+  const lines = ["nui 1", "group G {",
+    "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
+    "  point P = polar(from: A, angle: 90, distance: 5)",
+    "  point Q = between(start: A, end: B, ratio: 0.5)",
+    "  point R = between(start: A, end: B, distance: 5)",
+    '  text L = label(text: "probe", anchor: A, size: 6, angleDeg: -30)',
+    '  text Default = label(text: "probe", anchor: A, size: 6(step: 1))', "}"];
+  const doc = compiled(lines.join("\r\n"));
+  for (const [line, label, literal, key] of [
+    [4, "angle: ", "90", "angleDeg"], [4, "distance: ", "5", "distance"], [5, "ratio: ", "0.5", "ratio"],
+    [6, "distance: ", "5", "distance"], [7, "size: ", "6", "fontSize"], [7, "angleDeg: ", "-30", "angleDeg"]
+  ] as const) {
+    const start = lines[line]!.indexOf(label) + label.length;
+    const target = queryDslDrawableNumericLiteralEvaluationResult(doc, { line, character: start })!;
+    expect(target).toMatchObject({ expression: literal, selector: {
+      ownerKind: "drawableNumericLiteral", parameterKey: key, targetPath: [],
+      targetSpan: { start: 0, end: literal.length }
+    } });
+    expect(doc.spans.sourceMap.source.slice(target.token.from, target.token.to)).toBe(literal);
+    expect(queryDslDrawableNumericEvaluationResult(doc, { line, character: start })).toBeNull();
+  }
+  const annotated = lines[8]!;
+  for (const token of ["size", "6", "step", "1"]) {
+    expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 8, character: annotated.indexOf(token) }))
+      .toBeNull();
+  }
+});

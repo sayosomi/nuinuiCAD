@@ -172,10 +172,6 @@ impl DrawableNumericInspectionSelector {
 
     pub(crate) fn terminal_kind(&self, element: &Value) -> Option<&'static str> {
         let key = self.parameter_key();
-        if self.is_literal() {
-            return (element_type(element) == Some("freePoint") && matches!(key, "x" | "y"))
-                .then_some("point");
-        }
         match (element_type(element)?, key) {
             ("freePoint", "x" | "y") | ("polarOffsetPoint", "angleDeg" | "distance") => {
                 Some("point")
@@ -219,10 +215,7 @@ impl DrawableNumericInspectionSelector {
         if selector.root_span.end as u64 > MAX_SAFE_INTEGER
             || !selector.root_span.contains(selector.target_span)
             || selector.is_literal()
-                && (!matches!(
-                    selector.parameter_key,
-                    DrawableNumericKey::X | DrawableNumericKey::Y
-                ) || selector.root_span.start != 0
+                && (selector.root_span.start != 0
                     || selector.root_span != selector.target_span
                     || !selector.target_path.is_empty())
             || selector.bound()? > MAX_BYTES
@@ -256,6 +249,18 @@ impl DrawableNumericInspectionSelector {
             ("targetSpan", span_bound()?),
             ("targetPath", path),
         ])
+    }
+
+    pub(crate) fn matches_finite_literal_slot(&self, element: &Value) -> bool {
+        if !self.is_literal() || self.terminal_kind(element).is_none() {
+            return false;
+        }
+        let slot = if element_type(element) == Some("divisionPoint") {
+            element.pointer("/placement/value")
+        } else {
+            element.get(self.parameter_key())
+        };
+        slot.and_then(Value::as_f64).is_some_and(f64::is_finite)
     }
 
     pub(crate) fn literal_result(&self, applied: f64) -> Option<Value> {

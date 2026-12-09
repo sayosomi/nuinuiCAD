@@ -59,9 +59,8 @@ export type DrawableNumericInspectionSelector = ScalarInspectionAddress & {
   parameterKey: DrawableNumericInspectionKey;
 };
 
-export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspectionSelector, "ownerKind" | "targetPath" | "parameterKey"> & {
+export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspectionSelector, "ownerKind" | "targetPath"> & {
   ownerKind: "drawableNumericLiteral";
-  parameterKey: "x" | "y";
   targetPath: readonly [];
 };
 
@@ -643,19 +642,20 @@ export type DslDrawableNumericLiteralResultTarget = {
   expression: string;
 };
 
-const numericLiteralCoordinateFor = (
+const numericLiteralDrawableFor = (
   compiled: CompiledDslDocument,
   index: number,
-  parameterKey: "x" | "y",
+  parameterKey: DrawableNumericInspectionKey,
   proveDrawable: DrawableProof
 ): DslDrawableNumericLiteralResultTarget | null => {
   const statement = compiled.statements[index];
   const id = compiled.statementMap?.elementIdByStatementIndex.get(index);
   const element = compiled.sourceElementsByStatementIndex.get(index);
-  if (compiled.moduleRuntimeContext || statement?.kind !== "element" || statement.type !== "freePoint" ||
-      !id || element?.id !== id || element.type !== "freePoint" || !proveDrawable(id) ||
-      compiled.numericBindings?.has(propertyBindingOccurrenceKey(index, parameterKey)) ||
-      typeof element[parameterKey] !== "number" || !Number.isFinite(element[parameterKey])) return null;
+  if (compiled.moduleRuntimeContext || statement?.kind !== "element" || !id || element?.id !== id ||
+      element.type !== statement.type || !acceptsDrawableNumericInspectionKey(element, parameterKey) ||
+      !proveDrawable(id) || compiled.numericBindings?.has(propertyBindingOccurrenceKey(index, parameterKey))) return null;
+  const value = getParameterValue(element, parameterKey);
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
 
   const argName = argNameForParameter(element.type, parameterKey);
   const arg = argName && statement.payloadSpans[argName];
@@ -687,14 +687,15 @@ export const queryDslDrawableNumericLiteralEvaluationResult = (
   let index: number | undefined;
   for (let i = site.start; i < site.end; i++) {
     const statement = compiled.statements[i];
-    if (statement?.kind !== "element" || statement.type !== "freePoint") continue;
+    if (statement?.kind !== "element" || !statement.type ||
+        !["freePoint", "polarOffsetPoint", "divisionPoint", "text"].includes(statement.type)) continue;
     if (index !== undefined) return null;
     index = i;
   }
   if (index === undefined) return null;
   const prove = sourceDrawableProof(compiled);
-  const hits = (["x", "y"] as const).flatMap(key => {
-    const target = numericLiteralCoordinateFor(compiled, index, key, prove);
+  const hits = drawableNumericKeys.flatMap(key => {
+    const target = numericLiteralDrawableFor(compiled, index, key, prove);
     return target ? [{ ...target, span: target.token }] : [];
   });
   const hit = selectDslCaretTarget(hits, site.offset, site.map.source.length);
@@ -711,7 +712,7 @@ export const isCurrentDrawableNumericLiteralInspectionSelector = (
   compiled: CompiledDslDocument, selector: DrawableNumericLiteralInspectionSelector
 ): boolean => {
   const owner = compiled.statementMap?.byElementId.get(selector.elementId);
-  const target = owner && numericLiteralCoordinateFor(compiled, owner.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
+  const target = owner && numericLiteralDrawableFor(compiled, owner.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
   return !!target && exactNumericLiteralSelector(selector, target.selector);
 };
 
@@ -720,7 +721,7 @@ export const readDslDrawableNumericLiteralInspectionRows = (
 ): readonly { expression: string; value: EvaluationValue }[] | null => {
   const selector = target.selector;
   const owner = compiled.statementMap?.byElementId.get(selector.elementId);
-  const current = owner && numericLiteralCoordinateFor(compiled, owner.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
+  const current = owner && numericLiteralDrawableFor(compiled, owner.statementIndex, selector.parameterKey, sourceDrawableProof(compiled));
   if (result?.status !== "ok" || result.selector.ownerKind !== "drawableNumericLiteral" ||
       !exactNumericLiteralSelector(selector, result.selector) || !current || !exactNumericLiteralSelector(selector, current.selector) ||
       current.token.from !== target.token.from || current.token.to !== target.token.to || current.expression !== target.expression ||

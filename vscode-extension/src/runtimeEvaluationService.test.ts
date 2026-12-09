@@ -458,3 +458,33 @@ it("#2148 uses exactly one Host transport for the proven property and rejects ed
     service.dispose();
   }
 });
+
+it("#2148 routes a flat between literal once through no-program Rust and rejects the inactive key", async () => {
+  const point = "point Q = between(start: A, end: B, ratio: 0.5)";
+  const source = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)", point].join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const inspectionSelector = queryDslDrawableNumericLiteralEvaluationResult(compiled, {
+    line: 3, character: point.indexOf("0.5")
+  })!.selector;
+  const request = { ...requestFor({ session, source, sourceRevision: session.getSourceRevision() }), inspectionSelector };
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  expect(options.scalarProgram).toBeUndefined();
+  const result = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, { ...options, inspectionSelector }));
+  const rust = vi.fn().mockResolvedValue(result);
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: rust }) } as never, isDocumentCurrent: () => true
+  });
+  try {
+    expect(await service.evaluateCurrent({ ...request, inspectionSelector: { ...inspectionSelector, parameterKey: "distance" } }))
+      .toBeUndefined();
+    expect(rust).not.toHaveBeenCalled();
+    expect(await service.evaluateCurrent(request)).toMatchObject({ source: "rust", evaluation: {
+      inspectionResult: { status: "ok", selector: inspectionSelector, ownerRoot: { kind: "number", value: 0.5 } }
+    } });
+    expect(rust).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ inspectionSelector }));
+    expect(rust.mock.calls[0]?.[0]).not.toHaveProperty("scalarProgram");
+  } finally {
+    service.dispose();
+  }
+});

@@ -105,5 +105,8 @@ export const evaluateTextElement = (
     angleDeg
   };
   context.computedGeometry.set(element.id, computed);
+  const observer = context.observeLiteralNumericParameter;
+  if (observer?.key === "fontSize") observer.applied(fontSize);
+  if (observer?.key === "angleDeg") observer.applied(angleDeg);
   return true;
 };

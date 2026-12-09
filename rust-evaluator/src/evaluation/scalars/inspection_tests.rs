@@ -300,7 +300,7 @@ fn coordinate_literal_is_a_closed_empty_route_with_one_finite_row() {
 }
 
 #[test]
-fn flat_numeric_descriptor_checks_type_and_active_placement_but_not_literal_owner() {
+fn flat_numeric_descriptors_check_type_active_placement_and_actual_literal_field() {
     use super::inspection::DrawableNumericInspectionSelector;
     let mut address = json!({
         "ownerKind":"drawableNumeric", "mode":"ordinary", "elementId":"point-1", "parameterKey":"distance",
@@ -324,7 +324,16 @@ fn flat_numeric_descriptor_checks_type_and_active_placement_but_not_literal_owne
         .terminal_kind(&json!({"type":"freePoint"}))
         .is_none());
     address["ownerKind"] = json!("drawableNumericLiteral");
-    assert!(DrawableNumericInspectionSelector::parse(&address).is_none());
+    let literal = DrawableNumericInspectionSelector::parse(&address).unwrap();
+    assert!(literal.matches_finite_literal_slot(
+        &json!({"type":"divisionPoint","placement":{"kind":"distance","value":5}})
+    ));
+    assert!(!literal.matches_finite_literal_slot(
+        &json!({"type":"divisionPoint","placement":{"kind":"ratio","value":0.5}})
+    ));
+    assert!(!literal.matches_finite_literal_slot(
+        &json!({"type":"polarOffsetPoint","distance":{"kind":"expression","expression":"5"}})
+    ));
     address["ownerKind"] = json!("drawableNumeric");
     address["parameterKey"] = json!("fontSize");
     let size = DrawableNumericInspectionSelector::parse(&address).unwrap();

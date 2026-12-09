@@ -1,4 +1,4 @@
-import { acceptsDrawableNumericInspectionKey } from "@nuinuicad/nui-language";
+import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
@@ -2457,9 +2457,7 @@ export const evaluateElements = (
     const selectedCoordinate = inspectionSelector?.ownerKind !== undefined &&
       inspectionSelector.elementId === element.id &&
       inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-      (inspectionSelector.ownerKind === "drawableNumericLiteral"
-        ? element.type === "freePoint"
-        : acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey)) &&
+      acceptsDrawableNumericInspectionKey(element, inspectionSelector.parameterKey) &&
       !sourceElement && !ancestorOccurrencePath.length && inspection?.beginDrawableAttempt(element.id)
       ? inspectionSelector : undefined;
     const unavailableModulePrerequisite = unavailableModulePrerequisiteForElement(sourceElementId);
@@ -2505,8 +2503,10 @@ export const evaluateElements = (
     const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
     const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
-    const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" && element.type === "freePoint" &&
-      typeof element[selectedCoordinate.parameterKey] === "number" &&
+    const rawLiteralSlot = selectedCoordinate?.ownerKind === "drawableNumericLiteral"
+      ? getParameterValue(element, selectedCoordinate.parameterKey) : undefined;
+    const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" &&
+      typeof rawLiteralSlot === "number" && Number.isFinite(rawLiteralSlot) &&
       !numericEntriesForElement?.some(entry => entry.parameterKey === selectedCoordinate.parameterKey) &&
       inspection?.canObserveLiteral();
 
@@ -3329,7 +3329,7 @@ export const evaluateElements = (
       localVariables,
       elements: runtimeElements,
       ...(selectedCoordinate?.ownerKind === "drawableNumericLiteral" && canObserveLiteral
-        ? { observeLiteralCoordinate: {
+        ? { observeLiteralNumericParameter: {
             key: selectedCoordinate.parameterKey,
             applied: (value: number) => { inspectedLiteral = value; }
           } }

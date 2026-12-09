@@ -843,3 +843,78 @@ it.each([
     await rust.dispose();
   }
 }, 90_000);
+
+it.each(["no-program", "ordinary-program", "ordered"] as const)(
+  "#2148 observes the six remaining bare flat literal inputs through the real stdio evaluator (%s)", async mode => {
+    const lines = ["nui 1",
+      ...(mode === "ordinary-program" ? ["const n: number = 2"] : []),
+      ...(mode === "ordered" ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+        "  next total = total + 1", "}"] : []),
+      "group G {", "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 10, y: 0)",
+      "  point P = polar(from: A, angle: 90, distance: 5)", "  point Q = between(start: A, end: B, ratio: 0.5)",
+      "  point R = between(start: A, end: B, distance: 5)",
+      '  text L = label(text: "probe", anchor: A, size: 6, angleDeg: -30)',
+      "  point D = between(start: A, end: A, distance: 5)",
+      '  text Bad = label(text: "probe", anchor: A, size: 0, angleDeg: -30)',
+      "  point Off = polar(from: A, angle: 90, distance: 5, enabled: false)", "}"
+    ];
+    const f = fixtureFromSource(lines.join("\n"));
+    const doc = f.compiled!.doc;
+    const options = optionsFor(f);
+    expect(f.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const input = buildRustEvaluationInput(f.elements, options);
+    expect(Boolean(input.scalarProgram)).toBe(mode === "ordinary-program");
+    expect(Boolean(input.bindingVersions)).toBe(mode === "ordered");
+    const bin = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof bin !== "string" || !isAbsolute(bin)) throw new Error("Missing exact immutable stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: bin });
+    const at = (name: string, field: string) => {
+      const line = lines.findIndex(text => text.includes(` ${name} =`));
+      return queryDslDrawableNumericLiteralEvaluationResult(doc, { line,
+        character: lines[line]!.indexOf(field + ": ") + field.length + 2 })!;
+    };
+    try {
+      const normal = await rust.evaluateInput(input);
+      expect(normal.inspectionResult).toBeUndefined();
+      const polar = normal.computedGeometry.find(geometry => geometry.name === "P");
+      if (polar?.kind !== "point") throw new Error("missing polar point");
+      expect(polar.x).toBeCloseTo(0, 10);
+      expect(polar.y).toBeCloseTo(5, 10);
+      expect(normal.computedGeometry).toContainEqual(expect.objectContaining({ name: "Q", x: 5, y: 0 }));
+      expect(normal.computedGeometry).toContainEqual(expect.objectContaining({ name: "R", x: 5, y: 0 }));
+      expect(normal.computedGeometry).toContainEqual(expect.objectContaining({ name: "L", fontSize: 6, angleDeg: -30 }));
+      for (const [name, field, key, expected] of [
+        ["P", "angle", "angleDeg", 90], ["P", "distance", "distance", 5],
+        ["Q", "ratio", "ratio", 0.5], ["R", "distance", "distance", 5],
+        ["L", "size", "fontSize", 6], ["L", "angleDeg", "angleDeg", -30]
+      ] as const) {
+        const target = at(name, field);
+        const { selector } = target;
+        expect(selector).toMatchObject({ ownerKind: "drawableNumericLiteral", parameterKey: key, targetPath: [] });
+        const result = await rust.evaluateInput({ ...input, inspectionSelector: selector });
+        const { inspectionResult, ...rest } = result;
+        const value = { kind: "number", value: expected };
+        expect(rest).toEqual(normal);
+        expect(inspectionResult).toEqual({ status: "ok", selector, ownerRoot: value,
+          nodes: [{ path: [], span: selector.rootSpan, value }] });
+        expect(evaluateElementsReferencePayload(f.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+          .toEqual(inspectionResult);
+        expect(readDslDrawableNumericLiteralInspectionRows(doc, target, evaluationPayloadToResult(result).inspectionResult))
+          .toEqual([{ expression: String(expected), value }]);
+      }
+      const ratio = at("Q", "ratio").selector;
+      for (const selector of [
+        { ...ratio, parameterKey: "distance" as const },
+        { ...ratio, parameterKey: "fontSize" as const },
+        at("D", "distance").selector, at("Bad", "angleDeg").selector, at("Off", "angle").selector
+      ]) {
+        const expected = { status: "unavailable", selector, reason: "not-provable" };
+        expect((await rust.evaluateInput({ ...input, inspectionSelector: selector })).inspectionResult).toEqual(expected);
+        expect(evaluateElementsReferencePayload(f.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+          .toEqual(expected);
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }, 90_000
+);

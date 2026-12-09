@@ -697,3 +697,18 @@ it("#2148 shows the static property leaf rather than the receiving drawable or t
   pickers[0]!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
 });
+
+it("#2148 reads the applied flat label literal and copies a single numeric row", async () => {
+  const label = 'text L = label(text: "probe", anchor: A, size: 6, angleDeg: -30)';
+  const { fixture, run, pickers, request } = setup(["nui 1", "point A = coordinate(x: 0, y: 0)", label].join("\n"));
+  fixture.editor.selection.active = { line: 2, character: label.indexOf("-30") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toMatchObject({
+    ownerKind: "drawableNumericLiteral", parameterKey: "angleDeg", targetPath: []
+  });
+  expect(pickers[0]?.items.map(row => [row.label, row.description])).toEqual([["-30", "-30"]]);
+  pickers[0]!.select(0);
+  pickers[0]!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("-30");
+});

@@ -1470,7 +1470,7 @@ fn evaluate_element_by_type(
     text_context: TextTemplateContext,
     state: &mut EvaluationState,
 ) {
-    evaluate_element_by_type_with_coordinate_observer(
+    evaluate_element_by_type_with_literal_observer(
         id,
         element,
         local_variables,
@@ -1481,14 +1481,23 @@ fn evaluate_element_by_type(
     );
 }
 
-fn evaluate_element_by_type_with_coordinate_observer(
+type LiteralNumericObserver<'a> = (&'static str, &'a mut Option<f64>);
+
+fn observe_literal_numeric((key, observed): LiteralNumericObserver<'_>, slots: &[(&str, f64)]) {
+    *observed = slots
+        .iter()
+        .find(|(slot, value)| *slot == key && value.is_finite())
+        .map(|(_, value)| *value);
+}
+
+fn evaluate_element_by_type_with_literal_observer(
     id: ElementId,
     element: Value,
     local_variables: (HashMap<String, f64>, HashMap<String, String>),
     conditional_group_states: &mut HashMap<ElementId, Option<&'static str>>,
     condition_context: ConditionalGroupContext,
     text_context: TextTemplateContext,
-    (state, literal_observer): (&mut EvaluationState, Option<(&str, &mut Option<f64>)>),
+    (state, literal_observer): (&mut EvaluationState, Option<LiteralNumericObserver<'_>>),
 ) {
     let capture_id = id.clone();
     let mutation_target_ids = geometry_mutation_target_ids(&element);
@@ -1533,8 +1542,12 @@ fn evaluate_element_by_type_with_coordinate_observer(
             evaluate_free_point(&element, &local_variables, state, literal_observer)
         }
         Some("offsetPoint") => evaluate_offset_point(&element, &local_variables, state),
-        Some("polarOffsetPoint") => evaluate_polar_offset_point(&element, &local_variables, state),
-        Some("divisionPoint") => evaluate_division_point(&element, &local_variables, state),
+        Some("polarOffsetPoint") => {
+            evaluate_polar_offset_point(&element, &local_variables, state, literal_observer)
+        }
+        Some("divisionPoint") => {
+            evaluate_division_point(&element, &local_variables, state, literal_observer)
+        }
         Some("lineDivisionPoint") => {
             evaluate_line_division_point(&element, &local_variables, state)
         }
@@ -1571,7 +1584,13 @@ fn evaluate_element_by_type_with_coordinate_observer(
         Some("symmetricMove") => evaluate_symmetric_move(&element, &local_variables, state),
         Some("pathReverse") => evaluate_path_reverse(&element, state),
         Some("image") => evaluate_image(&element, &local_variables, state),
-        Some("text") => evaluate_text(&element, &local_variables, text_context, state),
+        Some("text") => evaluate_text(
+            &element,
+            &local_variables,
+            text_context,
+            state,
+            literal_observer,
+        ),
         _ => {}
     }
     if !mutation_target_ids.is_empty()
@@ -4545,12 +4564,7 @@ fn evaluate_document_input_with_scalar_program(
         }
         let literal_key = selected_coordinate
             .filter(|selector| {
-                coordinate_attempts == 1
-                    && selector.is_literal()
-                    && element
-                        .get(selector.parameter_key())
-                        .and_then(Value::as_f64)
-                        .is_some_and(f64::is_finite)
+                coordinate_attempts == 1 && selector.matches_finite_literal_slot(&element)
             })
             .map(DrawableNumericInspectionSelector::parameter_key);
         let mut literal_observation = None;
@@ -4915,7 +4929,7 @@ fn evaluate_document_input_with_scalar_program(
                     complete_attempt_and_continue!();
                 }
                 state.elements[index] = element.clone();
-                evaluate_element_by_type_with_coordinate_observer(
+                evaluate_element_by_type_with_literal_observer(
                     id.clone(),
                     element,
                     local_variables,

@@ -83,7 +83,7 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
     if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" || typeof wire.elementId !== "string" || !wire.elementId ||
         !isDrawableNumericInspectionKey(wire.parameterKey)) return false;
     if (wire.ownerKind === "drawableNumericLiteral" &&
-        (wire.parameterKey !== "x" && wire.parameterKey !== "y" || wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
+        (wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
   } else if (typeof wire.bindingId !== "string" || !wire.bindingId || !natural(wire.sourceOrder) ||
       wire.mode === "ordinary" && Object.hasOwn(wire, "statementId") ||
       wire.mode === "ordered" &&
