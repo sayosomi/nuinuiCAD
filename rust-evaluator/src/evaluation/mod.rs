@@ -178,8 +178,8 @@ use line_geometry_input::{
 use line_intersections::is_self_intersecting_closed_path;
 use line_tangent_offset_point_evaluator::evaluate_line_tangent_offset_point;
 use numeric_binding_runtime::{
-    apply_numeric_bindings, apply_numeric_bindings_in_frame, validate_numeric_bindings_payload,
-    ValidatedNumericBinding,
+    apply_numeric_bindings, apply_numeric_bindings_for_coordinate, apply_numeric_bindings_in_frame,
+    validate_numeric_bindings_payload, ValidatedNumericBinding,
 };
 use numeric_expression::{evaluate_numeric_or_push, numeric_value};
 use offset_line_evaluator::evaluate_offset_line;
@@ -190,7 +190,9 @@ use point_evaluators::{
     evaluate_polar_offset_point,
 };
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
-use scalars::inspection::{bounded_published_value, InspectionMode, InspectionSelector};
+use scalars::inspection::{
+    bounded_published_value, DrawableNumericInspectionSelector, InspectionMode, InspectionSelector,
+};
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
     validate_control_boolean_bindings_payload, validate_property_bindings_payload,
@@ -2807,6 +2809,12 @@ fn evaluate_document_input_with_scalar_program(
         .inspection_selector
         .as_ref()
         .and_then(InspectionSelector::parse);
+    let drawable_inspection_selector = input
+        .inspection_selector
+        .as_ref()
+        .and_then(DrawableNumericInspectionSelector::parse);
+    let mut inspected_coordinate = None;
+    let mut coordinate_attempts = 0u8;
     let evaluation_limit_index = input
         .evaluation_limit_index
         .unwrap_or(input.elements.len())
@@ -4548,6 +4556,23 @@ fn evaluate_document_input_with_scalar_program(
             }
         }
 
+        let selected_coordinate = drawable_inspection_selector.as_ref().filter(|selector| {
+            selector.element_id == id
+                && element_type(&element) == Some("freePoint")
+                && selector.mode
+                    == if scalar_mutation_resolver.is_some() {
+                        InspectionMode::Ordered
+                    } else {
+                        InspectionMode::Ordinary
+                    }
+        });
+        let mut coordinate_observation = None;
+        let coordinate_error_count = selected_coordinate.map(|_| state.errors.len());
+        let coordinate_was_published =
+            selected_coordinate.is_some() && state.computed_geometry.contains_key(&id);
+        if selected_coordinate.is_some() {
+            coordinate_attempts = coordinate_attempts.saturating_add(1).min(2);
+        }
         let numeric_geometry_prerequisites_have_failed = match conditional_dependency_graph.as_ref()
         {
             Some(graph) => !graph.geometry_prerequisites_have_failed(
@@ -4561,13 +4586,26 @@ fn evaluate_document_input_with_scalar_program(
             if let Some(entries) = numeric_entries_by_element_id.get(&id) {
                 let resolver = active_scalar_binding_resolver
                     .expect("scalar_binding_resolver must exist when numeric bindings exist");
-                match apply_numeric_bindings(
-                    &element,
-                    Some(entries),
-                    resolver,
-                    current_source_order,
-                    &mut state,
-                ) {
+                let outcome = if let Some(selector) = selected_coordinate {
+                    apply_numeric_bindings_for_coordinate(
+                        &element,
+                        Some(entries),
+                        resolver,
+                        current_source_order,
+                        &mut state,
+                        selector,
+                        &mut coordinate_observation,
+                    )
+                } else {
+                    apply_numeric_bindings(
+                        &element,
+                        Some(entries),
+                        resolver,
+                        current_source_order,
+                        &mut state,
+                    )
+                };
+                match outcome {
                     Ok(materialized) => {
                         element = materialized;
                         state.elements[index] = element.clone();
@@ -4864,6 +4902,19 @@ fn evaluate_document_input_with_scalar_program(
             // use the existing terminal macro above.
             state.computed_geometry.remove(&id);
             state.mirror_copy_previews.remove(&id);
+        }
+        if coordinate_error_count == Some(state.errors.len())
+            && !coordinate_was_published
+            && state
+                .computed_geometry
+                .get(&id)
+                .and_then(|value| value.get("kind"))
+                .and_then(Value::as_str)
+                == Some("point")
+        {
+            if let Some(observation) = coordinate_observation {
+                inspected_coordinate = Some(observation);
+            }
         }
         completed_element_ids.insert(id.clone());
         capture_completed_instances(
@@ -5284,13 +5335,23 @@ fn evaluate_document_input_with_scalar_program(
         });
     }
 
-    let inspection_result = inspection_selector.as_ref().and_then(|selector| {
-        if found_binding > 1 || found_version > 1 {
-            selector.unavailable()
+    let inspection_result = if let Some(selector) = drawable_inspection_selector.as_ref() {
+        if coordinate_attempts == 1 {
+            inspected_coordinate
+                .and_then(|(frame, value)| frame.coordinate_result(selector, value))
+                .or_else(|| selector.unavailable())
         } else {
-            inspection_result.or_else(|| selector.unavailable())
+            selector.unavailable()
         }
-    });
+    } else {
+        inspection_selector.as_ref().and_then(|selector| {
+            if found_binding > 1 || found_version > 1 {
+                selector.unavailable()
+            } else {
+                inspection_result.or_else(|| selector.unavailable())
+            }
+        })
+    };
 
     if !ordered_visibility_values.is_empty() {
         let mut visible_elements = original_elements.clone();

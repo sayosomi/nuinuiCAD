@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -481,6 +481,95 @@ it.each([
     });
     expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult)
       .toEqual(checked);
+  } finally {
+    await rust.dispose();
+  }
+}, 90_000);
+
+it.each([false, true])("#2148 inspects only the typed coordinate slot applied by a successful geometry attempt (ordered=%s)", async ordered => {
+  const lines = [
+    "nui 1",
+    "const n: number = 2",
+    "const a: number = 100",
+    ...(ordered ? [
+      "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"
+    ] : []),
+    "group G {",
+    "  point P = coordinate(x: n + 3, y: n * 4)",
+    "  point Q = coordinate(x: n + 3, y: n + 3)",
+    "  point Opaque = coordinate(x: abs(a - 125), y: n - 2, visible: false)",
+    "  point Disabled = coordinate(x: n + 3, y: 0, enabled: false)",
+    "  point Broken = coordinate(x: n + 3, y: n / (n - 2))",
+    "}"
+  ];
+  const fixture = fixtureFromSource(lines.join("\n"));
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const targetFor = (point: string, expr: string, offset = 0) => {
+    const line = lines.findIndex(text => text.includes(`point ${point} =`));
+    const column = lines[line]!.indexOf(expr) + offset;
+    const target = queryDslDrawableNumericEvaluationResult(doc, { line, character: column });
+    expect(target, point).not.toBeNull();
+    return target!;
+  };
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing selected immutable stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const noSelector = await rust.evaluateInput(input);
+    expect(noSelector).not.toHaveProperty("inspectionResult");
+    expect(noSelector.computedGeometry).toContainEqual(expect.objectContaining({ name: "P", x: 5, y: 8 }));
+    expect(noSelector.computedGeometry).toContainEqual(expect.objectContaining({ name: "Q", x: 5, y: 5 }));
+    expect(noSelector.computedGeometry).toContainEqual(expect.objectContaining({ name: "Opaque", x: 25, y: 0 }));
+    expect(noSelector.computedGeometry.some(shape => shape.name === "Disabled" || shape.name === "Broken")).toBe(false);
+    if (ordered) {
+      expect(JSON.stringify(noSelector.computedScalarBindingVersions)).toContain('"value":1');
+    }
+    for (const [target, applied, selected, text] of [
+      [targetFor("P", "n + 3", 2), 5, 5, "n + 3"],
+      [targetFor("P", "n * 4", 4), 8, 4, "4"],
+      [targetFor("Q", "y: n + 3", 5), 5, 5, "n + 3"],
+      [targetFor("Opaque", "a - 125", 2), 25, -25, "a - 125"],
+      [targetFor("Opaque", "n - 2", 2), 0, 0, "n - 2"]
+    ] as const) {
+      const { selector } = target;
+      expect(selector.mode).toBe(ordered ? "ordered" : "ordinary");
+      const prepared = buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: selector });
+      expect(prepared.inspectionSelector).toEqual(selector);
+      const inspected = await rust.evaluateInput(prepared);
+      const { inspectionResult, ...normal } = inspected;
+      expect(normal).toEqual(noSelector);
+      expect(inspectionResult).toMatchObject({
+        selector, status: "ok", ownerRoot: { kind: "number", value: applied },
+        nodes: expect.arrayContaining([expect.objectContaining({ path: [], value: { kind: "number", value: selected } })])
+      });
+      expect(inspectionResult?.status === "ok" && inspectionResult.nodes[0]?.value.value).toBe(selected);
+      expect(evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }).inspectionResult)
+        .toEqual(inspectionResult);
+      expect(readDslScalarInspectionRows(doc, target, evaluationPayloadToResult(inspected).inspectionResult)?.[0])
+        .toEqual({ expression: text, value: { kind: "number", value: selected } });
+    }
+    const x = targetFor("P", "n + 3", 2).selector;
+    for (const [selector, limit] of [
+      [targetFor("Disabled", "n + 3", 2).selector, undefined],
+      [targetFor("Broken", "n + 3", 2).selector, undefined],
+      [{ ...x, elementId: "unknown-point" }, undefined],
+      [{ ...x, mode: ordered ? "ordinary" : "ordered" }, undefined],
+      [{ ...x, targetSpan: { start: 1, end: 4 } }, undefined],
+      [x, 0]
+    ] as const) {
+      const result = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, {
+        ...options, ...(limit === undefined ? {} : { evaluationLimitIndex: limit }), inspectionSelector: selector
+      }));
+      expect(result.inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+    }
+    for (const invalid of [{ ...x, sourceOrder: 0 }, { ...x, parameterKey: "radius" }, { ...x, ownerKind: "other" }]) {
+      const result = await rust.evaluateInput({ ...input, inspectionSelector: invalid as unknown as ScalarInspectionSelector });
+      expect(result).toEqual(noSelector);
+    }
   } finally {
     await rust.dispose();
   }

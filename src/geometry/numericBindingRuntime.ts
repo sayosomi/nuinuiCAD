@@ -22,6 +22,7 @@ import { getParameterValue, setParameterValue } from "@nuinuicad/nui-language";
 import { isNumericExpression } from "./numericExpressions";
 import { geometryError } from "./evaluationContext";
 import { numericLiteralForExpression } from "@nuinuicad/nui-language";
+import type { ScalarInspectionCapture, ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { runtimeIssueMessage } from "../scalars/runtimeIssueMessages";
 
 export type NumericBindingRuntimeEntry = {
@@ -194,7 +195,12 @@ export const materializeNumericBindingElement = (
   collectionLookup?: Pick<Parameters<typeof evaluateTypedExpression>[1],
     "lookupCollectionIndex" | "lookupCollectionLength" | "lookupCollectionLengthEvaluation" | "lookupGeometryCollectionEndpoint">,
   canonicalSourceElement?: CadElement,
-  serviceGeometryDemand?: GeometryMaterializationService
+  serviceGeometryDemand?: GeometryMaterializationService,
+  inspection?: {
+    key: "x" | "y";
+    capture: ScalarInspectionCapture;
+    applied: (frame: ScalarInspectionFrame, value: ScalarEvaluation) => void;
+  }
 ): NumericMaterializationResult => {
   if (!entries?.length) return { ok: true, element };
   let materialized = element;
@@ -211,8 +217,12 @@ export const materializeNumericBindingElement = (
       return { ok: false, errors };
     }
     if (entry.typedExpression) {
+      const frame = inspection?.key === entry.parameterKey
+        ? inspection.capture.frame({ elementId: element.id, parameterKey: entry.parameterKey }, entry.typedExpression)
+        : undefined;
       const evaluation = evaluateTypedExpressionWithGeometryDemands(entry.typedExpression, {
         ...collectionLookup,
+        ...(frame ? { onExpressionEvaluated: frame.observe } : {}),
         lookupBinding: resolveBinding,
         ...(resolveGeometryProperty ? { lookupGeometryProperty: resolveGeometryProperty } : {}),
         ...(resolveGeometryTarget ? { lookupGeometryTarget: resolveGeometryTarget } : {}),
@@ -223,6 +233,9 @@ export const materializeNumericBindingElement = (
         continue;
       }
       materialized = setParameterValue(materialized, entry.parameterKey, evaluation.value.value);
+      if (frame && Object.is(getParameterValue(materialized, entry.parameterKey), evaluation.value.value)) {
+        inspection?.applied(frame, evaluation);
+      }
       continue;
     }
     let expression = value.expression;

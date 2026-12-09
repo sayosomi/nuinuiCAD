@@ -249,3 +249,26 @@ fn ordinary_geometry_call_rejects_unproved_carriers_and_does_not_expose_operands
         );
     }
 }
+
+#[test]
+fn coordinate_and_declaration_descriptors_are_closed_and_disjoint() {
+    use super::inspection::DrawableNumericInspectionSelector;
+    let descriptor = json!({
+        "ownerKind":"drawableNumeric", "mode":"ordinary", "elementId":"point-1", "parameterKey":"x",
+        "rootSpan":{"start":0,"end":5}, "targetSpan":{"start":0,"end":1}, "targetPath":[{"role":"left"}]
+    });
+    let accepted = DrawableNumericInspectionSelector::parse(&descriptor).unwrap();
+    assert_eq!(accepted.element_id, "point-1");
+    assert_eq!(accepted.parameter_key(), "x");
+    assert_eq!(accepted.unavailable().unwrap()["selector"], descriptor);
+    assert!(InspectionSelector::parse(&descriptor).is_none());
+    let mut invalid = descriptor.clone();
+    invalid["bindingId"] = json!("invented");
+    assert!(DrawableNumericInspectionSelector::parse(&invalid).is_none());
+    invalid = descriptor.clone();
+    invalid["parameterKey"] = json!("radius");
+    assert!(DrawableNumericInspectionSelector::parse(&invalid).is_none());
+    invalid = descriptor;
+    invalid["targetPath"] = json!([{"role":"left", "ignored": 0}]);
+    assert!(DrawableNumericInspectionSelector::parse(&invalid).is_none());
+}

@@ -1,4 +1,4 @@
-import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { isCurrentDrawableNumericInspectionSelector, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { isScalarInspectionSelector, sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -171,7 +171,9 @@ export class NuiRuntimeEvaluationService {
     const semantic = request.session.runtimeEvaluationSnapshot();
     if (!semantic ||
       semantic.sourceRevision !== request.source.sourceRevision ||
-      semantic.sourceText !== request.source.normalizedSource
+      semantic.sourceText !== request.source.normalizedSource ||
+      request.inspectionSelector?.ownerKind === "drawableNumeric" &&
+        !isCurrentDrawableNumericInspectionSelector(semantic.compiled, request.inspectionSelector)
     ) return undefined;
 
     return {
@@ -212,6 +214,9 @@ export class NuiRuntimeEvaluationService {
     });
     const selector = captured.inspectionSelector;
     const options = selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
+    // This checkpoint supports typed drawable arguments only. A later literal
+    // owner must prove its no-program route separately; declaration rules stay unchanged.
+    if (selector?.ownerKind === "drawableNumeric" && !options.scalarProgram) return undefined;
     const prepared = prepareRustEvaluation(elements, options);
     const accepts = (evaluation: EvaluationResult) => !selector ||
       sameScalarInspectionSelector(selector, evaluation.inspectionResult?.selector);

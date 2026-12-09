@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import {
   queryDslConditionEvaluationResult,
+  queryDslDrawableNumericEvaluationResult,
   queryDslEvaluationResult,
   readDslConditionEvaluationResult,
   readDslEvaluationResult,
@@ -68,13 +69,13 @@ const messages = {
   en: {
     title: "Show Evaluation Result", busy: "Calculating…", close: "Close",
     unavailable: "The current Source document is not ready for evaluation.",
-    unsupported: "Place the cursor on a supported const name or an expression token in its initializer.",
+    unsupported: "Place the cursor on a supported const name or an expression token, such as a coordinate argument.",
     noValue: "No current evaluated value is available."
   },
   ja: {
     title: "計算結果を表示", busy: "計算中…", close: "閉じる",
     unavailable: "現在のソースは計算できる状態ではありません。",
-    unsupported: "対応するconstの名前か、初期化式のトークンにカーソルを置いてください。",
+    unsupported: "対応するconstの名前か、座標引数などの式のトークンにカーソルを置いてください。",
     noValue: "現在の計算結果を取得できませんでした。"
   }
 } as const;
@@ -216,31 +217,42 @@ export const registerVscodeShowEvaluationResultFeature = ({
     proof = capture(document);
     if (!selectionIsCurrent()) return close();
     if (!proof) return setReason(text.unavailable);
-    const target = queryDslEvaluationResult(proof.semantic.compiled, { line, character }) ??
-      queryDslConditionEvaluationResult(proof.semantic.compiled, { line, character });
+    const semantic = proof.semantic.compiled;
+    const caret = { line, character };
+    const declaration = queryDslEvaluationResult(semantic, caret);
+    const condition = declaration ? null : queryDslConditionEvaluationResult(semantic, caret);
+    const drawable = declaration || condition ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
+    const target = declaration ? { kind: "declaration" as const, value: declaration }
+      : condition ? { kind: "condition" as const, value: condition }
+      : drawable ? { kind: "drawableNumeric" as const, value: drawable } : null;
     if (!target) return setReason(text.unsupported);
+    const selector = target.value.selector;
 
     while (flight && (!sameCapture(flight.captured, proof) ||
-      !sameScalarInspectionSelector(flight.selector, target.selector))) {
+      !sameScalarInspectionSelector(flight.selector, selector))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     }
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
-    const evaluated = await (flight ?? start(proof, target.selector)).result;
+    const evaluated = await (flight ?? start(proof, selector)).result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
-    if ("elementId" in target) {
-      const value = readDslConditionEvaluationResult(target, evaluated.evaluation.conditionEvaluationTraces);
-      return value ? setItems([resultItemFor(value, target.expression)], true) : setReason(text.noValue);
+    if (target.kind === "condition") {
+      const value = readDslConditionEvaluationResult(target.value, evaluated.evaluation.conditionEvaluationTraces);
+      return value ? setItems([resultItemFor(value, target.value.expression)], true) : setReason(text.noValue);
     }
-    const value = readDslEvaluationResult(target, evaluated.evaluation);
+    if (target.kind === "drawableNumeric") {
+      const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
+      return rows?.length ? setItems(rows.map(row => resultItemFor(row.value, row.expression)), true) : setReason(text.noValue);
+    }
+    const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
-    if (target.selector) {
-      const rows = readDslScalarInspectionRows(proof.semantic.compiled, target, evaluated.evaluation.inspectionResult, value);
+    if (selector) {
+      const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, value);
       if (!rows?.length) return setReason(text.noValue);
       return setItems(rows.map(row => resultItemFor(row.value, row.expression)), true);
     }
-    return setItems([resultItemFor(value, target.expression)], true);
+    return setItems([resultItemFor(value, target.value.expression)], true);
   });
   return { dispose() {
     disposed = true;

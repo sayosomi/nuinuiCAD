@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { queryDslEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../geometry/evaluationPayload";
 import { createLazyScalarProgramEvaluator } from "./declarationEvaluator";
@@ -150,7 +150,7 @@ it.each([false, true])("#1939 only executes one selected TypeScript observer, wi
       frame: (owner, node) => {
         const frame = producer.frame(owner, node);
         if (!frame) return undefined;
-        startedOwners.push(owner.bindingId);
+        startedOwners.push("bindingId" in owner ? owner.bindingId : owner.elementId);
         return {
           ...frame, observe: (actual, evaluation) => {
             observed.push(actual.span.start);
@@ -321,4 +321,40 @@ it("#2149 admits the exact immutable occurrence only and never indexes it as a s
     .toBeUndefined();
   expect(capture().frame(owner, { ...root, args: [first, { ...second, target: null }] })).toBeUndefined();
   expect(capture().frame({ ...owner, sourceOrder: owner.sourceOrder + 1 }, root)).toBeUndefined();
+});
+
+it.each([false, true])("#2148 observes the selected typed coordinate after its real ordinary attempt (ordered=%s)", ordered => {
+  const source = [
+    "nui 1",
+    "const n: number = 2",
+    ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {", "  next total = total + 1", "}"] : []),
+    "group G {",
+    "  point P = coordinate(x: n + 3, y: n * 4)",
+    "  point Q = coordinate(x: n + 3, y: n * 4)",
+    "}"
+  ].join("\n");
+  const fixture = fixtureFromSource(source);
+  const doc = fixture.compiled!.doc;
+  expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  const options = optionsFor(fixture);
+  const line = source.split("\n").findIndex(text => text.includes("point P"));
+  const at = (expression: string, plus: number) =>
+    queryDslDrawableNumericEvaluationResult(doc, { line, character: source.split("\n")[line]!.indexOf(expression) + plus })!.selector;
+  const x = at("n + 3", 2);
+  const y = at("n * 4", 4);
+  expect(x.mode).toBe(ordered ? "ordered" : "ordinary");
+  const base = evaluateElementsReference(fixture.elements, options);
+  expect(base.computedGeometry.get(x.elementId)).toMatchObject({ kind: "point", x: 5, y: 8 });
+  expect(base.inspectionResult).toBeUndefined();
+  const run = (inspectionSelector: ScalarInspectionSelector) =>
+    evaluateElementsReference(fixture.elements, { ...options, inspectionSelector }).inspectionResult;
+  expect(run(x)).toMatchObject({ selector: x, status: "ok", ownerRoot: { kind: "number", value: 5 },
+    nodes: [{ value: { kind: "number", value: 5 } }, { value: { kind: "number", value: 2 } }, { value: { kind: "number", value: 3 } }] });
+  expect(run(y)).toMatchObject({ selector: y, status: "ok", ownerRoot: { kind: "number", value: 8 },
+    nodes: [{ path: [], span: { start: 4, end: 5 }, value: { kind: "number", value: 4 } }] });
+  expect(run({ ...x, elementId: "retired" })).toMatchObject({ status: "unavailable" });
+  expect(run({ ...x, mode: ordered ? "ordinary" : "ordered" })).toMatchObject({ status: "unavailable" });
+  expect(run({ ...y, targetSpan: { start: 0, end: 1 } })).toMatchObject({ status: "unavailable" });
+  expect(isScalarInspectionSelector({ ...x, bindingId: "invented", sourceOrder: 0 })).toBe(false);
+  expect(isScalarInspectionSelector({ ...x, parameterKey: "radius" })).toBe(false);
 });

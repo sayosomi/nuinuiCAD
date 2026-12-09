@@ -3,7 +3,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
-import type { SourceSnapshot } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
 import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor,
@@ -274,4 +274,30 @@ describe("VS Code current runtime evaluation service", () => {
     }))).toBeUndefined();
     expect(scalarRequestRust).toHaveBeenCalledTimes(1);
   });
+});
+
+
+it("#2148 rejects stale slot or subtree proof before dispatching an evaluator", async () => {
+  const source = "nui 1\nconst n: number = 2\npoint A = coordinate(x: n + 3, y: 7)\n";
+  const session = createLanguageAnalysisSession(source);
+  const request = requestFor({ session, source, sourceRevision: session.getSourceRevision() });
+  const semantic = session.runtimeEvaluationSnapshot()!;
+  const selector = queryDslDrawableNumericEvaluationResult(semantic.compiled, {
+    line: 2, character: source.split("\n")[2]!.indexOf("+")
+  })!.selector;
+  expect(selector.parameterKey).toBe("x");
+  const rust = vi.fn();
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: rust } as never, isDocumentCurrent: () => true
+  });
+  for (const inspectionSelector of [
+    { ...selector, parameterKey: "y" as const },
+    { ...selector, elementId: "another-document" },
+    { ...selector, targetSpan: { start: 1, end: 4 } },
+    { ...selector, targetPath: [{ role: "argument" as const, index: 0 }] }
+  ]) {
+    expect(await service.evaluateCurrent({ ...request, inspectionSelector })).toBeUndefined();
+  }
+  expect(rust).not.toHaveBeenCalled();
+  service.dispose();
 });

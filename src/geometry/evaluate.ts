@@ -1,5 +1,5 @@
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
-import { createScalarInspectionCapture, isScalarInspectionSelector } from "../scalars/scalarInspection";
+import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
 import type {
   CadElement,
@@ -681,6 +681,7 @@ export const evaluateElements = (
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById) : undefined;
+  let publishedDrawableInspection: ScalarEvaluation | undefined;
   const linearMutationResolver = linearMutationEnabled
     ? createDocumentLinearScalarBindingResolver(
         options.bindingVersions!,
@@ -688,7 +689,7 @@ export const evaluateElements = (
         options.scalarProgram?.collectionValues,
         options.typedDependencyGraph ? () => bindingVersionDependencyExecutionPositionById : undefined,
         () => earlyNumericDependencyVersionIds,
-        inspectionSelector?.mode === "ordered" ? inspection : undefined
+        inspectionSelector?.ownerKind !== "drawableNumeric" && inspectionSelector?.mode === "ordered" ? inspection : undefined
     )
     : undefined;
   const knownConditionalMutationOwnerIds = new Set(
@@ -698,7 +699,7 @@ export const evaluateElements = (
   );
   const declarationResolver = !linearMutationResolver && options.scalarProgram
     ? createDocumentScalarBindingResolver(options.scalarProgram, geometryRuntime,
-        inspectionSelector?.mode === "ordinary" ? inspection : undefined)
+        inspectionSelector?.ownerKind !== "drawableNumeric" && inspectionSelector?.mode === "ordinary" ? inspection : undefined)
     : undefined;
   const scalarBindingResolver = linearMutationResolver ?? declarationResolver;
   const propertyBindingEntriesByElementId = options.propertyBindingEntries
@@ -2490,6 +2491,14 @@ export const evaluateElements = (
         result.value.kind === "boolean" && result.value.value);
     }
 
+    const selectedCoordinate = inspectionSelector?.ownerKind === "drawableNumeric" &&
+      inspectionSelector.elementId === element.id &&
+      inspectionSelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
+      element.type === "freePoint" && !sourceElement && !ancestorOccurrencePath.length
+      ? inspectionSelector : undefined;
+    let inspectedCoordinate: { frame: ScalarInspectionFrame; value: ScalarEvaluation } | undefined;
+    const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
+    const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
     if (numericEntriesForElement?.length && !hasFailedGeometryPrerequisite((sourceElement ?? element).id)) {
       const numericSourceId = (sourceElement ?? element).id;
@@ -2515,7 +2524,12 @@ export const evaluateElements = (
         runtimeElements,
         collectionLookupsForEvaluation(numericSourceOrder ?? sourceOrder),
         sourceElement,
-        geometryRuntime.serviceGeometryDemand
+        geometryRuntime.serviceGeometryDemand,
+        selectedCoordinate && inspection ? {
+          key: selectedCoordinate.parameterKey,
+          capture: inspection,
+          applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
+        } : undefined
       );
       if (!materialized.ok) {
         errors.push(...materialized.errors);
@@ -3317,6 +3331,13 @@ export const evaluateElements = (
       // consumers. Disabled and inactive descendants use their existing
       // terminal paths above.
       computedGeometry.delete(elementToEvaluate.id);
+    }
+    if (inspectedCoordinate && errors.length === inspectionErrorCount) {
+      const geometry = computedGeometry.get(elementToEvaluate.id);
+      if (geometry?.kind === "point" && geometry !== previousInspectedGeometry) {
+        inspection?.accept(inspectedCoordinate.frame, true);
+        publishedDrawableInspection = inspectedCoordinate.value;
+      }
     }
     if (mutationTargetIds.length > 0 && errors.length === errorCountBeforeElementEvaluation) {
       geometryMutationExecutions.push({
@@ -4310,7 +4331,9 @@ export const evaluateElements = (
     : undefined;
 
   let inspectionResult;
-  if (inspection && inspectionSelector) {
+  if (inspection && inspectionSelector?.ownerKind === "drawableNumeric") {
+    inspectionResult = inspection.result(publishedDrawableInspection);
+  } else if (inspection && inspectionSelector && inspectionSelector.ownerKind !== "drawableNumeric") {
     const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);
     if (inspectionSelector.mode === "ordinary") {
       inspectionResult = inspection.result(!linearMutationEnabled ? binding : undefined);
