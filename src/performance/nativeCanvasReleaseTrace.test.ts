@@ -29,14 +29,14 @@ describe("native release benchmark correlation", () => {
     step(() => trace.observeRustReady(evaluation));
     expect(trace.observeDraw({ ...formal, projected: true, current: false })).toBe(false);
     expect(trace.observeDraw({ ...formal, evaluationRequestRevision: 91 })).toBe(false);
-    expect(trace.observeDraw(formal)).toBe(false);
     expect(trace.complete()).toBeNull();
     step(() => {
       if (order === "ack first") trace.observeSource(after, source1);
       else trace.observeAck(-9, 8, true);
     });
     step(() => expect(trace.observeDraw(formal)).toBe(true));
-    step(() => expect(trace.complete()).toEqual({
+    step(() => trace.observeAnimationFrame(formal));
+    expect(trace.complete()).toEqual({
       operationId: -9, documentVersion: 8, sourceRevision: 23, graphRevision: 40, evaluationRequestRevision: 92,
       webview: {
         releaseToCommitPostMs: 5,
@@ -48,7 +48,33 @@ describe("native release benchmark correlation", () => {
         releaseToFrameMs: 40
       },
       counts: { postedCommits: 1, observedRustEvaluations: 1, projectedDraws: 1 }
-    }));
+    });
+  });
+
+  it("joins a late Host acknowledgement without substituting its time for the animation frame", () => {
+    const { trace, step } = trial();
+    step(() => trace.observeCommitPost(1, source1, before));
+    step(() => trace.observeSource(after, source1));
+    step(() => trace.observeGraph(after, source1));
+    step(() => trace.observeRustReady(evaluation));
+    step(() => expect(trace.observeDraw(formal)).toBe(true));
+    trace.observeAnimationFrame({ ...formal, evaluationRequestRevision: 91 });
+    step(() => trace.observeAck(1, 8, true));
+    expect(trace.complete()).toBeNull();
+    step(() => trace.observeAnimationFrame(formal));
+    step(() => trace.observeAnimationFrame(formal));
+    expect(trace.complete()?.webview).toMatchObject({ releaseToFormalDrawMs: 25, releaseToFrameMs: 35 });
+
+    const late = trial();
+    late.step(() => late.trace.observeCommitPost(2, source1, before));
+    late.step(() => late.trace.observeSource(after, source1));
+    late.step(() => late.trace.observeGraph(after, source1));
+    late.step(() => late.trace.observeRustReady(evaluation));
+    late.step(() => late.trace.observeDraw(formal));
+    late.step(() => late.trace.observeAnimationFrame(formal));
+    expect(late.trace.complete()).toBeNull();
+    late.step(() => late.trace.observeAck(2, 8, true));
+    expect(late.trace.complete()?.webview).toMatchObject({ releaseToHostAckMs: 35, releaseToFrameMs: 30 });
   });
 
   it.each([

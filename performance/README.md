@@ -166,3 +166,22 @@ not compatibility keys. The comparison reports baseline and candidate `p50`,
 `p95`, and `max`, plus candidate/baseline `p95` ratio. It does not apply a
 performance threshold or emit a PASS/FAIL decision. If baseline `p95` is zero,
 the ratio is `n/a`.
+
+### Native Canvas release research (in progress, #2230)
+
+Unlike the existing drag scenarios, native release measures from pointerup,
+not pointermove. A successful sample needs the Host's authoritative Source
+update, its matching commit acknowledgement, the corresponding import graph
+and Rust result, and a matching current, non-projected formal draw plus the
+following animation-frame callback. The frame callback is not display scanout.
+These events are measured on one Webview clock; Host and Rust durations must
+be reported separately, not subtracted across clocks.
+
+The separate `native-canvas-release-v1` result retains raw warmup, measured,
+failure and timeout records. Smoke and incomplete cases do not publish p95.
+GUI-free harness evidence is labeled separately from a VS Code development
+host capture. For the fixture matrix, use the small release document, the
+unchanged medium/large v3 documents, and a large imported fixture made from
+the existing 256 Panel instances plus the small release group. Hash the root
+and each saved dependency. All cases target the coordinate point, the offset
+point with its original `from` reference, and the Bézier start handle.

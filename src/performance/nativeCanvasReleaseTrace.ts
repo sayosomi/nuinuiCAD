@@ -61,6 +61,7 @@ export class NativeCanvasReleaseTrace {
   private graph: { identity: NativeReleaseGraphIdentity; at: number } | null = null;
   private rust: { identity: NativeReleaseEvaluationIdentity; at: number } | null = null;
   private drawTime: number | null = null;
+  private frameTime: number | null = null;
   private requests = new Set<number>();
   private counts = { postedCommits: 0, observedRustEvaluations: 0, projectedDraws: 0 };
   private terminal: string | null = null;
@@ -141,6 +142,7 @@ export class NativeCanvasReleaseTrace {
     }
     if (!this.rust || this.rust.identity.evaluationRequestRevision !== identity.evaluationRequestRevision) {
       this.drawTime = null;
+      this.frameTime = null;
       this.rust = { identity, at: this.now() };
     }
   }
@@ -148,9 +150,9 @@ export class NativeCanvasReleaseTrace {
   observeDraw(frame: NativeReleaseFrame): boolean {
     if (this.terminal || !this.posted) return false;
     if (frame.projected) this.counts.projectedDraws++;
-    if (frame.projected || !frame.current || !this.source || !this.ack || !this.rust ||
+    if (frame.projected || !frame.current || !this.source || !this.rust ||
         !sameGraph(this.rust.identity, frame) || frame.documentVersion !== this.source.documentVersion ||
-        frame.documentVersion !== this.ack.documentVersion ||
+        (this.ack && frame.documentVersion !== this.ack.documentVersion) ||
         frame.evaluationRequestRevision !== this.rust.identity.evaluationRequestRevision) return false;
     if (!frame.geometryMatches) {
       this.fail("formal geometry did not match the release oracle");
@@ -161,9 +163,15 @@ export class NativeCanvasReleaseTrace {
     return true;
   }
 
+  observeAnimationFrame(frame: NativeReleaseEvaluationIdentity): void {
+    if (this.terminal || this.drawTime === null || !this.rust || !sameGraph(this.rust.identity, frame) ||
+        frame.evaluationRequestRevision !== this.rust.identity.evaluationRequestRevision) return;
+    this.frameTime ??= this.now();
+  }
+
   complete(): NativeReleaseTiming | null {
     if (this.terminal || !this.posted || !this.source || !this.ack || !this.graph || !this.rust ||
-        this.drawTime === null) return null;
+        this.drawTime === null || this.frameTime === null) return null;
     const elapsed = (at: number) => at - this.started;
     const webview = {
       releaseToCommitPostMs: elapsed(this.posted.at),
@@ -172,7 +180,7 @@ export class NativeCanvasReleaseTrace {
       releaseToGraphMs: elapsed(this.graph.at),
       releaseToRustReadyMs: elapsed(this.rust.at),
       releaseToFormalDrawMs: elapsed(this.drawTime),
-      releaseToFrameMs: elapsed(this.now())
+      releaseToFrameMs: elapsed(this.frameTime)
     };
     if (Object.values(webview).some(ms => !Number.isFinite(ms) || ms < 0) ||
         webview.releaseToFrameMs < webview.releaseToFormalDrawMs) {
