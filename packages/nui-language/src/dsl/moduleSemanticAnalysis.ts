@@ -362,7 +362,7 @@ const qualifiedSourceDeclarationResolution = (
   statementIndex: number,
   path: ReturnType<typeof parseDslReferenceToken>
 ): SourceLexicalLookup | null => {
-  if (path.segments.length < 2) return null;
+  if (path.segments.length < 2 && !path.absolute) return null;
   return resolveSourceLexicalPath(sourceNamespace, statementIndex, path);
 };
 
@@ -2653,7 +2653,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }));
       return semantic(null, "invalid", null, derivedRole);
     };
-    const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start);
+    const path = reference.path;
+    const absoluteLookup = ownerIndex === null && path.absolute && reference.occurrenceIndex === null && inputMembers[0] !== "input"
+      ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path)
+      : null;
+    // A nearer instance with the same first name cannot capture an absolute
+    // path already proven to name ordinary source geometry.
+    const rootedGeometry = absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
+      ? absoluteLookup : null;
+    const qualified = rootedGeometry ? null : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start);
     if (qualified?.kind === "deferred") {
       if (inputMembers[0] === "input") {
         addLocal(statementIndex, issue(
@@ -2753,13 +2761,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       qualifiedDiagnostic(statementIndex, semanticSpan, qualified, expectedDiagnosticType);
       return semantic(null, qualified.kind === "forward" ? "forward" : qualified.kind === "undefined" ? "undefined" : qualified.kind === "outerCapture" ? "outerCapture" : "invalid", null, derivedRole);
     }
-    const path = parseDslReferenceToken(base);
-    const overlayLookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
-    const lexicalLookup = overlayLookup.kind === "iteration"
+    const overlayLookup = rootedGeometry ?? resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+    const lexicalLookup = rootedGeometry ?? (overlayLookup.kind === "iteration"
       ? overlayLookup
       : ownerIndex === null
         ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, base)
-        : overlayLookup;
+        : overlayLookup);
     const occurrenceCandidates = reference.occurrenceIndex !== null && inputMembers[0] !== "input" &&
       !path.absolute && path.segments.length === 1 && lexicalLookup.kind === "undefined"
       ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)
@@ -7059,7 +7066,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         if (!path) return "skip";
         if (path.segments.length === 1) return "ordinary";
         const firstSegment = path.segments[0];
-        const instanceLookup = sourceDeclarationResolution(sourceNamespace, statementIndex, firstSegment);
+        const instanceLookup = path.absolute
+          ? resolveSourceLexicalPath(sourceNamespace, statementIndex, { absolute: true, segments: [firstSegment] })
+          : sourceDeclarationResolution(sourceNamespace, statementIndex, firstSegment);
         if (instanceLookup.kind === "resolved") return instanceLookup.declaration.kind === "moduleInstance" ? "module" : "ordinary";
         return "skip";
       };

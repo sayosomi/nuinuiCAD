@@ -20899,3 +20899,76 @@ it("#2161 classifies every native and hidden command registration", async () => 
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));
   expect(registered.sort()).toEqual([...manifestIds, ...hiddenIds].sort());
 });
+
+it.each(
+  (["local", "import-only", "instance"] as const).flatMap(mode =>
+    (["shorten", "expand"] as const).flatMap(direction =>
+      ["offset", "list", "knot", "materialization"].map(family => [mode, direction, family] as const)))
+)("#2119 registered Palette %s %s preserves the %s Source path", async (mode, direction, family) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2119-"));
+  const filename = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const dependency = "nui 1\nexport module Public() {\n  point Hidden = coordinate(x: 12, y: 9)\n}\n";
+  const imported = mode !== "local";
+  const requiredFamily: Record<string, string> = {
+    offset: "point Probe = offset(from: $, dx: 1, dy: 0)",
+    list: "line Probe = polyline(points: [A, (1, 2), $, A])",
+    knot: "curve Probe = bezier(start: A, end: C, intermediates: [knot(angle: 0, point: $, incoming: 1, outgoing: 2)])",
+    materialization: "point Probe = from(source: $)"
+  };
+  const reference = family === "offset" ? "AB" : "B";
+  const property = family === "offset" ? ".end" : "";
+  const from = direction === "shorten" ? `::Front::${reference}` : reference;
+  const to = direction === "shorten" ? reference : `::Front::${reference}`;
+  const template = [
+    "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
+    ...(mode === "instance" ? ["instance Use = lib::Public()"] : []),
+    "group Front {", "  point A = coordinate(x: 0, y: 0)",
+    "  point B = coordinate(x: 6, y: 0)", "  point C = coordinate(x: 10, y: 3)",
+    "  line AB = segment(start: A, end: B)",
+    `  ${requiredFamily[family]} // retain`, "}", ""
+  ].join("\n").replace("$", "$" + property);
+  const source = template.replace("$", from);
+  const startOffset = template.indexOf("$");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(filename, source);
+    if (imported) await writeFile(library, dependency);
+    const doc = documentFor(filename, `file://${filename}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const caret = startOffset + Math.floor(from.length / 2);
+    const at = doc.positionAt(caret);
+    const editor = editorFor(doc);
+    editor.selection = { start: at, end: at, anchor: at, active: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const native = doc as unknown as vscode.TextDocument;
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: imported ? "multi-document" : "local", documentVersion: doc.version
+    }));
+    const command = commandHandlerFor(`nuinuiCAD.${direction}Reference`)!;
+    const observe = observeReferenceSpellingWork(host);
+    try {
+      expect(await observe.run(command)).toEqual({
+        ...observe.empty(), authorityReads: 1, saved: imported ? 1 : 0,
+        proofOrder: imported ? ["start", "done", "query"] : ["query"],
+        spelling: [[source, caret]]
+      });
+    } finally { observe.dispose(); }
+    expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: doc.positionAt(startOffset), end: doc.positionAt(startOffset + from.length) }, to
+    );
+    const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
+    expect(source.slice(0, doc.offsetAt(range.start)) + replacement + source.slice(doc.offsetAt(range.end))).toBe(template.replace("$", to));
+    if (imported) expect(await readFile(library, "utf8")).toBe(dependency);
+  } finally {
+    try { for (const subscription of context?.subscriptions ?? []) subscription.dispose(); }
+    finally { await rm(folder, { recursive: true, force: true }); }
+  }
+});
