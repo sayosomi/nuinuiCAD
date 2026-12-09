@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 
 const compile = (normalizedSource: string) => {
   const source = { normalizedSource, sourceRevision: 17 };
@@ -118,7 +120,7 @@ group Front {
     const useIndex = 4;
     const targetIndex = targetScope === "root" ? 1 : 3;
     const semanticTarget = declaration.startsWith("const")
-      ? semantic?.geometryValuesByStatementIndex.get(useIndex)?.initializer.target
+      ? semantic?.geometryValuesByStatementIndex.get(useIndex)?.initializer?.target
       : semantic?.rootGeometryReferencesByStatementId.get(`site:${useIndex}`)?.find(site => site.parameterKey === "source")?.reference.target;
     expect(semanticTarget).toMatchObject({ kind: "sourceGeometry", statementIndex: targetIndex, statementId: `site:${targetIndex}` });
   });
@@ -170,7 +172,7 @@ group Outer {
         noErrors(compiled);
         const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
         const target = lhs.startsWith("const")
-          ? semantic?.geometryValuesByStatementIndex.get(2)?.initializer.target
+          ? semantic?.geometryValuesByStatementIndex.get(2)?.initializer?.target
           : semantic?.rootGeometryReferencesByStatementId.get("site:2")?.find(site => site.parameterKey === "source")?.reference.target;
         expect(target).toMatchObject({ kind: "sourceGeometry", statementIndex: 1, statementId: "site:1" });
       }
@@ -242,14 +244,14 @@ describe("#2119 named and direct geometry edits", () => {
     const root = `::Front::${ref}`;
     for (const [before, after, direction] of [[root, ref, "shorten"], [ref, root, "expand"]] as const) {
       const { source, compiled } = compile(placeholder.replace("$", before));
-      noErrors(compiled);
+      directAndNamedOracle(compiled, template, ref);
       const [oldPath] = before.split(".");
       const [newPath] = after.split(".");
       const edit = queryDslReferenceSpellingEdits(source, compiled, from + Math.floor(oldPath!.length / 2))[direction];
       expect(edit, direction).toEqual({ from, to: from + oldPath!.length, expectedText: oldPath, newText: newPath });
       const altered = source.normalizedSource.slice(0, edit!.from) + edit!.newText + source.normalizedSource.slice(edit!.to);
       expect(altered).toBe(placeholder.replace("$", after));
-      noErrors(compile(altered).compiled);
+      directAndNamedOracle(compile(altered).compiled, template, ref);
     }
   });
 });
@@ -319,5 +321,296 @@ describe("#2119 exact locality and fail-closed boundaries", () => {
     const end = source.normalizedSource.lastIndexOf("..end") + 3;
     expect(queryDslReferenceSpellingEdits(source, compiled, start)).toEqual({});
     expect(queryDslReferenceSpellingEdits(source, compiled, end)).toEqual({});
+  });
+});
+
+// Reconcile the compiler's authored site with its actual lowered runtime key,
+// rather than treating successful compilation or equal coordinates as proof.
+const targetAt = (compiled: Compiled, name: string, property?: string) => {
+  const [statementIndex] = element(compiled, name);
+  const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+  expect(statementId).toBeDefined();
+  return { statementIndex, statementId, ...(property !== undefined ? { pointKey: property } : {}) };
+};
+const effective = (compiled: Compiled, elementId: string, key: string) =>
+  compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(elementId)?.get(key) ??
+  compiled.geometryInputTargetsByElementId?.get(elementId)?.get(key);
+// Lowered statementIndex is an execution/source-order position, not the parsed
+// index. Reconcile the stable StatementMap ID independently in each compile.
+const programTargetAt = (compiled: Compiled, name: string, property?: string) => {
+  const { statementId, pointKey } = targetAt(compiled, name, property);
+  return { statementId, ...(pointKey !== undefined ? { pointKey } : {}) };
+};
+const programAt = (compiled: Compiled, statementIndex: number) => {
+  const entries = compiled.geometryValueProgram?.filter(entry => entry.sourceStatementIndex === statementIndex &&
+    entry.occurrence.instancePath.length === 0);
+  expect(entries).toHaveLength(1);
+  return entries![0]!.construction;
+};
+const sourceSemantic = (compiled: Compiled) => compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+const sourceProof = (compiled: Compiled, declName: string, property?: string) =>
+  ({ kind: "sourceGeometry", ...targetAt(compiled, declName, property) });
+const materializedSourceOracle = (compiled: Compiled, declared: string, target: string) => {
+  const [index, probe] = element(compiled, declared);
+  const [, drawable] = element(compiled, target);
+  const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+  expect(statementId).toBeDefined();
+  const site = sourceSemantic(compiled)?.rootGeometryReferencesByStatementId.get(statementId!)?.find(entry => entry.parameterKey === "source");
+  expect(site?.reference.target).toMatchObject(sourceProof(compiled, target));
+  expect(effective(compiled, probe.id, "source")).toMatchObject({ kind: "drawable", elementId: drawable.id });
+};
+const directAndNamedOracle = (compiled: Compiled, template: string, ref: string) => {
+  noErrors(compiled);
+  const [target, property] = ref.split(".");
+  if (template.startsWith("const Probe:")) {
+    const index = compiled.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === "Probe");
+    expect(index).toBeGreaterThan(0);
+    expect(sourceSemantic(compiled)?.geometryValuesByStatementIndex.get(index)?.initializer?.target)
+      .toMatchObject(sourceProof(compiled, target!, property));
+    expect(programAt(compiled, index)).toMatchObject({ kind: "reference", target: programTargetAt(compiled, target!, property) });
+    return;
+  }
+  if (/^(point|line|path) Probe = from/.test(template)) {
+    materializedSourceOracle(compiled, "Probe", target!);
+    return;
+  }
+  const copy = template.startsWith("transformCopy");
+  const hasSecond = template.includes("Second:");
+  for (const name of hasSecond ? ["First", "Second"] : ["First"]) {
+    const [index, drawable] = element(compiled, name);
+    const value = sourceSemantic(compiled)?.geometryValuesByStatementIndex.get(index);
+    expect(value?.statementId).toBe(compiled.statementMap?.statementIdByStatementIndex?.get(index));
+    const runtime = effective(compiled, drawable.id, "source");
+    expect(runtime).toMatchObject({ kind: "geometryValue", occurrence: { sourceStatementId: value?.statementId, instancePath: [] } });
+    if (copy) {
+      const sourceName = name === "First" ? "AB" : "BC";
+      expect(value?.construction).toMatchObject({
+        kind: "transformCopy", source: { target: sourceProof(compiled, sourceName) },
+        startPoint: { target: sourceProof(compiled, "A") }, endPoint: { target: sourceProof(compiled, "B") }
+      });
+      expect(programAt(compiled, index)).toMatchObject({
+        kind: "transformCopy", source: { kind: "target", target: programTargetAt(compiled, sourceName) },
+        startPoint: { kind: "target", target: programTargetAt(compiled, "A") },
+        endPoint: { kind: "target", target: programTargetAt(compiled, "B") }
+      });
+    } else {
+      expect(value?.construction).toMatchObject({
+        kind: "extractInterval", source: { target: sourceProof(compiled, "AB") },
+        left: name === "First" ? "start" : { target: sourceProof(compiled, "B") },
+        right: name === "First" ? { target: sourceProof(compiled, "B") } : "end"
+      });
+      expect(programAt(compiled, index)).toMatchObject({
+        kind: "extractInterval", source: { kind: "target", target: programTargetAt(compiled, "AB") },
+        left: name === "First" ? "start" : { kind: "target", target: programTargetAt(compiled, "B") },
+        right: name === "First" ? { kind: "target", target: programTargetAt(compiled, "B") } : "end"
+      });
+    }
+  }
+  if (template.includes("point Probe = offset")) {
+    const part = target!.split("::").at(-1)!;
+    const [, drawable] = element(compiled, part);
+    const [, probe] = element(compiled, "Probe");
+    expect(probe).toMatchObject({ fromPoint: { mode: "derived", elementId: drawable.id, pointKey: property } });
+  }
+};
+
+const compileGraph = async (normalizedSource: string) => {
+  const source = { normalizedSource, sourceRevision: 17 };
+  const root = { ...source, kind: "root-current" as const, documentId: documentIdFromHost("file:///spelling/root.nui") };
+  const graph = await buildMultiDocumentImportGraph({
+    root, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async (_importer, path) => path === "./lib.nui"
+      ? { status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: documentIdFromHost("file:///spelling/lib.nui"),
+        savedSourceFingerprint: savedSourceFingerprintFromHost("site-saved-shape"),
+        normalizedSource: "nui 1\nexport module Shape() {\n  export point A = coordinate(x: 3, y: 4)\n}\n"
+      } }
+      : { status: "failed", reason: "missing" } }
+  });
+  const artifact = graph.nodes.get(root.documentId)!.artifact;
+  const runtime = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+  expect(runtime.valid).toBe(true);
+  const compiled = compileDslDocument(normalizedSource, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+    sourceRevision: source.sourceRevision, moduleRuntimeContext: runtime
+  });
+  noErrors(compiled);
+  expect(compiled.moduleRuntimeContext?.rootDocumentId).toBe(root.documentId);
+  return { source, compiled };
+};
+const graphFixture = (statement: string) => fixture(statement)
+  .replace("nui 1\n", 'nui 1\nimport "./lib.nui" as lib\ninstance External = lib::Shape()\n');
+
+describe("#2211 review: actual knot ordinal canonical and overlay proof", () => {
+  const textFor = (statement: string) => "curve Probe = bezier(start: A, end: C, intermediates: [" +
+    "knot(point: ::Front::B, angle: 0, incoming: 1, outgoing: 2), " +
+    `knot(point: ${statement}, angle: 0, incoming: 1, outgoing: 2)])`;
+  it.each([false, true])("receives selected canonical knot site and refuses contradictions (graph=%s)", async graph => {
+    const raw = "::Front::B";
+    const text = graph ? graphFixture(textFor(raw)) : fixture(textFor(raw));
+    const { source, compiled } = graph ? await compileGraph(text) : compile(text);
+    noErrors(compiled);
+    const [index, probe] = element(compiled, "Probe");
+    const [, correct] = element(compiled, "B");
+    const [, wrong] = element(compiled, "C");
+    const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+    expect(statementId).toBeDefined();
+    const semantics = sourceSemantic(compiled)!;
+    const authored = semantics.rootGeometryReferencesByStatementId.get(statementId!)!;
+    const key = "intermediates:1:point";
+    const site = authored.find(candidate => candidate.parameterKey === key)!;
+    expect(site.reference.target).toMatchObject(sourceProof(compiled, "B"));
+    expect(site.span.start).toBeGreaterThan(authored.find(candidate => candidate.parameterKey === "intermediates:0:point")!.span.start);
+    if (graph) expect(effective(compiled, probe.id, key)).toMatchObject({ kind: "drawable", elementId: correct.id });
+    const first = text.indexOf(raw);
+    const selected = text.lastIndexOf(raw);
+    const run = (snapshot: Compiled = compiled) => queryDslReferenceSpellingEdits(source, snapshot, selected + 4);
+    expect(run().shorten).toEqual({ from: selected, to: selected + raw.length, expectedText: raw, newText: "B" });
+    const applySelected = text.slice(0, selected) + "B" + text.slice(selected + raw.length);
+    expect(applySelected.slice(first, first + raw.length)).toBe(raw);
+    const good = { kind: "drawable", elementId: correct.id, geometryType: "point", stagePath: ["final"] } as const;
+    const bad = { ...good, elementId: wrong.id };
+    const staged = { ...good, stagePath: ["base"] };
+    const runtime = compiled.moduleGeometryRuntime;
+    if (graph) expect(runtime).toBeDefined();
+    for (const forbidden of [bad, staged]) {
+      const root = new Map(compiled.geometryInputTargetsByElementId);
+      root.set(probe.id, new Map([...(root.get(probe.id) ?? []), [key, forbidden]]));
+      if (!runtime?.geometryInputTargetsByRuntimeElementId.get(probe.id)?.has(key)) {
+        expect(run({ ...compiled, geometryInputTargetsByElementId: root })).toEqual({});
+      }
+      if (runtime) {
+        const lowered = new Map(runtime.geometryInputTargetsByRuntimeElementId);
+        lowered.set(probe.id, new Map([...(lowered.get(probe.id) ?? []), [key, forbidden]]));
+        expect(run({ ...compiled, moduleGeometryRuntime: { ...runtime, geometryInputTargetsByRuntimeElementId: lowered } })).toEqual({});
+        const pending = new Map(runtime.geometryInputTargetSourcesByRuntimeElementId);
+        pending.set(probe.id, new Map([...(pending.get(probe.id) ?? []), [key, forbidden]]));
+        expect(run({ ...compiled, moduleGeometryRuntime: { ...runtime, geometryInputTargetSourcesByRuntimeElementId: pending } })).toEqual({});
+      }
+    }
+    const replaced = new Map(semantics.rootGeometryReferencesByStatementId);
+    replaced.set(statementId!, authored.map(candidate => candidate === site
+      ? { ...candidate, reference: { ...candidate.reference, target: {
+          ...site.reference.target!, ...targetAt(compiled, "C")
+        } as typeof site.reference.target } } : candidate));
+    const patched = { ...semantics, rootGeometryReferencesByStatementId: replaced };
+    expect(run({ ...compiled, sourceSemanticAnalysis: patched, moduleSemanticAnalysis: patched })).toEqual({});
+  });
+});
+
+describe("#2211 review: actual graph Root versus saved Module shadowing", () => {
+  it.each(["::Front::A", "Front::A"])("preserves effective drawable choice for %s", async reference => {
+    const text = `nui 1
+import "./lib.nui" as lib
+group Front {
+  point A = coordinate(x: 3, y: 4)
+}
+group Inner {
+  instance Front = lib::Shape()
+  point Probe = offset(from: ${reference}, dx: 1, dy: 2)
+}
+`;
+    const { source, compiled } = await compileGraph(text);
+    const [index, probe] = element(compiled, "Probe");
+    const [, rootPoint] = element(compiled, "A");
+    const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+    const site = sourceSemantic(compiled)?.rootGeometryReferencesByStatementId.get(statementId!)?.find(candidate => candidate.parameterKey === "fromPoint");
+    const actual = effective(compiled, probe.id, "fromPoint");
+    if (reference.startsWith("::")) {
+      expect(site?.reference.target).toMatchObject(sourceProof(compiled, "A"));
+      expect(actual).toMatchObject({ kind: "drawable", elementId: rootPoint.id });
+      // Removing the root qualifier would choose the nearer instance, not the same A.
+      expect(queryDslReferenceSpellingEdits(source, compiled, text.lastIndexOf(reference))).toEqual({});
+    } else {
+      expect(site?.reference.target).toMatchObject({ kind: "deferredModuleExport", instanceName: "Front", exportName: "A" });
+      const anchor = probe.type === "offsetPoint" ? probe.fromPoint : undefined;
+      const effectiveId = actual && "elementId" in actual ? actual.elementId
+        : anchor?.mode === "reference" ? anchor.pointId : undefined;
+      const origin = effectiveId ? compiled.moduleMaterialization?.originByRuntimeElementId.get(effectiveId) : undefined;
+      expect({ probe, actual, effectiveId, origin }).toMatchObject({
+        effectiveId: expect.any(String), origin: { kind: "moduleBody", sourceStatementIndex: 2,
+          sourceDocumentId: documentIdFromHost("file:///spelling/lib.nui") }
+      });
+      expect(effectiveId).not.toBe(rootPoint.id);
+      expect(queryDslReferenceSpellingEdits(source, compiled, text.lastIndexOf(reference))).toEqual({});
+    }
+  });
+});
+
+describe("#2211 review: ordered member correspondence and shared authority", () => {
+  it.each([false, true])("refuses same-sized but unproved list mappings (graph=%s)", async graph => {
+    const path = "::Front::B";
+    const use = `line Probe = polyline(points: [A, (2, 5), ${path}, A,])`;
+    const text = graph ? graphFixture(use) : fixture(use);
+    const { source, compiled } = graph ? await compileGraph(text) : compile(text);
+    const [, a] = element(compiled, "A");
+    const [, b] = element(compiled, "B");
+    const [, c] = element(compiled, "C");
+    const [index, probe] = element(compiled, "Probe");
+    const id = compiled.statementMap!.statementIdByStatementIndex!.get(index)!;
+    const sites = sourceSemantic(compiled)?.rootGeometryReferencesByStatementId.get(id) ?? [];
+    expect(sites.filter(site => site.parameterKey === "points")).toEqual([]);
+    const from = text.lastIndexOf(path);
+    const rootTarget = (elementId: string) => ({ kind: "drawable", elementId, geometryType: "point" } as const);
+    const coordinate = { kind: "coordinate", anchor: { mode: "coordinate", x: 2, y: 5 } } as const;
+    const members = [rootTarget(a.id), coordinate, rootTarget(b.id), rootTarget(a.id)] as const;
+    const conflicted = [
+      [rootTarget(c.id), ...members.slice(1)],
+      [members[0], { ...coordinate, anchor: { ...coordinate.anchor, y: 999 } }, members[2], members[3]],
+      [...members.slice(0, 3), rootTarget(c.id)]
+    ];
+    const run = (snapshot: Compiled) => queryDslReferenceSpellingEdits(source, snapshot, from + 3);
+    const withRoot = (targets: readonly import("../../packages/nui-language/src/model/cadDocumentTypes").GeometryInputTarget[]) =>
+      ({ ...compiled, geometryInputTargetsByElementId: new Map([[probe.id, new Map([["points", targets]])]]) });
+    expect(run(withRoot(members)).shorten?.newText).toBe("B");
+    for (const wrong of conflicted) {
+      expect(run(withRoot(wrong))).toEqual({});
+      const runtime = compiled.moduleGeometryRuntime;
+      if (graph) {
+        expect(runtime).toBeDefined();
+        const lowered = new Map(runtime!.geometryInputTargetsByRuntimeElementId);
+        lowered.set(probe.id, new Map([...(lowered.get(probe.id) ?? []), ["points", wrong]]));
+        expect(run({ ...withRoot(members), moduleGeometryRuntime: { ...runtime!, geometryInputTargetsByRuntimeElementId: lowered } })).toEqual({});
+        const pending = new Map(runtime!.geometryInputTargetSourcesByRuntimeElementId);
+        pending.set(probe.id, new Map([...(pending.get(probe.id) ?? []), ["points", wrong]]));
+        expect(run({ ...withRoot(members), moduleGeometryRuntime: { ...runtime!, geometryInputTargetSourcesByRuntimeElementId: pending } })).toEqual({});
+      }
+    }
+  });
+
+  it("refuses a shared transformCopy point if just one member's proof conflicts", () => {
+    const { source, compiled } = compile(fixture("transformCopy Shift(startPoint: ::Front::A, endPoint: B, parts: [First: AB, Second: BC])"));
+    const caret = source.normalizedSource.lastIndexOf("::Front::A");
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret).shorten?.newText).toBe("A");
+    const semantic = sourceSemantic(compiled)!;
+    const index = element(compiled, "Second")[0];
+    const member = semantic.geometryValuesByStatementIndex.get(index)!;
+    expect(member.construction?.kind).toBe("transformCopy");
+    if (member.construction?.kind !== "transformCopy") throw new Error("Missing second member");
+    const values = new Map(semantic.geometryValuesByStatementIndex);
+    const start = member.construction.startPoint;
+    expect(start.target?.kind).toBe("sourceGeometry");
+    if (start.target?.kind !== "sourceGeometry") throw new Error("Missing shared start proof");
+    values.set(index, { ...member, construction: { ...member.construction,
+      startPoint: { ...start, target: { ...start.target, ...targetAt(compiled, "C"),
+        statementId: targetAt(compiled, "C").statementId! } }
+    } });
+    const patched = { ...semantic, geometryValuesByStatementIndex: values };
+    expect(queryDslReferenceSpellingEdits(source, { ...compiled, moduleSemanticAnalysis: patched }, caret)).toEqual({});
+  });
+
+  it("materialization cannot rely on its Source string after effective override drift", () => {
+    const { source, compiled } = compile(fixture("point Probe = from(source: ::Front::A)"));
+    const caret = source.normalizedSource.lastIndexOf("::Front::A");
+    const [, probe] = element(compiled, "Probe");
+    const [, wrong] = element(compiled, "C");
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret).shorten?.newText).toBe("A");
+    const runtime = compiled.moduleGeometryRuntime;
+    const targets = new Map(runtime?.geometryInputTargetsByRuntimeElementId ?? compiled.geometryInputTargetsByElementId);
+    targets.set(probe.id, new Map([["source", { kind: "drawable", elementId: wrong.id, geometryType: "point" }]]));
+    const changed = runtime
+      ? { ...compiled, moduleGeometryRuntime: { ...runtime, geometryInputTargetsByRuntimeElementId: targets } }
+      : { ...compiled, geometryInputTargetsByElementId: targets };
+    expect(queryDslReferenceSpellingEdits(source, changed, caret)).toEqual({});
   });
 });

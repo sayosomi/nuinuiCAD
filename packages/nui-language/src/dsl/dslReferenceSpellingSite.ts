@@ -16,10 +16,12 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import type { ModuleGeometryReferenceSemantic } from "./moduleSemanticTypes";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
+type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
+
 type Slot =
-  | { role: "point"; key: string; anchor: PointAnchor | null; ordinal?: number; count?: number; memberKey?: string }
+  | { role: "point"; key: string; anchor: PointAnchor | null; ordinal?: number; count?: number; members?: ListMembers; memberKey?: string; aggregateKey?: string }
   | { role: "endpoint"; key: string; endpoint: LineEndpointReference | null }
-  | { role: "path"; key: string; id: unknown; ordinal?: number; count?: number }
+  | { role: "path"; key: string; id: unknown; ordinal?: number; count?: number; members?: ListMembers }
   | { role: "materialized"; key: "source"; expected: ModuleGeometryInterfaceType }
   | { role: "initializer"; key: null; expected: ModuleGeometryInterfaceType; semantic: ModuleGeometryReferenceSemantic }
   | { role: "named"; key: null; expected: "point" | "path"; proofs: ModuleGeometryReferenceSemantic[] };
@@ -55,8 +57,10 @@ const elementOperands = (
     if (arg.special === "points" && element.type === "polyline") {
       const members = inlineMembers(text, span, false);
       if (!members || members.length !== element.points.length) return [];
+      const proof = { authored: members.map(member => text.slice(member.start, member.end)), projected: element.points };
       return members.map((member, ordinal) => ({
-        span: member, slot: { role: "point", key, anchor: element.points[ordinal] ?? null, ordinal, count: members.length, memberKey: `points:${ordinal}` }
+        span: member, slot: { role: "point", key, anchor: element.points[ordinal] ?? null, ordinal,
+          count: members.length, members: proof, memberKey: `points:${ordinal}` }
       }));
     }
     if (arg.special === "intermediates" && element.type === "bezierCurve") {
@@ -67,7 +71,7 @@ const elementOperands = (
         const compiledKnot = element.intermediatePoints[ordinal];
         return point && compiledKnot ? [{
           span: point.valueSpan,
-          slot: { role: "point", key, anchor: compiledKnot.point, ordinal, memberKey: `intermediate:${compiledKnot.id}:point` }
+          slot: { role: "point", key: `intermediates:${ordinal}:point`, aggregateKey: key, anchor: compiledKnot.point, ordinal, memberKey: `intermediate:${compiledKnot.id}:point` }
         }] : [];
       });
     }
@@ -83,8 +87,9 @@ const elementOperands = (
       const members = inlineMembers(text, span, true);
       const ids: unknown = getParameterValue(element, key);
       if (!members || !Array.isArray(ids) || members.length !== ids.length) return [];
+      const proof = { authored: members.map(member => text.slice(member.start, member.end)), projected: ids };
       return members.map((member, ordinal) => ({
-        span: member, slot: { role: "path", key, id: ids[ordinal], ordinal, count: members.length }
+        span: member, slot: { role: "path", key, id: ids[ordinal], ordinal, count: members.length, members: proof }
       }));
     }
     return [];
@@ -100,13 +105,49 @@ const rawSidecarIs = (candidate: unknown, elementId: string, property: string | 
   (!("stagePath" in candidate) || candidate.stagePath === undefined ||
     Array.isArray(candidate.stagePath) && finalStage(candidate.stagePath));
 
+// An array without an exact selected semantic site is usable only when
+// every effective member agrees with its authored ordinal and compiled slot.
+// Typed collections/Group expansion and unknown slots are not guessed here.
+const sameList = (candidates: readonly unknown[], slot: Extract<Slot, { role: "point" | "path" }>) => {
+  const proof = slot.members;
+  if (!proof || candidates.length !== proof.projected.length || candidates.length !== proof.authored.length) return false;
+  return candidates.every((candidate, ordinal) => {
+    const authored = proof.authored[ordinal]!;
+    const projected = proof.projected[ordinal];
+    if (!candidate || typeof candidate !== "object") return false;
+    if ("sourceText" in candidate && typeof candidate.sourceText === "string" &&
+        candidate.sourceText.trim() !== authored.trim()) return false;
+    if (slot.role === "path") {
+      const parsed = parseDslSourceReference(authored);
+      return parsed.kind === "valid" && parsed.reference.occurrenceIndex === null && parsed.reference.property === null &&
+        typeof projected === "string" && rawSidecarIs(candidate, projected, null, "line");
+    }
+    const anchor = projected as PointAnchor | undefined;
+    if (anchor?.mode === "coordinate") {
+      if (!authored.startsWith("(") || !authored.endsWith(")") ||
+          !("kind" in candidate) || candidate.kind !== "coordinate" ||
+          !("anchor" in candidate) || !candidate.anchor || typeof candidate.anchor !== "object") return false;
+      const hydrated = candidate.anchor as PointAnchor;
+      return hydrated.mode === "coordinate" && (typeof anchor.x === "number" || typeof anchor.x === "string") &&
+        (typeof anchor.y === "number" || typeof anchor.y === "string") && hydrated.x === anchor.x && hydrated.y === anchor.y;
+    }
+    const parsed = parseDslSourceReference(authored);
+    if (parsed.kind !== "valid" || parsed.reference.occurrenceIndex !== null) return false;
+    if (anchor?.mode === "reference") return parsed.reference.property === null &&
+      rawSidecarIs(candidate, anchor.pointId, null, "point");
+    return anchor?.mode === "derived" && parsed.reference.property === anchor.pointKey &&
+      rawSidecarIs(candidate, anchor.elementId, anchor.pointKey, "line");
+  });
+};
+
 const sidecarAllows = (
   compiled: CompiledDslDocument,
   useId: string | undefined,
   slot: Slot,
   targetId: string,
   property: string | null,
-  kind: "point" | "line"
+  kind: "point" | "line",
+  exactSemantic: boolean
 ) => {
   if (!useId || slot.key === null) return slot.role !== "materialized";
   const runtime = compiled.moduleGeometryRuntime;
@@ -115,6 +156,8 @@ const sidecarAllows = (
   const pendingFor = (key: string) => runtime?.geometryInputTargetSourcesByRuntimeElementId.get(useId)?.get(key);
   const lowered = loweredFor(slot.key);
   const pending = pendingFor(slot.key);
+  if (slot.role === "point" && slot.aggregateKey &&
+      (loweredFor(slot.aggregateKey) !== undefined || pendingFor(slot.aggregateKey) !== undefined)) return false;
   if (slot.role === "point" && slot.memberKey) {
     for (const member of [loweredFor(slot.memberKey), pendingFor(slot.memberKey)]) {
       if (member !== undefined && !rawSidecarIs(member, targetId, property, kind)) return false;
@@ -124,8 +167,9 @@ const sidecarAllows = (
   for (const candidate of [lowered, pending]) {
     if (candidate === undefined) continue;
     if (Array.isArray(candidate)) {
-      if (!("count" in slot) || candidate.length !== slot.count || slot.ordinal === undefined ||
-          !rawSidecarIs(candidate[slot.ordinal], targetId, property, kind)) return false;
+      if ((slot.role !== "point" && slot.role !== "path") || candidate.length !== slot.count ||
+          slot.ordinal === undefined || !rawSidecarIs(candidate[slot.ordinal], targetId, property, kind)) return false;
+      if (!exactSemantic && !sameList(candidate, slot)) return false;
     } else if ("count" in slot && slot.count !== undefined || !rawSidecarIs(candidate, targetId, property, kind)) {
       return false;
     }
@@ -287,7 +331,7 @@ export const ordinaryReferenceSpellingSiteAt = (
   if (slot.role === "named" && (!isModuleGeometryInterfaceAssignable(shape, slot.expected) ||
       !slot.proofs.every(proof => semanticIs(proof, declaration.statementIndex, declaration.statementId, property, rootDocumentId)))) return null;
   const geometryKind = actual === "point" ? "point" : "line";
-  if (!sidecarAllows(compiled, useId, slot, targetId, property, geometryKind)) return null;
+  if (!sidecarAllows(compiled, useId, slot, targetId, property, geometryKind, exactSites.length === 1)) return null;
   const path = exactPhysicalSpan(compiled.spans, use, pathSpan);
   const range = path?.segments[0];
   if (path?.sourceRevision !== source.sourceRevision || path.segments.length !== 1 || !range ||
