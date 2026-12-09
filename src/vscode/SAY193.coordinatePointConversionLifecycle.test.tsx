@@ -203,7 +203,7 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
           expect(observed?.nativeSelection?.count).toBe(1);
           return observed!.nativeSelection!.generation;
         };
-        const start = (requestId: number, selectionGeneration: number) => post({
+        const start = (requestId: number, selectionGeneration?: number) => post({
           type: "coordinatePointConversionStart", requestId, documentVersion: 1, documentUri: hostDocumentUri,
           mode, origin: "canvas", targetIds: [target.id], canvasBasePick: true, selectionGeneration
         });
@@ -229,6 +229,18 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
 
         select(target.id);
         await flush();
+        // A legacy/proofless Host message must not inherit a fresh ordinary
+        // selection even after A -> B -> A at the same Source version.
+        select(alternative.id);
+        select(target.id);
+        await flush();
+        start(21609);
+        await flush();
+        expect(messages).toContainEqual(expect.objectContaining({
+          type: "coordinatePointConversionResult", requestId: 21609, status: "rejected"
+        }));
+        expect(useCadUiStore.getState().activePointPickTarget).toBeNull();
+        unchanged();
         const pendingGeneration = generation();
         lifecycle.evaluationCurrent = false;
         mounted.rerender(<VSCodeApp api={api} />);
@@ -315,7 +327,7 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
     });
     render(<VSCodeApp api={api} />, { container });
 
-    post({ type: "replaceTextDocument", sourceText: source, documentVersion: 1 });
+    post({ type: "replaceTextDocument", sourceText: source, documentVersion: 1, hostDocumentUri: "file:///tmp/say-193.nui" });
     await flush();
     const preEditState = useCadDocumentStore.getState();
     const base = preEditState.elements.find((element) => element.name === "Base");
@@ -339,6 +351,12 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       targetB.id
     );
 
+    const observedGeneration = () => {
+      const observation = messages.filter(message => message.type === "canvasObservationPublication").at(-1)?.snapshot;
+      if (!observation?.nativeSelection) throw Error("Missing current Canvas observation");
+      return observation.nativeSelection.generation;
+    };
+    await flush();
     post({
       type: "coordinatePointConversionStart",
       requestId: 901,
@@ -347,6 +365,7 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       mode: "angle-distance",
       targetIds: [targetA.id, targetB.id, bindingTarget.id],
       origin: "canvas",
+      selectionGeneration: observedGeneration(),
       canvasBasePick: true
     });
     await flush();
@@ -471,6 +490,7 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       mode: "angle-distance",
       targetIds: [targetA.id, targetB.id, bindingTarget.id],
       origin: "canvas",
+      selectionGeneration: observedGeneration(),
       canvasBasePick: true
     });
     await flush();

@@ -227,6 +227,26 @@ describe("explicit coordinate Source conversion", () => {
   };
 
   it.each([VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID])(
+    "#2161 refuses a proofless Canvas endpoint before starting evaluation: %s", async id => {
+      const { document } = fixtureFor();
+      const feature = featureFor(undefined, () => ({
+        document: document as never, panel: { webview: { postMessage: vi.fn() } } as never,
+        isAuthoritativeReady: () => true,
+        targetSources: () => [{ runtimeElementId: "point-target", sourceStatementIndex: 2 }]
+      }));
+      try {
+        await mocks.commands.get(id)!();
+        await settle();
+        expect(mocks.evaluateCurrent).not.toHaveBeenCalled();
+        expect(mocks.showQuickPick).not.toHaveBeenCalled();
+        expect(mocks.applySplices).not.toHaveBeenCalled();
+      } finally {
+        feature.dispose();
+      }
+    }
+  );
+
+  it.each([VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID])(
     "#2161 retires Canvas conversion during evaluation and before apply: %s", async id => {
       const { document, compiled, snapshotFor } = fixtureFor();
       const target = compiled.doc.document.elements.find(element => element.name === "Target")!;

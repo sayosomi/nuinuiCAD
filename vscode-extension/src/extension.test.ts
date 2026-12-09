@@ -14627,14 +14627,24 @@ describe("VS Code production document lifecycle", () => {
     const extensionHostTargetId = elementIdFor(document, "Target");
     const canvasTargetId = "webview-target";
     expect(extensionHostTargetId).not.toBe(canvasTargetId);
-    await publishCanvasObservation(panel, {
+    const otherwiseEligible = {
       ...canvasObservationSnapshotFor(document.version),
+      selectedElementIds: [canvasTargetId],
       coordinatePointConversionTargetIds: [canvasTargetId],
       selectedElementSources: [{
         runtimeElementId: canvasTargetId,
         sourceStatementIndex: 2,
         elementType: "point"
       }]
+    };
+    await publishCanvasObservation(panel, otherwiseEligible);
+    commandHandlerFor(command)?.();
+    await act(async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); });
+    expect(mocks.showQuickPick).not.toHaveBeenCalled();
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "coordinatePointConversionStart" }));
+    await publishCanvasObservation(panel, {
+      ...otherwiseEligible, nativeSelection: { generation: 10, count: 1, containsGenerated: false }
     });
     expect(coordinatePointConversionCanvasTargetsFor(vscodeObservationState.cachedSnapshot().documents[0]?.canvas)).toEqual([{
       runtimeElementId: canvasTargetId,
@@ -14758,6 +14768,8 @@ describe("VS Code production document lifecycle", () => {
     const canvasTargetId = "webview-target";
     await publishCanvasObservation(panel, {
       ...canvasObservationSnapshotFor(document.version),
+      selectedElementIds: [canvasTargetId],
+      nativeSelection: { generation: 10, count: 1, containsGenerated: false },
       coordinatePointConversionTargetIds: [canvasTargetId],
       selectedElementSources: [{
         runtimeElementId: canvasTargetId,
@@ -14772,6 +14784,8 @@ describe("VS Code production document lifecycle", () => {
     await vi.waitFor(() => expect(mocks.showQuickPick).toHaveBeenCalledTimes(1));
     await publishCanvasObservation(panel, {
       ...canvasObservationSnapshotFor(document.version),
+      selectedElementIds: [canvasTargetId],
+      nativeSelection: { generation: 10, count: 1, containsGenerated: false },
       coordinatePointConversionTargetIds: [canvasTargetId],
       selectedElementSources: [{
         runtimeElementId: canvasTargetId,
@@ -14800,6 +14814,8 @@ describe("VS Code production document lifecycle", () => {
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
     await publishCanvasObservation(panel, {
       ...canvasObservationSnapshotFor(document.version),
+      selectedElementIds: ["webview-target"],
+      nativeSelection: { generation: 10, count: 1, containsGenerated: false },
       coordinatePointConversionTargetIds: ["webview-target"],
       selectedElementSources: []
     });
@@ -14820,12 +14836,17 @@ describe("VS Code production document lifecycle", () => {
   ] as const)("fails closed for %s Canvas Source ownership", (_label, selectedElementSources) => {
     expect(coordinatePointConversionCanvasTargetsFor({
       ...canvasObservationSnapshotFor(1),
+      selectedElementIds: ["webview-target"],
+      nativeSelection: { generation: 10, count: 1, containsGenerated: false },
       coordinatePointConversionTargetIds: ["webview-target"],
       selectedElementSources
     })).toEqual([]);
   });
 
-  it("hands off Canvas-origin native QuickPick to Canvas with Canvas runtime target IDs", async () => {
+  it.each([
+    ["nuinuiCAD.convertPointToXYOffset", "xy"],
+    ["nuinuiCAD.convertPointToAngleDistanceOffset", "angle-distance"]
+  ] as const)("hands off Canvas conversion with exact runtime selection and refuses late writes for %s", async (command, mode) => {
     const source = [
       "nui 1",
       "point Base = coordinate(x: 0, y: 0)",
@@ -14835,37 +14856,87 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
+    const hostReceive = rawMessageHandlerFor(panel);
     await messageHandlerFor(panel)({ type: "webviewReady" });
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
     const extensionHostTargetId = elementIdFor(document, "Target");
     const canvasTargetId = "webview-target";
-    await publishCanvasObservation(panel, {
+    const observation = {
       ...canvasObservationSnapshotFor(document.version),
+      selectedElementIds: [canvasTargetId],
       coordinatePointConversionTargetIds: [canvasTargetId],
       selectedElementSources: [{
         runtimeElementId: canvasTargetId,
         sourceStatementIndex: 2,
         elementType: "point"
       }]
+    };
+    const publish = (generation: number, mixed = false) => hostReceive({
+      type: "canvasObservationPublication",
+      snapshot: {
+        ...observation,
+        nativeSelection: { generation, count: mixed ? 2 : 1, containsGenerated: mixed }
+      }
     });
+    await publish(10);
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) =>
       items.find((item) => item.kind === "canvas")
     );
 
-    commandHandlerFor("nuinuiCAD.convertPointToXYOffset")?.();
+    commandHandlerFor(command)?.();
 
     await vi.waitFor(() => expect(mocks.showQuickPick).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "coordinatePointConversionStart",
-      mode: "xy",
+      mode,
       origin: "canvas",
       canvasBasePick: true,
+      selectionGeneration: 10,
       targetIds: [canvasTargetId]
     })));
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({
       type: "coordinatePointConversionStart",
       origin: "canvas",
       targetIds: [extensionHostTargetId]
+    }));
+
+    const starts = () => panel.webview.postMessage.mock.calls.flatMap(([message]) =>
+      message.type === "coordinatePointConversionStart" ? [message] : []);
+    const held = starts().at(-1)!;
+    await publish(11, true);
+    await publish(12);
+    const committedSource = source.replace("coordinate(x: 10, y: 5)", mode === "xy"
+      ? "offset(from: Base, dx: 10, dy: 5)"
+      : "polar(from: Base, angle: 26.565051177078, distance: 11.180339887499)");
+    const send = (requestId: number, operationId: number) => hostReceive({
+      type: "canvasCommit", sourceText: committedSource, expectedDocumentVersion: 1,
+      mutationKind: "reset", operationId, coordinatePointConversionRequestId: requestId
+    });
+    await send(held.requestId, 71);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(document.getText()).toBe(source);
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "canvasCommitResult", operationId: 71, status: "rejected"
+    }));
+
+    await hostReceive({
+      type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId: panel.incarnationId
+    });
+    await publish(13);
+    commandHandlerFor(command)?.();
+    await vi.waitFor(() => expect(starts().at(-1)).toMatchObject({ selectionGeneration: 13 }));
+    editor.edit.mockImplementationOnce(async (callback: (builder: typeof editor.editBuilder) => void) => {
+      callback(editor.editBuilder);
+      document.version = 2;
+      document.setSourceText(committedSource);
+      emitDocumentChange(document);
+      return true;
+    });
+    await send(starts().at(-1)!.requestId, 72);
+    expect(editor.edit).toHaveBeenCalledOnce();
+    expect(document.getText()).toBe(committedSource);
+    expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: "canvasCommitResult", operationId: 72, status: "accepted", documentVersion: 2
     }));
   });
 
@@ -15126,6 +15197,8 @@ describe("VS Code production document lifecycle", () => {
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
     await publishCanvasObservation(panel, {
       ...canvasObservationSnapshotFor(document.version),
+      selectedElementIds: ["canvas-last", "canvas-skipped", "canvas-first"],
+      nativeSelection: { generation: 10, count: 3, containsGenerated: false },
       coordinatePointConversionTargetIds: ["canvas-last", "canvas-skipped", "canvas-first"],
       selectedElementSources: [
         { runtimeElementId: "canvas-first", sourceStatementIndex: 2, elementType: "point" },
@@ -15144,6 +15217,7 @@ describe("VS Code production document lifecycle", () => {
       type: "coordinatePointConversionStart",
       origin: "canvas",
       canvasBasePick: true,
+      selectionGeneration: 10,
       targetIds: ["canvas-last", "canvas-skipped", "canvas-first"]
     })));
     const startRequest = panel.webview.postMessage.mock.calls
@@ -15198,6 +15272,8 @@ describe("VS Code production document lifecycle", () => {
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
     await publishCanvasObservation(panel, {
       ...canvasObservationSnapshotFor(document.version),
+      selectedElementIds: ["canvas-target-a", "canvas-target-b"],
+      nativeSelection: { generation: 10, count: 2, containsGenerated: false },
       coordinatePointConversionTargetIds: ["canvas-target-a", "canvas-target-b"],
       selectedElementSources: [
         { runtimeElementId: "canvas-target-a", sourceStatementIndex: 2, elementType: "point" },
@@ -15215,6 +15291,7 @@ describe("VS Code production document lifecycle", () => {
       type: "coordinatePointConversionStart",
       origin: "canvas",
       canvasBasePick: true,
+      selectionGeneration: 10,
       targetIds: ["canvas-target-a", "canvas-target-b"]
     })));
     const startRequest = panel.webview.postMessage.mock.calls
@@ -15287,6 +15364,8 @@ describe("VS Code production document lifecycle", () => {
     await messageHandlerFor(panel)({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
     await publishCanvasObservation(panel, {
       ...canvasObservationSnapshotFor(document.version),
+      selectedElementIds: ["canvas-target"],
+      nativeSelection: { generation: 10, count: 1, containsGenerated: false },
       coordinatePointConversionTargetIds: ["canvas-target"],
       selectedElementSources: [{ runtimeElementId: "canvas-target", sourceStatementIndex: 2, elementType: "point" }]
     });

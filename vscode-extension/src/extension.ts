@@ -98,6 +98,7 @@ import {
 import {
   registerVscodeCoordinatePointConversionFeature,
   coordinatePointConversionCanvasTargetsFor,
+  coordinatePointConversionCanvasSelectionGenerationFor,
   type CoordinatePointConversionCanvasEndpoint,
   type VscodeCoordinatePointConversionFeature
 } from "./coordinatePointConversionCommandFeature";
@@ -5093,32 +5094,35 @@ export const activate = (
     },
     activeCanvasEndpoint: (): CoordinatePointConversionCanvasEndpoint | null => {
       const session = canvasSessionForCommand();
-      if (!session || !session.webviewReady || !isOpenDocument(session.document) ||
+      // Keep the active Canvas route even during an observation gap. A
+      // proofless Canvas invocation must not fall back to the Source caret.
+      if (!session || !isOpenDocument(session.document) ||
           sessions.get(session.documentUri, "canvas") !== session) return null;
       const captured = ordinaryDefinitionObservation(session);
-      const selection = captured?.nativeSelection;
+      const generation = coordinatePointConversionCanvasSelectionGenerationFor(captured);
+      const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+      const isAuthoritativeReady = () =>
+        sessions.get(session.documentUri, "canvas") === session &&
+        isOpenDocument(session.document) && session.webviewReady &&
+        session.authoritativeDocumentVersion === session.document.version &&
+        canvasHistoryHandoffSession === null && session.inFlightCanvasHistory === null;
       return {
         document: session.document,
-        selectionGeneration: selection?.generation,
-        canvasSelectionIsCurrent: captured && selection ? () => {
+        selectionGeneration: generation,
+        canvasSelectionIsCurrent: () => {
           const current = ordinaryDefinitionObservation(session);
-          return !selection.containsGenerated && !selection.containsReadOnlyOrdinary && current?.nativeSelection?.generation === selection.generation &&
-            !current.nativeSelection.containsGenerated && !current.nativeSelection.containsReadOnlyOrdinary &&
+          return Boolean(isAuthoritativeReady() && incarnationId &&
+            surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
+            captured && generation !== undefined && current &&
+            coordinatePointConversionCanvasSelectionGenerationFor(current) === generation &&
             current.documentVersion === captured.documentVersion &&
+            current.documentVersion === session.document.version &&
             current.compiledDocumentRevision === captured.compiledDocumentRevision &&
-            current.evaluationRequestRevision === captured.evaluationRequestRevision;
-        } : undefined,
+            current.evaluationRequestRevision === captured.evaluationRequestRevision);
+        },
         panel: session.panel,
-        isAuthoritativeReady: () =>
-          sessions.get(session.documentUri, "canvas") === session &&
-          session.webviewReady &&
-          session.authoritativeDocumentVersion === session.document.version &&
-          session.inFlightCanvasHistory === null,
-        targetSources: () => {
-          const observation = vscodeObservationState.cachedSnapshot();
-          const document = observation.documents.find((candidate) => candidate.documentUri === session.documentUri);
-          return coordinatePointConversionCanvasTargetsFor(document?.canvas);
-        }
+        isAuthoritativeReady,
+        targetSources: () => coordinatePointConversionCanvasTargetsFor(captured)
       };
     },
     applySourceLineSplices,

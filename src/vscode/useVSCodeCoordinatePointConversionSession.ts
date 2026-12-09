@@ -129,8 +129,9 @@ export const useVSCodeCoordinatePointConversionSession = ({
   const activeSourceAdmission = useRef<SourceCanvasAdmission | null>(null);
   const activeCanvasGeneration = useRef<number | undefined>(undefined);
   const canvasSelectionIsCurrent = useCallback((generation?: number) =>
-    !canvasSelectionContainsReadOnly(useCadUiStore.getState()) &&
-    (generation === undefined || currentSelectionGeneration?.() === generation),
+    generation !== undefined && Number.isSafeInteger(generation) && generation >= 0 &&
+    currentSelectionGeneration?.() === generation &&
+    !canvasSelectionContainsReadOnly(useCadUiStore.getState()),
   [currentSelectionGeneration]);
   const latestStartId = useRef(0);
   const latestStartedAckId = useRef(0);
@@ -340,6 +341,10 @@ export const useVSCodeCoordinatePointConversionSession = ({
       if (message.type === "coordinatePointConversionStart") {
         if (!Number.isSafeInteger(message.requestId) || message.requestId < 1 ||
             (message.origin === "source" && message.requestId <= Math.max(latestStartId.current, latestCancelledSourceId.current))) return;
+        if (message.origin === "canvas" && !canvasSelectionIsCurrent(message.selectionGeneration)) {
+          postRejected(message, emptyReason("Canvasの現在の選択を確認できないため、変換を開始できません。"));
+          return;
+        }
         latestStartId.current = Math.max(latestStartId.current, message.requestId);
         pendingSourceAdmission.current = null;
         pendingStartRef.current = message;
@@ -370,7 +375,7 @@ export const useVSCodeCoordinatePointConversionSession = ({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [api, currentAuthorityFor, currentContextFor, invalidate, replaceSession, tryStart]);
+  }, [api, canvasSelectionIsCurrent, currentAuthorityFor, currentContextFor, invalidate, postRejected, replaceSession, tryStart]);
 
   const setQuery = useCallback((query: string) => {
     const current = sessionRef.current;
@@ -472,6 +477,10 @@ export const useVSCodeCoordinatePointConversionSession = ({
         skippedTargetCount: applied.plan.skippedTargetCount
       });
       replaceSession(null);
+      return false;
+    }
+    if (currentSession.origin === "canvas" && !canvasSelectionIsCurrent(activeCanvasGeneration.current)) {
+      invalidate(undefined);
       return false;
     }
     const committed = useCadDocumentStore.getState().commitLineSplices(applied.plan.splices);
