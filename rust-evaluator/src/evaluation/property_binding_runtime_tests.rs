@@ -817,3 +817,76 @@ fn evaluate_document_accepts_a_schema_driven_property_key_and_fails_closed_at_ru
     assert!(geometry(&payload, "off").is_none());
     assert!(payload.errors.iter().any(|error| error.element_id == "off"));
 }
+
+#[test]
+fn ordered_enabled_is_resolved_at_the_authored_drawable_consumer() {
+    let mut shown = point("shown", 5.0, 7.0);
+    shown["enabled"] = json!(false);
+    let hidden = point("hidden", 5.0, 7.0);
+    let disabled = json!({
+        "id": "disabled", "name": "disabled", "type": "line",
+        "enabled": true, "visible": true,
+        "startPoint": {"mode": "reference", "pointId": "missing-start"},
+        "endPoint": {"mode": "reference", "pointId": "missing-end"}
+    });
+    let mut doc = input(
+        vec![shown, hidden, disabled],
+        None,
+        Some(json!([
+            property_binding("shown", "enabled", "binding:on", json!({"kind": "boolean"})),
+            property_binding(
+                "hidden",
+                "enabled",
+                "binding:on",
+                json!({"kind": "boolean"})
+            ),
+            property_binding(
+                "hidden",
+                "visible",
+                "binding:off",
+                json!({"kind": "boolean"})
+            ),
+            property_binding(
+                "disabled",
+                "enabled",
+                "binding:off",
+                json!({"kind": "boolean"})
+            )
+        ])),
+    );
+    let version = |name: &str, source_order: usize, value: bool| {
+        json!({
+            "versionId": format!("version:{name}"), "statementId": format!("version:{name}"),
+            "kind": "declare", "bindingId": format!("binding:{name}"),
+            "bindingKind": "const", "declaredType": {"kind": "boolean"},
+            "sourceOrder": source_order, "scopeId": "root",
+            "control": {"scopeId": "root", "ownerChain": [], "kind": "linear"},
+            "initialState": {"kind": "uncomputed"},
+            "initializer": boolean_literal(value)
+        })
+    };
+    doc.binding_versions = Some(json!({
+        "versions": [version("on", 0, true), version("off", 1, false)],
+        "elementSourceOrders": [
+            {"elementId": "shown", "sourceOrder": 2},
+            {"elementId": "hidden", "sourceOrder": 3},
+            {"elementId": "disabled", "sourceOrder": 4}
+        ]
+    }));
+    let result = evaluate_document_input(doc);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(
+        geometry(&result, "shown").and_then(|p| p.get("x")),
+        Some(&json!(5.0))
+    );
+    assert_eq!(
+        geometry(&result, "hidden").and_then(|p| p.get("y")),
+        Some(&json!(7.0))
+    );
+    assert!(geometry(&result, "disabled").is_none());
+    assert_eq!(
+        result.effective_enabled_element_ids,
+        vec!["shown", "hidden"]
+    );
+    assert_eq!(result.effective_visible_element_ids, vec!["shown"]);
+}
