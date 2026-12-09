@@ -1,3 +1,5 @@
+import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
+import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { scanScalarLiteral } from "../scalars/literalScanner";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { transformationElementType } from "./transformationRecipes";
@@ -572,8 +574,61 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
   return null;
 };
 
-/** Classifies one logical statement (or physical line when projection is
- * unavailable). Existing parser/scanner owners supply tolerant editing spans. */
+/** Classify a coordinate component only inside a caller-proven point slot. */
+export const pointOffsetNumericCompletionAt = (
+  code: string, pos: number, span: DslSpan
+): Extract<DslCompletionContext, { kind: "typedInitializer" }> | null => {
+  if (!isPointOffsetPairCandidateSource(code.slice(span.start, span.end))) return null;
+  const parse = (source: string, range: DslSpan) => {
+    let node = parseScalarExpression(source, range, { allowPointOffsetPair: true, allowOpaqueNamedCalls: true }).ast;
+    while (node?.kind === "group") node = node.expression;
+    return node?.kind === "pointOffset" ? node : null;
+  };
+  let node = parse(code, span);
+  if (!node) {
+    // Complete only the delimiters of the live value for classification.
+    // The compiler still parses the untouched, possibly unfinished Source.
+    const { unmatchedOpeners, unmatchedClosers } = scanDslNesting(code, span);
+    if (unmatchedClosers.length || !unmatchedOpeners.length) return null;
+    const suffix = [...unmatchedOpeners].reverse().map(opener => opener.delimiter === "(" ? ")" : "]").join("");
+    node = parse(code.slice(0, span.end) + suffix, { ...span, end: span.end + suffix.length });
+  }
+  const active = node && [node.dx.span, node.dy.span].find(component => pos >= component.start && pos <= component.end && component.end <= span.end);
+  if (!active) return null;
+  const declaredType = { kind: "number" } as const;
+  const positionContext = scalarExpressionCompletionContextAt(code, pos, active, declaredType);
+  if (!positionContext) return null;
+  // The shared scalar classifier describes the prefix at the caret. Here the
+  // point pair gives us an exact token boundary, so don't leave a suffix behind.
+  const fullReference = positionContext.kind === "operand" && positionContext.from < pos
+    ? tokenizeScalarExpression(code, active).tokens.find(token => token.kind === "reference" &&
+        token.nameSpan.start === positionContext.from && token.nameSpan.end > pos)
+    : undefined;
+  const to = fullReference?.kind === "reference" ? fullReference.nameSpan.end : positionContext.to;
+  return { kind: "typedInitializer", from: positionContext.from, to, declaredType, positionContext };
+};
+
+const pointOffsetComponentCompletionAt = (code: string, pos: number): DslCompletionContext => {
+  if (!isPointOffsetPairCandidateSource(code)) return null;
+  const declaration = geometryValueInitializerCompletionContextAt(code, pos);
+  let span: DslSpan | null = declaration?.declaredType === "point"
+    ? { start: declaration.from, end: declaration.to } : null;
+  if (!span) {
+    const statement = dslLineElementStatement(code);
+    const elementType = statement ? dslStatementElementType(statement) : null;
+    if (!elementType) return null;
+    const metadata = dslCompletionMetadataForType(elementType);
+    const slot = dslLineLabeledValueSpans(code).find(candidate =>
+      pos >= candidate.start && pos <= candidate.end &&
+      metadata.parameters.some(parameter => parameter.source === candidate.source &&
+        parameter.key === candidate.key && parameter.definition.kind === "reference"));
+    if (!slot) return null;
+    span = { start: slot.start, end: slot.end };
+  }
+  return pointOffsetNumericCompletionAt(code, pos, span);
+};
+
+/** Classifies one logical statement (or physical line when projection is unavailable). */
 export const dslCompletionContextAt = (
   lineText: string,
   pos: number,
@@ -599,6 +654,8 @@ export const dslCompletionContextAt = (
     if (hole) numericOptions = numericOptionsInTemplateHole(code, hole, pos);
   }
   if (numericOptions) return { kind: "numericLiteralOption", ...numericOptions };
+  const offsetComponent = pointOffsetComponentCompletionAt(code, pos);
+  if (offsetComponent) return offsetComponent;
   const layer = layerReferenceContextAt(code, pos);
   if (layer) return layer;
   if (/^(extract|transformCopy)\b/.test(code.trimStart())) {

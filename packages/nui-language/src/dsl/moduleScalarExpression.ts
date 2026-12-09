@@ -266,6 +266,7 @@ const resolveAndTypecheck = ({
     collectionMatchBinders: ReadonlyMap<string, ModuleCollectionMatchBinder> = new Map()
   ): ScalarExpressionAst => {
     switch (node.kind) {
+      case "pointOffset": // Geometry-only parser output is rejected by scalar type checking.
       case "numberLiteral":
       case "stringLiteral":
       case "booleanLiteral":

@@ -1835,7 +1835,21 @@ non-intersections, invalid indexes, and out-of-range indexes fail through the
 occurrence-owned geometry-value diagnostic channel. Pure intersection values do
 not allocate a drawable identity. Point
 `offset(from: ..., dx: ..., dy: ...)` is an implemented pure `point`
-initializer using the drawable point-offset semantics and defaults. Point
+initializer using the drawable point-offset semantics and defaults.
+The point offset expressions `P + (dx, dy)` and `P - (dx, dy)` read the
+resolved point `P` and respectively add or subtract the two numeric
+components in millimetres. The result is an immutable, identity-free point
+value; it does not declare a drawable. Either component can be a numeric
+expression, evaluated with the usual precedence and lexical visibility.
+The point operand can be a drawable, a point-valued reference, a selected
+collection member, or a resolved generated occurrence. The addition and
+subtraction forms are equivalent to `offset(from: P, dx: dx, dy: dy)` and
+`offset(from: P, dx: -(dx), dy: -(dy))`. Unavailable inputs and non-finite
+results follow the existing point offset diagnostics; no zero coordinate
+is substituted. The pair syntax is specific to this operator: it does not
+add an ordinary tuple, point–point arithmetic, or a scalar conversion.
+Point offsets can initialize a `const ...: point` and supply a point input,
+including a label anchor or a Module point argument. Point
 `polar(from: ..., angle: ..., distance: ...)` is an implemented identity-free
 pure `point` initializer using the drawable point-polar geometry and defaults
 of `angle: 0` and `distance: 0`. Line

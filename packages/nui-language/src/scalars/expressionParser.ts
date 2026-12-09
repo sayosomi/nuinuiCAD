@@ -73,6 +73,9 @@ export const isScalarExpressionCandidateSource = (source: string): boolean => {
     .some((token) => token.kind === "operator");
 };
 
+/** Cheap admission for the geometry-value parser; the tokenizer owns syntax. */
+export const isPointOffsetPairCandidateSource = (source: string): boolean => /[+-]\s*\(/u.test(source);
+
 /** Syntax-only guard for consumers that still own legacy named-call syntax. */
 export const containsScalarNamedCall = (
   ast: ScalarExpressionAst,
@@ -159,6 +162,7 @@ interface OperatorMatch {
 
 export type ScalarExpressionParserOptions = {
   readonly allowOpaqueNamedCalls?: boolean;
+  readonly allowPointOffsetPair?: boolean;
 };
 
 class Parser {
@@ -189,6 +193,11 @@ class Parser {
       if (!match) return left;
 
       this.consume();
+      if (this.options.allowPointOffsetPair && (match.operator === "+" || match.operator === "-") &&
+          this.hasPointOffsetPair()) {
+        left = this.parsePointOffsetPair(left, match.operator);
+        continue;
+      }
       const right = this.parseTier(tierIndex + 1);
       left = {
         kind: "binary",
@@ -209,6 +218,44 @@ class Parser {
         }
         return left;
       }
+    }
+  }
+
+  /** The comma belongs to this pair, not a nested call, collection or branch. */
+  private hasPointOffsetPair(): boolean {
+    if (this.peek()?.kind !== "leftParen") return false;
+    let depth = 0;
+    for (let offset = 1; ; offset++) {
+      const token = this.peek(offset);
+      if (!token) return false;
+      if (token.kind === "comma" && depth === 0) return true;
+      if (token.kind === "leftParen" || token.kind === "leftBracket" || token.kind === "leftBrace") depth += 1;
+      if (token.kind === "rightParen" || token.kind === "rightBracket" || token.kind === "rightBrace") {
+        if (depth === 0) return false;
+        depth -= 1;
+      }
+    }
+  }
+
+  private parsePointOffsetPair(from: ScalarExpressionAst, operator: "+" | "-"): ScalarExpressionAst {
+    const opening = this.consume();
+    this.enterNesting(tokenSpan(opening));
+    try {
+      const dx = this.parseTier(0);
+      const comma = this.peek();
+      if (comma?.kind !== "comma") {
+        return fail("unexpected-token", comma ? tokenSpan(comma) : tokenSpan(opening), "座標オフセットには dx と dy が必要です。");
+      }
+      this.consume();
+      const dy = this.parseTier(0);
+      const closing = this.peek();
+      if (closing?.kind !== "rightParen") {
+        return fail("unterminated-group", closing ? tokenSpan(closing) : tokenSpan(opening), "座標オフセットの閉じ括弧 ')' が必要です。");
+      }
+      this.consume();
+      return { kind: "pointOffset", operator, from, dx, dy, span: { start: from.span.start, end: tokenSpan(closing).end } };
+    } finally {
+      this.depth -= 1;
     }
   }
 

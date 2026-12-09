@@ -1,3 +1,4 @@
+import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { transformCopyDeclarationArguments } from "./dslExtractParser";
@@ -7,6 +8,7 @@ import { argumentCompletionCandidates, constructionCompletionCandidates, pureGeo
 import {
   dslCompletionContextAt,
   dslGeometryReferenceKindForParameter,
+  pointOffsetNumericCompletionAt,
   type DslCompletionContext,
   type DslGeometryReferenceKind
 } from "./dslCompletionContext";
@@ -1797,7 +1799,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const classifiedContext = useAuthoringContext && authoring
     ? dslCompletionContextAt(input.lineText, input.localPosition)
     : strictContext ?? dslCompletionContextAt(input.lineText, input.localPosition, startsInBlockComment);
-  const context = classifiedContext?.kind === "argument" && useAuthoringContext && authoring
+  let context = classifiedContext?.kind === "argument" && useAuthoringContext && authoring
     ? {
         ...classifiedContext,
         usedArgumentNames: new Set([
@@ -1814,6 +1816,23 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   const statementIndex = strictStatementIndex >= 0
     ? strictStatementIndex
     : statementIndexForAuthoring(compiled, authoring ?? undefined, exact);
+  if (compiled && exact && (context.kind === "moduleArgumentValue" || context.kind === "moduleQualifiedMember") &&
+      context.argumentIndex !== undefined) {
+    const { lineText, localPosition } = input;
+    const nesting = scanDslNesting(lineText);
+    const open = [...nesting.topLevelPositions].find(index => index < localPosition && lineText[index] === "(" &&
+      (nesting.matchedDelimiters.find(pair => pair.open.index === index)?.close.index ?? lineText.length) >= localPosition);
+    if (open !== undefined) {
+      const end = nesting.matchedDelimiters.find(pair => pair.open.index === open)?.close.index ?? lineText.length;
+      const argument = scanCallArgs(lineText, { start: open + 1, end }).args[context.argumentIndex];
+      if (argument?.key) {
+        const parameters = currentModuleDefinitionParametersAt(compiled, input, statementIndex, exact);
+        if (parameters?.find(parameter => parameter.name === argument.key)?.type?.kind === "point") {
+          context = pointOffsetNumericCompletionAt(lineText, localPosition, argument.valueSpan) ?? context;
+        }
+      }
+    }
+  }
   let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery);
 
   // Module scalar references are intentionally additive to ordinary scalar

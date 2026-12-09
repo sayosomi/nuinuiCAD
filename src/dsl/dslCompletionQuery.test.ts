@@ -38,6 +38,47 @@ const queryIncomplete = (source: string, position = source.length) => queryDslCo
 });
 
 describe("queryDslCompletion", () => {
+  it("#1653 completes numeric members inside authored offset components", () => {
+    const head = "nui 1\npoint Origin = coordinate(x: 0, y: 0)\nconst Shift: number = 5\n";
+    for (const line of [
+      "const P: point = Origin + (Shi, -10)",
+      'text Label = label(text: "x", anchor: Origin - (1, Shi), size: 3)'
+    ]) {
+      const source = head + line;
+      const result = exactQuery(source, line.includes("Shi,") ? "Shi," : "Shi)", 3);
+      expect(labels(result)).toContain("Shift");
+    }
+  });
+
+  it.each([
+    ["point", "Origin + (Shi, 2))", true],
+    ["point", "Origin + (1, Shi))", true],
+    ["number", "Origin + (Shi, 2))", false]
+  ] as const)("#1653 uses the Module slot type for offset completion (%s: %s)", (type, value, offersShift) => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "const Shift: number = 5",
+      `module M(Input: ${type}) {\n  export point O = coordinate(x: 1, y: 2)\n}`,
+      `instance Use = M(Input: ${value}`
+    ].join("\n");
+    const start = source.lastIndexOf("Shi");
+    const position = start + 2;
+    const sourceRevision = 7;
+    const result = queryDslCompletion({
+      source: { normalizedSource: source, sourceRevision },
+      position,
+      semantic: { sourceRevision, compiled: compileWithIds(source, sourceRevision) }
+    });
+    if (offersShift) {
+      expect(labels(result)).toContain("Shift");
+      expect(labels(result)).not.toContain("Origin");
+      expect(result?.replacementRange).toEqual({ from: start, to: start + 3 });
+    } else {
+      expect(result?.category).not.toBe("typedInitializer");
+    }
+  });
+
   it("#1831 completes the partial option key in an unfinished template at end of input", () => {
     const source = 'nui 1\ntext T = label(text: "${5(m';
     const completion = queryIncomplete(source);

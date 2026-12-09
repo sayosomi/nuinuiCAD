@@ -37,7 +37,7 @@ import { moduleCallEdges, moduleRecursionCycles } from "./moduleCallGraph";
 import { analyzeModuleBody } from "./moduleBodySemantic";
 import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { parseScalarExpression } from "../scalars/expressionParser";
+import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { validateChoiceMatchExhaustiveness, validateOptionalMatchExhaustiveness } from "../scalars/expressionTypecheck";
@@ -584,6 +584,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const definitionStates: DefinitionState[] = [];
   const stateByIndex = new Map<number, DefinitionState>();
   const geometryValuesByStatementIndex = new Map<number, ModuleGeometryValueSemantic>();
+  const inlinePointOffsetValues = new Map<StatementIdentity, ModuleGeometryValueSemantic>();
   const geometryCarryNextValues: ModuleGeometryValueSemantic[] = [];
   const instances: ModuleInstanceSemantic[] = [];
   const definitions = statements
@@ -2299,6 +2300,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       typeMismatchRelatedSources?: readonly DiagnosticRelatedSource[];
       expectedValueType?: DslValueType;
       requireOptional?: boolean;
+      allowPointOffset?: boolean;
     } = {}
   ): ModuleGeometryReferenceSemantic => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
@@ -2336,6 +2338,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       valueType?: DslValueType
     ) => geometryReference(rawValue, semanticSpan, expected === "point" ? "point" : "line", target, resolution, coordinate, referenceRole, referenceNameSpan, valueType);
     if (!trimmed) return semantic(null, "undefined");
+    if (options.allowPointOffset && expectedDiagnosticType === "point") {
+      const value = inlinePointOffsetFor(statementIndex, ownerIndex, trimmed, semanticSpan);
+      if (value) {
+        return semantic({
+          kind: "geometryValue",
+          statementId: value.statementId,
+          statementIndex,
+          declaredInterfaceType: "point",
+          backingTarget: null,
+          ownerModuleDefinitionStatementIndex: ownerIndex,
+          ownerModuleDefinitionStatementId: value.ownerModuleDefinitionStatementId
+        }, "resolved", null, role, { kind: "point" });
+      }
+    }
     if (trimmed === "none") {
       const expectedRequiredValueType = dslRequiredValueTypeOf(options.expectedValueType);
       if (
@@ -3469,6 +3485,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "point",
             {
               expectedInterfaceType: "point",
+              allowPointOffset: true,
               allowCoordinate: true,
               role: "pointReference",
               scalarResolver: options.scalarResolver,
@@ -3536,6 +3553,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "point",
             {
               expectedInterfaceType: "point",
+              allowPointOffset: true,
               allowCoordinate: false,
               role: "pointReference",
               scalarResolver: options.scalarResolver,
@@ -3567,6 +3585,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "point",
             {
               expectedInterfaceType: "point",
+              allowPointOffset: true,
               allowCoordinate: true,
               role: "pointReference",
               scalarResolver: options.scalarResolver,
@@ -3584,6 +3603,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "point",
             {
               expectedInterfaceType: "point",
+              allowPointOffset: true,
               allowCoordinate: true,
               role: "pointReference",
               scalarResolver: options.scalarResolver,
@@ -4061,6 +4081,39 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           span: node.span,
           reference: resolveReference(raw, node.span, { expectedValueType, requireOptional })
         };
+      case "group":
+        return parseGeometryValueExpression({
+          statementIndex, ownerIndex, source, node: node.expression, expectedInterfaceType,
+          expectedValueType, requireOptional, analyzeScalar, resolveReference, parseConstruction, addDiagnostic
+        });
+      case "pointOffset": {
+        if (expectedInterfaceType !== "point" || requireOptional) {
+          addDiagnostic(issue("module-geometry-type-mismatch", node.span, "座標オフセットの結果は point です。", {
+            presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: "point" } }
+          }));
+          return null;
+        }
+        let fromNode = node.from;
+        while (fromNode.kind === "group") fromNode = fromNode.expression;
+        if (fromNode.kind !== "reference" && fromNode.kind !== "geometryProperty" && fromNode.kind !== "collectionIndex") {
+          addDiagnostic(issue("geometry-value-reference-required", fromNode.span, "座標オフセットの左辺には point 値への参照が必要です。", {
+            presentation: { key: "diagnostic.geometry-value-reference-required" }
+          }));
+          return null;
+        }
+        const from = resolveReference(source.slice(fromNode.span.start, fromNode.span.end), fromNode.span, {
+          expectedValueType: { kind: "point" }, requireOptional: false
+        });
+        const component = (entry: ScalarExpressionAst): ModuleScalarExpressionSemantic | null => {
+          const semantic = analyzeScalar(source.slice(entry.span.start, entry.span.end), entry.span, { kind: "number" });
+          if (!semantic || node.operator === "+") return semantic;
+          return { ...semantic, ast: { kind: "unary", operator: "-", span: semantic.ast.span, operand: semantic.ast } };
+        };
+        return {
+          kind: "construction", span: node.span, valueType: { kind: "point" },
+          construction: { kind: "offsetPoint", span: node.span, from, dx: component(node.dx), dy: component(node.dy) }
+        };
+      }
       case "noneLiteral":
         if (!isDslOptionalValueType(expectedValueType)) {
           addDiagnostic(issue(
@@ -4224,9 +4277,54 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   };
 
+  function inlinePointOffsetFor(
+    statementIndex: number,
+    ownerIndex: number | null,
+    raw: string,
+    span: DslSpan
+  ): ModuleGeometryValueSemantic | null {
+    if (!isPointOffsetPairCandidateSource(raw)) return null;
+    const source = input.logicalTextByStatementIndex?.get(statementIndex) ?? (`${" ".repeat(span.start)}${raw}`);
+    let expression = parseScalarExpression(source, span, { allowPointOffsetPair: true, allowOpaqueNamedCalls: true }).ast;
+    while (expression?.kind === "group") expression = expression.expression;
+    if (expression?.kind !== "pointOffset") return null;
+    const statementId = `${statementIdAt(stableStatementIdByIndex, statementIndex)}:inline-point-offset:${span.start}`;
+    const cached = inlinePointOffsetValues.get(statementId);
+    if (cached) return cached;
+    const semantic = parseGeometryValueExpression({
+      statementIndex, ownerIndex, source, node: expression, expectedInterfaceType: "point",
+      expectedValueType: { kind: "point" },
+      analyzeScalar: (rawValue, valueSpan, expectedType) => analyzeExpression(
+        statementIndex, ownerIndex, rawValue, valueSpan, expectedType,
+        reference => ownerIndex === null
+          ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
+          : resolveBodyScalar(statementIndex, ownerIndex, reference),
+        ownerIndex === null ? undefined : reference => resolveBodyBareScalar(statementIndex, ownerIndex, reference),
+        reference => resolveGeometryProperty(statementIndex, ownerIndex, reference)
+      ),
+      resolveReference: (rawValue, valueSpan, options) => resolveGeometry(statementIndex, ownerIndex, rawValue, valueSpan, "point", {
+        expectedInterfaceType: "point", expectedValueType: options?.expectedValueType, role: "pointReference"
+      }),
+      parseConstruction: (rawValue, valueSpan, type) => parseGeometryValueConstruction(statementIndex, ownerIndex, rawValue, valueSpan, type),
+      addDiagnostic: diagnostic => addLocal(statementIndex, diagnostic)
+    });
+    if (semantic?.kind !== "construction") return null;
+    const value: ModuleGeometryValueSemantic = {
+      statementId, statementIndex, name: "(point offset)", declaredInterfaceType: "point",
+      declaredValueType: { kind: "point" }, inlinePointOffset: true,
+      ownerModuleDefinitionStatementId: ownerIndex === null ? null : statementIdAt(stableStatementIdByIndex, ownerIndex),
+      ownerModuleDefinitionStatementIndex: ownerIndex, exported: false, initializer: null,
+      construction: semantic.construction, valueExpression: null, backingTarget: null
+    };
+    inlinePointOffsetValues.set(statementId, value);
+    return value;
+  }
+
   const geometryValueExpressionHasConstruction = (node: ScalarExpressionAst): boolean => {
     switch (node.kind) {
+      case "pointOffset":
       case "call": return true;
+      case "group": return geometryValueExpressionHasConstruction(node.expression);
       case "valueIf": return geometryValueExpressionHasConstruction(node.thenBranch) || (node.elseBranch ? geometryValueExpressionHasConstruction(node.elseBranch) : false);
       case "valueMatch": return node.arms.some((arm) => geometryValueExpressionHasConstruction(arm.expression));
       default: return false;
@@ -6549,16 +6647,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (initializerSpan) {
       const logicalSource = input.logicalTextByStatementIndex?.get(statementIndex) ?? statement.initializer;
       const initializerText = logicalSource.slice(initializerSpan.start, initializerSpan.end).trim();
-      const dynamicCandidate = /^(?:if\s*\(|match\b)/.test(initializerText) || initializerText.includes("??") || initializerText === "none";
+      const offsetCandidate = geometryInterfaceType === "point" && isPointOffsetPairCandidateSource(initializerText);
+      const dynamicCandidate = /^(?:if\s*\(|match\b)/.test(initializerText) || initializerText.includes("??") || initializerText === "none" || offsetCandidate;
       const parsedExpression = dynamicCandidate
-        ? parseScalarExpression(logicalSource, initializerSpan, { allowOpaqueNamedCalls: true })
+        ? parseScalarExpression(logicalSource, initializerSpan, { allowOpaqueNamedCalls: true, allowPointOffsetPair: offsetCandidate })
         : { ast: null, diagnostics: [] };
       if (dynamicCandidate) {
         for (const diagnostic of parsedExpression.diagnostics) {
           addLocal(statementIndex, issue(diagnostic.code, diagnostic.span, diagnostic.message));
         }
       }
-      const dynamicExpression = parsedExpression.ast?.kind === "valueIf" || parsedExpression.ast?.kind === "valueMatch" || parsedExpression.ast?.kind === "binary" || parsedExpression.ast?.kind === "noneLiteral"
+      const dynamicExpression = parsedExpression.ast?.kind === "valueIf" || parsedExpression.ast?.kind === "valueMatch" || parsedExpression.ast?.kind === "binary" || parsedExpression.ast?.kind === "noneLiteral" || parsedExpression.ast?.kind === "pointOffset" || offsetCandidate && parsedExpression.ast?.kind === "group"
         ? parsedExpression.ast
         : null;
       const isConstruction = /^[A-Za-z_][A-Za-z0-9_]*\s*\(/.test(statement.initializer.trim());
@@ -7072,6 +7171,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         if (instanceLookup.kind === "resolved") return instanceLookup.declaration.kind === "moduleInstance" ? "module" : "ordinary";
         return "skip";
       };
+      if (parameter.kind === "reference" && (expectedInterfaceType === "point" || expectedInterfaceType === undefined) &&
+          isPointOffsetPairCandidateSource(raw)) {
+        const reference = resolveGeometry(statementIndex, null, raw, valueSpan, "point", {
+          expectedInterfaceType: "point", expectedValueType: expectedValueType ?? undefined,
+          role: "pointReference", allowPointOffset: true, allowCoordinate: parameter.allowCoordinate === true
+        });
+        sitesFor(reference, parameterKey, valueSpan);
+        continue;
+      }
       if (parameter.kind === "lineReferenceList") {
         const memberValueType = isDslArrayValueType(expectedValueType) ? expectedValueType.elementType : expectedValueType;
         let cursor = 0;
@@ -7428,6 +7536,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   {
                     expectedInterfaceType: parameterInterfaceType,
                     expectedValueType: parameter.valueType ?? undefined,
+                    allowPointOffset: parameterInterfaceType === "point",
                     typeMismatchRelatedSources: parameterTypeRelated
                   }
                 )
@@ -8327,7 +8436,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     mappedScalarCollectionBodies: mappedScalarCollectionBodiesByDefinition.get(definition.statementIndex) ?? [],
     mappedRecordCollectionBodies: mappedRecordCollectionBodiesByDefinition.get(definition.statementIndex) ?? [],
     mappedGeometryCollectionBodies: mappedGeometryCollectionBodiesByDefinition.get(definition.statementIndex) ?? [],
-    localGeometryValues: localGeometryValuesByDefinition.get(definition.statementIndex) ?? [],
+    localGeometryValues: [
+      ...(localGeometryValuesByDefinition.get(definition.statementIndex) ?? []),
+      ...[...inlinePointOffsetValues.values()].filter(value => value.ownerModuleDefinitionStatementIndex === definition.statementIndex)
+    ],
     immutableCarries: immutableCarriesByDefinition.get(definition.statementIndex) ?? [],
     recordValues: recordValuesByDefinition.get(definition.statementIndex) ?? [],
     bodyStatements: bodyStatementsByDefinition.get(definition.statementIndex) ?? [],
@@ -8412,7 +8524,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   }
   const definitionsByStatementId = new Map(semanticDefinitions.map((definition) => [definition.statementId, definition] as const));
   const instancesByStatementId = new Map(instances.map((instance) => [instance.statementId, instance] as const));
-  const geometryValues = [...geometryValuesByStatementIndex.values()].sort((left, right) => left.statementIndex - right.statementIndex);
+  const geometryValues = [...geometryValuesByStatementIndex.values(), ...inlinePointOffsetValues.values()].sort((left, right) => left.statementIndex - right.statementIndex);
   const geometryValuesByStatementId = new Map(geometryValues.map((value) => [value.statementId, value] as const));
   const result: ModuleSemanticAnalysis = {
     ...(input.documentId ? { documentId: input.documentId } : {}),
@@ -8788,7 +8900,7 @@ export const decorateDocumentQualifiedModuleSemantics = (
     })),
     geometryValues,
     geometryValuesByStatementId: new Map(geometryValues.map((value) => [value.statementId, value] as const)),
-    geometryValuesByStatementIndex: new Map(geometryValues.map((value) => [value.statementIndex, value] as const)),
+    geometryValuesByStatementIndex: new Map(geometryValues.filter(value => !value.inlinePointOffset).map((value) => [value.statementIndex, value] as const)),
     definitionsByQualifiedIdentity,
     instancesByQualifiedIdentity
   };

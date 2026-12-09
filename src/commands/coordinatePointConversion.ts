@@ -159,6 +159,7 @@ const constantNumericAst = (ast: ScalarExpressionAst): boolean => {
   switch (ast.kind) {
     case "numberLiteral":
       return true;
+    case "pointOffset":
     case "noneLiteral":
       return false;
     case "unary":

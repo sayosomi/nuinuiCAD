@@ -17,7 +17,8 @@ import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
   documentIdFromHost,
-  moduleDeclarationContributor
+  moduleDeclarationContributor,
+  savedSourceFingerprintFromHost
 } from "@nuinuicad/nui-language/workspace";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
@@ -62,7 +63,7 @@ const consumers = {
 type Consumer = keyof typeof consumers;
 
 // Match the VS Code root compiler, including documents with no imports/Modules.
-const compileRoot = async (source: string, graphBacked: boolean, canonical?: LastGoodDslDocument): Promise<LastGoodDslDocument> => {
+const compileRoot = async (source: string, graphBacked: boolean, canonical?: LastGoodDslDocument, savedLibrary?: string): Promise<LastGoodDslDocument> => {
   if (!graphBacked) return canonical ?? fixtureFromSource(source).compiled!.doc;
   const root = {
     kind: "root-current" as const,
@@ -73,7 +74,13 @@ const compileRoot = async (source: string, graphBacked: boolean, canonical?: Las
   const graph = await buildMultiDocumentImportGraph({
     root,
     rootStatementIdByStatementIndex: canonical?.statementMap?.statementIdByStatementIndex,
-    loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) },
+    loader: { loadSavedDependency: async (_importer, path) => savedLibrary && path === "./offset-lib.nui"
+      ? { status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: documentIdFromHost("file:///tmp/offset-lib.nui"),
+        savedSourceFingerprint: savedSourceFingerprintFromHost("issue-1653-saved-library"),
+        normalizedSource: savedLibrary
+      } }
+      : { status: "failed", reason: "missing" } },
     declarationContributors: [moduleDeclarationContributor]
   });
   const analysis = analyzeMultiDocumentModuleSemantics(graph);
@@ -181,6 +188,211 @@ describe("Issue #1541 root immutable point production", () => {
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
     return [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)];
   };
+
+  it.each([
+    ["offset(from: Origin, dx: Shift, dy: -10)", 105, 40],
+    ["Origin + (Shift, -10)", 105, 40],
+    ["offset(from: Origin, dx: -Shift, dy: 10)", 95, 60],
+    ["Origin - (Shift, -10)", 95, 60]
+  ] as const)("#1653 point value: %s", async (expression, x, y) => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 100, y: 50)",
+      "const Shift: number = 5",
+      `const P: point = ${expression}`,
+      "point Probe = from(source: P)"
+    ].join("\n");
+    for (const graphBacked of [false, true]) {
+      const compiled = await compileRoot(source, graphBacked);
+      const probe = compiled.document.elements.find(element => element.name === "Probe")!;
+      expect(compiled.document.elements.some(element => element.name === "P")).toBe(false);
+      for (const result of await evaluateBoth(compiled)) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors ?? []).toEqual([]);
+        expect(result.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x, y });
+      }
+    }
+  });
+
+  it.each([
+    ["offset(from: Origin + (1, 2), dx: 3, dy: 4)", 104, 56],
+    ["polar(from: Origin + (1, 2), angle: 0, distance: 3)", 104, 52],
+    ["between(start: Origin + (1, 2), end: Origin - (1, 2), ratio: 0.5)", 100, 50]
+  ] as const)("#1653 lowers pure constructor point inputs: %s", async (expression, x, y) => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 100, y: 50)",
+      `const P: point = ${expression}`,
+      "point Probe = from(source: P)"
+    ].join("\n");
+    for (const graphBacked of [false, true]) {
+      const compiled = await compileRoot(source, graphBacked);
+      const elements = compiled.document.elements;
+      expect(elements.map(element => element.name)).toEqual(["Origin", "Probe"]);
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+      const tsPayload = evaluateElementsReferencePayload(elements, options);
+      const rustPayload = await rust.evaluate(elements, options);
+      expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+      for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors ?? []).toEqual([]);
+        expect(result.computedGeometry.get(elements[1]!.id)).toMatchObject({ kind: "point", x, y });
+      }
+    }
+  });
+
+  it("#1653 uses the same point offset inside a Module value", async () => {
+    const source = [
+      "nui 1",
+      "module M(Origin: point, Shift: number) {",
+      "  const P: point = (Origin - (Shift * 2, -10))",
+      "  export point Result = from(source: P + (0, 1))",
+      "}",
+      "point Origin = coordinate(x: 100, y: 50)",
+      "instance Use = M(Origin: Origin + (0, 2), Shift: 5)",
+      "point Probe = from(source: Use::Result)"
+    ].join("\n");
+    for (const graphBacked of [false, true]) {
+      const compiled = await compileRoot(source, graphBacked);
+      const probe = compiled.document.elements.find(element => element.name === "Probe")!;
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+      const elements = compiled.document.elements;
+      const input = buildRustEvaluationInput(elements, options);
+      expect(input.geometryValueProgram).toContainEqual(expect.objectContaining({
+        occurrence: expect.objectContaining({ instancePath: [expect.any(String)] }),
+        construction: expect.objectContaining({ kind: "offsetPoint" })
+      }));
+      const tsPayload = evaluateElementsReferencePayload(elements, options);
+      const rustPayload = await rust.evaluate(elements, options);
+      expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+      for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors ?? []).toEqual([]);
+        expect(result.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 90, y: 63 });
+      }
+    }
+  });
+
+  it("#1653 puts inline point offsets in label and segment inputs without drawable producers", async () => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 100, y: 50)",
+      "const Shift: number = 5",
+      'text Label = label(text: "close", anchor: Origin - (10, -10), size: 3)',
+      "line Probe = segment(start: Origin + (Shift, -10), end: Origin)"
+    ].join("\n");
+    for (const graphBacked of [false, true]) {
+      const compiled = await compileRoot(source, graphBacked);
+      const elements = compiled.document.elements;
+      expect(elements.map(element => element.name)).toEqual(["Origin", "Label", "Probe"]);
+      const label = elements.find(element => element.name === "Label")!;
+      const probe = elements.find(element => element.name === "Probe")!;
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+      const input = buildRustEvaluationInput(elements, options);
+      expect(input.geometryValueProgram?.filter(value => value.construction.kind === "offsetPoint")).toHaveLength(2);
+      const tsPayload = evaluateElementsReferencePayload(elements, options);
+      const rustPayload = await rust.evaluate(elements, options);
+      expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+      for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors ?? []).toEqual([]);
+        expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", anchor: { x: 90, y: 60 } });
+        expect(result.computedGeometry.get(probe.id)).toMatchObject({ kind: "line", start: { x: 105, y: 40 } });
+      }
+    }
+  });
+
+  it("#1653 retains collection and generated occurrence identity", async () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 10, y: 20)",
+      "point B = coordinate(x: 30, y: 40)",
+      "const Points: point[] = [A, B]",
+      "const Selected: point = Points[1] + (1, 2)",
+      "const Stop: number = 1",
+      "for i in range(min: 0, max: Stop, step: 1) {",
+      "  point Mark = coordinate(x: i * 10, y: i * 20)",
+      "}",
+      "const Generated: point = Mark[1] - (-3, 4)",
+      "point FromCollection = from(source: Selected)",
+      "point FromOccurrence = from(source: Generated)"
+    ].join("\n");
+    const compiled = await compileRoot(source, true);
+    const elements = compiled.document.elements;
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+    const tsPayload = evaluateElementsReferencePayload(elements, options);
+    const rustPayload = await rust.evaluate(elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors ?? []).toEqual([]);
+      for (const [name, x, y] of [["FromCollection", 31, 42], ["FromOccurrence", 13, 16]] as const) {
+        const element = elements.find(candidate => candidate.name === name)!;
+        expect(result.computedGeometry.get(element.id)).toMatchObject({ kind: "point", x, y });
+      }
+    }
+  });
+
+  it("#1653 resolves an imported Module export and an inline imported point argument", async () => {
+    const library = [
+      "nui 1",
+      "export module M(Origin: point) {",
+      "  export point Result = from(source: Origin + (1, 2))",
+      "}"
+    ].join("\n");
+    const source = [
+      "nui 1",
+      'import "./offset-lib.nui" as lib',
+      "point Origin = coordinate(x: 100, y: 50)",
+      "instance Use = lib::M(Origin: Origin - (10, -10))",
+      "const Shifted: point = Use::Result + (1, 1)",
+      "point Probe = from(source: Shifted)"
+    ].join("\n");
+    const compiled = await compileRoot(source, true, undefined, library);
+    const elements = compiled.document.elements;
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+    const tsPayload = evaluateElementsReferencePayload(elements, options);
+    const rustPayload = await rust.evaluate(elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    const probe = elements.find(element => element.name === "Probe")!;
+    for (const result of [evaluationPayloadToResult(tsPayload), evaluationPayloadToResult(rustPayload)]) {
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors ?? []).toEqual([]);
+      expect(result.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 92, y: 63 });
+    }
+  });
+
+  it.each(["Origin + Origin", "Origin * (1, 2)", "5 + (1, 2)", "Origin + (1,)", "Origin + (true, 1)", "Missing - (1, 2)"])(
+    "#1653 reports an unsupported or invalid offset: %s", expression => {
+      const compiled = compileDslDocument([
+        "nui 1", "point Origin = coordinate(x: 1, y: 2)", `const Bad: point = ${expression}`
+      ].join("\n"));
+      expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
+  );
+
+  it.each([
+    ["point Origin = coordinate(x: 100, y: 50, enabled: false)", "1"],
+    ["point Origin = coordinate(x: 100, y: 50)", "1 / 0"]
+  ] as const)("#1653 fails like offset() with unavailable or invalid inputs (%s, %s)", async (sourcePoint, delta) => {
+    const expectedOutcomes = [];
+    for (const expression of [`offset(from: Origin, dx: ${delta}, dy: 2)`, `Origin + (${delta}, 2)`]) {
+      const compiled = await compileRoot([
+        "nui 1", sourcePoint, `const Value: point = ${expression}`, "point Probe = from(source: Value)"
+      ].join("\n"), true);
+      const elements = compiled.document.elements;
+      const probe = elements.find(element => element.name === "Probe")!;
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+      const tsPayload = evaluateElementsReferencePayload(elements, options);
+      const rustPayload = await rust.evaluate(elements, options);
+      expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+      const result = evaluationPayloadToResult(tsPayload);
+      expect(result.computedGeometry.has(probe.id)).toBe(false);
+      expect(result.errors.some(error => error.elementId === probe.id)).toBe(true);
+      expectedOutcomes.push((result.geometryValueErrors ?? []).map(error => error.message));
+    }
+    expect(expectedOutcomes[1]).toEqual(expectedOutcomes[0]);
+  });
 
   it.each(prefixes.flatMap(([prefixName, prefix]) => variants.flatMap(([variantName, producer]) =>
     (Object.keys(consumers) as Consumer[]).flatMap(consumer => [false, true].map(graphBacked => ({
