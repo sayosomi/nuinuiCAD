@@ -322,10 +322,14 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     const cases = [
       ["point Probe = coordinate(x: 30, y: .x * 2)", "point", { x: 30, y: 60 }],
       ["const N: number = 7\npoint Base = coordinate(x: 5, y: 7)\npoint Probe = offset(from: Base, dx: N, dy: .dx * 2)", "point", { x: 12, y: 21 }],
+      ["const N: number = 9\npoint Base = coordinate(x: 5, y: 7)\npoint Probe = offset(from: Base, dx: N, dy: .dx * 2)", "point", { x: 14, y: 25 }],
       ["const Probe: point = coordinate(x: 10, y: .x * 2)", "point", { x: 10, y: 20 }],
       ["module M() {\n  export point Probe = coordinate(x: 30, y: .x * 2)\n}\ninstance I = M()", "point", { x: 30, y: 60 }],
       ["module M() {\n  export const Probe: point = coordinate(x: 30, y: .x * 2)\n}\ninstance I = M()", "point", { x: 30, y: 60 }],
       ["curve Probe = " + knotCurve, "bezierCurve", { segments: [
+        { control2: { x: 21, y: expect.closeTo(10, 9) } }, { control1: { x: 29, y: expect.closeTo(10, 9) }, control2: { x: 67, y: expect.closeTo(10, 9) } }, { control1: { x: 83, y: expect.closeTo(10, 9) } }
+      ] }],
+      ["module M() {\n  export curve Probe = " + knotCurve + "\n}\ninstance I = M()", "bezierCurve", { segments: [
         { control2: { x: 21, y: expect.closeTo(10, 9) } }, { control1: { x: 29, y: expect.closeTo(10, 9) }, control2: { x: 67, y: expect.closeTo(10, 9) } }, { control1: { x: 83, y: expect.closeTo(10, 9) } }
       ] }],
       ["const Probe: path = " + knotCurve, "bezierCurve", { segments: [

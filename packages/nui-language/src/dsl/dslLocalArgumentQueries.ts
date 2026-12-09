@@ -94,6 +94,7 @@ const enclosingGeometryArgument = (source: SourceSnapshot, position: number) => 
   const keys = args.flatMap(arg => arg.key ? [arg.key] : []);
   const prior = args.slice(0, args.indexOf(active)).filter(arg =>
     arg.key && arg.key !== active.key && arg.keySpan && slotNames.has(arg.key) &&
+      (calls.length !== 1 || !spec.exclusiveGroups?.some(group => group.includes(active.key!) && group.includes(arg.key!))) &&
       arg.value.length > 0 && keys.indexOf(arg.key) === keys.lastIndexOf(arg.key));
   if (keys.indexOf(active.key) !== keys.lastIndexOf(active.key)) return null;
   const physical = (span: DslSpan) => {

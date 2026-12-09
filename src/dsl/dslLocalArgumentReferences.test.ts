@@ -339,3 +339,100 @@ it.each([
 ])("#1677 rejects ineligible local reference in %s", source => {
   expect(compile(source).status).toBe("fatal");
 });
+
+it.each([
+  "point Probe = between(start: A, end: B, distance: 2, ratio: .d)",
+  "point Probe = onLine(from: Edge.start, distance: 2, ratio: .d)"
+])("#1677 does not offer an exclusive earlier slot: %s", line => {
+  const source = "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 10, y: 0)\n" +
+    "line Edge = segment(start: A, end: B)\n" + line;
+  expect(createNuiLanguageSession(source).completion(source.lastIndexOf(".d") + 2)?.candidates.map(c => c.label)
+    ?? []).not.toContain("distance");
+});
+
+it("#1677 resolves same-spelled point and line offset against different signatures", () => {
+  const source = "nui 1\npoint A = coordinate(x: 0, y: 0)\nline Base = segment(start: A, end: (10, 0))\n" +
+    "point P = offset(from: A, dx: 10, dy: .dx)\nline Q = offset(sources: [Base], distance: .dx)";
+  const [first, last] = [source.indexOf(".dx"), source.lastIndexOf(".dx")];
+  const session = createNuiLanguageSession(source);
+  const key = source.indexOf("dx:");
+  expect(session.completion(first + 2)?.candidates.map(c => c.label)).toEqual(["dx"]);
+  expect(session.definition(first + 2)).toEqual({
+    referenceRange: { from: first + 1, to: first + 3 }, declarationRange: { from: key, to: key + 2 }
+  });
+  expect(session.completion(last + 2)?.candidates.map(c => c.label) ?? []).not.toContain("dx");
+  expect(session.definition(last + 2)).toBeNull();
+});
+
+it("#1677 keeps two knot definition targets and their exact Source spans separate", () => {
+  const source = "nui 1\n" + receiver("intermediates: [" +
+    "knot(point: (20, 5), angle: 0, incoming: 4, outgoing: .incoming), " +
+    "knot(point: (70, 5), angle: 0, incoming: 8, outgoing: .incoming)]");
+  const session = createNuiLanguageSession(source);
+  const starts = [source.indexOf(".incoming"), source.lastIndexOf(".incoming")];
+  const keys = [source.indexOf("incoming:"), source.lastIndexOf("incoming:")];
+  for (const [i, dot] of starts.entries()) {
+    const key = keys[i]!;
+    expect(session.definition(dot + 1)).toEqual({
+      referenceRange: { from: dot + 1, to: dot + 9 }, declarationRange: { from: key, to: key + 8 }
+    });
+    expect(session.localArgumentHover(dot + 9)?.range).toEqual({ from: dot + 1, to: dot + 9 });
+  }
+});
+
+it("#1677 binds a Pure Value branch to its own argument labels", () => {
+  const source = "nui 1\nconst Flag: boolean = true\n" +
+    "const P: point = if (Flag) { coordinate(x: 3, y: .x) } else { coordinate(x: 7, y: .x) }";
+  const session = createNuiLanguageSession(source);
+  for (const dot of [source.indexOf(".x"), source.lastIndexOf(".x")]) {
+    const key = source.lastIndexOf("x:", dot);
+    expect(session.definition(dot + 1)).toEqual({
+      referenceRange: { from: dot + 1, to: dot + 2 }, declarationRange: { from: key, to: key + 1 }
+    });
+  }
+});
+
+it("#1677 retains the original geometry dependency occurrence without inventing a reference at the local use", () => {
+  const source = "nui 1\nline x = segment(start: (0, 0), end: (12, 0))\n" +
+    "point P = coordinate(x: (x.length), y: .x)";
+  const session = createNuiLanguageSession(source);
+  const origin = source.indexOf("x.length"), definition = source.indexOf("x =");
+  const ref = source.lastIndexOf(".x") + 1, key = source.indexOf("x:");
+  expect(session.prepareRename(ref)).toBeNull();
+  expect(session.definition(ref)).toEqual({
+    referenceRange: { from: ref, to: ref + 1 }, declarationRange: { from: key, to: key + 1 }
+  });
+  const renamed = session.rename(origin, "Measure");
+  expect(renamed).toMatchObject({ status: "ok" });
+  if (renamed.status === "ok") {
+    expect(renamed.plan.edits.map(edit => edit.from).sort((a, b) => a - b)).toEqual([definition, origin]);
+  }
+});
+
+it.each([
+  "knot(point: (70, 10), outgoing: .incoming, angle: 0, incoming: 8)",
+  "knot(point: (70, 10), angle: 0, outgoing: .incoming)",
+  "knot(point: (70, 10), angle: 0, incoming: 8, outgoing: .point)",
+  "knot(point: (70, 10), angle: 0, incoming: 8, incoming: 9, outgoing: .incoming)"
+])("#1677 knot rejects missing, later, nonnumeric or duplicate sources: %s", laterKnot => {
+  const first = "knot(point: (25, 10), angle: 0, incoming: 4, outgoing: .incoming)";
+  expect(compile(receiver("intermediates: [" + first + ", " + laterKnot + "]")).status).toBe("fatal");
+});
+
+it("#1677 follows earlier argument edits in the same live Source session", () => {
+  const source = "nui 1\npoint P = coordinate(x: 6, y: .x * 2)";
+  const session = createNuiLanguageSession(source);
+  const evaluated = () => {
+    const snapshot = session.runtimeEvaluationSnapshot();
+    expect(snapshot).not.toBeNull();
+    const compiled = snapshot!.compiled;
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(result.errors).toEqual([]);
+    return [...result.computedGeometry.values()][0];
+  };
+  expect(evaluated()).toMatchObject({ kind: "point", x: 6, y: 12 });
+  session.replaceSource(source.replace("x: 6", "x: 11"));
+  expect(evaluated()).toMatchObject({ kind: "point", x: 11, y: 22 });
+});
