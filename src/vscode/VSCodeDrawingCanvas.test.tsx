@@ -2411,7 +2411,7 @@ describe("Canvas drag frame continuity", () => {
     return viewport;
   };
 
-  const useRealCanvas = () => {
+  const useRealCanvas = (observeResize?: (resize: () => void) => void) => {
     mocks.renderRealCanvas = true;
     mocks.dispatchCommand.mockImplementation((command, context) => {
       if (command === "movePointElementByDelta") return movePointElementByDelta(context);
@@ -2437,7 +2437,10 @@ describe("Canvas drag frame continuity", () => {
       drawingContext as unknown as CanvasRenderingContext2D
     );
     vi.stubGlobal("ResizeObserver", class {
-      observe() {}
+      constructor(private readonly update: () => void) {}
+      observe(element: Element) {
+        if (element.classList.contains("canvas-viewport")) observeResize?.(this.update);
+      }
       disconnect() {}
     });
     return drawingContext;
@@ -2538,7 +2541,8 @@ describe("Canvas drag frame continuity", () => {
   });
 
   it("#1705 previews the compiled direct and aliased Bezier length before source commit", async () => {
-    const drawing = useRealCanvas();
+    let resize!: () => void;
+    const drawing = useRealCanvas(update => { resize = update; });
     const { DEFAULT_SOURCE_LAYER_ID } = await import("@nuinuicad/nui-language");
     const previewModule = await import("../geometry/bezierDragLabelPreview");
     const acquire = vi.spyOn(previewModule, "prepareBezierDragLabels");
@@ -2690,12 +2694,22 @@ describe("Canvas drag frame continuity", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
 
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 2 });
-    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 2 });
-    expect(label()).toBe(expected[2]);
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 295, clientY: 180, pointerId: 2 });
+    expect(label()).toBe(expected[1]);
     fireEvent.pointerUp(viewport, { buttons: 0, clientX: 305, clientY: 170, pointerId: 2 });
     expect(postCanonicalSourceText).toHaveBeenCalledTimes(1);
+    expect(label()).toBe(expected[2]);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(520);
+    act(() => resize());
+    expect(label()).toBe(expected[2]);
+    expect(drawing.bezierCurveTo.mock.calls.some(([x, y]) => Math.abs(x - 315) < 0.001 && Math.abs(y - 170) < 0.001)).toBe(true);
     const committed = formal();
     expect(committed.label).toBe(expected[2]);
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluation={committed.evaluation}
+      evaluationState={makeEvaluationState(committed.evaluation, useCadDocumentStore.getState().compiledDocumentRevision, { status: "ready" })} />);
+    expect(label()).toBe(expected[2]);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    act(() => resize());
     expect(useCadDocumentStore.getState().sourceText).not.toBe(source);
     act(() => useCadDocumentStore.getState().undo());
     expect(formal().label).toBe(initial.label);
@@ -3057,9 +3071,27 @@ describe("Canvas drag frame continuity", () => {
     const calls = handleDrag ? drawing.bezierCurveTo : drawing.arc;
     const x0 = kind === "handle" ? 275 : kind === "end handle" ? 330 : 250;
     const controlIndex = kind === "end handle" ? 2 : 0;
-    const pos = () => calls.mock.calls.map(call => [
+    const coords = (call: number[]) => [
       Number(call[controlIndex].toFixed(3)), Number(call[controlIndex + 1].toFixed(3))
-    ]);
+    ];
+    const pos = () => calls.mock.calls.map(coords);
+    const assertReleaseFrames = () => {
+      const frames = drawing.clearRect.mock.invocationCallOrder;
+      expect(frames.length).toBeGreaterThan(0);
+      const inFrame = (order: number, frame: number, i: number) => order > frame && order < (frames[i + 1] ?? Infinity);
+      frames.forEach((frame, i) => {
+        const target = pos().filter((_, j) => inFrame(calls.mock.invocationCallOrder[j]!, frame, i));
+        const surroundingPoints = drawing.arc.mock.calls.filter((_, j) => inFrame(drawing.arc.mock.invocationCallOrder[j]!, frame, i));
+        expect(target).toContainEqual([x0 + releaseDelta, 200]);
+        expect(target).not.toContainEqual([x0, 200]);
+        expect(surroundingPoints.some(([x, y]) => x === 350 && y === 200)).toBe(true);
+      });
+    };
+    const clearFrames = () => {
+      drawing.clearRect.mockClear();
+      drawing.arc.mockClear();
+      drawing.bezierCurveTo.mockClear();
+    };
     const releaseDelta = snappedShift ? 20 : 22;
     expect(pos()).toContainEqual([x0, 200]);
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: x0, clientY: 200, pointerId: 1 });
@@ -3069,21 +3101,21 @@ describe("Canvas drag frame continuity", () => {
     expect(pos()).toContainEqual([x0 + (snappedShift ? 20 : 15), 200]);
     expect(postCanonicalSourceText).not.toHaveBeenCalled();
 
-    calls.mockClear();
+    clearFrames();
     fireEvent.pointerUp(viewport, {
       buttons: 0, clientX: x0 + 22, clientY: snappedShift ? 190 : 200, pointerId: 1, shiftKey: snappedShift
     });
-    const release = pos();
+    assertReleaseFrames();
     const committed = useCadDocumentStore.getState();
     expect(postCanonicalSourceText).toHaveBeenCalledExactlyOnceWith(committed.sourceText);
     if (kind === "offset") {
       expect(committed.sourceText).toMatch(/point A = offset\(\s*from: Base,\s*dx: 52,\s*dy: 0,?\s*\)/);
     }
     const pending = emptyEvaluationResult([]);
-    calls.mockClear();
+    clearFrames();
     view.rerender(<VSCodeDrawingCanvas {...props} evaluation={pending}
       evaluationState={makeEvaluationState(pending, committed.compiledDocumentRevision)} />);
-    const beforeEvaluation = pos();
+    assertReleaseFrames();
 
     const completed = evaluateElements(committed.elements);
     calls.mockClear();
@@ -3091,11 +3123,7 @@ describe("Canvas drag frame continuity", () => {
       evaluationState={makeEvaluationState(completed, committed.compiledDocumentRevision, { status: "ready" })} />);
     const formal = pos();
     expect(formal).toContainEqual([x0 + releaseDelta, 200]);
-    expect({ release, beforeEvaluation }, JSON.stringify({ kind, release, beforeEvaluation, formal })).toEqual({
-      release: expect.not.arrayContaining([[x0, 200]]),
-      beforeEvaluation: expect.not.arrayContaining([[x0, 200]])
-    });
-    expect([...release, ...beforeEvaluation]).toContainEqual([x0 + releaseDelta, 200]);
+
   });
 
   it.each(["accepted", "rejected"] as const)("#2227 keeps the provisional target render-only until an exact Host outcome (%s)", (outcome) => {

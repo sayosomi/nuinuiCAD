@@ -112,6 +112,11 @@ const EMPTY_IMAGE_RESOURCES: VscodeCanvasImageResources = {};
 const NO_RUNTIME_ONLY_ELEMENTS: ReadonlySet<ElementId> = new Set();
 const EMPTY_CANVAS_EVALUATION = emptyEvaluationResult([]);
 
+export type CanvasDragReleaseTarget = {
+  elementId: ElementId;
+  sourceStatementId?: string;
+};
+
 export type CanvasDragReleaseHostStatus = {
   operationId: number;
   expectedDocumentVersion: number;
@@ -120,6 +125,12 @@ export type CanvasDragReleaseHostStatus = {
   sourceText: string;
   sourceRevision: number;
   documentEpoch: number;
+  rootDocumentId?: string | null;
+  baseEvaluationRevision?: number;
+  baseEvaluationRequestRevision?: number;
+  baseGraphRevision?: number;
+  committedGraphRevision?: number | null;
+  target?: CanvasDragReleaseTarget;
 };
 
 type VSCodeDrawingCanvasProps = {
@@ -145,9 +156,11 @@ type VSCodeDrawingCanvasProps = {
   postTrackedGeometryRelease?: (
     sourceText: string,
     operationId: number,
-    graphAuthority?: VscodeCanvasGraphCommitAuthority
+    graphAuthority?: VscodeCanvasGraphCommitAuthority,
+    target?: CanvasDragReleaseTarget
   ) => boolean;
   canvasDragReleaseHostStatus?: CanvasDragReleaseHostStatus | null;
+  onDiscardGeometryRelease?: (operationId: number) => void;
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
   postCanvasPointerPosition?: (pointer: VscodeCanvasPointer) => void;
   canvasTheme?: CanvasTheme;
@@ -236,6 +249,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     postCanonicalSourceText,
     postTrackedGeometryRelease,
     canvasDragReleaseHostStatus,
+    onDiscardGeometryRelease,
     postCanvasCommit,
     postCanvasPointerPosition,
     canvasTheme = LEGACY_CANVAS_THEME,
@@ -414,7 +428,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       nextSourceText: string,
       operationId?: number,
       graphAuthority?: VscodeCanvasGraphCommitAuthority,
-      trackRelease = false
+      releaseTarget?: CanvasDragReleaseTarget
     ) => {
       if (compilerEditingBlocked) {
         useCadUiStore.getState().setCommandErrorMessage(
@@ -435,8 +449,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         return false;
       }
       const authority = graphAuthority ?? currentGraphCommitAuthority;
-      if (trackRelease && operationId !== undefined && postTrackedGeometryRelease) {
-        return postTrackedGeometryRelease(nextSourceText, operationId, authority);
+      if (releaseTarget && operationId !== undefined && postTrackedGeometryRelease) {
+        return postTrackedGeometryRelease(nextSourceText, operationId, authority, releaseTarget);
       }
       if (authority) return postCanonicalSourceText(nextSourceText, operationId, authority);
       if (operationId !== undefined) return postCanonicalSourceText(nextSourceText, operationId);
@@ -640,6 +654,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasDragReleaseHostStatus.sourceText === sourceText &&
       canvasDragReleaseHostStatus.sourceRevision === currentSourceRevision &&
       canvasDragReleaseHostStatus.documentEpoch === hostDocumentEpoch &&
+      (canvasDragReleaseHostStatus.rootDocumentId == null ||
+        canvasDragReleaseHostStatus.rootDocumentId === hostRootDocumentId) &&
       (documentVersion === canvasDragReleaseHostStatus.expectedDocumentVersion ||
         documentVersion === canvasDragReleaseHostStatus.authoritativeDocumentVersion));
     const releasePresentationAvailable = releaseHostStatusIsCurrent &&
@@ -647,12 +663,47 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const waitingForReleaseHost = releasePresentationAvailable && canvasDragReleaseHostStatus &&
       (canvasDragReleaseHostStatus.authoritativeDocumentVersion === null ||
        canvasDragReleaseHostStatus.acknowledgedDocumentVersion !== canvasDragReleaseHostStatus.authoritativeDocumentVersion);
+    const releaseGraphRevision = canvasDragReleaseHostStatus?.committedGraphRevision;
+    const releaseEvaluationSettled = Boolean(releaseGraphRevision != null && canvasDragReleaseHostStatus &&
+      !waitingForReleaseHost && !awaitingHostGraph && evaluationState &&
+      (evaluationState.status === "ready" || evaluationState.status === "idle") &&
+      evaluationState.error === null && evaluationState.evaluation === evaluation &&
+      (evaluationState.evaluationRevision !== canvasDragReleaseHostStatus.baseEvaluationRevision ||
+        evaluationState.evaluationRequestRevision !== canvasDragReleaseHostStatus.baseEvaluationRequestRevision) &&
+      evaluationState.evaluationRevision === presentationCompiledDocumentRevision &&
+      evaluationStateIsCurrentFor(evaluationState, presentationCompiledDocumentRevision) &&
+      feedbackGraphIdentity?.graphRevision === releaseGraphRevision &&
+      feedbackGraphIdentity.hostDocumentUri === canvasDragReleaseHostStatus.rootDocumentId &&
+      (multiDocumentRuntimePresentation
+        ? multiDocumentRuntimePresentation.graphRevision === releaseGraphRevision &&
+          multiDocumentRuntimePresentation.rootSourceRevision === feedbackGraphIdentity.sourceRevision &&
+          graphSourceEditingIsCurrent
+        : verifiedLocalFrameGraphAssociation?.graphIdentity.graphRevision === releaseGraphRevision &&
+          verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision === feedbackGraphIdentity.sourceRevision &&
+          verifiedLocalFrameGraphAssociation.normalizedSource === normalizedSourceFor(sourceText)));
+    const target = canvasDragReleaseHostStatus?.target;
+    const formalStatements = currentCanvasPresentation.compiledDocument?.statementMap;
+    const formalTargetIndex = target?.sourceStatementId === undefined
+      ? undefined
+      : formalStatements?.statementIndexByStatementId?.get(target.sourceStatementId);
+    const formalTargetId = formalTargetIndex === undefined
+      ? (target?.sourceStatementId === undefined ? target?.elementId : undefined)
+      : formalStatements?.elementIdByStatementIndex.get(formalTargetIndex);
+    const releaseTargetIsFormal = Boolean(releaseEvaluationSettled &&
+      (!target || (formalTargetId && evaluation.computedGeometry.has(formalTargetId))));
+    // A graph that completed without the committed occurrence is not a reason
+    // to keep a provisional shape. Let the ordinary current frame own display.
+    const invalidatedReleaseEvaluation = evaluationState?.status === "failed" ||
+      (releaseEvaluationSettled && !releaseTargetIsFormal);
+    const waitingForReleaseEvaluation = Boolean(releasePresentationAvailable && canvasDragReleaseHostStatus &&
+      canvasDragReleaseHostStatus.baseGraphRevision !== undefined &&
+      !releaseTargetIsFormal && !invalidatedReleaseEvaluation);
     const canvasPresentation = useRevisionCoherentCanvasPresentation({
       current: currentCanvasPresentation,
       evaluation: suppressUnverifiedGeometry || rejectedGraphPresentation ? EMPTY_CANVAS_EVALUATION : evaluation,
       compiledDocumentRevision: presentationCompiledDocumentRevision,
       evaluationState: suppressUnverifiedGeometry && !waitingForReleaseHost ? undefined : evaluationState,
-      holdLastStable: Boolean(waitingForReleaseHost) || (!suppressUnverifiedGeometry && (stalePresentationIsCurrent || (rejectedGraphPresentation && !rejectedRootOnlyPresentation) || (multiDocumentRuntimePresentation
+      holdLastStable: Boolean(waitingForReleaseHost) || waitingForReleaseEvaluation || (!suppressUnverifiedGeometry && (stalePresentationIsCurrent || (rejectedGraphPresentation && !rejectedRootOnlyPresentation) || (multiDocumentRuntimePresentation
         ? evaluationState?.evaluation !== evaluation || Boolean(graphSourceEditing && !graphSourceEditingIsCurrent)
         : holdLastStableCanvasPresentation))),
       allowCoherentPinnedCurrent: !suppressUnverifiedGeometry && stalePresentationIsCurrent,
@@ -1900,16 +1951,28 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           receipt.sourceText !== sourceText) return false;
       if (!postTrackedGeometryRelease) return !suppressUnverifiedGeometry && receipt.operationId === null;
       if (suppressUnverifiedGeometry && !waitingForReleaseHost) return false;
-      return releasePresentationAvailable && receipt.operationId === canvasDragReleaseHostStatus?.operationId;
+      return releasePresentationAvailable && !releaseTargetIsFormal && !invalidatedReleaseEvaluation &&
+        receipt.operationId === canvasDragReleaseHostStatus?.operationId;
     }, [canvasDragReleaseHostStatus?.operationId, canvasUpdateTerminal, compilerFailureMessage,
       currentSourceRevision, hostDocumentEpoch, releasePresentationAvailable, postTrackedGeometryRelease,
-      rejectedGraphPresentation, sourceText, staleCanvasPresentation, suppressUnverifiedGeometry, waitingForReleaseHost]);
+      rejectedGraphPresentation, sourceText, staleCanvasPresentation, suppressUnverifiedGeometry, waitingForReleaseHost,
+      releaseTargetIsFormal, invalidatedReleaseEvaluation]);
+
+    const onDiscardReleasedDrag = useCallback((receipt: CanvasDragReleaseReceipt) => {
+      if (receipt.operationId !== null) onDiscardGeometryRelease?.(receipt.operationId);
+    }, [onDiscardGeometryRelease]);
 
     const commitGeometryCommand = useMemo(() => {
-      const postRelease = (result: unknown, graphBacked: boolean, graphAuthority?: VscodeCanvasGraphCommitAuthority) => {
+      const postRelease = (result: unknown, elementId: ElementId, graphBacked: boolean,
+        graphAuthority?: VscodeCanvasGraphCommitAuthority) => {
         const { currentSourceRevision: sourceRevision, sourceText } = useCadDocumentStore.getState();
         const operationId = postTrackedGeometryRelease || graphBacked ? nextSourceCommitOperationIdRef.current-- : undefined;
-        const posted = postCanvasSourceText(sourceText, operationId, graphAuthority, true);
+        const statements = (multiDocumentRuntimePresentation?.sourceEditing?.compiled ?? compiledDocument)?.statementMap;
+        const owner = statements?.byElementId.get(elementId);
+        const sourceStatementId = owner === undefined
+          ? undefined
+          : statements?.statementIdByStatementIndex?.get(owner.statementIndex);
+        const posted = postCanvasSourceText(sourceText, operationId, graphAuthority, { elementId, sourceStatementId });
         if (posted === false || (postTrackedGeometryRelease && posted !== true)) return result;
         const releaseReceipt: CanvasDragReleaseReceipt = {
           operationId: postTrackedGeometryRelease ? operationId ?? null : null,
@@ -1930,7 +1993,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         const previousCommandError = useCadUiStore.getState().commandErrorMessage;
         const result = dragPreviewScheduler.dispatchCommit(action);
         if (mutationWasApplied(result)) {
-          return postRelease(result, graphBacked, graphAuthority);
+          return postRelease(result, action.elementId, graphBacked, graphAuthority);
         } else if (graphBacked &&
           !(typeof result === "object" && result !== null && "status" in result && result.status === "noop")) {
           const feedbackMessage = mutationFeedbackMessage(result);
@@ -1956,7 +2019,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         const previousCommandError = useCadUiStore.getState().commandErrorMessage;
         const result = dragPreviewScheduler.dispatchCommit(action);
         if (mutationWasApplied(result)) {
-          return postRelease(result, graphBacked, graphAuthority);
+          return postRelease(result, action.elementId, graphBacked, graphAuthority);
         } else if (graphBacked &&
           !(typeof result === "object" && result !== null && "status" in result && result.status === "noop")) {
           const feedbackMessage = mutationFeedbackMessage(result);
@@ -1971,7 +2034,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         return result;
       }
       };
-    }, [compilerEditingBlocked, currentGraphCommitAuthority, dragPreviewScheduler, graphFramePinned, hostDocumentEpoch,
+    }, [compiledDocument, compilerEditingBlocked, currentGraphCommitAuthority, dragPreviewScheduler, graphFramePinned, hostDocumentEpoch,
       multiDocumentRuntimePresentation, postCanvasSourceText, postTrackedGeometryRelease, runtimeOnlyElementIds]);
 
     const applyCoordinatePointConversionBasePick = useCallback((action: CanvasPointPickAction) => {
@@ -2647,6 +2710,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           retainedImageSourceUrl={graphFramePinned ? canvasPresentation.resolveImageSourceUrl : undefined}
           renderDragProjection
           canRenderReleasedDrag={canRenderReleasedDrag}
+          onDiscardReleasedDrag={onDiscardReleasedDrag}
           cancelHostDragPreview={multiDocumentRuntimePresentation ? cancelHostDragPreview : undefined}
           nativePointerBoundaryFallback
           suppressEvaluationCountOverlay

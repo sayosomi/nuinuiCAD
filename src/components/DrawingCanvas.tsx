@@ -140,6 +140,7 @@ type DrawingCanvasProps = {
   renderDragProjection?: boolean;
   cancelHostDragPreview?: () => void;
   canRenderReleasedDrag?: (receipt: CanvasDragReleaseReceipt) => boolean;
+  onDiscardReleasedDrag?: (receipt: CanvasDragReleaseReceipt) => void;
   retainedImageSourceUrl?: CanvasHostAdapter["resolveImageSourceUrl"];
 };
 
@@ -184,6 +185,7 @@ type BezierLabelPreview = {
   plan: BezierDragLabelPlan;
   compiled: CanvasHostAdapter["compiledDocument"];
   formalTexts: CanvasOverlayText[];
+  provenTexts: ReadonlySet<CanvasOverlayText["text"]>;
   origin: DragBase;
   evaluationRequestRevision?: number;
 };
@@ -517,6 +519,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   renderDragProjection = false,
   cancelHostDragPreview,
   canRenderReleasedDrag,
+  onDiscardReleasedDrag,
   retainedImageSourceUrl
 }, ref) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -901,9 +904,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const releaseVisible = Boolean(releasedDrag && !canvasModalMode &&
     releasedDrag.action.baseEvaluation === evaluation && canRenderReleasedDrag?.(releasedDrag.receipt));
   const visualDragAction = activeVisualDrag ?? (releaseVisible ? releasedDrag?.action ?? null : null);
+  const discardReleasedDrag = useCallback(() => {
+    if (!releasedDrag) return;
+    onDiscardReleasedDrag?.(releasedDrag.receipt);
+    setReleasedDrag(null);
+  }, [onDiscardReleasedDrag, releasedDrag]);
   useLayoutEffect(() => {
-    if (releasedDrag && !releaseVisible) setReleasedDrag(null);
-  }, [releasedDrag, releaseVisible]);
+    if (!releaseVisible) discardReleasedDrag();
+  }, [discardReleasedDrag, releaseVisible]);
 
   const projectedDrawing = useMemo(
     () => projectDragDrawing(visualDragAction, { points, lines, curves }),
@@ -913,7 +921,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const labelPreview = labelPreviewAction?.labelPreview;
   const labelPreviewDocument = labelPreview ? hostAdapter.getCurrentCanonicalDocument() : undefined;
   const labelPreviewCurrent = Boolean(labelPreview && labelPreviewAction && labelPreviewDocument &&
-    labelPreview.formalTexts === overlayTexts && labelPreviewAction.baseEvaluation === evaluation &&
+    (releaseVisible || labelPreview.formalTexts === overlayTexts) && labelPreviewAction.baseEvaluation === evaluation &&
     !hostAdapter.runtimeElementIds?.has(labelPreviewAction.elementId) &&
     (releaseVisible || (!canvasModalMode && labelPreview.compiled === hostAdapter.compiledDocument &&
     labelPreviewDocument.elements === labelPreview.origin.baseElements &&
@@ -938,7 +946,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (!labelPreview || !labelPreviewCurrent || !projected) return overlayTexts;
     const labels = renderBezierDragLabels(labelPreview.plan, projected);
     return overlayTexts.map(label => {
-      const text = labels.get(label.text.elementId);
+      // A resize/viewport change rebuilds screen wrappers, not the computed
+      // text itself. Only substitute the exact texts proven at drag admission.
+      const text = labelPreview.provenTexts.has(label.text) ? labels.get(label.text.elementId) : undefined;
       return text === undefined ? label : { ...label, text: { ...label.text, text } };
     });
   }, [labelPreview, labelPreviewCurrent, overlayTexts, projectedDrawing]);
@@ -1363,11 +1373,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const drag = pointDragRef.current ?? bezierHandleDragRef.current;
     if (!drag) {
       if (pointerId !== undefined || !releasedDrag) return false;
-      setReleasedDrag(null);
+      discardReleasedDrag();
       return true;
     }
     if (pointerId !== undefined && drag.pointerId !== pointerId) return false;
-    setReleasedDrag(null);
+    discardReleasedDrag();
     pointDragRef.current = null;
     bezierHandleDragRef.current = null;
     captureLedger.release(drag.pointerId);
@@ -1377,7 +1387,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setVisualDragAction(null);
     cancelHostDragPreview?.();
     return true;
-  }, [cancelHostDragPreview, captureLedger, clearPointDragFeedback, releasedDrag]);
+  }, [cancelHostDragPreview, captureLedger, clearPointDragFeedback, discardReleasedDrag, releasedDrag]);
 
   useLayoutEffect(() => {
     const drag = pointDragRef.current ?? bezierHandleDragRef.current;
@@ -2327,7 +2337,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         : null;
       bezierHandleDragRef.current = {
         labelPreview: plan ? {
-          plan, compiled, formalTexts: overlayTexts, origin: dragBase,
+          plan, compiled, formalTexts: overlayTexts,
+          provenTexts: new Set(overlayTexts.filter(({ text }) => plan.has(text.elementId)).map(({ text }) => text)),
+          origin: dragBase,
           evaluationRequestRevision: evaluationState?.evaluationRequestRevision
         } : undefined,
         pointerId: intent.pointerId,
