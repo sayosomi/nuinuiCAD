@@ -1002,6 +1002,18 @@ it.each(["en", "ja"] as const)("#2194 relates the scalar value to its authored e
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("5");
 });
 
+it("#2194 prefixes a scalar reference named x, independently of the geometry x field", async () => {
+  const line = "point P = coordinate(x: 0, y: x)";
+  const { fixture, run, pickers } = setup("nui 1\nconst x: number = 17\n" + line);
+  fixture.editor.selection.active = { line: 2, character: line.lastIndexOf("x") };
+  await run();
+  const picker = pickers[0]!;
+  expect(picker.items.map(row => [row.label, row.description])).toEqual([["17", "= x"]]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("17");
+});
+
 it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
   "#2187 presents and copies the canonical point declaration position (%s)", async (language, coordinates) => {
     const lines = [
