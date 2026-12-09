@@ -296,8 +296,10 @@ it("#2148 finds the selected authored typed coordinate subtree without using nor
     targetSpan: { start: 4, end: 5 }, targetPath: [{ role: "right" }]
   });
   expect(caret(y + 4)?.expression).toBe("4");
-  expect(caret(point.indexOf("x:"))).toBeNull();
-  expect(caret(point.indexOf(":"))).toBeNull();
+  const key = point.indexOf("x:");
+  expect(caret(key)?.selector).toEqual(caret(x + 2)?.selector);
+  expect(caret(key + 1)?.selector).toEqual(caret(x + 2)?.selector);
+  expect(caret(key + 2)).toBeNull();
 });
 
 it("#2148 does not treat literal-only coordinates or generated template parameters as typed authored slots", () => {
@@ -306,6 +308,7 @@ it("#2148 does not treat literal-only coordinates or generated template paramete
     queryDslDrawableNumericEvaluationResult(doc, { line, character: doc.spans.sourceMap.source.split("\n")[line]!.indexOf(text) });
   expect(at(2, "3")).toBeNull();
   expect(at(4, "n + 3")).toBeNull();
+  expect(at(4, "x:")).toBeNull();
 });
 
 it("#2148 projects CRLF multiline physical spans and excludes non-argument text", () => {
@@ -332,8 +335,8 @@ it("#2148 projects CRLF multiline physical spans and excludes non-argument text"
   expect(at(1, "日本語")).toBeNull();
   expect(at(3, "G")).toBeNull();
   expect(at(4, "coordinate")).toBeNull();
-  expect(at(5, "x:")).toBeNull();
-  expect(at(6, "y:")).toBeNull();
+  expect(at(5, "x:")?.selector).toEqual(at(5, "+")?.selector);
+  expect(at(6, "y:")?.selector).toEqual(at(6, "*")?.selector);
   expect(at(7, ")")).toBeNull();
 });
 
@@ -428,6 +431,8 @@ it("#2148 literal inspection excludes generated coordinate and never invents a d
     "  point P = coordinate(x: 3, y: 4)", "}"
   ];
   const doc = compiled(lines.join("\n"));
+  expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 2, character: lines[2]!.indexOf("x:") }))
+    .toBeNull();
   expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 2, character: lines[2]!.indexOf("3") }))
     .toBeNull();
   expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 2, character: lines[2]!.indexOf("coordinate") }))
@@ -446,12 +451,33 @@ it("#2148 binds flat typed parameters to canonical keys and only the active betw
   const doc = compiled(lines.join("\r\n"));
   const at = (line: number, text: string) =>
     queryDslDrawableNumericEvaluationResult(doc, { line, character: lines[line]!.indexOf(text) });
-  for (const [line, label, terminal, key] of [
-    [6, "angle:", "45", "angleDeg"], [6, "distance:", "3)", "distance"],
-    [7, "ratio:", "4)", "ratio"], [8, "distance:", "3)", "distance"],
-    [9, "size:", "3,", "fontSize"], [9, "angleDeg:", "15", "angleDeg"]
+  for (const [line, label, terminal, key, owner, expression, operator] of [
+    [6, "angle:", "45", "angleDeg", "P", "n * 45", "*"],
+    [6, "distance:", "3)", "distance", "P", "n + 3", "+"],
+    [7, "ratio:", "4)", "ratio", "Q", "n / 4", "/"],
+    [8, "distance:", "3)", "distance", "R", "n + 3", "+"],
+    [9, "size:", "3,", "fontSize", "L", "n * 3", "*"],
+    [9, "angleDeg:", "15", "angleDeg", "L", "n * 15", "*"]
   ] as const) {
-    expect(at(line, label)).toBeNull();
+    const from = lines[line]!.indexOf(label);
+    const keyTarget = at(line, label)!;
+    const statementIndex = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === owner);
+    const elementId = doc.statementMap!.elementIdByStatementIndex.get(statementIndex);
+    expect(elementId).toBeDefined();
+    const span = { start: 0, end: expression.length };
+    expect(keyTarget.selector).toEqual({
+      ownerKind: "drawableNumeric", mode: "ordinary", parameterKey: key, elementId,
+      rootSpan: span, targetSpan: span, targetPath: []
+    });
+    expect(keyTarget.expression).toBe(expression);
+    const operatorPosition = lines[line]!.indexOf(expression, from) + expression.indexOf(operator);
+    expect(queryDslDrawableNumericEvaluationResult(doc, { line, character: operatorPosition })?.selector)
+      .toEqual(keyTarget.selector);
+    expect(doc.spans.sourceMap.source.slice(keyTarget.token.from, keyTarget.token.to)).toBe(label.slice(0, -1));
+    const query = (character: number) => queryDslDrawableNumericEvaluationResult(doc, { line, character });
+    expect(query(from + 1)).toEqual(keyTarget);
+    expect(query(from + label.length - 1)).toEqual(keyTarget);
+    expect(query(from + label.length)).toBeNull();
     const matched = at(line, terminal)!;
     expect(matched.selector).toMatchObject({ ownerKind: "drawableNumeric", parameterKey: key, targetPath: [{ role: "right" }] });
     expect(doc.spans.sourceMap.source.slice(matched.token.from, matched.token.to)).toBe(terminal.replace(/[),]$/, ""));
@@ -493,6 +519,9 @@ it("#2148 leaves immutable and same-document Module export operands out of typed
     "point A = coordinate(x: 3, y: 4)", "point C = coordinate(x: Imm.x, y: Use::P.y)",
     "point D = coordinate(x: A.x, y: A.y)"];
   const doc = compiled(lines.join("\n"));
+  for (const key of ["x:", "y:"]) {
+    expect(queryDslDrawableNumericEvaluationResult(doc, { line: 7, character: lines[7]!.indexOf(key) })).toBeNull();
+  }
   for (const token of ["Imm.x", "Use::P.y"]) {
     expect(queryDslDrawableNumericEvaluationResult(doc, {
       line: 7, character: lines[7]!.indexOf(token) + token.length - 1
@@ -529,5 +558,143 @@ it("#2148 proves plain literal spelling for all audited flat keys without invent
   for (const token of ["size", "6", "step", "1"]) {
     expect(queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 8, character: annotated.indexOf(token) }))
       .toBeNull();
+  }
+});
+
+it("#2186 uses exact parser-backed literal keys for all active numeric slots", () => {
+  const lines = [
+    "nui 1", "// 🧵",
+    "point A = coordinate(x: 0, y: -0.5)", "point B = coordinate(x: 10, y: 0)",
+    "point P = polar(from: A, angle: 90, distance: 5)",
+    "point Q = between(start: A, end: B, ratio: 0.5)",
+    "point R = between(start: A, end: B, distance: 5)",
+    'text L = label(text: "probe", anchor: A, size: 6, angleDeg: -30)'
+  ];
+  const doc = compiled(lines.join("\r\n"));
+  for (const [line, name, lexicalValue, key] of [
+    [2, "x", "0", "x"], [2, "y", "-0.5", "y"],
+    [4, "angle", "90", "angleDeg"], [4, "distance", "5", "distance"],
+    [5, "ratio", "0.5", "ratio"], [6, "distance", "5", "distance"],
+    [7, "size", "6", "fontSize"], [7, "angleDeg", "-30", "angleDeg"]
+  ] as const) {
+    const source = lines[line]!;
+    const start = source.indexOf(name + ":");
+    const valueOffset = source.indexOf(lexicalValue, start + name.length);
+    const at = (character: number) => queryDslDrawableNumericLiteralEvaluationResult(doc, { line, character });
+    const literal = at(valueOffset)!;
+    const named = at(start)!;
+    expect(literal.selector).toMatchObject({ ownerKind: "drawableNumericLiteral", parameterKey: key, targetPath: [] });
+    expect(named.selector).toEqual(literal.selector);
+    expect(named.expression).toBe(lexicalValue);
+    expect(doc.spans.sourceMap.source.slice(named.token.from, named.token.to)).toBe(name);
+    expect(at(start + name.length)).toEqual(named);
+    expect(at(start + name.length + 1)).toBeNull();
+  }
+});
+
+it("#2186 refuses unproven named tokens without invalidating an independently proven value", () => {
+  const source = "nui 1\npoint P = coordinate(x: 0, y: 5)";
+  const line = source.split("\n")[1]!;
+  const query = (doc: ReturnType<typeof compiled>, text: string) =>
+    queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 1, character: line.indexOf(text) });
+  const doc = compiled(source);
+  const index = doc.statements.findIndex(entry => entry.kind === "element" && entry.name === "P");
+  const statement = doc.statements[index]!;
+  if (statement.kind !== "element") throw new Error("Expected compiled drawable statement");
+  const x = statement.attrs.find(attr => attr.key === "x")!;
+  expect(x.key).toBe("x");
+  const withAttrs = (attrs: typeof statement.attrs) => ({
+    ...doc, statements: doc.statements.map((entry, i) => i === index ? { ...statement, attrs } : entry)
+  });
+  expect(query(doc, "x:")?.selector).toEqual(query(doc, "0,")?.selector);
+  for (const mutated of [
+    withAttrs([...statement.attrs, x]),
+    withAttrs(statement.attrs.map(attr => attr === x ? { ...attr, valueEnd: attr.valueEnd + 1 } : attr)),
+    withAttrs(statement.attrs.map(attr => attr === x ? { ...attr, keyStart: attr.keyStart + 1 } : attr)),
+    withAttrs(statement.attrs.filter(attr => attr !== x))
+  ]) {
+    expect(query(mutated, "x:")).toBeNull();
+    expect(query(mutated, "0,")?.selector).toEqual(query(doc, "0,")?.selector);
+    expect(query(mutated, "y:")?.selector).toEqual(query(doc, "y:")?.selector);
+  }
+  const metadata = compiled("nui 1\npoint P = coordinate(x: 0(step: 1), y: 5)");
+  expect(query(metadata, "x:")).toBeNull();
+});
+
+it("#2186 rejects a cross-carrier identity tie rather than choosing the typed or literal side", () => {
+  const line = "point P = coordinate(x: n + 3, y: 3)";
+  const doc = compiled(["nui 1", "const n: number = 2", line].join("\n"));
+  const statementIndex = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === "P");
+  const statement = doc.statements[statementIndex]!;
+  if (statement.kind !== "element") throw new Error("Expected compiled drawable");
+  const xLeaf = line.indexOf("3,");
+  const yLeaf = line.lastIndexOf("3");
+  const at = (character: number) => ({ line: 2, character });
+  expect(queryDslDrawableNumericEvaluationResult(doc, at(xLeaf))?.selector).toMatchObject({
+    parameterKey: "x", targetPath: [{ role: "right" }]
+  });
+  expect(queryDslDrawableNumericLiteralEvaluationResult(doc, at(yLeaf))?.selector.parameterKey).toBe("y");
+  // Fault injection: the literal payload now points to the other argument's
+  // identical physical spelling. Both value-level proofs hit the same range.
+  const mutated = {
+    ...doc,
+    statements: doc.statements.map((entry, i) => i === statementIndex
+      ? { ...statement, payloadSpans: { ...statement.payloadSpans, y: { start: xLeaf, end: xLeaf + 1 } } }
+      : entry)
+  };
+  expect(xLeaf).toBe(statement.payloadSpans.x!.end - 1);
+  expect(queryDslDrawableNumericLiteralEvaluationResult({ ...mutated, numericBindings: new Map() }, at(xLeaf))
+    ?.selector.parameterKey).toBe("y");
+  const typedOnly = {
+    ...mutated,
+    statements: mutated.statements.map((entry, i) => i === statementIndex
+      ? { ...statement, payloadSpans: { x: statement.payloadSpans.x! } } : entry)
+  };
+  expect(queryDslDrawableNumericEvaluationResult(typedOnly, at(xLeaf))?.selector.parameterKey).toBe("x");
+  expect(queryDslDrawableNumericEvaluationResult(mutated, at(xLeaf))).toBeNull();
+  expect(queryDslDrawableNumericLiteralEvaluationResult(mutated, at(xLeaf))).toBeNull();
+  expect(queryDslDrawableNumericEvaluationResult(mutated, at(line.indexOf("x:")))?.selector.parameterKey).toBe("x");
+  expect(queryDslDrawableNumericLiteralEvaluationResult(mutated, at(line.indexOf("y:")))).toBeNull();
+});
+
+it("#2186 verifies canonical value carriers at literal keys and refuses forged or stale key proof", () => {
+  const line = "point P = coordinate(x: 1e2, y: 100)";
+  const doc = compiled("nui 1\n" + line);
+  const q = (name: string) => queryDslDrawableNumericLiteralEvaluationResult(doc, { line: 1, character: line.indexOf(name) })!;
+  const x = q("x:");
+  const y = q("y:");
+  const result: ScalarInspectionResult = {
+    status: "ok", selector: x.selector, ownerRoot: { kind: "number", value: 100 },
+    nodes: [{ path: [], span: { start: 0, end: 3 }, value: { kind: "number", value: 100 } }]
+  };
+  expect(readDslDrawableNumericLiteralInspectionRows(doc, x, result)).toEqual([
+    { expression: "1e2", value: { kind: "number", value: 100 } }
+  ]);
+  expect(readDslDrawableNumericLiteralInspectionRows(doc, { ...x, token: y.token }, result)).toBeNull();
+  expect(readDslDrawableNumericLiteralInspectionRows(compiled("nui 1\n// shift\n" + line), x, result)).toBeNull();
+  expect(readDslDrawableNumericLiteralInspectionRows(doc, x, { ...result, nodes: [] })).toBeNull();
+  expect(readDslDrawableNumericLiteralInspectionRows(doc, x, { ...result, selector: y.selector })).toBeNull();
+});
+
+it("#2186 refuses malformed typed key proof without weakening the supported value origin", () => {
+  const line = "point P = coordinate(x: n + 3, y: 5)";
+  const doc = compiled(["nui 1", "const n: number = 2", line].join("\n"));
+  const index = doc.statements.findIndex(entry => entry.kind === "element" && entry.name === "P");
+  const statement = doc.statements[index]!;
+  if (statement.kind !== "element") throw new Error("Expected compiled drawable");
+  const x = statement.attrs.find(attr => attr.key === "x")!;
+  const query = (d: typeof doc, token: string) =>
+    queryDslDrawableNumericEvaluationResult(d, { line: 2, character: line.indexOf(token) });
+  const value = query(doc, "+")!;
+  expect(query(doc, "x:")?.selector).toEqual(value.selector);
+  for (const attrs of [
+    [...statement.attrs, x],
+    statement.attrs.filter(a => a !== x),
+    statement.attrs.map(a => a === x ? { ...a, keyStart: a.keyStart + 1 } : a),
+    statement.attrs.map(a => a === x ? { ...a, valueStart: a.valueStart + 1 } : a)
+  ]) {
+    const mutated = { ...doc, statements: doc.statements.map((entry, i) => i === index ? { ...statement, attrs } : entry) };
+    expect(query(mutated, "x:")).toBeNull();
+    expect(query(mutated, "+")?.selector).toEqual(value.selector);
   }
 });
