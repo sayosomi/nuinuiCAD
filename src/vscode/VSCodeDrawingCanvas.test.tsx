@@ -2538,8 +2538,13 @@ describe("Canvas drag frame continuity", () => {
 
   it("#1705 previews the compiled direct and aliased Bezier length before source commit", async () => {
     const drawing = useRealCanvas();
+    const { DEFAULT_SOURCE_LAYER_ID } = await import("@nuinuicad/nui-language");
+    const previewModule = await import("../geometry/bezierDragLabelPreview");
+    const acquire = vi.spyOn(previewModule, "prepareBezierDragLabels");
+    const project = vi.spyOn(previewModule, "renderBezierDragLabels");
     const source = dragSource + '\nconst Current: number = Bend.length\nconst Target: number = 120\n' +
-      'text Readout = label(text: "direct=${Bend.length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)';
+      'text Readout = label(text: "direct=${Bend.length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)' +
+      Array.from({ length: 24 }, (_, n) => `\ntext Fixed${n} = label(text: "fixed-${n}", anchor: (0, -${100 + n}), size: 3)`).join("");
     const formal = () => {
       const state = useCadDocumentStore.getState();
       expect(state.currentCompiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
@@ -2563,6 +2568,10 @@ describe("Canvas drag frame continuity", () => {
       return formal().label;
     });
     expect(new Set(expected).size).toBe(3);
+    loadSource(source.replace("startLength: 25", "startLength: -30"));
+    const negativeLabel = formal().label;
+    loadSource(source.replace("startLength: 25", "startLength: 0"));
+    const zeroLabel = formal().label;
     loadSource(source);
     const initial = formal();
     expect(initial.label).toBe("direct=100 current=100 target=120");
@@ -2570,21 +2579,38 @@ describe("Canvas drag frame continuity", () => {
     const curve = state.elements.find(element => element.name === "Bend")!;
     const postCanonicalSourceText = vi.fn();
     const canvasFocusRef = createRef<HTMLDivElement>();
-    const view = render(<VSCodeDrawingCanvas
-      evaluation={initial.evaluation}
-      evaluationState={makeEvaluationState(initial.evaluation, state.compiledDocumentRevision, { status: "ready" })}
-      canvasFocusRef={canvasFocusRef}
-      postCanonicalSourceText={postCanonicalSourceText}
-      currentReferencePickAuthorityFor={() => null}
-      documentVersion={9}
-    />);
+    const props = {
+      evaluation: initial.evaluation,
+      evaluationState: makeEvaluationState(initial.evaluation, state.compiledDocumentRevision, { status: "ready" }),
+      canvasFocusRef, postCanonicalSourceText, currentReferencePickAuthorityFor: () => null,
+      documentVersion: 9
+    };
+    const view = render(<VSCodeDrawingCanvas {...props} />);
     const viewport = preparePointerCapture(canvasFocusRef.current!);
     const label = () => view.container.querySelector(".overlay-text")?.textContent;
     expect(label()).toBe(initial.label);
+    expect(acquire).not.toHaveBeenCalled();
+    // Point drag uses the same host and many-label source without entering
+    // the dedicated Bezier dependency acquisition or per-frame label lane.
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 250, clientY: 200, pointerId: 9 });
+    expect(viewport).toHaveClass("is-point-dragging");
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 255, clientY: 180, pointerId: 9 });
+    expect(acquire).not.toHaveBeenCalled();
+    expect(project).not.toHaveBeenCalled();
+    fireEvent.keyDown(viewport, { key: "Escape" });
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+
+    const graph = state.doc.typedDependencyGraph!;
+    const reverseLookup = vi.spyOn(graph.reverseByEndpointId, "get");
+    const listGraphEdges = vi.spyOn(graph.reverseByEndpointId, "entries");
     act(() => useCadUiStore.getState().setSelectedElementId(curve.id));
     expect(viewport.querySelector(".overlay-bezier-handle-point")).toHaveAttribute("cx", "275");
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 1 });
     expect(viewport).toHaveClass("is-bezier-handle-dragging");
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(acquire.mock.calls[0]?.[3].size).toBe(25);
+    const acquired = reverseLookup.mock.calls.length;
+    expect(acquired).toBeGreaterThan(0);
     const actual = deltas.map(([dx, dy]) => {
       drawing.bezierCurveTo.mockClear();
       fireEvent.pointerMove(viewport, { buttons: 1, clientX: 275 + dx, clientY: 200 - dy, pointerId: 1 });
@@ -2595,13 +2621,55 @@ describe("Canvas drag frame continuity", () => {
       return label();
     });
     expect(actual).toEqual(expected);
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(reverseLookup).toHaveBeenCalledTimes(acquired);
+    expect(listGraphEdges).not.toHaveBeenCalled();
+    expect(project.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(project.mock.calls.every(([plan]) => plan.size === 1)).toBe(true);
+    expect(view.container.textContent).toContain("fixed-23");
     fireEvent.keyDown(viewport, { key: "Shift", shiftKey: true });
     expect(label()).toBe(initial.label);
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 250, clientY: 200, pointerId: 1, shiftKey: true });
+    expect(label()).toBe(zeroLabel);
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 220, clientY: 200, pointerId: 1, shiftKey: true });
+    expect(label()).toBe(negativeLabel);
+    expect(negativeLabel).not.toBe(zeroLabel);
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 1, shiftKey: true });
     fireEvent.keyUp(viewport, { key: "Shift" });
     expect(label()).toBe(expected[2]);
+    view.rerender(<VSCodeDrawingCanvas {...props} evaluationState={{ ...props.evaluationState, isStale: true }} />);
+    expect(label()).not.toBe(expected[2]); // Never paint the projected old label.
+    view.rerender(<VSCodeDrawingCanvas {...props} />);
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 1 });
+    expect(label()).toBe(initial.label); // The invalidated plan cannot revive.
     fireEvent.keyDown(viewport, { key: "Escape" });
     expect(label()).toBe(initial.label);
     expect(postCanonicalSourceText).not.toHaveBeenCalled();
+
+    // Hiding and then showing a layer may change only presentation, not
+    // the compiler or evaluation identities. Even so, don't revive a plan.
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 7 });
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 7 });
+    expect(label()).toBe(expected[2]);
+    act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
+    expect(label()).toBeUndefined();
+    act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(DEFAULT_SOURCE_LAYER_ID));
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 300, clientY: 170, pointerId: 7 });
+    expect(label()).toBe(initial.label);
+    fireEvent.pointerCancel(viewport, { pointerId: 7 });
+
+    // A rejected release never posts a Source mutation or leaves preview text.
+    act(() => useCadUiStore.getState().setSelectedElementId(curve.id));
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 8 });
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 8 });
+    expect(label()).toBe(expected[2]);
+    const rejected = vi.fn(() => ({ status: "rejected", reason: "invalid-change" }));
+    mocks.dispatchCommand.mockImplementationOnce(rejected);
+    fireEvent.pointerUp(viewport, { buttons: 0, clientX: 305, clientY: 170, pointerId: 8 });
+    expect(rejected).toHaveBeenCalledWith("moveBezierHandleByDelta", expect.anything());
+    expect(label()).toBe(initial.label);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
 
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 2 });
     fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 2 });
@@ -2616,6 +2684,81 @@ describe("Canvas drag frame continuity", () => {
     act(() => useCadDocumentStore.getState().redo());
     expect(formal().label).toBe(expected[2]);
     expect(postCanonicalSourceText).toHaveBeenCalledTimes(1);
+
+    act(() => loadSource(source));
+    const fresh = formal();
+    const show = (frame: ReturnType<typeof formal>, documentVersion: number) =>
+      view.rerender(<VSCodeDrawingCanvas {...props} evaluation={frame.evaluation}
+        evaluationState={makeEvaluationState(frame.evaluation, useCadDocumentStore.getState().compiledDocumentRevision, { status: "ready" })}
+        documentVersion={documentVersion} />);
+    show(fresh, 10);
+    act(() => useCadUiStore.getState().setSelectedElementId(
+      useCadDocumentStore.getState().elements.find(element => element.name === "Bend")!.id
+    ));
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: 10 });
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: 10 });
+    expect(label()).toBe(expected[2]);
+    const other = source.replace("target=${Target}", "other=${Target}");
+    act(() => loadSource(other));
+    show(formal(), 11);
+    expect(label()).toBe("direct=100 current=100 other=120");
+    fireEvent.pointerUp(viewport, { buttons: 0, clientX: 305, clientY: 170, pointerId: 10 });
+    expect(postCanonicalSourceText).toHaveBeenCalledTimes(1);
+    expect(useCadDocumentStore.getState().sourceText).toBe(other);
+  });
+
+  it("#1705 previews the actually drawn intermediate Bezier handle only", () => {
+    const drawing = useRealCanvas();
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 100, y: 0)",
+      "point Middle = coordinate(x: 50, y: 15)",
+      "curve Bend = bezier(start: A, startAngle: 0, startLength: 25, end: B, endAngle: 0, endLength: 20, intermediates: [knot(point: Middle, angle: 0, incoming: 10, outgoing: 10)])",
+      'text Readout = label(text: "middle=${Bend.length}", anchor: (0, -20), size: 3)'
+    ].join("\n");
+    const formal = (text: string) => {
+      useCadDocumentStore.getState().replaceTextDocument(text, { currentFilePath: null, dirtySinceSave: false });
+      const state = useCadDocumentStore.getState();
+      expect(state.currentCompiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const evaluation = evaluateElements(state.doc.document.elements, buildEvaluationOptions({
+        compiledDocument: state.doc, evaluationLimitIndex: undefined
+      }));
+      expect(evaluation.errors).toEqual([]);
+      const geometry = evaluation.computedGeometry.get(state.elements.find(el => el.name === "Readout")!.id);
+      if (geometry?.kind !== "text") throw new Error("Missing formal label");
+      return { state, evaluation, label: geometry.text };
+    };
+    const expected = formal(source.replace("outgoing: 10", "outgoing: 26")).label;
+    const initial = formal(source);
+    expect(expected).not.toBe(initial.label);
+    const ref = createRef<HTMLDivElement>();
+    const postCanonicalSourceText = vi.fn();
+    const view = render(<VSCodeDrawingCanvas
+      evaluation={initial.evaluation}
+      evaluationState={makeEvaluationState(initial.evaluation, initial.state.compiledDocumentRevision, { status: "ready" })}
+      canvasFocusRef={ref}
+      postCanonicalSourceText={postCanonicalSourceText}
+      currentReferencePickAuthorityFor={() => null}
+      documentVersion={9}
+    />);
+    const viewport = preparePointerCapture(ref.current!);
+    const label = () => view.container.querySelector(".overlay-text")?.textContent;
+    expect(label()).toBe(initial.label);
+    act(() => useCadUiStore.getState().setSelectedElementId(initial.state.elements.find(el => el.name === "Bend")!.id));
+    const handle = [...viewport.querySelectorAll(".overlay-bezier-handle-point")].find(point =>
+      point.getAttribute("cx") === "310" && point.getAttribute("cy") === "185");
+    expect(handle).toBeDefined();
+    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 310, clientY: 185, pointerId: 1 });
+    expect(viewport).toHaveClass("is-bezier-handle-dragging");
+    drawing.bezierCurveTo.mockClear();
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 326, clientY: 185, pointerId: 1 });
+    expect(drawing.bezierCurveTo.mock.calls.some(([x, y]) =>
+      Math.abs(x - 326) < 0.001 && Math.abs(y - 185) < 0.001)).toBe(true);
+    expect(label()).toBe(expected);
+    expect(postCanonicalSourceText).not.toHaveBeenCalled();
+    fireEvent.pointerCancel(viewport, { pointerId: 1 });
+    expect(label()).toBe(initial.label);
   });
 
   it("acknowledges a current Canvas frame only after the real renderer draws it", async () => {
