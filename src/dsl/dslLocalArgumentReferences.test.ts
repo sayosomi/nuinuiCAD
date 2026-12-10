@@ -571,3 +571,40 @@ describe("#1678 record-local argument rejection", () => {
 const Size: Dimensions = ${value}`).status).toBe("fatal");
   });
 });
+
+describe("#1678 Source query for named call-local arguments", () => {
+  it.each([
+    ["const Angle: number = spreadAngle(length: 100, spread: .length * 0.1)", "length"],
+    ["module Sample(width: number, height: number) {\n}\ninstance use = Sample(width: 100, height: .width * 0.5)", "width"],
+    ["record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: .width * 0.5)", "width"]
+  ])("navigates to the physical label in %s", (body, label) => {
+    const source = "nui 1\n" + body;
+    const session = createNuiLanguageSession(source);
+    const from = source.lastIndexOf("." + label) + 1;
+    const to = from + label.length;
+    const target = source.lastIndexOf(label + ":");
+    expect(session.definition(from + 1)).toEqual({
+      referenceRange: { from, to }, declarationRange: { from: target, to: target + label.length }
+    });
+    expect(session.localArgumentHover(from + 1)?.markdown).toContain("number");
+    expect(session.completion(from + 1)?.candidates.map(candidate => candidate.label)).toEqual([label]);
+  });
+});
+
+describe("#1678 incomplete local operands and fixed builtin labels", () => {
+  it.each([
+    ["const Angle: number = spreadAngle(length: 100, spread: .)", "length"],
+    ["module Sample(width: number, height: number) {\n}\ninstance use = Sample(width: 100, height: .)", "width"],
+    ["record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: .)", "width"]
+  ])("completes the earlier label at a bare dot in %s", (body, label) => {
+    const source = "nui 1\n" + body;
+    const offset = source.lastIndexOf(".") + 1;
+    expect(createNuiLanguageSession(source).completion(offset)).toMatchObject({
+      replacementRange: { from: offset, to: offset }, candidates: [{ label }]
+    });
+  });
+  it("does not turn a builtin-local name into a Rename target", () => {
+    const source = "nui 1\nconst Angle: number = spreadAngle(length: 100, spread: .length * 0.1)";
+    expect(createNuiLanguageSession(source).prepareRename(source.indexOf(".length") + 2)).toBeNull();
+  });
+});

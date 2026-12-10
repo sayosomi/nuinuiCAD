@@ -380,12 +380,21 @@ instance sample = Sample(${args})
   }, 30000);
 
   it("evaluates record-local arguments within their own constructor branch (#1678)", async () => {
-    for (const [condition, x, y] of [[true, 120, 60], [false, 40, 20]] as const) {
+    const first = "Dimensions(width: Input, height: .width * 0.5)";
+    const second = "Dimensions(width: 40, height: .width * 0.5)";
+    const cases = [
+      [`const Size: Dimensions = if (true) { ${first} } else { ${second} }`, 120, 60],
+      [`const Size: Dimensions = if (false) { ${first} } else { ${second} }`, 40, 20],
+      [`const Side: choice(left, right) = @left\nconst Size: Dimensions = match Side { @left => ${first} @right => ${second} }`, 120, 60],
+      [`const Side: choice(left, right) = @right\nconst Size: Dimensions = match Side { @left => ${first} @right => ${second} }`, 40, 20],
+      [`record Container(value: Dimensions)\nconst Holder: Container = Container(value: ${first})`, 120, 60, "Holder.value"]
+    ] as const;
+    for (const [source, x, y, field = "Size"] of cases) {
       const fixture = fixtureFromSource(`nui 1
 record Dimensions(width: number, height: number)
-const L: number = 120
-const Size: Dimensions = if (${condition}) { Dimensions(width: L, height: .width * 0.5) } else { Dimensions(width: 40, height: .width * 0.5) }
-point Probe = coordinate(x: Size.width, y: Size.height)
+const Input: number = 120
+${source}
+point Probe = coordinate(x: ${field}.width, y: ${field}.height)
 `);
       expect(fixture.compiled?.diagnostics).toEqual([]);
       expect(isRustEligibleFixture(fixture)).toBe(true);

@@ -1,5 +1,11 @@
 import { geometryLocalArgumentParameters, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
+import { getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
+import type { MultiDocumentPublicApiEntry } from "../document/multiDocumentPublicApi";
+import { documentRecordTypeIdentity } from "./recordSemanticAnalysis";
+import { parseDslReferenceToken } from "./dslReferenceTokens";
 import { selectDslCaretTarget } from "./dslCaretTarget";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { bezierKnotScalarArguments, parseBezierKnots } from "./dslBezierKnots";
@@ -41,7 +47,7 @@ const localReferences = (source: string, span: DslSpan) => {
     .filter(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument) : [];
 };
 
-const enclosingGeometryArgument = (source: SourceSnapshot, position: number) => {
+const enclosingArgument = (source: SourceSnapshot, position: number, compiled?: CompiledDslDocument) => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   const projected = statementProjectionAt(source, position);
   if (!projected.ok || !projected.value) return null;
@@ -56,7 +62,6 @@ const enclosingGeometryArgument = (source: SourceSnapshot, position: number) => 
   const pureType = declaredType === "point" || declaredType === "line" || declaredType === "path"
     ? declaredType : undefined;
   const initializer = pureType ? statement.payloadSpans.initializer : undefined;
-  if (!drawable && (!initializer || caret < initializer.start || caret > initializer.end)) return null;
 
   const nest = scanDslNesting(text);
   const calls = [
@@ -65,10 +70,67 @@ const enclosingGeometryArgument = (source: SourceSnapshot, position: number) => 
   ].filter(({ open, end }) => open.delimiter === "(" && open.index < caret && caret <= end)
     .sort((left, right) => left.open.index - right.open.index)
     .flatMap(({ open, end }) => {
-      const name = /([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*$/.exec(text.slice(0, open.index));
+      const name = /((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*$/.exec(text.slice(0, open.index));
       if (!name || name[1] === "then" || name[1] === "else") return [];
       return [{ callee: name[1], start: name.index, span: { start: open.index + 1, end } }];
     });
+  const physical = (span: DslSpan) => {
+    const result = singlePhysicalSegment(source, physicalSpanForStatementRange(projection, span));
+    return result.ok ? result.value : null;
+  };
+  const inner = calls.at(-1);
+  if (inner) {
+    const namespace = compiled?.sourceLexicalNamespace;
+    const statementIndex = compiled?.statements.findIndex(candidate =>
+      candidate.documentRange.from === statement.documentRange.from && candidate.documentRange.to === statement.documentRange.to
+    ) ?? -1;
+    const path = parseDslReferenceToken(inner.callee);
+    const runtime = compiled?.moduleRuntimeContext;
+    const externalNamespaceResolver = runtime?.valid
+      ? createGraphExternalNamespaceResolver(runtime.graph, runtime.rootDocumentId)
+      : undefined;
+    const resolved = statementIndex >= 0 && namespace
+      ? resolveSourceLexicalPath(namespace, statementIndex, path, { externalNamespaceResolver }) : null;
+    const external = resolved?.kind === "external" ? resolved.member.value as MultiDocumentPublicApiEntry : null;
+    const definitionRecord = resolved?.kind === "resolved" && resolved.declaration.kind === "recordDefinition"
+      ? namespace?.recordSemanticAnalysis?.definitionsByStatementId.get(resolved.declaration.statementId)
+      : external?.family === "record"
+        ? runtime?.graph.nodes.get(external.identity.documentId)?.artifact.sourceLexicalNamespace.recordSemanticAnalysis
+          ?.definitionsByStatementId.get(documentRecordTypeIdentity(external.identity.documentId, external.identity.localIdentity))
+        : undefined;
+    const moduleTop = statement.kind === "moduleInstance" && inner === calls[0] && inner.callee === statement.moduleName;
+    const moduleAnalysis = (runtime?.valid ? runtime.analysisFor(runtime.rootDocumentId) : undefined)
+      ?? compiled?.moduleSemanticAnalysis ?? compiled?.sourceSemanticAnalysis;
+    const moduleInstance = moduleTop ? moduleAnalysis?.instances.find(candidate =>
+      candidate.statementIndex === statementIndex && candidate.calleeResolution === "resolved") : undefined;
+    const moduleDefinition = resolved?.kind === "resolved" && resolved.declaration.kind === "moduleDefinition"
+      ? compiled?.statements[resolved.declaration.statementIndex] : undefined;
+    const builtin = getBuiltinFunctionDefinition(inner.callee);
+    const builtinSignature = !moduleTop && !definitionRecord && builtin?.signatures.every(signature => signature.callingStyle === "named")
+      ? builtin.signatures.find(signature => signature.callingStyle === "named") : undefined;
+    const parameters = moduleTop && moduleInstance
+      ? moduleInstance.parameterBindings.map(binding => ({ name: binding.parameterName, type: binding.parameterValueType }))
+      : moduleTop && moduleDefinition?.kind === "moduleDefinition"
+        ? moduleDefinition.parameters.map(parameter => ({ name: parameter.name, type: parameter.valueType }))
+        : moduleTop && external?.family === "module"
+          ? runtime?.definitionFor(external.identity)?.parameters.map(parameter => ({ name: parameter.name, type: parameter.valueType }))
+        : definitionRecord ? definitionRecord.fields
+        : builtinSignature?.parameters;
+    if (parameters) {
+      const names = new Set(parameters.map(parameter => parameter.name));
+      const numeric = new Set(parameters.filter(parameter =>
+        typeof parameter.type === "object" && parameter.type?.kind === "number").map(parameter => parameter.name));
+      const args = scanCallArgs(text, inner.span).args;
+      const active = args.find(arg => arg.valueSpan.start <= caret && caret <= arg.valueSpan.end);
+      if (!active?.key || !names.has(active.key) || args.filter(arg => arg.key === active.key).length !== 1) return null;
+      const prior = args.slice(0, args.indexOf(active)).filter(arg =>
+        arg.key && numeric.has(arg.key) && arg.keySpan && arg.value.length > 0 &&
+        args.filter(other => other.key === arg.key).length === 1);
+      return { text, caret, active, prior, physical, call: inner };
+    }
+  }
+
+  if (!drawable && (!initializer || caret < initializer.start || caret > initializer.end)) return null;
   const call = calls[0];
   if (!call || (initializer && call.start < initializer.start)) return null;
   const spec = drawable?.construction === call.callee ? drawable : pureType
@@ -97,17 +159,13 @@ const enclosingGeometryArgument = (source: SourceSnapshot, position: number) => 
       (calls.length !== 1 || !spec.exclusiveGroups?.some(group => group.includes(active.key!) && group.includes(arg.key!))) &&
       arg.value.length > 0 && keys.indexOf(arg.key) === keys.lastIndexOf(arg.key));
   if (keys.indexOf(active.key) !== keys.lastIndexOf(active.key)) return null;
-  const physical = (span: DslSpan) => {
-    const result = singlePhysicalSegment(source, physicalSpanForStatementRange(projection, span));
-    return result.ok ? result.value : null;
-  };
   return { text, caret, active, prior, physical, call };
 };
 
 /** Incomplete prefixes are parsed only in a disposable in-memory operand slot. */
-export const queryDslLocalArgumentCompletion = (source: SourceSnapshot, position: number) => {
+export const queryDslLocalArgumentCompletion = (source: SourceSnapshot, position: number, compiled?: CompiledDslDocument) => {
   if (dotBeforeToken(source.normalizedSource, position) < 0) return null;
-  const context = enclosingGeometryArgument(source, position);
+  const context = enclosingArgument(source, position, compiled);
   if (!context) return null;
   const { text, active, caret, prior, physical } = context;
   const prefix = /\.([A-Za-z_][A-Za-z0-9_]*|)$/.exec(text.slice(active.valueSpan.start, caret));
@@ -132,7 +190,7 @@ export const queryDslLocalArgumentUse = (source: SourceSnapshot, position: numbe
   const map = compiled.spans.sourceMap;
   if (map.sourceRevision !== source.sourceRevision || map.source !== source.normalizedSource) return null;
   if (!mayHaveDslLocalArgumentAt(source.normalizedSource, position)) return null;
-  const context = enclosingGeometryArgument(source, position);
+  const context = enclosingArgument(source, position, compiled);
   if (!context) return null;
   const { text, active, prior, physical, call } = context;
   // The label text (not its leading dot) owns the target. Project all proven

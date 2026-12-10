@@ -63,7 +63,9 @@ import {
 import {
   queryDslCanvasSourceDefinitionQualified,
   queryDslDefinition,
+  mayHaveDslLocalArgumentAt,
   queryDslLocalArgumentHoverTarget,
+  queryDslLocalArgumentUse,
   queryDslNumericConstructionInputHoverTarget,
   queryDslReferences,
   type DslPlaceMirrorHoverTarget,
@@ -1328,6 +1330,27 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   ): Promise<VscodeMultiDocumentHandled<vscode.DefinitionLink[] | undefined>> {
     const query = await this.queryContext(document, position);
     if (!query || !query.isCurrent()) return { handled: true, value: undefined };
+    if (query.selected?.publicIdentity) {
+      const currentText = normalizedSourceFor(document.getText());
+      const offset = normalizedOffsetAt(currentText, position);
+      if (mayHaveDslLocalArgumentAt(currentText, offset)) {
+        const current = await this.savedGraphLanguageStateFor(document);
+        if (!query.isCurrent()) return { handled: true, value: undefined };
+        if (current.kind === "current") {
+          const { compiled, normalizedSource, sourceRevision } = current;
+          const local = queryDslLocalArgumentUse({ normalizedSource, sourceRevision },
+            normalizedOffsetAt(normalizedSource, position), compiled);
+          // Go to Definition for a local use lands on its call-site label.
+          // The canonical public member identity remains available to Rename.
+          if (local) return { handled: true, value: [{
+            originSelectionRange: rangeFor(normalizedSource, local.referenceRange),
+            targetUri: document.uri,
+            targetRange: lineRangeFor(normalizedSource, local.declarationRange),
+            targetSelectionRange: rangeFor(normalizedSource, local.declarationRange)
+          }] };
+        }
+      }
+    }
     if (!query.selected?.publicIdentity && !query.selected?.importAliasIdentity) {
       const current = await this.savedGraphLanguageStateFor(document);
       if (!query.isCurrent()) return { handled: true, value: undefined };

@@ -1765,7 +1765,9 @@ const attachModuleDocumentation = (
  */
 export const queryDslCompletion = ({ source, position, semantic, recovery: requestedRecovery }: DslCompletionQueryInput): DslCompletionQueryResult | null => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
-  const local = queryDslLocalArgumentCompletion(source, position);
+  const exactLocalContext = semanticIsExact(source, semantic) ? semantic?.compiled
+    : recoveryIsExact(source, requestedRecovery) ? requestedRecovery?.liveCompiled : undefined;
+  const local = queryDslLocalArgumentCompletion(source, position, exactLocalContext);
   if (local) return {
     context: { kind: "keyword", ...local.range, options: local.names, candidateKind: "literal" },
     category: "keyword",

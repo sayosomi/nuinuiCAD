@@ -1,3 +1,4 @@
+import { queryDslDefinition } from "@nuinuicad/nui-language";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { buildRecordImport } from "./issue1439Support";
@@ -658,5 +659,47 @@ it("#1658 does not conflate identically positioned geometry reads in a caller co
     const point = fixture.elements.find(element => element.name === "Result");
     expect(point).toBeDefined();
     expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: 7, y: 0 });
+  }
+});
+
+it("#1678 preserves local numeric dependencies through imported record and Module calls", async () => {
+  const root = [
+    "nui 1", 'import "./lib.nui" as lib',
+    "const L: number = 120",
+    "const Size: lib::Dimensions = lib::Dimensions(width: L, height: .width * 0.5)",
+    "point Root = coordinate(x: Size.width, y: Size.height)",
+    "instance Use = lib::Sample(height: 40, width: .height * 2)"
+  ].join("\n");
+  const library = [
+    "nui 1",
+    "export record Dimensions(width: number, height: number)",
+    "export module Sample(width: number, height: number) {",
+    "  export point Local = coordinate(x: width, y: height)",
+    "}"
+  ].join("\n");
+  const { graph, analysis, compiled, errors } = await buildRecordImport(root, { "lib.nui": library });
+  expect(graph.valid, JSON.stringify([...graph.nodes.values()].map(node => node.sourceDiagnostics))).toBe(true);
+  expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
+  expect(errors).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("fixture failed to compile");
+  const source = { normalizedSource: graph.rootSource.normalizedSource, sourceRevision: graph.rootSource.sourceRevision };
+  for (const name of ["width", "height"]) {
+    const from = source.normalizedSource.indexOf("." + name + " *") + 1;
+    const target = source.normalizedSource.lastIndexOf(name + ":", from);
+    expect(queryDslDefinition({ source, position: from + 1, semantic: { compiled, sourceRevision: source.sourceRevision } }))
+      .toEqual({ referenceRange: { from, to: from + name.length }, declarationRange: { from: target, to: target + name.length } });
+  }
+  const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion } });
+  const elements = compiled.document.elements;
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  for (const payload of [evaluateElementsReferencePayload(elements, options), await rust.evaluateInput(prepared.input)]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    const points = [...result.computedGeometry.values()].filter(value => value.kind === "point");
+    expect(points).toEqual(expect.arrayContaining([
+      expect.objectContaining({ x: 120, y: 60 }),
+      expect.objectContaining({ x: 80, y: 40 })
+    ]));
   }
 });
