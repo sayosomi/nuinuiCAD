@@ -3,6 +3,7 @@ import { dslDocument } from "@nuinuicad/nui-language";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
+  canRetargetGeometryReferenceAtSource,
   planDslGeometryReferenceRetargetEditsResult,
   queryDslGeometryReferenceRetargetTarget,
   type DslGeometryReferenceRetargetCandidate,
@@ -59,6 +60,10 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
     expect(queryDslGeometryReferenceRetargetTarget(snapshot, source.indexOf('"@A"') + 2)).toBeNull();
     expect(queryDslGeometryReferenceRetargetTarget(snapshot, source.lastIndexOf("// @A") + 4)).toBeNull();
     expect(queryDslGeometryReferenceRetargetTarget(snapshot, source.indexOf("from: A") + "from: ".length)).not.toBeNull();
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("point A") + "point ".length)).toBe(false);
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf('"@A"') + 2)).toBe(false);
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.lastIndexOf("// @A") + 4)).toBe(false);
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("from: A") + "from: ".length)).toBe(true);
   });
 
   it("uses semantic identity, excluding a same-name shadow and the declaration", () => {
@@ -184,6 +189,8 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "instance I = M()",
       "line Use = offset(sources: [I::A], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
     ].join("\n");
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(source), source.indexOf("I::A") + 3)).toBe(true);
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(source), source.indexOf("I::A"))).toBe(false);
     const target = targetAt(source, "I::A");
     expect(target).not.toBeNull();
     const candidate = candidateNamed(target!, "B");
@@ -226,6 +233,7 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "point B = coordinate(x: 20, y: 0)"
     ].join("\n");
     const scopeReference = scopeSource.indexOf("from: a") + "from: ".length;
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(scopeSource), scopeReference)).toBe(true);
     const scopeTarget = queryDslGeometryReferenceRetargetTarget(snapshotFor(scopeSource), scopeReference + 1);
     expect(scopeTarget).not.toBeNull();
     expect(scopeTarget!.candidates.some((candidate) => candidate.name === "B")).toBe(false);

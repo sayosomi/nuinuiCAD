@@ -216,6 +216,13 @@ export const collectExtractModuleSourceTargets = (
   if (!isSupportedSourceEditor(editor)) return null;
   const exact = exactSourceStateFor(editor.document, languageAnalysisSessionFor);
   if (!exact) return null;
+  return { ...exact, editor, ...projectExtractModuleSourceTargets(editor, exact) };
+};
+
+export const projectExtractModuleSourceTargets = (
+  editor: vscode.TextEditor,
+  exact: Pick<ExactSourceState, "rawSource" | "source" | "compiled">
+): Pick<ExtractModuleSourceInvocation, "selection" | "targets"> => {
   const selection = selectionFor(editor);
   const start = normalizedOffsetFromRaw(exact.rawSource, editor.document.offsetAt(selection.start));
   const end = normalizedOffsetFromRaw(exact.rawSource, editor.document.offsetAt(selection.end));
@@ -227,7 +234,7 @@ export const collectExtractModuleSourceTargets = (
   const targets = selection.isEmpty
     ? caretTarget ? [caretTarget] : []
     : authoredStatementIdsFor(exact, start, end);
-  return { ...exact, editor, selection, targets };
+  return { selection, targets };
 };
 
 const currentSourceStatementIdFor = (

@@ -5460,6 +5460,20 @@ export const activate = (
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: activeNuiTextEditorForCommand,
+      currentSourceFor: document => {
+        const version = document.version;
+        const session = openDocumentAnalysis.peek(document);
+        if (!session || document.isClosed || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
+        // peek already compared the opened document text and version to the session.
+        const rawSource = session.getSource();
+        const source = { normalizedSource: normalizedSourceFor(rawSource), sourceRevision: session.getSourceRevision() };
+        const snapshot = currentCompiledSemanticSnapshotFor(session);
+        const compiled = snapshot?.compiled;
+        if (!compiled || snapshot.sourceText !== source.normalizedSource || snapshot.sourceRevision !== source.sourceRevision ||
+            compiled.spans.sourceMap.source !== source.normalizedSource || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
+            compiled.statementMap?.sourceRevision !== source.sourceRevision) return null;
+        return { rawSource, source, compiled };
+      },
       referenceSpellingFor: referenceSpellingFeature.availableFor,
       displayLanguageFor: extensionDisplayLanguage
     }),

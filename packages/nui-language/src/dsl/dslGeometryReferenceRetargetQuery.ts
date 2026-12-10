@@ -512,11 +512,12 @@ const candidateSupportsOccurrence = (
 const parseOccurrence = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
-  occurrence: DslSemanticOccurrence
+  occurrence: DslSemanticOccurrence,
+  at?: number
 ): ParsedOccurrence | null => {
   const statementIndex = statementIndexAt(compiled, occurrence.from, occurrence.to);
   if (statementIndex === null) return null;
-  const positionCandidates = [occurrence.from + 1, occurrence.to, occurrence.from]
+  const positionCandidates = (at === undefined ? [occurrence.from + 1, occurrence.to, occurrence.from] : [at])
     .filter((position, index, positions) => position >= 0 && position <= source.normalizedSource.length && positions.indexOf(position) === index);
   const pickTarget = positionCandidates
     .map((position) => queryDslReferencePickTarget({
@@ -718,6 +719,39 @@ const targetFor = (
     ...target,
     candidates: applicableCandidates
   };
+};
+
+/** Only the selected authored reference; no other occurrences or destinations are enumerated. */
+export const canRetargetGeometryReferenceAtSource = (
+  snapshot: DslGeometryReferenceRetargetSnapshot,
+  sourceOffset: number
+): boolean => {
+  const exact = exactSnapshot(snapshot).snapshot;
+  if (!exact || sourceOffset < 0 || sourceOffset > exact.source.normalizedSource.length) return false;
+  const { source, compiled } = exact;
+  const index = createDslSemanticOccurrenceIndex(compiled, compiled.bindingAnalysis);
+  const selected = dslSemanticOccurrenceAt(index, sourceOffset, source.normalizedSource.length);
+  if (selected?.kind !== "reference") return false;
+  const { identity } = selected;
+  let interfaceType: ModuleGeometryInterfaceType | null = null;
+  let statementIndex: number | undefined;
+  if (identity.kind === "element") {
+    statementIndex = compiled.statementMap?.byElementId.get(identity.elementId)?.statementIndex;
+  } else if (identity.kind === "module" && identity.target.kind === "moduleSource" && !identity.target.documentId) {
+    statementIndex = compiled.statementMap?.statementIndexByStatementId?.get(identity.target.statementId);
+  } else if (identity.kind === "module" && identity.target.kind === "moduleParameter") {
+    const { definitionStatementId, parameterIndex } = identity.target.slot;
+    const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+    const parameter = analysis?.definitionsByStatementId.get(definitionStatementId)?.parameters[parameterIndex];
+    interfaceType = parameter ? moduleGeometryInterfaceTypeOf(parameter.type) : null;
+  }
+  if (statementIndex !== undefined) {
+    const declaration = compiled.statements[statementIndex];
+    if (declaration?.kind === "element" && isGeometryDeclarationCategory(declaration.category)) {
+      interfaceType = moduleGeometryInterfaceTypeOfElement(declaration);
+    }
+  }
+  return interfaceType !== null && parseOccurrence(source, compiled, selected, sourceOffset) !== null;
 };
 
 export const queryDslGeometryReferenceRetargetTarget = (

@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import {
   applyCoordinatePointConversionPlan,
+  canConvertSourceCoordinatePoint,
   coordinatePointConversionTargetEligibility,
   planCoordinatePointConversion,
   type CoordinatePointConversionPlan,
@@ -14,7 +15,7 @@ import {
 } from "../../src/commands/coordinatePointConversionSession";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import type { CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
-import { queryDslCanvasSourceTarget } from "@nuinuicad/nui-language";
+import { queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import type { NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiRuntimeEvaluationService,
@@ -313,6 +314,18 @@ export const canvasVisualPickSourceStatementIndexesFor = (
     : null;
 };
 
+const projectSourceCoordinateTarget = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
+  const target = queryDslCanvasSourceTarget({ source, compiled, position });
+  if (!target) return null;
+  const targetId = compiled.statementMap?.elementIdByStatementIndex.get(target.sourceStatementIndex);
+  return targetId ? { targetId, sourceStatementIndex: target.sourceStatementIndex } : null;
+};
+
+export const canConvertCoordinateAtSource = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number): boolean => {
+  const target = projectSourceCoordinateTarget(compiled, source, position);
+  return target !== null && canConvertSourceCoordinatePoint(compiled, target.targetId);
+};
+
 const sourceTargetResolutionFor = async (
   editor: vscode.TextEditor,
   session: NuiLanguageAnalysisSession,
@@ -343,19 +356,13 @@ const sourceTargetResolutionFor = async (
     snapshot.proof.normalizedSource !== source.normalizedSource ||
     snapshot.proof.sourceRevision !== source.sourceRevision
   ) return null;
-  const target = queryDslCanvasSourceTarget({
-    source,
-    compiled: snapshot.compiled,
-    position
-  });
-  if (!target) return null;
-  const targetId = snapshot.compiled.statementMap.elementIdByStatementIndex.get(target.sourceStatementIndex);
+  const target = projectSourceCoordinateTarget(snapshot.compiled, source, position);
   const canonical = canonicalDocumentFor(snapshot);
-  if (!targetId || !canonical || !coordinatePointConversionTargetEligibility({
+  if (!target || !canonical || !coordinatePointConversionTargetEligibility({
     document: canonical,
     evaluation: snapshot.evaluation
-  }, targetId).eligible) return null;
-  return { targetId, sourceStatementIndex: target.sourceStatementIndex, snapshot };
+  }, target.targetId).eligible) return null;
+  return { ...target, snapshot };
 };
 
 export const registerVscodeCoordinatePointConversionFeature = ({
