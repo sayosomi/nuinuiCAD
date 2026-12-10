@@ -283,6 +283,15 @@ describe("native release capture Webview boundary", () => {
       predicateRejectionCondition: "numeric-values-unchanged"
     });
 
+    const numericSpellingOnly = originalSource.replace("x: 0", "x: 0.0");
+    const numericSpellingDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, numericSpellingOnly, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(originalSource, numericSpellingOnly, "coordinate")).toBe(false);
+    expect(numericSpellingDiagnosis).toMatchObject({
+      originalRegexMatched: true, candidateRegexMatched: true, numericValuesChanged: false,
+      maskedSourcesEqual: true, predicateAccepted: false,
+      predicateRejectionCondition: "numeric-values-unchanged"
+    });
+
     const offsetOriginal = "nui 1\npoint CurveEnd = offset(from: DragPoint, dx: 120, dy: 40)";
     const offsetChanged = offsetOriginal.replace("dx: 120", "dx: 132");
     const changedAnchor = offsetChanged.replace("from: DragPoint", "from: Other");
