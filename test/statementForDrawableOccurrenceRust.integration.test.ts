@@ -8,6 +8,7 @@ import type { GeometryInputTarget } from "../src/types/geometry";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { useEvaluationEngine } from "../src/geometry/useEvaluationEngine";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import type { RustEvaluationTransport } from "../src/geometry/rustEvaluationRunner";
 import {
   createRustStdioParityClient,
@@ -136,6 +137,112 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
   }, 120_000);
 
   afterAll(() => rustStdio?.dispose());
+
+  it.each([
+    { source: "[3, 7]", expected: 7 },
+    { source: "[7, 3]", expected: 3 },
+    { source: "[3]", expected: 3 },
+    { source: "[]", expected: 1 }
+  ])("selects the local scalar iteration slot for $source", async ({ source, expected }) => {
+    for (const alias of [false, true]) {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        "const item: number = 99",
+        `const Inputs: number[] = ${source}`,
+        "for item in Inputs carry last: number = 1 {",
+        "  const rooted: number = ::item",
+        "  point Body = coordinate(x: rooted, y: 0)",
+        ...(alias ? ["  const value: number = item"] : []),
+        `  next last = ${alias ? "value" : "item"}`,
+        "}",
+        "const outside: number = item",
+        "point Probe = coordinate(x: last, y: outside)"
+      ].join("\n"));
+      expectCompiledWithoutErrors(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const doc = fixture.compiled!.doc;
+      const opts = optionsFor(fixture);
+      const packet = buildRustEvaluationInput(fixture.elements, opts).bindingVersions;
+      const owner = packet?.forGroupOwners?.[0];
+      expect(owner?.iterationBindingId).toMatch(/^binding:iteration:/);
+      const valueId = doc.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "value")?.id;
+      const carrier = alias
+        ? packet?.versions.find(version => version.bindingId === valueId && version.kind === "declare")?.initializer
+        : packet?.immutableForGroups?.[0]?.carries[0]?.nextExpression;
+      expect(carrier).toMatchObject({ kind: "reference", bindingId: owner?.iterationBindingId });
+      const { referencePayload, rustPayload, reference, rust } = await evaluateBoth(fixture);
+      for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+        expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+        expect(result.errors).toEqual([]);
+        expect(geometryFor(fixture, result, "Probe")).toMatchObject({ x: expected, y: 99 });
+        const body = elementNamed(fixture, "Body");
+        const emitted = result.forGroupGeneratedRows.filter(row => row.templateElementId === body.id);
+        expect(emitted).toHaveLength(JSON.parse(source).length);
+        for (const row of emitted) expect(result.computedGeometry.get(row.generatedElementId))
+          .toMatchObject({ x: 99, y: 0 });
+      }
+    }
+  }, 60_000);
+
+  it.each([false, true])("preserves optional and string binder identity without changing their types (alias: %s)", (alias) => {
+    for (const entry of [
+      { outerType: "number", outer: "99", array: "number?[]", values: "[3, none]", carry: "number?", start: "none",
+        declaredType: { kind: "optional", valueType: { kind: "number" } } },
+      { outerType: "string", outer: '"outer"', array: "string[]", values: '["alpha", "omega"]', carry: "string", start: '"seed"',
+        declaredType: { kind: "string" } }
+    ]) {
+      const fixture = fixtureFromSource([
+        "nui 1",
+        `const item: ${entry.outerType} = ${entry.outer}`,
+        `const Inputs: ${entry.array} = ${entry.values}`,
+        `for item in Inputs carry last: ${entry.carry} = ${entry.start} {`,
+        ...(alias ? [`  const value: ${entry.carry} = item`] : []),
+        `  next last = ${alias ? "value" : "item"}`,
+        "}"
+      ].join("\n"));
+      expectCompiledWithoutErrors(fixture);
+      const catalog = fixture.compiled!.doc.bindingAnalysis!.catalog;
+      const packet = buildRustEvaluationInput(fixture.elements, optionsFor(fixture)).bindingVersions!;
+      const owner = packet.forGroupOwners[0]!;
+      expect(catalog.bindingsById.get(owner.iterationBindingId!)).toMatchObject({
+        kind: "iteration", declaredType: entry.declaredType
+      });
+      const valueId = catalog.bindings.find(binding => binding.name === "value")?.id;
+      const carrier = alias
+        ? packet.versions.find(version => version.bindingId === valueId && version.kind === "declare")?.initializer
+        : packet.immutableForGroups?.[0]?.carries[0]?.nextExpression;
+      expect(carrier).toMatchObject({ kind: "reference", bindingId: owner.iterationBindingId });
+    }
+  });
+
+  it("uses each real string member through an alias without replacing the outer label", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      'const item: string = "outer"',
+      'const Items: string[] = ["alpha", "omega"]',
+      'for item in Items carry last: string = "seed" {',
+      "  const alias: string = item",
+      "  text ItemLabel = label(text: alias, anchor: none, size: 3)",
+      "  next last = alias",
+      "}",
+      "text LastLabel = label(text: last, anchor: none, size: 3)",
+      "text OuterLabel = label(text: item, anchor: none, size: 3)"
+    ].join("\n"));
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const { referencePayload, rustPayload, reference, rust } = await evaluateBoth(fixture);
+    for (const [result,payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+      expect(result.errors).toEqual([]);
+      const templateId = elementNamed(fixture, "ItemLabel").id;
+      const emitted = result.forGroupGeneratedRows.filter(row => row.templateElementId === templateId);
+      expect(emitted.map(row => result.computedGeometry.get(row.generatedElementId))).toEqual([
+        expect.objectContaining({text: "alpha"}), expect.objectContaining({text: "omega"})
+      ]);
+      expect(geometryFor(fixture, result, "LastLabel")).toMatchObject({ text: "omega" });
+      expect(geometryFor(fixture, result, "OuterLabel")).toMatchObject({ text: "outer" });
+    }
+  }, 60_000);
 
   it("lowers the minimal indexed drawable reproducer and dispatches production Rust", async () => {
     const fixture = fixtureFromSource([
