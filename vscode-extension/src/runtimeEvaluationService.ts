@@ -47,6 +47,7 @@ export type NuiRuntimeEvaluationRequest = {
   session: NuiLanguageSession;
   graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
+  selectedModuleInstanceIds?: readonly string[];
   allowRustFallback?: boolean;
   isCancelled?: () => boolean;
 };
@@ -61,6 +62,7 @@ type CapturedDocument = {
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  selectedModuleInstanceIds?: readonly string[];
   allowRustFallback: boolean;
 };
 
@@ -87,9 +89,14 @@ const sameProof = (left: NuiRuntimeEvaluationProof, right: NuiRuntimeEvaluationP
   left.documentRevision === right.documentRevision &&
   left.compiledDocumentRevision === right.compiledDocumentRevision;
 
+/** Request-local terminal identity is distinct from the unchanged Rust selector. */
+export const sameSelectedModuleInstances = (left?: readonly string[], right?: readonly string[]): boolean =>
+  left === right || !!left && !!right && left.length === right.length && left.every((id, index) => id === right[index]);
+
 const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): boolean =>
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
   left.allowRustFallback === right.allowRustFallback &&
+  sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector);
 
 const mustFailClosedAfterRustError = (
@@ -181,6 +188,9 @@ export class NuiRuntimeEvaluationService {
     const local = graph ? null : request.session.runtimeEvaluationSnapshot();
     const compiled = graph?.compiled ?? local?.compiled;
     if (!compiled) return undefined;
+    const selected = request.selectedModuleInstanceIds;
+    if (selected !== undefined && (!request.inspectionSelector || request.inspectionSelector.ownerKind !== undefined ||
+      selected.length !== 1 || compiled.moduleMaterialization?.originByRuntimeElementId.get(selected[0]!)?.kind !== "moduleInstance")) return undefined;
     const graphSource = graph?.snapshot.graph.rootSource;
     const normalizedSource = graphSource?.normalizedSource ?? local?.sourceText;
     const sourceRevision = graphSource?.sourceRevision ?? local?.sourceRevision;
@@ -214,7 +224,8 @@ export class NuiRuntimeEvaluationService {
       compiled,
       session: request.session,
       allowRustFallback: !graph && request.allowRustFallback !== false,
-      ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {})
+      ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
+      ...(selected ? { selectedModuleInstanceIds: [...selected] } : {})
     };
   }
 
@@ -244,8 +255,12 @@ export class NuiRuntimeEvaluationService {
     // Typed drawable inspection still requires its compiler-produced program.
     if (selector?.ownerKind === "drawableNumeric" && !options.scalarProgram) return undefined;
     const prepared = prepareRustEvaluation(elements, options);
-    const accepts = (evaluation: EvaluationResult) => !selector ||
-      sameScalarInspectionSelector(selector, evaluation.inspectionResult?.selector);
+    const selected = captured.selectedModuleInstanceIds;
+    const accepts = (evaluation: EvaluationResult) => (!selector ||
+      sameScalarInspectionSelector(selector, evaluation.inspectionResult?.selector)) &&
+      (!selected || selected.every(id => evaluation.instanceBaseGeometry?.has(id) &&
+        evaluation.evaluatedElementIds?.has(id) && evaluation.effectiveEnabledElementIds?.has(id) &&
+        !evaluation.conditionInactiveElementIds?.has(id)));
 
     if (!prepared.rustEligible) {
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
@@ -266,7 +281,9 @@ export class NuiRuntimeEvaluationService {
       this.dependencies.rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
 
     try {
-      const evaluation = await evaluatePreparedRust(prepared, transport);
+      const evaluation = selected
+        ? await evaluatePreparedRust(prepared, transport, selected)
+        : await evaluatePreparedRust(prepared, transport);
       if (!accepts(evaluation)) return undefined;
       return {
         evaluation,

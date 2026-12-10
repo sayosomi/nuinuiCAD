@@ -208,3 +208,20 @@ describe("evaluation payload conversion", () => {
     })).toThrow(ScalarOutputDecodeError);
   });
 });
+
+it("#2171 rejects malformed or duplicate selected terminal entries without changing normal decoding", () => {
+  const baseline = evaluationResultToPayload(evaluateElements(sampleElements));
+  const entry = { instanceId: "A", geometry: [] };
+  const other = { instanceId: "B", geometry: [] };
+  expect(evaluationPayloadToResult({ ...baseline, instanceBaseGeometry: [entry, other, other] }, ["A"])
+    .instanceBaseGeometry?.get("A")).toEqual([]);
+  expect(evaluationPayloadToResult({ ...baseline, instanceBaseGeometry: [entry, entry] })
+    .instanceBaseGeometry?.get("A")).toEqual([]);
+  for (const instanceBaseGeometry of [
+    undefined, [other], [entry, entry], [{ ...entry, geometry: null }]
+  ]) {
+    expect(() => evaluationPayloadToResult({ ...baseline,
+      instanceBaseGeometry: instanceBaseGeometry as EvaluationPayload["instanceBaseGeometry"]
+    }, ["A"])).toThrow(/selected Module/);
+  }
+});

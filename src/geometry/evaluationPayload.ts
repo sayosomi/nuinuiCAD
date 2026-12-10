@@ -375,8 +375,27 @@ const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspecti
   return inspectionResult ? { inspectionResult } : {};
 };
 
+const selectedModuleBaseGeometry = (
+  entries: EvaluationPayload["instanceBaseGeometry"], selected: readonly ElementId[]
+): Map<ElementId, ComputedGeometry[]> => {
+  const remaining = new Set(selected);
+  const chosen = new Set(selected);
+  const values = new Map<ElementId, ComputedGeometry[]>();
+  if (entries !== undefined && !Array.isArray(entries)) throw new Error("Malformed Module terminal geometry table");
+  // Prove raw uniqueness before the canonical Map can hide duplicated keys.
+  for (const { instanceId, geometry } of entries ?? []) {
+    if (chosen.has(instanceId) && (!remaining.delete(instanceId) || !Array.isArray(geometry))) {
+      throw new Error("Ambiguous or malformed selected Module terminal geometry");
+    }
+    values.set(instanceId, geometry);
+  }
+  if (remaining.size !== 0) throw new Error("Missing selected Module terminal geometry");
+  return values;
+};
+
 export const evaluationPayloadToResult = (
-  payload: EvaluationPayload
+  payload: EvaluationPayload,
+  selectedModuleInstanceIds?: readonly ElementId[]
 ): EvaluationResultWithDrawingModifierInspection => ({
   ...inspectionFieldFor(payload.inspectionResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
@@ -392,9 +411,9 @@ export const evaluationPayloadToResult = (
     (payload.preMutationGeometry ?? []).map((geometry) => [geometry.elementId, geometry])
   ),
   geometryMutationExecutions: payload.geometryMutationExecutions ?? [],
-  instanceBaseGeometry: new Map(
-    (payload.instanceBaseGeometry ?? []).map(({ instanceId, geometry }) => [instanceId, geometry])
-  ),
+  instanceBaseGeometry: selectedModuleInstanceIds
+    ? selectedModuleBaseGeometry(payload.instanceBaseGeometry, selectedModuleInstanceIds)
+    : new Map((payload.instanceBaseGeometry ?? []).map(({ instanceId, geometry }) => [instanceId, geometry])),
   errors: payload.errors,
   warnings: payload.warnings,
   evaluatedElementIds: new Set(payload.evaluatedElementIds),

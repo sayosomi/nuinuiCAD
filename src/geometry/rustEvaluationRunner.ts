@@ -33,8 +33,9 @@ export const prepareRustEvaluation = (
 
 export const evaluatePreparedRust = async (
   prepared: PreparedRustEvaluation,
-  transport: RustEvaluationTransport
+  transport: RustEvaluationTransport,
+  selectedModuleInstanceIds?: readonly string[]
 ): Promise<EvaluationResult> => {
   const payload = await transport(prepared.input);
-  return evaluationPayloadToResult(payload);
+  return evaluationPayloadToResult(payload, selectedModuleInstanceIds);
 };

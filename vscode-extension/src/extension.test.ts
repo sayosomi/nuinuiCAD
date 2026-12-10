@@ -21200,3 +21200,109 @@ it.each(
     finally { await rm(folder, { recursive: true, force: true }); }
   }
 });
+
+it("#2171 shows only the selected public scalar or authored argument through native saved graph and real Rust", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2171-native-")));
+  const path = join(folder, "root.nui");
+  const dependency = join(folder, "library.nui");
+  const otherDependency = join(folder, "other.nui");
+  const library = [
+    "nui 1", 'export module Sample(value: number = 30, flag: boolean = true, word: string = "default") {',
+    "  export const answer: number = value + 1", "  export const active: boolean = flag",
+    "  export const label: string = word", "}"
+  ].join("\n");
+  const lines = [
+    "nui 1", 'import "./library.nui" as lib', 'import "./other.nui" as other', "const caller: number = 10",
+    'instance First = lib::Sample(value: abs(caller - 20), flag: false, word: "")',
+    "instance Second(visible: false) = other::Sample(value: 19)", "instance Default = lib::Sample()",
+    "const Number: number = First::answer + Second::answer",
+    "const Status: boolean = First::active", "const Caption: string = First::label"
+  ];
+  const source = lines.join("\n");
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const requests = vi.fn(rust.evaluateInput);
+  let corruption: "duplicate" | "missing" | undefined;
+  const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
+    accept?: () => unknown }> = [];
+  try {
+    await writeFile(path, source);
+    await writeFile(dependency, library);
+    await writeFile(otherDependency, library.replace("value + 1", "value + 2"));
+    mocks.evaluateRust = async input => {
+      const result = await requests(input);
+      const first = result.instanceBaseGeometry?.[0];
+      if (!first || !corruption) return result;
+      return { ...result, instanceBaseGeometry: corruption === "duplicate"
+        ? [...result.instanceBaseGeometry ?? [], first] : result.instanceBaseGeometry?.slice(1) };
+    };
+    mocks.createEvaluationResultPicker = () => {
+      const picker = { items: [] as readonly vscode.QuickPickItem[], selectedItems: [] as readonly vscode.QuickPickItem[],
+        accept: undefined as (() => unknown) | undefined, show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
+        onDidAccept: (listener: () => unknown) => { picker.accept = listener; return disposable(); }, onDidHide: () => disposable() };
+      pickers.push(picker);
+      return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
+    };
+    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    const nativeDoc = document as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+      status: "current", owner: "multi-document"
+    }));
+    requests.mockClear();
+    mocks.writeReferenceClipboard.mockClear();
+    const run = commandHandlerFor("nuinuiCAD.showEvaluationResult")!;
+    const show = async (line: number, token: string) => {
+      const col = lines[line]!.lastIndexOf(token);
+      expect(col).toBeGreaterThanOrEqual(0);
+      const position = document.positionAt(lines.slice(0, line).reduce((sum, text) => sum + text.length + 1, 0) + col);
+      editor.selection = { active: position, anchor: position, start: position, end: position };
+      await run();
+      return pickers.at(-1)!;
+    };
+    const choose = async (picker: typeof pickers[number]) => {
+      picker.selectedItems = picker.items.slice(0, 1);
+      await picker.accept?.();
+    };
+    for (const [line, name, result, expr, copy] of [
+      [7, "First::answer", "11", "First::answer", "11"],
+      [7, "Second::answer", "21", "Second::answer", "21"],
+      [4, "abs", "10", "abs(caller - 20)", "10"],
+      [4, "-", "-10", "caller - 20", "-10"],
+      [8, "First::active", "false", "First::active", "false"],
+      [9, "First::label", '""', "First::label", ""]
+    ] as const) {
+      const picker = await show(line, name);
+      expect(picker.items).toEqual([expect.objectContaining({ label: result, description: `= ${expr}` })]);
+      await choose(picker);
+      expect(mocks.writeReferenceClipboard.mock.lastCall).toEqual([copy]);
+    }
+    expect(requests).toHaveBeenCalledTimes(6);
+    for (const [input] of requests.mock.calls) {
+      expect(input).toHaveProperty("inspectionSelector");
+      expect(input).not.toHaveProperty("selectedModuleInstanceIds");
+    }
+    expect((await show(6, "()")).items[0]?.label).toBe("Close");
+    expect(requests).toHaveBeenCalledTimes(6);
+    for (const malformed of ["duplicate", "missing"] as const) {
+      corruption = malformed;
+      const picker = await show(7, "First::answer");
+      expect(picker.items[0]?.label).toBe("Close");
+      await choose(picker);
+    }
+    corruption = undefined;
+    const fresh = await show(7, "Second::answer");
+    expect(fresh.items[0]?.label).toBe("21");
+    await writeFile(otherDependency, library.replace("value + 1", "value + 12"));
+    await choose(fresh);
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(6);
+    expect(document.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    await rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 30_000);
