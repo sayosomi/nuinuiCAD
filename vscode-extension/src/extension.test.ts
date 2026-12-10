@@ -21212,6 +21212,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
     "  export const label: string = word", "}",
     "export module Geometry(value: number) {",
     "  point P = coordinate(x: value, y: 0)",
+    "  line L = segment(start: P, end: (0, 10))",
     "}"
   ].join("\n");
   const lines = [
@@ -21230,7 +21231,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const requests = vi.fn(rust.evaluateInput);
-  let corruption: "duplicate" | "missing" | "null-geometry" | undefined;
+  let corruption: "duplicate" | "missing" | "null-geometry" | "line-angle" | undefined;
   const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
     accept?: () => unknown }> = [];
   try {
@@ -21239,6 +21240,16 @@ it("#2171 shows only the selected public scalar or authored argument through nat
     await writeFile(otherDependency, library.replace("value + 1", "value + 2"));
     mocks.evaluateRust = async input => {
       const result = await requests(input);
+      if (corruption === "line-angle") {
+        let didCorrupt = false;
+        return { ...result, instanceBaseGeometry: result.instanceBaseGeometry?.map(receipt => {
+          if (didCorrupt || !receipt.geometry.some(value => value.kind === "line")) return receipt;
+          didCorrupt = true;
+          return { ...receipt, geometry: receipt.geometry.map(value => value.kind !== "line" ? value : {
+            ...value, startAngleDeg: { invalid: true } as unknown as number
+          }) };
+        }) };
+      }
       const first = result.instanceBaseGeometry?.[0];
       if (!first || !corruption) return result;
       const tail = result.instanceBaseGeometry?.slice(1) ?? [];
@@ -21306,6 +21317,11 @@ it("#2171 shows only the selected public scalar or authored argument through nat
       expect.soft(picker.items[0]?.label, malformed).toBe("Close");
       if (picker.items[0]?.label === "Close") await choose(picker);
     }
+    corruption = "line-angle";
+    const invalid = await show(10, "10");
+    expect(invalid.items[0]?.label).toBe("Close");
+    await choose(invalid);
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(6);
     corruption = undefined;
     const fresh = await show(7, "Second::answer");
     expect(fresh.items[0]?.label).toBe("21");

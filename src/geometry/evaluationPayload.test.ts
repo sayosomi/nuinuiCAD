@@ -227,3 +227,48 @@ it("#2171 rejects malformed or duplicate selected terminal entries without chang
     }, ["A"])).toThrow(/selected Module/);
   }
 });
+
+it("#2171 enforces the declared shape of every selected geometry kind without tightening ordinary decoding", () => {
+  const baseline = evaluationResultToPayload(evaluateElements(sampleElements));
+  const identity = { elementId: "P", name: "P" };
+  const point = { ...identity, kind: "point" as const, x: 0, y: 0 };
+  const endpoints = { start: point, end: point };
+  const tangents = { startTangentAngleDeg: null, endTangentAngleDeg: null };
+  const center = { center: point, radius: 5, startAngleDeg: 0, sweepAngleDeg: 90 };
+  const lineSegment = { kind: "line" as const, ...endpoints, length: 0 };
+  const path = { ...identity, ...tangents, start: null, end: null, length: 0, closed: true,
+    segments: [lineSegment] };
+  const choice = [
+    [point, "x"],
+    [{ ...identity, ...endpoints, ...tangents, kind: "line", length: 0,
+      startPointId: null, endPointId: null, startAngleDeg: null, endAngleDeg: null }, "startAngleDeg"],
+    [{ ...identity, ...endpoints, ...center, kind: "arcLine", centerPointId: null, endAngleDeg: 90,
+      startTangentAngleDeg: 90, endTangentAngleDeg: 180, length: 8 }, "centerPointId"],
+    [{ ...identity, ...tangents, kind: "bezierCurve", startPointId: null, endPointId: null,
+      intermediatePointIds: [], intermediateSlotIds: [], length: 0, startHandleAngleDeg: 0, endHandleAngleDeg: 0,
+      startHandleLength: 0, endHandleLength: 0, segments: [{ ...endpoints, startPointId: null, endPointId: null,
+        control1: { x: 0, y: 0 }, control2: { x: 0, y: 0 } }] }, "intermediateSlotIds"],
+    [{ ...path, ...endpoints, kind: "polyline" }, "startTangentAngleDeg"],
+    [{ ...path, kind: "offsetLine", baseLineIds: ["P"] }, "baseLineIds"],
+    [{ ...path, kind: "joinedPath", pathIds: ["P"],
+      extractionStations: { left: { segmentIndex: 0, t: 0 }, right: { segmentIndex: 0, t: 1 } }
+    }, "extractionStations"],
+    [{ ...identity, kind: "text", text: "one", anchor: null, fontSize: 5, angleDeg: 0 }, "angleDeg"],
+    [{ ...identity, kind: "image", sourcePath: "pattern.png", origin: point, naturalWidthPx: 100,
+      naturalHeightPx: 100, sourceDpi: 72, targetPixelsPerMm: 11, scale: 1, angleDeg: 0, mirrorX: false,
+      widthMm: 100, heightMm: 100 }, "mirrorX"]
+  ] as const satisfies readonly (readonly [import("./evaluationTypes").ComputedGeometry, string])[];
+  for (const [geometry, key] of choice) {
+    const valid: EvaluationPayload = { ...baseline, instanceBaseGeometry: [{ instanceId: "Chosen", geometry: [geometry] }] };
+    expect(evaluationPayloadToResult(valid, ["Chosen"]).instanceBaseGeometry?.get("Chosen")).toEqual([geometry]);
+    const malformed: EvaluationPayload = {
+      ...valid,
+      instanceBaseGeometry: [{ instanceId: "Chosen", geometry: [{ ...geometry, [key]: { invalid: true } }] }]
+    };
+    expect(() => evaluationPayloadToResult(malformed, ["Chosen"])).toThrow(/selected Module/);
+    expect(evaluationPayloadToResult(malformed).instanceBaseGeometry?.get("Chosen")).toHaveLength(1);
+    expect(evaluationPayloadToResult({ ...malformed, instanceBaseGeometry: [
+      ...malformed.instanceBaseGeometry ?? [], { instanceId: "Other", geometry: [] }
+    ] }, ["Other"]).instanceBaseGeometry?.get("Other")).toEqual([]);
+  }
+});

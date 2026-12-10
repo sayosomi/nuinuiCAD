@@ -12,7 +12,8 @@ import type {
   GeometryValueEvaluationError,
   GeometryMutationExecution
 } from "../types/geometry";
-import type { ComputedGeometryValueEntry, MirrorCopyPreview } from "./evaluationTypes";
+import type { ComputedBezierSegment, ComputedGeometryValueEntry, ComputedOffsetLineSegment,
+  ComputedPolylineSegment, MirrorCopyPreview } from "./evaluationTypes";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { BindingVersionId } from "@nuinuicad/nui-language";
@@ -375,58 +376,91 @@ const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspecti
   return inspectionResult ? { inspectionResult } : {};
 };
 
-const isFiniteNumber = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value);
+type TerminalField = (value: unknown) => boolean;
+type TerminalShape<T> = { [K in keyof T]-?: TerminalField };
 
-const isGeometryObject = (value: unknown): value is Record<string, unknown> =>
-  isPlainObject(value) && typeof value.elementId === "string" && typeof value.name === "string";
-
-const isCoordinate = (value: unknown): boolean =>
-  isPlainObject(value) && isFiniteNumber(value.x) && isFiniteNumber(value.y);
-
-const isTerminalPoint = (value: unknown): boolean =>
-  isGeometryObject(value) && value.kind === "point" && isCoordinate(value);
-
-const hasFiniteFields = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
-  keys.every(key => isFiniteNumber(value[key]));
-
-const isTerminalPathSegment = (value: unknown): boolean => {
-  if (!isPlainObject(value) || !isTerminalPoint(value.start) || !isTerminalPoint(value.end) ||
-      !isFiniteNumber(value.length)) return false;
-  if (value.kind === "line") return true;
-  if (value.kind === "bezier") return isCoordinate(value.control1) && isCoordinate(value.control2);
-  return value.kind === "arc" && isTerminalPoint(value.center) &&
-    hasFiniteFields(value, ["radius", "startAngleDeg", "sweepAngleDeg"]);
+const finite: TerminalField = value => typeof value === "number" && Number.isFinite(value);
+const string: TerminalField = value => typeof value === "string";
+const bool: TerminalField = value => typeof value === "boolean";
+const nullable = (check: TerminalField): TerminalField => value => value === null || check(value);
+const optional = (check: TerminalField): TerminalField => value => value === undefined || check(value);
+const arrayOf = (check: TerminalField): TerminalField => value => Array.isArray(value) && value.every(check);
+const literal = (expected: string): TerminalField => value => value === expected;
+const fields = (shape: Readonly<Record<string, TerminalField>>): TerminalField => {
+  const entries = Object.entries(shape);
+  return value => isPlainObject(value) && entries.every(([key, check]) => check(value[key]));
 };
 
-// Validate the selected receipt's geometry structure without recomputing a
-// drawable or inspecting another instance's geometry. An empty array is valid.
-const isTerminalGeometry = (value: unknown): boolean => {
-  if (!isGeometryObject(value)) return false;
-  switch (value.kind) {
-    case "point": return isCoordinate(value);
-    case "line": return isTerminalPoint(value.start) && isTerminalPoint(value.end) && isFiniteNumber(value.length);
-    case "arcLine": return isTerminalPoint(value.center) && isTerminalPoint(value.start) &&
-      isTerminalPoint(value.end) && hasFiniteFields(value, ["radius", "startAngleDeg", "endAngleDeg", "sweepAngleDeg", "length"]);
-    case "bezierCurve": return isFiniteNumber(value.length) && Array.isArray(value.segments) &&
-      value.segments.every(segment => isPlainObject(segment) && isTerminalPoint(segment.start) &&
-        isTerminalPoint(segment.end) && isCoordinate(segment.control1) && isCoordinate(segment.control2));
-    case "polyline": return isTerminalPoint(value.start) && isTerminalPoint(value.end) &&
-      typeof value.closed === "boolean" && isFiniteNumber(value.length) && Array.isArray(value.segments) &&
-      value.segments.every(segment => isPlainObject(segment) && segment.kind === "line" && isTerminalPathSegment(segment));
-    case "offsetLine":
-    case "joinedPath": return (value.start === null || isTerminalPoint(value.start)) &&
-      (value.end === null || isTerminalPoint(value.end)) && typeof value.closed === "boolean" &&
-      isFiniteNumber(value.length) && Array.isArray(value.segments) && value.segments.every(isTerminalPathSegment);
-    case "text": return typeof value.text === "string" && (value.anchor === null || isTerminalPoint(value.anchor)) &&
-      isFiniteNumber(value.fontSize) && (value.angleDeg === undefined || isFiniteNumber(value.angleDeg));
-    case "image": return typeof value.sourcePath === "string" && isTerminalPoint(value.origin) &&
-      typeof value.mirrorX === "boolean" && hasFiniteFields(value, [
-        "naturalWidthPx", "naturalHeightPx", "sourceDpi", "targetPixelsPerMm", "scale", "angleDeg", "widthMm", "heightMm"
-      ]);
-    default: return false;
+const xy = fields({ x: finite, y: finite } satisfies TerminalShape<{ x: number; y: number }>);
+const identityFields = { elementId: string, name: string };
+const nullableId = nullable(string);
+const nullableNumber = nullable(finite);
+const tangents = { startTangentAngleDeg: nullableNumber, endTangentAngleDeg: nullableNumber };
+const pointShape = { ...identityFields, kind: literal("point"), x: finite, y: finite } satisfies
+  TerminalShape<Extract<ComputedGeometry, { kind: "point" }>>;
+const point = fields(pointShape);
+const ends = { start: point, end: point };
+const openEnds = { start: nullable(point), end: nullable(point) };
+const polylineSegmentShape = { kind: literal("line"), ...ends, length: finite } satisfies
+  TerminalShape<ComputedPolylineSegment>;
+const polylineSegment = fields(polylineSegmentShape);
+const bezierSegment = fields({
+  ...ends, startPointId: nullableId, endPointId: nullableId, control1: xy, control2: xy
+} satisfies TerminalShape<ComputedBezierSegment>);
+const arcCenter = { center: point, radius: finite, startAngleDeg: finite, sweepAngleDeg: finite };
+const pathSegmentShapes = {
+  line: polylineSegmentShape,
+  bezier: { kind: literal("bezier"), ...ends, control1: xy, control2: xy, length: finite },
+  arc: { kind: literal("arc"), ...ends, ...arcCenter, length: finite }
+} satisfies { [K in ComputedOffsetLineSegment["kind"]]: TerminalShape<Extract<ComputedOffsetLineSegment, { kind: K }>> };
+
+const byKind = (shapes: Readonly<Record<string, Readonly<Record<string, TerminalField>>>>): TerminalField => {
+  const checks = new Map(Object.entries(shapes).map(([kind, shape]) => [kind, fields(shape)]));
+  return value => isPlainObject(value) && typeof value.kind === "string" && (checks.get(value.kind)?.(value) ?? false);
+};
+const pathSegment = byKind(pathSegmentShapes);
+const pathFields = { ...identityFields, ...openEnds, ...tangents, segments: arrayOf(pathSegment), closed: bool, length: finite };
+type ExtractionStations = NonNullable<Extract<ComputedGeometry, { kind: "joinedPath" }>["extractionStations"]>;
+const station = fields({ segmentIndex: finite, t: finite } satisfies TerminalShape<ExtractionStations["left"]>);
+const extractionStations = fields({ left: station, right: station } satisfies TerminalShape<ExtractionStations>);
+
+// Validate the selected receipt's declared wire shape, not the semantics
+// of its geometry. The mapped type makes newly added required fields explicit.
+const terminalGeometryShapes = {
+  point: pointShape,
+  line: {
+    ...identityFields, ...ends, ...tangents, kind: literal("line"), startPointId: nullableId, endPointId: nullableId,
+    length: finite, startAngleDeg: nullableNumber, endAngleDeg: nullableNumber
+  },
+  arcLine: {
+    ...identityFields, ...ends, ...arcCenter, kind: literal("arcLine"), centerPointId: nullableId,
+    length: finite, endAngleDeg: finite, startTangentAngleDeg: finite, endTangentAngleDeg: finite
+  },
+  bezierCurve: {
+    ...identityFields, ...tangents, kind: literal("bezierCurve"), startPointId: nullableId, endPointId: nullableId,
+    intermediatePointIds: arrayOf(string), intermediateSlotIds: arrayOf(string), segments: arrayOf(bezierSegment),
+    length: finite, startHandleAngleDeg: finite, startHandleLength: finite, endHandleAngleDeg: finite, endHandleLength: finite
+  },
+  polyline: {
+    ...identityFields, ...ends, ...tangents, kind: literal("polyline"), segments: arrayOf(polylineSegment),
+    closed: bool, length: finite
+  },
+  offsetLine: { ...pathFields, kind: literal("offsetLine"), baseLineIds: arrayOf(string) },
+  joinedPath: {
+    ...pathFields, kind: literal("joinedPath"), pathIds: arrayOf(string),
+    extractionStations: optional(extractionStations)
+  },
+  text: {
+    ...identityFields, kind: literal("text"), text: string, anchor: nullable(point),
+    fontSize: finite, angleDeg: optional(finite)
+  },
+  image: {
+    ...identityFields, kind: literal("image"), sourcePath: string, origin: point, naturalWidthPx: finite,
+    naturalHeightPx: finite, sourceDpi: finite, targetPixelsPerMm: finite, scale: finite, angleDeg: finite,
+    mirrorX: bool, widthMm: finite, heightMm: finite
   }
-};
+} satisfies { [K in ComputedGeometry["kind"]]: TerminalShape<Extract<ComputedGeometry, { kind: K }>> };
+const isTerminalGeometry = byKind(terminalGeometryShapes);
 
 const selectedModuleBaseGeometry = (
   entries: EvaluationPayload["instanceBaseGeometry"], selected: readonly ElementId[]
