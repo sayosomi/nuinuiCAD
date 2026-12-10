@@ -111,6 +111,12 @@ and `atan` return degree outputs. `asin` and `acos` accept only `[-1, 1]`.
 `0`, up is `90`, left is `180`, and down is `270`. `atan2(0, 0)` returns `0`.
 Non-finite inputs are invalid and non-finite results are evaluation errors.
 
+Named-only builtins may use a leading dot to reference an earlier explicitly
+supplied nonoptional numeric argument in that call. For example,
+`spreadAngle(length: 100, spread: .length * 0.1)` supplies a spread of
+10. This does not give `pathDistance` any eligible slots: its parameters
+are not numeric. Positional calls do not admit local argument references.
+
 ## `spreadAngle`
 
 **Description:** `spreadAngle(length: ..., spread: ...)` returns the central

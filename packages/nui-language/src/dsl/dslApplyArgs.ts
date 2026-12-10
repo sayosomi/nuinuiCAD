@@ -658,7 +658,7 @@ export const applyArgs = (
           (localArgumentSlots ??= geometryLocalArgumentParameters(spec, next)).get(scanned.key) === parameterKey;
         if (usesLocalArgument && !admitsLocalArgument) {
           const relative = (inspected.ast && collectScalarExpressionReferences(inspected.ast, { includeCallLocalArguments: true })
-            .find(reference => reference.callLocalArgument)?.span) ?? inspected.diagnostics[0]?.span;
+            .find(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument)?.span) ?? inspected.diagnostics[0]?.span;
           const span = relative
             ? { start: scanned.valueSpan.start + relative.start, end: scanned.valueSpan.start + relative.end }
             : scanned.valueSpan;

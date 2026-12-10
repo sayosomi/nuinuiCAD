@@ -1,5 +1,11 @@
 # Modules
 
+An instance can reuse a previous explicit numeric argument of the same call,
+for example `instance use = Sample(width: 100, height: .width * 0.5)`.
+The initial `width` expression is resolved in the caller's normal scope and
+its dependencies are preserved. A shorthand argument or omitted default
+does not supply a call-local name.
+
 ## Example instances
 
 Open a Module definition file in the normal Canvas to work on trial instances.

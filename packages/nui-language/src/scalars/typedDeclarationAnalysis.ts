@@ -1,6 +1,6 @@
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
 import { constructionFor } from "../dsl/dslConstructions";
-import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
+import { geometryLocalArgumentParameters, containsCallLocalArgument, hasNamedBuiltinLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
 // One-pass integration of Tasks 11–15 for typed declarations. Task 19
 // lowering consumes this result directly && never repeats this work.
 import { buildDslBindingAdapterSeeds } from "../dsl/bindingCatalogAdapter";
@@ -172,6 +172,7 @@ const collectTypedDeclarationReferences = (
   const visit = (node: ScalarExpressionAst, lazy: boolean, boundNames: ReadonlySet<string> = new Set()): void => {
     switch (node.kind) {
       case "reference":
+        if (node.localArgumentDotSpan) return;
         if (!boundNames.has(node.name) && !optionalCollectionMatchReferenceStarts.has(node.span.start)) references.push({ name: node.name, span: node.span, lazy });
         return;
       case "collectionIndex":
@@ -391,7 +392,7 @@ const referenceResolutionsForAst = (
   let cursor = 0;
   const visit = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): void => {
     if (node.kind === "reference") {
-      if (boundNames.has(node.name)) return;
+      if (node.localArgumentDotSpan || boundNames.has(node.name)) return;
       const optionalCollectionMatch = optionalCollectionMatchResolutions.get(node.span.start);
       output.push(optionalCollectionMatch ?? ordinary[cursor++]!);
       return;
@@ -933,7 +934,7 @@ export const analyzeTypedDeclarations = ({
       getParameterDefinitions(element).some(definition => {
         if (definition.kind !== "number") return false;
         const value = getParameterValue(element, definition.key) as import("../types/geometry").NumericValue;
-        return isNumericExpression(value) && hasGeometryBuiltinCall(value.expression);
+        return isNumericExpression(value) && (hasGeometryBuiltinCall(value.expression) || hasNamedBuiltinLocalArgument(value.expression));
       })) return true;
     return statement.attrs.some((attr) => {
       const hasTypedNumericOperator = /[\^%]/.test(attr.value);

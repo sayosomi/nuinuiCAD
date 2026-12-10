@@ -29,6 +29,7 @@ import {
 } from "./sourceLexicalNamespaceIndex";
 import type {
   RecordFieldIdentity,
+  RecordConstructorFieldSemantic,
   RecordDefinitionSemantic,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
@@ -516,12 +517,27 @@ const addRecordConstructorOccurrences = (
   compiled: CompiledDslDocument,
   add: AddOccurrence,
   statementIndex: number,
-  constructor: { nameSpan: { start: number; end: number }; targetTypeIdentity: string | null; fields: readonly { field: RecordFieldIdentity; labelSpan: { start: number; end: number }; defaultOrigin?: unknown }[] }
+  constructor: { nameSpan: { start: number; end: number }; targetTypeIdentity: string | null; fields: readonly RecordConstructorFieldSemantic[] }
 ) => {
   if (constructor.targetTypeIdentity) addPhysicalOccurrence(add, compiled, statementIndex, constructor.nameSpan, recordTypeIdentityOccurrence(constructor.targetTypeIdentity), "reference");
   for (const field of constructor.fields) {
     if (field.defaultOrigin) continue;
     addPhysicalOccurrence(add, compiled, statementIndex, field.labelSpan, recordFieldIdentityOccurrence(field.field), "reference");
+    if (field.labelSpan.end > field.valueSpan.start || !field.value.includes(".") ||
+        !scalarExpressionTypeOfDslValueType(field.expectedType)) continue;
+    const parsed = parseScalarExpression(field.value, { start: 0, end: field.value.length }, { allowLocalArgumentReference: true });
+    if (!parsed.ast) continue;
+    for (const ref of collectScalarExpressionReferences(parsed.ast, { includeCallLocalArguments: true })) {
+      if (!ref.callLocalArgument || ref.nestedCallLocalArgument) continue;
+      const earlier = constructor.fields.find(candidate => candidate.fieldName === ref.name &&
+        !candidate.defaultOrigin && candidate.expectedType.kind === "number" &&
+        candidate.labelSpan.end <= candidate.valueSpan.start && candidate.valueSpan.end <= field.labelSpan.start);
+      if (!earlier) continue;
+      addPhysicalOccurrence(add, compiled, statementIndex, {
+        start: field.valueSpan.start + ref.span.start + 1,
+        end: field.valueSpan.start + ref.span.end
+      }, recordFieldIdentityOccurrence(earlier.field), "reference");
+    }
   }
 };
 
@@ -1875,6 +1891,21 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
 
   for (const instance of analysis.instances) {
     for (const binding of instance.parameterBindings) {
+      const value = binding.value;
+      if (instance.callee && value?.kind === "scalar" && value.expression.localArgumentOccurrences?.size) {
+        for (const ref of collectScalarExpressionReferences(value.expression.ast, { includeCallLocalArguments: true })) {
+          if (!ref.callLocalArgument || ref.nestedCallLocalArgument ||
+              !value.expression.localArgumentOccurrences.has(ref.span.start)) continue;
+          const parameter = instance.parameterBindings.find(target => target.parameterName === ref.name);
+          if (!parameter) continue;
+          const identity = semanticIdentityForModuleTarget(compiled, {
+            kind: "moduleParameter",
+            ...(instance.callee.definitionDocumentId ? { documentId: instance.callee.definitionDocumentId } : {}),
+            slot: { definitionStatementId: instance.callee.definitionStatementId, parameterIndex: parameter.parameterIndex }
+          });
+          if (identity) addPhysicalOccurrence(add, compiled, instance.statementIndex, { start: ref.span.start + 1, end: ref.span.end }, identity, "reference");
+        }
+      }
       if (binding.value?.kind === "record") {
         addModuleRecordReferenceOccurrences(compiled, add, instance.statementIndex, binding.value.reference,
           (reference) => addGeometry(instance.statementIndex, reference));

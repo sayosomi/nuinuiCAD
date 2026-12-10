@@ -5522,24 +5522,38 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     fields: readonly RecordConstructorFieldSemantic[],
     localBindings: readonly CollectionControlFlowBinding[] = []
   ): ModuleRecordConstructorFieldSemantic[] {
-    return fields.map((field) => {
+    const earlier = new Map<string, ModuleScalarExpressionSemantic>();
+    const resolved = new Map<RecordConstructorFieldSemantic, ModuleRecordConstructorFieldSemantic>();
+    // The record model projects fields in definition order. Evaluate the
+    // supplied expressions once in physical order before that projection.
+    const authored = (field: RecordConstructorFieldSemantic) =>
+      !field.defaultOrigin && field.labelSpan.end <= field.valueSpan.start;
+    const ordered = [...fields].sort((left, right) =>
+      Number(authored(right)) - Number(authored(left)) || left.labelSpan.start - right.labelSpan.start);
+    for (const field of ordered) {
       const origin = field.defaultOrigin;
       const selectedDefault = origin ? recordDefaultFor(origin) : undefined;
       if (origin && !selectedDefault) {
         addLocal(statementIndex, issue("record-default-definition-unavailable", statements[statementIndex]?.nameSpan ?? { start: 0, end: 0 },
           "record field default の定義元を現在のスコープで取得できません。"));
-        return { ...field, expression: null, valueExpression: null };
+        resolved.set(field, { ...field, expression: null, valueExpression: null });
+        continue;
       }
       const valueExpression = origin
         ? selectedDefault!.value
-        : analyzeRecordFieldValue(statementIndex, ownerIndex, field.expectedType, field.value, field.valueSpan, localBindings);
-      return {
+        : analyzeRecordFieldValue(statementIndex, ownerIndex, field.expectedType, field.value, field.valueSpan, localBindings, authored(field) ? earlier : undefined);
+      const value: ModuleRecordConstructorFieldSemantic = {
         ...field,
         ...(origin && selectedDefault?.documentId ? { defaultOrigin: { ...origin, documentId: selectedDefault.documentId } } : {}),
         expression: valueExpression?.kind === "scalar" ? valueExpression.expression : null,
         valueExpression
       };
-    });
+      resolved.set(field, value);
+      if (authored(field) && field.expectedType.kind === "number" && value.expression?.type?.kind === "number") {
+        earlier.set(field.fieldName, value.expression);
+      }
+    }
+    return fields.map(field => resolved.get(field)!);
   }
 
   const recordReferenceSemantic = (
@@ -5917,7 +5931,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expectedType: import("./dslValueTypes").DslValueType,
     rawValue: string,
     valueSpan: DslSpan,
-    localBindings: readonly CollectionControlFlowBinding[] = []
+    localBindings: readonly CollectionControlFlowBinding[] = [],
+    earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>
   ): ModuleRecordFieldValueExpressionSemantic | null {
     const scalarType = scalarExpressionTypeOfDslValueType(expectedType);
     const requiredExpectedType = dslRequiredValueTypeOf(expectedType) ?? expectedType;
@@ -5954,7 +5969,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
             }
           ),
-          undefined
+          undefined,
+          earlierCallArguments
         );
       suppressLocalDiagnostics = previousSuppressLocalDiagnostics;
       return expression ? { kind: "scalar", expression } : null;
@@ -7440,10 +7456,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const calleeParameters = calleeState?.parameters ?? externalTarget?.parameters ?? [];
       const argumentIndexes = new Map<string, number>();
       if (calleeState || externalTarget) {
+        const duplicateArgumentNames = new Set<string>();
         for (const [argumentIndex, argument] of statement.arguments.entries()) {
           if (argument.label === null) continue;
           const previousIndex = argumentIndexes.get(argument.label);
           if (previousIndex !== undefined) {
+            duplicateArgumentNames.add(argument.label);
             const previous = statement.arguments[previousIndex];
             addLocal(statementIndex, issue("module-duplicate-argument", argument.labelSpan ?? argument.valueSpan, `argument「${argument.label}」が重複しています。`, {
               relatedSources: relatedAt(statementIndex, previous.labelSpan ?? previous.valueSpan, "First argument with this name", { key: "diagnostic.related.first-argument" }),
@@ -7463,6 +7481,48 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 parameters: { module: callee?.name ?? statement.moduleName, argument: argument.label }
               }
             }));
+          }
+        }
+        const earlierCallArguments = new Map<string, ModuleScalarExpressionSemantic>();
+        const scalarByParameter = new Map<string, ModuleScalarExpressionSemantic | null>();
+        const parameterByName = new Map(calleeParameters.map(parameter => [parameter.name, parameter]));
+        for (const [argumentIndex, argument] of statement.arguments.entries()) {
+          const name = argument.label;
+          if (name === null || argumentIndexes.get(name) !== argumentIndex) continue;
+          const parameter = parameterByName.get(name);
+          if (!parameter || !scalarExpressionTypeOfDslValueType(parameter.valueType) || argument.value.trim() === "none") continue;
+          const parameterTypeRelated = calleeState ? relatedForParameter(calleeState, parameter.parameterIndex, true) : [];
+          const expression = analyzeExpression(
+            statementIndex,
+            ownerIndex,
+            argument.value,
+            argument.valueSpan,
+            scalarExpressionTypeOfDslValueType(parameter.valueType),
+            (reference) => ownerIndex === null
+              ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
+              : resolveBodyScalar(statementIndex, ownerIndex, reference),
+            undefined,
+            (reference) => resolveGeometryProperty(statementIndex, ownerIndex, reference),
+            (reference) => resolveGeometry(
+              statementIndex,
+              ownerIndex,
+              reference.name,
+              reference.span,
+              reference.expectedGeometryType,
+              {
+                expectedInterfaceType: reference.expectedGeometryType,
+                role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference",
+                expectedValueType: parameter.valueType ?? undefined
+              }
+            ),
+            parameterTypeRelated,
+            earlierCallArguments
+          );
+          scalarByParameter.set(name, expression);
+          if (expression?.type?.kind === "number" && parameter.valueType?.kind === "number" &&
+              !duplicateArgumentNames.has(name) && argument.labelSpan &&
+              argument.labelSpan.end <= argument.valueSpan.start) {
+            earlierCallArguments.set(name, expression);
           }
         }
         for (const parameter of calleeParameters) {
@@ -7539,31 +7599,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               }
             }
           } else if (parameterScalarType) {
-            const expression = analyzeExpression(
-              statementIndex,
-              ownerIndex,
-              argument.value,
-              argument.valueSpan,
-              scalarExpressionTypeOfDslValueType(parameter.valueType),
-              (reference) => ownerIndex === null
-                ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
-                : resolveBodyScalar(statementIndex, ownerIndex, reference),
-              undefined,
-              (reference) => resolveGeometryProperty(statementIndex, ownerIndex, reference),
-              (reference) => resolveGeometry(
-                statementIndex,
-                ownerIndex,
-                reference.name,
-                reference.span,
-                reference.expectedGeometryType,
-                {
-                  expectedInterfaceType: reference.expectedGeometryType,
-                  role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference",
-                  expectedValueType: parameter.valueType ?? undefined
-                }
-              ),
-              parameterTypeRelated
-            );
+            const expression = scalarByParameter.get(parameter.name);
             value = expression ? { kind: "scalar", expression } : null;
           } else if (parameter.recordTypeIdentity) {
             const reference = recordReferenceSemantic(

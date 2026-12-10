@@ -773,6 +773,16 @@ point A = coordinate(x: 30, y: .x * 2)
 point B = offset(from: A, dx: 10, dy: .dx * 2)
 ```
 
+### Call-local arguments in other named calls
+
+Module instances, record constructors, and named-only builtins can refer to an
+earlier explicitly supplied `number` argument in their own call. Use the
+leading dot in an expression, such as
+`spreadAngle(length: 100, spread: .length * 0.1)`. The written argument order
+controls visibility, not the signature order. Shorthand, omitted defaults,
+optional or nonnumeric slots, and duplicate labels cannot supply a value.
+An inner call does not see a surrounding call's arguments.
+
 ### Construction-input members
 
 An accessible geometry declaration exposes supported construction inputs
@@ -2471,6 +2481,12 @@ if (condition) {
 
 # Modules
 
+An instance can reuse a previous explicit numeric argument of the same call,
+for example `instance use = Sample(width: 100, height: .width * 0.5)`.
+The initial `width` expression is resolved in the caller's normal scope and
+its dependencies are preserved. A shorthand argument or omitted default
+does not supply a call-local name.
+
 ## Example instances
 
 Open a Module definition file in the normal Canvas to work on trial instances.
@@ -2702,6 +2718,11 @@ record Name(
 ```
 
 ## Parameters and fields
+
+For local numeric reuse, `Size(width: 100, height: .width * 0.5)` sets
+`height` to 50. Only explicit, earlier, nonoptional numeric fields in that
+constructor can be referenced, including when a constructor is chosen by
+an `if` or `match` branch. Omitted defaults are not in scope.
 
 Record constructors are named-only. A field has at most one explicit argument.
 An explicit value (including `none` for `T?`) takes precedence over its default.
@@ -3306,6 +3327,12 @@ and `atan` return degree outputs. `asin` and `acos` accept only `[-1, 1]`.
 `atan2(y, x)` returns a normalized degree in `0 <= result < 360`: right is
 `0`, up is `90`, left is `180`, and down is `270`. `atan2(0, 0)` returns `0`.
 Non-finite inputs are invalid and non-finite results are evaluation errors.
+
+Named-only builtins may use a leading dot to reference an earlier explicitly
+supplied nonoptional numeric argument in that call. For example,
+`spreadAngle(length: 100, spread: .length * 0.1)` supplies a spread of
+10. This does not give `pathDistance` any eligible slots: its parameters
+are not numeric. Positional calls do not admit local argument references.
 
 ## `spreadAngle`
 

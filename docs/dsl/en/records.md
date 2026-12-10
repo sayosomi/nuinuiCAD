@@ -14,6 +14,11 @@ record Name(
 
 ## Parameters and fields
 
+For local numeric reuse, `Size(width: 100, height: .width * 0.5)` sets
+`height` to 50. Only explicit, earlier, nonoptional numeric fields in that
+constructor can be referenced, including when a constructor is chosen by
+an `if` or `match` branch. Omitted defaults are not in scope.
+
 Record constructors are named-only. A field has at most one explicit argument.
 An explicit value (including `none` for `T?`) takes precedence over its default.
 When omitted, the field uses its declared default; without a default, a `T?`

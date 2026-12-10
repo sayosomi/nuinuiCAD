@@ -456,3 +456,207 @@ it("#1677 follows earlier argument edits in the same live Source session", () =>
   session.replaceSource(source.replace("x: 6", "x: 11"));
   expect(evaluated()).toMatchObject({ kind: "point", x: 11, y: 22 });
 });
+
+describe("#1678 named-only builtin argument scope", () => {
+  it.each([
+    "spreadAngle(length: 100, spread: .length * 0.1)",
+    "spreadAngle(spread: 10, length: .spread * 10)",
+    "abs(spreadAngle(length: 100, spread: (.length * 0.1)))",
+    "spreadAngle(length: spreadAngle(length: 100, spread: .length * 0.1), spread: .length * 0.1)"
+  ])("admits only the innermost call's numeric slots in %s", expression => {
+    const result = compile(`const Angle: number = ${expression}`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+  });
+
+  it.each([
+    "spreadAngle(length: .length, spread: 10)",
+    "spreadAngle(spread: .length, length: 100)",
+    "spreadAngle(length: 100, spread: abs(.length))",
+    "spreadAngle(length: 100, spread: spreadAngle(length: .length, spread: 10))",
+    "spreadAngle(length: 100, spread: .length, length: 200)",
+    "spreadAngle(length: 100, spread: .other)",
+    "pathDistance(path: .path, point1: .point1, point2: .point2)"
+  ])("rejects invalid or cross-call local reference in %s", expression => {
+    expect(compile(`const Angle: number = ${expression}`).status).toBe("fatal");
+  });
+});
+
+describe("#1678 Module instance argument scope", () => {
+  const declaration = (expression: string) => `module Sample(width: number, height: number) {
+  export point P = coordinate(x: width, y: height)
+}
+instance sample = Sample(${expression})`;
+  it.each(["width: 100, height: .width * 0.5", "height: 50, width: .height * 2"])("accepts authored order: %s", expression => {
+    const result = compile(declaration(expression));
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+  });
+  it.each(["width: .width, height: 50", "height: .width, width: 100", "width: 100, height: abs(.width)", "width: 100, height: .width, width: 200"])("rejects earlier-argument misuse: %s", expression => {
+    expect(compile(declaration(expression)).status).toBe("fatal");
+  });
+});
+
+describe("#1678 builtin-local inputs are not outer geometry references", () => {
+  const call = "spreadAngle(length: 100, spread: .length * 0.1)";
+  it.each([
+    [`point Probe = coordinate(x: ${call}, y: 0)`],
+    [`const Probe: point = coordinate(x: ${call}, y: 0)`],
+    [`module M() {\n  export point Probe = coordinate(x: ${call}, y: 0)\n}\ninstance I = M()`],
+    [`module M() {\n  export const Probe: point = coordinate(x: ${call}, y: 0)\n}\ninstance I = M()`]
+  ])("compiles the admitted numeric input in %s", source => {
+    const result = compile(source);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluated = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluated.errors).toEqual([]);
+    const points = [...evaluated.computedGeometry.values(),
+      ...[...(evaluated.computedGeometryValues?.values() ?? [])].map(entry => entry.value)]
+      .filter(entry => entry.kind === "point");
+    expect(points.at(-1)?.x).toBeCloseTo(2 * Math.asin(0.05) * 180 / Math.PI, 9);
+  });
+});
+
+describe("#1678 Module-local record constructor", () => {
+  it.each([
+    ["width: 120, height: .width * 0.5", 120, 60],
+    ["height: 40, width: .height * 2", 80, 40]
+  ])("evaluates the constructor in authored order: %s", (args, x, y) => {
+    const result = compile(`record Dimensions(width: number, height: number)
+module M() {
+  const Size: Dimensions = Dimensions(${args})
+  export point Probe = coordinate(x: Size.width, y: Size.height)
+}
+instance Use = M()`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluation = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    expect([...evaluation.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x, y });
+  });
+});
+
+describe("#1678 root record fields preserve constructor branch scope", () => {
+  it.each([
+    ["Dimensions(width: L, height: .width * 0.5)", 120, 60],
+    ["Dimensions(height: 40, width: .height * 2)", 80, 40],
+    ["if (true) { Dimensions(width: L, height: .width * 0.5) } else { Dimensions(width: 40, height: .width * 0.5) }", 120, 60],
+    ["if (false) { Dimensions(width: L, height: .width * 0.5) } else { Dimensions(width: 40, height: .width * 0.5) }", 40, 20]
+  ])("preserves value in %s", (value, x, y) => {
+    const result = compile(`record Dimensions(width: number, height: number)
+const L: number = 120
+const Size: Dimensions = ${value}
+point Probe = coordinate(x: Size.width, y: Size.height)`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluation = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    expect([...evaluation.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x, y });
+  });
+});
+
+describe("#1678 record-local argument rejection", () => {
+  it.each([
+    "Dimensions(width: .width, height: 30)",
+    "Dimensions(height: .width, width: 100)",
+    "Dimensions(height: .width)",
+    "Dimensions(width: 50, height: abs(.width))",
+    "if (true) { Dimensions(width: 100, height: .width) } else { Dimensions(height: .width) }"
+  ])("rejects unavailable numeric sources in %s", value => {
+    expect(compile(`record Dimensions(width: number = 20, height: number)
+const Size: Dimensions = ${value}`).status).toBe("fatal");
+  });
+});
+
+describe("#1678 Source query for named call-local arguments", () => {
+  it.each([
+    ["const Angle: number = spreadAngle(length: 100, spread: .length * 0.1)", "length"],
+    ["module Sample(width: number, height: number) {\n}\ninstance use = Sample(width: 100, height: .width * 0.5)", "width"],
+    ["record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: .width * 0.5)", "width"]
+  ])("navigates to the physical label in %s", (body, label) => {
+    const source = "nui 1\n" + body;
+    const session = createNuiLanguageSession(source);
+    const from = source.lastIndexOf("." + label) + 1;
+    const to = from + label.length;
+    const target = source.lastIndexOf(label + ":");
+    expect(session.definition(from + 1)).toEqual({
+      referenceRange: { from, to }, declarationRange: { from: target, to: target + label.length }
+    });
+    expect(session.localArgumentHover(from + 1)?.markdown).toContain("number");
+    expect(session.completion(from + 1)?.candidates.map(candidate => candidate.label)).toEqual([label]);
+  });
+});
+
+describe("#1678 incomplete local operands and fixed builtin labels", () => {
+  it.each([
+    ["const Angle: number = spreadAngle(length: 100, spread: .)", "length"],
+    ["module Sample(width: number, height: number) {\n}\ninstance use = Sample(width: 100, height: .)", "width"],
+    ["record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: .)", "width"]
+  ])("completes the earlier label at a bare dot in %s", (body, label) => {
+    const source = "nui 1\n" + body;
+    const offset = source.lastIndexOf(".") + 1;
+    expect(createNuiLanguageSession(source).completion(offset)).toMatchObject({
+      replacementRange: { from: offset, to: offset }, candidates: [{ label }]
+    });
+  });
+  it("does not turn a builtin-local name into a Rename target", () => {
+    const source = "nui 1\nconst Angle: number = spreadAngle(length: 100, spread: .length * 0.1)";
+    expect(createNuiLanguageSession(source).prepareRename(source.indexOf(".length") + 2)).toBeNull();
+  });
+});
+
+describe("#1678 review blockers", () => {
+  it.each([[100, 20], [100, 45], [140, 20]])("keeps the earlier lexical value %s regardless of a shadowing match binder %s", (x, shadow) => {
+    const result = compile(`record Dimensions(width: number, height: number)
+const Input: number = ${x}
+const Optional: number? = ${shadow}
+const Size: Dimensions = Dimensions(width: Input, height: match Optional { none => 0 some Input => .width })
+point Probe = coordinate(x: Size.width, y: Size.height)`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluation = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    expect([...evaluation.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x, y: x });
+  });
+
+  it.each([
+    ["const Angle: number = spreadAngle(length: 100, spread: if (.length > 0) { 10 } else { 0 })", "length"],
+    ["module Sample(width: number, height: number) {\n}\ninstance use = Sample(width: 100, height: if (.width > 0) { 10 } else { 0 })", "width"],
+    ["record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: if (.width > 0) { 10 } else { 0 })", "width"]
+  ])("navigates and completes inside a value-if condition: %s", (body, label) => {
+    const source = "nui 1\n" + body;
+    const session = createNuiLanguageSession(source);
+    const from = source.lastIndexOf("." + label) + 1;
+    const key = source.lastIndexOf(label + ":");
+    expect(session.definition(from + 1)).toEqual({
+      referenceRange: { from, to: from + label.length },
+      declarationRange: { from: key, to: key + label.length }
+    });
+    expect(session.localArgumentHover(from + 1)?.markdown).toContain("number");
+    expect(session.completion(from + 1)?.candidates.map(candidate => candidate.label)).toEqual([label]);
+    const partial = source.replace("." + label, ".");
+    expect(createNuiLanguageSession(partial).completion(from)?.candidates.map(candidate => candidate.label)).toEqual([label]);
+  });
+});
+
+describe("#1678 enclosing record match binder", () => {
+  it.each([["20", 20], ["45", 45], ["none", 0]])("preserves the earlier operand's actual enclosing binder for %s", (optional, expected) => {
+    const result = compile(`record Dimensions(width: number, height: number)
+const Optional: number? = ${optional}
+const Size: Dimensions = match Optional { none => Dimensions(width: 0, height: 0) some Input => Dimensions(width: Input, height: .width) }
+point Probe = coordinate(x: Size.width, y: Size.height)`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluated = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluated.errors).toEqual([]);
+    expect([...evaluated.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x: expected, y: expected });
+  });
+});

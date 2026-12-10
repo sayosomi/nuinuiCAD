@@ -88,7 +88,7 @@ interface TraversalState {
   cursor: number;
   readonly diagnostics: ScalarExpressionTypecheckDiagnostic[];
   readonly resolveChoiceLiteral?: ScalarExpressionTypecheckContext["resolveChoiceLiteral"];
-  readonly resolveLocalArgument?: ScalarExpressionTypecheckContext["resolveLocalArgument"];
+  resolveLocalArgument?: ScalarExpressionTypecheckContext["resolveLocalArgument"];
   readonly localBindings: Map<string, { id: string; type: ScalarType } | { id: string; collectionValueType: import("../dsl/dslValueTypes").DslArrayValueType }>;
 }
 
@@ -1007,6 +1007,11 @@ const checkNode = (
 
         let target: ScalarExpressionResolvedGeometryTarget | null = null;
         const sourceArgument = nodeArgument.expression;
+        if (sourceArgument.kind === "reference" && sourceArgument.localArgumentDotSpan) {
+          checkNode(sourceArgument, null, state);
+          argumentsAreValid = false;
+          return { kind: "geometryReference", expectedGeometryType: parameterType, target };
+        }
         if (sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex" || sourceArgument.kind === "geometryProperty") {
           const resolution = sourceArgument.kind === "geometryProperty"
             ? null
@@ -1040,11 +1045,25 @@ const checkNode = (
         const sourceArgs: TypedBuiltinArgument[] = [];
         const argumentByParameter = new Map<number, TypedBuiltinArgument>();
         const argumentNames = new Set<string>();
+        const sourceNameCounts = new Map<string, number>();
+        for (const arg of node.args) {
+          if (arg.kind === "named") sourceNameCounts.set(arg.name, (sourceNameCounts.get(arg.name) ?? 0) + 1);
+        }
+        const priorNumbers = new Map<string, TypedScalarExpression>();
+        const isNamedOnly = definition.signatures.every(candidate => candidate.callingStyle === "named");
 
         for (const nodeArgument of node.args) {
           if (nodeArgument.kind !== "named") continue;
           const parameterIndex = signature.parameters.findIndex((parameter) => parameter.name === nodeArgument.name);
-          const argument = checkArgument(nodeArgument, signature.parameters[parameterIndex]?.type);
+          const parameter = signature.parameters[parameterIndex];
+          const outer = state.resolveLocalArgument;
+          state.resolveLocalArgument = isNamedOnly ? name => priorNumbers.get(name) : undefined;
+          let argument: TypedBuiltinArgument;
+          try {
+            argument = checkArgument(nodeArgument, parameter?.type);
+          } finally {
+            state.resolveLocalArgument = outer;
+          }
           sourceArgs.push(argument);
           if (argumentNames.has(nodeArgument.name)) {
             argumentsAreValid = false;
@@ -1068,6 +1087,11 @@ const checkNode = (
             continue;
           }
           argumentByParameter.set(parameterIndex, argument);
+          if (parameter?.type && typeof parameter.type !== "string" && parameter.type.kind === "number" &&
+              sourceNameCounts.get(nodeArgument.name) === 1 && argument.kind === "scalar" &&
+              argument.expression.type?.kind === "number") {
+            priorNumbers.set(nodeArgument.name, argument.expression);
+          }
         }
 
         for (const [parameterIndex, parameter] of signature.parameters.entries()) {

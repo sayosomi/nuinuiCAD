@@ -354,6 +354,123 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+  it("evaluates supplied Module argument references in TS and persistent Rust (#1678)", async () => {
+    for (const [width, args, expected] of [
+      [100, "width: Input, height: .width * 0.5", { x: 100, y: 50 }],
+      [120, "width: Input, height: .width * 0.5", { x: 120, y: 60 }],
+      [100, "height: 50, width: .height * 2", { x: 100, y: 50 }]
+    ] as const) {
+      const fixture = fixtureFromSource(`nui 1
+const Input: number = ${width}
+module Sample(width: number, height: number) {
+  export point Probe = coordinate(x: width, y: height)
+}
+instance sample = Sample(${args})
+`);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors).toEqual([]);
+        expect([...result.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject(expected);
+      }
+    }
+  }, 30000);
+
+  it("evaluates record-local arguments within their own constructor branch (#1678)", async () => {
+    const first = "Dimensions(width: Input, height: .width * 0.5)";
+    const second = "Dimensions(width: 40, height: .width * 0.5)";
+    const cases = [
+      [`const Size: Dimensions = if (true) { ${first} } else { ${second} }`, 120, 60],
+      [`const Size: Dimensions = if (false) { ${first} } else { ${second} }`, 40, 20],
+      [`const Side: choice(left, right) = @left\nconst Size: Dimensions = match Side { @left => ${first} @right => ${second} }`, 120, 60],
+      [`const Side: choice(left, right) = @right\nconst Size: Dimensions = match Side { @left => ${first} @right => ${second} }`, 40, 20],
+      [`record Container(value: Dimensions)\nconst Holder: Container = Container(value: ${first})`, 120, 60, "Holder.value"]
+    ] as const;
+    for (const [source, x, y, field = "Size"] of cases) {
+      const fixture = fixtureFromSource(`nui 1
+record Dimensions(width: number, height: number)
+const Input: number = 120
+${source}
+point Probe = coordinate(x: ${field}.width, y: ${field}.height)
+`);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors).toEqual([]);
+        expect([...result.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x, y });
+      }
+    }
+  }, 30000);
+
+  it("#1678 preserves the original record argument dependency under a later match binder", async () => {
+    for (const [outer, shadow] of [[100, 20], [100, 45], [140, 20]] as const) {
+      const fixture = fixtureFromSource(`nui 1
+record Dimensions(width: number, height: number)
+const Input: number = ${outer}
+const Optional: number? = ${shadow}
+const Size: Dimensions = Dimensions(width: Input, height: match Optional { none => 0 some Input => .width })
+point Probe = coordinate(x: Size.width, y: Size.height)
+point Literal = coordinate(x: ${outer}, y: ${outer})
+`);
+      const doc = fixture.compiled!.doc;
+      const bindings = doc.bindingAnalysis!.catalog.bindings;
+      const height = bindings.find(binding => binding.name === "Size.height")!;
+      const input = bindings.find(binding => binding.name === "Input")!;
+      expect(doc.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+        from: expect.objectContaining({ kind: "binding", id: height.id }),
+        to: expect.objectContaining({ kind: "binding", id: input.id }),
+        requiredness: "conditional"
+      }));
+      const options = optionsFor(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors).toEqual([]);
+        for (const name of ["Probe", "Literal"]) {
+          const point = fixture.elements.find(element => element.name === name)!;
+          expect(result.computedGeometry.get(point.id)).toMatchObject({ x: outer, y: outer });
+        }
+      }
+    }
+  }, 30000);
+
+  it("#1678 retains an enclosing match binder across local argument lowering", async () => {
+    for (const [optional, x, y, field] of [
+      ["20", 20, 20, ".width"],
+      ["45", 45, 45, ".width"],
+      ["none", 0, 0, ".width"],
+      ["20", 20, 65, "match Inner { none => .width some Input => .width + Input }"]
+    ] as const) {
+      const fixture = fixtureFromSource(`nui 1
+record Dimensions(width: number, height: number)
+const Optional: number? = ${optional}
+const Inner: number? = 45
+const Size: Dimensions = match Optional { none => Dimensions(width: 0, height: 0) some Input => Dimensions(width: Input, height: ${field}) }
+const ControlHeight: number = match Optional { none => 0 some Value => Value${y !== x ? " + 45" : ""} }
+point Probe = coordinate(x: Size.width, y: Size.height)
+point Control = coordinate(x: ${x}, y: ControlHeight)
+`);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors).toEqual([]);
+        for (const name of ["Probe", "Control"]) {
+          const point = fixture.elements.find(element => element.name === name)!;
+          expect(result.computedGeometry.get(point.id)).toMatchObject({ x, y });
+        }
+      }
+    }
+  }, 30000);
+
   it("#1705 gives the formal Rust oracle for three Bezier handle positions", async () => {
     const samples = [
       [25, 0, "100"], [35, 10, "100.569"], [45, 20, "102.067"], [55, 30, "104.383"]
@@ -9173,6 +9290,27 @@ line Extended = from(source: extended)`);
       expect(moduleGeometry.x).toBeCloseTo(0.5, 10);
 
     }
+  }, 30000);
+
+  it("evaluates named-only builtin call-local references in both evaluators (#1678)", () => {
+    const fixture = fixtureFromSource(`nui 1
+const L: number = 100
+const S: number = 10
+const Direct: number = spreadAngle(length: L, spread: .length * 0.1)
+const Reversed: number = spreadAngle(spread: S, length: .spread * 10)
+const Nested: number = abs(spreadAngle(length: L, spread: .length * 0.1))
+const Control: number = spreadAngle(length: 100, spread: 10)
+`);
+    const expected = 2 * Math.asin(0.05) * 180 / Math.PI;
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    for (const payload of [tsPayload, rustPayload]) {
+      for (const name of ["Direct", "Reversed", "Nested", "Control"]) {
+        expectScalarNumberClose(scalarBindingFor(fixture, payload, name), expected);
+      }
+    }
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
   }, 30000);
 
   it("asserts nui1 spreadAngle named arguments, domains, module, and text values in both evaluators", () => {

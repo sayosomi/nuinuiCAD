@@ -149,6 +149,16 @@ point A = coordinate(x: 30, y: .x * 2)
 point B = offset(from: A, dx: 10, dy: .dx * 2)
 ```
 
+### Call-local arguments in other named calls
+
+Module instances, record constructors, and named-only builtins can refer to an
+earlier explicitly supplied `number` argument in their own call. Use the
+leading dot in an expression, such as
+`spreadAngle(length: 100, spread: .length * 0.1)`. The written argument order
+controls visibility, not the signature order. Shorthand, omitted defaults,
+optional or nonnumeric slots, and duplicate labels cannot supply a value.
+An inner call does not see a surrounding call's arguments.
+
 ### Construction-input members
 
 An accessible geometry declaration exposes supported construction inputs

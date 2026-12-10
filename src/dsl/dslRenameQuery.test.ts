@@ -1783,3 +1783,26 @@ it("#2141 renames a proven reference at the exact terminal including EOF, withou
   expect(plan).not.toBeNull();
   expect(applyEdits(source, plan!.edits)).toBe("nui 1\nconst Breadth: number = 12\nconst Copy: number = Breadth");
 });
+
+describe("#1678 same-call references follow declaration-wide Rename", () => {
+  it.each([
+    "module Sample(width: number, height: number) {\n  export point Probe = coordinate(x: width, y: height)\n}\ninstance use = Sample(width: 100, height: if (.width > 0) { .width * 0.5 } else { 0 })",
+    "record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: .width * 0.5)\npoint Probe = coordinate(x: Size.width, y: Size.height)"
+  ])("renames the local use, authored label and declaration: %s", body => {
+    const source = "nui 1\n" + body;
+    const before = snapshot(source);
+    const offset = source.indexOf(".width") + 2;
+    const fromUse = queryDslRenameTarget(before, offset);
+    expect(fromUse).not.toBeNull();
+    if (!fromUse) return;
+    const edits = planDslRenameEdits(before, offset, "length");
+    expect(edits).not.toBeNull();
+    if (!edits) return;
+    const after = applyEdits(source, edits.edits);
+    expect(after).toContain("length: number");
+    expect(after).toContain("length: 100");
+    expect(after).toContain(".length * 0.5");
+    if (body.includes("if (")) expect(after).toContain("if (.length > 0)");
+    expect(compile(after).diagnostics).toEqual([]);
+  });
+});
