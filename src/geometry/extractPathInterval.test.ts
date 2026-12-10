@@ -88,7 +88,7 @@ describe("exact directed extract interval kernel", () => {
     expect(extractPathInterval(line, p(40, 2), "end", "p", "p")).toMatchObject({ ok: false, code: "off-source" });
     expect(extractPathInterval(line, p(NaN, 0), "end", "p", "p")).toMatchObject({ ok: false, code: "off-source" });
     const closed = { kind: "polyline", closed: true, segments: [{ kind: "line", start: p(0, 0), end: p(1, 0), length: 1 }] } as LineLikeGeometryInput;
-    expect(extractPathInterval(closed, "start", "end", "p", "p")).toMatchObject({ ok: false, code: "closed-source" });
+    expect(extractPathInterval(closed, "start", "end", "p", "p")).toMatchObject({ ok: false, code: "invalid-source" });
   });
   it("preserves exact mixed offset/joined segments and the captured traversal provenance", () => {
     const source = { kind: "offsetLine", closed: false, start: p(0, 0), end: p(200, 0), length: 300, startTangentAngleDeg: 90, endTangentAngleDeg: 270,
@@ -132,4 +132,51 @@ describe("exact directed extract interval kernel", () => {
     }
   });
 
+});
+
+describe("#2266 closed source traversal", () => {
+  const corners = [p(0, 0), p(10, 0), p(10, 10), p(0, 10), p(0, 0)]
+    .map(pt => ({ kind: "point" as const, name: "", elementId: "", ...pt }));
+  const square = { kind: "polyline" as const, name: "square", elementId: "square",
+    closed: true, length: 40, start: corners[0], end: corners[4], startTangentAngleDeg: 0, endTangentAngleDeg: 90,
+    segments: corners.slice(0, -1).map((start, i) => ({ kind: "line" as const, start, end: corners[i + 1], length: 10 })) };
+  const a = p(5, 0), b = p(10, 5);
+  it("extracts complementary forward intervals including the seam and retains independent owners", () => {
+    const baseline = structuredClone(square);
+    const g = result(square, a, b).geometry, h = result(square, b, a).geometry;
+    expect(g).toMatchObject({ closed: false, length: 10, start: a, end: b, segments: [
+      { kind: "line", start: a, end: corners[1], length: 5 },
+      { kind: "line", start: corners[1], end: b, length: 5 }
+    ] });
+    expect(h).toMatchObject({ closed: false, length: 30, start: b, end: a, segments: [
+      { kind: "line", start: b, end: corners[2], length: 5 },
+      { kind: "line", start: corners[2], end: corners[3], length: 10 },
+      { kind: "line", start: corners[3], end: corners[4], length: 10 },
+      { kind: "line", start: corners[0], end: a, length: 5 }
+    ] });
+    expect(g.length + h.length).toBe(40);
+    const reversedSource = reverseLineLikeGeometry(square);
+    expect(result(reversedSource, a, b).geometry).toMatchObject({ length: 30, start: a, end: b });
+    expect(reverseLineLikeGeometry(g)).toMatchObject({ length: 10, start: b, end: a });
+    expect(square).toEqual(baseline);
+  });
+  it("normalizes a normal seam without hiding a genuinely repeated station", () => {
+    for (const seam of ["start", "end", corners[0]] as const) {
+      expect(result(square, seam, a).geometry).toMatchObject({ length: 5, start: corners[0], end: a });
+      expect(extractPathInterval(square, seam, "end", "p", "p")).toMatchObject({ ok: false, code: "zero-interval" });
+    }
+    const repeated = { ...square, segments: [...square.segments, ...square.segments] };
+    expect(extractPathInterval(repeated, "start", b, "p", "p")).toMatchObject({ ok: false, code: "ambiguous-station", boundary: "right" });
+    expect(extractPathInterval(square, "start", p(1, 1), "p", "p")).toMatchObject({ ok: false, code: "off-source", boundary: "right" });
+  });
+  it.each([360, -360])("preserves signed sweeps and complementary lengths of a full arc (%s)", sweep => {
+    const src = { ...arc, center: p(0, 0), start: p(10, 0), end: p(10, 0), radius: 10, endAngleDeg: sweep,
+      sweepAngleDeg: sweep, length: 20 * Math.PI };
+    const ext = p(0, Math.sign(sweep) * 10);
+    const quarter = result(src, "start", ext).geometry, rest = result(src, ext, "end").geometry;
+    expect(quarter.length).toBeCloseTo(5 * Math.PI, 10);
+    expect(rest.length).toBeCloseTo(15 * Math.PI, 10);
+    expect(quarter.segments[0]).toMatchObject({ kind: "arc", radius: 10, sweepAngleDeg: sweep / 4 });
+    expect(rest.segments[0]).toMatchObject({ kind: "arc", radius: 10, sweepAngleDeg: sweep * 3 / 4 });
+  });
 });

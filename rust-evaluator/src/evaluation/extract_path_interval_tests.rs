@@ -223,7 +223,7 @@ fn extract_invalid_source_and_boundary_cases() {
         )
         .unwrap_err()
         .code,
-        "closed-source"
+        "invalid-source"
     );
 }
 
@@ -349,4 +349,83 @@ fn path_distance_rejects_off_path_nonfinite_and_degenerate_geometry() {
         path_distance(&zero, on, on).unwrap_err().code,
         "invalid-source"
     );
+}
+
+#[test]
+fn extract_closed_square_follows_source_direction_and_normalizes_the_seam() {
+    use super::path_reverse_geometry::reverse_line_like_geometry;
+    let source = json!({"kind":"joinedPath","closed":true,"segments":[
+        {"kind":"line","start":p(0.0,0.0),"end":p(10.0,0.0)},
+        {"kind":"line","start":p(10.0,0.0),"end":p(10.0,10.0)},
+        {"kind":"line","start":p(10.0,10.0),"end":p(0.0,10.0)},
+        {"kind":"line","start":p(0.0,10.0),"end":p(0.0,0.0)}]});
+    let a = || bound(5.0, 0.0);
+    let b = || bound(10.0, 5.0);
+    let forward = extract(&source, a(), b());
+    let complement = extract(&source, b(), a());
+    assert_eq!(forward.geometry["length"], json!(10.0));
+    assert_eq!(complement.geometry["length"], json!(30.0));
+    assert_eq!(complement.geometry["closed"], json!(false));
+    assert_eq!(complement.left, (1, 0.5));
+    assert_eq!(complement.right, (0, 0.5));
+    let lengths: Vec<f64> = complement.geometry["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|segment| segment["length"].as_f64().unwrap())
+        .collect();
+    assert_eq!(lengths, [5.0, 10.0, 10.0, 5.0]);
+    let reverse_source = reverse_line_like_geometry(&source).unwrap();
+    assert_eq!(
+        extract(&reverse_source, a(), b()).geometry["length"],
+        json!(30.0)
+    );
+    let reverse_part = reverse_line_like_geometry(&forward.geometry).unwrap();
+    assert_eq!(reverse_part["length"], json!(10.0));
+    assert_eq!(reverse_part["start"], forward.geometry["end"]);
+
+    for seam in [
+        ExtractBoundary::Start,
+        ExtractBoundary::End,
+        bound(0.0, 0.0),
+    ] {
+        let result = extract_path_interval(&source, &seam, &a(), "p", "p").unwrap();
+        assert_eq!(result.left, (0, 0.0));
+        assert_eq!(result.geometry["length"], json!(5.0));
+        assert_eq!(
+            extract_path_interval(&source, &seam, &ExtractBoundary::End, "p", "p")
+                .unwrap_err()
+                .code,
+            "zero-interval"
+        );
+    }
+    let mut repeat = source.clone();
+    let once = source["segments"].as_array().unwrap();
+    repeat["segments"] = json!([once.as_slice(), once.as_slice()].concat());
+    assert_eq!(
+        extract_path_interval(&repeat, &ExtractBoundary::Start, &b(), "p", "p")
+            .unwrap_err()
+            .code,
+        "ambiguous-station"
+    );
+}
+
+#[test]
+fn extract_closed_arc_retains_both_signed_complementary_sweeps() {
+    for sweep in [360.0_f64, -360.0] {
+        let source = json!({"kind":"arcLine","start":p(10.0,0.0),"end":p(10.0,0.0),
+            "center":p(0.0,0.0),"radius":10.0,"startAngleDeg":0.0,"sweepAngleDeg":sweep});
+        let at_quarter = || bound(0.0, 10.0 * sweep.signum());
+        let quarter = extract(&source, ExtractBoundary::Start, at_quarter());
+        let remainder = extract(&source, at_quarter(), ExtractBoundary::End);
+        for (part, fraction) in [(quarter, 0.25), (remainder, 0.75)] {
+            let segment = &part.geometry["segments"][0];
+            assert_eq!(segment["kind"], json!("arc"));
+            near(segment["sweepAngleDeg"].as_f64().unwrap(), sweep * fraction);
+            near(
+                part.geometry["length"].as_f64().unwrap(),
+                fraction * 20.0 * std::f64::consts::PI,
+            );
+        }
+    }
 }

@@ -948,7 +948,7 @@ text note = label(
 
 ## Extract named path intervals
 
-`extract` keeps an open source path and creates independent named drawable
+`extract` keeps its source path and creates independent named drawable
 intervals. For example:
 
 <!-- dsl-example: compile-success -->
@@ -973,13 +973,18 @@ drawable geometry, and the original `L` remains independently visible and
 exportable. Use Canvas layer toggles to hide drafting geometry while editing;
 choose explicit output layers in SVG/Print separately.
 
-Sources may be open straight lines, arcs, cubic Beziers, offsets, polylines,
+Sources may be straight lines, arcs, cubic Beziers, offsets, polylines,
 joined paths, or typed path captures. Boundaries are `start`, `end`, or explicit
 point references. Referenced points must lie uniquely on the captured source
-(within 0.001 mm). Closed paths, ambiguous repeated coordinates, off-path
-points, non-finite geometry, and zero intervals produce diagnostics. Reversing
-the two boundaries reverses the result. Middle-only intervals, gaps, and
-overlaps are allowed. Curves retain their exact controls and arc parameters.
+(within 0.001 mm). Ambiguous repeated coordinates, off-path points, invalid
+or non-finite geometry, and zero intervals produce diagnostics.
+
+On an open path, swapping the boundaries reverses the same interval. On a
+closed path, each part follows the captured traversal forward, crossing the
+seam if necessary. Swapping the points selects the complementary interval;
+to reverse the same interval, apply `reverse` to the part. On a closed path,
+`start` and `end` name the same seam station, so `start..end` is a zero interval,
+not a full loop. Parts are open and keep exact line, arc, and cubic geometry.
 
 The source is captured at the extract declaration's transformation prefix;
 later transformations of the original or one part leave the other owners

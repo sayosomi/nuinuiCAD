@@ -773,8 +773,9 @@ dependencies remain explicit type, dependency, or evaluation errors.
 Measurement uses the exact captured evaluated prefix, including move, reverse,
 extend, offset, join and extract results. Segment lengths use the established
 line, analytic arc (`radius * abs(sweep radians)`) and cubic subinterval length
-rules, independent of Canvas rendering samples. This builtin does not change
-`extract`'s prohibition on closed sources. Runtime named arguments lower to
+rules, independent of Canvas rendering samples. Unlike `extract`, which follows
+the source traversal on closed paths, `pathDistance` returns the shorter distance.
+Runtime named arguments lower to
 canonical `[path, point1, point2]` geometry arguments through the existing
 compiler-resolved dependency graph.
 
@@ -1102,8 +1103,8 @@ runtime group. `E::lower` denotes the part; `lower` outside that namespace
 does not. Part names must be unique within a head. Ordinary lexical namespace
 collision and Module isolation rules apply.
 
-`source` accepts an evaluated open line, arc, cubic Bezier, offset, polyline,
-or joined path, including typed path values. It captures the source's preceding
+`source` accepts an evaluated line, arc, cubic Bezier, offset, polyline,
+or joined path, including open or closed typed path values. It captures the source's preceding
 transformation recipe prefix at this declaration. Each part has an independent
 runtime owner and subsequent transformations do not affect the captured source
 or siblings. Module instances and statement `for`/`if` occurrences preserve
@@ -1112,12 +1113,22 @@ these separate identities, including references to an outer-loop source.
 Each boundary is `start`, `end`, or an explicit point reference. Points must
 resolve to exactly one station on the captured source within 0.001 mm. Adjacent
 segment endpoints denote one shared station; distinct visits to a repeated
-coordinate remain ambiguous. Off-source or ambiguous points, closed or
-non-finite sources, and zero intervals fail deterministically. A reversed
-interval reverses traversal. Parts may be middle-only, disjoint, overlapping,
-or cover the whole source; they need not form a partition. Exact line, arc,
-and cubic segment representations are retained, including reversed controls
-and directed arc sweeps. Sampling is only a display operation.
+coordinate remain ambiguous. Off-source or ambiguous points, invalid or
+non-finite sources, and zero intervals fail deterministically.
+
+On an open path, swapping the two boundaries reverses the same physical
+interval. On a closed path, each part follows the captured source forward
+from its left boundary until it reaches its right boundary, wrapping across
+the seam when needed. Swapping the boundaries selects the complementary
+interval; use `reverse` on a part to reverse that same interval. The seam is
+one station: `start` and `end` both name it, so `start..end` on a closed path
+is a zero interval rather than a whole-path extraction. A source reversal
+before capture changes which closed section is selected.
+
+Parts are open and may be disjoint, overlapping, or (for an open source)
+cover the whole source. They retain exact line, arc, and cubic segment
+representations, including reversed controls and directed arc sweeps.
+Sampling is only a display operation.
 
 An invalid boundary has its own part diagnostic and does not turn a healthy
 sibling into invalid geometry. Output validates selected parts and their

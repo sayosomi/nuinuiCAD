@@ -1,0 +1,82 @@
+import { expect, it } from "vitest";
+import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { buildOutputPlan } from "../src/output/outputCore";
+
+const source = `nui 1
+layer Finish
+style Fabric {
+  fill: #E8A0BF,
+}
+group Motif {
+  curve Outline = bezier(start: (0,0), startAngle: 90, startLength: 10, intermediates: [knot(point: (10,0), angle: 270, incoming: 10, outgoing: 10)], end: (0,0), endAngle: 90, endLength: 10)
+  line Guide = segment(start: (5,-20), end: (5,20))
+  point A = intersection(line1: Outline, line2: Guide, index: 0)
+  point B = intersection(line1: Outline, line2: Guide, index: 1)
+  extract Sides(source: Outline, parts: [RightSide: A..B, LeftSide: B..A, ReversePart: A..B])
+  reverse Sides::ReversePart()
+  reverse Outline()
+  extract Backward(source: Outline, parts: [ReversedSource: A..B])
+  line Chord = segment(start: B, end: A)
+  line Fill[Fabric] in Finish = join(paths: [Sides::RightSide, Chord], closed: true)
+}
+layout Sheet {
+  place Motif(at: (10,20))
+}
+print Pattern(layout: Sheet, layers: [Finish], paper: a4, overlap: 0)
+svg Vector(layout: Sheet, layers: [Finish], margin: 0)`;
+
+const at = (x: number, y: number) => ({ x: expect.closeTo(x, 8), y: expect.closeTo(y, 8) });
+
+it("#2266 preserves a closed authored Bezier's complementary directed intervals and output plans in both engines", async () => {
+  const fixture = fixtureFromSource(source);
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  const rust = createRustStdioParityClient(process.cwd());
+  try {
+    for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluate(fixture.elements, options)]) {
+      const evaluation = evaluationPayloadToResult(payload);
+      const geometry = (name: string) => [...evaluation.computedGeometry.values()].find(item => item.name === name);
+      expect(doc.diagnostics).toEqual([]);
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.geometryValueErrors).toEqual([]);
+      expect(geometry("A")).toMatchObject({ kind: "point", ...at(5, 7.5) });
+      expect(geometry("B")).toMatchObject({ kind: "point", ...at(5, -7.5) });
+
+      // Each full cubic has exact speed 30(1 - 2t + 2t²) and length 20.
+      // Each cut is at t=1/2; paired half cubics give length 20 per side.
+      const right = geometry("RightSide"), left = geometry("LeftSide");
+      expect(right).toMatchObject({ kind: "joinedPath", closed: false, start: at(5, 7.5), end: at(5, -7.5),
+        segments: [
+          { kind: "bezier", start: at(5, 7.5), control1: at(7.5, 7.5), control2: at(10, 5), end: at(10, 0) },
+          { kind: "bezier", start: at(10, 0), control1: at(10, -5), control2: at(7.5, -7.5), end: at(5, -7.5) }
+        ] });
+      expect(left).toMatchObject({ kind: "joinedPath", closed: false, start: at(5, -7.5), end: at(5, 7.5),
+        segments: [
+          { kind: "bezier", start: at(5, -7.5), control1: at(2.5, -7.5), control2: at(0, -5), end: at(0, 0) },
+          { kind: "bezier", start: at(0, 0), control1: at(0, 5), control2: at(2.5, 7.5), end: at(5, 7.5) }
+        ] });
+      if (right?.kind !== "joinedPath" || left?.kind !== "joinedPath") throw new Error("missing extracted intervals");
+      expect(Math.abs(right.length - 20)).toBeLessThan(0.01);
+      expect(Math.abs(left.length - 20)).toBeLessThan(0.01);
+      expect(geometry("ReversePart")).toMatchObject({ start: at(5, -7.5), end: at(5, 7.5), segments: [
+        { kind: "bezier", end: at(10, 0) }, { kind: "bezier", end: at(5, 7.5) }
+      ] });
+      expect(geometry("ReversedSource")).toMatchObject({ start: at(5, 7.5), end: at(5, -7.5), segments: [
+        { kind: "bezier", end: at(0, 0) }, { kind: "bezier", end: at(5, -7.5) }
+      ] });
+      expect(geometry("Fill")).toMatchObject({ kind: "joinedPath", closed: true, segments: [
+        { kind: "bezier" }, { kind: "bezier" }, { kind: "line", length: 15 }
+      ] });
+      for (const output of [doc.document.printOutputs[0]!, doc.document.svgOutputs[0]!]) {
+        const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
+        expect(plan.drawables).toMatchObject([{ name: "Fill", fill: { colorHex: expect.stringMatching(/^#e8a0bf$/i) } }]);
+        expect(plan.rustPayload.drawables.map(drawable => drawable.name)).toEqual(["Fill"]);
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 120000);

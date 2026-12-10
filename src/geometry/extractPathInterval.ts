@@ -141,26 +141,38 @@ export const extractPathInterval = (
   if (!isLineLikeGeometryInput(source)) return { ok: false, code: "invalid-source" };
   const segments = validatedSegments(source);
   if (!segments) return { ok: false, code: "invalid-source" };
-  if (("closed" in source && source.closed) || distance(segments[0].start, segments.at(-1)!.end) <= EPS || segments.some(s => s.kind === "arc" && Math.abs(s.sweepAngleDeg) >= 360 - EPS)) return { ok: false, code: "closed-source" };
+  const seamGap = distance(segments[0].start, segments.at(-1)!.end);
+  const explicitlyClosed = "closed" in source && source.closed;
+  if (explicitlyClosed && seamGap > TOLERANCE_MM) return { ok: false, code: "invalid-source" };
+  const closed = explicitlyClosed || seamGap <= EPS;
+  // A full turn within a source that does not close is not a closed source.
+  // Preserve the existing rejection for that open-source shape.
+  if (!closed && segments.some(s => s.kind === "arc" && Math.abs(s.sweepAngleDeg) >= 360 - EPS)) {
+    return { ok: false, code: "closed-source" };
+  }
   const stations: number[] = [];
   for (const [boundary, bound] of [["left", left], ["right", right]] as const) {
     if (bound === "start") { stations.push(0); continue; }
-    if (bound === "end") { stations.push(segments.length); continue; }
-    const hits = stationsFor(segments, bound);
+    if (bound === "end") { stations.push(closed ? 0 : segments.length); continue; }
+    const hits = stationsFor(segments, bound, closed);
     if (hits.length !== 1) return { ok: false, code: hits.length ? "ambiguous-station" : "off-source", boundary };
     stations.push(hits[0]);
   }
   const [a, b] = stations;
   if (Math.abs(a - b) <= EPS) return { ok: false, code: "zero-interval" };
-  const lo = Math.min(a, b), hi = Math.max(a, b);
-  const selected = intervalSegments(segments, lo, hi);
+  // Closed traversal wraps rather than reversing the shorter ordered interval.
+  const selected = closed && a > b
+    ? [...intervalSegments(segments, a, segments.length), ...intervalSegments(segments, 0, b)]
+    : intervalSegments(segments, Math.min(a, b), Math.max(a, b));
+  const length = selected.reduce((sum, s) => sum + s.length, 0);
+  if (!Number.isFinite(length)) return { ok: false, code: "invalid-source" };
+  if (length <= EPS) return { ok: false, code: "zero-interval" };
   const geometry: ComputedJoinedPath = {
     kind: "joinedPath", elementId, name, pathIds: "elementId" in source ? [source.elementId] : [], closed: false,
-    segments: selected, length: selected.reduce((sum, s) => sum + s.length, 0), ...offsetLineEndpointMeasurements(selected)
+    segments: selected, length, ...offsetLineEndpointMeasurements(selected)
   };
-  if (geometry.length <= EPS) return { ok: false, code: "zero-interval" };
   const station = (n: number): ExtractStation => n === segments.length ? { segmentIndex: n - 1, t: 1 } : { segmentIndex: Math.floor(n), t: n % 1 };
-  return { ok: true, geometry: (a > b ? reverseLineLikeGeometry(geometry) : geometry) as ComputedJoinedPath, left: station(a), right: station(b) };
+  return { ok: true, geometry: (!closed && a > b ? reverseLineLikeGeometry(geometry) : geometry) as ComputedJoinedPath, left: station(a), right: station(b) };
 };
 
 const arcPoint = (s: Extract<ComputedOffsetLineSegment, { kind: "arc" }>, t: number): Point => {

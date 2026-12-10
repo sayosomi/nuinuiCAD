@@ -381,15 +381,22 @@ pub(crate) fn extract_path_interval(
 ) -> Result<ExtractInterval, ExtractError> {
     let invalid = || error("invalid-source");
     let segments = validated_segments(source)?;
-    if source
+    let seam_gap = distance(
+        point_field(&segments[0], "start").ok_or_else(invalid)?,
+        point_field(segments.last().ok_or_else(invalid)?, "end").ok_or_else(invalid)?,
+    );
+    let explicitly_closed = source
         .get("closed")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || distance(
-            point_field(&segments[0], "start").ok_or_else(invalid)?,
-            point_field(segments.last().ok_or_else(invalid)?, "end").ok_or_else(invalid)?,
-        ) <= EPS
-        || segments.iter().any(|s| {
+        .unwrap_or(false);
+    if explicitly_closed && seam_gap > TOLERANCE_MM {
+        return Err(invalid());
+    }
+    let closed = explicitly_closed || seam_gap <= EPS;
+    // Keep the original rejection for a full turn inside a source that is
+    // itself open.
+    if !closed
+        && segments.iter().any(|s| {
             s["kind"] == "arc" && field(s, "sweepAngleDeg").is_some_and(|n| n.abs() >= 360.0 - EPS)
         })
     {
@@ -399,9 +406,9 @@ pub(crate) fn extract_path_interval(
     for (boundary, bound) in [("left", left), ("right", right)] {
         match bound {
             ExtractBoundary::Start => stations.push(0.0),
-            ExtractBoundary::End => stations.push(segments.len() as f64),
+            ExtractBoundary::End => stations.push(if closed { 0.0 } else { segments.len() as f64 }),
             ExtractBoundary::Point(p) => {
-                let hits = stations_for(&segments, *p, false)?;
+                let hits = stations_for(&segments, *p, closed)?;
                 if hits.len() != 1 {
                     return Err(ExtractError {
                         code: if hits.is_empty() {
@@ -420,9 +427,20 @@ pub(crate) fn extract_path_interval(
     if (a - b).abs() <= EPS {
         return Err(error("zero-interval"));
     }
-    let (lo, hi) = (a.min(b), a.max(b));
-    let selected = interval_segments(&segments, lo, hi)?;
-    let length: f64 = selected.iter().filter_map(|s| field(s, "length")).sum();
+    let selected = if closed && a > b {
+        let mut tail = interval_segments(&segments, a, segments.len() as f64)?;
+        tail.extend(interval_segments(&segments, 0.0, b)?);
+        tail
+    } else {
+        interval_segments(&segments, a.min(b), a.max(b))?
+    };
+    let length: f64 = selected
+        .iter()
+        .map(|s| field(s, "length").ok_or_else(invalid))
+        .sum::<Result<_, _>>()?;
+    if !length.is_finite() {
+        return Err(invalid());
+    }
     if length <= EPS {
         return Err(error("zero-interval"));
     }
@@ -438,7 +456,7 @@ pub(crate) fn extract_path_interval(
         }
     };
     Ok(ExtractInterval {
-        geometry: if a > b {
+        geometry: if !closed && a > b {
             reverse_line_like_geometry(&geometry).ok_or_else(invalid)?
         } else {
             geometry
