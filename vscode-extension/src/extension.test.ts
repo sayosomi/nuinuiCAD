@@ -18045,7 +18045,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
   };
 
   it("publishes an authoritative initial background into the existing Source diagnostics", async () => {
-    const source = sourceFor("#999999");
+    const source = sourceFor("#eeeeee");
     const document = documentFor("/tmp/contrast-initial.nui", "file:///tmp/contrast-initial.nui", source);
     const editor = editorFor(document);
     setup(false, editor, [document]);
@@ -18067,17 +18067,17 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     expect(warning).toMatchObject({
       severity: 1,
       source: "nuinuiCAD",
-      message: "Fixed style color #999999 has low contrast against the current Canvas background.",
+      message: "Fixed style color #eeeeee has low contrast against the current Canvas background.",
       range: {
         start: { line: 2, character: "  color: ".length },
-        end: { line: 2, character: "  color: #999999".length }
+        end: { line: 2, character: "  color: #eeeeee".length }
       }
     });
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasWarning" }));
   });
 
   it("preserves the exact fixed-color token range for CRLF Source documents", async () => {
-    const source = sourceFor("#999999").replace(/\n/g, "\r\n");
+    const source = sourceFor("#eeeeee").replace(/\n/g, "\r\n");
     const document = documentFor("/tmp/contrast-crlf.nui", "file:///tmp/contrast-crlf.nui", source);
     const editor = editorFor(document);
     setup(false, editor, [document]);
@@ -18091,7 +18091,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     }>;
     expect(diagnostics.find((diagnostic) => diagnostic.code === "style-fixed-color-low-contrast")?.range).toEqual({
       start: { line: 2, character: "  color: ".length },
-      end: { line: 2, character: "  color: #999999".length }
+      end: { line: 2, character: "  color: #eeeeee".length }
     });
   });
 
@@ -18099,7 +18099,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     const document = documentFor(
       "/tmp/contrast-edit.nui",
       "file:///tmp/contrast-edit.nui",
-      sourceFor("#999999")
+      sourceFor("#eeeeee")
     );
     const editor = editorFor(document);
     setup(false, editor, [document]);
@@ -18117,7 +18117,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     expect(warningCodesFor(collection)).not.toContain("style-fixed-color-low-contrast");
 
     document.version = 3;
-    document.setSourceText(sourceFor("#999999"));
+    document.setSourceText(sourceFor("#eeeeee"));
     emitDocumentChange(document);
     expect(warningCodesFor(collection)).not.toContain("style-fixed-color-low-contrast");
     await synchronizeCanvasTheme(panel, 3, "#ffffff");
@@ -18125,7 +18125,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
   });
 
   it("rejects stale and wrong-session background publications", async () => {
-    const document = documentFor("/tmp/contrast-stale.nui", "file:///tmp/contrast-stale.nui", sourceFor("#999999"));
+    const document = documentFor("/tmp/contrast-stale.nui", "file:///tmp/contrast-stale.nui", sourceFor("#eeeeee"));
     const editor = editorFor(document);
     setup(false, editor, [document]);
     const firstPanel = openPanelFor(editor);
@@ -18153,7 +18153,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
   });
 
   it("invalidates on theme change before refresh and clears on Canvas close", async () => {
-    const document = documentFor("/tmp/contrast-theme.nui", "file:///tmp/contrast-theme.nui", sourceFor("#999999"));
+    const document = documentFor("/tmp/contrast-theme.nui", "file:///tmp/contrast-theme.nui", sourceFor("#eeeeee"));
     const editor = editorFor(document);
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
@@ -18174,7 +18174,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
   });
 
   it("does not guess a warning before Canvas is opened", () => {
-    const document = documentFor("/tmp/contrast-no-canvas.nui", "file:///tmp/contrast-no-canvas.nui", sourceFor("#999999"));
+    const document = documentFor("/tmp/contrast-no-canvas.nui", "file:///tmp/contrast-no-canvas.nui", sourceFor("#eeeeee"));
     setup(false, null, [document]);
 
     expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
