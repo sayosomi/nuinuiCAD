@@ -43,12 +43,8 @@ const parseFixedColor = (value: string): DslFixedColor | null => {
   };
 };
 
-/** Exact-current fixed style colors only. Theme-role colors intentionally remain host-owned. */
-export const queryDslFixedColors = ({ source, semantic }: DslFixedColorQueryInput): readonly DslFixedColorResult[] => {
-  if (!semantic?.compiled || !semanticIsExact(source, semantic)) return [];
-  const compiled = semantic.compiled;
-  const index = createModifierAuthoringIndex(compiled);
-  const literals = index.properties.flatMap((property) =>
+const directStyleColors = (source: SourceSnapshot, index: ReturnType<typeof createModifierAuthoringIndex>) =>
+  index.properties.flatMap((property) =>
     property.tokens.flatMap((token) => {
       if (token.kind !== "fixedColor") return [];
       const value = source.normalizedSource.slice(token.range.from, token.range.to);
@@ -56,6 +52,13 @@ export const queryDslFixedColors = ({ source, semantic }: DslFixedColorQueryInpu
       return color ? [{ color, hex: value, range: token.range }] : [];
     })
   );
+
+/** Exact-current fixed style colors for contrast warnings. Theme roles remain host-owned. */
+export const queryDslFixedColors = ({ source, semantic }: DslFixedColorQueryInput): readonly DslFixedColorResult[] => {
+  if (!semantic?.compiled || !semanticIsExact(source, semantic)) return [];
+  const compiled = semantic.compiled;
+  const index = createModifierAuthoringIndex(compiled);
+  const literals = directStyleColors(source, index);
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return literals;
   const referenced = new Map<number, DslFixedColorResult>();
@@ -87,4 +90,32 @@ export const queryDslFixedColors = ({ source, semantic }: DslFixedColorQueryInpu
     if (color) referenced.set(declaration.statementIndex, { color, hex, range });
   }
   return [...literals, ...referenced.values()].sort((left, right) => left.range.from - right.range.from);
+};
+
+/** Source editor swatches: direct Style hex tokens and authored string consts.
+ * Contrast warnings deliberately keep their separate, reference-based query. */
+export const queryDslSourceColorSwatches = ({ source, semantic }: DslFixedColorQueryInput): readonly DslFixedColorResult[] => {
+  const compiled = semantic?.compiled;
+  if (!compiled || !semanticIsExact(source, semantic) || compiled.majorVersion !== 1 ||
+      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
+      compiled.spans.sourceMap.source !== source.normalizedSource) return [];
+  const swatches = directStyleColors(source, createModifierAuthoringIndex(compiled));
+  for (const statement of compiled.statements) {
+    if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
+        statement.valueType?.kind !== "string") continue;
+    const { initializer } = statement;
+    const span = statement.payloadSpans?.initializer;
+    const quote = initializer[0];
+    if (!span || (quote !== '"' && quote !== "'") || !initializer.endsWith(quote)) continue;
+    const hex = initializer.slice(1, -1);
+    const color = hex.length === 7 ? parseFixedColor(hex) : null;
+    if (!color) continue;
+    // Prove the entire token, including its quotes, before returning only its editable contents.
+    const physical = exactPhysicalSpan(compiled.spans, statement, span);
+    if (physical?.segments.length !== 1) continue;
+    const token = physical.segments[0]!;
+    if (source.normalizedSource.slice(token.from, token.to) !== initializer) continue;
+    swatches.push({ color, hex, range: { from: token.from + 1, to: token.to - 1 } });
+  }
+  return swatches.sort((left, right) => left.range.from - right.range.from);
 };

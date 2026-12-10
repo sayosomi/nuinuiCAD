@@ -97,6 +97,8 @@ describe("fixed-color Canvas contrast warnings", () => {
       "style Ink {", "  color: Shared,", "}"
     ].join("\n");
     const from = source.indexOf("#999999");
+    const session = createNuiLanguageSession(source);
+    expect(session.sourceColorSwatches().map(({ hex }) => hex)).toEqual(["#999999", "#aaaaaa"]);
     expect(warningsFor(source, "#ffffff")).toMatchObject([
       { code: "style-fixed-color-low-contrast", range: { from, to: from + 7 } }
     ]);

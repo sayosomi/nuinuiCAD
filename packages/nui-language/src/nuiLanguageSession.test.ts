@@ -478,6 +478,21 @@ describe("NuiLanguageSession", () => {
     expect(hover?.markdown).toContain("ordinary side followed by mirrored side");
   });
 
+  it("#2254 serves swatches from the existing compiled session and refreshes them on source change", () => {
+    const source = 'nui 1\nconst Unused: string = "#445566"';
+    const session = createNuiLanguageSession(source);
+    const before = session.quickFixCompilationIdentity();
+    const revision = session.getSourceRevision();
+    expect(session.sourceColorSwatches().map(({ hex }) => hex)).toEqual(["#445566"]);
+    expect(session.fixedColors()).toEqual([]);
+    expect(session.sourceColorSwatches().map(({ hex }) => hex)).toEqual(["#445566"]);
+    expect(session.quickFixCompilationIdentity()).toBe(before);
+    expect(session.getSourceRevision()).toBe(revision);
+    session.replaceSource(source.replace("#445566", "#22bbee"));
+    expect(session.sourceColorSwatches().map(({ hex }) => hex)).toEqual(["#22bbee"]);
+    expect(session.fixedColors()).toEqual([]);
+  });
+
   it("projects folding, document symbols, fixed/theme colors, and source value steps", () => {
     const source = [
       "nui 1",

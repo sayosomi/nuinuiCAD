@@ -58,7 +58,7 @@ export const createNuiColorProvider = (
     provideDocumentColors: (document) => {
       const exact = exactDocumentColorsFor(document, sessionFor);
       if (!exact) return [];
-      const fixedColors = exact.session.fixedColors().map(({ color, range }) => new vscode.ColorInformation(
+      const fixedColors = exact.session.sourceColorSwatches().map(({ color, range }) => new vscode.ColorInformation(
         vscodeRangeForNormalized(document, exact.rawSource, range),
         new vscode.Color(color.red, color.green, color.blue, color.alpha)
       ));
@@ -91,7 +91,7 @@ export const createNuiColorProvider = (
         document.version === documentVersion &&
         document.getText() === exact.rawSource;
 
-      const fixedColor = exact.session.fixedColors().find(({ range, hex }) =>
+      const fixedColor = exact.session.sourceColorSwatches().find(({ range, hex }) =>
         range.from === normalizedRange.from &&
         range.to === normalizedRange.to &&
         exact.source.normalizedSource.slice(range.from, range.to) === hex

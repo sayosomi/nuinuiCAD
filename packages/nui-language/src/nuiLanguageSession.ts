@@ -22,7 +22,7 @@ import {
   queryDslDocumentSymbols,
   type DslDocumentSymbol
 } from "./dsl/dslDocumentSymbolQuery";
-import { queryDslFixedColors, type DslFixedColorResult } from "./dsl/dslFixedColorQuery";
+import { queryDslFixedColors, queryDslSourceColorSwatches, type DslFixedColorResult } from "./dsl/dslFixedColorQuery";
 import { queryDslFolding, type DslFoldingRange } from "./dsl/dslFoldingQuery";
 import {
   queryDslGeometryHoverDeclarationRange,
@@ -469,6 +469,13 @@ export class NuiLanguageSession {
     const source = exactSourceFor(this.getSource(), this.getSourceRevision());
     const semantic = completionSemanticFor(state, source);
     return queryDslFixedColors({ source, semantic: semantic ?? undefined });
+  }
+
+  sourceColorSwatches(): readonly DslFixedColorResult[] {
+    const state = this.document.getState();
+    const source = exactSourceFor(this.getSource(), this.getSourceRevision());
+    const semantic = completionSemanticFor(state, source);
+    return queryDslSourceColorSwatches({ source, semantic: semantic ?? undefined });
   }
 
   themeRoleColors(): readonly DslThemeRoleColor[] {
