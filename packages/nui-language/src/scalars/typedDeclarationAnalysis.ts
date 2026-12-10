@@ -568,6 +568,13 @@ const sourceNamespaceBindingResolverFor = (
   const path = parseDslReferenceToken(name);
   const lookup = resolveSourceLexicalPath(sourceNamespace, statementIndex, path);
   if (lookup.kind === "undefined") return null;
+  // Qualified paths and additional resolver decisions already have an
+  // explicit owner. Only a bare ordinary declaration competes with a
+  // statement-for iteration slot along the actual lexical ancestry.
+  const ordinaryScope = !path.absolute && path.segments.length === 1
+    ? { ordinaryScopeId: "declaration" in lookup ? lookup.declaration.scopeId : lookup.scopeId }
+    : {};
+
   if (lookup.kind === "resolved") {
     if (
       lookup.declaration.kind === "typedDeclaration" &&
@@ -576,13 +583,14 @@ const sourceNamespaceBindingResolverFor = (
       scalarExpressionTypeOfDslValueType(lookup.declaration.statement.valueType) !== null
     ) {
       const bindingId = bindingIdForStableStatementId(lookup.declaration.statementId);
-      return { kind: "resolved", bindingId };
+      return { kind: "resolved", bindingId, ...ordinaryScope };
     }
     return {
       kind: "blocked",
       reason: "incompatible",
       declarationKind: lookup.declaration.kind,
-      statementId: lookup.declaration.statementId
+      statementId: lookup.declaration.statementId,
+      ...ordinaryScope
     };
   }
   if (lookup.kind === "invalidTraversal") {
@@ -590,7 +598,8 @@ const sourceNamespaceBindingResolverFor = (
       kind: "blocked",
       reason: "invalidTraversal",
       declarationKind: lookup.declaration.kind,
-      statementId: lookup.declaration.statementId
+      statementId: lookup.declaration.statementId,
+      ...ordinaryScope
     };
   }
   const declarations = lookup.declarations;
@@ -603,7 +612,7 @@ const sourceNamespaceBindingResolverFor = (
       scalarExpressionTypeOfDslValueType(declaration.statement.valueType) !== null
     )
   ) return null;
-  return { kind: "blocked", reason: lookup.kind };
+  return { kind: "blocked", reason: lookup.kind, ...ordinaryScope };
 };
 
 const compileDiagnostic = (
