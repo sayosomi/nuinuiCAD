@@ -184,7 +184,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
   };
 
   const invalidateIncarnationReadiness = (session: OutputPreviewSession): void => {
-    session.webviewReady = false;
+    // Graph publications still reach a previously initialized hidden webview.
+    // Only its proof of current authoritative document hydration has expired.
     session.authoritativeDocumentVersion = null;
     session.standaloneSourceRevisionProof = null;
     // Keep a request not yet delivered. A result for the old renderer cannot focus this tab.
