@@ -494,3 +494,25 @@ instance sample = Sample(${expression})`;
     expect(compile(declaration(expression)).status).toBe("fatal");
   });
 });
+
+describe("#1678 builtin-local inputs are not outer geometry references", () => {
+  const call = "spreadAngle(length: 100, spread: .length * 0.1)";
+  it.each([
+    [`point Probe = coordinate(x: ${call}, y: 0)`],
+    [`const Probe: point = coordinate(x: ${call}, y: 0)`],
+    [`module M() {\n  export point Probe = coordinate(x: ${call}, y: 0)\n}\ninstance I = M()`],
+    [`module M() {\n  export const Probe: point = coordinate(x: ${call}, y: 0)\n}\ninstance I = M()`]
+  ])("compiles the admitted numeric input in %s", source => {
+    const result = compile(source);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluated = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluated.errors).toEqual([]);
+    const points = [...evaluated.computedGeometry.values(),
+      ...[...(evaluated.computedGeometryValues?.values() ?? [])].map(entry => entry.value)]
+      .filter(entry => entry.kind === "point");
+    expect(points.at(-1)?.x).toBeCloseTo(2 * Math.asin(0.05) * 180 / Math.PI, 9);
+  });
+});

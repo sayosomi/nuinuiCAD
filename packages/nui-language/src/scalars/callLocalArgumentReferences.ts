@@ -27,5 +27,14 @@ export const parseCallLocalArgumentExpression = (source: string, span = { start:
 export const containsCallLocalArgument = (parsed: ReturnType<typeof parseScalarExpression>): boolean =>
   parsed.ast !== null
     ? collectScalarExpressionReferences(parsed.ast, { includeCallLocalArguments: true })
-      .some(reference => reference.callLocalArgument)
+      .some(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument)
     : parsed.diagnostics.some(diagnostic => diagnostic.code === "local-argument-nested-call");
+
+
+/** The scalar compiler, not the enclosing construction, owns these names. */
+export const hasNamedBuiltinLocalArgument = (source: string): boolean => {
+  if (!source.includes(".")) return false;
+  const parsed = parseCallLocalArgumentExpression(source);
+  return parsed.ast !== null && collectScalarExpressionReferences(parsed.ast, { includeCallLocalArguments: true })
+    .some(reference => reference.nestedCallLocalArgument);
+};

@@ -7513,6 +7513,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           const argumentIndex = argumentIndexes.get(parameter.name);
           const argument = argumentIndex === undefined ? undefined : statement.arguments[argumentIndex];
           const parameterRelated = calleeState ? relatedForParameter(calleeState, parameter.parameterIndex) : [];
+          const parameterTypeRelated = calleeState ? relatedForParameter(calleeState, parameter.parameterIndex, true) : [];
           if (!argument) {
             if (parameter.required) addLocal(statementIndex, issue("module-missing-argument", statement.moduleNameSpan ?? statement.keywordSpan, `required argument「${parameter.name}」がありません。`, { relatedSources: parameterRelated, presentation: { key: "diagnostic.module-missing-argument", parameters: { parameter: parameter.name } } }));
             const state = parameter.defaultValue !== null ? "defaulted" : "omitted";

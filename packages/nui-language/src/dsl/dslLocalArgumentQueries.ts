@@ -38,7 +38,7 @@ export const mayHaveDslLocalArgumentAt = (text: string, position: number) => {
 const localReferences = (source: string, span: DslSpan) => {
   const { ast } = parseCallLocalArgumentExpression(source, span);
   return ast ? collectScalarExpressionReferences(ast, { includeCallLocalArguments: true })
-    .filter(reference => reference.callLocalArgument) : [];
+    .filter(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument) : [];
 };
 
 const enclosingGeometryArgument = (source: SourceSnapshot, position: number) => {

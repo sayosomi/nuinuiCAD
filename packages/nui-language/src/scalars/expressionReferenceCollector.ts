@@ -6,6 +6,8 @@ export type ScalarExpressionReference = {
   /** Present only when the occurrence is resolved by a scalar expression-local binder. */
   localBindingName?: string;
   callLocalArgument?: true;
+  /** The scalar call itself owns this occurrence (not the containing construction). */
+  nestedCallLocalArgument?: true;
 };
 
 /** Collects scalar `@name` references without binding || runtime knowledge. */
@@ -14,11 +16,12 @@ export const collectScalarExpressionReferences = (
   options: { includeLocalBindings?: boolean; includeCallLocalArguments?: boolean } = {}
 ): readonly ScalarExpressionReference[] => {
   const references: ScalarExpressionReference[] = [];
+  let insideCall = false;
   const visit = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): void => {
     switch (node.kind) {
       case "reference": {
         if (node.localArgumentDotSpan) {
-          if (options.includeCallLocalArguments) references.push({ name: node.name, span: node.span, callLocalArgument: true });
+          if (options.includeCallLocalArguments) references.push({ name: node.name, span: node.span, callLocalArgument: true, ...(insideCall ? { nestedCallLocalArgument: true } : {}) });
           return;
         }
         const localBindingName = boundNames.has(node.name) ? node.name : undefined;
@@ -63,9 +66,13 @@ export const collectScalarExpressionReferences = (
           visit(arm.expression, armBoundNames);
         });
         return;
-      case "call":
-        node.args.forEach((argument) => visit(argument.expression, boundNames));
+      case "call": {
+        const outer = insideCall;
+        insideCall = true;
+        try { node.args.forEach((argument) => visit(argument.expression, boundNames)); }
+        finally { insideCall = outer; }
         return;
+      }
       default:
         return;
     }
