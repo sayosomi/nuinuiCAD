@@ -222,6 +222,17 @@ describe("native release capture Webview boundary", () => {
       predicateRejectionCondition: "original-regex-mismatch"
     });
 
+    const trailingComma = next.replace("y: 0", "y: -8,");
+    const trailingCommaDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, trailingComma, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(originalSource, trailingComma, "coordinate")).toBe(false);
+    expect(trailingCommaDiagnosis).toMatchObject({
+      originalRegexMatched: true, candidateRegexMatched: false, numericValidationPerformed: false,
+      numericArguments: { original: [{ raw: "0", numericValue: 0, valid: true }, { raw: "0", numericValue: 0, valid: true }],
+        candidate: [null, null] },
+      candidateUnchanged: false, maskedSourcesEqual: false,
+      predicateRejectionCondition: "candidate-regex-mismatch"
+    });
+
     const accepted = next;
     const acceptedDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, accepted, "coordinate");
     expect(nativeReleaseSourceChangeIsIsolated(originalSource, accepted, "coordinate")).toBe(true);
