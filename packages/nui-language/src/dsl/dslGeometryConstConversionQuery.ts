@@ -59,19 +59,24 @@ const selectGeometryConstConversionHeader = (
   if (owners.length === 0) {
     // Absence is only proven when the authored fragments themselves are current.
     // A missing or inconsistent projection must keep the generic rejection.
-    const completeProjection = compiled.statementMap.statementIdByStatementIndex &&
-      compiled.statements.every(statement => {
-        const physical = statement.physicalSpan;
-        const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-        return statement.sourceRevision === source.sourceRevision &&
-          physical.sourceRevision === source.sourceRevision && logical?.range.sourceRevision === source.sourceRevision &&
-          logical.range.to === statement.documentRange.to && physical.segments.length > 0 &&
-          physical.segments.length === logical.segments.length &&
-          physical.segments.every(({ from, to }, index) =>
+    const map = compiled.statementMap;
+    if (!map.statementIdByStatementIndex || map.sourceRevision !== source.sourceRevision ||
+        map.statements.length !== compiled.statements.length) return null;
+    for (const [index, statement] of compiled.statements.entries()) {
+      const row = map.statements[index];
+      if (!statement || !row || row.statementIndex !== index || row.sourceRevision !== source.sourceRevision ||
+          row.kind !== statement.kind || row.line !== statement.line || row.endLine !== statement.endLine) return null;
+      const physical = statement.physicalSpan;
+      const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+      if (statement.sourceRevision !== source.sourceRevision || statement.documentRange.sourceRevision !== source.sourceRevision ||
+          physical.sourceRevision !== source.sourceRevision || logical?.range.sourceRevision !== source.sourceRevision ||
+          logical.range.to !== statement.documentRange.to || physical.segments.length === 0 ||
+          physical.segments.length !== logical.segments.length ||
+          !physical.segments.every(({ from, to }, fragmentIndex) =>
             from >= 0 && from < to && to <= text.length &&
-            from === logical.segments[index]?.from && to === logical.segments[index]?.to);
-      });
-    return completeProjection ? outsideAuthoredStatement : null;
+            from === logical.segments[fragmentIndex]?.from && to === logical.segments[fragmentIndex]?.to)) return null;
+    }
+    return outsideAuthoredStatement;
   }
   if (owners.length !== 1) return null;
   const { statement, index } = owners[0]!;

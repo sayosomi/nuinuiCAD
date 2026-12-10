@@ -92,6 +92,17 @@ describe("geometry const conversion compiler proof", () => {
       const generic = { status: "rejected", reason: "unsupported-or-stale" };
       expect(command(atComment, compiled, { ...source, sourceRevision: 2 })).toEqual(generic);
       expect(command(atComment, { ...compiled, statementMap: null })).toEqual(generic);
+      const map = compiled.statementMap!;
+      expect(command(atComment, { ...compiled, statementMap: { ...map, sourceRevision: 0 } })).toEqual(generic);
+      const declarationIndex = compiled.statements.findIndex(statement => statement.name === "A");
+      expect(declarationIndex).toBeGreaterThan(0);
+      expect(command(headerStart, { ...compiled, statements: compiled.statements.filter((_, index) =>
+        index !== declarationIndex) })).toEqual(generic);
+      const incomplete = [...compiled.statements];
+      delete incomplete[declarationIndex];
+      expect(command(headerStart, { ...compiled, statements: incomplete })).toEqual(generic);
+      const shifted = [...map.statements].reverse();
+      expect(command(atComment, { ...compiled, statementMap: { ...map, statements: shifted } })).toEqual(generic);
       const broken = { ...compiled, statements: compiled.statements.map(statement =>
         statement.name === "A" ? { ...statement, physicalSpan: { ...statement.physicalSpan, segments: [] } } : statement
       ) };
