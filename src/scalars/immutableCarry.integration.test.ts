@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { emptyDocument, resolveBindingReferenceForTests, resolveReferencesAtSites, visibleBindingsAt } from "@nuinuicad/nui-language";
+import { emptyDocument, moduleRecordCollectionBinderFieldIdForPath, resolveBindingReferenceForTests, resolveReferencesAtSites, visibleBindingsAt } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "./forGroupMutationControl";
 
 const compile = (source: string): LastGoodDslDocument => {
@@ -1208,6 +1209,127 @@ describe("immutable statement-for carries", () => {
       status: "ok",
       value: { kind: "number", value: 1 }
     });
+  });
+
+  it.each([
+    ["7,23", 23],
+    ["23,7", 7],
+    ["23", 23],
+    ["", 1]
+  ])("carries a nested record collection member, input order %j", (input, expected) => {
+    const items = input === "" ? "" : input.split(",").map(value => `Pair(size: Inner(value: ${value}))`).join(", ");
+    const compiled = compile([
+      "nui 1",
+      "record Inner(value: number)",
+      "record Pair(size: Inner)",
+      `const Items: Pair[] = [${items}]`,
+      "for item in Items carry last: Pair = Pair(size: Inner(value: 1)) {",
+      "  next last = item",
+      "}",
+      "const observed: number = last.size.value",
+      "point Probe = coordinate(x: observed, y: 0)"
+    ].join("\n"));
+    expect(compiled.diagnostics).toEqual([]);
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+    const evaluation = evaluateElements(compiled.document.elements, options);
+    expect(evaluation.errors).toEqual([]);
+    const probe = compiled.document.elements.find((element) => element.name === "Probe");
+    expect(probe && evaluation.computedGeometry.get(probe.id)).toMatchObject({
+      kind: "point", x: expected, y: 0
+    });
+
+    const packet = buildRustEvaluationInput(compiled.document.elements, options).bindingVersions!;
+    const ids = compiled.statementMap.statementIdByStatementIndex;
+    const [innerId, pairId, arrayId, loopId] = [1, 2, 3, 4].map(index => ids?.get(index));
+    if (!innerId || !pairId || !arrayId || !loopId) throw new Error("missing nominal or loop statement identity");
+    expect(new Set([innerId, pairId, arrayId, loopId]).size).toBe(4);
+    const fieldPath = [
+      { recordStatementId: pairId, fieldIndex: 0 },
+      { recordStatementId: innerId, fieldIndex: 0 }
+    ];
+    const binderId = `binding:iteration:${loopId}`;
+    const projectedId = moduleRecordCollectionBinderFieldIdForPath([], binderId, fieldPath);
+    expect(packet.forGroupOwners).toEqual([expect.objectContaining({
+      ownerStatementId: loopId, iterationBindingId: binderId
+    })]);
+    const collection = packet.collectionValues?.find(value => value.valueId === arrayId);
+    expect(collection).toMatchObject({
+      kind: "literal",
+      members: (input === "" ? [] : input.split(",")).map(() => ({
+        kind: "record", typeIdentity: pairId, fields: [{
+          recordStatementId: innerId, fieldIndex: 0, fieldPath, type: { kind: "number" }
+        }]
+      }))
+    });
+    expect(packet.immutableForGroups).toMatchObject([{
+      ownerStatementId: loopId,
+      carries: [{
+        nextExpression: {
+          kind: "reference", name: "item.size.value", bindingId: projectedId, type: { kind: "number" }
+        },
+        nextSourceOrder: 5
+      }]
+    }]);
+    expect(packet.versions.some(version => version.bindingId === projectedId)).toBe(false);
+  });
+
+  it.each([false, true])("resolves nested and adjacent flat leaves in the second pass (constructed next: %s)", (constructed) => {
+    const compiled = compile([
+      "nui 1",
+      "record Inner(value: number)",
+      "record Pair(size: Inner, other: number)",
+      "const Items: Pair[] = [Pair(size: Inner(value: 7), other: 71), Pair(size: Inner(value: 23), other: 231)]",
+      "for item in Items carry last: Pair = Pair(size: Inner(value: 1), other: 11) carry numberRead: number = 0 carry previous: number = 0 {",
+      constructed
+        ? "  next last = Pair(size: Inner(value: item.size.value), other: item.other)"
+        : "  next last = item",
+      "  next numberRead = item.size.value",
+      "  next previous = last.size.value",
+      "}",
+      "const nested: number = last.size.value",
+      "const flat: number = last.other"
+    ].join("\n"));
+    expect(compiled.diagnostics).toEqual([]);
+    const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+    expect(evaluation.errors).toEqual([]);
+    for (const [name, value] of [["nested", 23], ["flat", 231], ["numberRead", 23], ["previous", 7]] as const) {
+      expect(scalarFor(compiled, evaluation, name)).toMatchObject({ status: "ok", value: { kind: "number", value } });
+    }
+  });
+
+  it.each([
+    ["next value = item.size.unknown", "const observed: number = value"],
+    ["next value = item.size.value", "const observed: number = item.size.value"]
+  ])("rejects an unknown or escaped iteration projection (%s, %s)", (next, observed) => {
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+      "nui 1",
+      "record Inner(value: number)",
+      "record Pair(size: Inner)",
+      "const input: Pair[] = [Pair(size: Inner(value: 23))]",
+      "for item in input carry value: number = 0 {",
+      `  ${next}`,
+      "}",
+      observed
+    ].join("\n"));
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: "geometry-property-invalid" }));
+  });
+
+  it("retains a flat loop projection when an unrelated record forces the second pass", () => {
+    const compiled = compile([
+      "nui 1",
+      "record Inner(value: number)",
+      "record Outer(unrelated: Inner)",
+      "record Flat(value: number)",
+      "const input: Flat[] = [Flat(value: 41)]",
+      "for item in input carry result: number = 0 {",
+      "  next result = item.value",
+      "}"
+    ].join("\n"));
+    expect(compiled.diagnostics).toEqual([]);
+    const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+    expect(evaluation.errors).toEqual([]);
+    expect(scalarFor(compiled, evaluation, "result")).toMatchObject({ status: "ok", value: { kind: "number", value: 41 } });
   });
 
   it("feeds same-iteration geometry into a geometry carry next", () => {
