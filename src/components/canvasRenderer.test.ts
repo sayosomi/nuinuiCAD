@@ -64,6 +64,8 @@ const strokeContext = () => {
   let currentLineWidth = 0;
   let currentStrokeStyle = "";
   let currentLineDash: number[] = [];
+  let currentLineCap: CanvasLineCap = "butt";
+  const strokeCaps: CanvasLineCap[] = [];
   const snapshots: Array<{ lineWidth: number; strokeStyle: string; lineDash: number[] }> = [];
   const ctx = {
     arc: vi.fn(),
@@ -80,10 +82,11 @@ const strokeContext = () => {
       currentLineDash = [...dash];
     }),
     stroke: vi.fn(() => {
+      strokeCaps.push(currentLineCap);
       snapshots.push({ lineWidth: currentLineWidth, strokeStyle: currentStrokeStyle, lineDash: [...currentLineDash] });
     }),
     set fillStyle(_value: string) {},
-    set lineCap(_value: CanvasLineCap) {},
+    set lineCap(value: CanvasLineCap) { currentLineCap = value; },
     set lineJoin(_value: CanvasLineJoin) {},
     set lineWidth(value: number) {
       currentLineWidth = value;
@@ -92,7 +95,7 @@ const strokeContext = () => {
       currentStrokeStyle = value;
     }
   } as unknown as CanvasRenderingContext2D;
-  return { ctx, snapshots };
+  return { ctx, snapshots, strokeCaps };
 };
 
 const mirrorPreviewStrokeContext = () => {
@@ -191,6 +194,8 @@ const renderWithStrokeSnapshots = ({
   selectedElementIds = [],
   selectedElementId = null,
   isLinePickActive = false,
+  isPointPickActive = false,
+  capture = strokeContext(),
   canvasTheme = LEGACY_CANVAS_THEME,
   strokes
 }: {
@@ -206,10 +211,12 @@ const renderWithStrokeSnapshots = ({
   selectedElementIds?: string[];
   selectedElementId?: string | null;
   isLinePickActive?: boolean;
+  isPointPickActive?: boolean;
+  capture?: ReturnType<typeof strokeContext>;
   canvasTheme?: CanvasTheme;
   strokes?: ReadonlyMap<string, DrawingModifierStroke>;
 }) => {
-  const { ctx, snapshots } = strokeContext();
+  const { ctx, snapshots } = capture;
   const geometryIds = [...lines, ...arcs, ...curves, ...offsetLines, ...joinedPaths, ...polylines, ...points].map((item) => item.elementId);
   renderCanvasGeometry({
     ctx,
@@ -229,7 +236,7 @@ const renderWithStrokeSnapshots = ({
     canvasTheme,
     canvasGridSettings: { enabled: false, spacingMm: 10, majorEvery: 5, snapEnabled: false },
     showCanvasPoints: true,
-    isPointPickActive: false,
+    isPointPickActive,
     isNumericReferencePickActive: false,
     isLinePickActive
   });
@@ -529,7 +536,7 @@ describe("renderCanvasGeometry", () => {
     expect(styled.strokes).toEqual([
       { strokeStyle: "#112233", lineWidth: 2, lineDash: [], globalAlpha: 1 },
       { strokeStyle: "#2468ac", lineWidth: 3, lineDash: [6, 4], globalAlpha: 1 },
-      { strokeStyle: "#a1b2c3", lineWidth: 4, lineDash: [1, 3], globalAlpha: 1 }
+      { strokeStyle: "#a1b2c3", lineWidth: 4, lineDash: [1, 5], globalAlpha: 1 }
     ]);
     expect(styled.ctx.fill).not.toHaveBeenCalled();
   });
@@ -850,6 +857,46 @@ describe("renderCanvasGeometry", () => {
     }
   });
 
+  it.each([1, 4])("#2108 keeps a visible round-cap gap and independent dash state at zoom %s", (zoom) => {
+    const capture = strokeContext();
+    const start = point("start", 0, 20);
+    const end = point("end", 80, 20);
+    const color = { kind: "fixed" as const, hex: "#336699" };
+    const stroke = { widthPx: 4, style: "dotted" as const, color };
+    const snapshots = renderWithStrokeSnapshots({
+      stroke, zoom, capture,
+      lines: [line("thick", start, end), line("solid", start, end),
+        line("thin", start, end), line("dashed", start, end), line("zero", start, end)],
+      strokes: new Map<string, DrawingModifierStroke>([
+        ["thick", stroke],
+        ["solid", { ...stroke, style: "solid" }],
+        ["thin", { ...stroke, widthPx: 1 }],
+        ["dashed", { ...stroke, style: "dashed" }],
+        ["zero", { ...stroke, widthPx: 0 }]
+      ])
+    });
+    expect(capture.strokeCaps).toEqual(["round", "round", "round", "round"]);
+    const thick = snapshots[0]!;
+    // Two round ends consume one full stroke width in the centerline gap.
+    expect(thick.lineDash[1]! - thick.lineWidth).toBeGreaterThanOrEqual(1);
+    expect(snapshots).toEqual([
+      { strokeStyle: "#336699", lineWidth: 4, lineDash: [1, 5] },
+      { strokeStyle: "#336699", lineWidth: 4, lineDash: [] },
+      { strokeStyle: "#336699", lineWidth: 1, lineDash: [1, 3] },
+      { strokeStyle: "#336699", lineWidth: 4, lineDash: [6, 4] }
+    ]);
+  });
+
+  it("#2108 uses the effective emphasized point width for the dotted outline", () => {
+    const capture = strokeContext();
+    const stroke = { widthPx: 2, style: "dotted" as const, color: { kind: "fixed" as const, hex: "#336699" } };
+    const actual = renderWithStroke({
+      stroke, capture, points: [point("styled-point", 10, 10)], isPointPickActive: true
+    });
+    expect(capture.strokeCaps).toEqual(["round"]);
+    expect(actual).toEqual({ lineWidth: 2.5, strokeStyle: LEGACY_CANVAS_THEME.pickCandidate, lineDash: [1, 3.5] });
+  });
+
   it("applies style strokes to line, arc, Bezier, offset line, and normal point outline", () => {
     const start = point("start", 0, 0);
     const end = point("end", 10, 0);
@@ -994,7 +1041,7 @@ describe("renderCanvasGeometry", () => {
       stroke: { widthPx: 3, style: "dotted", color: { kind: "fixed", hex: "#123456" } },
       lines: [line("line", start, end)],
       isLinePickActive: true
-    })).toEqual({ lineWidth: 3, strokeStyle: "#0f766e", lineDash: [1, 3] });
+    })).toEqual({ lineWidth: 3, strokeStyle: "#0f766e", lineDash: [1, 4] });
   });
 
   it("draws origin axes as background guide dashes without leaking dashes to geometry", () => {
