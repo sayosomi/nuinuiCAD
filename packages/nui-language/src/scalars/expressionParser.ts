@@ -34,6 +34,7 @@ import {
 import { containsScalarWordOperator, tokenizeScalarExpression, type ScalarExpressionToken } from "./expressionTokenizer";
 import type { ScalarLiteralToken } from "./literalScanner";
 import { IDENTIFIER_PATTERN } from "./literalScanner";
+import { getBuiltinFunctionDefinition } from "./builtinFunctions";
 
 /**
  * Bounds recursion depth for parenthesis nesting, unary-prefix chains, and
@@ -169,7 +170,7 @@ export type ScalarExpressionParserOptions = {
 class Parser {
   private index = 0;
   private depth = 0;
-  private localArgumentCallDepth = 0;
+  private localArgumentCall: "named-builtin" | "other" | null = null;
 
   constructor(
     private readonly tokens: readonly ScalarExpressionToken[],
@@ -355,9 +356,12 @@ class Parser {
         return this.parseValueMatch(token);
       }
       if (token.literal.kind === "choice" && this.peek(1)?.kind === "leftParen") {
-        this.localArgumentCallDepth += 1;
+        const outer = this.localArgumentCall;
+        const builtin = getBuiltinFunctionDefinition(token.literal.raw);
+        this.localArgumentCall = builtin?.signatures.every(signature => signature.callingStyle === "named")
+          ? "named-builtin" : "other";
         try { return this.parseCall(token); }
-        finally { this.localArgumentCallDepth -= 1; }
+        finally { this.localArgumentCall = outer; }
       }
       this.consume();
       if (token.literal.kind === "choice" && token.literal.raw !== "none") {
@@ -373,8 +377,8 @@ class Parser {
       return { kind: "reference", span: token.span, nameSpan: token.nameSpan, name: token.name };
     }
 
-    if (token.kind === "postfixProperty" && this.options.allowLocalArgumentReference) {
-      if (this.localArgumentCallDepth > 0) {
+    if (token.kind === "postfixProperty" && (this.options.allowLocalArgumentReference || this.localArgumentCall === "named-builtin")) {
+      if (this.localArgumentCall === "other") {
         return fail("local-argument-nested-call", token.span, "ネストした呼び出しから外側の数値引数を参照できません。");
       }
       this.consume();

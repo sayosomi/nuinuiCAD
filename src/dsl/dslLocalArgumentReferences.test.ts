@@ -456,3 +456,27 @@ it("#1677 follows earlier argument edits in the same live Source session", () =>
   session.replaceSource(source.replace("x: 6", "x: 11"));
   expect(evaluated()).toMatchObject({ kind: "point", x: 11, y: 22 });
 });
+
+describe("#1678 named-only builtin argument scope", () => {
+  it.each([
+    "spreadAngle(length: 100, spread: .length * 0.1)",
+    "spreadAngle(spread: 10, length: .spread * 10)",
+    "abs(spreadAngle(length: 100, spread: (.length * 0.1)))",
+    "spreadAngle(length: spreadAngle(length: 100, spread: .length * 0.1), spread: .length * 0.1)"
+  ])("admits only the innermost call's numeric slots in %s", expression => {
+    const result = compile(`const Angle: number = ${expression}`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+  });
+
+  it.each([
+    "spreadAngle(length: .length, spread: 10)",
+    "spreadAngle(spread: .length, length: 100)",
+    "spreadAngle(length: 100, spread: abs(.length))",
+    "spreadAngle(length: 100, spread: spreadAngle(length: .length, spread: 10))",
+    "spreadAngle(length: 100, spread: .length, length: 200)",
+    "spreadAngle(length: 100, spread: .other)",
+    "pathDistance(path: .path, point1: .point1, point2: .point2)"
+  ])("rejects invalid or cross-call local reference in %s", expression => {
+    expect(compile(`const Angle: number = ${expression}`).status).toBe("fatal");
+  });
+});

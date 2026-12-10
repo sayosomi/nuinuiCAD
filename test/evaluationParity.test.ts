@@ -9175,6 +9175,27 @@ line Extended = from(source: extended)`);
     }
   }, 30000);
 
+  it("evaluates named-only builtin call-local references in both evaluators (#1678)", () => {
+    const fixture = fixtureFromSource(`nui 1
+const L: number = 100
+const S: number = 10
+const Direct: number = spreadAngle(length: L, spread: .length * 0.1)
+const Reversed: number = spreadAngle(spread: S, length: .spread * 10)
+const Nested: number = abs(spreadAngle(length: L, spread: .length * 0.1))
+const Control: number = spreadAngle(length: 100, spread: 10)
+`);
+    const expected = 2 * Math.asin(0.05) * 180 / Math.PI;
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+    const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
+    for (const payload of [tsPayload, rustPayload]) {
+      for (const name of ["Direct", "Reversed", "Nested", "Control"]) {
+        expectScalarNumberClose(scalarBindingFor(fixture, payload, name), expected);
+      }
+    }
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+  }, 30000);
+
   it("asserts nui1 spreadAngle named arguments, domains, module, and text values in both evaluators", () => {
     const fixture = readParityFixture(repoRoot, "nui1-spread-angle.nui");
     const options = optionsFor(fixture);

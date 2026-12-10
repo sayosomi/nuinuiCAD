@@ -162,6 +162,7 @@ export const resolveBuiltinGeometryArguments = ({
     node: Extract<ScalarExpressionAst, { kind: "reference" }>,
     expectedGeometryType: ModuleGeometryInterfaceType
   ): void => {
+    if (node.localArgumentDotSpan) return; // Typechecker reports the invalid geometry operand.
     const { occurrenceIndex, resolution } = nextReference(node.name, node.span);
     claimedReferenceOccurrenceIndexes.add(occurrenceIndex);
 
@@ -456,6 +457,7 @@ export const resolveBuiltinGeometryArguments = ({
   const visit = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): void => {
     switch (node.kind) {
       case "reference":
+        if (node.localArgumentDotSpan) return;
         if (!boundNames.has(node.name) && !optionalCollectionMatchReferenceStarts?.has(node.span.start)) {
           nextReference(node.name, node.span);
         }

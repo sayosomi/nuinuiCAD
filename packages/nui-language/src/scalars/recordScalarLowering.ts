@@ -1422,7 +1422,7 @@ export const prepareRecordScalarExpression = ({
   const rewrite = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): ScalarExpressionAst => {
     switch (node.kind) {
       case "reference": {
-        if (boundNames.has(node.name)) return node;
+        if (node.localArgumentDotSpan || boundNames.has(node.name)) return node;
         const resolution = referenceResolutions[referenceCursor];
         if (!resolution) {
           throw new Error(`recordScalarLowering: no resolution supplied for @${node.name} at ${node.span.start}`);

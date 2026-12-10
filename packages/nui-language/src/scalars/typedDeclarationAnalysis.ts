@@ -172,6 +172,7 @@ const collectTypedDeclarationReferences = (
   const visit = (node: ScalarExpressionAst, lazy: boolean, boundNames: ReadonlySet<string> = new Set()): void => {
     switch (node.kind) {
       case "reference":
+        if (node.localArgumentDotSpan) return;
         if (!boundNames.has(node.name) && !optionalCollectionMatchReferenceStarts.has(node.span.start)) references.push({ name: node.name, span: node.span, lazy });
         return;
       case "collectionIndex":
@@ -391,7 +392,7 @@ const referenceResolutionsForAst = (
   let cursor = 0;
   const visit = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): void => {
     if (node.kind === "reference") {
-      if (boundNames.has(node.name)) return;
+      if (node.localArgumentDotSpan || boundNames.has(node.name)) return;
       const optionalCollectionMatch = optionalCollectionMatchResolutions.get(node.span.start);
       output.push(optionalCollectionMatch ?? ordinary[cursor++]!);
       return;

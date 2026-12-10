@@ -488,7 +488,7 @@ const resolveAndTypecheck = ({
               signature &&
               parameterType !== undefined &&
               isBuiltinGeometryParameterType(parameterType) &&
-              (sourceArgument.kind === "reference" || sourceArgument.kind === "collectionIndex" || sourceArgument.kind === "geometryProperty") &&
+              ((sourceArgument.kind === "reference" && !sourceArgument.localArgumentDotSpan) || sourceArgument.kind === "collectionIndex" || sourceArgument.kind === "geometryProperty") &&
               resolveGeometryBuiltin
             ) {
               const isEndpointParameter = typeof parameterType !== "string" && parameterType.kind === "geometryEndpoint";
