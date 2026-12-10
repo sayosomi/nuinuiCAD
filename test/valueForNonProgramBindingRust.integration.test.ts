@@ -116,6 +116,113 @@ describe("SAY-468 root value-for analysis-only binders over Rust stdio", () => {
     ].join("\n"));
   }, 30000);
 
+  it.each([
+    { name: "same name, then", condition: true, elseBinder: "item", expected: [2, 3] },
+    { name: "same name, else", condition: false, elseBinder: "item", expected: [3, 4] },
+    { name: "different names, then", condition: true, elseBinder: "other", expected: [2, 3] },
+    { name: "different names, else", condition: false, elseBinder: "other", expected: [3, 4] }
+  ])("#2238 keeps sibling value-for binders distinct ($name)", async ({ condition, elseBinder, expected }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const src: number[] = [1, 2]",
+      "const item: number = 99",
+      `const flag: boolean = ${condition}`,
+      `const mapped: number[] = if (flag) { for item in src { item + 1 } } else { for ${elseBinder} in src { ${elseBinder} + 2 } }`,
+      "const result: number = mapped[0]",
+      "point Probe = coordinate(x: result, y: 0)",
+      "const second: number = mapped[1]",
+      "const length: number = mapped.length",
+      "const outer: number = ::item",
+      "const single: number[] = for item in src { item + 1 }",
+      "const singleFirst: number = single[0]"
+    ].join("\n"));
+    const doc = fixture.compiled!.doc;
+    expect([...doc.diagnostics, ...(doc.bindingIssueDiagnostics ?? [])]).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    const rootedBinderIds = new Set((doc.scalarProgram?.collectionValues ?? [])
+      .flatMap(value => value.kind === "map" ? [value.binderId] : []));
+    for (const [engine, payload] of [
+      ["TS reference", evaluateElementsReferencePayload(fixture.elements, opts)],
+      ["native Rust", await rustStdio!.evaluate(fixture.elements, opts)]
+    ] as const) {
+      const result = evaluationPayloadToResult(payload);
+      expect.soft(result.errors, engine).toEqual([]);
+      expect([...rootedBinderIds].filter(id => result.computedScalarBindings?.has(id))).toEqual([]);
+      expect([...(result.computedScalarBindingVersions?.values() ?? [])]
+        .filter(version => rootedBinderIds.has(version.bindingId))).toEqual([]);
+      expect.soft(runtimeDiagnosticsFor(fixture, payload), engine).toEqual([]);
+      expect.soft([...result.computedGeometry.values()].find(shape => shape.name === "Probe"), engine)
+        .toMatchObject({ kind: "point", x: expected[0], y: 0 });
+      for (const [name, value] of Object.entries({ second: expected[1], length: 2, outer: 99, singleFirst: 2 })) {
+        const bindingId = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === name)?.id;
+        expect(bindingId).toBeDefined();
+        expect.soft(result.computedScalarBindings?.get(bindingId!), engine + " " + name)
+          .toMatchObject({ status: "ok", value: { kind: "number", value } });
+      }
+    }
+    const values = doc.scalarProgram?.collectionValues ?? [];
+    const branch = values.find(value => value.kind === "if");
+    if (!branch || branch.kind !== "if") throw new Error("missing collection conditional");
+    const thenMap = values.find(value => value.valueId === branch.thenValueId);
+    const elseMap = values.find(value => value.valueId === branch.elseValueId);
+    if (thenMap?.kind !== "map" || elseMap?.kind !== "map") throw new Error("missing branch map");
+    const memberMaps = values.filter(value => value.kind === "map" && value.valueId !== thenMap.valueId && value.valueId !== elseMap.valueId);
+    expect(memberMaps).toHaveLength(1);
+    expect.soft(new Set([thenMap.binderId, elseMap.binderId, memberMaps[0]?.binderId]).size).toBe(3);
+    expect(thenMap.sourceValueId).toBe(elseMap.sourceValueId);
+    for (const [map, increment] of [[thenMap, 1], [elseMap, 2]] as const) {
+      expect.soft(map.body).toMatchObject({
+        kind: "binary", operator: "+",
+        left: { kind: "reference", bindingId: map.binderId },
+        right: { kind: "numberLiteral", value: increment }
+      });
+      const binder = doc.bindingAnalysis!.catalog.bindingsById.get(map.binderId);
+      expect.soft(binder).toMatchObject({ resolutionMode: "preResolvedOnly", mutability: "readonly" });
+      expect(doc.scalarProgram?.statements.some(statement => statement.bindingId === map.binderId)).toBe(false);
+      expect(doc.bindingVersions?.versions.some(version => version.bindingId === map.binderId) ?? false).toBe(false);
+    }
+  }, 60_000);
+
+  it.each([
+    { thenBody: "item + 1", elseBody: "other / 0", flag: true, read: "mapped[0]", expected: 2 },
+    { thenBody: "item / 0", elseBody: "other + 2", flag: false, read: "mapped[0]", expected: 3 },
+    { thenBody: "item + 1", elseBody: "other / 0", flag: false, read: "mapped[0]", expected: null },
+    { thenBody: "item / 0", elseBody: "other + 2", flag: true, read: "mapped[0]", expected: null },
+    { thenBody: "item / 0", elseBody: "other / 0", flag: false, read: "mapped.length", expected: 2 },
+    { thenBody: "item / 0", elseBody: "other / 0", flag: true, source: "[]", read: "mapped.length", expected: 0 },
+    { thenBody: "item + 1", elseBody: "other + 2", flag: false, source: "[7, 7, 9]", read: "mapped[1] * 100 + mapped[2]", expected: 911 },
+    { thenBody: "item + ::item + other", elseBody: "other + 2", flag: true, read: "mapped[0]", expected: 150 },
+    { thenBody: "item + ::item + other", elseBody: "other + 2", flag: false, read: "mapped[0]", expected: 3 }
+  ])("#2238 preserves demand-driven branch reads and the enclosing namespace", async ({ thenBody, elseBody, flag, source = "[1, 2]", read, expected }) => {
+    const fixture = fixtureFromSource([
+      "nui 1", `const src: number[] = ${source}`, "const item: number = 99", "const other: number = 50",
+      `const flag: boolean = ${flag}`,
+      `const mapped: number[] = if (flag) { for item in src { ${thenBody} } } else { for other in src { ${elseBody} } }`,
+      `const result: number = ${read}`,
+      "point Probe = coordinate(x: result, y: 0)"
+    ].join("\n"));
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, opts),
+      await rustStdio!.evaluate(fixture.elements, opts)
+    ]) {
+      const result = evaluationPayloadToResult(payload);
+      const probe = [...result.computedGeometry.values()].find(shape => shape.name === "Probe");
+      if (expected === null) {
+        expect(probe).toBeUndefined();
+        expect(runtimeDiagnosticsFor(fixture, payload).map(diagnostic => diagnostic.code)).toEqual(["evaluation-divide-by-zero"]);
+        expect(result.errors).toMatchObject([{ elementName: "Probe" }]);
+      } else {
+        expect(result.errors).toEqual([]);
+        expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+        expect(probe).toMatchObject({ kind: "point", x: expected, y: 0 });
+      }
+    }
+  }, 60_000);
+
   const mapBody = "for item in src { item + 1 }";
   const errorBody = "for item in src { item / 0 }";
   it.each([

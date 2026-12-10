@@ -137,6 +137,12 @@ const resolutionFor = (
   observer?: LookupObserver
 ): BindingResolution | null => {
   const { name, site } = request;
+  if (request.owner?.initializerLocalBinder === "valueFor" &&
+      request.owner.resolutionMode === "preResolvedOnly" &&
+      request.owner.kind === "typed" && request.owner.mutability === "readonly" &&
+      request.owner.name === name && request.owner.statementIndex === site.statementIndex) {
+    return { kind: "resolved", binding: request.owner };
+  }
   if (request.owner && request.owner.resolutionMode !== "preResolvedOnly" && request.owner.name === name && request.owner.statementIndex === site.statementIndex) {
     return {
       kind: "self",

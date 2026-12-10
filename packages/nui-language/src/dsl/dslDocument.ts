@@ -2905,10 +2905,10 @@ export const compileDslDocument = (
           }
         };
         if (value.value) collect(value.value);
-        return mappedValues.map((mapped) => ({ value, mapped, statement }));
+        return mappedValues.map((mapped, lane) => ({ value, mapped, statement, lane }));
       })
     : [];
-  const rootValueForBodyBindingSeeds: readonly BindingSeed[] = rootValueForBodyEntries.flatMap(({ value, mapped }) => {
+  const rootValueForBodyBindingSeeds: readonly BindingSeed[] = rootValueForBodyEntries.flatMap(({ value, mapped, lane }) => {
     const sourceElementType = scalarTypeOfDslValueType(mapped.sourceElementType);
     if (!sourceElementType) return [];
     const binderId = mapped.binderId;
@@ -2923,13 +2923,14 @@ export const compileDslDocument = (
       name: mapped.binder,
       nameSpan: mapped.binderSpan,
       statementIndex: value.statementIndex,
-      sourceOrder: 1,
+      sourceOrder: lane + 1,
       effectiveScopeId: scopeId,
       visibility: { kind: "typed", scopeId } as const,
       mutability: "readonly" as const,
       declaredType: sourceElementType,
       declarationVersionId: `value-for-binder-version:${binderId}`,
       resolutionMode: "preResolvedOnly" as const,
+      initializerLocalBinder: "valueFor" as const,
       catalogOrder: "source" as const
     };
   });
@@ -3047,12 +3048,6 @@ export const compileDslDocument = (
       expectedType: resultElementType
     }];
   });
-  const rootValueForBodyBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
-    const entry = rootValueForBodyEntries.find(({ value, mapped }) => {
-      return value.statementIndex === statementIndex && mapped.binder === name;
-    });
-    return entry ? { kind: "resolved", bindingId: entry.mapped.binderId } : null;
-  };
   const applyRootValueForBodies = (analysis: BindingAnalysis | undefined, typedInitializers: ReadonlyMap<BindingId, TypedScalarExpression> | undefined) => {
     if (!analysis || !typedInitializers || !sourceLexicalNamespace?.geometryArraySemanticAnalysis) return;
     for (const { mapped } of rootValueForBodyEntries) {
@@ -3661,7 +3656,6 @@ export const compileDslDocument = (
         additionalBindingResolver: (name, statementIndex, scopeId) =>
           numericConstructionInputs?.resolver(name, statementIndex, scopeId)
           ?? immutableCarryCompilation?.resolver(name, statementIndex, scopeId)
-          ?? rootValueForBodyBindingResolver?.(name, statementIndex, scopeId)
           ?? null,
         additionalInitializers: [
           ...rootValueForBodyInitializers,
@@ -4128,12 +4122,6 @@ export const compileDslDocument = (
           sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId
         );
         if (carryBinding) return carryBinding;
-        const valueForBinder = rootValueForBodyBindingResolver(
-          name,
-          statementIndex,
-          sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId
-        );
-        if (valueForBinder) return valueForBinder;
         const parsedSource = parseDslSourceReference(name);
         const path = parsedSource.kind === "valid" ? parsedSource.reference.path : parseDslReferenceToken(name);
         const property = parsedSource.kind === "valid" ? parsedSource.reference.property : null;
