@@ -818,3 +818,68 @@ it("#2187 rejects both compiler-authored declarations with a duplicate name in o
   expect(queryDslPointEvaluationResult(raw, { line: 1, character: "point A".length })).toBeNull();
   expect(queryDslPointEvaluationResult(raw, { line: 2, character: "point A".length })).toBeNull();
 });
+
+describe("#2172 definition-local scalar inspection", () => {
+  const fixture = (calls: string[]) => [
+    "nui 1",
+    "module M(value: number) {",
+    "  const Local: number = value + 1",
+    "}",
+    "module Outer() {",
+    "  instance Inner = M(value: 10)",
+    "}",
+    "module Unrelated() {",
+    "  const Local: number = 22",
+    "}",
+    "instance Elsewhere = Unrelated()",
+    ...calls
+  ].join("\n");
+  it.each([["instance First = M(value: 10)", 1], ["instance Only = Outer()", 2]] as const)(
+    "selects the definition-local const through %s", (call, terminalCount) => {
+      const artifact = compiled(fixture([call]));
+      expect(artifact.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const at = (character: number) => queryDslEvaluationResult(artifact, { line: 2, character });
+      const expectedIds = artifact.moduleMaterialization!.instanceBaseGeometrySnapshots.slice(-terminalCount).map(x => x.instanceId);
+      expect(at(9)).toMatchObject({ selectedModuleInstanceIds: expectedIds, selector: { mode: "ordered", targetPath: [] } });
+      expect(at(25)).toMatchObject({ expression: "value", selector: { mode: "ordered", targetPath: [{ role: "left" }] } });
+      expect(at(30)).toMatchObject({ expression: "value + 1", selector: { targetPath: [] } });
+      expect(at(34)).toBeNull();
+    });
+  it.each([
+    { calls: [] },
+    { calls: ["instance First = M(value: 10)", "instance Second = M(value: 20)"] },
+    { calls: ["instance First = M(value: 10)", "instance Off(enabled: false) = M(value: 20)"] },
+    { calls: ["if (true) {", "  instance Conditional = M(value: 10)", "}"] },
+    { calls: ["for i in range(min: 0, max: 0, step: 1) {", "  instance Generated = M(value: 10)", "}"] }
+  ])("rejects missing, ambiguous, or non-ordinary instances ($calls)", ({ calls }) => {
+    expect(queryDslEvaluationResult(compiled(fixture(calls)), { line: 2, character: 9 })).toBeNull();
+  });
+  it.each([256, 257])("uses the complete instance-metadata budget (%s)", count => {
+    const doc = compiled(fixture(["instance First = M(value: 10)",
+      ...Array.from({ length: count - 2 }, (_, i) => `instance Extra${i} = Unrelated()`)]));
+    expect(doc.moduleMaterialization?.instanceBaseGeometrySnapshots).toHaveLength(count);
+    const target = queryDslEvaluationResult(doc, { line: 2, character: 9 });
+    if (count === 256) expect(target?.selectedModuleInstanceIds).toHaveLength(1);
+    else expect(target).toBeNull();
+  });
+  it("refuses duplicate and unknown entries instead of trusting the first matching receipt", () => {
+    const doc = compiled(fixture(["instance First = M(value: 10)"]));
+    const m = doc.moduleMaterialization!;
+    const entries = m.instanceBaseGeometrySnapshots;
+    const [unrelated, chosen] = entries;
+    expect(queryDslEvaluationResult(doc, { line: 2, character: 9 })).not.toBeNull();
+    for (const snapshots of [[...entries, chosen!], [chosen!, { ...unrelated!, instanceId: "unknown" }]]) {
+      expect(queryDslEvaluationResult({ ...doc, moduleMaterialization: { ...m, instanceBaseGeometrySnapshots: snapshots } },
+        { line: 2, character: 9 })).toBeNull();
+    }
+  });
+});
+
+it("#2172 never reads instance metadata for an ordinary root declaration", () => {
+  const doc = compiled("nui 1\nmodule M() {\n  const Inside: number = 99\n}\ninstance Box = M()\nconst Root: number = 7");
+  const materialization = { ...doc.moduleMaterialization!, get instanceBaseGeometrySnapshots(): never {
+    throw new Error("ordinary scalar selection must not read Module instance metadata");
+  } };
+  expect(queryDslEvaluationResult({ ...doc, moduleMaterialization: materialization }, { line: 5, character: 7 }))
+    .toMatchObject({ expression: "7" });
+});
