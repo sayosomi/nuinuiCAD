@@ -25,33 +25,59 @@ export const nativeReleaseGeometry = (evaluation: EvaluationResult, scenario: Na
 };
 
 const relevantArguments = {
-  coordinate: /\b(point DragPoint\s*=\s*coordinate\(\s*x:\s*)([-\d.]+)(,\s*y:\s*)([-\d.]+)(\s*\))/,
-  offset: /\b(point CurveEnd\s*=\s*offset\(\s*from:\s*DragPoint,\s*dx:\s*)([-\d.]+)(,\s*dy:\s*)([-\d.]+)(\s*\))/,
+  coordinate: /\b(point DragPoint\s*=\s*coordinate\(\s*x:\s*)([-\d.]+)(,\s*y:\s*)([-\d.]+)(,?)(\s*\))/,
+  offset: /\b(point CurveEnd\s*=\s*offset\(\s*from:\s*DragPoint,\s*dx:\s*)([-\d.]+)(,\s*dy:\s*)([-\d.]+)(,?)(\s*\))/,
   bezier: /\b(startAngle:\s*)([-\d.]+)(,\s*startLength:\s*)([-\d.]+)(,\s*endAngle:)/
 } as const;
 
-/** For the checked-in synthetic fixtures, mask only the two allowed numeric changes. */
-export const nativeReleaseSourceChangeIsIsolated = (
+const normalizeSource = (text: string) => text.replace(/\r\n/g, "\n");
+
+const maskPermittedChanges = (
+  text: string, pattern: RegExp, scenario: NativeReleaseScenario
+): string => scenario === "bezier"
+  ? text.replace(pattern, "$1<arg>$3<arg>$5")
+  : text.replace(pattern, "$1<arg>$3<arg>$6");
+
+const sourceChangeRejectionCondition = (
   original: string, candidate: string, scenario: NativeReleaseScenario
-): boolean => {
-  const normalize = (text: string) => text.replace(/\r\n/g, "\n");
-  const before = normalize(original);
-  const after = normalize(candidate);
+): NativeReleaseSourcePredicateRejectionCondition | null => {
+  const before = normalizeSource(original);
+  const after = normalizeSource(candidate);
   const pattern = relevantArguments[scenario];
   const left = pattern.exec(before);
   const right = pattern.exec(after);
-  if (!left || !right || before === after ||
-      ![left[2], left[4], right[2], right[4]].every(value => Number.isFinite(Number(value)))) return false;
-  return before.replace(pattern, "$1<arg>$3<arg>$5") === after.replace(pattern, "$1<arg>$3<arg>$5");
+  if (!left && !right) return "original-and-candidate-regex-mismatch";
+  if (!left) return "original-regex-mismatch";
+  if (!right) return "candidate-regex-mismatch";
+  if (before === after) return "candidate-unchanged";
+
+  const originalX = Number(left[2]);
+  const originalY = Number(left[4]);
+  const candidateX = Number(right[2]);
+  const candidateY = Number(right[4]);
+  if (!Number.isFinite(originalX) || !Number.isFinite(originalY) ||
+      !Number.isFinite(candidateX) || !Number.isFinite(candidateY)) return "invalid-numeric-argument";
+  if (scenario !== "bezier" &&
+      originalX === candidateX && originalY === candidateY) {
+    return "numeric-values-unchanged";
+  }
+
+  return maskPermittedChanges(before, pattern, scenario) === maskPermittedChanges(after, pattern, scenario)
+    ? null
+    : "masked-source-mismatch";
 };
+
+/** For checked-in synthetic fixtures, mask only the allowed values and optional coordinate/offset comma. */
+export const nativeReleaseSourceChangeIsIsolated = (
+  original: string, candidate: string, scenario: NativeReleaseScenario
+): boolean => sourceChangeRejectionCondition(original, candidate, scenario) === null;
 
 /** Detailed source isolation evidence for a rejected synthetic smoke commit only. */
 export const diagnoseNativeReleaseSourceChange = (
   original: string, candidate: string, scenario: NativeReleaseScenario
 ): NativeReleaseSourcePredicateDiagnostic => {
-  const normalize = (text: string) => text.replace(/\r\n/g, "\n");
-  const before = normalize(original);
-  const after = normalize(candidate);
+  const before = normalizeSource(original);
+  const after = normalizeSource(candidate);
   const pattern = relevantArguments[scenario];
   const left = pattern.exec(before);
   const right = pattern.exec(after);
@@ -67,17 +93,14 @@ export const diagnoseNativeReleaseSourceChange = (
   const candidateNumericArguments = numericPair(right);
   const numericValidationFailed = [...originalNumericArguments, ...candidateNumericArguments]
     .some(argument => argument !== null && !argument.valid);
-  const originalMaskedSource = before.replace(pattern, "$1<arg>$3<arg>$5");
-  const candidateMaskedSource = after.replace(pattern, "$1<arg>$3<arg>$5");
+  const originalMaskedSource = maskPermittedChanges(before, pattern, scenario);
+  const candidateMaskedSource = maskPermittedChanges(after, pattern, scenario);
   const maskedSourcesEqual = originalMaskedSource === candidateMaskedSource;
   const candidateUnchanged = before === after;
-  let predicateRejectionCondition: NativeReleaseSourcePredicateRejectionCondition | null = null;
-  if (!left && !right) predicateRejectionCondition = "original-and-candidate-regex-mismatch";
-  else if (!left) predicateRejectionCondition = "original-regex-mismatch";
-  else if (!right) predicateRejectionCondition = "candidate-regex-mismatch";
-  else if (candidateUnchanged) predicateRejectionCondition = "candidate-unchanged";
-  else if (numericValidationFailed) predicateRejectionCondition = "invalid-numeric-argument";
-  else if (!maskedSourcesEqual) predicateRejectionCondition = "masked-source-mismatch";
+  const predicateRejectionCondition = sourceChangeRejectionCondition(original, candidate, scenario);
+  const numericValuesChanged = left && right && !numericValidationFailed
+    ? Number(left[2]) !== Number(right[2]) || Number(left[4]) !== Number(right[4])
+    : null;
   return {
     originalSource: original,
     candidateSource: candidate,
@@ -86,6 +109,7 @@ export const diagnoseNativeReleaseSourceChange = (
     numericArguments: { original: originalNumericArguments, candidate: candidateNumericArguments },
     numericValidationPerformed: left !== null && right !== null,
     numericValidationFailed,
+    numericValuesChanged,
     candidateUnchanged,
     originalMaskedSource,
     candidateMaskedSource,

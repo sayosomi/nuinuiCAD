@@ -8,10 +8,66 @@ const before = { rootUri, documentVersion: 7 };
 const after = { rootUri, documentVersion: 8, sourceRevision: 8, graphRevision: 5, evaluationRequestRevision: 6 };
 const originalSource = "nui 1\npoint DragPoint = coordinate(x: 0, y: 0)";
 const next = originalSource.replace("x: 0", "x: 12");
+const observedOriginalSource = `nui 1
+
+const benchOffset: number = 6
+
+group Benchmark {
+  point DragPoint = coordinate(
+    x: 0,
+    y: 0
+  )
+
+  point CurveEnd = offset(
+    from: DragPoint,
+    dx: 120,
+    dy: 40
+  )
+
+  line Baseline = segment(
+    start: DragPoint,
+    end: CurveEnd
+  )
+
+  curve DragCurve = bezier(
+    start: DragPoint,
+    end: CurveEnd,
+    startAngle: 25,
+    startLength: 45,
+    endAngle: 200,
+    endLength: 40
+  )
+
+  line DependentOffset = offset(
+    sources: [DragCurve],
+    distance: benchOffset,
+    side: @left,
+    closed: false,
+    suppressTrimWarnings: true
+  )
+}
+`;
+const observedCandidateSource = observedOriginalSource
+  .replace("x: 0,", "x: 12,")
+  .replace("y: 0\n  )", "y: -8,\n  )");
 const source = (candidate: string) => nativeReleaseSourceChangeIsIsolated(originalSource, candidate, "coordinate");
 const evaluation = emptyEvaluationResult([]);
 
 describe("native release capture Webview boundary", () => {
+  it("accepts the exact native smoke coordinate Source change with its canonical trailing comma", () => {
+    expect(nativeReleaseSourceChangeIsIsolated(observedOriginalSource, observedCandidateSource, "coordinate")).toBe(true);
+    expect(diagnoseNativeReleaseSourceChange(observedOriginalSource, observedCandidateSource, "coordinate"))
+      .toMatchObject({
+        originalRegexMatched: true,
+        candidateRegexMatched: true,
+        numericValidationFailed: false,
+        numericValuesChanged: true,
+        maskedSourcesEqual: true,
+        predicateAccepted: true,
+        predicateRejectionCondition: null
+      });
+  });
+
   it("retains the existing takeReleaseCommit rejection condition in the trial snapshot", () => {
     const capture = new NativeCanvasReleaseWebview("capture-1", () => 1, true);
     const target = { identity: "target-1", tagName: "DIV", id: "canvas" };
@@ -182,12 +238,89 @@ describe("native release capture Webview boundary", () => {
     }
   );
 
-  it("does not accept a changed offset anchor or unrelated edit", () => {
-    const before = "nui 1\npoint CurveEnd = offset(from: DragPoint, dx: 120, dy: 40)";
-    const after = before.replace("dx: 120", "dx: 132");
-    expect(nativeReleaseSourceChangeIsIsolated(before, after, "offset")).toBe(true);
-    expect(nativeReleaseSourceChangeIsIsolated(before, after.replace("from: DragPoint", "from: Other"), "offset")).toBe(false);
-    expect(nativeReleaseSourceChangeIsIsolated(before, after + "\n", "offset")).toBe(false);
+  it("accepts coordinate and offset changes with or without the final comma", () => {
+    const coordinateWithoutComma = observedOriginalSource
+      .replace("x: 0,", "x: 12,")
+      .replace("y: 0\n  )", "y: -8\n  )");
+    const coordinateOriginalWithComma = observedOriginalSource.replace("y: 0\n  )", "y: 0,\n  )");
+    const coordinateBothWithComma = coordinateOriginalWithComma
+      .replace("x: 0,", "x: 12,")
+      .replace("y: 0,\n  )", "y: -8,\n  )");
+
+    const offsetWithoutComma = "nui 1\npoint CurveEnd = offset(\n  from: DragPoint,\n  dx: 120,\n  dy: 40\n)";
+    const offsetWithComma = offsetWithoutComma.replace("dy: 40\n)", "dy: 40,\n)");
+    const offsetChangedWithoutComma = offsetWithoutComma.replace("dx: 120", "dx: 132");
+    const offsetChangedWithComma = offsetWithComma.replace("dx: 120", "dx: 132");
+    const offsetChangedWithNewComma = offsetWithoutComma
+      .replace("dx: 120", "dx: 132")
+      .replace("dy: 40\n)", "dy: 40,\n)");
+
+    const acceptedPairs: Array<[string, string, "coordinate" | "offset"]> = [
+      [observedOriginalSource, coordinateWithoutComma, "coordinate"],
+      [observedOriginalSource, observedCandidateSource, "coordinate"],
+      [coordinateOriginalWithComma, coordinateBothWithComma, "coordinate"],
+      [offsetWithoutComma, offsetChangedWithoutComma, "offset"],
+      [offsetWithoutComma, offsetChangedWithNewComma, "offset"],
+      [offsetWithComma, offsetChangedWithComma, "offset"]
+    ];
+    for (const [original, candidate, scenario] of acceptedPairs) {
+      const accepted = nativeReleaseSourceChangeIsIsolated(original, candidate, scenario);
+      const diagnosis = diagnoseNativeReleaseSourceChange(original, candidate, scenario);
+      expect(accepted).toBe(true);
+      expect(diagnosis.predicateAccepted).toBe(accepted);
+      expect(diagnosis.numericValuesChanged).toBe(true);
+      expect(diagnosis.maskedSourcesEqual).toBe(true);
+    }
+  });
+
+  it("rejects comma-only changes, changed offset anchors, and edits to other calls", () => {
+    const commaOnly = originalSource.replace("y: 0)", "y: 0,)");
+    const commaOnlyDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, commaOnly, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(originalSource, commaOnly, "coordinate")).toBe(false);
+    expect(commaOnlyDiagnosis).toMatchObject({
+      originalRegexMatched: true, candidateRegexMatched: true, numericValuesChanged: false,
+      maskedSourcesEqual: true, predicateAccepted: false,
+      predicateRejectionCondition: "numeric-values-unchanged"
+    });
+
+    const offsetOriginal = "nui 1\npoint CurveEnd = offset(from: DragPoint, dx: 120, dy: 40)";
+    const offsetChanged = offsetOriginal.replace("dx: 120", "dx: 132");
+    const changedAnchor = offsetChanged.replace("from: DragPoint", "from: Other");
+    const anchorDiagnosis = diagnoseNativeReleaseSourceChange(offsetOriginal, changedAnchor, "offset");
+    expect(nativeReleaseSourceChangeIsIsolated(offsetOriginal, changedAnchor, "offset")).toBe(false);
+    expect(anchorDiagnosis).toMatchObject({ candidateRegexMatched: false, predicateAccepted: false,
+      predicateRejectionCondition: "candidate-regex-mismatch" });
+
+    const otherCallChanged = observedCandidateSource.replace("dx: 120", "dx: 121");
+    const otherCallDiagnosis = diagnoseNativeReleaseSourceChange(observedOriginalSource, otherCallChanged, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(observedOriginalSource, otherCallChanged, "coordinate")).toBe(false);
+    expect(otherCallDiagnosis).toMatchObject({ numericValuesChanged: true, maskedSourcesEqual: false,
+      predicateAccepted: false, predicateRejectionCondition: "masked-source-mismatch" });
+
+    const doubleComma = observedCandidateSource.replace("y: -8,\n  )", "y: -8,,\n  )");
+    const doubleCommaDiagnosis = diagnoseNativeReleaseSourceChange(observedOriginalSource, doubleComma, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(observedOriginalSource, doubleComma, "coordinate")).toBe(false);
+    expect(doubleCommaDiagnosis).toMatchObject({ candidateRegexMatched: false, predicateAccepted: false,
+      predicateRejectionCondition: "candidate-regex-mismatch" });
+  });
+
+  it("preserves the existing Bézier numeric predicate", () => {
+    const bezierOriginal = "curve DragCurve = bezier(startAngle: 25, startLength: 45, endAngle: 200, endLength: 40)";
+    const bezierChanged = bezierOriginal.replace("startAngle: 25", "startAngle: 30").replace("startLength: 45", "startLength: 50");
+    const accepted = nativeReleaseSourceChangeIsIsolated(bezierOriginal, bezierChanged, "bezier");
+    const diagnosis = diagnoseNativeReleaseSourceChange(bezierOriginal, bezierChanged, "bezier");
+    expect(accepted).toBe(true);
+    expect(diagnosis.predicateAccepted).toBe(accepted);
+    expect(diagnosis.numericValuesChanged).toBe(true);
+    expect(diagnosis.maskedSourcesEqual).toBe(true);
+    expect(nativeReleaseSourceChangeIsIsolated(bezierOriginal, bezierOriginal + " ", "bezier")).toBe(false);
+
+    const bezierFormattingOnly = bezierOriginal.replace("startAngle: 25", "startAngle: 25.0");
+    const legacyAcceptance = nativeReleaseSourceChangeIsIsolated(bezierOriginal, bezierFormattingOnly, "bezier");
+    const legacyDiagnosis = diagnoseNativeReleaseSourceChange(bezierOriginal, bezierFormattingOnly, "bezier");
+    expect(legacyAcceptance).toBe(true);
+    expect(legacyDiagnosis.predicateAccepted).toBe(legacyAcceptance);
+    expect(legacyDiagnosis.numericValuesChanged).toBe(false);
   });
 
   it("reports each existing source predicate rejection without changing its boolean result", () => {
@@ -222,22 +355,11 @@ describe("native release capture Webview boundary", () => {
       predicateRejectionCondition: "original-regex-mismatch"
     });
 
-    const trailingComma = next.replace("y: 0", "y: -8,");
-    const trailingCommaDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, trailingComma, "coordinate");
-    expect(nativeReleaseSourceChangeIsIsolated(originalSource, trailingComma, "coordinate")).toBe(false);
-    expect(trailingCommaDiagnosis).toMatchObject({
-      originalRegexMatched: true, candidateRegexMatched: false, numericValidationPerformed: false,
-      numericArguments: { original: [{ raw: "0", numericValue: 0, valid: true }, { raw: "0", numericValue: 0, valid: true }],
-        candidate: [null, null] },
-      candidateUnchanged: false, maskedSourcesEqual: false,
-      predicateRejectionCondition: "candidate-regex-mismatch"
-    });
-
     const accepted = next;
     const acceptedDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, accepted, "coordinate");
     expect(nativeReleaseSourceChangeIsIsolated(originalSource, accepted, "coordinate")).toBe(true);
     expect(acceptedDiagnosis).toMatchObject({
-      predicateAccepted: true, candidateUnchanged: false, maskedSourcesEqual: true,
+      predicateAccepted: true, candidateUnchanged: false, numericValuesChanged: true, maskedSourcesEqual: true,
       predicateRejectionCondition: null
     });
   });

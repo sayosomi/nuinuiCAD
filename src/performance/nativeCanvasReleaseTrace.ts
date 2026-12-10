@@ -88,6 +88,7 @@ export type NativeReleaseSourcePredicateRejectionCondition =
   | "candidate-regex-mismatch"
   | "candidate-unchanged"
   | "invalid-numeric-argument"
+  | "numeric-values-unchanged"
   | "masked-source-mismatch"
   | "predicate-analysis-mismatch";
 export type NativeReleaseSourcePredicateDiagnostic = {
@@ -101,6 +102,7 @@ export type NativeReleaseSourcePredicateDiagnostic = {
   };
   numericValidationPerformed: boolean;
   numericValidationFailed: boolean;
+  numericValuesChanged: boolean | null;
   candidateUnchanged: boolean;
   originalMaskedSource: string;
   candidateMaskedSource: string;
