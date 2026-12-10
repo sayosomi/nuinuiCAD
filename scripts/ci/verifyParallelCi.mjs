@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import children, { execFileSync, spawnSync } from "node:child_process";
+import fs, { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+
+import { tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import { threadId } from "node:worker_threads";
 
 const policy = {
   rust: ["fmt", "check", "nextest", "doctest", "clippy"],
@@ -33,6 +37,212 @@ export function selectLanes(result, selection) {
     parity: on("parity"),
     dsl: on("rust") && on("parity") && !on("node")
   };
+}
+
+// This preload is active only for the existing Parity command in the proof run.
+// It observes, but does not select, wrap the Rust binaries or forward their I/O.
+function observeParityExecutables(log) {
+  const worker = () => {
+    const id = process.env.VITEST_WORKER_ID, pool = process.env.VITEST_POOL_ID;
+    return id && pool ? [process.pid, threadId, id, pool].join(":") : null;
+  };
+  const workspace = process.cwd();
+  const cargoManifest = join(workspace, "rust-evaluator/Cargo.toml");
+  const exec = children.execFileSync, spawn = children.spawn;
+  const copy = fs.copyFileSync, remove = fs.rmSync;
+  const builds = new Map(), copies = new Map(), cache = new Map();
+  let sequence = 0;
+  const record = row => fs.appendFileSync(log, JSON.stringify(row) + "\n");
+  const observed = (owner, fn) => {
+    try { return fn(); }
+    catch (error) { record({event:"error",owner,error:String(error.message ?? error)}); }
+  };
+  const idOf = st => [st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join(":");
+  function fingerprint(path, allowCache = false) {
+    const fd = fs.openSync(path,"r");
+    try {
+      const st = fs.fstatSync(fd,{bigint:true}), id = idOf(st);
+      required(st.isFile() && (st.mode & 0o111n) !== 0n, "not an executable file");
+      const digest = (allowCache && cache.get(id)) || createHash("sha256").update(readFileSync(fd)).digest("hex");
+      required(idOf(fs.fstatSync(fd,{bigint:true})) === id && idOf(fs.statSync(path,{bigint:true})) === id,
+        "executable changed during observation");
+      if (allowCache) cache.set(id,digest);
+      return {id,digest};
+    } finally { fs.closeSync(fd); }
+  }
+  const classify = path => typeof path === "string" && (
+    path.endsWith("/evaluate_fixture") ? "fixture" : path.endsWith("/evaluation_stdio") ? "stdio" : null);
+  const targetPath = (kind, opt) => {
+    const cwd = opt?.cwd ?? workspace;
+    const env = opt?.env ?? process.env;
+    return join(resolve(cwd, env.CARGO_TARGET_DIR ?? "rust-evaluator/target"),"debug",
+      kind === "fixture" ? "examples/evaluate_fixture" : "evaluation_stdio");
+  };
+  function cargoKind(file,args) {
+    if (file !== "cargo") return null;
+    if (same(args,["build","--quiet","--manifest-path",cargoManifest,"--example","evaluate_fixture"])) return "fixture";
+    if (same(args,["build","--quiet","--message-format=json-render-diagnostics","--manifest-path",cargoManifest,"--bin","evaluation_stdio"])) return "stdio";
+    return null;
+  }
+  children.execFileSync = function(file,args,options) {
+    const owner = worker();
+    const kind = owner && cargoKind(file,args);
+    const isFixture = owner && classify(file) === "fixture";
+    const proof = isFixture && observed(owner,()=>{
+      const copied=copies.get(file), atLaunch=fingerprint(file);
+      required(copied && copied.copyIdentity === atLaunch.id && copied.digest === atLaunch.digest,
+        "fixture was not the observed unchanged copy");
+      copied.launch = atLaunch;
+      copied.execution = ++sequence;
+      record({event:"launch",owner,kind:"fixture",path:file,source:copied.source,build:copied.build,
+        execution:copied.execution,digest:atLaunch.digest});
+      return copied;
+    });
+    const result = Reflect.apply(exec,this,arguments);
+    if (kind) observed(owner,()=>{
+      const path = targetPath(kind,options);
+      if (kind === "stdio") {
+        const bins = String(result).trim().split("\n").map(line=>JSON.parse(line)).filter(row=>
+          row.reason === "compiler-artifact" && row.target?.name === "evaluation_stdio" && row.target?.kind?.includes("bin"));
+        required(bins.length === 1 && bins[0].executable === path,"wrong or ambiguous stdio Cargo artifact");
+      }
+      const fp = fingerprint(path,true);
+      const build = ++sequence;
+      builds.set(owner + ":" + path,{build,kind,fp});
+      record({event:"build",owner,kind,path,build,digest:fp.digest});
+    });
+    if (proof) observed(owner,()=>{
+      required(same(fingerprint(file,true),proof.launch),"fixture changed during execution");
+      record({event:"exec",owner,kind:"fixture",path:file,source:proof.source,build:proof.build,
+        execution:proof.execution,digest:proof.launch.digest});
+    });
+    return result;
+  };
+  fs.copyFileSync = function(source,path) {
+    const owner = worker(), isFixture = owner && classify(path) === "fixture";
+    // The real owner retries a transient ENOENT; do not convert it into a proof
+    // error unless the source remained unverifiable for a successful copy.
+    let before;
+    if (isFixture) { try { before=fingerprint(source,true); } catch { /* verify after successful copy */ } }
+    const result = Reflect.apply(copy,this,arguments);
+    if (isFixture) observed(owner,()=>{
+      const built=builds.get(owner + ":" + source), copyIdentity=idOf(fs.statSync(path,{bigint:true}));
+      required(built?.kind === "fixture" && before && same(fingerprint(source,true),before) &&
+        built.fp.digest === before.digest && !copies.has(path),
+        "fixture copy does not match its worker build");
+      copies.set(path,{source,build:built.build,copyIdentity,digest:before.digest});
+    });
+    return result;
+  };
+  fs.rmSync = function(path) {
+    const owner = worker();
+    const tracked = owner && typeof path === "string" && copies.get(join(path,"evaluate_fixture"));
+    const result = Reflect.apply(remove,this,arguments);
+    if (tracked) observed(owner,()=>{
+      required(tracked.execution && !existsSync(path),"missing fixture cleanup");
+      record({event:"cleanup",owner,execution:tracked.execution});
+      copies.delete(join(path,"evaluate_fixture"));
+    });
+    return result;
+  };
+  children.spawn = function(file,args,options) {
+    const owner = worker(), isStdio = owner && classify(file) === "stdio";
+    const proof = isStdio && observed(owner,()=>{
+      const built=builds.get(owner + ":" + file), fp=fingerprint(file,true);
+      required(built?.kind === "stdio" && same(fp,built.fp),"stdio path no longer matches its Cargo artifact");
+      return {built,fp};
+    });
+    let execution;
+    if (proof) observed(owner,()=>{
+      execution = ++sequence;
+      record({event:"launch",owner,kind:"stdio",path:file,source:file,build:proof.built.build,execution,digest:proof.fp.digest});
+    });
+    const child = Reflect.apply(spawn,this,arguments);
+    if (execution) {
+      child.once("spawn",()=>observed(owner,()=>{
+        const actual = "/proc/" + child.pid + "/exe";
+        required(fs.readlinkSync(actual) === file && same(fingerprint(actual,true),proof.fp),
+          "spawned stdio executable did not match the Cargo artifact");
+        record({event:"exec",owner,kind:"stdio",path:file,source:file,build:proof.built.build,execution,digest:proof.fp.digest});
+      }));
+      child.once("close",()=>observed(owner,()=>record({event:"cleanup",owner,execution})));
+    }
+    return child;
+  };
+  syncBuiltinESMExports();
+}
+if (process.env.PARALLEL_PARITY_EXECUTABLE_EVIDENCE) observeParityExecutables(process.env.PARALLEL_PARITY_EXECUTABLE_EVIDENCE);
+
+export function verifyParityExecutions(rows, meta, workerCalls) {
+  required(Array.isArray(rows) && rows.length > 0, "missing Parity worker executable evidence");
+  const builds = new Map(), launches = new Map(), executions = new Map(), cleanups = new Set(), seenSnapshots = new Set();
+  const counts = {fixture:0,stdio:0};
+  const key = (row,id) => row.owner + "/" + id;
+  const eventId = n => Number.isSafeInteger(n) && n > 0;
+  const target = (kind,path) => path === join(meta.workspace,"rust-evaluator/target/debug",
+    kind === "fixture" ? "examples/evaluate_fixture" : "evaluation_stdio");
+  for (const row of rows) {
+    required(row && /^\d+:\d+:\d+:\d+$/.test(row.owner) && ["build","launch","exec","cleanup"].includes(row.event),
+      "invalid Parity execution observation");
+    if (row.event === "cleanup") {
+      const id = key(row,row.execution);
+      required(executions.has(id) && !cleanups.has(id),"unmatched/duplicate Parity cleanup");
+      cleanups.add(id);
+      continue;
+    }
+    required(["fixture","stdio"].includes(row.kind) && eventId(row.build) && digest(row.digest),"invalid Parity executable identity");
+    const buildId = key(row,row.build);
+    if (row.event === "build") {
+      required(!builds.has(buildId) && !launches.has(buildId) && target(row.kind,row.path),"invalid/duplicate Parity worker build path");
+      builds.set(buildId,{row,used:false});
+      counts[row.kind]++;
+      continue;
+    }
+    const execId = key(row,row.execution), build = builds.get(buildId);
+    required(eventId(row.execution) && row.execution > row.build && !executions.has(execId) && !builds.has(execId) &&
+      build?.row.kind === row.kind && row.source === build.row.path && row.digest === build.row.digest,
+      "unmatched/duplicate Parity executable or digest");
+    const launchIdentity = [row.kind,row.path,row.source,row.build,row.digest];
+    if (row.event === "exec") {
+      required(same(launches.get(execId),launchIdentity),"Parity launch was not observed or changed");
+      build.used = true;
+      executions.set(execId,[row.kind,row.kind === "fixture" ? "worker-copy" : "cargo-stdio",row.digest]);
+      continue;
+    }
+    required(!launches.has(execId),"duplicate Parity launch");
+    if (row.kind === "fixture") {
+      const tmp = dirname(dirname(row.path));
+      required([meta.osTemp,"/tmp"].includes(tmp) && /^nuinuicad-fixture-parity-[a-zA-Z0-9]{6}$/.test(basename(dirname(row.path))) &&
+        basename(row.path) === "evaluate_fixture" && !seenSnapshots.has(row.path),"wrong/reused Parity fixture snapshot path");
+      seenSnapshots.add(row.path);
+    } else required(row.path === row.source,"wrong Parity stdio spawn path");
+    launches.set(execId,launchIdentity);
+  }
+  for (const kind of Object.keys(counts)) required(counts[kind] > 0 && counts[kind] === workerCalls[kind],
+    "Parity observed worker builds do not match Cargo trace: " + kind);
+  required([...builds.values()].every(b=>b.used) && cleanups.size === executions.size && launches.size === executions.size,"missing Parity executable use or lifecycle receipt");
+  const result = [...executions.values()];
+  required(result.some(x=>x[0]==="fixture") && result.some(x=>x[0]==="stdio"),"missing selected Parity route");
+  return sorted(result);
+}
+
+export function compareParityExecutableEvidence(a,b,ma,mb,want,did) {
+  const counts = calls => {
+    const r={fixture:0,stdio:0};
+    for(const [worker,target,args] of calls) {
+      required(worker,"unexpected setup Cargo during Parity");
+      if (target === "unset" && args === "build --quiet --manifest-path <workspace>/rust-evaluator/Cargo.toml --example evaluate_fixture ") r.fixture++;
+      else if (target === "<workspace>/rust-evaluator/target" &&
+        args === "build --quiet --message-format=json-render-diagnostics --manifest-path <workspace>/rust-evaluator/Cargo.toml --bin evaluation_stdio ") r.stdio++;
+      else throw new Error("unexpected Parity worker Cargo build");
+    }
+    return r;
+  };
+  const left=verifyParityExecutions(a,ma,counts(want)), right=verifyParityExecutions(b,mb,counts(did));
+  required(same(left,right),"Parity executable identity/digest/multiplicity differs");
+  return {fixtureExecutions:left.filter(x=>JSON.parse(x)[0]==="fixture").length,
+    stdioExecutions:left.filter(x=>JSON.parse(x)[0]==="stdio").length,
+    executedDigests:[...new Set(left)].map(x=>JSON.parse(x))};
 }
 
 export default class ParallelReporter {
@@ -98,7 +308,7 @@ function collect(phase, executable, args) {
     nextest: phase === "nextest" ? command("cargo", ["nextest", "--version"]) : null,
     locks: [hash("package-lock.json"), hash("rust-evaluator/Cargo.toml")],
     rustLockBefore: phase !== "lifecycle" && phase !== "dsl" && existsSync("rust-evaluator/Cargo.lock") ? hash("rust-evaluator/Cargo.lock") : null,
-    workspace, temp: process.env.RUNNER_TEMP,
+    workspace, temp: process.env.RUNNER_TEMP, osTemp: tmpdir(),
     argv: [executable, ...args], start: Date.now()
   };
   const logRequired = phase === "doctest" || phase === "nextest" || phase === "lifecycle";
@@ -110,6 +320,10 @@ function collect(phase, executable, args) {
     maxBuffer: 32 * 1024 * 1024,
     env: {
       ...process.env, PARALLEL_RECEIPT: directory,
+      ...(phase === "parity" ? {
+        PARALLEL_PARITY_EXECUTABLE_EVIDENCE: join(directory,"parity-executables.jsonl"),
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import=" + import.meta.url].filter(Boolean).join(" "),
+      } : {}),
       ...(wrapped ? {
         PATH: directory + ":" + process.env.PATH,
         PARALLEL_REAL_CARGO: wrapped.realCargo, PARALLEL_CARGO_TRACE: wrapped.cargoTrace,
@@ -167,6 +381,25 @@ export function compareCargoObservations(want, did, phase) {
     required(same(subset(want), subset(did)), (worker ? "worker" : "setup") + " Cargo multiset differs: " + phase);
   }
   return {workerCargo: want.filter(x => x[0]).length, setupCargo: want.filter(x => !x[0]).length};
+}
+
+export function compareVitestPhase(a,b,ma,mb,phase) {
+  const v = compareVitest(get(join(a,"vitest.json")),get(join(b,"vitest.json")),phase);
+  if (phase === "full") required(v.snapshots.length === keys.length && keys.every(key=>v.snapshots.some(x=>x[0]===key)),
+    "missing selected Full Node real Rust evidence");
+  else required(phase === "parity" && v.snapshots.length === 0,"unexpected Parity global setup snapshots");
+  const want=readCargo(join(a,"cargo.tsv"),ma), did=readCargo(join(b,"cargo.tsv"),mb);
+  const calls=compareCargoObservations(want,did,phase);
+  if (phase === "full") {
+    required(calls.setupCargo > 0 && calls.workerCargo > 0,"missing Full Node Cargo provenance");
+    return {...v,...calls};
+  }
+  const rows = dir => {
+    const path=join(dir,"parity-executables.jsonl");
+    required(existsSync(path),"missing Parity worker executable evidence");
+    return readFileSync(path,"utf8").trim().split("\n").map(line=>JSON.parse(line));
+  };
+  return {...v,...calls,...compareParityExecutableEvidence(rows(a),rows(b),ma,mb,want,did)};
 }
 
 export function compareVitest(left, right, phase) {
@@ -274,13 +507,7 @@ function compare(dirs, classifierFile) {
       required(tree === started.tree, "cross-phase tree mismatch");
       const item = metrics[lane + ":" + p] = timing;
       if (p === "full" || p === "parity") {
-        const v = compareVitest(get(join(a, "vitest.json")), get(join(b, "vitest.json")), p);
-        required(v.snapshots.length > 0 && (p !== "full" || keys.every(key=>v.snapshots.some(x=>x[0]===key))), "missing selected real Rust evidence");
-        const want = readCargo(join(a, "cargo.tsv"), started);
-        const did = readCargo(join(b, "cargo.tsv"), ended);
-        const calls = compareCargoObservations(want, did, p);
-        required(calls.setupCargo > 0 && (p !== "full" || calls.workerCargo > 0), "expected actual Cargo provenance is absent: " + p);
-        Object.assign(item, v, calls);
+        Object.assign(item,compareVitestPhase(a,b,started,ended,p));
       } else if (p === "prebuild") {
         const want = readCargo(join(a, "cargo.tsv"), started);
         const did = readCargo(join(b, "cargo.tsv"), ended);

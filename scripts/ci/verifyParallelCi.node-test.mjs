@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { compareCargoObservations, compareReceipts, compareVitest, nextestSkipEvidence, selectLanes, verifyLifecycleLog } from "./verifyParallelCi.mjs";
+import { compareParityExecutableEvidence, compareVitestPhase, verifyParityExecutions, compareCargoObservations, compareReceipts, compareVitest, nextestSkipEvidence, selectLanes, verifyLifecycleLog } from "./verifyParallelCi.mjs";
 
 const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
 const getJob = (id) => {
@@ -141,4 +143,65 @@ test("any extra, missing or modified Cargo call is evidence against parity", () 
   assert.throws(()=>compareCargoObservations(x, [setup, [true,"target", "build --release"]], "full"), /worker Cargo/);
   assert.throws(()=>compareCargoObservations(x, [worker], "full"), /setup Cargo/);
   assert.throws(()=>compareCargoObservations(x, [["true", "target", "build"]], "full"), /malformed/);
+});
+
+const parityMeta={workspace:"/work/repo",temp:"/runner/temp",osTemp:"/tmp",os:"Linux"};
+const parityPaths={fixture:"/work/repo/rust-evaluator/target/debug/examples/evaluate_fixture",
+  stdio:"/work/repo/rust-evaluator/target/debug/evaluation_stdio"};
+const parityCalls=[
+  [true,"unset","build --quiet --manifest-path <workspace>/rust-evaluator/Cargo.toml --example evaluate_fixture "],
+  [true,"<workspace>/rust-evaluator/target","build --quiet --message-format=json-render-diagnostics --manifest-path <workspace>/rust-evaluator/Cargo.toml --bin evaluation_stdio "],
+];
+function parityRows(owner="100:0:1:2",nonce="abc123") {
+  return ["fixture","stdio"].flatMap((kind,i)=>{
+    const source=parityPaths[kind], path=i ? source : "/tmp/nuinuicad-fixture-parity-"+nonce+"/evaluate_fixture";
+    const build=2*i+1,execution=build+1,digest=(i?"b":"a").repeat(64);
+    const launch={owner,kind,path,source,build,execution,digest};
+    return [{event:"build",owner,kind,path:source,build,digest},{event:"launch",...launch},
+      {event:"exec",...launch},{event:"cleanup",owner,execution}];
+  });
+}
+function compareWorker(a=parityRows(),b=parityRows("305:3:7:9","Xx000b"),want=parityCalls,did=parityCalls) {
+  return compareParityExecutableEvidence(a,b,parityMeta,parityMeta,want,did);
+}
+test("existing both Parity worker routes compare without matching runner worker IDs or fixture nonces",()=>{
+  assert.equal(compareWorker().fixtureExecutions,1);
+  assert.equal(compareWorker().stdioExecutions,1);
+});
+for (const [name,edit] of [
+  ["empty",()=>[]],["build only",a=>a.filter(r=>r.event==="build")],
+  ["missing stdio route",a=>a.slice(0,4)],["missing worker build",a=>a.slice(1)],
+  ["missing launch",a=>a.filter((_,i)=>i!==1)],["unmatched launch",a=>a.filter((_,i)=>i!==2&&i!==3)],
+  ["mismatched digest",a=>a.map((r,i)=>i===2?{...r,digest:"c".repeat(64)}:r)],
+  ["successful launch used other file",a=>a.map((r,i)=>i===2?{...r,path:"/tmp/unexpected/evaluate_fixture"}:r)],
+  ["non-snapshot fixture path",a=>a.map(r=>r.kind==="fixture"&&r.event!=="build"?{...r,path:r.source}:r)],
+  ["wrong stdio artifact",a=>a.map(r=>r.kind==="stdio"?{...r,path:"/tmp/evaluation_stdio"}:r)],
+  ["duplicate",a=>[...a.slice(0,3),a[2],...a.slice(3)]],
+  ["incorrect worker",a=>a.map((r,i)=>i===2?{...r,owner:"523:0:4:2"}:r)],
+  ["missing cleanup",a=>a.filter((_,i)=>i!==3)],
+  ["observation error",a=>[...a,{event:"error",owner:a[0].owner,error:"replacement"}]],
+]) test("reject Parity "+name,()=>assert.throws(()=>compareWorker(edit(parityRows()))));
+test("reject Parity workers with extra Cargo builds, or setup Cargo in the command",()=>{
+  assert.throws(()=>compareWorker(undefined,undefined,[...parityCalls,parityCalls[1]]),/match Cargo trace/);
+  assert.throws(()=>compareWorker(undefined,undefined,[...parityCalls,[false,...parityCalls[1].slice(1)]]),/setup Cargo/);
+});
+test("reject actual executable digest difference across otherwise complete Parity executions",()=>{
+  const b=parityRows().map(r=>r.kind==="stdio"?{...r,digest:"d".repeat(64)}:r);
+  assert.throws(()=>compareWorker(undefined,b),/multiplicity differs/);
+});
+test("inequivalent executable execution multiplicity is not a throughput comparison",()=>{
+  const a=parityRows();
+  const x=[...a,...a.slice(1,4).map(r=>({...r,path:r.path?.replace("abc123","000001"),execution:5}))];
+  assert.equal(verifyParityExecutions(x,parityMeta,{fixture:1,stdio:1}).length,3);
+  assert.throws(()=>compareWorker(x),/multiplicity differs/);
+});
+test("actual phase comparator never accepts a missing Parity receipt or Full Node provided binary",t=>{
+  const root=mkdtempSync(join(tmpdir(),"nui-proof-unit-"));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const v={...specimen(),provisioned:[]};
+  writeFileSync(join(root,"vitest.json"),JSON.stringify(v));writeFileSync(join(root,"cargo.tsv"),"");
+  assert.throws(()=>compareVitestPhase(root,root,parityMeta,parityMeta,"parity"),/missing Parity worker executable/);
+  assert.throws(()=>compareVitestPhase(root,root,parityMeta,parityMeta,"full"),/missing selected Full Node/);
+  writeFileSync(join(root,"vitest.json"),JSON.stringify(specimen()));
+  assert.throws(()=>compareVitestPhase(root,root,parityMeta,parityMeta,"parity"),/unexpected Parity global setup/);
+  assert.throws(()=>compareVitestPhase(root,root,parityMeta,parityMeta,"full"),/missing selected Full Node/);
 });
