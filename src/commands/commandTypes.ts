@@ -137,7 +137,6 @@ export type CommandId =
   | "addSymmetricMove"
   | "reverseSelectedPath"
   | "duplicateAsSnapshot"
-  | "addImage"
   | "addBezierIntermediatePoint"
   | "deleteBezierIntermediatePoint"
   | "zoomInCanvas"

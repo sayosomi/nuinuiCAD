@@ -7,7 +7,6 @@ import type { ParameterKey } from "@nuinuicad/nui-language";
 import { useCadDocumentStore } from "./cadDocumentStore";
 import { sourceEditSession } from "../editor/sourceEditSession";
 import type { CommandLineSession } from "../commands/commandLineSession";
-import type { SourceCreationInsertion } from "../commands/sourceCreationInsertion";
 import type {
   CadElement,
   ElementId,
@@ -91,23 +90,6 @@ export type ActivePickCursor = {
 
 export type CanvasViewport = Viewport;
 
-export type ReferenceHelperPosition = {
-  x: number;
-  y: number;
-};
-
-export type PendingImageImport = {
-  sourcePath: string;
-  displayName: string;
-  naturalWidthPx: number;
-  naturalHeightPx: number;
-  detectedDpi: number | null;
-  sourceDpi: number;
-  targetPixelsPerMm: number;
-  sourceInsertion: SourceCreationInsertion | null;
-  error: string | null;
-};
-
 export const DEFAULT_CANVAS_VIEWPORT: CanvasViewport = {
   panX: 0,
   panY: 0,
@@ -116,11 +98,6 @@ export const DEFAULT_CANVAS_VIEWPORT: CanvasViewport = {
 
 export const MIN_CANVAS_ZOOM = 0.1;
 export const MAX_CANVAS_ZOOM = 20;
-export const DEFAULT_REFERENCE_HELPER_POSITION: ReferenceHelperPosition = {
-  x: 24,
-  y: 72
-};
-
 const uniqueElementIds = (ids: ElementId[]) => Array.from(new Set(ids));
 
 const currentDocumentElements = () => useCadDocumentStore.getState().elements;
@@ -402,8 +379,6 @@ export type CadUiState = CadElementSelection & {
   renameModuleSemanticPromptTarget: ModuleSemanticTarget | null;
   commandErrorMessage: string | null;
   commandErrorEvent: { id: number; message: string; alreadyReportedByHost: boolean } | null;
-  pendingImageImport: PendingImageImport | null;
-  imageImportError: string | null;
   shortcutSettings: ShortcutSettings;
   shortcutSettingsLoading: boolean;
   shortcutSettingsError: string | null;
@@ -412,7 +387,6 @@ export type CadUiState = CadElementSelection & {
   commandRibbonSettingsError: string | null;
   showCommandPalette: boolean;
   canvasViewport: CanvasViewport;
-  referenceHelperPosition: ReferenceHelperPosition | null;
   setActivePointPickTarget: (activePointPickTarget: ActivePointPickTarget | null) => void;
   setActiveNumericReferencePickTarget: (
     activeNumericReferencePickTarget: ActiveNumericReferencePickTarget | null
@@ -458,8 +432,6 @@ export type CadUiState = CadElementSelection & {
     commandErrorMessage: string | null,
     options?: { alreadyReportedByHost?: boolean }
   ) => void;
-  setPendingImageImport: (pendingImageImport: PendingImageImport | null) => void;
-  setImageImportError: (imageImportError: string | null) => void;
   setShortcutSettings: (shortcutSettings: ShortcutSettings) => void;
   setShortcutSettingsLoading: (shortcutSettingsLoading: boolean) => void;
   setShortcutSettingsError: (shortcutSettingsError: string | null) => void;
@@ -474,7 +446,6 @@ export type CadUiState = CadElementSelection & {
     anchor?: { x: number; y: number; width: number; height: number }
   ) => void;
   resetCanvasViewport: () => void;
-  setReferenceHelperPosition: (referenceHelperPosition: ReferenceHelperPosition) => void;
   /** Updates one presentation branch without changing document semantics. */
   setFoldTargetExpanded: (target: FoldTarget, expanded: boolean) => void;
   /** Batches many targets into a single groupFoldById update (one subscription notification). */
@@ -535,8 +506,6 @@ export const initialCadUiState = (): Omit<
   | "setRenameTypedBindingPromptTargetId"
   | "setRenameModuleSemanticPromptTarget"
   | "setCommandErrorMessage"
-  | "setPendingImageImport"
-  | "setImageImportError"
   | "setShortcutSettings"
   | "setShortcutSettingsLoading"
   | "setShortcutSettingsError"
@@ -548,7 +517,6 @@ export const initialCadUiState = (): Omit<
   | "panCanvasViewport"
   | "zoomCanvasViewportAt"
   | "resetCanvasViewport"
-  | "setReferenceHelperPosition"
   | "setFoldTargetExpanded"
   | "setFoldTargetsExpanded"
   | "setGroupFold"
@@ -597,8 +565,6 @@ export const initialCadUiState = (): Omit<
   renameModuleSemanticPromptTarget: null,
   commandErrorMessage: null,
   commandErrorEvent: null,
-  pendingImageImport: null,
-  imageImportError: null,
   shortcutSettings: { version: 1, overrides: [] },
   shortcutSettingsLoading: false,
   shortcutSettingsError: null,
@@ -607,7 +573,6 @@ export const initialCadUiState = (): Omit<
   commandRibbonSettingsError: null,
   showCommandPalette: false,
   canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-  referenceHelperPosition: null,
 });
 
 const isFinitePositive = (value: number): boolean => Number.isFinite(value) && value > 0;
@@ -783,8 +748,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
           alreadyReportedByHost: options?.alreadyReportedByHost === true
         }
   }),
-  setPendingImageImport: (pendingImageImport) => set({ pendingImageImport }),
-  setImageImportError: (imageImportError) => set({ imageImportError }),
   setShortcutSettings: (shortcutSettings) => set({ shortcutSettings }),
   setShortcutSettingsLoading: (shortcutSettingsLoading) => set({ shortcutSettingsLoading }),
   setShortcutSettingsError: (shortcutSettingsError) => set({ shortcutSettingsError }),
@@ -811,13 +774,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
       return canvasViewport === state.canvasViewport ? {} : { canvasViewport };
     }),
   resetCanvasViewport: () => set({ canvasViewport: DEFAULT_CANVAS_VIEWPORT }),
-  setReferenceHelperPosition: (referenceHelperPosition) =>
-    set({
-      referenceHelperPosition: {
-        x: Math.round(referenceHelperPosition.x),
-        y: Math.round(referenceHelperPosition.y)
-      }
-    }),
   setFoldTargetExpanded: (target, expanded) =>
     set((state) => {
       const previous = state.groupFoldById.get(target.elementId) ?? {};

@@ -90,7 +90,6 @@ const legacyCreationRecipes = () =>
   });
 
 const nonElementCreationCommandIds = new Set([
-  "addImage",
   "addBezierIntermediatePoint",
   "deleteBezierIntermediatePoint"
 ]);
@@ -283,7 +282,6 @@ describe("creationRecipes", () => {
         expect(recipe, commandId).toEqual(fallbackCreationRecipe(entry.type));
       }
     }
-    expect(creationRecipeForLegacyCommand("addImage")).toBeNull();
     expect(creationRecipeForLegacyCommand("addGroup")).toBeNull();
     expect(creationRecipeForLegacyCommand("addConditionalGroup")).toBeNull();
     expect(creationRecipeForLegacyCommand("addForGroup")).toBeNull();

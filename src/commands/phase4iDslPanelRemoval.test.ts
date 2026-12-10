@@ -39,6 +39,30 @@ const retiredColorAccentStateKey = `showElementList${"ColorAccents"}` as const;
 const retiredColorAccentSetterKey = `setShowElementList${"ColorAccents"}` as const;
 const retiredColorAccentCommandIsNotInCommandId: Extract<CommandId, typeof retiredColorAccentCommandId> extends never ? true : false = true;
 
+describe("#2210 retired browser-only GUI", () => {
+  it("does not expose the old image picker command or mutate state on dispatch", () => {
+    const retiredId = "addImage";
+    expect(commands).not.toHaveProperty(retiredId);
+    expect(paletteCommandIds).not.toContain(retiredId);
+    expect(configurableShortcutBindings.map((binding) => binding.commandId)).not.toContain(retiredId);
+    const uiBefore = useCadUiStore.getState();
+    const documentBefore = useCadDocumentStore.getState();
+    expect(dispatchCommand(retiredId as never)).toBe(false);
+    expect(useCadUiStore.getState()).toBe(uiBefore);
+    expect(useCadDocumentStore.getState()).toBe(documentBefore);
+    for (const id of ["insertNumericExpressionSnippet", "startNumericReferenceInsertPick", "startMeasurementFunctionInsert"]) {
+      expect(commands).toHaveProperty(id);
+    }
+  });
+
+  it("does not keep state or setters for the unused dialogs", () => {
+    for (const key of ["pendingImageImport", "imageImportError", "referenceHelperPosition", "setPendingImageImport",
+      "setImageImportError", "setReferenceHelperPosition"]) {
+      expect(useCadUiStore.getState()).not.toHaveProperty(key);
+    }
+  });
+});
+
 describe("retired command enforcement", () => {
   it("removes retired commands from the registry, palette, and shortcut bindings", () => {
     expect(retiredIdsAreNotCommandIds).toBe(true);

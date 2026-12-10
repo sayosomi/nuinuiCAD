@@ -44,7 +44,7 @@ describe("#2161 shared command classification", () => {
     "Edit": "reverseSelectedPath moveSelectedElementUp moveSelectedElementDown moveElementToInsertionIndex renameSelectedElement groupSelectedElements wrapSelectedElementsInConditionalGroup addElseBranchToSelectedConditionalGroup deleteElseBranchFromSelectedConditionalGroup wrapSelectedElementsInForGroup toggleSelectedForGroupGenerated ungroupSelectedGroup indentSelectedElements outdentSelectedElements movePointElementByDelta moveBezierHandleByDelta cycleElementActivity setElementActivity setSelectedElementsVisible setSelectedElementsHidden setSelectedElementsDisabled",
     "Evaluation/presentation": "setEvaluationLimitIndex moveEvaluationDividerUp moveEvaluationDividerDown moveEvaluationDividerToSelectedElement moveEvaluationDividerToEnd toggleGroupExpanded",
     "Container creation": "addGroup addConditionalGroup addForGroup",
-    "Creation": "addFreePoint addText addOffsetPoint addPolarOffsetPoint addDivisionPoint addLineDivisionPoint addIntersectionPoint addLineTangentOffsetPoint addBezierBulgePoint addBezierExtremePoint addLine addPolyline addJoinedPath addAngleLengthLine addCommonTangentLine addArcLine addThreePointArcLine addCornerRadiusArcLine addEdge addExtendTrim addBezierCurve addOffsetLine addCopyLine addSymmetricCopyLine addMove addSymmetricMove addImage addSplitLine addMaterializedPoint addMaterializedLine addMaterializedPath addBezierIntermediatePoint deleteBezierIntermediatePoint",
+    "Creation": "addFreePoint addText addOffsetPoint addPolarOffsetPoint addDivisionPoint addLineDivisionPoint addIntersectionPoint addLineTangentOffsetPoint addBezierBulgePoint addBezierExtremePoint addLine addPolyline addJoinedPath addAngleLengthLine addCommonTangentLine addArcLine addThreePointArcLine addCornerRadiusArcLine addEdge addExtendTrim addBezierCurve addOffsetLine addCopyLine addSymmetricCopyLine addMove addSymmetricMove addSplitLine addMaterializedPoint addMaterializedLine addMaterializedPath addBezierIntermediatePoint deleteBezierIntermediatePoint",
     "Pick/measurement": "applyNumericExpressionReference insertNumericExpressionSnippet setMeasurementInsertMode startMeasurementFunctionInsert startMeasurementPointPick startMeasurementLinePick insertSelectedMeasurement startNumericReferencePick startNumericReferenceInsertPick setNumericReferencePickProperty applyPickedNumericReference finishPickMode applySelectedPickCandidate startPointPick startLineEndpointPairPick startEndpointPairPick startEndpointAndPointPick applyPickedPoint startLinePick startLineAndPointPick applyPickedLine finishLinePick finishPointPick cancelNumericReferencePick cancelPickMode selectNextPickCandidate selectPreviousPickCandidate selectNextPickOption selectPreviousPickOption cancelPointPick cancelLinePick",
     "Command line": "cancelCommandLineSession confirmCommandLineSession",
     "Source": "stepSourceValueForward stepSourceValueBackward startCanvasPickFromSourceSelection goToSourceDefinition",
@@ -53,8 +53,8 @@ describe("#2161 shared command classification", () => {
   };
   it("classifies every registered shared command exactly once", () => {
     const classified = Object.values(inventory).flatMap(ids => ids.split(" "));
-    expect(classified).toHaveLength(131);
-    expect(new Set(classified).size).toBe(131);
+    expect(classified).toHaveLength(130);
+    expect(new Set(classified).size).toBe(130);
     expect(Object.keys(commands).sort()).toEqual(classified.sort());
   });
 });

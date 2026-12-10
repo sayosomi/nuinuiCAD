@@ -68,3 +68,24 @@ describe("retired Canvas delete/duplicate shortcut settings", () => {
     assertRetired(await loadShortcutSettings());
   });
 });
+
+describe("retired browser image picker shortcut settings", () => {
+  afterEach(() => window.localStorage.removeItem(key));
+
+  it("#2210 preserves the old ID and chords as unresolved without altering active or unknown overrides", async () => {
+    const oldImage = { bindingId: "normal.addImage", chords: [{ ...chord("i"), shift: true }] };
+    const live = { bindingId: "normal.addGroup", chords: [chord("b")] };
+    const unknown = { bindingId: "normal.previousCustomEntry", chords: [chord("y")] };
+    const raw = { version: 1, overrides: [oldImage, live], unresolvedOverrides: [unknown] };
+    const assertSettings = (settings: ReturnType<typeof normalizeShortcutSettings>) => {
+      expect(settings.overrides).toEqual([live]);
+      expect(settings.unresolvedOverrides?.map(({ bindingId, chords }) => ({ bindingId, chords }))).toEqual([unknown, oldImage]);
+    };
+    assertSettings(normalizeShortcutSettings(raw));
+    window.localStorage.setItem(key, JSON.stringify(raw));
+    const loaded = await loadShortcutSettings();
+    assertSettings(loaded);
+    await saveShortcutSettings(loaded);
+    assertSettings(await loadShortcutSettings());
+  });
+});

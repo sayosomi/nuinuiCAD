@@ -11,6 +11,12 @@ describe("default shortcut bindings", () => {
     }
   });
 
+  it("does not return the retired browser image picker through any shortcut inventory", () => {
+    expect(bindingFor("normal.addImage")).toBeUndefined();
+    expect(shortcutBindings.map(binding => binding.commandId)).not.toContain("addImage");
+    expect(configurableShortcutBindings.map(binding => binding.commandId)).not.toContain("addImage");
+  });
+
   it("keeps parent-group selection configurable with no default chord", () => {
     const binding = bindingFor("normal.selectParentGroup");
 

@@ -286,6 +286,11 @@ describe("VS Code extension manifest command contributions", () => {
     expect(contributions).toContain("duplicateAsSnapshot");
   });
 
+  it("does not contribute the retired browser image picker to any native surface", async () => {
+    const manifest = await readManifest();
+    expect(JSON.stringify(manifest.contributes)).not.toContain("addImage");
+  });
+
   it("does not contribute retired Inspector commands to any native surface", async () => {
     const manifest = await readManifest();
     const contributions = JSON.stringify(manifest.contributes);
