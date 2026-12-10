@@ -378,6 +378,52 @@ export const recordScalarMatchArmFor = (
  * owned by a particular field. Whole-record leaves deliberately use the
  * existing record-property adapter with the authored leaf span; the dotted
  * name exists only inside the compiler and cannot become a source occurrence. */
+/** Project the actual preceding argument of this constructor, not a field
+ * binding computed across the complete record value or another branch. */
+const recordConstructorScalarAst = (
+  fields: readonly RecordConstructorFieldSemantic[],
+  field: RecordConstructorFieldSemantic
+): ScalarExpressionAst | null => {
+  const parse = (slot: RecordConstructorFieldSemantic, allowLocalArgumentReference: boolean) => parseScalarExpression(
+    `${" ".repeat(slot.valueSpan.start)}${slot.value}`, slot.valueSpan, { allowLocalArgumentReference }
+  ).ast;
+  const authored = (slot: RecordConstructorFieldSemantic) =>
+    !slot.defaultOrigin && slot.labelSpan.end <= slot.valueSpan.start;
+  if (!authored(field) || !field.value.includes(".")) return parse(field, false);
+  const prior = new Map<string, ScalarExpressionAst>();
+  const expand = (node: ScalarExpressionAst): ScalarExpressionAst => {
+    switch (node.kind) {
+      case "reference": {
+        const earlier = node.localArgumentDotSpan ? prior.get(node.name) : undefined;
+        return earlier ? { kind: "group", span: node.span, expression: earlier, inheritedRecordArgument: true } : node;
+      }
+      case "unary": return { ...node, operand: expand(node.operand) };
+      case "binary": return { ...node, left: expand(node.left), right: expand(node.right) };
+      case "group": return { ...node, expression: expand(node.expression) };
+      case "valueIf": return { ...node, condition: expand(node.condition), thenBranch: expand(node.thenBranch),
+        elseBranch: node.elseBranch ? expand(node.elseBranch) : null };
+      case "valueMatch": return { ...node, scrutinee: expand(node.scrutinee),
+        arms: node.arms.map(arm => ({ ...arm, expression: expand(arm.expression) })) };
+      case "collectionIndex": return { ...node, index: expand(node.index) };
+      case "geometryProperty": return node.occurrenceIndex ? { ...node, occurrenceIndex: expand(node.occurrenceIndex) } : node;
+      // A call owns its own arguments. Only the named-builtin compiler
+      // may resolve a local reference under a scalar call's arguments.
+      default: return node;
+    }
+  };
+  for (const slot of fields.filter(authored).sort((a, b) => a.labelSpan.start - b.labelSpan.start)) {
+    if (slot === field) {
+      const own = parse(slot, true);
+      return own ? expand(own) : null;
+    }
+    if (slot.expectedType.kind === "number") {
+      const parsed = parse(slot, true);
+      if (parsed) prior.set(slot.fieldName, expand(parsed));
+    }
+  }
+  return null;
+};
+
 const projectRecordFieldExpression = (
   expression: RecordValueExpressionSemantic,
   field: { fieldIndex: number; name: string },
@@ -387,10 +433,7 @@ const projectRecordFieldExpression = (
     const constructorField = expression.constructor.fields.find((candidate) => candidate.field.fieldIndex === field.fieldIndex);
     if (!constructorField) return null;
     if (constructorField.value === "none") return { kind: "noneLiteral", span: constructorField.valueSpan };
-    return parseScalarExpression(
-      `${" ".repeat(constructorField.valueSpan.start)}${constructorField.value}`,
-      constructorField.valueSpan
-    ).ast;
+    return recordConstructorScalarAst(expression.constructor.fields, constructorField);
   }
   if (expression.kind === "reference") return syntheticRecordField(expression.reference, field.name);
   if (expression.kind === "collectionIndex") {
@@ -513,7 +556,11 @@ export const planRecordScalarLowering = ({
         if (!current.defaultOrigin) current = { ...current, defaultOrigin: origin };
         inheritedDefaultOrigin = origin;
       }
-      if (index === path.length - 1) return { field: current, path };
+      if (index === path.length - 1) {
+        const authored = fields.find(candidate => candidate.field.fieldIndex === wanted.fieldIndex);
+        const ast = !current.defaultOrigin && authored?.value.includes(".") ? recordConstructorScalarAst(fields, authored) : null;
+        return { field: current, path, ...(ast ? { ast } : {}) };
+      }
       if (current.value === "none") return { field: current, path, ast: { kind: "noneLiteral", span: current.valueSpan } };
       const recordType = dslRequiredValueTypeOf(current.expectedType);
       const definition = isDslRecordValueType(recordType)

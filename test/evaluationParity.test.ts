@@ -379,6 +379,26 @@ instance sample = Sample(${args})
     }
   }, 30000);
 
+  it("evaluates record-local arguments within their own constructor branch (#1678)", async () => {
+    for (const [condition, x, y] of [[true, 120, 60], [false, 40, 20]] as const) {
+      const fixture = fixtureFromSource(`nui 1
+record Dimensions(width: number, height: number)
+const L: number = 120
+const Size: Dimensions = if (${condition}) { Dimensions(width: L, height: .width * 0.5) } else { Dimensions(width: 40, height: .width * 0.5) }
+point Probe = coordinate(x: Size.width, y: Size.height)
+`);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors).toEqual([]);
+        expect([...result.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x, y });
+      }
+    }
+  }, 30000);
+
   it("#1705 gives the formal Rust oracle for three Bezier handle positions", async () => {
     const samples = [
       [25, 0, "100"], [35, 10, "100.569"], [45, 20, "102.067"], [55, 30, "104.383"]

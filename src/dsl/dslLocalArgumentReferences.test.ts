@@ -516,3 +516,58 @@ describe("#1678 builtin-local inputs are not outer geometry references", () => {
     expect(points.at(-1)?.x).toBeCloseTo(2 * Math.asin(0.05) * 180 / Math.PI, 9);
   });
 });
+
+describe("#1678 Module-local record constructor", () => {
+  it.each([
+    ["width: 120, height: .width * 0.5", 120, 60],
+    ["height: 40, width: .height * 2", 80, 40]
+  ])("evaluates the constructor in authored order: %s", (args, x, y) => {
+    const result = compile(`record Dimensions(width: number, height: number)
+module M() {
+  const Size: Dimensions = Dimensions(${args})
+  export point Probe = coordinate(x: Size.width, y: Size.height)
+}
+instance Use = M()`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluation = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    expect([...evaluation.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x, y });
+  });
+});
+
+describe("#1678 root record fields preserve constructor branch scope", () => {
+  it.each([
+    ["Dimensions(width: L, height: .width * 0.5)", 120, 60],
+    ["Dimensions(height: 40, width: .height * 2)", 80, 40],
+    ["if (true) { Dimensions(width: L, height: .width * 0.5) } else { Dimensions(width: 40, height: .width * 0.5) }", 120, 60],
+    ["if (false) { Dimensions(width: L, height: .width * 0.5) } else { Dimensions(width: 40, height: .width * 0.5) }", 40, 20]
+  ])("preserves value in %s", (value, x, y) => {
+    const result = compile(`record Dimensions(width: number, height: number)
+const L: number = 120
+const Size: Dimensions = ${value}
+point Probe = coordinate(x: Size.width, y: Size.height)`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluation = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    expect([...evaluation.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x, y });
+  });
+});
+
+describe("#1678 record-local argument rejection", () => {
+  it.each([
+    "Dimensions(width: .width, height: 30)",
+    "Dimensions(height: .width, width: 100)",
+    "Dimensions(height: .width)",
+    "Dimensions(width: 50, height: abs(.width))",
+    "if (true) { Dimensions(width: 100, height: .width) } else { Dimensions(height: .width) }"
+  ])("rejects unavailable numeric sources in %s", value => {
+    expect(compile(`record Dimensions(width: number = 20, height: number)
+const Size: Dimensions = ${value}`).status).toBe("fatal");
+  });
+});

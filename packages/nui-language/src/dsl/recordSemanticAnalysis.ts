@@ -11,6 +11,7 @@ import { dslValueTypeWithRecordIdentity, isDslRecordValueType, isDslGeometryValu
 import type { DslValueType } from "./dslValueTypes";
 import { dslCoalesceResultType, dslRequiredValueTypeOf, isDslArrayValueType, isDslOptionalValueType, nominalRecordTypeOfDslValueType } from "./dslValueTypes";
 import { parseScalarExpression } from "../scalars/expressionParser";
+import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
 import { parseGeometryArrayExpression, type GeometryArrayExpression } from "./geometryArrayExpression";
 import { encodeIdentityTuple } from "../document/identityTuple";
 
@@ -348,6 +349,47 @@ const omittedRecordConstructorField = (
   }];
 };
 
+const recordConstructorLocalArgumentIssues = (
+  fields: readonly RecordConstructorFieldSemantic[],
+  args: ReturnType<typeof scanCallArgs>["args"]
+): RecordConstructorParseIssue[] => {
+  const issues: RecordConstructorParseIssue[] = [];
+  // Check the written scope even if a different field forces the record
+  // through deferred default/branch lowering rather than the root AST path.
+  const duplicateNames = new Set<string>();
+  const seenNames = new Set<string>();
+  for (const arg of args) {
+    if (arg.key === null) continue;
+    if (seenNames.has(arg.key)) duplicateNames.add(arg.key);
+    seenNames.add(arg.key);
+  }
+  const earlierNumbers = new Set<string>();
+  for (const field of fields) {
+    if (field.value.includes(".") && scalarExpressionTypeOfDslValueType(field.expectedType)) {
+      const parsed = parseScalarExpression(field.value, { start: 0, end: field.value.length },
+        { allowLocalArgumentReference: true });
+      const report = (code: string, span: DslSpan, message: string) => issues.push({
+        code, message, span: { start: field.valueSpan.start + span.start, end: field.valueSpan.start + span.end }
+      });
+      if (parsed.ast) {
+        for (const ref of collectScalarExpressionReferences(parsed.ast, { includeCallLocalArguments: true })) {
+          if (ref.callLocalArgument && !ref.nestedCallLocalArgument && !earlierNumbers.has(ref.name)) {
+            report("local-argument-unavailable", ref.span, `同じ呼び出し内で先に記述された数値引数「${ref.name}」を指定してください。`);
+          }
+        }
+      } else {
+        for (const diagnostic of parsed.diagnostics) {
+          if (diagnostic.code === "local-argument-nested-call") report(diagnostic.code, diagnostic.span, diagnostic.message);
+        }
+      }
+    }
+    if (field.expectedType.kind === "number" && !duplicateNames.has(field.fieldName)) {
+      earlierNumbers.add(field.fieldName);
+    }
+  }
+  return issues;
+};
+
 export const parseRecordConstructorFields = ({
   initializer,
   initializerSpan,
@@ -430,6 +472,7 @@ export const parseRecordConstructorFields = ({
       expectedType: field.type
     });
   }
+  issues.push(...recordConstructorLocalArgumentIssues(fields, scanned.args));
   for (const field of definition.fields) {
     if (!firstLabel.has(field.name)) {
       if (field.defaultInitializer || isDslOptionalValueType(field.type)) continue;
@@ -661,6 +704,9 @@ const analyzeRecordValueLeaf = ({
       valueSpan,
       expectedType: field.type
     });
+  }
+  for (const issue of recordConstructorLocalArgumentIssues(fields, scanned.args)) {
+    diagnostics.push(diagnostic(statement, issue.span, issue.code, issue.message));
   }
   if (targetDefinition) {
     for (const field of targetDefinition.fields) {

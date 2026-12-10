@@ -5522,24 +5522,38 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     fields: readonly RecordConstructorFieldSemantic[],
     localBindings: readonly CollectionControlFlowBinding[] = []
   ): ModuleRecordConstructorFieldSemantic[] {
-    return fields.map((field) => {
+    const earlier = new Map<string, ModuleScalarExpressionSemantic>();
+    const resolved = new Map<RecordConstructorFieldSemantic, ModuleRecordConstructorFieldSemantic>();
+    // The record model projects fields in definition order. Evaluate the
+    // supplied expressions once in physical order before that projection.
+    const authored = (field: RecordConstructorFieldSemantic) =>
+      !field.defaultOrigin && field.labelSpan.end <= field.valueSpan.start;
+    const ordered = [...fields].sort((left, right) =>
+      Number(authored(right)) - Number(authored(left)) || left.labelSpan.start - right.labelSpan.start);
+    for (const field of ordered) {
       const origin = field.defaultOrigin;
       const selectedDefault = origin ? recordDefaultFor(origin) : undefined;
       if (origin && !selectedDefault) {
         addLocal(statementIndex, issue("record-default-definition-unavailable", statements[statementIndex]?.nameSpan ?? { start: 0, end: 0 },
           "record field default の定義元を現在のスコープで取得できません。"));
-        return { ...field, expression: null, valueExpression: null };
+        resolved.set(field, { ...field, expression: null, valueExpression: null });
+        continue;
       }
       const valueExpression = origin
         ? selectedDefault!.value
-        : analyzeRecordFieldValue(statementIndex, ownerIndex, field.expectedType, field.value, field.valueSpan, localBindings);
-      return {
+        : analyzeRecordFieldValue(statementIndex, ownerIndex, field.expectedType, field.value, field.valueSpan, localBindings, authored(field) ? earlier : undefined);
+      const value: ModuleRecordConstructorFieldSemantic = {
         ...field,
         ...(origin && selectedDefault?.documentId ? { defaultOrigin: { ...origin, documentId: selectedDefault.documentId } } : {}),
         expression: valueExpression?.kind === "scalar" ? valueExpression.expression : null,
         valueExpression
       };
-    });
+      resolved.set(field, value);
+      if (authored(field) && field.expectedType.kind === "number" && value.expression?.type?.kind === "number") {
+        earlier.set(field.fieldName, value.expression);
+      }
+    }
+    return fields.map(field => resolved.get(field)!);
   }
 
   const recordReferenceSemantic = (
@@ -5917,7 +5931,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expectedType: import("./dslValueTypes").DslValueType,
     rawValue: string,
     valueSpan: DslSpan,
-    localBindings: readonly CollectionControlFlowBinding[] = []
+    localBindings: readonly CollectionControlFlowBinding[] = [],
+    earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>
   ): ModuleRecordFieldValueExpressionSemantic | null {
     const scalarType = scalarExpressionTypeOfDslValueType(expectedType);
     const requiredExpectedType = dslRequiredValueTypeOf(expectedType) ?? expectedType;
@@ -5954,7 +5969,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
             }
           ),
-          undefined
+          undefined,
+          earlierCallArguments
         );
       suppressLocalDiagnostics = previousSuppressLocalDiagnostics;
       return expression ? { kind: "scalar", expression } : null;

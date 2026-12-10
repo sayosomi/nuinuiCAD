@@ -732,6 +732,12 @@ const checkNode = (
     }
 
     case "group": {
+      if (node.inheritedRecordArgument) {
+        const expression = checkNode(node.expression, NUMBER_TYPE, state);
+        const valid = checkOperandType(state, expression, NUMBER_TYPE);
+        return { kind: "group", span: node.span, expression, type: valid ? NUMBER_TYPE : null,
+          [inheritedCallLocalArgument]: true } satisfies TypedScalarGroupExpressionNode;
+      }
       const expression = checkNode(node.expression, expectedType, state);
       return { kind: "group", span: node.span, expression, type: expression.type };
     }

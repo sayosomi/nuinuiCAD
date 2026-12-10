@@ -148,6 +148,8 @@ export interface ScalarBinaryExpressionNode {
 /** `span` includes both parenthesis characters. */
 export interface ScalarGroupExpressionNode {
   readonly kind: "group";
+  /** Compile-only projection of an earlier numeric slot in this record constructor. */
+  readonly inheritedRecordArgument?: true;
   readonly span: ScalarSpan;
   readonly expression: ScalarExpressionAst;
 }
