@@ -7651,7 +7651,22 @@ export module Helper(x: number) {
             expect.soft(edited).toBe(candidate);
           }
         }
-        if (mode === "instance") expect(sessionFor).not.toHaveBeenCalled();
+        if (mode === "instance") {
+          const line = source.split("\n").findIndex(row => row.startsWith("const S:")) + 1;
+          expect(line).toBeGreaterThan(0);
+          const position = normalizedPositionAt(source, origins[0]! + 1);
+          for (const [locale, expected] of [
+            ["en", `Rename rejected: 'S' already exists in this scope on line ${line}. Choose a different name.`],
+            ["ja", `名前を変更できませんでした。'S' はこのスコープの ${line} 行目にすでに存在します。別の名前を指定してください。`]
+          ] as const) {
+            const collisionProvider = createNuiRenameProvider(sessionFor, () => locale);
+            await expect.soft(collisionProvider.provideRenameEdits!(editorDocument, position, "S", undefined as never))
+              .rejects.toThrow(new Error(expected));
+          }
+          expect(root.getText()).toBe(source);
+          expect(mocks.files.get(libraryPath)).toEqual(encoder.encode(librarySource));
+          expect(sessionFor).not.toHaveBeenCalled();
+        }
       } finally {
         host.dispose();
       }

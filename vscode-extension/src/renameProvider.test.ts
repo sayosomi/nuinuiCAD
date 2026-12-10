@@ -596,6 +596,30 @@ describe("VS Code native nui rename provider", () => {
     expect(prepared).toMatchObject({ placeholder: "Current" });
   });
 
+  it.each([
+    ["en", 3, "Rename rejected: 'S' already exists in this scope on line 3. Choose a different name."],
+    ["en", undefined, "Rename rejected: 'S' already exists in this scope. Choose a different name."],
+    ["ja", 3, "名前を変更できませんでした。'S' はこのスコープの 3 行目にすでに存在します。別の名前を指定してください。"],
+    ["ja", undefined, "名前を変更できませんでした。'S' はこのスコープですでに存在します。別の名前を指定してください。"]
+  ] as const)("#2275 formats the exact rejection in %s (line %s)", (locale, line, expected) => {
+    expect(renameRejectionMessage({
+      reason: "same-scope-collision", conflictingName: "S", ...(line === undefined ? {} : { conflictingLine: line })
+    }, locale)).toBe(expected);
+  });
+
+  it.each([
+    ["en", "Rename rejected: 'S' already exists in this scope on line 3. Choose a different name."],
+    ["ja", "名前を変更できませんでした。'S' はこのスコープの 3 行目にすでに存在します。別の名前を指定してください。"]
+  ] as const)("#2275 real single-document Rename rejects collisions in %s", (locale, expected) => {
+    const source = "nui 1\nrecord seamSize(wide: number = 7)\nconst S: seamSize = seamSize()";
+    const document = documentFor(source);
+    const session = createLanguageAnalysisSession(source);
+    const provider = createNuiRenameProvider(() => session, () => locale);
+    expect(() => editsAt(provider, document, positionAtText(document, source, "seamSize", 1), "S"))
+      .toThrow(new Error(expected));
+    expect(document.getText()).toBe(source);
+  });
+
   it("explains semantic rename rejections and fails closed for unavailable renames", () => {
     const valid = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     const fatalDocument = documentFor("nui 1\npoint A = coordinate(x: 0, y: ");
@@ -620,7 +644,7 @@ describe("VS Code native nui rename provider", () => {
       collisionDocument,
       positionAtText(collisionDocument, collisionSource, "= width", "= ".length),
       "result"
-    )).toThrow("'result' already exists in this scope on line 3.");
+    )).toThrow(new Error("Rename rejected: 'result' already exists in this scope on line 3. Choose a different name."));
     expect(() => editsAt(
       collisionProvider,
       collisionDocument,
@@ -657,7 +681,7 @@ describe("VS Code native nui rename provider", () => {
       moduleCollisionDocument,
       positionAtText(moduleCollisionDocument, moduleCollisionSource, "width: number"),
       "length"
-    )).toThrow("'length' already exists in this scope on line 2.");
+    )).toThrow(new Error("Rename rejected: 'length' already exists in this scope on line 2. Choose a different name."));
 
     const elementCollisionSource = [
       "nui 1",
@@ -670,23 +694,23 @@ describe("VS Code native nui rename provider", () => {
       elementCollisionDocument,
       positionAtText(elementCollisionDocument, elementCollisionSource, "A ="),
       "B"
-    )).toThrow("'B' already exists in this scope on line 3.");
+    )).toThrow(new Error("Rename rejected: 'B' already exists in this scope on line 3. Choose a different name."));
 
     expect(renameRejectionMessage({
       reason: "same-scope-collision",
       conflictingName: "result"
-    })).toBe("'result' already exists in this scope.");
+    })).toBe("Rename rejected: 'result' already exists in this scope. Choose a different name.");
 
     expect(renameRejectionMessage({
       reason: "same-scope-collision",
       conflictingName: "result"
-    }, "ja-JP")).toBe("'result' はこのスコープですでに存在します。");
+    }, "ja-JP")).toBe("名前を変更できませんでした。'result' はこのスコープですでに存在します。別の名前を指定してください。");
 
     expect(renameRejectionMessage({
       reason: "same-scope-collision",
       conflictingName: "result",
       conflictingLine: 3
-    }, "ja-JP")).toBe("'result' はこのスコープの 3 行目にすでに存在します。");
+    }, "ja-JP")).toBe("名前を変更できませんでした。'result' はこのスコープの 3 行目にすでに存在します。別の名前を指定してください。");
 
     const iterationSource = [
       "nui 1",

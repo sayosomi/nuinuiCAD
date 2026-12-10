@@ -75,6 +75,22 @@ describe("VS Code multi-document provider adapters", () => {
     expect(unusedSessionFor).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["en", "Rename rejected: 'S' already exists in this scope on line 6. Choose a different name."],
+    ["ja", "名前を変更できませんでした。'S' はこのスコープの 6 行目にすでに存在します。別の名前を指定してください。"]
+  ] as const)("#2275 relays handled graph Rename rejection in %s without fallback", async (locale, expected) => {
+    const host = hostFor();
+    host.provideRenameEdits.mockResolvedValue({
+      handled: true,
+      rejection: { reason: "same-scope-collision", conflictingName: "S", conflictingLine: 6 }
+    });
+    mocks.host = host;
+    const provider = createNuiRenameProvider(unusedSessionFor as never, () => locale);
+    await expect(provider.provideRenameEdits(document, position, "S", undefined as never)).rejects.toThrow(new Error(expected));
+    expect(host.provideRenameEdits).toHaveBeenCalledExactlyOnceWith(document, position, "S");
+    expect(unusedSessionFor).not.toHaveBeenCalled();
+  });
+
   it("uses handled multi-document prepare and edit results for Rename", async () => {
     const host = hostFor();
     const prepared = { range: { marker: "range" }, placeholder: "Pocket" } as unknown as {
