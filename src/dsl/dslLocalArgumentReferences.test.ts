@@ -480,3 +480,17 @@ describe("#1678 named-only builtin argument scope", () => {
     expect(compile(`const Angle: number = ${expression}`).status).toBe("fatal");
   });
 });
+
+describe("#1678 Module instance argument scope", () => {
+  const declaration = (expression: string) => `module Sample(width: number, height: number) {
+  export point P = coordinate(x: width, y: height)
+}
+instance sample = Sample(${expression})`;
+  it.each(["width: 100, height: .width * 0.5", "height: 50, width: .height * 2"])("accepts authored order: %s", expression => {
+    const result = compile(declaration(expression));
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+  });
+  it.each(["width: .width, height: 50", "height: .width, width: 100", "width: 100, height: abs(.width)", "width: 100, height: .width, width: 200"])("rejects earlier-argument misuse: %s", expression => {
+    expect(compile(declaration(expression)).status).toBe("fatal");
+  });
+});

@@ -7440,10 +7440,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const calleeParameters = calleeState?.parameters ?? externalTarget?.parameters ?? [];
       const argumentIndexes = new Map<string, number>();
       if (calleeState || externalTarget) {
+        const duplicateArgumentNames = new Set<string>();
         for (const [argumentIndex, argument] of statement.arguments.entries()) {
           if (argument.label === null) continue;
           const previousIndex = argumentIndexes.get(argument.label);
           if (previousIndex !== undefined) {
+            duplicateArgumentNames.add(argument.label);
             const previous = statement.arguments[previousIndex];
             addLocal(statementIndex, issue("module-duplicate-argument", argument.labelSpan ?? argument.valueSpan, `argument「${argument.label}」が重複しています。`, {
               relatedSources: relatedAt(statementIndex, previous.labelSpan ?? previous.valueSpan, "First argument with this name", { key: "diagnostic.related.first-argument" }),
@@ -7465,11 +7467,52 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             }));
           }
         }
+        const earlierCallArguments = new Map<string, ModuleScalarExpressionSemantic>();
+        const scalarByParameter = new Map<string, ModuleScalarExpressionSemantic | null>();
+        const parameterByName = new Map(calleeParameters.map(parameter => [parameter.name, parameter]));
+        for (const [argumentIndex, argument] of statement.arguments.entries()) {
+          const name = argument.label;
+          if (name === null || argumentIndexes.get(name) !== argumentIndex) continue;
+          const parameter = parameterByName.get(name);
+          if (!parameter || !scalarExpressionTypeOfDslValueType(parameter.valueType) || argument.value.trim() === "none") continue;
+          const parameterTypeRelated = calleeState ? relatedForParameter(calleeState, parameter.parameterIndex, true) : [];
+          const expression = analyzeExpression(
+            statementIndex,
+            ownerIndex,
+            argument.value,
+            argument.valueSpan,
+            scalarExpressionTypeOfDslValueType(parameter.valueType),
+            (reference) => ownerIndex === null
+              ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
+              : resolveBodyScalar(statementIndex, ownerIndex, reference),
+            undefined,
+            (reference) => resolveGeometryProperty(statementIndex, ownerIndex, reference),
+            (reference) => resolveGeometry(
+              statementIndex,
+              ownerIndex,
+              reference.name,
+              reference.span,
+              reference.expectedGeometryType,
+              {
+                expectedInterfaceType: reference.expectedGeometryType,
+                role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference",
+                expectedValueType: parameter.valueType ?? undefined
+              }
+            ),
+            parameterTypeRelated,
+            earlierCallArguments
+          );
+          scalarByParameter.set(name, expression);
+          if (expression?.type?.kind === "number" && parameter.valueType?.kind === "number" &&
+              !duplicateArgumentNames.has(name) && argument.labelSpan &&
+              argument.labelSpan.end <= argument.valueSpan.start) {
+            earlierCallArguments.set(name, expression);
+          }
+        }
         for (const parameter of calleeParameters) {
           const argumentIndex = argumentIndexes.get(parameter.name);
           const argument = argumentIndex === undefined ? undefined : statement.arguments[argumentIndex];
           const parameterRelated = calleeState ? relatedForParameter(calleeState, parameter.parameterIndex) : [];
-          const parameterTypeRelated = calleeState ? relatedForParameter(calleeState, parameter.parameterIndex, true) : [];
           if (!argument) {
             if (parameter.required) addLocal(statementIndex, issue("module-missing-argument", statement.moduleNameSpan ?? statement.keywordSpan, `required argument「${parameter.name}」がありません。`, { relatedSources: parameterRelated, presentation: { key: "diagnostic.module-missing-argument", parameters: { parameter: parameter.name } } }));
             const state = parameter.defaultValue !== null ? "defaulted" : "omitted";
@@ -7539,31 +7582,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               }
             }
           } else if (parameterScalarType) {
-            const expression = analyzeExpression(
-              statementIndex,
-              ownerIndex,
-              argument.value,
-              argument.valueSpan,
-              scalarExpressionTypeOfDslValueType(parameter.valueType),
-              (reference) => ownerIndex === null
-                ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
-                : resolveBodyScalar(statementIndex, ownerIndex, reference),
-              undefined,
-              (reference) => resolveGeometryProperty(statementIndex, ownerIndex, reference),
-              (reference) => resolveGeometry(
-                statementIndex,
-                ownerIndex,
-                reference.name,
-                reference.span,
-                reference.expectedGeometryType,
-                {
-                  expectedInterfaceType: reference.expectedGeometryType,
-                  role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference",
-                  expectedValueType: parameter.valueType ?? undefined
-                }
-              ),
-              parameterTypeRelated
-            );
+            const expression = scalarByParameter.get(parameter.name);
             value = expression ? { kind: "scalar", expression } : null;
           } else if (parameter.recordTypeIdentity) {
             const reference = recordReferenceSemantic(

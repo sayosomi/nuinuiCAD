@@ -354,6 +354,31 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+  it("evaluates supplied Module argument references in TS and persistent Rust (#1678)", async () => {
+    for (const [width, args, expected] of [
+      [100, "width: Input, height: .width * 0.5", { x: 100, y: 50 }],
+      [120, "width: Input, height: .width * 0.5", { x: 120, y: 60 }],
+      [100, "height: 50, width: .height * 2", { x: 100, y: 50 }]
+    ] as const) {
+      const fixture = fixtureFromSource(`nui 1
+const Input: number = ${width}
+module Sample(width: number, height: number) {
+  export point Probe = coordinate(x: width, y: height)
+}
+instance sample = Sample(${args})
+`);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors).toEqual([]);
+        expect([...result.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject(expected);
+      }
+    }
+  }, 30000);
+
   it("#1705 gives the formal Rust oracle for three Bezier handle positions", async () => {
     const samples = [
       [25, 0, "100"], [35, 10, "100.569"], [45, 20, "102.067"], [55, 30, "104.383"]
