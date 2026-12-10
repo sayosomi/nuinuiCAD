@@ -17,7 +17,7 @@ const snapshot: NativeReleaseDiagnosticSnapshot = {
     target: { identity: "target-1", tagName: "DIV", id: "canvas" }, start: { x: 1, y: 2 }, end: { x: 3, y: 4 },
     initialDocument: { rootUri: "file:///fixture/root.nui", documentVersion: 1 }, elementId: "point", operationId: null
   },
-  pointerDispatches: [], canvasObservations: [], pipeline: emptyNativeReleasePipelineDiagnostic()
+  pointerDispatches: [], canvasObservations: [], sourcePredicate: null, pipeline: emptyNativeReleasePipelineDiagnostic()
 };
 
 const testDriver = (

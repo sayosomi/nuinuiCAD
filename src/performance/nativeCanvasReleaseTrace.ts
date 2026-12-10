@@ -73,6 +73,41 @@ export type NativeReleaseDiagnosticIdentity = {
   elementId: ElementId;
   operationId: number | null;
 };
+export type NativeReleaseNumericArgumentDiagnostic = {
+  raw: string;
+  numericValue: number | null;
+  valid: boolean;
+};
+export type NativeReleaseNumericArgumentPair = readonly [
+  NativeReleaseNumericArgumentDiagnostic | null,
+  NativeReleaseNumericArgumentDiagnostic | null
+];
+export type NativeReleaseSourcePredicateRejectionCondition =
+  | "original-and-candidate-regex-mismatch"
+  | "original-regex-mismatch"
+  | "candidate-regex-mismatch"
+  | "candidate-unchanged"
+  | "invalid-numeric-argument"
+  | "masked-source-mismatch"
+  | "predicate-analysis-mismatch";
+export type NativeReleaseSourcePredicateDiagnostic = {
+  originalSource: string;
+  candidateSource: string;
+  originalRegexMatched: boolean;
+  candidateRegexMatched: boolean;
+  numericArguments: {
+    original: NativeReleaseNumericArgumentPair;
+    candidate: NativeReleaseNumericArgumentPair;
+  };
+  numericValidationPerformed: boolean;
+  numericValidationFailed: boolean;
+  candidateUnchanged: boolean;
+  originalMaskedSource: string;
+  candidateMaskedSource: string;
+  maskedSourcesEqual: boolean;
+  predicateAccepted: boolean;
+  predicateRejectionCondition: NativeReleaseSourcePredicateRejectionCondition | null;
+};
 export type NativeReleasePipelineDiagnostic = {
   commitPost: NativeReleaseDiagnosticStage;
   nativeSource: NativeReleaseDiagnosticStage;
@@ -96,6 +131,7 @@ export type NativeReleaseDiagnosticSnapshot = {
   identity: NativeReleaseDiagnosticIdentity;
   pointerDispatches: readonly NativeReleasePointerDispatch[];
   canvasObservations: readonly NativeReleaseCanvasPointerObservation[];
+  sourcePredicate: NativeReleaseSourcePredicateDiagnostic | null;
   pipeline: NativeReleasePipelineDiagnostic;
 };
 

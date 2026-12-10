@@ -7,10 +7,13 @@ import type {
   NativeReleaseDocument,
   NativeReleaseEvaluationIdentity,
   NativeReleaseGraphIdentity,
+  NativeReleaseSourcePredicateDiagnostic,
   NativeReleasePipelineDiagnostic,
   NativeReleasePointerDispatch
 } from "./nativeCanvasReleaseTrace";
 import { emptyNativeReleasePipelineDiagnostic, NativeCanvasReleaseTrace } from "./nativeCanvasReleaseTrace";
+import type { NativeReleaseScenario } from "./nativeCanvasReleaseResult";
+import { diagnoseNativeReleaseSourceChange } from "./nativeCanvasReleaseGeometry";
 
 type ReleaseCaptureCommit = { runId: string; purpose: "release" };
 
@@ -31,6 +34,25 @@ const clonePipeline = (pipeline: NativeReleasePipelineDiagnostic): NativeRelease
   };
 };
 
+const cloneSourcePredicate = (
+  diagnostic: NativeReleaseSourcePredicateDiagnostic | null
+): NativeReleaseSourcePredicateDiagnostic | null => diagnostic ? {
+  ...diagnostic,
+  numericArguments: {
+    original: [
+      diagnostic.numericArguments.original[0] ? { ...diagnostic.numericArguments.original[0] } : null,
+      diagnostic.numericArguments.original[1] ? { ...diagnostic.numericArguments.original[1] } : null
+    ],
+    candidate: [
+      diagnostic.numericArguments.candidate[0] ? { ...diagnostic.numericArguments.candidate[0] } : null,
+      diagnostic.numericArguments.candidate[1] ? { ...diagnostic.numericArguments.candidate[1] } : null
+    ]
+  }
+} : null;
+
+const isNativeReleaseScenario = (scenario: string): scenario is NativeReleaseScenario =>
+  scenario === "coordinate" || scenario === "offset" || scenario === "bezier";
+
 /** Owns only capture state. It does not grant Host document or graph authority. */
 export class NativeCanvasReleaseWebview {
   private source: (NativeReleaseDocument & { text: string }) | null = null;
@@ -41,12 +63,14 @@ export class NativeCanvasReleaseWebview {
     identity: NativeReleaseDiagnosticIdentity;
     pointerDispatches: NativeReleasePointerDispatch[];
     canvasObservations: NativeReleaseCanvasPointerObservation[];
+    sourcePredicate: NativeReleaseSourcePredicateDiagnostic | null;
     closedPipeline: NativeReleasePipelineDiagnostic | null;
     terminalFailure: string | null;
   } | null = null;
   private trial: {
     trace: NativeCanvasReleaseTrace;
     document: NativeReleaseDocument;
+    originalSource: string;
     elementId: ElementId;
     expectedGeometry: (evaluation: EvaluationResult) => boolean;
     expectedSource: (source: string) => boolean;
@@ -61,7 +85,7 @@ export class NativeCanvasReleaseWebview {
     if (!this.diagnosticsEnabled) return;
     this.pointerTrial = {
       identity: { ...input, runId: this.runId, operationId: null },
-      pointerDispatches: [], canvasObservations: [], closedPipeline: null, terminalFailure: null
+      pointerDispatches: [], canvasObservations: [], sourcePredicate: null, closedPipeline: null, terminalFailure: null
     };
   }
 
@@ -111,6 +135,7 @@ export class NativeCanvasReleaseWebview {
       },
       pointerDispatches: pointerTrial.pointerDispatches.map(dispatch => ({ ...dispatch, target: { ...dispatch.target } })),
       canvasObservations: pointerTrial.canvasObservations.map(observation => ({ ...observation })),
+      sourcePredicate: cloneSourcePredicate(pointerTrial.sourcePredicate),
       pipeline
     };
   }
@@ -141,9 +166,11 @@ export class NativeCanvasReleaseWebview {
   private rejectReleaseCommit(
     trial: NonNullable<typeof this.trial>,
     input: { document: NativeReleaseDocument; elementId: ElementId; operationId: number },
-    condition: string
+    condition: string,
+    sourcePredicate?: NativeReleaseSourcePredicateDiagnostic
   ): null {
     if (this.diagnosticsEnabled) {
+      if (sourcePredicate && this.pointerTrial) this.pointerTrial.sourcePredicate = sourcePredicate;
       if (Number.isSafeInteger(input.operationId) && this.pointerTrial) {
         this.pointerTrial.identity.operationId = input.operationId;
       }
@@ -153,6 +180,24 @@ export class NativeCanvasReleaseWebview {
       });
     }
     return null;
+  }
+
+  private sourcePredicateDiagnosticFor(
+    trial: NonNullable<typeof this.trial>,
+    input: { document: NativeReleaseDocument; elementId: ElementId; source: string }
+  ): NativeReleaseSourcePredicateDiagnostic | undefined {
+    const pointerTrial = this.pointerTrial;
+    if (!this.diagnosticsEnabled || !pointerTrial || pointerTrial.identity.runId !== this.runId ||
+        pointerTrial.identity.initialDocument.rootUri !== trial.document.rootUri ||
+        pointerTrial.identity.initialDocument.documentVersion !== trial.document.documentVersion ||
+        pointerTrial.identity.elementId !== trial.elementId || pointerTrial.identity.elementId !== input.elementId ||
+        !isNativeReleaseScenario(pointerTrial.identity.scenario)) return undefined;
+    const diagnostic = diagnoseNativeReleaseSourceChange(trial.originalSource, input.source, pointerTrial.identity.scenario);
+    return diagnostic.predicateAccepted ? {
+      ...diagnostic,
+      predicateAccepted: false,
+      predicateRejectionCondition: "predicate-analysis-mismatch"
+    } : diagnostic;
   }
 
   takeReleaseCommit(input: {
@@ -182,7 +227,9 @@ export class NativeCanvasReleaseWebview {
       return this.rejectReleaseCommit(trial, input, "invalid-operation-id");
     }
     if (!trial.expectedSource(input.source)) {
-      return this.rejectReleaseCommit(trial, input, "expected-Source-change-rejected");
+      return this.rejectReleaseCommit(
+        trial, input, "expected-Source-change-rejected", this.sourcePredicateDiagnosticFor(trial, input)
+      );
     }
     trial.trace.observeCommitPost(input.operationId, input.source, input.document);
     if (trial.trace.failure) return null;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { NativeCanvasReleaseWebview } from "./nativeCanvasReleaseWebview";
-import { nativeReleaseSourceChangeIsIsolated } from "./nativeCanvasReleaseGeometry";
+import { diagnoseNativeReleaseSourceChange, nativeReleaseSourceChangeIsIsolated } from "./nativeCanvasReleaseGeometry";
 
 const rootUri = "file:///fixture/root.nui";
 const before = { rootUri, documentVersion: 7 };
@@ -34,6 +34,42 @@ describe("native release capture Webview boundary", () => {
         terminalFailure: "No matching Source/ACK/graph/Rust/frame before timeout"
       }
     });
+  });
+
+  it("records exact source isolation evidence only when the smoke predicate rejects", () => {
+    const capture = new NativeCanvasReleaseWebview("capture-1", () => 1, true);
+    const target = { identity: "target-1", tagName: "DIV", id: "canvas" };
+    capture.beginTrial({
+      scenario: "coordinate", phase: "measured", trial: 1, pointerId: 10_001,
+      target, start: { x: 10, y: 20 }, end: { x: 18, y: 27 }, initialDocument: before, elementId: "point"
+    });
+    const candidate = `${next}\nconst unrelated: number = 1`;
+    const trace = capture.arm({
+      document: before, originalSource, elementId: "point", expectedGeometry: () => true,
+      expectedSource: source
+    });
+
+    expect(capture.takeReleaseCommit({ document: before, elementId: "point", operationId: -12, source: candidate })).toBeNull();
+    capture.close(trace);
+
+    const snapshot = capture.diagnosticSnapshot();
+    expect(snapshot?.pipeline.commitPost).toMatchObject({
+      status: "rejected", condition: "expected-Source-change-rejected"
+    });
+    expect(snapshot?.sourcePredicate).toEqual(diagnoseNativeReleaseSourceChange(originalSource, candidate, "coordinate"));
+    expect(snapshot?.sourcePredicate).toMatchObject({
+      originalSource, candidateSource: candidate,
+      originalRegexMatched: true, candidateRegexMatched: true,
+      numericArguments: {
+        original: [{ raw: "0", numericValue: 0, valid: true }, { raw: "0", numericValue: 0, valid: true }],
+        candidate: [{ raw: "12", numericValue: 12, valid: true }, { raw: "0", numericValue: 0, valid: true }]
+      },
+      numericValidationPerformed: true, numericValidationFailed: false,
+      candidateUnchanged: false, maskedSourcesEqual: false,
+      predicateAccepted: false, predicateRejectionCondition: "masked-source-mismatch"
+    });
+    expect(snapshot?.sourcePredicate?.originalMaskedSource).toBe(originalSource.replace("x: 0", "x: <arg>").replace("y: 0", "y: <arg>"));
+    expect(snapshot?.sourcePredicate?.candidateMaskedSource).toBe(candidate.replace("x: 12", "x: <arg>").replace("y: 0", "y: <arg>"));
   });
 
   it("excludes pointer and pipeline events that cannot correlate to the active trial", () => {
@@ -152,5 +188,46 @@ describe("native release capture Webview boundary", () => {
     expect(nativeReleaseSourceChangeIsIsolated(before, after, "offset")).toBe(true);
     expect(nativeReleaseSourceChangeIsIsolated(before, after.replace("from: DragPoint", "from: Other"), "offset")).toBe(false);
     expect(nativeReleaseSourceChangeIsIsolated(before, after + "\n", "offset")).toBe(false);
+  });
+
+  it("reports each existing source predicate rejection without changing its boolean result", () => {
+    const unchanged = diagnoseNativeReleaseSourceChange(originalSource, originalSource, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(originalSource, originalSource, "coordinate")).toBe(false);
+    expect(unchanged).toMatchObject({ candidateUnchanged: true, predicateAccepted: false,
+      predicateRejectionCondition: "candidate-unchanged" });
+
+    const invalid = originalSource.replace("x: 0", "x: .");
+    const invalidDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, invalid, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(originalSource, invalid, "coordinate")).toBe(false);
+    expect(invalidDiagnosis).toMatchObject({
+      originalRegexMatched: true, candidateRegexMatched: true, numericValidationFailed: true,
+      numericArguments: { candidate: [{ raw: ".", numericValue: null, valid: false }, { raw: "0", numericValue: 0, valid: true }] },
+      predicateRejectionCondition: "invalid-numeric-argument"
+    });
+
+    const noCandidateMatch = originalSource.replace("coordinate(", "coordinate ( ").replace(")", " )");
+    const mismatchDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, noCandidateMatch, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(originalSource, noCandidateMatch, "coordinate")).toBe(false);
+    expect(mismatchDiagnosis).toMatchObject({
+      originalRegexMatched: true, candidateRegexMatched: false,
+      predicateRejectionCondition: "candidate-regex-mismatch"
+    });
+
+    const noOriginalMatch = originalSource.replace("coordinate(", "coordinate ( ");
+    const originalMismatchDiagnosis = diagnoseNativeReleaseSourceChange(noOriginalMatch, next, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(noOriginalMatch, next, "coordinate")).toBe(false);
+    expect(originalMismatchDiagnosis).toMatchObject({
+      originalRegexMatched: false, candidateRegexMatched: true,
+      originalMaskedSource: noOriginalMatch, candidateMaskedSource: next.replace("x: 12", "x: <arg>").replace("y: 0", "y: <arg>"),
+      predicateRejectionCondition: "original-regex-mismatch"
+    });
+
+    const accepted = next;
+    const acceptedDiagnosis = diagnoseNativeReleaseSourceChange(originalSource, accepted, "coordinate");
+    expect(nativeReleaseSourceChangeIsIsolated(originalSource, accepted, "coordinate")).toBe(true);
+    expect(acceptedDiagnosis).toMatchObject({
+      predicateAccepted: true, candidateUnchanged: false, maskedSourcesEqual: true,
+      predicateRejectionCondition: null
+    });
   });
 });
