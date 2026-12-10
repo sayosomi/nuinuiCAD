@@ -3260,8 +3260,14 @@ describe("VS Code production document lifecycle", () => {
           if (message.type === "canvasReferenceCopyProofResult") deliveredProofGenerations.push(message.generation);
         }));
       };
+      let holdBatchCollect = false;
+      let heldBatchCollect: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyCollectBatch" }> | undefined;
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if (holdBatchCollect && message.type === "canvasReferenceCopyCollectBatch") {
+          heldBatchCollect = message;
+          return Promise.resolve(true);
+        }
         if (holdSnapshot && message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot") {
           heldSnapshots.push(message);
           return Promise.resolve(true);
@@ -3552,6 +3558,51 @@ describe("VS Code production document lifecycle", () => {
             expect(queried()).toBe(queryCount + 2);
             expect(batchWork()).toHaveLength(proofCount + 1);
             expect(notices()).toBe(noticeCount);
+
+            // Delay the initial Collect, not a reply or a previously used Collect.
+            // The actual panel focus transition must cancel the still-pending request
+            // without changing the selection or the Webview incarnation.
+            const sameSelection = useCadUiStore.getState().selectionSubject;
+            const sameOrderedIds = useCadUiStore.getState().selectedElementIds;
+            const heldWrites = mocks.writeReferenceClipboard.mock.calls.length;
+            const heldQueries = queried();
+            const heldProofs = batchWork().length;
+            holdBatchCollect = true;
+            await invoke(args);
+            await vi.waitFor(() => expect(heldBatchCollect).toBeDefined());
+            const delayed = heldBatchCollect!;
+            holdBatchCollect = false;
+            expect(queried()).toBe(heldQueries);
+            expect(batchWork()).toHaveLength(heldProofs);
+            await act(async () => {
+              panel!.active = false;
+              emitPanelViewState(panel!);
+              await Promise.all([...pending]);
+            });
+            await vi.waitFor(() => expect(toView).toContainEqual({
+              type: "canvasReferenceCopyFinish", requestId: delayed.requestId,
+              generation: delayed.generation, batchIncarnationId: delayed.incarnationId
+            }));
+            await act(async () => {
+              panel!.active = true;
+              emitPanelViewState(panel!);
+              await Promise.all([...pending]);
+            });
+            await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
+            expect(useCadUiStore.getState().selectionSubject).toBe(sameSelection);
+            expect(useCadUiStore.getState().selectedElementIds).toBe(sameOrderedIds);
+            await act(async () => { postToView(delayed); await Promise.all([...pending]); });
+            expect(queried()).toBe(heldQueries);
+            expect(batchWork()).toHaveLength(heldProofs);
+            expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(heldWrites);
+            expect(notices()).toBe(noticeCount);
+            await invoke(args);
+            await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(heldWrites + 1));
+            expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(literal);
+            expect(queried()).toBe(heldQueries + 2);
+            expect(batchWork()).toHaveLength(heldProofs + 1);
+            expect(notices()).toBe(noticeCount);
+
           }
           const caret = editor.selection;
           const shows = mocks.showTextDocument.mock.calls.length;
