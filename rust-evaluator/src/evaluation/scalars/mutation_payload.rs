@@ -1103,17 +1103,24 @@ fn decode_record_iteration_projection(
     })
 }
 
+struct CollectedReference<'a> {
+    id: &'a str,
+    is_match_arm_local: bool,
+    r#type: Option<&'a ScalarType>,
+    projection_only: bool,
+}
+
 fn collect_references<'a>(
     expression: &'a TypedScalarExpression,
-    output: &mut Vec<(&'a str, bool, Option<&'a ScalarType>)>,
+    output: &mut Vec<CollectedReference<'a>>,
 ) {
     enum WorkItem<'a> {
-        Visit(&'a TypedScalarExpression),
+        Visit(&'a TypedScalarExpression, bool),
         EnterLocal(&'a str),
         ExitLocal(&'a str),
     }
 
-    let mut work = vec![WorkItem::Visit(expression)];
+    let mut work = vec![WorkItem::Visit(expression, false)];
     let mut active_local_bindings = HashMap::<&str, usize>::new();
     while let Some(node) = work.pop() {
         match node {
@@ -1131,61 +1138,99 @@ fn collect_references<'a>(
                     active_local_bindings.remove(binding_id);
                 }
             }
-            WorkItem::Visit(node) => match node {
-                TypedScalarExpression::Reference {
-                    binding_id: Some(id),
-                    r#type,
-                    ..
-                } => output.push((
-                    id,
-                    active_local_bindings.contains_key(id.as_str()),
-                    r#type.as_ref(),
-                )),
-                TypedScalarExpression::CollectionIndex { index, .. } => {
-                    work.push(WorkItem::Visit(index))
-                }
-                TypedScalarExpression::Unary { operand, .. }
-                | TypedScalarExpression::Group {
-                    expression: operand,
-                    ..
-                } => work.push(WorkItem::Visit(operand)),
-                TypedScalarExpression::Binary { left, right, .. } => {
-                    work.push(WorkItem::Visit(left));
-                    work.push(WorkItem::Visit(right));
-                }
-                TypedScalarExpression::ValueIf {
-                    condition,
-                    then_branch,
-                    else_branch,
-                    ..
-                } => {
-                    work.push(WorkItem::Visit(condition));
-                    work.push(WorkItem::Visit(then_branch));
-                    work.push(WorkItem::Visit(else_branch));
-                }
-                TypedScalarExpression::ValueMatch {
-                    scrutinee, arms, ..
-                } => {
-                    for arm in arms.iter().rev() {
-                        if let Some(binding_id) = arm.binder_id.as_deref() {
-                            work.push(WorkItem::ExitLocal(binding_id));
-                            work.push(WorkItem::Visit(&arm.expression));
-                            work.push(WorkItem::EnterLocal(binding_id));
-                        } else {
-                            work.push(WorkItem::Visit(&arm.expression));
+            WorkItem::Visit(node, projection_only) => {
+                let visit = |child| WorkItem::Visit(child, projection_only);
+                match node {
+                    TypedScalarExpression::Reference {
+                        binding_id: Some(id),
+                        r#type,
+                        ..
+                    } => output.push(CollectedReference {
+                        id,
+                        is_match_arm_local: active_local_bindings.contains_key(id.as_str()),
+                        r#type: r#type.as_ref(),
+                        projection_only,
+                    }),
+                    TypedScalarExpression::CollectionIndex { index, .. } => work.push(visit(index)),
+                    TypedScalarExpression::GeometryProperty {
+                        for_group_index,
+                        geometry_collection_property_argument,
+                        ..
+                    } => {
+                        // These index expressions were outside ordinary binding
+                        // admission. Check their record projections without
+                        // changing admission of unrelated references.
+                        if let Some(index) = for_group_index {
+                            work.push(WorkItem::Visit(index, true));
+                        }
+                        if let Some(TypedBuiltinArgument::GeometryCollectionArgument {
+                            index,
+                            ..
+                        }) = geometry_collection_property_argument.as_deref()
+                        {
+                            work.push(WorkItem::Visit(index, true));
                         }
                     }
-                    work.push(WorkItem::Visit(scrutinee));
-                }
-                TypedScalarExpression::Call { args, .. } => {
-                    for argument in args {
-                        if let TypedBuiltinArgument::Scalar { expression } = argument {
-                            work.push(WorkItem::Visit(expression));
+                    TypedScalarExpression::Unary { operand, .. }
+                    | TypedScalarExpression::Group {
+                        expression: operand,
+                        ..
+                    } => work.push(visit(operand)),
+                    TypedScalarExpression::Binary { left, right, .. } => {
+                        work.push(visit(left));
+                        work.push(visit(right));
+                    }
+                    TypedScalarExpression::ValueIf {
+                        condition,
+                        then_branch,
+                        else_branch,
+                        ..
+                    } => {
+                        work.push(visit(condition));
+                        work.push(visit(then_branch));
+                        work.push(visit(else_branch));
+                    }
+                    TypedScalarExpression::ValueMatch {
+                        scrutinee, arms, ..
+                    } => {
+                        for arm in arms.iter().rev() {
+                            if let Some(binding_id) = arm.binder_id.as_deref() {
+                                work.push(WorkItem::ExitLocal(binding_id));
+                                work.push(visit(&arm.expression));
+                                work.push(WorkItem::EnterLocal(binding_id));
+                            } else {
+                                work.push(visit(&arm.expression));
+                            }
+                        }
+                        work.push(visit(scrutinee));
+                    }
+                    TypedScalarExpression::Call { args, .. } => {
+                        for argument in args {
+                            match argument {
+                                TypedBuiltinArgument::Scalar { expression } => {
+                                    work.push(visit(expression));
+                                }
+                                TypedBuiltinArgument::GeometryCollectionArgument {
+                                    index, ..
+                                } => {
+                                    work.push(WorkItem::Visit(index, true));
+                                }
+                                TypedBuiltinArgument::GeometryReference { .. }
+                                | TypedBuiltinArgument::GeometryEndpoint { .. } => {}
+                            }
                         }
                     }
+                    TypedScalarExpression::NumberLiteral { .. }
+                    | TypedScalarExpression::StringLiteral { .. }
+                    | TypedScalarExpression::BooleanLiteral { .. }
+                    | TypedScalarExpression::NoneLiteral { .. }
+                    | TypedScalarExpression::ChoiceLiteral { .. }
+                    | TypedScalarExpression::Reference {
+                        binding_id: None, ..
+                    }
+                    | TypedScalarExpression::OptionalMember { .. } => {}
                 }
-                _ => {}
-            },
+            }
         }
     }
 }
@@ -2063,13 +2108,20 @@ pub(crate) fn validate_binding_versions_payload(
      -> Result<(), ScalarPayloadIssue> {
         let mut references = Vec::new();
         collect_references(expression, &mut references);
-        for (reference, is_match_arm_local, reference_type) in references {
+        for CollectedReference {
+            id: reference,
+            is_match_arm_local,
+            r#type: reference_type,
+            projection_only,
+        } in references
+        {
             if let Some((owner, declared_type)) = projected_ids.get(reference) {
                 if is_match_arm_local || reference_type != Some(*declared_type) || !has_owner(owner)
                 {
                     return Err(issue(Code::InvalidBindingId, format!("record iteration reference has invalid type or inactive owner: {reference}")));
                 }
-            } else if !is_match_arm_local
+            } else if !projection_only
+                && !is_match_arm_local
                 && !binding_ids.contains(reference)
                 && !listed_iteration_binding_ids.contains(reference)
             {

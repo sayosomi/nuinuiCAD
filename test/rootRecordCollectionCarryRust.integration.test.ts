@@ -542,6 +542,107 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     }
   }, 60_000);
 
+  it.each(([
+    ["geometry collection property", "Paths[1].length"],
+    ["geometry collection argument", "distance(Points[1], Origin)"],
+    ["generated geometry property", "Generated[1].x"]
+  ] as const).flatMap(([route, indexed]) =>
+    (["versionIndex", "carryIndex"] as const).map(site => ({ route, indexed, site }))
+  ))("#2243 checks projection ownership in a $route index at $site", async ({ route, indexed, site }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "const Points: point[] = [(11, 0), (23, 0)]",
+      "line First = segment(start: (0, 0), end: (11, 0))",
+      "line Second = segment(start: (0, 0), end: (23, 0))",
+      "const Paths: path[] = [First, Second]",
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  point Generated = coordinate(x: 11 + 12 * i, y: 0)",
+      "}",
+      `const template: number = ${indexed}`,
+      "record Row(index: number)",
+      "const rows: Row[] = [Row(index: 1)]",
+      "for item in rows carry first: number = 0 {",
+      "  next first = item.index",
+      "}",
+      "for item in rows carry second: number = 0 {",
+      "  const picked: number = 23",
+      "  next second = picked + 23",
+      "}",
+      "point Probe = coordinate(x: second, y: 0)"
+    ].join("\n"));
+    expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const original = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    const selected = (wire: typeof original) => {
+      const bindingId = (name: string) => fixture.compiled?.doc.bindingAnalysis?.catalog.bindings
+        .find(binding => binding.name === name)?.id;
+      const versions = wire.bindingVersions?.versions;
+      const local = versions?.find(entry => entry.bindingId === bindingId("picked"));
+      const template = versions?.find(entry => entry.bindingId === bindingId("template"))?.initializer;
+      const carries = wire.bindingVersions?.immutableForGroups?.flatMap(plan => plan.carries);
+      const first = carries?.find(carry => carry.nextExpression?.kind === "reference");
+      const second = carries?.find(carry => carry.nextExpression?.kind === "binary");
+      const owned = wire.elements.filter(element => element.type === "forGroup" && element.iterationRecordProjection);
+      const ownerField = owned[1]?.type === "forGroup" && owned[1].iterationRecordProjection?.fields[0];
+      const sibling = first?.nextExpression;
+      if (!local || !template || !second || second.nextExpression?.kind !== "binary" ||
+          !ownerField || sibling?.kind !== "reference" || !sibling.bindingId) {
+        throw new Error("missing projection references or index consumers");
+      }
+      const indexOf = (node: typeof template) => {
+        if (route === "generated geometry property" && node.kind === "geometryProperty") {
+          return node.forGroupOccurrenceIndex;
+        }
+        if (route === "geometry collection property" && node.kind === "geometryProperty") {
+          const target = node.geometryCollectionPropertyArgument?.target;
+          return target?.kind === "geometryCollectionIndex" ? target.index : undefined;
+        }
+        if (route === "geometry collection argument" && node.kind === "call") {
+          const argument = node.args[0];
+          const target = argument?.kind === "geometryReference" ? argument.target : undefined;
+          return target?.kind === "geometryCollectionIndex" ? target.index : undefined;
+        }
+      };
+      const versionExpression = structuredClone(template);
+      const carryExpression = structuredClone(template);
+      Object.assign(local, { initializer: versionExpression });
+      Object.assign(second.nextExpression, { right: carryExpression });
+      const versionIndex = indexOf(versionExpression);
+      const carryIndex = indexOf(carryExpression);
+      if (versionIndex?.kind !== "numberLiteral" || carryIndex?.kind !== "numberLiteral") {
+        throw new Error("missing the compiler's original literal geometry indices");
+      }
+      return { versionIndex, carryIndex, sibling, ownerField };
+    };
+    const active = structuredClone(original);
+    const { versionIndex, carryIndex, sibling, ownerField } = selected(active);
+    for (const index of [versionIndex, carryIndex]) {
+      // An ordinary index of 1 becomes the equivalent live readonly field
+      // value from the owner of this version and carry.
+      Reflect.deleteProperty(index, "value");
+      Object.assign(index, { ...sibling, bindingId: ownerField.bindingId });
+    }
+    const literal = structuredClone(original);
+    selected(literal);
+    for (const wire of [literal, active]) {
+      // An occurrence index from a prior generated loop is not evaluated
+      // inside this ordered carry fixture. Check decoder admission only for
+      // that route; the two collection routes also verify native results.
+      const result = evaluationPayloadToResult(await rustStdio!.evaluateInput(wire));
+      if (route !== "generated geometry property") {
+        expect(result.errors).toEqual([]);
+        expect([...result.computedGeometry.values()].find(value => value.name === "Probe"))
+          .toMatchObject({ kind: "point", x: 46, y: 0 });
+      }
+    }
+    const wire = structuredClone(original);
+    const parsed = selected(wire);
+    Reflect.deleteProperty(parsed[site], "value");
+    Object.assign(parsed[site], parsed.sibling);
+    await expect(rustStdio!.evaluateInput(wire)).rejects.toThrow(/invalid type or inactive owner/);
+  }, 60_000);
+
   it.each(successfulCases)("$name", async (testCase) => {
     const fixture = fixtureFromSource(testCase.source);
     const compiled = fixture.compiled?.doc;
