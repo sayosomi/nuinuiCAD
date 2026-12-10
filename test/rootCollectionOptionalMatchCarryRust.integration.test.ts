@@ -1,6 +1,8 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { emptyDocument } from "@nuinuicad/nui-language";
+import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -246,6 +248,77 @@ describe("SAY-480 root collection optional-match carry snapshots through persist
       });
       expect([...result.computedGeometry.values()].find(geometry => geometry.name === "Probe"))
         .toMatchObject({ kind: "point", x: expected ?? -11, y: 0 });
+    }
+  }, 60_000);
+
+  it("#2244 rejects a type-incompatible optional scalar member before iteration", () => {
+    const source = [
+      "nui 1",
+      "const Items: number?[] = [true]",
+      "for item in Items carry last: number? = 1 {",
+      "  next last = item",
+      "}",
+      "const observed: number = last ?? -11",
+      "point Probe = coordinate(x: observed, y: 0)"
+    ].join("\n");
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([
+      expect.objectContaining({ code: "array-member-type-mismatch", line: 2 })
+    ]);
+  });
+
+  it.each([false, true])("#2244 distinguishes an unavailable optional member from none (out of range: %s)", async invalid => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const Values: number[] = [7]",
+      invalid ? "const member: number? = Values[1]" : "const member: number? = none",
+      "const Items: number?[] = [3, member]",
+      "for item in Items carry last: number? = 1 {",
+      "  next last = item",
+      "}",
+      "const observed: number = last ?? -11",
+      "point Probe = coordinate(x: observed, y: 0)"
+    ].join("\n"));
+    const doc = fixture.compiled?.doc;
+    if (!doc) throw new Error("missing canonical compiler output");
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const loop = input.elements.find(element => element.type === "forGroup");
+    expect(loop).toMatchObject({ iterationElementType: optionalNumber });
+    const member = doc.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "member");
+    if (!member || !loop || loop.type !== "forGroup") throw new Error("missing member or loop identity");
+    const collection = input.bindingVersions?.collectionValues?.find(value => value.valueId === loop.iterationSourceValueId);
+    expect(collection).toMatchObject({
+      kind: "literal",
+      members: [
+        { kind: "literal", type: optionalNumber, value: { kind: "number", value: 3 } },
+        { kind: "binding", type: optionalNumber, bindingId: member.id }
+      ]
+    });
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluateInput(input)
+    ]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      const geometry = [...evaluated.computedGeometry.values()].find(value => value.name === "Probe");
+      if (invalid) {
+        for (const name of ["member", "last", "observed"]) {
+          expect(scalarFor(fixture, payload, name), name).toMatchObject({
+            status: "error", issueCode: "evaluation-collection-index-invalid"
+          });
+        }
+        expect(evaluated.errors).toContainEqual(expect.objectContaining({ elementName: "Probe" }));
+        expect(geometry).toBeUndefined();
+      } else {
+        expect(evaluated.errors).toEqual([]);
+        expect(scalarFor(fixture, payload, "last")).toMatchObject({
+          status: "ok", type: optionalNumber, value: { kind: "none" }
+        });
+        expect(geometry).toMatchObject({ kind: "point", x: -11, y: 0 });
+      }
     }
   }, 60_000);
 
