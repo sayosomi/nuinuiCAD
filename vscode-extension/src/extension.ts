@@ -5,8 +5,8 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasReferenceCopy";
-import { validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
+import { canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasReferenceCopy";
+import { validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
 import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
@@ -2124,7 +2124,7 @@ export const activate = (
     return { ...captured, result: captured.result };
   };
 
-  const canvasReferenceCopyIdentityIsCurrent = (session: DocumentSession, identity: CanvasReferenceCopyIdentity): boolean => {
+  const canvasReferenceCopyIdentityIsCurrent = (session: DocumentSession, identity: CanvasReferenceCopyIdentity, forBatch = false): boolean => {
     if (!validCanvasReferenceCopyGeneratedIdentity(identity) ||
       !session.webviewReady || !session.panel.visible ||
       sessions.get(session.documentUri, "canvas") !== session ||
@@ -2134,7 +2134,7 @@ export const activate = (
       session.document.version !== identity.documentVersion ||
       session.authoritativeDocumentVersion !== identity.documentVersion ||
       normalizedSourceFor(session.document.getText()) !== identity.normalizedSource) return false;
-    if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) return false;
+    if (!forBatch && (ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) return false;
     if (identity.staleGraph) return currentStaleCanvasReferenceCopy(session, identity) !== null;
     if (identity.graph) return currentCanvasReferenceCopyGraph(session, identity) !== null;
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
@@ -4041,6 +4041,26 @@ export const activate = (
     };
     session.referenceCopy = createCanvasReferenceCopyFeature({
       current: identity => canvasReferenceCopyIdentityIsCurrent(session, identity),
+      currentBatch: identities => {
+        const selection = ordinaryDefinitionObservation(session)?.nativeSelection;
+        const gate = canvasRefusalGateFor(session, "multi-copy-selection");
+        return gate !== undefined && selection?.count === identities.length &&
+          !canvasRefusalEditableSessions.has(session) && canvasRefusalGateFor(session, "overlap") === undefined &&
+          identities.every(identity => identity.batchSelectionGeneration === gate &&
+            canvasReferenceCopyIdentityIsCurrent(session, identity, true));
+      },
+      rejectBatch: rejections => {
+        const locale = extensionDisplayLanguage();
+        const counts = new Map<string, number>();
+        for (const { displayName } of rejections) {
+          if (displayName) counts.set(displayName, (counts.get(displayName) ?? 0) + 1);
+        }
+        const details = rejections.map(({ identity, displayName, reason }) =>
+          `${displayName ? (counts.get(displayName) === 1 ? displayName : `${displayName} (${identity.runtimeElementId})`) : identity.runtimeElementId}: ${canvasPresentationTextFor(reason === "private-module"
+            ? "canvas.multiCopyPrivate" : reason === "unsupported" ? "canvas.multiCopyUnsupported" : "canvas.multiCopyUnproven", locale)}`);
+        void vscode.window.showErrorMessage(
+          `${canvasPresentationTextFor("canvas.multiCopyRejected", locale)} ${details.join("; ")}`);
+      },
       active: () => canvasSessionForCommand() === session && session.panel.active,
       checkGraph: async identity => {
         const host = activeVscodeMultiDocumentHost();
@@ -4469,7 +4489,7 @@ export const activate = (
         });
         if (accepted && (previousSelection || message.snapshot?.nativeSelection)) {
           const nextSelection = message.snapshot?.nativeSelection;
-          if (!nextSelection || nextSelection.count > 1 ||
+          if (!nextSelection ||
               (previousSelection && nextSelection.generation !== previousSelection.generation)) {
             session.referenceCopy?.cancel();
           }
@@ -4613,95 +4633,134 @@ export const activate = (
         await applyCanvasHistory(session, message);
         return;
       }
-      if (message.type === "canvasReferenceCopyProof") {
+      if (message.type === "canvasReferenceCopyProof" || message.type === "canvasReferenceCopyBatchProof") {
         if (benchmarkConfig || !session.referenceCopy ||
           !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
-        if (!message.identity) {
+        if (message.type === "canvasReferenceCopyProof" && !message.identity) {
           session.referenceCopy.publish(message.generation, null, []);
           return;
         }
-        const { identity } = message;
-        if (identity.incarnationId !== message.incarnationId || !session.referenceCopy.canPublish(message.generation)) return;
-        // Admission and publish stay synchronous; publish still validates freshness
-        // after leaf construction. Replay must not reconstruct graph candidates.
-        let privateModule = message.localPrivateModule === true &&
-          !identity.graph && !identity.staleGraph && !identity.generated && !message.localLeaves?.length;
-        let leaves = identity.graph || identity.staleGraph || message.localPrivateModule ? [] : message.localLeaves ?? [];
-        if (identity.staleGraph && !message.localLeaves && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
-          const stale = currentStaleCanvasReferenceCopy(session, identity);
-          const document = stale?.continuity.oldCompiled.document;
-          if (stale && document) {
-            const eligible = canvasPresentationEligibleElementIds({
-              elements: document.elements,
-              evaluation: stale.result, showCanvasPoints: true
-            });
-            const proof = proveStaleCanvasReference({
-              continuity: stale.continuity, elementId: identity.runtimeElementId,
-              accepted: { prepared: stale.continuity.oldPrepared, evaluation: stale.result },
-              oldCanvasEligibleElementIds: eligible
-            });
-            if (proof.status === "unverified") {
-              const owner = referencePickIdentityForSelectedElement(stale.continuity.oldCompiled, identity.runtimeElementId)?.identity;
-              const historical = identity.staleGraph;
-              if (owner?.sourceDocumentId === historical.sourceDocumentId &&
-                  owner?.sourceStatementId === historical.sourceStatementId &&
-                  JSON.stringify(owner?.instancePath) === JSON.stringify(historical.instancePath)) leaves = proof.leaves;
-            }
-          }
-        }
-        if (identity.graph && canvasReferenceCopyIdentityIsCurrent(session, identity)) {
-          const authority = currentCanvasReferenceCopyGraph(session, identity);
-          if (authority) {
-            const { compiled, result } = authority;
-            result.decoded ??= evaluationPayloadToResult(result.payload);
-            const evaluation = result.decoded;
-            const generated = identity.generated;
-            const document = compiled.document;
-            if (generated && document) {
-              result.generatedEligibility ??= canvasGeneratedSelectionEligibility({
+        if (!session.referenceCopy.canPublish(message.generation)) return;
+        const prepare = (member: CanvasReferenceCopyBatchMember, forBatch: boolean) => {
+          const { identity } = member;
+          // Admission and publish stay synchronous; publish still validates freshness
+          // after leaf construction. Replay must not reconstruct graph candidates.
+          let displayName = !identity.graph && typeof member.displayName === "string" ? member.displayName : undefined;
+          let unsupported = !identity.graph && member.localUnsupported === true;
+          let privateModule = member.localPrivateModule === true &&
+            !identity.graph && !identity.staleGraph && !identity.generated && !member.localLeaves?.length;
+          let leaves = identity.graph || identity.staleGraph || member.localPrivateModule ? [] : member.localLeaves ?? [];
+          if (identity.staleGraph && !member.localLeaves && canvasReferenceCopyIdentityIsCurrent(session, identity, forBatch)) {
+            const stale = currentStaleCanvasReferenceCopy(session, identity);
+            const document = stale?.continuity.oldCompiled.document;
+            if (stale && document) {
+              const eligible = canvasPresentationEligibleElementIds({
                 elements: document.elements,
-                evaluation, showCanvasPoints: true
-              }, indexGeneratedCanvasSelection({ elements: document.elements, evaluation, frame: {} }));
-            }
-            const templateId = message.graphPrivateTemplateId;
-            const native = templateId ? currentNativeGeneratedSelection(session) : null;
-            const originId = templateId ?? identity.runtimeElementId;
-            const owner = compiled.moduleMaterialization?.originByRuntimeElementId.get(originId);
-            if (!generated && owner?.kind === "moduleBody" &&
-                owner.sourceDocumentId === identity.graph.sourceDocumentId &&
-                owner.sourceStatementId === identity.graph.sourceStatementId &&
-                JSON.stringify(owner.instancePath) === JSON.stringify(identity.graph.instancePath) &&
-                evaluation.computedGeometry.has(identity.runtimeElementId) &&
-                (!templateId || (native?.generatedElementId === identity.runtimeElementId &&
-                    native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId))) {
-              privateModule = isPrivateModuleReferenceOrigin(originId, {
-                moduleMaterialization: compiled.moduleMaterialization, moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
-                moduleRuntimeContext: compiled.moduleRuntimeContext
+                evaluation: stale.result, showCanvasPoints: true
               });
-            }
-            const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId };
-            const candidate = privateModule || templateId ? null : generated
-              ? result.generatedEligibility && referencePickCandidateForSelectedGeneratedOccurrence({
-                  ...selectionInput, eligibleOccurrences: result.generatedEligibility
-                })
-              : referencePickCandidateForSelectedElement({
-                  ...selectionInput, canvasEligibleElementIds: new Set([identity.runtimeElementId])
-                });
-            const occurrence = candidate?.identity.generated;
-            const occurrenceMatches = !generated || Boolean(occurrence &&
-              occurrence.templateElementId === generated.templateElementId && occurrence.ordinal === generated.ordinal &&
-              occurrence.occurrencePath.length === generated.occurrencePath.length &&
-              occurrence.occurrencePath.every((step, i) => step.iterationIndex === generated.occurrencePath[i]?.iterationIndex &&
-                step.templateForGroupId === generated.occurrencePath[i]?.templateForGroupId));
-            if (candidate && occurrenceMatches && candidate.identity.sourceDocumentId === identity.graph.sourceDocumentId &&
-              (candidate.identity.sourceStatementId === identity.graph.sourceStatementId ||
-                (identity.graph.sourceStatementId === undefined && candidate.identity.instancePath.length === 0 &&
-                  identity.graph.sourceDocumentId === identity.graph.rootDocumentId)) &&
-              JSON.stringify(candidate.identity.instancePath) === JSON.stringify(identity.graph.instancePath)) {
-              leaves = canvasReferenceCopyLeavesForCandidate(candidate);
+              const proof = proveStaleCanvasReference({
+                continuity: stale.continuity, elementId: identity.runtimeElementId,
+                accepted: { prepared: stale.continuity.oldPrepared, evaluation: stale.result },
+                oldCanvasEligibleElementIds: eligible
+              });
+              if (proof.status === "unverified") {
+                const owner = referencePickIdentityForSelectedElement(stale.continuity.oldCompiled, identity.runtimeElementId)?.identity;
+                const historical = identity.staleGraph;
+                if (owner?.sourceDocumentId === historical.sourceDocumentId &&
+                    owner?.sourceStatementId === historical.sourceStatementId &&
+                    JSON.stringify(owner?.instancePath) === JSON.stringify(historical.instancePath)) leaves = proof.leaves;
+              }
             }
           }
+          if (identity.graph && canvasReferenceCopyIdentityIsCurrent(session, identity, forBatch)) {
+            const authority = currentCanvasReferenceCopyGraph(session, identity);
+            if (authority) {
+              const { compiled, result } = authority;
+              result.decoded ??= evaluationPayloadToResult(result.payload);
+              const evaluation = result.decoded;
+              const geometry = evaluation.computedGeometry.get(identity.runtimeElementId);
+              displayName = geometry?.name;
+              unsupported = Boolean(geometry && !canvasReferenceCopyBodyGeometrySupported(geometry));
+              const generated = identity.generated;
+              const document = compiled.document;
+              if ((generated || member.graphPrivateTemplateId) && document) {
+                result.generatedEligibility ??= canvasGeneratedSelectionEligibility({
+                  elements: document.elements,
+                  evaluation, showCanvasPoints: true
+                }, indexGeneratedCanvasSelection({ elements: document.elements, evaluation, frame: {} }));
+              }
+              const templateId = member.graphPrivateTemplateId;
+              const native = templateId ? currentNativeGeneratedSelection(session) : null;
+              const originId = templateId ?? identity.runtimeElementId;
+              const owner = compiled.moduleMaterialization?.originByRuntimeElementId.get(originId);
+              if (forBatch && displayName && owner?.kind === "moduleBody") {
+                const instanceNames = owner.instancePath.map(id =>
+                  compiled.moduleSemanticAnalysis?.instancesByStatementId.get(id)?.name ?? id);
+                if (instanceNames.length > 0) {
+                  const match = /^(\[i=.*?\] )(.*)$/.exec(displayName);
+                  displayName = match
+                    ? match[1] + [...instanceNames, match[2]].join("::")
+                    : [...instanceNames, displayName].join("::");
+                }
+              }
+              if (!generated && owner?.kind === "moduleBody" &&
+                  owner.sourceDocumentId === identity.graph.sourceDocumentId &&
+                  owner.sourceStatementId === identity.graph.sourceStatementId &&
+                  JSON.stringify(owner.instancePath) === JSON.stringify(identity.graph.instancePath) &&
+                  evaluation.computedGeometry.has(identity.runtimeElementId) &&
+                  (!templateId || (forBatch
+                    ? result.generatedEligibility?.get(identity.runtimeElementId)?.templateElementId === templateId
+                    : native?.generatedElementId === identity.runtimeElementId &&
+                      native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId))) {
+                privateModule = isPrivateModuleReferenceOrigin(originId, {
+                  moduleMaterialization: compiled.moduleMaterialization, moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
+                  moduleRuntimeContext: compiled.moduleRuntimeContext
+                });
+              }
+              const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId };
+              const candidate = privateModule || templateId ? null : generated
+                ? result.generatedEligibility && referencePickCandidateForSelectedGeneratedOccurrence({
+                    ...selectionInput, eligibleOccurrences: result.generatedEligibility
+                  })
+                : referencePickCandidateForSelectedElement({
+                    ...selectionInput, canvasEligibleElementIds: new Set([identity.runtimeElementId])
+                  });
+              const occurrence = candidate?.identity.generated;
+              const occurrenceMatches = !generated || Boolean(occurrence &&
+                occurrence.templateElementId === generated.templateElementId && occurrence.ordinal === generated.ordinal &&
+                occurrence.occurrencePath.length === generated.occurrencePath.length &&
+                occurrence.occurrencePath.every((step, i) => step.iterationIndex === generated.occurrencePath[i]?.iterationIndex &&
+                  step.templateForGroupId === generated.occurrencePath[i]?.templateForGroupId));
+              if (candidate && occurrenceMatches && candidate.identity.sourceDocumentId === identity.graph.sourceDocumentId &&
+                (candidate.identity.sourceStatementId === identity.graph.sourceStatementId ||
+                  (identity.graph.sourceStatementId === undefined && candidate.identity.instancePath.length === 0 &&
+                    identity.graph.sourceDocumentId === identity.graph.rootDocumentId)) &&
+                JSON.stringify(candidate.identity.instancePath) === JSON.stringify(identity.graph.instancePath)) {
+                leaves = canvasReferenceCopyLeavesForCandidate(candidate);
+              }
+            }
+          }
+          return { identity, leaves, privateModule, displayName, unsupported };
+        };
+        if (message.type === "canvasReferenceCopyBatchProof") {
+          const selection = ordinaryDefinitionObservation(session)?.nativeSelection;
+          if (!Array.isArray(message.members) || message.members.length < 2 ||
+              selection?.count !== message.members.length ||
+              !message.members.every(member => member?.identity?.incarnationId === message.incarnationId &&
+                member.identity.generation === message.generation &&
+                member.identity.batchSelectionGeneration === selection.generation &&
+                !member.identity.staleGraph && canvasReferenceCopyIdentityIsCurrent(session, member.identity, true))) return;
+          session.referenceCopy.publishBatch(message.generation, message.members.map(member => {
+            const prepared = prepare(member, true);
+            return { identity: prepared.identity, leaves: prepared.leaves, displayName: prepared.displayName,
+              ...(prepared.privateModule ? { refusal: "private-module" as const } :
+                prepared.unsupported ? { refusal: "unsupported" as const } : {}) };
+          }));
+          return;
         }
+        if (!message.identity || message.identity.incarnationId !== message.incarnationId ||
+            message.identity.batchSelectionGeneration !== undefined) return;
+        const { identity, leaves, privateModule } = prepare({ ...message, identity: message.identity }, false);
         const acceptedLeaves = session.referenceCopy.publish(message.generation, identity, leaves, privateModule);
         if (acceptedLeaves !== null) {
           void panel.webview.postMessage({
@@ -5807,6 +5866,7 @@ export const activate = (
         return;
       }
       if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) {
+        if (session.referenceCopy.batchAvailableGeneration() !== undefined) return session.referenceCopy.open();
         requestCanvasRefusal(session, "copy", "multi-copy-selection");
         return;
       }
@@ -5821,6 +5881,8 @@ export const activate = (
           typeof menu["nuinuiCAD.canvasMultiCopyGeneration"] === "number" &&
           menu["nuinuiCAD.canvasMultiCopyDocument"] === session.hostDocumentUri &&
           menu["nuinuiCAD.canvasMultiCopyIncarnation"] === surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession)) {
+        const batch = session.referenceCopy.batchAvailableGeneration();
+        if (batch !== undefined) return session.referenceCopy.open(batch);
         requestCanvasRefusal(session, "copy", "multi-copy-selection");
       }
       return;

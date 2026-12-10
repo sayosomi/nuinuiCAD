@@ -4,7 +4,7 @@ import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidate
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds, evaluationWithCanvasPresentationVisibility } from "../geometry/canvasDrawingBounds";
-import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
+import { canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence } from "../model/referencePickCandidates";
 import { canvasReferenceCopyPopupFits, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
@@ -37,7 +37,7 @@ import {
   effectiveElements,
   useCadDocumentStore
 } from "../state/cadDocumentStore";
-import { canvasSelectionContainsReadOnly, canvasSelectionMemberCount, useCadUiStore } from "../state/cadUiStore";
+import { canvasSelectionContainsReadOnly, canvasSelectionMemberCount, canvasSelectionMemberId, orderedCanvasSelection, useCadUiStore } from "../state/cadUiStore";
 import type { CadElement, ElementId, EvaluationResult, ForGroupGeneratedRow } from "../types/geometry";
 import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { DrawingCanvas } from "../components/DrawingCanvas";
@@ -1321,20 +1321,20 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return null;
     }, [documentVersion, copyHiddenLayerIds, hostRootDocumentId, multiDocumentRuntimePresentation, referenceCopyReady,
       showCanvasPoints, sourceText, staleCopyFrame, staleCopyMember, staleCopySubject, surfaceFeedbackIncarnationId]);
-    const currentCopyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
-      if (!postCanvasReferenceCopy || !copyFrameCurrent || documentVersion === null || !hostRootDocumentId || !surfaceFeedbackIncarnationId ||
-        selectedElementId === null || selectedElementIds.length !== 1 || selectedElementIds[0] !== selectedElementId) return null;
+    const prepareOrdinaryCopy = useCallback((selectedElementId: string, forBatch = false): CanvasReferenceCopyPreparation | null => {
+      if (!postCanvasReferenceCopy || !copySurfaceCurrent || documentVersion === null || !hostRootDocumentId ||
+          !surfaceFeedbackIncarnationId || (!forBatch && !copyFrameCurrent)) return null;
       const ui = useCadUiStore.getState();
       const state = useCadDocumentStore.getState();
       const eligibleIds = ui.canvasSelectionEligibleElementIds;
       const normalizedSource = normalizedSourceFor(sourceText);
-      if (ui.selectionSubject.kind !== "elements" || !eligibleIds?.has(selectedElementId) ||
+      if ((!forBatch && ui.selectionSubject.kind !== "elements") || !eligibleIds?.has(selectedElementId) ||
         state.sourceText !== sourceText || state.previewElements !== null) return null;
       const identity = { documentVersion, incarnationId: surfaceFeedbackIncarnationId, hostDocumentUri: hostRootDocumentId, normalizedSource, runtimeElementId: selectedElementId };
       if (multiDocumentRuntimePresentation) {
         const runtime = multiDocumentRuntimePresentation;
-        if (canvasReferenceCopyEvaluationRequestId === null || runtime.rootDocumentId !== hostRootDocumentId ||
-          !canvasPresentation.renderEvaluation.computedGeometry.has(selectedElementId)) return null;
+        if (canvasReferenceCopyEvaluationRequestId === null || runtime.rootDocumentId !== hostRootDocumentId) return null;
+        if (!forBatch && !canvasPresentation.renderEvaluation.computedGeometry.has(selectedElementId)) return null;
         const origin = runtime.moduleMaterialization?.originByRuntimeElementId.get(selectedElementId);
         if (origin && !origin.sourceDocumentId) return null;
         return { hiddenLayerIds: copyHiddenLayerIds, identity: { ...identity, graph: {
@@ -1363,7 +1363,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
         moduleRuntimeContext: local.compiled.moduleRuntimeContext
       });
-      return localLeaves.length || localPrivateModule ? { hiddenLayerIds: copyHiddenLayerIds,
+      return localLeaves.length || localPrivateModule || forBatch ? { hiddenLayerIds: copyHiddenLayerIds,
         ...(localPrivateModule ? { localPrivateModule: true } : {}), identity: {
         ...identity,
         ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
@@ -1372,12 +1372,16 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         } } : {})
       }, localLeaves } : null;
     }, [
-      canvasPresentation.renderEvaluation, canvasReferenceCopyEvaluationRequestId, copyFrameCurrent,
+      canvasPresentation.renderEvaluation, canvasReferenceCopyEvaluationRequestId, copyFrameCurrent, copySurfaceCurrent,
       currentReferencePickContext, documentVersion, feedbackGraphHostDocumentUri, feedbackGraphRevision,
       feedbackGraphSourceRevision, hasFeedbackGraphIdentity, copyHiddenLayerIds, hostRootDocumentId,
-      multiDocumentRuntimePresentation, postCanvasReferenceCopy, selectedElementId, selectedElementIds, sourceText, surfaceFeedbackIncarnationId,
+      multiDocumentRuntimePresentation, postCanvasReferenceCopy, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation
     ]);
+    const currentCopyPreparation = useMemo(() =>
+      selectedElementId !== null && selectedElementIds.length === 1 && selectedElementIds[0] === selectedElementId
+        ? prepareOrdinaryCopy(selectedElementId) : null,
+    [prepareOrdinaryCopy, selectedElementId, selectedElementIds]);
     const selectedGeneratedOccurrence = generatedSelectionSubject.kind === "generated" && generatedHighlight !== null
       ? generatedSelectionSubject : null;
     const nativeGeneratedSelectionDraft = useMemo<CanvasGeneratedSelectionDraft | null>(() => {
@@ -1451,8 +1455,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       });
       return () => { unsubscribe(); retire(); };
     }, [nativeGeneratedSelectionDraft, publishGeneratedSelection, selectedGeneratedOccurrence]);
-    const generatedCopyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
-      const occurrence = selectedGeneratedOccurrence;
+    const prepareGeneratedCopy = useCallback((occurrence: typeof selectedGeneratedOccurrence, forBatch = false): CanvasReferenceCopyPreparation | null => {
       if (!occurrence?.visibilityToken || !postCanvasReferenceCopy || !generatedFrameIsCurrent ||
           !referenceCopyReady || canvasModalMode || commandLineSession || awaitingHostGraph ||
           documentVersion === null || !hostRootDocumentId || !surfaceFeedbackIncarnationId ||
@@ -1519,7 +1522,16 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           moduleMaterialization: local.compiled.moduleMaterialization,
           moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
           moduleRuntimeContext: local.compiled.moduleRuntimeContext
-        })) return null;
+        })) {
+          if (!forBatch) return null;
+          return { ...presentation, identity: {
+            ...identity,
+            ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
+              graphRevision: verifiedLocalFrameGraphAssociation.graphIdentity.graphRevision,
+              sourceRevision: verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision
+            } } : {})
+          } };
+        }
         return { ...presentation, localPrivateModule: true, identity: {
           ...identity, ...(hasFeedbackGraphIdentity && verifiedLocalFrameGraphAssociation ? { localGraph: {
             graphRevision: verifiedLocalFrameGraphAssociation.graphIdentity.graphRevision,
@@ -1539,10 +1551,35 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       currentReferencePickContext, currentSourceRevision, documentVersion, evaluation, evaluationState,
       feedbackGraphHostDocumentUri, feedbackGraphRevision, feedbackGraphSourceRevision, generatedFrameIsCurrent,
       hasFeedbackGraphIdentity, copyHiddenLayerIds, hostRootDocumentId, multiDocumentRuntimePresentation,
-      postCanvasReferenceCopy, referenceCopyReady, selectedGeneratedOccurrence, sourceText, surfaceFeedbackIncarnationId,
+      postCanvasReferenceCopy, referenceCopyReady, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation
     ]);
-    const copyPreparation = staleCopyPreparation ?? generatedCopyPreparation ?? currentCopyPreparation;
+    const generatedCopyPreparation = useMemo(() => prepareGeneratedCopy(selectedGeneratedOccurrence),
+      [prepareGeneratedCopy, selectedGeneratedOccurrence]);
+    const batchCopyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
+      if (!currentSelectionGeneration || !copySurfaceCurrent ||
+          canvasSelectionMemberCount(selectionSubject, selectedElementIds.length) < 2) return null;
+      const ui = useCadUiStore.getState();
+      const ordered = orderedCanvasSelection(ui)?.canvasMembers ??
+        selectedElementIds.map(elementId => ({ kind: "ordinary" as const, elementId }));
+      const generation = currentSelectionGeneration();
+      const members: CanvasReferenceCopyPreparation[] = [];
+      for (const member of ordered) {
+        const prepared = member.kind === "ordinary"
+          ? prepareOrdinaryCopy(member.elementId, true) : prepareGeneratedCopy({ ...member, kind: "generated" }, true);
+        if (!prepared) return null;
+        const geometry = canvasPresentation.renderEvaluation.computedGeometry.get(canvasSelectionMemberId(member));
+        members.push({ ...prepared,
+          displayName: geometry?.name || undefined,
+          ...(geometry && !prepared.identity.graph && !canvasReferenceCopyBodyGeometrySupported(geometry) ? { localUnsupported: true } : {}),
+          identity: { ...prepared.identity, batchSelectionGeneration: generation }
+        });
+      }
+      const first = members[0];
+      return first && members.length > 1 ? { ...first, batch: members } : null;
+    }, [canvasPresentation.renderEvaluation, copySurfaceCurrent, currentSelectionGeneration, prepareGeneratedCopy,
+      prepareOrdinaryCopy, selectedElementIds, selectionSubject]);
+    const copyPreparation = staleCopyPreparation ?? batchCopyPreparation ?? generatedCopyPreparation ?? currentCopyPreparation;
     const copyPreparationRef = useRef(copyPreparation);
     useLayoutEffect(() => {
       copyPreparationRef.current = copyPreparation;
@@ -1555,6 +1592,20 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       const state = useCadDocumentStore.getState();
       const selected = prepared.identity.runtimeElementId;
       if (ui.activePickModeSession || !shallow(ui.hiddenCanvasLayerIds, prepared.hiddenLayerIds) || state.previewElements !== null) return false;
+      if (prepared.batch) {
+        const ordered = orderedCanvasSelection(ui)?.canvasMembers ??
+          ui.selectedElementIds.map(elementId => ({ kind: "ordinary" as const, elementId }));
+        return currentSelectionGeneration?.() === prepared.identity.batchSelectionGeneration &&
+          ordered.length === prepared.batch.length && prepared.batch.every((member, index) => {
+            const selection = ordered[index];
+            if (!selection || canvasSelectionMemberId(selection) !== member.identity.runtimeElementId ||
+                !isCanvasReferenceCopyAuthorityCurrent?.(member.identity)) return false;
+            return selection.kind === "generated"
+              ? selection.visibilityToken === member.generatedVisibilityToken &&
+                ui.generatedCanvasSelectionEligibility?.get(selection.generatedElementId)?.visibilityToken === member.generatedVisibilityToken
+              : ui.canvasSelectionEligibleElementIds?.has(selection.elementId) === true;
+          });
+      }
       if (canvasSelectionMemberCount(ui.selectionSubject, ui.selectedElementIds.length) > 1) return false;
       if (prepared.identity.staleGraph) return drawingCanvasRef.current?.isStaleReferenceCopyElementVisible?.(selected) === true;
       if (prepared.generatedVisibilityToken) {
@@ -1566,7 +1617,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (ui.canvasSelectionEligibleElementIds?.has(selected) !== true || ui.selectionSubject.kind !== "elements" ||
         ui.selectedElementId !== selected || ui.selectedElementIds.length !== 1 || ui.selectedElementIds[0] !== selected) return false;
       return true;
-    }, [isCanvasReferenceCopyAuthorityCurrent]);
+    }, [currentSelectionGeneration, isCanvasReferenceCopyAuthorityCurrent]);
     const copyPopupFits = useCallback(() => {
       const viewport = canvasFocusRef.current;
       return Boolean(viewport && canvasReferenceCopyPopupFits(
@@ -1700,18 +1751,20 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     useLayoutEffect(() => {
       if (!postCanvasReferenceCopy) return;
       const stopUi = useCadUiStore.subscribe((next, previous) => {
+        const prepared = copyPreparationRef.current;
+        const members = prepared?.batch ?? (prepared ? [prepared] : []);
+        const eligibilityChanged = members.some(member => !member.identity.staleGraph && (
+          member.generatedVisibilityToken
+            ? next.generatedCanvasSelectionEligibility?.get(member.identity.runtimeElementId)?.visibilityToken !== member.generatedVisibilityToken
+            : next.canvasSelectionEligibleElementIds?.has(member.identity.runtimeElementId) !== true
+        ));
         if (next.selectedElementId !== previous.selectedElementId ||
           next.selectedElementIds !== previous.selectedElementIds ||
           next.selectionSubject !== previous.selectionSubject ||
           !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) ||
           next.activePickModeSession !== previous.activePickModeSession ||
-          (copyPreparationRef.current?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
-          (copyPreparationRef.current?.generatedVisibilityToken &&
-            next.generatedCanvasSelectionEligibility?.get(copyPreparationRef.current.identity.runtimeElementId)?.visibilityToken !==
-              copyPreparationRef.current.generatedVisibilityToken) ||
-          (copyPreparationRef.current && !copyPreparationRef.current.identity.staleGraph &&
-            !copyPreparationRef.current.generatedVisibilityToken &&
-            next.canvasSelectionEligibleElementIds?.has(copyPreparationRef.current.identity.runtimeElementId) !== true)) {
+          (prepared?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
+          eligibilityChanged) {
           retireReferenceCopy();
         }
       });

@@ -3112,7 +3112,8 @@ describe("VS Code production document lifecycle", () => {
         "  line Mark = segment(start: (i, 0), end: (i, 10))", "}", ...generatedProbeLines,
       ...(multiCopyProbe ? [
         "line RailA = segment(start: (0, -20), end: (10, -20))",
-        "line RailB = segment(start: (0, -30), end: (10, -30))"
+        "line RailB = segment(start: (0, -30), end: (10, -30))",
+        "point PointA = coordinate(x: -15, y: -20)"
       ] : []), ""
     ].join("\n") : imported ? [
       "nui 1", 'import "./library.nui" as lib',
@@ -3284,6 +3285,8 @@ describe("VS Code production document lifecycle", () => {
       });
       let holdEmptyCheck = false;
       let heldEmptyCheck: Extract<ExtensionToVscodeMessage, { type: "canvasOperationRefusalCheck" }> | undefined;
+      let holdBatchConfirmation = false;
+      let heldBatchConfirmation: Extract<VscodeToExtensionMessage, { type: "canvasReferenceCopyConfirmed" }> | undefined;
       let holdRefusalCheck = false;
       let delayedRefusal: Extract<VscodeToExtensionMessage, { type: "canvasOperationRefusalChecked" }> | undefined;
       let alterLocalProof: ((message: VscodeToExtensionMessage) => VscodeToExtensionMessage) | undefined;
@@ -3297,6 +3300,10 @@ describe("VS Code production document lifecycle", () => {
           }
           if (holdOrdinaryDefinitionResponse && message.type === "canvasSourceDefinitionResult") {
             heldOrdinaryDefinitionResponse = message;
+            return;
+          }
+          if (holdBatchConfirmation && message.type === "canvasReferenceCopyConfirmed") {
+            heldBatchConfirmation = message;
             return;
           }
           if (holdRefusalCheck && message.type === "canvasOperationRefusalChecked") {
@@ -3445,7 +3452,6 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { await Promise.all([...pending]); });
       };
       if (multiCopyProbe) {
-        const notice = "nuinuiCAD: Copy Reference is not available for multiple selected elements.";
         const pointer = (x: number, y: number) => worldToScreen({ x, y }, { width: 500, height: 400 },
           useCadUiStore.getState().canvasViewport);
         const click = async (x: number, y: number, add = false) => {
@@ -3463,27 +3469,32 @@ describe("VS Code production document lifecycle", () => {
         const notices = () => mocks.showErrorMessage.mock.calls.length;
         const args = { canvasCopyShortcut: true };
         const eligibleIndex = useCadUiStore.getState().generatedCanvasSelectionEligibility;
-        const lastMixed = imported ? [20, 45] as const : [20, 5] as const;
-        for (const [first, last] of [
-          [[5, -20], [5, -30]], [[10, 5], [30, 5]], [[5, -20], lastMixed]
+        const lastMixed = [20, 5] as const;
+        for (const [first, last, literal] of [
+          [[5, -20], [5, -30], "[RailA, RailB]"],
+          [[-15, -20], [5, -30], "[PointA, RailB]"],
+          [[10, 5], [30, 5], "[Mark[0], Mark[2]]"],
+          [[5, -20], lastMixed, "[RailA, Mark[1]]"]
         ] as const) {
           await click(...first);
           await click(...last, true);
           await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
           expect(latestContextValueFor("nuinuiCAD.canvasCanExplainEmptyCopy")).toBe(false);
           const noticeCount = notices();
-          const startQueries = selectedQuery.mock.calls.length;
+          const previousWrites = mocks.writeReferenceClipboard.mock.calls.length;
           await invoke(args);
-          await vi.waitFor(() => expect(notices()).toBe(noticeCount + 1));
-          expect(mocks.showErrorMessage.mock.calls.at(-1)).toEqual([notice]);
+          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 1));
+          expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(literal);
           const cursor = pointer(...last);
           fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
           const menu = JSON.parse(viewport.dataset.vscodeContext!);
           expect(menu).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanExplainMultiCopy": true });
           await invoke(menu);
-          await vi.waitFor(() => expect(notices()).toBe(noticeCount + 2));
-          await invoke(); // Palette and direct handler share the same refusal check.
-          await vi.waitFor(() => expect(notices()).toBe(noticeCount + 3));
+          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 2));
+          await invoke();
+          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 3));
+          expect(mocks.writeReferenceClipboard.mock.calls.slice(previousWrites)).toEqual([[literal], [literal], [literal]]);
+          expect(notices()).toBe(noticeCount);
           const caret = editor.selection;
           const shows = mocks.showTextDocument.mock.calls.length;
           const requests = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
@@ -3494,27 +3505,43 @@ describe("VS Code production document lifecycle", () => {
           expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(requests);
           expect(editor.selection).toBe(caret);
           expect(mocks.showTextDocument.mock.calls).toHaveLength(shows);
-          expect(toView.filter(m => m.type === "canvasReferenceCopyOpen")).toHaveLength(0);
-          expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
-          expect(selectedQuery.mock.calls.length).toBe(startQueries);
+          expect(toView.filter(m => m.type === "canvasReferenceCopyOpen" && m.batch !== true)).toHaveLength(0);
+        }
+
+        if (imported) {
+          const beforeWrites = mocks.writeReferenceClipboard.mock.calls.length;
+          const beforeNotices = notices();
+          await click(20, 45);
+          await click(20, 75, true);
+          await invoke(args);
+          await vi.waitFor(() => expect(notices()).toBe(beforeNotices + 1));
+          const message = String(mocks.showErrorMessage.mock.calls.at(-1)?.[0]);
+          expect(message).toContain("No references copied");
+          expect(message).toContain("Private::PrivateMark");
+          expect(message).toContain("Other::PrivateMark");
+          expect(message.match(/private Module geometry/g)).toHaveLength(2);
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeWrites);
+          await click(5, -20);
+          await click(...lastMixed, true);
         }
 
         // An old menu or a held renderer response must not be accepted as a new attempt.
         const cursor = pointer(...lastMixed);
         fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
         const oldMenu = JSON.parse(viewport.dataset.vscodeContext!);
-        holdRefusalCheck = true;
+        holdBatchConfirmation = true;
         await invoke(args);
-        await vi.waitFor(() => expect(delayedRefusal).toMatchObject({ current: true }));
-        const held = delayedRefusal!;
-        holdRefusalCheck = false;
+        await vi.waitFor(() => expect(heldBatchConfirmation).toMatchObject({ type: "canvasReferenceCopyConfirmed" }));
+        const held = heldBatchConfirmation!;
+        holdBatchConfirmation = false;
         const before = notices();
+        const beforeWrites = mocks.writeReferenceClipboard.mock.calls.length;
         await click(10, 5);
         await click(30, 5, true);
         await invoke(oldMenu);
         await act(async () => { await handle(held); await handle(held); });
         expect(notices()).toBe(before);
-        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeWrites);
         expect(document.getText()).toBe(source);
         await act(async () => {
           await commandHandlerFor("nuinuiCAD.clearCanvasSelection")!();

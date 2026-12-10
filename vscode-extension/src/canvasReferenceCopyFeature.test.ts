@@ -179,3 +179,62 @@ it("#2053 retains a refusal independently of clipboard availability and retires 
   feature.retire();
   expect(feature.privateRefusalGeneration()).toBeUndefined();
 });
+
+it("copies verified body references once in selection order, never point leaves or presentation text", async () => {
+  const { CANVAS_REFERENCE_COPY_ARRAY_KEY } = await import("../../src/vscode/canvasReferenceCopyProtocol");
+  const { referencePickReferenceKey } = await import("../../src/vscode/referencePickProtocol");
+  const makeLeaf = (reference: { base: string; pointKey?: string }, kind: "point" | "geometry") => ({
+    key: JSON.stringify([referencePickReferenceKey(reference), null]),
+    optionKey: "test", kind, reference,
+    presentation: { kind: "geometry" as const, label: "not a source reference", reference },
+    sourceText: "not clipboard authority"
+  });
+  const currentBatch = vi.fn(() => true);
+  const post = vi.fn<(message: unknown) => Promise<boolean>>().mockResolvedValue(true);
+  const feature = createCanvasReferenceCopyFeature({
+    current: () => false, currentBatch, post, checkGraph: vi.fn(async () => true), availabilityChanged: vi.fn()
+  });
+  expect(feature.publishBatch(1, [
+    { identity, leaves: [makeLeaf({ base: "G::Straight", pointKey: "start" }, "point"), makeLeaf({ base: "G::Straight" }, "geometry")] },
+    { identity: { ...identity, runtimeElementId: "point1" }, leaves: [makeLeaf({ base: "Point" }, "point")] }
+  ])).toBe(true);
+  const selected = { requestId: 1, generation: 1, leafKey: CANVAS_REFERENCE_COPY_ARRAY_KEY } as const;
+  await feature.open(1);
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "canvasReferenceCopyOpen", batch: true }));
+  await feature.receive({ ...selected, type: "canvasReferenceCopyLeaf" });
+  expect(write).not.toHaveBeenCalled();
+  const ack = { ...selected, type: "canvasReferenceCopyConfirmed" } as const;
+  await Promise.all([feature.receive(ack), feature.receive(ack)]);
+  expect(write).toHaveBeenCalledExactlyOnceWith("[G::Straight, Point]");
+});
+
+it("rejects the whole body-array if any member is unproven or selection changes before the write", async () => {
+  const { CANVAS_REFERENCE_COPY_ARRAY_KEY } = await import("../../src/vscode/canvasReferenceCopyProtocol");
+  const post = vi.fn<(message: unknown) => Promise<boolean>>().mockResolvedValue(true);
+  const currentBatch = vi.fn(() => true);
+  const rejectBatch = vi.fn();
+  const feature = createCanvasReferenceCopyFeature({
+    current: () => false, currentBatch, rejectBatch, post,
+    checkGraph: vi.fn(async () => true), availabilityChanged: vi.fn()
+  });
+  const run = (generation: number) => feature.publishBatch(generation, [
+    { identity: { ...identity, generation }, leaves: [], refusal: "private-module" },
+    { identity: { ...identity, generation, runtimeElementId: "other" }, leaves: [] }
+  ]);
+  expect(run(1)).toBe(true);
+  const selected = { requestId: 1, generation: 1, leafKey: CANVAS_REFERENCE_COPY_ARRAY_KEY } as const;
+  await feature.open(1);
+  await feature.receive({ ...selected, type: "canvasReferenceCopyLeaf" });
+  await feature.receive({ ...selected, type: "canvasReferenceCopyConfirmed" });
+  expect(rejectBatch).toHaveBeenCalledWith([
+    { identity, reason: "private-module" },
+    { identity: { ...identity, runtimeElementId: "other" }, reason: "unproven" }
+  ]);
+  expect(run(2)).toBe(true);
+  await feature.open(2);
+  await feature.receive({ ...selected, generation: 2, requestId: 2, type: "canvasReferenceCopyLeaf" });
+  currentBatch.mockReturnValue(false);
+  await feature.receive({ ...selected, generation: 2, requestId: 2, type: "canvasReferenceCopyConfirmed" });
+  expect(rejectBatch).toHaveBeenCalledTimes(1);
+  expect(write).not.toHaveBeenCalled();
+});

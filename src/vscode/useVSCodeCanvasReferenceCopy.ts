@@ -4,12 +4,15 @@ import type { ViewportSize } from "../components/canvasViewport";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { isCanonicalReferencePickReference, referencePickReferenceKey } from "./referencePickProtocol";
-import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
+import { CANVAS_REFERENCE_COPY_ARRAY_KEY, type CanvasReferenceCopyFromWebview, type CanvasReferenceCopyIdentity, type CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 
 export type CanvasReferenceCopyPreparation = {
   identity: Omit<CanvasReferenceCopyIdentity, "generation">;
   localLeaves?: readonly CanvasReferenceCopyLeaf[];
   hiddenLayerIds: ReadonlySet<string>;
+  batch?: readonly CanvasReferenceCopyPreparation[];
+  displayName?: string;
+  localUnsupported?: true;
   generatedVisibilityToken?: object;
   localPrivateModule?: true;
   graphPrivateTemplateId?: string;
@@ -99,6 +102,21 @@ export const useVSCodeCanvasReferenceCopy = ({
       if (disposed || !isCurrent(preparation)) return;
       const next = ++generation.current;
       proofRef.current = { ...preparation, generation: next, leaves: [] };
+      if (preparation.batch) {
+        post({
+          type: "canvasReferenceCopyBatchProof", generation: next,
+          incarnationId: preparation.identity.incarnationId,
+          members: preparation.batch.map(member => ({
+            identity: { ...member.identity, generation: next },
+            localLeaves: member.localLeaves,
+            ...(member.displayName ? { displayName: member.displayName } : {}),
+            ...(member.localUnsupported ? { localUnsupported: true } : {}),
+            ...(member.localPrivateModule ? { localPrivateModule: true } : {}),
+            ...(member.graphPrivateTemplateId ? { graphPrivateTemplateId: member.graphPrivateTemplateId } : {})
+          }))
+        });
+        return;
+      }
       post({
         type: "canvasReferenceCopyProof",
         generation: next,
@@ -117,7 +135,7 @@ export const useVSCodeCanvasReferenceCopy = ({
     if (!request || request.chosen) return;
     const proof = proofRef.current;
     if (request.proof !== proof || !isCurrent(proof) || isEditableFocusTarget(document.activeElement)) { cancel(); return; }
-    if (!proof.leaves.some(leaf => leaf.key === leafKey)) return;
+    if (proof.batch ? leafKey !== CANVAS_REFERENCE_COPY_ARRAY_KEY : !proof.leaves.some(leaf => leaf.key === leafKey)) return;
     request.chosen = leafKey;
     post?.({
       type: "canvasReferenceCopyLeaf", requestId: request.id, generation: proof.generation, leafKey
@@ -139,6 +157,7 @@ export const useVSCodeCanvasReferenceCopy = ({
       return;
     }
     if (message.type === "canvasReferenceCopyProofResult") {
+      if (proof.batch) return;
       if (proof.leaves.length || proof.privateModule) return;
       if (message.privateModule === true && !proof.identity.staleGraph && !message.leaves.length) {
         proof.privateModule = true;
@@ -165,18 +184,22 @@ export const useVSCodeCanvasReferenceCopy = ({
       setRefused(null);
       setAvailable(proof);
     } else if (message.type === "canvasReferenceCopyOpen") {
-      if (isEditableFocusTarget(document.activeElement) || requestRef.current || !proof.leaves.length || (proof.leaves.length > 1 && !popupFits())) {
+      if (isEditableFocusTarget(document.activeElement) || requestRef.current ||
+          Boolean(message.batch) !== Boolean(proof.batch) ||
+          (!proof.batch && (!proof.leaves.length || (proof.leaves.length > 1 && !popupFits())))) {
         reject(message.requestId);
         return;
       }
       const request = { proof, id: message.requestId };
       requestRef.current = request;
-      if (proof.leaves.length === 1) choose(proof.leaves[0]!.key);
+      if (proof.batch) choose(CANVAS_REFERENCE_COPY_ARRAY_KEY);
+      else if (proof.leaves.length === 1) choose(proof.leaves[0]!.key);
       else setPopup(request);
     } else {
       const request = requestRef.current;
       if (isEditableFocusTarget(document.activeElement) || !request || request.proof !== proof || request.id !== message.requestId ||
-        request.chosen !== message.leafKey || !proof.leaves.some(leaf => leaf.key === message.leafKey)) {
+        request.chosen !== message.leafKey || (proof.batch
+          ? message.leafKey !== CANVAS_REFERENCE_COPY_ARRAY_KEY : !proof.leaves.some(leaf => leaf.key === message.leafKey))) {
         reject(message.requestId);
         return;
       }
