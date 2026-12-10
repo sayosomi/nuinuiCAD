@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { emptyDocument } from "@nuinuicad/nui-language";
+import { emptyDocument, resolveBindingReferenceForTests, resolveReferencesAtSites, visibleBindingsAt } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "./forGroupMutationControl";
 
 const compile = (source: string): LastGoodDslDocument => {
@@ -57,6 +58,115 @@ const scalarFor = (
 };
 
 describe("immutable statement-for carries", () => {
+  it.each([false, true])("keeps sibling, inner, header and outside owners distinct (outer later: %s)", (outerLater) => {
+    const outerDeclaration = "const item: number = 99";
+    const doc = compile([
+      "nui 1",
+      ...(!outerLater ? [outerDeclaration] : []),
+      "const Inputs: number[] = [3, 7]",
+      "const Other: number[] = [11]",
+      "for item in Inputs carry first: number = item {",
+      "  const inFirst: number = item",
+      "  group Inner {",
+      "    const seen: number = item",
+      "    const item: number = 19",
+      "  }",
+      "  next first = inFirst",
+      "}",
+      "for item in Other carry second: number = item {",
+      "  const inSecond: number = item",
+      "  next second = inSecond",
+      "}",
+      ...(outerLater ? [outerDeclaration] : []),
+      "const outside: number = item"
+    ].join("\n"));
+    const { catalog } = doc.bindingAnalysis!;
+    const bindings = catalog.bindings.filter(binding => binding.name === "item");
+    const outer = bindings.find(binding => binding.effectiveScopeId === catalog.scopeIndex.rootScopeId)!;
+    const inner = bindings.find(binding => catalog.scopeIndex.scopes.get(binding.effectiveScopeId)?.kind === "group")!;
+    const iterations = bindings.filter(binding => binding.kind === "iteration");
+    expect(iterations).toHaveLength(2);
+    expect(new Set(iterations.map(binding => binding.id)).size).toBe(2);
+    const statementIndexFor = (name: string) => doc.statements.findIndex(statement =>
+      statement.kind === "typedDeclaration" && statement.name === name
+    );
+    const assertOwner = (statementIndex: number, bindingId: string) => {
+      const scopeId = catalog.scopeIndex.scopeOfStatement.get(statementIndex)!;
+      const site = { scopeId, statementIndex };
+      const expected = { kind: "resolved", binding: { id: bindingId } };
+      expect(resolveBindingReferenceForTests(catalog, "item", site)).toMatchObject(expected);
+      expect(resolveReferencesAtSites(catalog, [{ key: "binding", name: "item", site }]).get("binding"))
+        .toMatchObject(expected);
+      expect(visibleBindingsAt(catalog, site).filter(binding => binding.name === "item").map(binding => binding.id))
+        .toEqual([bindingId]);
+    };
+    assertOwner(iterations[0]!.statementIndex, outer.id);
+    assertOwner(iterations[1]!.statementIndex, outer.id);
+    assertOwner(statementIndexFor("inFirst"), iterations[0]!.id);
+    assertOwner(statementIndexFor("inSecond"), iterations[1]!.id);
+    assertOwner(statementIndexFor("seen"), inner.id);
+    assertOwner(statementIndexFor("outside"), outer.id);
+  });
+
+  it("never exposes a statement-for slot to a sibling or an outside scope", () => {
+    const doc = compile([
+      "nui 1",
+      "const Inputs: number[] = [3]",
+      "for item in Inputs {",
+      "  const first: number = item",
+      "}",
+      "for peer in Inputs {",
+      "  const sibling: number = peer",
+      "}",
+      "const outside: number = 9"
+    ].join("\n"));
+    const { catalog } = doc.bindingAnalysis!;
+    for (const name of ["sibling", "outside"]) {
+      const binding = catalog.bindings.find(candidate => candidate.name === name)!;
+      const site = { statementIndex: binding.statementIndex, scopeId: binding.effectiveScopeId };
+      expect(resolveBindingReferenceForTests(catalog, "item", site)).toMatchObject({ kind: "undefined" });
+      expect(visibleBindingsAt(catalog, site).some(candidate => candidate.name === "item")).toBe(false);
+    }
+  });
+
+  it("proves the exact string loop owner before direct label and template lowering", () => {
+    for (const shadow of [false, true]) {
+      const doc = compile([
+        "nui 1",
+        ...(shadow ? ['const item: string = "outer"'] : []),
+        'const Items: string[] = ["alpha", "omega"]',
+        "for item in Items {",
+        "  text Direct = label(text: item, anchor: none, size: 3)",
+        '  text Hole = label(text: "${item}", anchor: none, size: 3)',
+        "}"
+      ].join("\n"));
+      expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const { catalog } = doc.bindingAnalysis!;
+      const binder = catalog.bindings.find(binding => binding.kind === "iteration" && binding.name === "item")!;
+      expect(binder.declaredType).toEqual({ kind: "string" });
+      const direct = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === "Direct");
+      const hole = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === "Hole");
+      expect(doc.propertyBindings?.get(`${direct}:text`)).toMatchObject({ kind: "binding", bindingId: binder.id });
+      const template = doc.textTemplates?.get(`${hole}:text`);
+      const segment = template?.segments.find(part => part.kind === "hole");
+      // The existing independent text-lowering issue (#2242) does not yet
+      // carry an iteration ID on the numeric hole. Check the exact lexical
+      // request its compiler makes at that actual authored hole.
+      expect(segment).toMatchObject({ kind: "hole" });
+      const site = { scopeId: catalog.scopeIndex.scopeOfStatement.get(hole)!, statementIndex: hole };
+      expect(resolveReferencesAtSites(catalog, [{ key: "hole", name: "item", site }]).get("hole"))
+        .toMatchObject({ kind: "resolved", binding: { id: binder.id } });
+      const result = evaluateElements(doc.document.elements, buildEvaluationOptions({
+        compiledDocument: doc, evaluationLimitIndex: undefined
+      }));
+      const directElement = doc.document.elements.find(element => element.name === "Direct")!;
+      if (!result.forGroupGeneratedRows) throw new Error("expected generated loop labels");
+      const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === directElement.id);
+      expect(rows.map(row => result.computedGeometry.get(row.generatedElementId)))
+        .toEqual([expect.objectContaining({ text: "alpha" }), expect.objectContaining({ text: "omega" })]);
+    }
+  });
+
   it("compiles and evaluates the normative multiline carry header", () => {
     const compiled = compile([
       "nui 1",

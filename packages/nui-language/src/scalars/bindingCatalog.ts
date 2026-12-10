@@ -22,14 +22,18 @@ export type BindingCatalogOrder = "source" | "append";
  * to claim, so the sweep may continue with its established iteration/local
  * specialization. A blocked result means a source declaration exists but it
  * is not a scalar binding for this consumer. */
-export type SourceNamespaceBindingLookup =
+export type SourceNamespaceBindingLookup = (
   | { kind: "resolved"; bindingId: BindingId }
   | {
       kind: "blocked";
       reason: "forward" | "ambiguous" | "incompatible" | "invalidTraversal" | "private";
       declarationKind?: string;
       statementId?: string;
-    };
+    }
+) & {
+  /** The ordinary declaration's owning scope, not a synthetic or explicitly qualified target. */
+  ordinaryScopeId?: ScopeId;
+};
 
 export type SourceNamespaceBindingResolver = (
   name: string,
