@@ -3054,7 +3054,7 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it.each([
-    { name: "#1761 imported", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
+    { name: "#1761 imported", publicMultiCopyProbe: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2035 imported ordinary Edge dirty dependency", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
     { name: "#2035 stale-graph ordinary F12", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, graphReplacementProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
     { name: "#2035 imported ordinary notice retired on panel disposal", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, disposeProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
@@ -3078,7 +3078,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, snapshotProbe, reuseInactiveDefinitionTab, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, reuseInactiveDefinitionTab, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3113,7 +3113,8 @@ describe("VS Code production document lifecycle", () => {
       ...(multiCopyProbe ? [
         "line RailA = segment(start: (0, -20), end: (10, -20))",
         "line RailB = segment(start: (0, -30), end: (10, -30))",
-        "point PointA = coordinate(x: -15, y: -20)"
+        "point PointA = coordinate(x: -15, y: -20)",
+        ...(imported ? ['text Readout = label(text: "Readout", anchor: (40, -20), size: 8)'] : [])
       ] : []), ""
     ].join("\n") : imported ? [
       "nui 1", 'import "./library.nui" as lib',
@@ -3427,7 +3428,8 @@ describe("VS Code production document lifecycle", () => {
         ...copyCompilerTrace, graph: graphTrace.length, rust: evaluate.mock.calls.length,
         rustRequests: toHost.filter(m => m.type === "rustEvaluationRequest").length
       });
-      const beforeCopy = counts(), beforeQueries = selectedQuery.mock.calls.length;
+      const beforeCopy = counts();
+      let beforeQueries = selectedQuery.mock.calls.length;
       expect(beforeCopy.webview).toBeGreaterThan(compileBefore.webview);
       expect(beforeCopy.host).toBeGreaterThan(compileBefore.host);
       expect(beforeCopy.graph).toBeGreaterThan(0);
@@ -3451,6 +3453,23 @@ describe("VS Code production document lifecycle", () => {
         })));
         await act(async () => { await Promise.all([...pending]); });
       };
+      if (publicMultiCopyProbe) {
+        for (const [index, subject] of subjects.entries()) {
+          const p = worldToScreen(subject, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: 2162, button: 0, buttons: 1, shiftKey: index > 0 });
+            fireEvent.pointerUp(viewport, { clientX: p.x, clientY: p.y, pointerId: 2162, button: 0, buttons: 0, shiftKey: index > 0 });
+            await Promise.all([...pending]);
+          });
+        }
+        await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
+        await act(async () => { await command({ canvasCopyShortcut: true }); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard)
+          .toHaveBeenCalledExactlyOnceWith("[Root::Out, G1::I::Out, G2::I::Out]"));
+        expect(counts()).toEqual(beforeCopy);
+        beforeQueries = selectedQuery.mock.calls.length;
+        mocks.writeReferenceClipboard.mockClear();
+      }
       if (multiCopyProbe) {
         const pointer = (x: number, y: number) => worldToScreen({ x, y }, { width: 500, height: 400 },
           useCadUiStore.getState().canvasViewport);
@@ -3512,7 +3531,9 @@ describe("VS Code production document lifecycle", () => {
           const beforeWrites = mocks.writeReferenceClipboard.mock.calls.length;
           const beforeNotices = notices();
           await click(20, 45);
+          await click(5, -20, true);
           await click(20, 75, true);
+          await click(42, -22, true);
           await invoke(args);
           await vi.waitFor(() => expect(notices()).toBe(beforeNotices + 1));
           const message = String(mocks.showErrorMessage.mock.calls.at(-1)?.[0]);
@@ -3520,6 +3541,8 @@ describe("VS Code production document lifecycle", () => {
           expect(message).toContain("Private::PrivateMark");
           expect(message).toContain("Other::PrivateMark");
           expect(message.match(/private Module geometry/g)).toHaveLength(2);
+          expect(message).toContain("Readout: unsupported geometry");
+          expect(message).not.toContain("RailA:");
           expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeWrites);
           await click(5, -20);
           await click(...lastMixed, true);

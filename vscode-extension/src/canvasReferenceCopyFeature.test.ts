@@ -206,6 +206,20 @@ it("copies verified body references once in selection order, never point leaves 
   const ack = { ...selected, type: "canvasReferenceCopyConfirmed" } as const;
   await Promise.all([feature.receive(ack), feature.receive(ack)]);
   expect(write).toHaveBeenCalledExactlyOnceWith("[G::Straight, Point]");
+
+  // A native write error consumes its request too. Only a fresh user
+  // invocation may retry; a delayed duplicate acknowledgement may not.
+  await feature.open(1);
+  await feature.receive({ ...selected, requestId: 2, type: "canvasReferenceCopyLeaf" });
+  write.mockRejectedValueOnce(new Error("clipboard unavailable"));
+  const failedAck = { ...ack, requestId: 2 };
+  await expect(feature.receive(failedAck)).rejects.toThrow("clipboard unavailable");
+  await feature.receive(failedAck);
+  expect(write).toHaveBeenCalledTimes(2);
+  await feature.open(1);
+  await feature.receive({ ...selected, requestId: 3, type: "canvasReferenceCopyLeaf" });
+  await feature.receive({ ...ack, requestId: 3 });
+  expect(write).toHaveBeenCalledTimes(3);
 });
 
 it("rejects the whole body-array if any member is unproven or selection changes before the write", async () => {
