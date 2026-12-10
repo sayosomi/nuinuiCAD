@@ -20,7 +20,7 @@ import type {
   SvgOutput,
   PointAnchor
 } from "../types/geometry";
-import type { GeometryInputCollectionNode, GeometryInputTarget } from "../model/cadDocumentTypes";
+import type { ForGroupElement, GeometryInputCollectionNode, GeometryInputTarget } from "../model/cadDocumentTypes";
 import { collectTransformationPrefixDeclarationsForSource, compileDslToElements } from "./dslCompiler";
 import { resolveTransformationStageSelection } from "./transformationRecipes";
 import {
@@ -103,7 +103,7 @@ import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { bindingIdForStableStatementId, type Binding, type BindingId, type BindingSeed, type SourceNamespaceBindingResolver } from "../scalars/bindingCatalog";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramCollectionMember, ScalarProgramPositionMap } from "../scalars/scalarProgram";
-import type { ScalarExpressionType, ScalarValue } from "../scalars/types";
+import type { ScalarExpressionType, ScalarType, ScalarValue } from "../scalars/types";
 import { scalarValueMatchesType } from "../scalars/types";
 import { scanScalarSourceLiteral } from "../scalars/literalScanner";
 import type {
@@ -2772,6 +2772,7 @@ export const compileDslDocument = (
   // member.  Give its scalar leaves the same stable binder-field identities
   // used by the existing record collection runtime; the execution owner will
   // provide the per-iteration values rather than materializing mutable slots.
+  const iterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const iterationRecordFieldBindingSeeds: readonly BindingSeed[] = sourceLexicalNamespace && stableStatementIdByIndex
     ? compiled.elements.flatMap((element) => {
         if (element.type !== "forGroup" || !element.iterationSource) return [];
@@ -2794,17 +2795,32 @@ export const compileDslDocument = (
         const scopeId = sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId;
         const slot = [...sourceLexicalNamespace.scopeIndex.forGroupIterationSlots.values()]
           .find((candidate) => candidate.statementIndex === statementIndex);
-        const leafPaths = (current: typeof definition, prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; type: DslValueType; name: string }> => current.fields.flatMap((field) => {
+        const leafPaths = (
+          current: typeof definition,
+          prefix: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[] = []
+        ): Array<{ path: readonly import("./recordSemanticAnalysis").RecordFieldIdentity[]; type: ScalarType; name: string }> => current.fields.flatMap((field) => {
           const path = [...prefix, field.identity];
           const nested = field.type.kind === "record" && field.type.identity
             ? sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId.get(field.type.identity)
             : undefined;
-          return nested
-            ? leafPaths(nested, path).map((entry) => ({ ...entry, name: `${field.name}.${entry.name}` }))
-            : scalarTypeOfDslValueType(field.type) ? [{ path, type: field.type, name: field.name }] : [];
+          if (nested) return leafPaths(nested, path).map((entry) => ({ ...entry, name: `${field.name}.${entry.name}` }));
+          const type = scalarTypeOfDslValueType(field.type);
+          return type ? [{ path, type, name: field.name }] : [];
         });
-        return leafPaths(definition).map(({ path, type, name }) => ({
-          id: moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${stableId}`, path),
+        const leaves = leafPaths(definition);
+        const fields = leaves.map(({ path, type }) => ({
+          ...path.at(-1)!,
+          type,
+          fieldPath: path,
+          bindingId: moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${stableId}`, path)
+        }));
+        const literalSource = lookup.kind === "resolved" &&
+          rootCollectionAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId)?.value?.kind === "literal";
+        if (element.carries?.length && literalSource && fields.length) {
+          iterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields });
+        }
+        return leaves.map(({ type, name }, index) => ({
+          id: fields[index]!.bindingId,
           kind: "typed" as const,
           name: `${element.variableName}.${name}`,
           nameSpan: slot?.nameSpan ?? { start: 0, end: 0 },
@@ -3012,6 +3028,13 @@ export const compileDslDocument = (
     ...rootNonProgramBindingIds,
     ...geometryCarryControllerBindings.map((binding) => binding.id)
   ]);
+  // These preResolvedOnly dependencies are supplied by the ordered iteration
+  // frame, not emitted as declarations. Keep their users eligible without
+  // adding them to the ordinary binding-version graph.
+  const frameProjectionBindingIds = new Set([...iterationRecordProjections.values()]
+    .flatMap(projection => projection.fields.map(field => field.bindingId)));
+  const unavailableDuringScalarAnalysis = new Set([...geometryCarryControllerNonProgramBindingIds]
+    .filter(id => !frameProjectionBindingIds.has(id)));
   const rootValueForBodyInitializers = rootValueForBodyEntries.flatMap(({ mapped, statement }) => {
     const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
     if (!resultElementType) return [];
@@ -3653,7 +3676,7 @@ export const compileDslDocument = (
                 ?? iterationRecordPropertyResolver?.(input) ?? immutableCarryCompilation?.recordPropertyResolver?.(input) ?? null
             }
           : {}),
-        nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds
+        nonProgramBindingIds: unavailableDuringScalarAnalysis
       })
     : { diagnostics: [] };
   let documentScalarAnalysis = scalarAnalysisCompilation.analysis;
@@ -4427,7 +4450,7 @@ export const compileDslDocument = (
           ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers
         ],
-        nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds,
+        nonProgramBindingIds: unavailableDuringScalarAnalysis,
         additionalCollectionIndexResolver: rootCollectionIndexResolver,
         additionalRecordFieldCollectionIndexResolver: rootRecordFieldCollectionIndexResolver,
         additionalRecordValueResolver: (value) => {
@@ -5986,6 +6009,8 @@ export const compileDslDocument = (
       ...sourceLexicalNamespace.geometryArraySemanticAnalysis.genericValues.map((value) => value.statementId),
       ...sourceLexicalNamespace.geometryArraySemanticAnalysis.values.map((value) => value.statementId)
     ]);
+    const literalCollectionValueIds = new Set((scalarProgram?.collectionValues ?? [])
+      .filter((value) => value.kind === "literal").map((value) => value.valueId));
     compiled.elements = compiled.elements.map((element) => {
       if (element.type !== "forGroup" || !element.iterationSource) return element;
       const statementIndex = [...(compiled.elementIdsByStatementIndex ?? new Map())]
@@ -6008,11 +6033,17 @@ export const compileDslDocument = (
         : declaration.statementId;
       const elementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
       if (!collectionValueIds.has(valueId)) return element;
+      const iterationRecordProjection = element.carries?.length && literalCollectionValueIds.has(valueId)
+        ? iterationRecordProjections.get(element.id)
+        : undefined;
       return {
         ...element,
         iterationSourceValueId: valueId,
         iterationSourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(declaration.statementIndex) ?? declaration.statementIndex,
-        iterationElementValueType: valueType.elementType,
+        iterationElementValueType: iterationRecordProjection && valueType.elementType.kind === "record"
+          ? { ...valueType.elementType, identity: iterationRecordProjection.typeIdentity }
+          : valueType.elementType,
+        ...(iterationRecordProjection ? { iterationRecordProjection } : {}),
         ...(elementType ? { iterationElementType: elementType } : {})
       };
     });

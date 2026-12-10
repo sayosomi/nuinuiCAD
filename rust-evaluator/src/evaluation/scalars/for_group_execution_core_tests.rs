@@ -157,3 +157,74 @@ fn visible_binding_snapshot_matches_current_iteration_carries_and_body_locals() 
         })
         .unwrap();
 }
+
+#[test]
+fn readonly_record_fields_are_visible_to_nested_frames_but_retire_on_error() {
+    use super::for_group_execution_core::ForGroupExecutionError;
+
+    let plan = |name: &str| ForGroupExecutionPlan {
+        loop_scope_id: format!("for:{name}"),
+        iteration_binding_id: format!("binding:iteration:{name}"),
+        iteration_values: vec![0.0],
+        iteration_value_overrides: vec![],
+        generated_statements: vec![()],
+    };
+    let mut environment =
+        ForGroupExecutionEnvironment::new(HashMap::from([("carry".to_owned(), 1)]));
+    let result = environment.run(&plan("outer"), |environment, _| {
+        environment
+            .install_readonly_record_fields(HashMap::from([("outer.leaf".to_owned(), 7)]))?;
+        assert_eq!(
+            environment.read("outer.leaf"),
+            Some(LoopRead::TypedIteration(7))
+        );
+        let inner = environment.run(&plan("inner"), |environment, _| {
+            environment
+                .install_readonly_record_fields(HashMap::from([("inner.leaf".to_owned(), 23)]))?;
+            let visible = environment.visible_bindings();
+            assert_eq!(
+                visible.get("outer.leaf"),
+                Some(&LoopRead::TypedIteration(7))
+            );
+            assert_eq!(
+                visible.get("inner.leaf"),
+                Some(&LoopRead::TypedIteration(23))
+            );
+            assert!(matches!(
+                environment.declare_local("outer.leaf", 0),
+                Err(ForGroupExecutionError::ReadOnlyIterationBinding(_))
+            ));
+            assert!(matches!(
+                environment.seed("inner.leaf", 0),
+                Err(ForGroupExecutionError::ReadOnlyIterationBinding(_))
+            ));
+            environment.commit("outer.leaf", 0)?;
+            Ok(ForGroupExecutionRunOutcome::Completed)
+        });
+        assert_eq!(
+            inner,
+            Err(ForGroupExecutionError::ReadOnlyIterationBinding(
+                "outer.leaf".to_owned()
+            ))
+        );
+        assert_eq!(environment.read("inner.leaf"), None);
+        assert_eq!(
+            environment.read("outer.leaf"),
+            Some(LoopRead::TypedIteration(7))
+        );
+        environment.install_readonly_record_fields(HashMap::from([("carry".to_owned(), 0)]))?;
+        Ok(ForGroupExecutionRunOutcome::Completed)
+    });
+    assert_eq!(
+        result,
+        Err(ForGroupExecutionError::ReadOnlyIterationBinding(
+            "carry".to_owned()
+        ))
+    );
+    assert_eq!(environment.read("outer.leaf"), None);
+    assert_eq!(environment.read("inner.leaf"), None);
+    assert_eq!(
+        environment.final_values(),
+        HashMap::from([("carry".to_owned(), 1)])
+    );
+}

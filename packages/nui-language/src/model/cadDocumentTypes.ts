@@ -1,5 +1,6 @@
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { ScalarExpressionType } from "../scalars/types";
+import type { ScalarProgramRecordField } from "../scalars/scalarProgram";
 import type { DslNonArrayValueType } from "../dsl/dslValueTypes";
 import type { printOrientationValues, printPaperOptions } from "../dsl/dslPrintLayoutAttributes";
 
@@ -543,6 +544,11 @@ export type ForGroupElement = CadElementBase & {
   /** Exact nui1 source-level element type for collection iteration, including
    * geometry and nominal-record members that are not ScalarType values. */
   iterationElementValueType?: DslNonArrayValueType;
+  /** Canonical readonly scalar leaves of a root nominal-record iteration binder. */
+  iterationRecordProjection?: {
+    typeIdentity: string;
+    fields: readonly ScalarProgramRecordField[];
+  };
   iterationElementType?: ScalarExpressionType;
   carries?: readonly { name: string; typeText: string; initializer: string }[];
 };
