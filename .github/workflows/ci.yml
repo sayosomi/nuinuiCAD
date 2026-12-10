@@ -252,6 +252,12 @@ jobs:
           fi
           cargo build --quiet --manifest-path rust-evaluator/Cargo.toml "${targets[@]}"
 
+      - name: Prebuild MCP bundle for the comparison
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2251-full-node-shard-proof' && needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' && needs.classification.outputs.parity == 'true' && needs.classification.outputs.rust == 'true' }}
+        run: |
+          npm run build:mcp
+          test -s mcp-server/dist/server.js
+
       - name: Full Node tests
         if: ${{ needs.classification.outputs.full_node == 'true' }}
         env:
@@ -337,6 +343,11 @@ jobs:
 
       - name: Prebuild Rust evaluation test binaries
         run: cargo build --quiet --manifest-path rust-evaluator/Cargo.toml --example evaluate_fixture --bin evaluation_stdio
+
+      - name: Prebuild MCP bundle for the comparison
+        run: |
+          npm run build:mcp
+          test -s mcp-server/dist/server.js
 
       - name: Full Node proof shard
         env:
