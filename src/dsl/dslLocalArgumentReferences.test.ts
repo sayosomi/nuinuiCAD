@@ -243,6 +243,98 @@ describe("#1677 typed construction scopes", () => {
   });
 });
 
+
+describe("#2268 authored parent Bezier slots", () => {
+  const make = (kind: string, length: number, reference: string) => {
+    const call = `bezier(start: (0, 0), end: (0, 0), startAngle: 90, startLength: ${length}, ` +
+      `endAngle: 90, endLength: ${length}, intermediates: [` +
+      `knot(point: (10, 0), angle: 270, incoming: ${reference}, outgoing: .incoming)])`;
+    if (kind === "module") return `module M() {\n  export curve Probe = ${call}\n}\ninstance I = M()`;
+    if (kind === "value") return `const Probe: path = ${call}`;
+    if (kind === "module value branch") return `module M() {\n  export const Probe: path = if (true) { ${call} } else { ` +
+      "bezier(start: (0, 0), end: (1, 0)) }\n}\ninstance I = M()";
+    return `curve Probe = ${call}`;
+  };
+
+  it.each(["root", "module", "value", "module value branch"].flatMap(kind => [2.7, 3.5].map(length => [kind, length] as const)))(
+    "preserves all four independently expected controls in %s at %s",
+    (kind, length) => {
+      const expected = [[[0, 0], [0, length], [10, length], [10, 0]],
+        [[10, 0], [10, -length], [0, -length], [0, 0]]];
+      for (const value of [String(length), ".startLength"]) {
+        const compiled = compile(make(kind, length, value));
+        expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
+        if (compiled.status === "fatal") throw new Error("not compiled");
+        const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
+          compiledDocument: compiled.doc, evaluationLimitIndex: undefined
+        }));
+        expect(result.errors).toEqual([]);
+        const curve = [...result.computedGeometry.values(),
+          ...[...(result.computedGeometryValues?.values() ?? [])].map(entry => entry.value)]
+          .find(geometry => geometry.kind === "bezierCurve");
+        expect(curve?.segments).toHaveLength(2);
+        curve?.segments.forEach((segment, i) => {
+          [segment.start, segment.control1, segment.control2, segment.end].forEach((point, j) => {
+            expect(point.x).toBeCloseTo(expected[i]![j]![0]!, 10);
+            expect(point.y).toBeCloseTo(expected[i]![j]![1]!, 10);
+          });
+        });
+      }
+    }
+  );
+  const knot = (incoming: string) => `knot(point: (10, 0), angle: 270, incoming: ${incoming}, outgoing: .incoming)`;
+
+  it.each([
+    ["later parent", `intermediates: [${knot(".startLength")}], startLength: 2`, "startLength"],
+    ["default-only parent", `intermediates: [${knot(".startLength")}]`, "startLength"],
+    ["duplicate parent", `startLength: 2, startLength: 3, intermediates: [${knot(".startLength")}]`, null],
+    ["nonnumeric parent", `intermediates: [${knot(".start")}]`, "start"],
+    ["nested call", `startLength: 2, intermediates: [${knot("abs(.startLength)")}]`, "startLength"],
+    ["self or sibling", `intermediates: [${knot("4")},${knot(".incoming")}]`, "incoming"]
+  ] as const)("rejects %s without fallback", (_name, args, key) => {
+    const source = receiver(args);
+    const compiled = compile(source);
+    expect(compiled.status).toBe("fatal");
+    if (!key) {
+      expect(compiled.diagnostics.some(diagnostic => diagnostic.code === "construction-argument-duplicate")).toBe(true);
+      return;
+    }
+    const token = (_name === "self or sibling" ? source.indexOf("incoming: .incoming") + "incoming: ".length :
+      source.indexOf("." + key, source.indexOf("intermediates"))) + "nui 1\n".length;
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.code?.startsWith("local-argument-") &&
+      diagnostic.physicalSpan?.segments.some(span => span.from === token && span.to === token + key.length + 1))).toBe(true);
+  });
+
+  it("offers exactly the authored prior candidates and maps the parent label in multiline Source", () => {
+    const source = "nui 1\n" + receiver(
+      `startLength: 2, // authored parent\n  intermediates: [\n    ${knot("(.startLength * 2)")}\n  ], endLength: .startLength`
+    );
+    const from = source.indexOf(".startLength") + 1;
+    const key = source.indexOf("startLength:");
+    const session = createNuiLanguageSession(source);
+    expect(session.completion(from)?.candidates.map(candidate => candidate.label)).toEqual(["startLength", "angle"]);
+    expect(session.definition(from + 3)).toEqual({
+      referenceRange: { from, to: from + 11 },
+      declarationRange: { from: key, to: key + 11 }
+    });
+    expect(session.localArgumentHover(from + 3)?.markdown).toContain("startLength");
+    expect(session.prepareRename(from + 3)).toBeNull();
+    for (const args of [
+      `intermediates: [${knot(".startLength")}], startLength: 2`,
+      `intermediates: [${knot(".startLength")}]`,
+      `startLength: 2, intermediates: [${knot("abs(.startLength)")}]`
+    ]) {
+      const invalid = "nui 1\n" + receiver(args);
+      const state = createNuiLanguageSession(invalid);
+      const caret = invalid.indexOf(".startLength") + 6;
+      expect(state.completion(caret)?.candidates.map(candidate => candidate.label) ?? []).not.toContain("startLength");
+      expect(state.definition(caret)).toBeNull();
+      expect(state.localArgumentHover(caret)).toBeNull();
+    }
+  });
+
+});
+
 describe("#1677 knot scopes", () => {
   const knots = "intermediates: [knot(point: (25, 10), angle: 12, incoming: .angle / 3, outgoing: .incoming), " +
     "knot(point: (75, 10), angle: 0, incoming: 8, outgoing: .incoming)]";
@@ -270,8 +362,8 @@ describe("#1677 knot scopes", () => {
       "knot(point: (75, 10), angle: 0, incoming: 8, outgoing: 8)]");
     expect(project(make(knots))).toEqual(project(control));
   });
-  it("rejects access to an outside Bezier argument and to a later knot argument", () => {
-    expect(compile(receiver("startLength: 4, " + knots.replace(".incoming", ".startLength"))).status).toBe("fatal");
+  it("allows an earlier parent Bezier argument but rejects a later knot argument", () => {
+    expect(compile(receiver("startLength: 4, " + knots.replace(".incoming", ".startLength"))).status).toBe("valid");
     expect(compile(receiver(knots.replace("incoming: .angle / 3, outgoing: .incoming", "outgoing: .incoming, incoming: .angle / 3"))).status).toBe("fatal");
   });
 });
@@ -282,7 +374,7 @@ it.each([
   ["line Probe = polar(start: (0, 0), angle: 45, length: .angle)", ".angle", "angle", ["angle"]],
   ["curve C = bezier(start: (0, 0), end: (20, 0), startLength: 3, intermediates: " +
     "[knot(point: (10, 0), angle: 0, incoming: 4, outgoing: .incoming)])",
-    ".incoming", "incoming", ["angle", "incoming"]]
+    ".incoming", "incoming", ["startLength", "angle", "incoming"]]
 ] as const)("#1677 provides hover, definition and completion for %s", (line, token, key, candidates) => {
   const source = "nui 1\n" + line;
   const from = source.indexOf(token) + 1;

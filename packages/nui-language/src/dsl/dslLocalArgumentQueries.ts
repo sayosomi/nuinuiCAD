@@ -1,4 +1,4 @@
-import { geometryLocalArgumentParameters, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
+import { bezierPriorParentSlots, geometryLocalArgumentParameters, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { collectScalarExpressionReferences } from "../scalars/expressionReferenceCollector";
 import { getBuiltinFunctionDefinition } from "../scalars/builtinFunctions";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
@@ -140,6 +140,7 @@ const enclosingArgument = (source: SourceSnapshot, position: number, compiled?: 
   if (!spec) return null;
 
   let args = scanCallArgs(text, call.span).args;
+  let priorParent: typeof args = [];
   let slotNames: ReadonlySet<string> = new Set(geometryLocalArgumentParameters(spec).keys());
   if (calls.length !== 1) {
     const inner = calls[1];
@@ -147,7 +148,9 @@ const enclosingArgument = (source: SourceSnapshot, position: number, compiled?: 
     if (calls.length !== 2 || spec.elementType !== "bezierCurve" || inner?.callee !== "knot" || !list) return null;
     const knot = parseBezierKnots(text, list.valueSpan).knots.find(entry =>
       entry.span.start === inner.start && entry.span.end === inner.span.end + 1);
-    if (!knot) return null;
+    if (!knot || args.filter(arg => arg.key === "intermediates").length !== 1) return null;
+    priorParent = bezierPriorParentSlots(args, list.valueSpan.start, arg => arg.valueSpan.start)
+      .filter(arg => arg.keySpan && arg.value.length > 0);
     args = [...knot.args];
     slotNames = new Set(bezierKnotScalarArguments(args).map(arg => arg.key));
   }
@@ -159,7 +162,7 @@ const enclosingArgument = (source: SourceSnapshot, position: number, compiled?: 
       (calls.length !== 1 || !spec.exclusiveGroups?.some(group => group.includes(active.key!) && group.includes(arg.key!))) &&
       arg.value.length > 0 && keys.indexOf(arg.key) === keys.lastIndexOf(arg.key));
   if (keys.indexOf(active.key) !== keys.lastIndexOf(active.key)) return null;
-  return { text, caret, active, prior, physical, call };
+  return { text, caret, active, prior: [...priorParent, ...prior], physical, call };
 };
 
 /** Incomplete prefixes are parsed only in a disposable in-memory operand slot. */

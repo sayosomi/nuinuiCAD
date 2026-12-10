@@ -856,6 +856,10 @@ points. Handle angles are in degrees and handle lengths are millimetres.
 Optional intermediate points split the path into ordered cubic segments:
 `intermediates: [knot(point: B, angle: 45, incoming: 20, outgoing: 25),
 knot(point: C, angle: 60, incoming: 15, outgoing: 30)]`.
+A knot's numeric fields can use a unique parent `startAngle`, `startLength`,
+`endAngle`, or `endLength` written before `intermediates`. For example, write
+`startLength: 2.7` before the list, then give a knot
+`incoming: .startLength, outgoing: .incoming` to reuse that length twice.
 The array is comma-delimited and may be empty. All four named fields are
 required; their order inside a knot is unrestricted. `point` follows existing
 point-reference/coordinate rules. The three numeric fields accept ordinary

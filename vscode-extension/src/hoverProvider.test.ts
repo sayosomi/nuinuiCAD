@@ -135,8 +135,11 @@ const deferred = <T,>() => {
 };
 
 describe("VS Code native nui Hover provider", () => {
-  it("shows a Bezier argument's static number type without asking for an evaluated value", async () => {
-    const line = "curve C = bezier(start: (0, 0), end: (9, 0), startLength: 3, endLength: .startLength)";
+  it.each([
+    "endLength: .startLength",
+    "intermediates: [knot(point: (4, 0), angle: 0, incoming: .startLength, outgoing: .incoming)]"
+  ])("shows a Bezier argument's static number type without asking for an evaluated value (%s)", async argument => {
+    const line = "curve C = bezier(start: (0, 0), end: (9, 0), startLength: 3, " + argument + ")";
     const source = ["nui 1", "// 🧵", line].join("\r\n");
     const document = documentFor(source);
     const session = createLanguageAnalysisSession(source);
