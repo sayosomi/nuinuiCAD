@@ -1,4 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { compileDslDocument, createModuleRuntimeContext, queryDslOutputPreviewRevealSourceTarget } from "@nuinuicad/nui-language";
+import {
+  analyzeMultiDocumentModuleSemantics,
+  buildMultiDocumentImportGraph,
+  documentIdFromHost,
+  moduleDeclarationContributor,
+  savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
+import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
+import type { VscodeMultiDocumentDiagnosticSnapshot } from "./multiDocumentHost";
+import type { VscodeOutputPreviewRevealSourceTargetResult } from "./referencePickCommandFeature";
 import { SurfaceFeedbackDiagnostics } from "./surfaceFeedbackDiagnostics";
 
 const mocks = vi.hoisted(() => ({
@@ -151,8 +162,13 @@ const resolvedTarget = {
   target: { kind: "output" as const, outputKind: "svg" as const, outputId: "S", sourceStatementIndex: 2 }
 };
 
-const register = (displayLanguage = "en") => {
-  let currentSource = source;
+const register = (displayLanguage = "en", graph?: {
+  source: string;
+  snapshot: VscodeMultiDocumentDiagnosticSnapshot;
+  target: () => VscodeOutputPreviewRevealSourceTargetResult;
+}) => {
+  let currentSource = graph?.source ?? source;
+  const revalidateGraphAuthority = vi.fn(async () => Boolean(graph));
   const document: TestDocument = {
     version: 4,
     fileName: "/tmp/reveal.nui",
@@ -188,8 +204,8 @@ const register = (displayLanguage = "en") => {
     documentChangeReasonFor: () => "edit",
     documentKey: (targetDocument) => targetDocument.uri.toString(),
     canonicalDocumentUri: (targetDocument) => targetDocument.uri.toString(),
-    graphSnapshotFor: () => null,
-    revalidateGraphAuthority: vi.fn(async () => false),
+    graphSnapshotFor: () => graph?.snapshot ?? null,
+    revalidateGraphAuthority,
     sameDocument: (left, right) => left.uri.toString() === right.uri.toString(),
     isOpenDocument: () => true,
     visibleEditorFor: () => editor,
@@ -198,7 +214,7 @@ const register = (displayLanguage = "en") => {
     exportValidity: { statusFor: () => "unavailable", revalidate: async () => false, forget: () => undefined },
     exportOutput: async () => undefined,
     activeNuiTextEditorForCommand: () => editor,
-    outputPreviewRevealSourceTargetForEditor: () => resolvedTarget,
+    outputPreviewRevealSourceTargetForEditor: () => graph?.target() ?? resolvedTarget,
     activeCanvasDocumentForOpenCommand: () => null,
     isOutputPreviewTabActive: () => false,
     displayLanguageFor: () => displayLanguage,
@@ -214,6 +230,7 @@ const register = (displayLanguage = "en") => {
     sessions,
     feature,
     feedback,
+    revalidateGraphAuthority,
     incarnationId: null as string | null,
     setSource: (nextSource: string, nextVersion: number) => {
       currentSource = nextSource;
@@ -361,6 +378,105 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     await sendToHost(state, { type: "outputPreviewRevealResult", requestId: 2, documentVersion: 4, status: "resolved", outputKey: "svg:S" });
     expect(state.panel.reveal).toHaveBeenLastCalledWith(2, false);
     state.feature.dispose();
+  });
+
+  it("waits for current graph-backed hydration and does not focus after hiding during result revalidation", async () => {
+    const uri = "file:///tmp/reveal.nui";
+    const graphSource = [
+      "nui 1", 'import "./probe.nui" as probe',
+      "group G {",
+      "  instance inserted = probe::Panel()",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "  line M = segment(start: (0, 20), end: (10, 20))",
+      "}",
+      "layout Printed {",
+      "  place G(at: (0, 0))",
+      "}",
+      "svg P(layout: Printed, layers: [default], margin: 1)"
+    ].join("\n");
+    const documentId = documentIdFromHost(uri);
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId, normalizedSource: graphSource, sourceRevision: 4 },
+      loader: {
+        loadSavedDependency: async (_importer, path) => path === "./probe.nui"
+          ? { status: "loaded", snapshot: {
+              kind: "dependency-saved",
+              documentId: documentIdFromHost("file:///tmp/probe.nui"),
+              savedSourceFingerprint: savedSourceFingerprintFromHost("panel-fixture"),
+              normalizedSource: "nui 1\nexport module Panel() {\n  export line Edge = segment(start: (0, 10), end: (10, 10))\n}"
+            } }
+          : { status: "failed", reason: "missing" }
+      },
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    const root = graph.nodes.get(documentId)!;
+    const compiled = compileDslDocument(graphSource, {
+      preparsed: root.artifact.parsed,
+      assignedStatementIds: root.artifact.statementIdByStatementIndex,
+      sourceRevision: 4,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    });
+    expect(compiled.diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+    const authority = { documentVersion: 4, hostDocumentUri: uri, graphRevision: 41, rootSourceRevision: 4 };
+    const offset = graphSource.indexOf("line M") + 5;
+    let caret = graphSource.indexOf("line L") + 5;
+    const state = register("en", {
+      source: graphSource,
+      snapshot: { graph, compiled, diagnostics: [], documentVersion: 4, rootGeneration: 4, graphRevision: 41 },
+      target: () => {
+        const target = queryDslOutputPreviewRevealSourceTarget({
+          compiled, source: { normalizedSource: graphSource, sourceRevision: 4 }, position: caret
+        });
+        if (target.status !== "resolved") throw new Error("expected graph target");
+        return { ...target, normalizedSourceOffset: caret, graphAuthority: authority };
+      }
+    });
+    try {
+      const reveal = commandFor("nuinuiCAD.revealInOutputPreview");
+      await reveal();
+      await sendToHost(state, { type: "webviewReady", incarnationId: "first" });
+      const session = state.sessions.get(uri)!;
+      const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 41 });
+      expect(canvasRuntime?.preparedRustEvaluation.rustEligible).toBe(true);
+      session.receiveMultiDocumentGraphPublication({
+        type: "multiDocumentGraphPublication", status: "current", documentVersion: 4, hostDocumentUri: uri,
+        graph: graphTransport.vscodeMultiDocumentGraphSnapshot(graph, 41), canvasRuntime
+      });
+      await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+      expect(revealMessagesFor(state.panel)).toHaveLength(1);
+      state.panel.visible = false;
+      state.viewStateListeners.forEach((listener) => listener());
+      state.panel.reveal.mockImplementation(() => { state.panel.visible = true; });
+      caret = offset;
+      await reveal();
+      expect(revealMessagesFor(state.panel)).toHaveLength(1);
+      state.viewStateListeners.forEach((listener) => listener());
+      await sendToHost(state, { type: "webviewReady", incarnationId: "second" });
+      expect(revealMessagesFor(state.panel)).toHaveLength(1);
+      await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+      const expectedId = compiled.document!.elements.find((element) => element.name === "M")?.id;
+      expect(expectedId).toBeDefined();
+      expect(revealMessagesFor(state.panel)).toHaveLength(2);
+      expect(revealMessagesFor(state.panel)[1]).toMatchObject({
+        requestId: 2, documentVersion: 4, normalizedSourceOffset: offset,
+        graphAuthority: authority, runtimeTarget: { kind: "geometry", runtimeElementIds: [expectedId] }
+      });
+
+      let finishRevalidation!: (current: boolean) => void;
+      state.revalidateGraphAuthority.mockImplementationOnce(() => new Promise(resolve => { finishRevalidation = resolve; }));
+      const result = sendToHost(state, {
+        type: "outputPreviewRevealResult", requestId: 2, documentVersion: 4,
+        graphAuthority: authority, status: "resolved", outputKey: "svg:P"
+      });
+      state.panel.visible = false;
+      state.viewStateListeners.forEach((listener) => listener());
+      finishRevalidation(true);
+      await result;
+      expect(state.panel.reveal).toHaveBeenCalledTimes(1);
+      expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
+    } finally {
+      state.feature.dispose();
+    }
   });
 
   it("replaces older warm requests and ignores their late results", async () => {
