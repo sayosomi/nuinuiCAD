@@ -2875,6 +2875,10 @@ export const compileDslDocument = (
             mappedValues.push(candidate);
             return;
           }
+          if (candidate.kind === "coalesce") {
+            collect(candidate.right);
+            return;
+          }
           if (candidate.kind === "if") {
             collect(candidate.thenValue);
             collect(candidate.elseValue);
