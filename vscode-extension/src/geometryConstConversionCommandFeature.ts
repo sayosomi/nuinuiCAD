@@ -51,15 +51,21 @@ export const registerVscodeGeometryConstConversionFeature = ({
       const captured = conversionTicketFor(editor);
       const anchor = document.offsetAt(editor.selection.anchor);
       const ja = displayLanguageFor().toLowerCase().startsWith("ja");
-      const report = (reason: "stale" | "compiler" | "runtime" | "rust") => {
+      const report = (reason: "stale" | "compiler" | "runtime" | "rust" | "outside-authored-statement") => {
         const messages = ja ? {
           stale: "現在のソースまたは依存ファイルを確認できません。確認してから再試行してください。",
           compiler: "参照と診断を保ったまま安全に変換できません。",
+          "outside-authored-statement": direction === "to-const"
+            ? "変換する図形の宣言にカーソルを置いてください。"
+            : "変換する図形型のconst宣言にカーソルを置いてください。",
           runtime: "変換前後の形状・評価結果が一致することを確認できません。",
           rust: "Rustで形状を検証できないため、変換しませんでした。"
         } : {
           stale: "Cannot verify current Source or dependencies. Check the document and try again.",
           compiler: "Cannot safely convert while preserving references and diagnostics.",
+          "outside-authored-statement": direction === "to-const"
+            ? "Place the cursor on the geometry declaration you want to convert."
+            : "Place the cursor on the geometry const declaration you want to convert.",
           runtime: "Cannot verify that the geometry and evaluation results are unchanged.",
           rust: "Rust geometry verification is unavailable; nothing was changed."
         };
@@ -92,7 +98,11 @@ export const registerVscodeGeometryConstConversionFeature = ({
           { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority.sourceRevision },
           authority.compiled, normalizedOffsetFromRaw(raw, captured.caret), direction
         );
-        if (result.status !== "candidate") { fail("compiler"); return; }
+        if (result.status !== "candidate") {
+          fail(result.reason === "unsupported-or-stale" && result.ownership === "outside-authored-statement"
+            ? "outside-authored-statement" : "compiler");
+          return;
+        }
         const proof = await proveGeometryConstConversion(result.change, transport, current);
         if (proof.status !== "proven") {
           fail(proof.reason === "stale" ? "stale" : proof.reason === "rust-unavailable" ? "rust" : "runtime");

@@ -68,6 +68,38 @@ describe("geometry const conversion compiler proof", () => {
     "line Edge = segment(start: (0, 0), end: A)"
   ].join("\n");
 
+  it.each(["to-const", "to-drawable"] as const)(
+    "#2195 classifies gaps without changing the accepted authored boundary for %s", direction => {
+      const header = direction === "to-const" ? "point A" : "const A: point";
+      const text = [
+        "nui 1", header + " = coordinate(", "  x: 3,", "   ", "  y: 4", ")  // tail",
+        "// standalone", "line Edge = segment(start: (0, 0), end: A)"
+      ].join("\n");
+      const { source, compiled } = compile(text, 1);
+      const command = (offset: number, artifact = compiled, snapshot = source) =>
+        verifyGeometryConstConversionSemantics(snapshot, artifact, offset, direction);
+      const terminal = text.indexOf(")  //") + 1;
+      const headerStart = text.indexOf(header);
+      for (const offset of [headerStart, headerStart + header.length - 1, terminal]) {
+        expect(command(offset).status).toBe("candidate");
+      }
+      for (const offset of [terminal + 1, text.indexOf("tail"), text.indexOf("standalone"), text.indexOf("\n   \n") + 2]) {
+        expect(command(offset)).toEqual({
+          status: "rejected", reason: "unsupported-or-stale", ownership: "outside-authored-statement"
+        });
+      }
+      const atComment = text.indexOf("tail");
+      const generic = { status: "rejected", reason: "unsupported-or-stale" };
+      expect(command(atComment, compiled, { ...source, sourceRevision: 2 })).toEqual(generic);
+      expect(command(atComment, { ...compiled, statementMap: null })).toEqual(generic);
+      const broken = { ...compiled, statements: compiled.statements.map(statement =>
+        statement.name === "A" ? { ...statement, physicalSpan: { ...statement.physicalSpan, segments: [] } } : statement
+      ) };
+      expect(command(atComment, broken)).toEqual(generic);
+      expect(command(text.indexOf("Edge"))).not.toHaveProperty("ownership");
+    }
+  );
+
   it("admits the compiler-proven B1 round trip and retains the unrelated binding occurrence", () => {
     const input = compile(source, 1);
     const plan = verifyGeometryConstConversionSemantics(input.source, input.compiled, source.indexOf("A ="), "to-const");
