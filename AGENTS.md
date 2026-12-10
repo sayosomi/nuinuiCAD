@@ -214,5 +214,7 @@ Keep repository changes scoped to the current Task and review them against the
 exact pushed state. Do not delete, overwrite, reset, or otherwise disturb
 unrelated user work.
 
-Require an independent review of the exact pushed HEAD before integration. The
-implementing agent's own review is not independent review.
+Require independent review of the exact pushed HEAD before integration unless
+the active, narrowly limited exception in [Verification](docs/development/VERIFICATION.md#independent-review)
+applies. Never omit the first independent review. The implementing agent's
+own review is not independent review.
