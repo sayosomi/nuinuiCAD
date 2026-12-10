@@ -21209,14 +21209,19 @@ it("#2171 shows only the selected public scalar or authored argument through nat
   const library = [
     "nui 1", 'export module Sample(value: number = 30, flag: boolean = true, word: string = "default") {',
     "  export const answer: number = value + 1", "  export const active: boolean = flag",
-    "  export const label: string = word", "}"
+    "  export const label: string = word", "}",
+    "export module Geometry(value: number) {",
+    "  point P = coordinate(x: value, y: 0)",
+    "}"
   ].join("\n");
   const lines = [
     "nui 1", 'import "./library.nui" as lib', 'import "./other.nui" as other', "const caller: number = 10",
     'instance First = lib::Sample(value: abs(caller - 20), flag: false, word: "")',
     "instance Second(visible: false) = other::Sample(value: 19)", "instance Default = lib::Sample()",
     "const Number: number = First::answer + Second::answer",
-    "const Status: boolean = First::active", "const Caption: string = First::label"
+    "const Status: boolean = First::active", "const Caption: string = First::label",
+    "instance Ordered = lib::Geometry(value: spreadAngle(length: 20, spread: 10))",
+    "instance Reordered = lib::Geometry(value: spreadAngle(spread: 10, length: 20))"
   ];
   const source = lines.join("\n");
   const document = documentFor(path, `file://${path}`, source);
@@ -21225,7 +21230,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const requests = vi.fn(rust.evaluateInput);
-  let corruption: "duplicate" | "missing" | undefined;
+  let corruption: "duplicate" | "missing" | "null-geometry" | undefined;
   const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
     accept?: () => unknown }> = [];
   try {
@@ -21236,8 +21241,10 @@ it("#2171 shows only the selected public scalar or authored argument through nat
       const result = await requests(input);
       const first = result.instanceBaseGeometry?.[0];
       if (!first || !corruption) return result;
+      const tail = result.instanceBaseGeometry?.slice(1) ?? [];
+      const malformed = { ...first, geometry: [null] as unknown as typeof first.geometry };
       return { ...result, instanceBaseGeometry: corruption === "duplicate"
-        ? [...result.instanceBaseGeometry ?? [], first] : result.instanceBaseGeometry?.slice(1) };
+        ? [first, ...tail, first] : corruption === "missing" ? tail : [malformed, ...tail] };
     };
     mocks.createEvaluationResultPicker = () => {
       const picker = { items: [] as readonly vscode.QuickPickItem[], selectedItems: [] as readonly vscode.QuickPickItem[],
@@ -21287,11 +21294,17 @@ it("#2171 shows only the selected public scalar or authored argument through nat
     }
     expect((await show(6, "()")).items[0]?.label).toBe("Close");
     expect(requests).toHaveBeenCalledTimes(6);
-    for (const malformed of ["duplicate", "missing"] as const) {
+    // The named child's Source range is authored, but its capture role
+    // stays in the evaluator's signature order. Both valid selections
+    // also have a non-empty terminal geometry produced by actual Rust.
+    expect((await show(10, "10")).items).toEqual([expect.objectContaining({ label: "10", description: "= 10" })]);
+    expect.soft((await show(11, "10")).items)
+      .toEqual([expect.objectContaining({ label: "10", description: "= 10" })]);
+    for (const malformed of ["duplicate", "missing", "null-geometry"] as const) {
       corruption = malformed;
       const picker = await show(7, "First::answer");
-      expect(picker.items[0]?.label).toBe("Close");
-      await choose(picker);
+      expect.soft(picker.items[0]?.label, malformed).toBe("Close");
+      if (picker.items[0]?.label === "Close") await choose(picker);
     }
     corruption = undefined;
     const fresh = await show(7, "Second::answer");

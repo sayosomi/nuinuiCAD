@@ -218,7 +218,9 @@ it("#2171 rejects malformed or duplicate selected terminal entries without chang
   expect(evaluationPayloadToResult({ ...baseline, instanceBaseGeometry: [entry, entry] })
     .instanceBaseGeometry?.get("A")).toEqual([]);
   for (const instanceBaseGeometry of [
-    undefined, [other], [entry, entry], [{ ...entry, geometry: null }]
+    undefined, [other], [entry, entry], [{ ...entry, geometry: null }],
+    [{ ...entry, geometry: [null] }], [{ ...entry, geometry: [{ kind: "point", elementId: "P", name: "P" }] }],
+    [{ ...entry, geometry: [{ kind: "odd", elementId: "P", name: "P", x: 1, y: 2 }] }]
   ]) {
     expect(() => evaluationPayloadToResult({ ...baseline,
       instanceBaseGeometry: instanceBaseGeometry as EvaluationPayload["instanceBaseGeometry"]

@@ -375,6 +375,59 @@ const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspecti
   return inspectionResult ? { inspectionResult } : {};
 };
 
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const isGeometryObject = (value: unknown): value is Record<string, unknown> =>
+  isPlainObject(value) && typeof value.elementId === "string" && typeof value.name === "string";
+
+const isCoordinate = (value: unknown): boolean =>
+  isPlainObject(value) && isFiniteNumber(value.x) && isFiniteNumber(value.y);
+
+const isTerminalPoint = (value: unknown): boolean =>
+  isGeometryObject(value) && value.kind === "point" && isCoordinate(value);
+
+const hasFiniteFields = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
+  keys.every(key => isFiniteNumber(value[key]));
+
+const isTerminalPathSegment = (value: unknown): boolean => {
+  if (!isPlainObject(value) || !isTerminalPoint(value.start) || !isTerminalPoint(value.end) ||
+      !isFiniteNumber(value.length)) return false;
+  if (value.kind === "line") return true;
+  if (value.kind === "bezier") return isCoordinate(value.control1) && isCoordinate(value.control2);
+  return value.kind === "arc" && isTerminalPoint(value.center) &&
+    hasFiniteFields(value, ["radius", "startAngleDeg", "sweepAngleDeg"]);
+};
+
+// Validate the selected receipt's geometry structure without recomputing a
+// drawable or inspecting another instance's geometry. An empty array is valid.
+const isTerminalGeometry = (value: unknown): boolean => {
+  if (!isGeometryObject(value)) return false;
+  switch (value.kind) {
+    case "point": return isCoordinate(value);
+    case "line": return isTerminalPoint(value.start) && isTerminalPoint(value.end) && isFiniteNumber(value.length);
+    case "arcLine": return isTerminalPoint(value.center) && isTerminalPoint(value.start) &&
+      isTerminalPoint(value.end) && hasFiniteFields(value, ["radius", "startAngleDeg", "endAngleDeg", "sweepAngleDeg", "length"]);
+    case "bezierCurve": return isFiniteNumber(value.length) && Array.isArray(value.segments) &&
+      value.segments.every(segment => isPlainObject(segment) && isTerminalPoint(segment.start) &&
+        isTerminalPoint(segment.end) && isCoordinate(segment.control1) && isCoordinate(segment.control2));
+    case "polyline": return isTerminalPoint(value.start) && isTerminalPoint(value.end) &&
+      typeof value.closed === "boolean" && isFiniteNumber(value.length) && Array.isArray(value.segments) &&
+      value.segments.every(segment => isPlainObject(segment) && segment.kind === "line" && isTerminalPathSegment(segment));
+    case "offsetLine":
+    case "joinedPath": return (value.start === null || isTerminalPoint(value.start)) &&
+      (value.end === null || isTerminalPoint(value.end)) && typeof value.closed === "boolean" &&
+      isFiniteNumber(value.length) && Array.isArray(value.segments) && value.segments.every(isTerminalPathSegment);
+    case "text": return typeof value.text === "string" && (value.anchor === null || isTerminalPoint(value.anchor)) &&
+      isFiniteNumber(value.fontSize) && (value.angleDeg === undefined || isFiniteNumber(value.angleDeg));
+    case "image": return typeof value.sourcePath === "string" && isTerminalPoint(value.origin) &&
+      typeof value.mirrorX === "boolean" && hasFiniteFields(value, [
+        "naturalWidthPx", "naturalHeightPx", "sourceDpi", "targetPixelsPerMm", "scale", "angleDeg", "widthMm", "heightMm"
+      ]);
+    default: return false;
+  }
+};
+
 const selectedModuleBaseGeometry = (
   entries: EvaluationPayload["instanceBaseGeometry"], selected: readonly ElementId[]
 ): Map<ElementId, ComputedGeometry[]> => {
@@ -384,7 +437,8 @@ const selectedModuleBaseGeometry = (
   if (entries !== undefined && !Array.isArray(entries)) throw new Error("Malformed Module terminal geometry table");
   // Prove raw uniqueness before the canonical Map can hide duplicated keys.
   for (const { instanceId, geometry } of entries ?? []) {
-    if (chosen.has(instanceId) && (!remaining.delete(instanceId) || !Array.isArray(geometry))) {
+    if (chosen.has(instanceId) && (!remaining.delete(instanceId) || !Array.isArray(geometry) ||
+        !geometry.every(isTerminalGeometry))) {
       throw new Error("Ambiguous or malformed selected Module terminal geometry");
     }
     values.set(instanceId, geometry);

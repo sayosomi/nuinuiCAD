@@ -614,12 +614,26 @@ const sameAuthoredScalarTree = (ast: ScalarExpressionAst, node: TypedScalarExpre
       if (runtime.kind !== "binary" || source.operator !== runtime.operator) return false;
       pending.push([source.left, runtime.left], [source.right, runtime.right]);
     } else if (source.kind === "call") {
-      if (runtime.kind !== "call" || !runtime.target || source.name !== runtime.name ||
+      if (runtime.kind !== "call" || runtime.target?.kind !== "builtin" ||
+          runtime.target.name !== source.name || source.name !== runtime.name ||
           !sameSpan(source.nameSpan, runtime.nameSpan) || source.args.length !== runtime.args.length) return false;
-      for (let i = 0; i < source.args.length; i++) {
-        const arg = runtime.args[i]!;
-        if (arg.kind !== "scalar") return false;
-        pending.push([source.args[i]!.expression, arg.expression]);
+      const args = source.args;
+      let bySignatureIndex = args;
+      if (args.some(arg => arg.kind === "named")) {
+        // Lowering and the observer address children in canonical signature
+        // order, while the parser retains the order written in Source.
+        const named = new Map(args.flatMap(arg => arg.kind === "named" ? [[arg.name, arg] as const] : []));
+        if (named.size !== args.length) return false;
+        const signatures = getBuiltinFunctionDefinition(runtime.target.name)?.signatures.filter(signature =>
+          signature.callingStyle === "named" && signature.parameters.length === named.size &&
+          signature.parameters.every(parameter => named.has(parameter.name)));
+        if (signatures?.length !== 1 || signatures[0]?.callingStyle !== "named") return false;
+        bySignatureIndex = signatures[0].parameters.map(parameter => named.get(parameter.name)!);
+      }
+      for (const [index, authored] of bySignatureIndex.entries()) {
+        const lowered = runtime.args[index];
+        if (lowered?.kind !== "scalar") return false;
+        pending.push([authored.expression, lowered.expression]);
       }
     } else return false;
   }
