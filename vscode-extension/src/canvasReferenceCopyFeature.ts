@@ -76,19 +76,23 @@ export const createCanvasReferenceCopyFeature = ({
     pendingBatch = null;
   };
 
+  const notifyFinish = (requestId: number, generation: number, batchIncarnationId?: string): void => {
+    void Promise.resolve(post({
+      type: "canvasReferenceCopyFinish", requestId, generation,
+      ...(batchIncarnationId ? { batchIncarnationId } : {})
+    })).catch(() => undefined);
+  };
   const finish = (invocationToFinish = invocation): void => {
     if (retired || !invocationToFinish || invocationToFinish !== invocation) return;
     invocation = null;
-    const { id: requestId, proof: { identity } } = invocationToFinish;
-    void Promise.resolve(post({ type: "canvasReferenceCopyFinish", requestId, generation: identity.generation }))
-      .catch(() => undefined);
+    const { id, proof: { identity, batch } } = invocationToFinish;
+    notifyFinish(id, identity.generation, batch ? identity.incarnationId : undefined);
   };
   const cancel = (): void => {
     const pending = pendingBatch;
     pendingBatch = null;
     if (pending && !retired) {
-      void Promise.resolve(post({ type: "canvasReferenceCopyFinish", requestId: pending.id, generation: pending.generation }))
-        .catch(() => undefined);
+      notifyFinish(pending.id, pending.generation, pending.incarnationId);
     }
     finish();
   };
@@ -272,9 +276,7 @@ export const createCanvasReferenceCopyFeature = ({
     } finally {
       writing = false;
       if (!retired) {
-        void Promise.resolve(post({
-          type: "canvasReferenceCopyFinish", requestId: request.id, generation: message.generation
-        })).catch(() => undefined);
+        notifyFinish(request.id, message.generation, batch ? request.proof.identity.incarnationId : undefined);
       }
     }
   };

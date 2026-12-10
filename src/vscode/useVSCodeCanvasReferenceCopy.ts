@@ -57,9 +57,10 @@ const matchesLocalGeneratedLeaves = (
 
 /** Keeps one exact-generation availability proof apart from the single-use popup request. */
 export const useVSCodeCanvasReferenceCopy = ({
-  preparation, collectBatch, post, isCurrent, popupFits
+  preparation, collectBatch, incarnationId, post, isCurrent, popupFits
 }: {
   preparation: CanvasReferenceCopyPreparation | null;
+  incarnationId: string | null | undefined;
   collectBatch: (generation: number, count: number, incarnationId: string) => CanvasReferenceCopyPreparation | null;
   post?: (message: CanvasReferenceCopyFromWebview) => void;
   isCurrent: (preparation: CanvasReferenceCopyPreparation) => boolean;
@@ -68,6 +69,16 @@ export const useVSCodeCanvasReferenceCopy = ({
   const generation = useRef(0);
   const proofRef = useRef<Proof | null>(null);
   const requestRef = useRef<CopyRequest | null>(null);
+  // Request IDs increase within the current Canvas transport. Retirement
+  // clears live state, not the replay fence. A Finish may overtake Collect.
+  const lastBatchRequest = useRef<{ incarnationId: string; id: number } | null>(null);
+  const advanceBatchRequest = useCallback((id: number, targetIncarnationId: string): boolean => {
+    if (!incarnationId || targetIncarnationId !== incarnationId || !Number.isSafeInteger(id) || id < 1) return false;
+    const previous = lastBatchRequest.current;
+    if (previous?.incarnationId === incarnationId && id <= previous.id) return false;
+    lastBatchRequest.current = { incarnationId, id };
+    return true;
+  }, [incarnationId]);
   const [available, setAvailable] = useState<Proof | null>(null);
   const [popup, setPopup] = useState<CopyRequest | null>(null);
   const [refused, setRefused] = useState<Proof | null>(null);
@@ -131,6 +142,7 @@ export const useVSCodeCanvasReferenceCopy = ({
 
   const receive = useCallback((message: CanvasReferenceCopyToWebview): void => {
     if (message.type === "canvasReferenceCopyCollectBatch") {
+      if (!advanceBatchRequest(message.requestId, message.incarnationId)) return;
       if (!post || requestRef.current || isEditableFocusTarget(document.activeElement)) {
         post?.({ type: "canvasReferenceCopyCancel", requestId: message.requestId, generation: message.generation });
         return;
@@ -159,8 +171,14 @@ export const useVSCodeCanvasReferenceCopy = ({
     }
     const proof = proofRef.current;
     if (message.type === "canvasReferenceCopyFinish") {
+      if (message.batchIncarnationId !== undefined) {
+        if (message.batchIncarnationId !== incarnationId) return;
+        advanceBatchRequest(message.requestId, message.batchIncarnationId);
+      }
       const request = requestRef.current;
-      if (request?.id === message.requestId && request.proof.generation === message.generation) stop(false);
+      if (request?.id === message.requestId && request.proof.generation === message.generation &&
+          (request.proof.batch ? message.batchIncarnationId === request.proof.identity.incarnationId :
+            message.batchIncarnationId === undefined)) stop(false);
       return;
     }
     const reject = (requestId: number) => post?.({
@@ -221,7 +239,7 @@ export const useVSCodeCanvasReferenceCopy = ({
       }
       post?.({ ...message, type: "canvasReferenceCopyConfirmed" });
     }
-  }, [choose, collectBatch, isCurrent, popupFits, post, retire, stop]);
+  }, [advanceBatchRequest, choose, collectBatch, incarnationId, isCurrent, popupFits, post, retire, stop]);
   const hasCurrentPrivateRefusal = useCallback((generation: number): boolean => {
     const proof = proofRef.current;
     return Boolean(proof?.privateModule && proof.generation === generation && isCurrent(proof));

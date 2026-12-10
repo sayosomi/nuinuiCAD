@@ -1627,7 +1627,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ));
     }, [canvasFocusRef]);
     const referenceCopy = useVSCodeCanvasReferenceCopy({
-      preparation: copyPreparation, collectBatch: collectBatchCopy,
+      preparation: copyPreparation, collectBatch: collectBatchCopy, incarnationId: surfaceFeedbackIncarnationId,
       post: postCanvasReferenceCopy,
       isCurrent: copySelectionIsCurrent,
       popupFits: copyPopupFits

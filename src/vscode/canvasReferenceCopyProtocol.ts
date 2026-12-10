@@ -94,4 +94,4 @@ export type CanvasReferenceCopyToWebview =
   | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[]; unverified?: true; privateModule?: true }
   | { type: "canvasReferenceCopyOpen"; requestId: number; generation: number; batch?: true }
   | { type: "canvasReferenceCopyConfirm"; requestId: number; generation: number; leafKey: string }
-  | { type: "canvasReferenceCopyFinish"; requestId: number; generation: number };
+  | { type: "canvasReferenceCopyFinish"; requestId: number; generation: number; batchIncarnationId?: string };

@@ -3533,6 +3533,26 @@ describe("VS Code production document lifecycle", () => {
           await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 3));
           expect(mocks.writeReferenceClipboard.mock.calls.slice(previousWrites)).toEqual([[literal], [literal], [literal]]);
           expect(notices()).toBe(noticeCount);
+          if (literal === "[RailA, RailB]") {
+            const collect = toView.findLast(message => message.type === "canvasReferenceCopyCollectBatch");
+            expect(collect).toBeDefined();
+            await vi.waitFor(() => expect(toView).toContainEqual(expect.objectContaining({
+              type: "canvasReferenceCopyFinish", requestId: collect!.requestId, generation: collect!.generation
+            })));
+            const queryCount = queried();
+            const proofCount = batchWork().length;
+            await act(async () => { postToView(collect!); await Promise.all([...pending]); });
+            expect(queried()).toBe(queryCount);
+            expect(batchWork()).toHaveLength(proofCount);
+            expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 3);
+            expect(notices()).toBe(noticeCount);
+            await invoke(args);
+            await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 4));
+            expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(literal);
+            expect(queried()).toBe(queryCount + 2);
+            expect(batchWork()).toHaveLength(proofCount + 1);
+            expect(notices()).toBe(noticeCount);
+          }
           const caret = editor.selection;
           const shows = mocks.showTextDocument.mock.calls.length;
           const requests = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
