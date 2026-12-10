@@ -43,3 +43,28 @@ describe("retired Inspector shortcut settings", () => {
     expect(JSON.parse(window.localStorage.getItem(key)!).overrides).toEqual(normalized.overrides);
   });
 });
+
+describe("retired Canvas delete/duplicate shortcut settings", () => {
+  afterEach(() => window.localStorage.removeItem(key));
+
+  it("#2207 preserves their old IDs and chords as unresolved through storage", async () => {
+    const retired = [
+      { bindingId: "normal.deleteSelectedElement", chords: [chord("Backspace")] },
+      { bindingId: "normal.duplicateSelectedElement", chords: [{ ...chord("d"), mod: true }] }
+    ];
+    const live = { bindingId: "normal.addGroup", chords: [chord("b")] };
+    const priorUnknown = { bindingId: "normal.previousCustomEntry", chords: [chord("y")] };
+    const raw = { version: 1, overrides: [...retired, live], unresolvedOverrides: [priorUnknown] };
+    const assertRetired = (value: ReturnType<typeof normalizeShortcutSettings>) => {
+      expect(value.overrides).toEqual([live]);
+      expect(value.unresolvedOverrides?.map(({ bindingId, chords }) => ({ bindingId, chords })))
+        .toEqual([priorUnknown, ...retired]);
+    };
+    assertRetired(normalizeShortcutSettings(raw));
+    window.localStorage.setItem(key, JSON.stringify(raw));
+    const loaded = await loadShortcutSettings();
+    assertRetired(loaded);
+    await saveShortcutSettings(loaded);
+    assertRetired(await loadShortcutSettings());
+  });
+});

@@ -18,6 +18,17 @@ const eventForTarget = (target: HTMLElement, key: string, init: KeyboardEventIni
 };
 
 describe("Source Editor shortcut policy", () => {
+  it("does not revive ordinary Canvas edit commands from raw legacy overrides", () => {
+    const settings: ShortcutSettings = { version: 1, overrides: [
+      { bindingId: "normal.deleteSelectedElement", chords: [{ key: "Backspace" }] },
+      { bindingId: "normal.duplicateSelectedElement", chords: [{ key: "d", mod: true }] }
+    ] };
+    for (const event of [eventFor("d"), eventFor("Delete"), eventFor("Backspace"),
+      eventFor("d", { ctrlKey: true }), eventFor("d", { metaKey: true })]) {
+      expect(keyboardCommandForEvent(event, { scopes: ["normal"], settings })).toBeNull();
+    }
+  });
+
   it("keeps existing unmodified normal bindings on the Canvas", () => {
     expect(keyboardCommandForEvent(eventFor("c"))?.commandId).toBe("addBezierCurve");
   });

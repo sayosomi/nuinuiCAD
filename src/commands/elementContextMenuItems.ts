@@ -84,9 +84,6 @@ export const menuItemsForElement = ({
 
   items.push(
     { kind: "separator" },
-    { kind: "command", commandId: "duplicateSelectedElement", label: "複製" },
-    { kind: "command", commandId: "deleteSelectedElement", label: "削除" },
-    { kind: "separator" },
     { kind: "command", commandId: "moveSelectedElementUp", label: "上へ移動" },
     { kind: "command", commandId: "moveSelectedElementDown", label: "下へ移動" },
     { kind: "command", commandId: "indentSelectedElements", label: "インデント" },

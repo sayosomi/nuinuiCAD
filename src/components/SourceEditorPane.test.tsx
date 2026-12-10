@@ -94,23 +94,11 @@ describe("SourceEditorPane", () => {
     screen.unmount();
   });
 
-  it("dispatches selected element commands from the docked command ribbon", () => {
-    useCadDocumentStore.getState().commitText("nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 1, y: 1)", "test");
-    const elements = useCadDocumentStore.getState().elements;
-    const target = elements.find((element) => element.name === "A");
-    expect(target).toBeDefined();
-    useCadUiStore.setState({
-      selectedElementId: target!.id,
-      selectedElementIds: [target!.id],
-      selectionAnchorElementId: target!.id
-    });
+  it("does not offer retired ordinary duplicate or delete commands in the docked ribbon", () => {
     useCadUiStore.getState().setCommandRibbonSettings(defaultCommandRibbonSettings());
     const screen = render(<SourceEditorPane />);
-
-    fireEvent.click(globalScreen.getByRole("button", { name: "複製" }));
-
-    expect(useCadDocumentStore.getState().elements).toHaveLength(elements.length + 1);
-    expect(useCadDocumentStore.getState().sourceText).toContain("point A_コピー = coordinate(");
+    expect(globalScreen.queryByRole("button", { name: "複製" })).not.toBeInTheDocument();
+    expect(globalScreen.queryByRole("button", { name: "削除" })).not.toBeInTheDocument();
     screen.unmount();
   });
 
@@ -125,8 +113,6 @@ describe("SourceEditorPane", () => {
 
     expect(globalScreen.getByRole("button", { name: "上へ" })).toBeDisabled();
     expect(globalScreen.getByRole("button", { name: "下へ" })).toBeDisabled();
-    expect(globalScreen.getByRole("button", { name: "複製" })).toBeEnabled();
-    expect(globalScreen.getByRole("button", { name: "削除" })).toBeEnabled();
     screen.unmount();
   });
 });

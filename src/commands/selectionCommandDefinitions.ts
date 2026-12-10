@@ -1,15 +1,8 @@
-import { selectedIndexes } from "../model/documentSelection";
-import { duplicateElements } from "../model/elementDuplication";
-import {
-  adjustEvaluationLimitForDeletion,
-  adjustEvaluationLimitForInsertion
-} from "../model/evaluationDivider";
-import { isConditionalGroupElement, subtreeIdsForElement } from "@nuinuicad/nui-language";
+import { isConditionalGroupElement } from "@nuinuicad/nui-language";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
 import { moveBezierHandleByDelta, movePointElementByDelta } from "./geometryEditCommands";
 import { getSelectedElement, getSelectedElementIds, refuseCanvasSelectionMutation } from "./commandRuntime";
-import { commitDocumentChangeAndSelect } from "./commitDocumentChangeAndSelect";
 import {
   addConditionalGroup,
   addElseBranchToSelectedConditionalGroup,
@@ -123,8 +116,6 @@ const insertReverseAfterSelectedPath = () => {
   useCadUiStore.getState().setCommandErrorMessage(null);
   return true;
 };
-
-const hasSelection = () => getSelectedElementIds().length > 0;
 
 const selectedRenameTargetId = () => {
   const selectedIds = getSelectedElementIds();
@@ -498,65 +489,5 @@ export const selectionCommandDefinitions = {
     label: "選択要素を評価しないにする",
     palette: { order: 41, keywords: ["enabled", "disabled", "evaluate", "評価", "無効"] },
     run: () => setElementsActivity("disabled")
-  },
-  duplicateSelectedElement: {
-    id: "duplicateSelectedElement",
-    label: "選択要素を複製",
-    palette: { order: 42, keywords: ["duplicate", "copy", "複製", "コピー"] },
-    shortcuts: [{ keys: "Mod+D" }],
-    run: () => {
-      if (refuseCanvasSelectionMutation()) return false;
-      const { elements, evaluationLimitIndex } = useCadDocumentStore.getState();
-      const selectedIds = getSelectedElementIds();
-      const indexes = selectedIndexes(
-        elements,
-        selectedIds.flatMap((id) => subtreeIdsForElement(elements, id))
-      );
-      const change = duplicateElements(elements, getSelectedElementIds());
-      if (!change) return;
-      commitDocumentChangeAndSelect({
-        elements: change.elements,
-        evaluationLimitIndex: adjustEvaluationLimitForInsertion({
-          elements,
-          evaluationLimitIndex,
-          insertionIndex: (indexes.at(-1) ?? -1) + 1,
-          insertedCount: change.selectedElementIds.length
-        })
-      }, change);
-    }
-  },
-  deleteSelectedElement: {
-    id: "deleteSelectedElement",
-    label: "選択要素を削除",
-    palette: {
-      order: 34.7,
-      keywords: ["delete", "remove", "削除"],
-      isAvailable: hasSelection
-    },
-    shortcuts: [{ keys: "d / Delete / Backspace" }],
-    run: () => {
-      if (refuseCanvasSelectionMutation()) return false;
-      const { elements, evaluationLimitIndex } = useCadDocumentStore.getState();
-      const selectedIds = new Set(
-        getSelectedElementIds().flatMap((id) => subtreeIdsForElement(elements, id))
-      );
-      const indexes = selectedIndexes(elements, [...selectedIds]);
-      if (indexes.length === 0) return;
-      const index = indexes[0];
-      const nextElements = elements.filter((element) => !selectedIds.has(element.id));
-      const nextSelectedElementId = nextElements[Math.min(index, nextElements.length - 1)]?.id ?? null;
-      commitDocumentChangeAndSelect({
-        elements: nextElements,
-        evaluationLimitIndex: adjustEvaluationLimitForDeletion({
-          elements,
-          evaluationLimitIndex,
-          deletedIds: selectedIds
-        })
-      }, {
-        selectedElementId: nextSelectedElementId,
-        selectedElementIds: nextSelectedElementId ? [nextSelectedElementId] : [],
-        selectionAnchorElementId: nextSelectedElementId
-      });
-    }
   }
 } satisfies Partial<Record<CommandId, Command>>;

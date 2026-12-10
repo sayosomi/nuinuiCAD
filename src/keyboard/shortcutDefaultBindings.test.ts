@@ -4,6 +4,13 @@ import { configurableShortcutBindings, shortcutBindings } from "./shortcutDefaul
 const bindingFor = (id: string) => shortcutBindings.find((binding) => binding.id === id);
 
 describe("default shortcut bindings", () => {
+  it("does not register retired Canvas edit bindings", () => {
+    for (const id of ["normal.deleteSelectedElement", "normal.duplicateSelectedElement"]) {
+      expect(bindingFor(id)).toBeUndefined();
+      expect(configurableShortcutBindings.some(binding => binding.id === id)).toBe(false);
+    }
+  });
+
   it("keeps parent-group selection configurable with no default chord", () => {
     const binding = bindingFor("normal.selectParentGroup");
 
