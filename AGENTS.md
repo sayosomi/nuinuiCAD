@@ -405,6 +405,43 @@ diff. Tie local results to the content being pushed and rerun affected focused
 gates after corrections. Report a failed, unavailable, or incomplete required
 check distinctly from a pass.
 
+Select the following existing focused gates before push when their triggers
+apply. Keep any explicit Task-specific gate.
+
+- **Language Core import boundary.** Run
+  `npm test -- test/nuiLanguageHostImportBoundary.test.ts` for new, changed,
+  or moved imports or exports in TypeScript or TSX consumers under `src`,
+  `test`, `vscode-extension/src`, `mcp-server/src`, `mcp-server/test`, or
+  `scripts`. This includes `.ts`, `.tsx`, `.mts`, and `.cts`, type-only
+  syntax, inline import types, and literal dynamic imports. Also run it when
+  consumer files are added, moved, or deleted, or when a root forwarding shim,
+  its resolution path, or a Language Core public entry is affected. Run the
+  whole existing boundary test, including its forwarding-shim check; a
+  changed-file scan or production-only check is not equivalent.
+- **Affected TypeScript projects.** For changes that can affect type checking,
+  including typed implementation and tests, inferred values or fixtures,
+  annotations, narrowing, APIs, imports/exports, or addition, movement, or
+  removal of checked files, identify the existing projects that actually
+  compile the affected files or changed public types. Run each applicable
+  focused check, not all projects by default:
+  - Root app (`src`): `./node_modules/.bin/tsc -p tsconfig.app.json`.
+  - Root Node (scripts and Vite inputs):
+    `./node_modules/.bin/tsc -p tsconfig.node.json`.
+  - Language Core (`packages/nui-language/src`):
+    `npm run typecheck:nui-language`.
+  Keep the existing strict/no-emit configuration. Follow the existing
+  owner-specific verification for MCP, VS Code, and other projects. Do not
+  claim type coverage for files a project does not include (for example, parts
+  of the root `test/` tree). If an import change has no type-check impact,
+  record why no project typecheck was selected.
+
+Do not add these gates to documentation-only or Rust-only changes, or the
+typecheck to comments-only or other type-neutral changes. A TypeScript edit
+that leaves the import boundary unchanged does not trigger the boundary test.
+Reuse focused results for identical tested content; rerun affected checks if
+that content changes. These gates supplement, and do not waive or change, the
+required CI and independent review below.
+
 Do not duplicate broad checks before push when equivalent, required CI will run
 them before merge. Keep explicitly local Task checks, host-specific or native
 verification without an equivalent CI step and environment, macOS-specific
