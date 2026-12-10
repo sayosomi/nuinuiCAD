@@ -46,7 +46,6 @@ describe("selection move commands", () => {
     expect(selectionCommandDefinitions.moveSelectedElementUp.run(bareFlag)).toBe(false);
     expect(selectionCommandDefinitions.moveSelectedElementDown.run(bareFlag)).toBe(false);
     expect(moveElementsToInsertionIndexWithParent([after.id], 0)).toBe(false);
-    expect(selectionCommandDefinitions.deleteSelectedElement.run()).toBe(false);
     const proof = {
       elementId: group.id, sourceRevision: current.sourceRevision, sourceText: current.sourceText, isCurrent: () => false
     };

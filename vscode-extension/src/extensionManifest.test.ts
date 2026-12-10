@@ -278,6 +278,14 @@ const resolveNlsToken = (value: string, locale: Record<string, unknown>): string
 );
 
 describe("VS Code extension manifest command contributions", () => {
+  it("does not contribute retired ordinary Canvas delete or duplicate commands", async () => {
+    const manifest = await readManifest();
+    const contributions = JSON.stringify(manifest.contributes);
+    expect(contributions).not.toContain("deleteSelectedElement");
+    expect(contributions).not.toContain("duplicateSelectedElement");
+    expect(contributions).toContain("duplicateAsSnapshot");
+  });
+
   it("does not contribute retired Inspector commands to any native surface", async () => {
     const manifest = await readManifest();
     const contributions = JSON.stringify(manifest.contributes);

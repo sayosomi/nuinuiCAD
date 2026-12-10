@@ -60,8 +60,6 @@ const defaultBindings: ShortcutBinding[] = [
   binding("normal", "toggleGroupExpanded", [ch("ArrowRight")]),
   binding("normal", "outdentSelectedElements", []),
   binding("normal", "indentSelectedElements", []),
-  binding("normal", "deleteSelectedElement", [ch("d"), ch("Delete"), ch("Backspace")]),
-  binding("normal", "duplicateSelectedElement", [ch("d", { mod: true })]),
   binding("normal", "resetCanvasView", [ch("0")]),
   binding("normal", "addIntersectionPoint", [ch("x")]),
   binding("normal", "addBezierCurve", [ch("c")], { label: "曲線を追加" }),

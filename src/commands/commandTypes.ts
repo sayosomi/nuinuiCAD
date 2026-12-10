@@ -105,8 +105,6 @@ export type CommandId =
   | "setSelectedElementsVisible"
   | "setSelectedElementsHidden"
   | "setSelectedElementsDisabled"
-  | "duplicateSelectedElement"
-  | "deleteSelectedElement"
   | "addFreePoint"
   | "addText"
   | "addOffsetPoint"

@@ -24,7 +24,11 @@ const retiredInspectorCommandIds = [
   "startInspectorParameterPick"
 ] as const;
 
-const retiredRegistryCommandIds = new Set([...retiredCommandIds, ...retiredInspectorCommandIds]);
+const retiredCanvasEditIds = ["deleteSelectedElement", "duplicateSelectedElement"] as const;
+type RetiredCanvasEditId = (typeof retiredCanvasEditIds)[number];
+const retiredCanvasEditsAreNotCommandIds: Extract<CommandId, RetiredCanvasEditId> extends never ? true : false = true;
+
+const retiredRegistryCommandIds = new Set([...retiredCommandIds, ...retiredInspectorCommandIds, ...retiredCanvasEditIds]);
 type RetiredCommandId = (typeof retiredCommandIds)[number] | (typeof retiredInspectorCommandIds)[number];
 const retiredIdsAreNotCommandIds: Extract<CommandId, RetiredCommandId> extends never ? true : false = true;
 const migratedElementListCommandIds = ["focusElementList", "enterElementListMode"] as const;
@@ -38,6 +42,7 @@ const retiredColorAccentCommandIsNotInCommandId: Extract<CommandId, typeof retir
 describe("retired command enforcement", () => {
   it("removes retired commands from the registry, palette, and shortcut bindings", () => {
     expect(retiredIdsAreNotCommandIds).toBe(true);
+    expect(retiredCanvasEditsAreNotCommandIds).toBe(true);
     for (const commandId of retiredRegistryCommandIds) {
       expect(commands).not.toHaveProperty(commandId);
       expect(paletteCommandIds).not.toContain(commandId);
