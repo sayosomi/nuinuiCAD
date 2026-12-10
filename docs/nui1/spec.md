@@ -1328,9 +1328,16 @@ Arithmetic grouping does not introduce scope. Another call cannot capture
 the outer call's arguments. Each `knot(...)` has its own scope, with eligible
 `angle`, `incoming`, and `outgoing` arguments; for example,
 `knot(point: B, angle: 0, incoming: 8, outgoing: .incoming)`.
-Neither another knot nor the surrounding Bezier call can supply the target.
-This does not change decimal or member syntax. Transformation calls do not
-acquire call-local slots from these rules.
+A `knot` that is a direct member of a Bezier `intermediates` list can also
+use the parent Bezier's explicitly written `startAngle`, `startLength`,
+`endAngle`, or `endLength` in its three numeric fields, but only when that
+parent argument is unique and written before `intermediates`. For example,
+`knot(point: B, angle: 0, incoming: .startLength, outgoing: .incoming)`
+reuses the earlier parent length and then the knot's own incoming length.
+Another knot cannot supply a target; the parent cannot read a knot's
+arguments. An intervening call cannot inherit this scope. This does not
+change decimal or member syntax. Transformation calls do not acquire
+call-local slots from these rules.
 
 The earlier argument's typed expression is reused with its dependencies.
 Source completion offers eligible earlier labels, and Go to Definition goes

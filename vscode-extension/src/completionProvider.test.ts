@@ -1264,3 +1264,17 @@ it("completes a Bezier label after the dot without replacing the dot or trailing
     start: { line: 1, character: from }, end: { line: 1, character: from + 2 }
   } }]);
 });
+
+it("#2268 completes only the earlier parent slot in a direct knot", () => {
+  const begin = "curve C = bezier(start: (0, 0), end: (20, 0), startLength: 3, ";
+  const list = "intermediates: [knot(point: (10, 0), angle: 0, incoming: .startLe + 2, outgoing: 4)]";
+  for (const [line, eligible] of [[begin + list + ")", true],
+    [begin.replace("startLength: 3, ", "") + list + ", startLength: 3)", false]] as const) {
+    const from = line.indexOf(".startLe") + 1;
+    const candidate = itemsFor("nui 1\n" + line, 1, from + 7).find(item => item.label === "startLength");
+    if (eligible) expect(candidate).toMatchObject({ insertText: "startLength", range: {
+      start: { line: 1, character: from }, end: { line: 1, character: from + 7 }
+    } });
+    else expect(candidate).toBeUndefined();
+  }
+});

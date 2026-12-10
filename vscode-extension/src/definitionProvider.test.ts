@@ -147,6 +147,22 @@ describe("VS Code native nui definition provider", () => {
     expect(definitionFor(source, 3, to + 1)).toBeUndefined();
   });
 
+  it("#2268 jumps from a knot to the Bezier parent key across CRLF", () => {
+    const lines = ["nui 1", "// 🧵", "curve C = bezier(start: (0, 0), end: (20, 0),",
+      "  startLength: 3,",
+      "  intermediates: [knot(point: (10, 0), angle: 0, incoming: .startLength, outgoing: .incoming)]",
+      ")"];
+    const from = lines[4]!.indexOf(".startLength") + 1;
+    const links = definitionFor(lines.join("\r\n"), 4, from + 4);
+    expect(links?.[0]?.originSelectionRange).toMatchObject({
+      start: { line: 4, character: from }, end: { line: 4, character: from + 11 }
+    });
+    expect(links?.[0]?.targetSelectionRange).toMatchObject({
+      start: { line: 3, character: 2 }, end: { line: 3, character: 13 }
+    });
+    expect(definitionFor(lines.join("\r\n"), 4, from - 1)).toBeUndefined();
+  });
+
   it("jumps from a named instance Style selector to the local definition", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",

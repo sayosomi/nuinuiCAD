@@ -763,8 +763,14 @@ same drawable or pure geometry construction. The selected signature defines
 the eligible arguments. The earlier expression keeps its dependencies;
 omitted defaults, forward references, and arguments from another call are
 not available. Parenthesized arithmetic keeps the same scope. Each
-`knot(...)` has its own scope for `angle`, `incoming`, and `outgoing`, but
-cannot use an argument of the surrounding Bezier call or another knot.
+`knot(...)` has its own scope for `angle`, `incoming`, and `outgoing`.
+In a Bezier's direct `intermediates` list, these three fields may also refer
+to the parent's `startAngle`, `startLength`, `endAngle`, or `endLength`
+when the argument is explicitly supplied once and written before the list.
+For example, `incoming: .startLength, outgoing: .incoming` shares the
+parent length without copying its value. Each knot sees those same eligible
+parent arguments independently; it cannot read a sibling knot's arguments.
+Calls nested inside a knot field do not inherit the parent or knot scope.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -2151,6 +2157,10 @@ points. Handle angles are in degrees and handle lengths are millimetres.
 Optional intermediate points split the path into ordered cubic segments:
 `intermediates: [knot(point: B, angle: 45, incoming: 20, outgoing: 25),
 knot(point: C, angle: 60, incoming: 15, outgoing: 30)]`.
+A knot's numeric fields can use a unique parent `startAngle`, `startLength`,
+`endAngle`, or `endLength` written before `intermediates`. For example, write
+`startLength: 2.7` before the list, then give a knot
+`incoming: .startLength, outgoing: .incoming` to reuse that length twice.
 The array is comma-delimited and may be empty. All four named fields are
 required; their order inside a knot is unrestricted. `point` follows existing
 point-reference/coordinate rules. The three numeric fields accept ordinary
