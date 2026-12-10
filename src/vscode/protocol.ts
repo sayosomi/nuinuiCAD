@@ -1,3 +1,4 @@
+import type { NativeReleaseHostEvidence } from "../performance/nativeCanvasReleaseHostTimeline";
 import type {
   CanvasGeneratedDefinitionConfirm, CanvasGeneratedDefinitionConfirmation,
   CanvasGeneratedSelectionProof, CanvasGeneratedSelectionPublication
@@ -389,6 +390,7 @@ export type VscodeToExtensionMessage =
       splices?: readonly LineSplice[];
       textInsertion?: VscodeCanvasTextInsertion;
       operationId?: number;
+      nativeReleaseCapture?: { runId: string; purpose: "release" | "reset" };
       coordinatePointConversionRequestId?: number;
     }
   | ({ type: "coordinatePointConversionStarted"; checked?: true } & VscodeCoordinatePointConversionStartIdentity)
@@ -417,6 +419,7 @@ export type VscodeToExtensionMessage =
       expectedDocumentVersion: number;
     }
   | { type: "benchmarkResult"; result: unknown }
+  | { type: "nativeReleaseBenchmarkResult"; runId: string; result: unknown }
   | { type: "benchmarkError"; error: string }
   | {
       type: "canvasOpenFrameAcknowledgement";
@@ -463,6 +466,12 @@ export type VscodeBenchmarkConfig = {
     machine: BenchmarkMachine;
   };
   expectedRenderSurface?: BenchmarkRenderSurface;
+  nativeRelease?: {
+    fixturePath: string;
+    smoke: boolean;
+    fileSha256: Readonly<Record<string, string>>;
+    rustBinarySha256: string;
+  };
   resultPath: string;
 };
 
@@ -470,6 +479,7 @@ export type VscodeBenchmarkConfig = {
 export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
+  | { type: "nativeReleaseHostEvidence"; runId: string; evidence: NativeReleaseHostEvidence }
   | CanvasReferenceCopyToWebview
   | { type: "webviewPresentation"; presentation: VscodeWebviewPresentation }
   | VscodeSurfaceFeedbackIncarnationChallenge

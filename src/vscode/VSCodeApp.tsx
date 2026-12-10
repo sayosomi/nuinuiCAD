@@ -1,3 +1,4 @@
+import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity } from "./canvasReferenceCopyProtocol";
@@ -5,7 +6,7 @@ import type {
   VscodeCanvasImageResources,
   VscodeSurfaceCompilerFailure
 } from "./protocol";
-import { createVscodeSurfaceFeedbackIncarnationId } from "./surfaceFeedbackProtocol";
+import { createVscodeSurfaceFeedbackIncarnationId, type VscodeCanvasFrameIdentity } from "./surfaceFeedbackProtocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting";
@@ -24,6 +25,7 @@ import { canvasSelectionContainsReadOnly, canvasSelectionMemberCount, MAX_CANVAS
 import { VSCodeDrawingCanvas } from "./VSCodeDrawingCanvas";
 import type { CanvasDragReleaseHostStatus, CanvasDragReleaseTarget, VSCodeDrawingCanvasHandle } from "./VSCodeDrawingCanvas";
 import { dispatchCommand } from "../commands/commands";
+import { NativeCanvasReleaseWebview } from "../performance/nativeCanvasReleaseWebview";
 import { VSCodeBenchmarkCaptureRunner } from "./VSCodeBenchmarkCaptureRunner";
 import { VscodeRustTransport } from "./vscodeRustTransport";
 import { isStaleHostDocumentVersion } from "./hostDocumentVersion";
@@ -309,6 +311,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const commandErrorEvent = useCadUiStore((state) => state.commandErrorEvent);
   const lastPublishedCommandErrorEventIdRef = useRef<number | null>(null);
   const [benchmarkConfig, setBenchmarkConfig] = useState<VscodeBenchmarkConfig | null>(null);
+  const nativeReleaseCaptureRef = useRef<NativeCanvasReleaseWebview | null>(null);
   const [canvasOpenCaptureConfig, setCanvasOpenCaptureConfig] = useState<CanvasOpenPanelConfig | null>(null);
   const canvasOpenCaptureConfigRef = useRef<CanvasOpenPanelConfig | null>(null);
   const canvasOpenPhaseRecorderRef = useRef<ReturnType<typeof createCanvasOpenPhaseRecorder> | null>(null);
@@ -962,6 +965,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       draw.isProjectedDraw
     );
   }, [recordCanvasOpenWebviewPhaseOnce]);
+  useLayoutEffect(() => {
+    const capture = nativeReleaseCaptureRef.current;
+    if (!capture || !currentHostGraph?.hostDocumentUri || currentHostGraph.documentVersion === null ||
+        !graphMatchesRuntime || evaluationState.status !== "ready" || evaluationState.source !== "rust" ||
+        evaluationState.isStale) return;
+    capture.observeRustReady({
+      rootUri: currentHostGraph.hostDocumentUri, documentVersion: currentHostGraph.documentVersion,
+      sourceRevision: currentHostGraph.graph.rootSource.sourceRevision, graphRevision: currentHostGraph.graph.revision,
+      evaluationRequestRevision: evaluationState.evaluationRequestRevision
+    });
+  }, [currentHostGraph, evaluationState, graphMatchesRuntime]);
+
   const evaluationRef = useRef(evaluationState.evaluation);
   const evaluationStateRef = useRef(evaluationState);
   useEffect(() => {
@@ -1187,7 +1202,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     graphAuthority?: VscodeCanvasGraphCommitAuthority,
     releaseTarget?: CanvasDragReleaseTarget
   ) => {
-    if (benchmarkConfig) return false;
     const expectedDocumentVersion = latestHostDocumentVersionRef.current;
     if (expectedDocumentVersion === null || currentGraphIsEvaluationOnly(expectedDocumentVersion)) return false;
     const sourceText = sourceTextOverride ?? useCadDocumentStore.getState().sourceText;
@@ -1199,6 +1213,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         : "reset";
     const expectedSourceText = normalizedSourceFor(sourceText);
     const previousSourceText = lastAuthoritativeHostSourceSnapshotRef.current?.normalizedSource ?? "";
+    const hostDocumentUri = lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
+    let nativeReleaseCapture: ReturnType<NativeCanvasReleaseWebview["takeReleaseCommit"]> = null;
+    if (benchmarkConfig) {
+      const capture = nativeReleaseCaptureRef.current;
+      if (!benchmarkConfig.nativeRelease || capture?.runId !== benchmarkConfig.runId || !hostDocumentUri ||
+          !releaseTarget || operationId === undefined || coordinatePointConversionRequestId !== undefined ||
+          mutationKind !== "model-patch") return false;
+      nativeReleaseCapture = capture.takeReleaseCommit({
+        document: { rootUri: hostDocumentUri, documentVersion: expectedDocumentVersion },
+        elementId: releaseTarget.elementId, operationId, source: sourceText
+      });
+      if (!nativeReleaseCapture) return false;
+    }
     pendingCanvasSourceCommitRef.current = {
       operationId: operationId ?? null,
       expectedDocumentVersion,
@@ -1231,6 +1258,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         ? { hostDocumentUri: lastAuthoritativeHostSourceSnapshotRef.current.hostDocumentUri }
         : {}),
       ...(graphAuthority ? { graphAuthority } : {}),
+      ...(nativeReleaseCapture ? { nativeReleaseCapture } : {}),
       mutationKind,
       ...(sourceUpdate.kind === "text-insertion" ? {
         textInsertion: {
@@ -2783,6 +2811,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         });
         useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(null);
         multiDocumentGraphPublicationRef.current = message;
+        if (nativeReleaseCaptureRef.current && message.status === "current" &&
+            message.documentVersion !== null && message.hostDocumentUri === message.graph.rootDocumentId) {
+          nativeReleaseCaptureRef.current.observeGraph({
+            rootUri: message.hostDocumentUri, documentVersion: message.documentVersion,
+            sourceRevision: message.graph.rootSource.sourceRevision, graphRevision: message.graph.revision
+          }, message.graph.rootSource.normalizedSource);
+        } else if (nativeReleaseCaptureRef.current && message.status !== "current") {
+          const rootUri = message.hostDocumentUri ?? openRoot;
+          const documentVersion = message.documentVersion ?? latestHostDocumentVersionRef.current;
+          if (rootUri && documentVersion !== null) {
+            nativeReleaseCaptureRef.current.invalidateGraph({ rootUri, documentVersion });
+          }
+        }
         multiDocumentRuntimePresentationRef.current = null;
         setMultiDocumentGraphPublication(message);
         return;
@@ -2790,6 +2831,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         runCanvasFreePointAtPointer(message);
         return;
       } else if (message.type === "canvasCommitResult") {
+        nativeReleaseCaptureRef.current?.observeAck(message.operationId, message.documentVersion, message.status === "accepted");
         observeCanvasCommitResult(message);
         const pending = pendingCanvasFreePointCommitRef.current;
         if (!pending || pending.requestId !== message.operationId) return;
@@ -3318,6 +3360,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           graphRevision: null
         });
         setImageResources(message.imageResources ?? {});
+        if (hostDocumentUri) nativeReleaseCaptureRef.current?.observeSource(
+          { rootUri: hostDocumentUri, documentVersion: message.documentVersion }, message.sourceText
+        );
         observePendingCanvasSourceCommit(message);
         if (isDuplicateHostSourceMessage(message)) {
           recordCanvasOpenWebviewPhase("sourceReplacementSkippedAsDuplicate", { documentVersion: message.documentVersion });
@@ -3410,6 +3455,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           setSurfaceCompilerFailure(null);
         }
         setImageResources(message.imageResources ?? {});
+        if (hostDocumentUri) nativeReleaseCaptureRef.current?.observeSource(
+          { rootUri: hostDocumentUri, documentVersion: message.documentVersion }, message.sourceText
+        );
         const pendingCanvasSourceObserved = observePendingCanvasSourceCommit(message);
         if (isDuplicateHostSourceMessage(message)) {
           api.postMessage({
@@ -3579,7 +3627,25 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         publishInlineModuleCanvasTargets(message.documentVersion);
         tryApplyPendingCanvasSelectionRestore();
         applyPendingCoordinatePointConversionSelection();
+      } else if (message.type === "nativeReleaseHostEvidence") {
+        nativeReleaseCaptureRef.current?.observeHostEvidence(message.runId, message.evidence);
       } else if (message.type === "benchmarkConfig") {
+        if (message.config.nativeRelease && nativeReleaseCaptureRef.current?.runId !== message.config.runId) {
+          const capture = new NativeCanvasReleaseWebview(message.config.runId, () => performance.now());
+          const source = lastAuthoritativeHostSourceSnapshotRef.current;
+          if (source?.hostDocumentUri) capture.observeSource(
+            { rootUri: source.hostDocumentUri, documentVersion: source.documentVersion }, source.normalizedSource
+          );
+          const publication = multiDocumentGraphPublicationRef.current;
+          if (publication?.status === "current" && publication.documentVersion !== null &&
+              publication.hostDocumentUri === publication.graph.rootDocumentId) {
+            capture.observeGraph({
+              rootUri: publication.hostDocumentUri, documentVersion: publication.documentVersion,
+              sourceRevision: publication.graph.rootSource.sourceRevision, graphRevision: publication.graph.revision
+            }, publication.graph.rootSource.normalizedSource);
+          }
+          nativeReleaseCaptureRef.current = capture;
+        }
         setBenchmarkConfig(message.config);
       } else if (message.type === "canvasOpenCaptureConfig") {
         canvasOpenCaptureConfigRef.current = message.config;
@@ -3634,6 +3700,45 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       authoritativeHostSourceSnapshot.hostDocumentUri === surfaceCompilerFailure.documentUri)
     ? surfaceCompilerFailure
     : null;
+  const getNativeReleaseCapture = useCallback((runId: string) => {
+    const capture = nativeReleaseCaptureRef.current;
+    return capture?.runId === runId ? capture : null;
+  }, []);
+
+  const closeNativeReleaseCapture = useCallback((runId: string) => {
+    if (nativeReleaseCaptureRef.current?.runId === runId) nativeReleaseCaptureRef.current = null;
+  }, []);
+
+  const observeNativeReleaseFormalDraw = useCallback((frame: VscodeCanvasFrameIdentity, evaluation: EvaluationResult) => {
+    const capture = nativeReleaseCaptureRef.current;
+    const graph = frame.graphIdentity;
+    if (capture && graph) {
+      const identity = {
+        rootUri: graph.hostDocumentUri, sourceRevision: graph.sourceRevision, graphRevision: graph.graphRevision,
+        documentVersion: frame.documentVersion, evaluationRequestRevision: frame.evaluationRequestRevision
+      };
+      capture.observeFormalDraw(identity, evaluation, callback => { requestAnimationFrame(callback); });
+    }
+  }, []);
+
+  const observeNativeProjectedDraw = useCallback(() => {
+    nativeReleaseCaptureRef.current?.observeProjection();
+  }, []);
+
+  const resetNativeReleaseFixture = useCallback((operationId: number, documentVersion: number) => {
+    const capture = nativeReleaseCaptureRef.current;
+    const source = lastAuthoritativeHostSourceSnapshotRef.current;
+    if (!benchmarkConfig?.nativeRelease || capture?.runId !== benchmarkConfig.runId || !source?.hostDocumentUri ||
+        latestHostDocumentVersionRef.current !== documentVersion || source.documentVersion !== documentVersion ||
+        source.normalizedSource === normalizedSourceFor(benchmarkConfig.fixtureSource)) return false;
+    api.postMessage({
+      type: "canvasCommit", operationId, expectedDocumentVersion: documentVersion,
+      hostDocumentUri: source.hostDocumentUri, mutationKind: "reset", sourceText: benchmarkConfig.fixtureSource,
+      nativeReleaseCapture: { runId: benchmarkConfig.runId, purpose: "reset" }
+    });
+    return true;
+  }, [api, benchmarkConfig]);
+
   const surfaceStyle = benchmarkConfig?.expectedRenderSurface
     ? {
         width: `${benchmarkConfig.expectedRenderSurface.cssWidthPx}px`,
@@ -3646,6 +3751,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       <VSCodeDrawingCanvas
         ref={drawingCanvasRef}
         onProductionDrawCompleted={canvasOpenCaptureConfig ? notifyCanvasOpenDraw : undefined}
+        onNativeProjectedReleaseDraw={benchmarkConfig?.nativeRelease ? observeNativeProjectedDraw : undefined}
+        onNativeReleaseFormalDraw={benchmarkConfig?.nativeRelease ? observeNativeReleaseFormalDraw : undefined}
         imageResources={imageResources}
         evaluation={staleCanvasRuntimeReady
           ? staleMultiDocumentRuntimeEvaluationState.evaluation
@@ -3744,6 +3851,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       />
       <VSCodeBenchmarkCaptureRunner
         config={benchmarkConfig}
+        getNativeReleaseCapture={getNativeReleaseCapture}
+        closeNativeReleaseCapture={closeNativeReleaseCapture}
+        resetNativeReleaseFixture={resetNativeReleaseFixture}
         evaluation={evaluationState.evaluation}
         evaluationState={evaluationState}
         compiledDocumentRevision={compiledDocumentRevision}

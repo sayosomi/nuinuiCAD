@@ -166,3 +166,66 @@ not compatibility keys. The comparison reports baseline and candidate `p50`,
 `p95`, and `max`, plus candidate/baseline `p95` ratio. It does not apply a
 performance threshold or emit a PASS/FAIL decision. If baseline `p95` is zero,
 the ratio is `n/a`.
+
+### Native Canvas release research (in progress, #2230)
+
+Unlike the existing drag scenarios, native release measures from pointerup,
+not pointermove. A successful sample needs the Host's authoritative Source
+update, its matching commit acknowledgement, the corresponding import graph
+and Rust result, and a matching current, non-projected formal draw plus the
+following animation-frame callback. The frame callback is not display scanout.
+These events are measured on one Webview clock; Host and Rust durations must
+be reported separately, not subtracted across clocks.
+
+The separate `native-canvas-release-v1` result retains raw warmup, measured,
+failure and timeout records. Smoke and incomplete cases do not publish p95.
+GUI-free harness evidence is labeled separately from a VS Code development
+host capture. For the fixture matrix, use the small release document, the
+unchanged medium/large v3 documents, and a large imported fixture made from
+the existing 256 Panel instances plus the small release group. Hash the root
+and each saved dependency. All cases target the coordinate point, the offset
+point with its original `from` reference, and the Bézier start handle.
+
+On a machine that can launch an isolated VS Code Development Host:
+
+```sh
+npm run bench:capture:vscode -- --native-release --smoke --fixture release-small-v1 --output /tmp/release-small-smoke.json
+```
+
+Omit `--smoke` for five warmups and 21 measured trials per target. The launcher
+requires a clean checkout, a Rust release binary, and an output file outside
+the repository; it does not overwrite a prior result. Use a supported display
+environment without operating your normal VS Code instance. An incomplete run
+retains any raw evidence reported by the Host but exits unsuccessfully. The
+GUI-free smoke tests exercise the production Webview and renderer with a
+simulated Host; the optional prebuilt Rust binary crosses persistent stdio but
+does not make these results native VS Code timings.
+
+The optional `host` evidence reports authority/patch preparation, editor apply,
+native change and graph publication from the Extension Host clock. Identified
+Rust requests report time to dispatch and Node-to-Rust-to-Node stdio round
+trip (including IPC and evaluator work, not Rust CPU time). A reused response
+or a root-only request without the exact graph identity does not get a
+fabricated send interval. Do not subtract these durations from Webview events.
+
+The synchronous Webview spans are scoped only to pointerup: normal application
+work is not recorded. Mutation spans contain their nested patch/compile spans
+and must not be added together. Imported mutations distinguish module patch
+generation and canonical compile; the root-only model commit is a combined
+interval. No timer is inherited by a delayed Rust response.
+
+For the separate, GUI-free component comparison with a prebuilt Rust release
+binary, run the optional graph/Rust matrix:
+
+```sh
+NUINUICAD_RUST_EVALUATION_BINARY=/path/to/release/evaluation_stdio \
+NUINUICAD_RELEASE_MATRIX=1 npx vitest run --disableConsoleIntercept \
+  src/performance/nativeReleaseFixtures.test.ts -t 'GUI-free graph/Rust matrix'
+```
+
+Each machine-readable `NATIVE_RELEASE_MATRIX` line is one fixture/target pair
+with five warmup and 21 measured records. It uses freshly assembled graphs and
+a persistent Rust process, with exact independent geometry assertions. The
+graph/compile, Rust preparation and stdio segments are component measurements
+only: no native editor, pointer event, formal draw, or display is timed by
+this matrix. The normal suite does not run these optional repetitions.
