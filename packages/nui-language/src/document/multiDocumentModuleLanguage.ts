@@ -159,7 +159,7 @@ export const createMultiDocumentModuleIdentityResolver = (
           compiledSourceIsExact(graph.rootSource, compiled) && definition &&
           records?.definitionsByStatementIndex.get(definition.statementIndex) === definition) {
         const statement = compiled.statements[definition.statementIndex];
-        const rawId = compiled.statementMap?.statementIdByStatementIndex.get(definition.statementIndex);
+        const rawId = compiled.statementMap?.statementIdByStatementIndex?.get(definition.statementIndex);
         const root = graph.nodes.get(documentId)?.artifact;
         if (statement?.kind === "recordDefinition" && !statement.exported && !statement.enclosing &&
             rawId !== undefined && root?.statementIdByStatementIndex.get(definition.statementIndex) === rawId &&

@@ -510,7 +510,7 @@ const recordRenameCollision = (
       return "target-not-found";
     }
     const statement = compiled.statements[definition.statementIndex];
-    const rawId = compiled.statementMap?.statementIdByStatementIndex.get(definition.statementIndex);
+    const rawId = compiled.statementMap?.statementIdByStatementIndex?.get(definition.statementIndex);
     const documentId = compiled.moduleRuntimeContext?.rootDocumentId;
     if (statement?.kind !== "recordDefinition" || rawId === undefined ||
         definition.statementId !== (documentId ? documentRecordTypeIdentity(documentId, rawId) : rawId)) {
