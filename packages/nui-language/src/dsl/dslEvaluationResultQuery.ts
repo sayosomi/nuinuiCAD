@@ -1,3 +1,8 @@
+import { materializedRuntimeElementId } from "./moduleMaterialization";
+import type { ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
+import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
+  moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement } from "../model/cadDocumentTypes";
@@ -88,6 +93,8 @@ type BindingProof = {
 export type DslEvaluationResultTarget = {
   owner: BindingProof;
   reference?: BindingProof;
+  selectedModuleInstanceIds?: readonly string[];
+  moduleExport?: BindingProof;
   token: { from: number; to: number };
   expression: string;
   requiresExecutionOrdering: boolean;
@@ -496,6 +503,187 @@ export const queryDslConditionEvaluationResult = (
 };
 
 /** Reads only the selected parsed statement and its existing compiler identities. */
+const sameRuntimePath = (left: readonly string[] | undefined, right: readonly string[]) =>
+  !!left && left.length === right.length && left.every((value, i) => value === right[i]);
+
+const proveModuleInstance = (compiled: CompiledDslDocument, instance: ModuleInstanceSemantic | undefined) => {
+  const semantic = compiled.moduleSemanticAnalysis;
+  const runtime = compiled.moduleRuntimeContext;
+  const materialization = compiled.moduleMaterialization;
+  if (!semantic || !materialization || !instance?.callee || instance.calleeResolution !== "resolved" ||
+      instance.callerModuleDefinitionStatementId !== null ||
+      compiled.statements[instance.statementIndex]?.kind !== "moduleInstance" ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(instance.statementIndex) !== instance.statementId) return null;
+  const callee = instance.callee;
+  const definition = runtime
+    ? runtime.definitionFor(callee.definitionIdentity)
+    : semantic.definitionsByStatementId.get(callee.definitionStatementId);
+  if (!definition || definition.statementId !== callee.definitionStatementId) return null;
+  const path = runtime ? runtime.runtimePathForInstance([], instance) : [instance.statementId];
+  const id = materializedRuntimeElementId("moduleInstance", path);
+  const origin = materialization.originByRuntimeElementId.get(id);
+  const identity = materialization.runtimeIdentityByElementId.get(id);
+  if (origin?.kind !== "moduleInstance" || identity?.kind !== "moduleInstance" ||
+      origin.sourceStatementId !== instance.statementId || origin.sourceStatementIndex !== instance.statementIndex ||
+      origin.moduleDefinitionStatementId !== definition.statementId ||
+      origin.callerModuleDefinitionStatementId !== null || !sameRuntimePath(origin.instancePath, [instance.statementId]) ||
+      !sameRuntimePath(origin.runtimeInstancePath ?? origin.instancePath, path) || !sameRuntimePath(identity.path, path) ||
+      runtime && (!instance.identity || !callee.definitionIdentity ||
+        instance.identity.documentId !== runtime.rootDocumentId ||
+        !origin.sourceIdentity || origin.sourceIdentity.documentId !== instance.identity.documentId ||
+        origin.sourceIdentity.localIdentity !== instance.identity.localIdentity ||
+        !origin.moduleDefinitionIdentity || origin.moduleDefinitionIdentity.documentId !== callee.definitionIdentity.documentId ||
+        origin.moduleDefinitionIdentity.localIdentity !== callee.definitionIdentity.localIdentity)) return null;
+  return { id, path, definition };
+};
+
+const proveModuleScalarBinding = (compiled: CompiledDslDocument, bindingId: string, versionId: string,
+  type: Primitive, statementIndex: number) => {
+  const binding = compiled.bindingAnalysis?.catalog.bindingsById.get(bindingId);
+  const ids = compiled.bindingVersions?.versionIdsByBindingId.get(bindingId);
+  const version = ids?.length === 1 && ids[0] === versionId ? compiled.bindingVersions?.versionsById.get(versionId) : undefined;
+  if (!binding || binding.kind !== "typed" || binding.mutability !== "const" || binding.resolutionMode !== "preResolvedOnly" ||
+      binding.declarationVersionId !== versionId || binding.statementIndex !== statementIndex || binding.declaredType?.kind !== type ||
+      !version || version.kind !== "declare" || version.id !== versionId || version.bindingId !== bindingId ||
+      version.declaredType.kind !== type || version.control.kind !== "linear" || version.control.ownerChain.length !== 0 ||
+      version.initialState.kind === "poisoned" || !version.initializer) return null;
+  return { proof: { bindingId, statementId: versionId, versionId, type }, version, initializer: version.initializer };
+};
+
+const proveModuleExport = (compiled: CompiledDslDocument, node: TypedScalarExpression, site: ModuleScalarReference | undefined) => {
+  const semantic = compiled.moduleSemanticAnalysis;
+  const target = site?.resolution === "resolved" ? site.target : undefined;
+  if (!semantic || node.kind !== "reference" || !site || target?.kind !== "deferredModuleScalarExport" ||
+      !sameSpan(site.nameSpan, node.nameSpan) || !sameSpan(target.referenceSpan, node.span) ||
+      !primitive(target.declaredType.kind) || node.type?.kind !== target.declaredType.kind) return null;
+  const instance = semantic.instancesByStatementId.get(target.instanceStatementId);
+  const selected = proveModuleInstance(compiled, instance);
+  if (!selected || !instance || instance.statementIndex !== target.instanceStatementIndex ||
+      compiled.moduleRuntimeContext && (!target.instanceIdentity || !instance.identity ||
+        target.instanceIdentity.documentId !== instance.identity.documentId ||
+        target.instanceIdentity.localIdentity !== instance.identity.localIdentity ||
+        target.exportedIdentity?.localIdentity !== target.exportedStatementId)) return null;
+  const bindingId = moduleScalarBindingIdFor(selected.path, selected.definition.statementId, target.exportedStatementId);
+  const versionId = moduleScalarDeclarationVersionIdFor(selected.path, selected.definition.statementId, target.exportedStatementId);
+  if (node.bindingId !== bindingId) return null;
+  // The public pre-resolved catalog seed is attached to the call site; the
+  // declaration identity encoded in the runtime binding and version is foreign/local definition-owned.
+  const exported = selected.definition.exports.find(item => item.kind === "scalar" &&
+    item.exportedStatementId === target.exportedStatementId && item.exportedStatementIndex === target.exportedStatementIndex);
+  if (!exported || exported.kind !== "scalar" || exported.declaredType.kind !== target.declaredType.kind) return null;
+  // As in the scalar lowerer, the already resolved callee owns the export's
+  // document. A root semantic projection can qualify the deferred local ID
+  // with its own root document, which does not own the declaration.
+  const runtime = compiled.moduleRuntimeContext;
+  if (runtime) {
+    const definitionIdentity = instance.callee?.definitionIdentity;
+    const definingDocument = runtime.documentFor(definitionIdentity?.documentId);
+    const declaration = definingDocument?.statements[target.exportedStatementIndex];
+    if (!definitionIdentity || target.exportedIdentity?.documentId !== definitionIdentity.documentId &&
+          target.exportedIdentity?.documentId !== runtime.rootDocumentId ||
+        declaration?.kind !== "typedDeclaration" || !declaration.exported ||
+        definingDocument?.statementIdByStatementIndex.get(target.exportedStatementIndex) !== target.exportedStatementId ||
+        exported.exportedIdentity && (exported.exportedIdentity.documentId !== definitionIdentity.documentId ||
+          exported.exportedIdentity.localIdentity !== target.exportedStatementId)) return null;
+  }
+  const binding = proveModuleScalarBinding(compiled, bindingId, versionId, target.declaredType.kind, instance.statementIndex);
+  return binding ? { proof: binding.proof, instanceId: selected.id } : null;
+};
+
+// Lowered argument nodes must still refer to the parser-owned authored value.
+const sameAuthoredScalarTree = (ast: ScalarExpressionAst, node: TypedScalarExpression): boolean => {
+  const pending: [ScalarExpressionAst, TypedScalarExpression][] = [[ast, node]];
+  let count = 0;
+  while (pending.length) {
+    const [source, runtime] = pending.pop()!;
+    if (++count > maxInspectionNodes || source.kind !== runtime.kind || !sameSpan(source.span, runtime.span) ||
+        !primitive(runtime.type?.kind)) return false;
+    if (source.kind === "numberLiteral" || source.kind === "stringLiteral" || source.kind === "booleanLiteral") {
+      if (!(runtime.kind === "numberLiteral" || runtime.kind === "stringLiteral" || runtime.kind === "booleanLiteral") ||
+          !Object.is(source.value, runtime.value)) return false;
+    } else if (source.kind === "reference") {
+      if (runtime.kind !== "reference" || !runtime.bindingId || source.name !== runtime.name ||
+          !sameSpan(source.nameSpan, runtime.nameSpan)) return false;
+    } else if (source.kind === "group") {
+      if (runtime.kind !== "group") return false;
+      pending.push([source.expression, runtime.expression]);
+    } else if (source.kind === "unary") {
+      if (runtime.kind !== "unary" || source.operator !== runtime.operator) return false;
+      pending.push([source.operand, runtime.operand]);
+    } else if (source.kind === "binary") {
+      if (runtime.kind !== "binary" || source.operator !== runtime.operator) return false;
+      pending.push([source.left, runtime.left], [source.right, runtime.right]);
+    } else if (source.kind === "call") {
+      if (runtime.kind !== "call" || runtime.target?.kind !== "builtin" ||
+          runtime.target.name !== source.name || source.name !== runtime.name ||
+          !sameSpan(source.nameSpan, runtime.nameSpan) || source.args.length !== runtime.args.length) return false;
+      const args = source.args;
+      let bySignatureIndex = args;
+      if (args.some(arg => arg.kind === "named")) {
+        // Lowering and the observer address children in canonical signature
+        // order, while the parser retains the order written in Source.
+        const named = new Map(args.flatMap(arg => arg.kind === "named" ? [[arg.name, arg] as const] : []));
+        if (named.size !== args.length) return false;
+        const signatures = getBuiltinFunctionDefinition(runtime.target.name)?.signatures.filter(signature =>
+          signature.callingStyle === "named" && signature.parameters.length === named.size &&
+          signature.parameters.every(parameter => named.has(parameter.name)));
+        if (signatures?.length !== 1 || signatures[0]?.callingStyle !== "named") return false;
+        bySignatureIndex = signatures[0].parameters.map(parameter => named.get(parameter.name)!);
+      }
+      for (const [index, authored] of bySignatureIndex.entries()) {
+        const lowered = runtime.args[index];
+        if (lowered?.kind !== "scalar") return false;
+        pending.push([authored.expression, lowered.expression]);
+      }
+    } else return false;
+  }
+  return true;
+};
+
+const queryModuleParameter = (compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
+  statementIndex: number): DslEvaluationResultTarget | null => {
+  const statement = compiled.statements[statementIndex];
+  const { map, logical, offset, local } = site;
+  if (statement?.kind !== "moduleInstance" ||
+      compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical) return null;
+  const id = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+  const instance = id ? compiled.moduleSemanticAnalysis?.instancesByStatementId.get(id) : undefined;
+  const selected = proveModuleInstance(compiled, instance);
+  if (!selected || !instance) return null;
+  const hits = statement.arguments.map((arg, index) => ({ arg, index, span: caretSpan(arg.valueSpan) }))
+    .filter(hit => classifyDslCaretHit(hit.span, local, logical.logicalText.length) !== "none");
+  const hit = selectDslCaretTarget(hits, local, logical.logicalText.length);
+  if (!hit || hit.arg.valueSpan.end - hit.arg.valueSpan.start > maxInspectionBytes) return null;
+  const supplied = instance.parameterBindings.filter(param => param.argumentIndex === hit.index);
+  const parameter = supplied.length === 1 ? supplied[0] : undefined;
+  const type = parameter?.parameterValueType?.kind;
+  if (!parameter || parameter.state !== "supplied" || parameter.usesDefault || !parameter.argumentSpan ||
+      !sameSpan(parameter.argumentSpan, hit.arg.valueSpan) || parameter.argumentLabel !== hit.arg.label ||
+      instance.parameterBindings.filter(p => p.parameterIndex === parameter.parameterIndex).length !== 1 ||
+      parameter.value?.kind !== "scalar" || !primitive(type) ||
+      parameter.value.expression.type?.kind !== type) return null;
+  const parameterIndex = String(parameter.parameterIndex);
+  const binding = proveModuleScalarBinding(compiled,
+    moduleParameterScalarBindingIdFor(selected.path, selected.definition.statementId, parameterIndex),
+    moduleParameterScalarDeclarationVersionIdFor(selected.path, selected.definition.statementId, parameterIndex),
+    type, statementIndex);
+  if (!binding || !sameSpan(binding.initializer.span, hit.arg.valueSpan) ||
+      !sameAuthoredScalarTree(parameter.value.expression.ast, binding.initializer)) return null;
+  const match = selectionForInitializer(logical.logicalText, hit.arg.valueSpan, binding.initializer, local);
+  if (!match) return null;
+  const physical = physicalSpanForLogicalRange(map, logical, match.tokenSpan);
+  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
+  const ordered = compiled.bindingVersions?.requiresExecutionOrdering === true;
+  const address = { bindingId: binding.proof.bindingId, sourceOrder: binding.version.sourceOrder,
+    rootSpan: binding.initializer.span, targetPath: match.path, targetSpan: match.node.span };
+  return { owner: binding.proof, token, expression: logical.logicalText.slice(match.tokenSpan.start, match.tokenSpan.end),
+    selectedModuleInstanceIds: [selected.id], authored: { node: match.node, logical },
+    requiresExecutionOrdering: ordered, selector: ordered
+      ? { ...address, mode: "ordered", versionId: binding.proof.versionId, statementId: binding.proof.statementId }
+      : { ...address, mode: "ordinary" } };
+};
+
 export const queryDslEvaluationResult = (
   compiled: CompiledDslDocument,
   caret: { line: number; character: number }
@@ -546,11 +734,12 @@ export const queryDslEvaluationResult = (
 
   let statementIndex: number | undefined;
   for (let i = start; i < end; i++) {
-    if (statements[i]!.kind !== "typedDeclaration") continue;
+    if (statements[i]!.kind !== "typedDeclaration" && statements[i]!.kind !== "moduleInstance") continue;
     if (statementIndex !== undefined) return null;
     statementIndex = i;
   }
   if (statementIndex === undefined) return null;
+  if (statements[statementIndex]?.kind === "moduleInstance") return queryModuleParameter(compiled, site, statementIndex);
   const owner = plainDeclaration(statementIndex);
   if (!owner || spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from) !== logical) return null;
 
@@ -559,11 +748,22 @@ export const queryDslEvaluationResult = (
   let expression = owner.statement.initializer;
   let selector: DeclarationScalarInspectionSelector | undefined;
   let authored: DslEvaluationResultTarget["authored"];
+  let moduleExport: ReturnType<typeof proveModuleExport> = null;
   const requiresExecutionOrdering = bindingVersions.requiresExecutionOrdering === true;
   if (classifyDslCaretHit(caretSpan(owner.nameSpan), local, logical.logicalText.length) === "none") {
     const root = owner.version.initializer;
     const initializer = owner.statement.payloadSpans.initializer;
-    if (!root || !initializer) return null;
+    if (!root || !initializer || initializer.end - initializer.start > maxInspectionBytes) return null;
+    const semanticReferences = compiled.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(owner.proof.statementId)
+      ?.expression.references;
+    const refsBySpan = new Map<string, ModuleScalarReference | null>();
+    for (const ref of semanticReferences ?? []) {
+      if (ref.target?.kind !== "deferredModuleScalarExport") continue;
+      const key = `${ref.nameSpan.start}:${ref.nameSpan.end}`;
+      refsBySpan.set(key, refsBySpan.has(key) ? null : ref);
+    }
+    const moduleReferenceAt = (node: Extract<TypedScalarExpression, { kind: "reference" }>) =>
+      refsBySpan.get(`${node.nameSpan.start}:${node.nameSpan.end}`);
     const admitsGraphNode = (node: TypedScalarExpression): boolean => {
       if (node.kind === "geometryProperty" || node.kind === "call" && node.args.some(arg => arg.kind !== "scalar")) {
         return false;
@@ -571,12 +771,22 @@ export const queryDslEvaluationResult = (
       if (node.kind !== "reference") return true;
       const bindingId = node.bindingId;
       const binding = typeof bindingId === "string" ? catalog.bindingsById.get(bindingId) : undefined;
-      return !!binding && plainDeclaration(binding.statementIndex)?.proof.bindingId === bindingId;
+      return !!binding && (plainDeclaration(binding.statementIndex)?.proof.bindingId === bindingId ||
+        moduleReferenceAt(node)?.resolution === "resolved");
     };
     const selected = selectionForInitializer(logical.logicalText, initializer, root, local,
       !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
       false, runtime ? admitsGraphNode : undefined);
     if (!selected) return null;
+    if (selected.node.kind === "reference") {
+      const site = moduleReferenceAt(selected.node);
+      if (site !== undefined) {
+        moduleExport = proveModuleExport(compiled, selected.node, site ?? undefined);
+        if (!moduleExport) return null;
+      }
+    }
+    // Only an explicit qualified export extends the supported graph targets.
+    if (runtime && refsBySpan.size !== 0 && !moduleExport) return null;
     if (root.kind === "reference" && root.bindingId) {
       const binding = catalog.bindingsById.get(root.bindingId);
       const legacy = binding && plainDeclaration(binding.statementIndex);
@@ -605,7 +815,8 @@ export const queryDslEvaluationResult = (
   return {
     owner: owner.proof, reference, token, expression,
     requiresExecutionOrdering,
-    ...(selector && authored ? { selector, authored } : {})
+    ...(selector && authored ? { selector, authored } : {}),
+    ...(moduleExport ? { moduleExport: moduleExport.proof, selectedModuleInstanceIds: [moduleExport.instanceId] } : {})
   };
 };
 
@@ -858,6 +1069,11 @@ export const readDslDrawableNumericLiteralInspectionRows = (
 };
 
 type RuntimeScalarResults = {
+  instanceBaseGeometry?: ReadonlyMap<string, unknown>;
+  evaluatedElementIds?: ReadonlySet<string>;
+  effectiveEnabledElementIds?: ReadonlySet<string>;
+  conditionInactiveElementIds?: ReadonlySet<string>;
+  inspectionResult?: ScalarInspectionResult;
   computedScalarBindings?: ReadonlyMap<string, ScalarEvaluation>;
   computedScalarBindingVersions?: ReadonlyMap<string, {
     versionId: string; statementId: string; bindingId: string; status: string; evaluation?: ScalarEvaluation;
@@ -915,7 +1131,7 @@ export const readDslConditionEvaluationResult = (
 
 /** Consumes the canonical evaluation; never evaluates an expression in the UI. */
 export const readDslEvaluationResult = (target: DslEvaluationResultTarget, result: RuntimeScalarResults): EvaluationValue | null => {
-  const read = (binding: BindingProof) => {
+  const read = (binding: BindingProof, allowHistoryOnly: boolean) => {
     const published = result.computedScalarBindings?.get(binding.bindingId);
     const current = matchingValue(published, binding.type);
     if (!target.requiresExecutionOrdering) return current;
@@ -923,12 +1139,21 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
     if (history?.status !== "executed" || history.versionId !== binding.versionId ||
         history.bindingId !== binding.bindingId || history.statementId !== binding.statementId) return null;
     const observed = matchingValue(history.evaluation, binding.type);
-    if (!published && target.selector?.mode === "ordered" && !target.reference) return observed;
+    if (!published && allowHistoryOnly) return observed;
     return observed && current && Object.is(observed.value, current.value) ? current : null;
   };
-  const owner = read(target.owner);
+  if (target.selectedModuleInstanceIds?.some(id => !result.instanceBaseGeometry?.has(id) ||
+      !result.evaluatedElementIds?.has(id) || !result.effectiveEnabledElementIds?.has(id) ||
+      result.conditionInactiveElementIds?.has(id))) return null;
+  const owner = read(target.owner, target.selector?.mode === "ordered" && !target.reference);
+  if (target.moduleExport) {
+    const published = read(target.moduleExport, false);
+    const capture = result.inspectionResult;
+    const selected = capture?.status === "ok" ? capture.nodes[0]?.value : undefined;
+    if (!published || selected?.kind !== published.kind || !Object.is(selected.value, published.value)) return null;
+  }
   if (!owner || !target.reference) return owner;
-  const reference = read(target.reference);
+  const reference = read(target.reference, false);
   return reference && Object.is(owner.value, reference.value) ? reference : null;
 };
 

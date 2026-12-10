@@ -1079,3 +1079,163 @@ it.each(["no-program", "ordinary", "ordered"] as const)("#2187 reads canonical p
     await rust.dispose();
   }
 }, 90_000);
+
+describe("#2171 explicit Module primitive inspection", () => {
+  const sample = [
+    'module Sample(val: number = 77, flag: boolean = true, word: string = "default") {',
+    "  export const answer: number = val + 1",
+    "  export const active: boolean = flag",
+    "  export const label: string = word",
+    "  const secret: number = 999",
+    "}"
+  ];
+  it.each([false, true])("uses the authored instance and existing capture wire (graph=%s)", async withGraph => {
+    const ctor = withGraph ? "lib::Sample" : "Sample";
+    const failing = withGraph ? "lib::Fail" : "Fail";
+    const scope = ["module Fail(val: number) {", "  point P = coordinate(x: val / 0, y: 0)", "}"];
+    const lines = [
+      "nui 1", "const caller: number = 10", "const val: number = 7",
+      ...(withGraph ? [] : [...sample, ...scope]),
+      `instance First = ${ctor}(val: abs(caller - 20), flag: false, word: "")`,
+      `instance Second(visible: false) = ${ctor}(val: 20)`,
+      "const Number: number = First::answer + Second::answer",
+      "const Active: boolean = First::active", "const Label: string = First::label",
+      `instance Default = ${ctor}()`, `instance Shorthand = ${ctor}(val)`, `instance Zero = ${ctor}(val: 0)`,
+      `instance Off(enabled: false) = ${ctor}(val: 54)`,
+      `instance Failed = ${failing}(val: 55)`,
+      "if (false) {", `  instance Unreached = ${ctor}(val: 56)`, "}"
+    ];
+    // Imports are required to precede the root's declarations.
+    if (withGraph) lines.splice(1, 0, 'import "./parts.nui" as lib');
+    const source = lines.join("\n");
+    const compileGraph = async () => {
+      const root = { kind: "root-current" as const, sourceRevision: 7, normalizedSource: source,
+        documentId: documentIdFromHost("file:///2171/main.nui") };
+      const imported = ["nui 1", "export " + sample[0], ...sample.slice(1), "export " + scope[0], ...scope.slice(1)].join("\n");
+      const graph = await buildMultiDocumentImportGraph({
+        root, declarationContributors: [moduleDeclarationContributor],
+        loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+          kind: "dependency-saved", documentId: documentIdFromHost("file:///2171/parts.nui"),
+          normalizedSource: imported, savedSourceFingerprint: savedSourceFingerprintFromHost("#2171 owner")
+        } }) }
+      });
+      const artifact = graph.nodes.get(root.documentId)!.artifact;
+      const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+      expect(context.valid).toBe(true);
+      const compiled = compileDslDocument(source, { preparsed: artifact.parsed,
+        assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: root.sourceRevision, moduleRuntimeContext: context });
+      expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("missing exact graph compilation");
+      return compiled;
+    };
+    const compiled = withGraph ? await compileGraph() : fixtureFromSource(source).compiled!.doc!;
+    const elements = compiled.document.elements;
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const path = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof path !== "string" || !isAbsolute(path)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: path });
+    try {
+      const instanceId = (name: string) => {
+        const index = lines.findIndex(line => line.trimStart().startsWith("instance " + name) &&
+          [" ", "("].includes(line.trimStart()["instance ".length + name.length]!));
+        const statement = compiled.statements.findIndex(item => item.kind === "moduleInstance" && item.line === index + 1);
+        const matches = [...compiled.moduleMaterialization!.originByRuntimeElementId].filter(([, origin]) =>
+          origin.kind === "moduleInstance" && origin.sourceStatementIndex === statement);
+        expect(matches, name).toHaveLength(1);
+        return matches[0]![0];
+      };
+      const baselineOptions = { ...options };
+      const baselineInput = buildRustEvaluationInput(elements, baselineOptions);
+      const baseTs = evaluateElementsReferencePayload(elements, baselineOptions);
+      const baseRust = await rust.evaluateInput(baselineInput);
+      for (const payload of [baseTs, baseRust]) {
+        expect(payload).not.toHaveProperty("inspectionResult");
+        for (const name of ["First", "Second", "Default", "Shorthand"]) {
+          const id = instanceId(name);
+          expect(payload.evaluatedElementIds).toContain(id);
+          expect(payload.effectiveEnabledElementIds).toContain(id);
+          expect(payload.instanceBaseGeometry?.filter(entry => entry.instanceId === id)).toEqual([{ instanceId: id, geometry: [] }]);
+        }
+        expect(payload.effectiveVisibleElementIds).not.toContain(instanceId("Second"));
+        expect(payload.instanceBaseGeometry?.some(entry => entry.instanceId === instanceId("Failed"))).toBe(false);
+        expect(payload.errors.some(error => error.message.includes("0での除算"))).toBe(true);
+      }
+      const lookup = (lineText: string, anchor: string, delta = 0) => {
+        const line = lines.findIndex(text => text.trimStart().startsWith(lineText));
+        expect(line).toBeGreaterThan(0);
+        const character = lines[line]!.lastIndexOf(anchor);
+        expect(character).toBeGreaterThanOrEqual(0);
+        return queryDslEvaluationResult(compiled, { line, character: character + delta });
+      };
+      const cases = [
+        ["instance First", "abs", { kind: "number", value: 10 }, "abs(caller - 20)", "First"],
+        ["instance First", "caller", { kind: "number", value: 10 }, "caller", "First"],
+        ["instance First", "-", { kind: "number", value: -10 }, "caller - 20", "First"],
+        ["instance First", "20", { kind: "number", value: 20 }, "20", "First"],
+        ["instance First", "false", { kind: "boolean", value: false }, "false", "First"],
+        ["instance First", '""', { kind: "string", value: "" }, '""', "First"],
+        ["instance Shorthand", "val", { kind: "number", value: 7 }, "val", "Shorthand"],
+        ["instance Zero", "0", { kind: "number", value: 0 }, "0", "Zero"],
+        ["const Number", "First::answer", { kind: "number", value: 11 }, "First::answer", "First"],
+        ["const Number", "Second::answer", { kind: "number", value: 21 }, "Second::answer", "Second"],
+        ["const Active", "First::active", { kind: "boolean", value: false }, "First::active", "First"],
+        ["const Label", "First::label", { kind: "string", value: "" }, "First::label", "First"]
+      ] as const;
+      for (const [line, anchor, value, expression, instance] of cases) {
+        const target = lookup(line, anchor);
+        expect(target?.selector, anchor).toBeDefined();
+        expect(target?.selectedModuleInstanceIds).toEqual([instanceId(instance)]);
+        if (!target?.selector) throw new Error("missing admitted selection for " + anchor);
+        const selectedOptions = { ...options, inspectionSelector: target.selector };
+        const input = buildRustEvaluationInput(elements, selectedOptions);
+        expect(input).toEqual({ ...baselineInput, inspectionSelector: target.selector });
+        for (const [payload, baseline] of [
+          [evaluateElementsReferencePayload(elements, selectedOptions), baseTs],
+          [await rust.evaluateInput(input), baseRust]
+        ] as const) {
+          const { inspectionResult, ...unchanged } = payload;
+          expect(unchanged).toEqual(baseline);
+          const evaluated = evaluationPayloadToResult(payload, target.selectedModuleInstanceIds);
+          const owner = readDslEvaluationResult(target, evaluated);
+          expect(owner, anchor).not.toBeNull();
+          const rows = readDslScalarInspectionRows(compiled, target, inspectionResult, owner ?? undefined);
+          expect(rows?.[0]).toEqual({ expression, value });
+          if (anchor === "abs") expect(rows).toEqual([
+            { expression: "abs(caller - 20)", value: { kind: "number", value: 10 } },
+            { expression: "caller - 20", value: { kind: "number", value: -10 } },
+            { expression: "caller", value: { kind: "number", value: 10 } },
+            { expression: "20", value: { kind: "number", value: 20 } }
+          ]);
+          const extra = payload.instanceBaseGeometry?.find(entry => entry.instanceId === instanceId(instance));
+          if (!extra) throw new Error("missing chosen terminal fixture entry");
+          expect(() => evaluationPayloadToResult({ ...payload, instanceBaseGeometry: [
+            ...payload.instanceBaseGeometry ?? [], extra
+          ]}, target.selectedModuleInstanceIds)).toThrow(/selected Module/);
+        }
+      }
+      for (const [line, anchor] of [["instance Off", "54"], ["instance Failed", "55"], ["instance Unreached", "56"]] as const) {
+        const target = lookup(line, anchor);
+        if (!target) continue; // Conditional owners may be rejected before dispatch.
+        expect(target.selector).toBeDefined();
+        const selectedOpts = { ...options, inspectionSelector: target.selector };
+        for (const payload of [evaluateElementsReferencePayload(elements, selectedOpts),
+          await rust.evaluateInput(buildRustEvaluationInput(elements, selectedOpts))]) {
+          expect(readDslEvaluationResult(target, evaluationPayloadToResult(payload))).toBeNull();
+        }
+      }
+      const limited = lookup("instance Second", "20")!;
+      const limitedOpts = { ...options, evaluationLimitIndex: 0, inspectionSelector: limited.selector };
+      for (const payload of [evaluateElementsReferencePayload(elements, limitedOpts),
+        await rust.evaluateInput(buildRustEvaluationInput(elements, limitedOpts))]) {
+        expect(readDslEvaluationResult(limited, evaluationPayloadToResult(payload))).toBeNull();
+      }
+      if (withGraph) expect(lookup("const Number", "+")).toBeNull();
+      expect(lookup("instance Default", "()")).toBeNull();
+      expect(lookup("instance First", "flag:")).toBeNull();
+      expect(lookup("const Number", "First::answer", -1)?.moduleExport).toBeUndefined();
+      expect(lookup("const Number", "First::answer", "First::answer".length)?.moduleExport).toBeDefined();
+    } finally {
+      await rust.dispose();
+    }
+  }, 30000);
+});
