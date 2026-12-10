@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { compareParityExecutableEvidence, compareVitestPhase, verifyParityExecutions, compareCargoObservations, compareReceipts, compareVitest, nextestSkipEvidence, selectLanes, verifyLifecycleLog } from "./verifyParallelCi.mjs";
 
 const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
 const getJob = (id) => {
@@ -20,15 +18,9 @@ const condition = s => {
 };
 const plainFlagNames = ["node","full_node","vscode","rust","parity","workflow","unknown"];
 const flagsFrom = mask => Object.fromEntries(plainFlagNames.map((k, i) => [k, String(Boolean(mask & (1 << i)))]));
-const context = (flags,q={}) => ({
-  "github.event_name": "pull_request",
-  "github.event.pull_request.draft": true,
-  "github.event.pull_request.head.repo.full_name": "a/b",
-  "github.repository": "a/b",
-  "github.event.pull_request.head.ref": "dot/issue-2253-independent-ci-lanes",
-  "needs.classification.result": "success",
-  ...Object.fromEntries(Object.entries(flags).map(([k,v])=>["needs.classification.outputs."+k,v])),
-  ...q
+const context = (flags, result = "success") => ({
+  "needs.classification.result": result,
+  ...Object.fromEntries(Object.entries(flags).map(([k,v])=>["needs.classification.outputs."+k,v]))
 });
 const value = (token, vars) => {
   if (/^'[^']*'$/.test(token)) return token.slice(1,-1);
@@ -45,163 +37,154 @@ const actual = (expr, vars) => expr.split(/\s*&&\s*/).map(s => {
   return m[2]==="==" ? left===right : left!==right;
 }).every(Boolean);
 
-test("the actual four candidate conditions and DSL step match all 128 valid flag sets", () => {
-  const ids = ["rust","full","lifecycle","parity"];
-  for(let n=0;n<128;n++){
-    const flags=flagsFrom(n),v=context(flags),expected=selectLanes("success",flags);
-    for(const id of ids){
-      const job=getJob("proof_"+id);
-      assert.match(job,/^    needs: classification$/m);
-      assert.doesNotMatch(job.split("\n    steps:")[0], /\brunner\./);
-      assert.equal(actual(condition(job),v),expected[id],id + " flags " + JSON.stringify(flags));
-      for (const q of [
-        {"github.event_name":"push"}, {"github.event.pull_request.draft":false},
-        {"github.event.pull_request.head.ref":"dot/other"},
-        {"github.event.pull_request.head.repo.full_name":"fork/b"},
-        {"needs.classification.result":"failure"}
-      ]) assert.equal(actual(condition(job),context(flags,q)),false);
+// Mapping of the original Node/serial Rust+parity work, used as the oracle.
+// In particular Full Node and Lifecycle were both selected by full_node.
+const selection = flags => ({
+  node: flags.node === "true",
+  rust: flags.rust === "true",
+  full: flags.full_node === "true",
+  lifecycle: flags.full_node === "true",
+  parity: flags.parity === "true"
+});
+const lanes = Object.keys(selection({}));
+const step = (job, name) => {
+  const out = getJob(job).split("      - name: " + name + "\n")[1];
+  assert.ok(out, `missing step ${job}/${name}`);
+  return out.split("\n      - name: ")[0];
+};
+const runBlock = block => {
+  const run = block.split("\n").findIndex(l => l === "        run: |");
+  assert.notEqual(run, -1, "missing actual Bash block");
+  return block.split("\n").slice(run+1)
+    .filter(line => line.length)
+    .map(line => { assert.match(line,/^ {10}/); return line.slice(10); }).join("\n");
+};
+
+test("real job and step selectors preserve original coverage over all 128 flag sets", () => {
+  for (const lane of lanes) {
+    const job = getJob(lane);
+    assert.match(job,/^    needs: classification$/m);
+    assert.match(job,/^    runs-on: ubuntu-24\.04$/m);
+    assert.doesNotMatch(job.split("\n    steps:")[0], /\brunner\./);
+  }
+  for (let n=0; n<128; n++) {
+    const flags = flagsFrom(n);
+    const want = selection(flags);
+    for (const lane of lanes) {
+      assert.equal(actual(condition(getJob(lane)),context(flags)),want[lane],lane+" "+n);
+      for (const failure of ["failure","skipped","cancelled",""])
+        assert.equal(actual(condition(getJob(lane)),context(flags,failure)),false);
     }
-    const dsl=getJob("proof_parity").split("      - name: Check English DSL reference for Rust parity changes")[1];
-    assert.equal(actual(condition(dsl),v),expected.dsl);
+    const dsl = actual(condition(step("parity","Check English DSL reference for Rust parity changes")),context(flags));
+    assert.equal(Number(want.node) + Number(want.parity && dsl),
+      Number(want.node || (want.rust && want.parity)), "DSL coverage "+n);
+    for (const stepName of ["Changed Node tests","Filesystem-backed binding resolution invariant"])
+      assert.equal(actual(condition(step("node",stepName)),context(flags)),!want.full);
+    assert.equal(actual(condition(step("node","Build VS Code extension")),context(flags)),flags.vscode==="true");
   }
 });
 
-test("normal required aggregate excludes experimental lanes; exact production commands remain", () => {
-  const requiredJob=getJob("ci");
-  assert.doesNotMatch(getJob("rust_parity").split("\n    steps:")[0], /\brunner\./);
-  assert.match(requiredJob,/needs:\s+\- classification\s+\- node\s+\- rust_parity\s+runs-on:/);
-  assert.doesNotMatch(requiredJob,/proof_/);
-  assert.match(getJob("proof_full"),/collect full npm test\n/);
-  assert.doesNotMatch(getJob("proof_full"),/--shard|build:mcp/);
-  assert.match(getJob("proof_lifecycle"),/collect lifecycle npm run test:stress:lifecycle\n/);
-  assert.doesNotMatch(getJob("proof_lifecycle"),/Setup Rust|Prebuild Rust/);
-  assert.match(getJob("proof_parity"),/collect parity npm run test:parity\n/);
-  assert.match(getJob("proof_rust"),/collect nextest node scripts\/ci\/runNextestWithJunit.mjs rust-evaluator.xml --manifest-path rust-evaluator\/Cargo.toml/);
-  assert.match(getJob("proof_compare"),/needs: \[classification, rust_parity, proof_rust, proof_full, proof_lifecycle, proof_parity\]/);
-  assert.match(getJob("proof_compare"),/attempt-\$\{GITHUB_RUN_ATTEMPT\}/);
-  assert.doesNotMatch(getJob("proof_compare"),/continue-on-error/);
-});
-
-test("failed classification, absent flag and malformed boolean are not accepted", () => {
-  assert.throws(()=>selectLanes("failure",flagsFrom(127)),/invalid classification/);
-  assert.throws(()=>selectLanes("success",{}),/invalid classification/);
-  assert.throws(()=>selectLanes("success",{...flagsFrom(0), workflow:"yes"}),/invalid classification/);
-});
-
-const expected={tested:"1".repeat(40),head:"2".repeat(40),base:"3".repeat(40),run:"10",attempt:"1"};
-const receipt=part=>({...expected,part,phase:"full",tree:"4".repeat(40),os:"Linux",image:"ubuntu-24.04",arch:"X64",
-  node:"24.22.3",rust:"stable",rustLockAfter:"9".repeat(64),locks:["5".repeat(64),"6".repeat(64)],status:0,signal:null,error:null,cleanup:true,
-  argv:["npm","test"],start:50,end:60});
-const pair=(left=receipt("baseline"),right=receipt("full"))=>compareReceipts(left,right,expected,"full","full",["npm","test"]);
-test("same exact attempt/command and two different lanes are comparable",()=>assert.deepEqual(pair(),{baselineMs:10,candidateMs:10}));
-for(const [key,value] of Object.entries({
-  part:"baseline",phase:"parity",tested:"8".repeat(40),head:"8".repeat(40),base:"8".repeat(40),run:"11",attempt:"2",
-  tree:"8".repeat(40),locks:[],os:"macOS",start:null,status:1,signal:"SIGTERM",error:"bad",cleanup:false,argv:["npm"]
-}))test("rejects invalid " + key,()=>assert.throws(()=>pair(undefined,{...receipt("full"),[key]:value})));
-
-const specimen = () => ({
-  reason:"passed",errors:[],provisioned:[{key:"rustStdioParityBinaryPath",digest:"a".repeat(64),path:"/tmp/snapshot"}],
-  modules:[{file:"a.test.ts",project:"src",state:"passed",cases:[["c1","repeat",null,"passed"],["c2","repeat",null,"skipped"]]}]
-});
-test("matches Vitest repeated case names by actual identity, preserving statuses",()=>{
-  assert.equal(compareVitest(specimen(),specimen(),"full").cases,2);
-});
-for(const [label,fn] of [
-  ["missing modules",o=>o.modules=[]],["duplicate module",o=>o.modules.push(o.modules[0])],
-  ["missing case",o=>o.modules[0].cases.pop()],["unexpected case",o=>o.modules[0].cases[1][0]="c5"],
-  ["status",o=>o.modules[0].cases[1][3]="passed"],["duplicate case",o=>o.modules[0].cases.push(o.modules[0].cases[0])],
-  ["unhandled",o=>o.errors.push("outside suite")],["nonpass reason",o=>o.reason="failed"],
-  ["missing provision",o=>o.provisioned=[]],["different provision",o=>o.provisioned[0].digest="b".repeat(64)]
-]) test("rejects " + label,()=>{
-  const o=specimen();fn(o);assert.throws(()=>compareVitest(specimen(),o,"parity"));
-});
-
-test("nextest skips are exact names from execution, not the count or final recap",()=>{
-  const row="        SKIP [         ] (───────) evaluator tests::ignored\n";
-  const log=row+"     Summary [  9.123s] 715 tests run: 715 passed, 1 skipped\n"+row;
-  assert.deepEqual(nextestSkipEvidence(log,715),["evaluator tests::ignored"]);
-  assert.throws(()=>nextestSkipEvidence(log.slice(row.length),715),/skipped-case identities/);
-  assert.throws(()=>nextestSkipEvidence(log,714),/count unproven/);
-});
-
-test("existing lifecycle receipts must prove exactly 20 ordered iterations",()=>{
-  const log=Array.from({length:20},(_,i)=>"[lifecycle-stress] iteration "+(i+1)+"/20\n").join("")+"[lifecycle-stress] passed 20/20 iterations";
-  verifyLifecycleLog(log);
-  assert.throws(()=>verifyLifecycleLog(log.replace("[lifecycle-stress] iteration 4/20\n","")),/iteration/);
-  assert.throws(()=>verifyLifecycleLog(log.replace("iteration 4/20","iteration 5/20")),/iteration/);
-  assert.throws(()=>verifyLifecycleLog(log.replace("passed 20/20","failed 20/20")),/iteration/);
-});
-
-
-test("any extra, missing or modified Cargo call is evidence against parity", () => {
-  const worker = [true, "target", "build"];
-  const setup = [false, "target", "build"];
-  const x = [worker, setup];
-  assert.deepEqual(compareCargoObservations(x, [setup, worker], "full"), {workerCargo:1,setupCargo:1});
-  assert.throws(()=>compareCargoObservations(x, [setup, worker, worker], "full"), /worker Cargo/);
-  assert.throws(()=>compareCargoObservations(x, [setup], "full"), /worker Cargo/);
-  assert.throws(()=>compareCargoObservations(x, [setup, [true,"target", "build --release"]], "full"), /worker Cargo/);
-  assert.throws(()=>compareCargoObservations(x, [worker], "full"), /setup Cargo/);
-  assert.throws(()=>compareCargoObservations(x, [["true", "target", "build"]], "full"), /malformed/);
-});
-
-const parityMeta={workspace:"/work/repo",temp:"/runner/temp",osTemp:"/tmp",os:"Linux"};
-const parityPaths={fixture:"/work/repo/rust-evaluator/target/debug/examples/evaluate_fixture",
-  stdio:"/work/repo/rust-evaluator/target/debug/evaluation_stdio"};
-const parityCalls=[
-  [true,"unset","build --quiet --manifest-path <workspace>/rust-evaluator/Cargo.toml --example evaluate_fixture "],
-  [true,"<workspace>/rust-evaluator/target","build --quiet --message-format=json-render-diagnostics --manifest-path <workspace>/rust-evaluator/Cargo.toml --bin evaluation_stdio "],
-];
-function parityRows(owner="100:0:1:2",nonce="abc123") {
-  return ["fixture","stdio"].flatMap((kind,i)=>{
-    const source=parityPaths[kind], path=i ? source : "/tmp/nuinuicad-fixture-parity-"+nonce+"/evaluate_fixture";
-    const build=2*i+1,execution=build+1,digest=(i?"b":"a").repeat(64);
-    const launch={owner,kind,path,source,build,execution,digest};
-    return [{event:"build",owner,kind,path:source,build,digest},{event:"launch",...launch},
-      {event:"exec",...launch},{event:"cleanup",owner,execution}];
-  });
+const aggregate = step("ci","Check required CI results");
+const bindingRows = [...aggregate.matchAll(/^          ([A-Z_]+): \$\{\{ (\S+) \}\}$/gm)];
+const expectedNames = ["CLASSIFICATION_RESULT", ...plainFlagNames.map(k=>"CLASSIFICATION_"+k.toUpperCase()), ...lanes.map(k=>k.toUpperCase()+"_RESULT")];
+function runActualAggregate(flags, results, classification = "success") {
+  const expressions = {
+    ...context(flags,classification),
+    ...Object.fromEntries(lanes.map(lane=>["needs."+lane+".result",results[lane]]))
+  };
+  const env = Object.fromEntries(bindingRows.map(([,name,expr])=>[name,expressions[expr]??""]));
+  const proc = spawnSync("bash",["-c",runBlock(aggregate)],{env,encoding:"utf8"});
+  assert.ifError(proc.error);
+  assert.ok([0,1].includes(proc.status),proc.stderr);
+  return proc.status === 0;
 }
-function compareWorker(a=parityRows(),b=parityRows("305:3:7:9","Xx000b"),want=parityCalls,did=parityCalls) {
-  return compareParityExecutableEvidence(a,b,parityMeta,parityMeta,want,did);
-}
-test("existing both Parity worker routes compare without matching runner worker IDs or fixture nonces",()=>{
-  assert.equal(compareWorker().fixtureExecutions,1);
-  assert.equal(compareWorker().stdioExecutions,1);
+
+test("the single always-on CI aggregate directly needs and binds all five actual lane results", () => {
+  const job = getJob("ci");
+  assert.equal((ci.match(/^    name: CI$/gm)??[]).length,1);
+  assert.equal(condition(job),"always()");
+  assert.deepEqual(job.match(/^    needs:\n((?:      - [a-z_]+\n)+)/m)[1].trim().split("\n").map(x=>x.trim().slice(2)),
+    ["classification",...lanes]);
+  assert.deepEqual(bindingRows.map(x=>x[1]),expectedNames);
+  assert.deepEqual(bindingRows.map(x=>x[2]),["needs.classification.result",
+    ...plainFlagNames.map(k=>"needs.classification.outputs."+k), ...lanes.map(k=>"needs."+k+".result")]);
+  assert.doesNotMatch(aggregate,/^        (?:if|continue-on-error):/m);
 });
-for (const [name,edit] of [
-  ["empty",()=>[]],["build only",a=>a.filter(r=>r.event==="build")],
-  ["missing stdio route",a=>a.slice(0,4)],["missing worker build",a=>a.slice(1)],
-  ["missing launch",a=>a.filter((_,i)=>i!==1)],["unmatched launch",a=>a.filter((_,i)=>i!==2&&i!==3)],
-  ["mismatched digest",a=>a.map((r,i)=>i===2?{...r,digest:"c".repeat(64)}:r)],
-  ["successful launch used other file",a=>a.map((r,i)=>i===2?{...r,path:"/tmp/unexpected/evaluate_fixture"}:r)],
-  ["non-snapshot fixture path",a=>a.map(r=>r.kind==="fixture"&&r.event!=="build"?{...r,path:r.source}:r)],
-  ["wrong stdio artifact",a=>a.map(r=>r.kind==="stdio"?{...r,path:"/tmp/evaluation_stdio"}:r)],
-  ["duplicate",a=>[...a.slice(0,3),a[2],...a.slice(3)]],
-  ["incorrect worker",a=>a.map((r,i)=>i===2?{...r,owner:"523:0:4:2"}:r)],
-  ["missing cleanup",a=>a.filter((_,i)=>i!==3)],
-  ["observation error",a=>[...a,{event:"error",owner:a[0].owner,error:"replacement"}]],
-]) test("reject Parity "+name,()=>assert.throws(()=>compareWorker(edit(parityRows()))));
-test("reject Parity workers with extra Cargo builds, or setup Cargo in the command",()=>{
-  assert.throws(()=>compareWorker(undefined,undefined,[...parityCalls,parityCalls[1]]),/match Cargo trace/);
-  assert.throws(()=>compareWorker(undefined,undefined,[...parityCalls,[false,...parityCalls[1].slice(1)]]),/setup Cargo/);
+
+test("actual CI aggregation accepts the base-policy pass matrix and rejects dropping any required lane", () => {
+  for (let n=0; n<128; n++) {
+    const flags = flagsFrom(n);
+    const required = selection(flags);
+    const results = Object.fromEntries(lanes.map(lane=>[lane,required[lane]?"success":"skipped"]));
+    assert.equal(runActualAggregate(flags,results),true,"matrix "+n);
+    for (const lane of lanes)
+      assert.equal(runActualAggregate(flags,{...results,[lane]:required[lane]?"skipped":"success"}),!required[lane],lane+" "+n);
+  }
 });
-test("reject actual executable digest difference across otherwise complete Parity executions",()=>{
-  const b=parityRows().map(r=>r.kind==="stdio"?{...r,digest:"d".repeat(64)}:r);
-  assert.throws(()=>compareWorker(undefined,b),/multiplicity differs/);
+
+test("actual CI aggregation fails closed on required/optional results and malformed/failed classification", () => {
+  const good = Object.fromEntries(lanes.map(lane=>[lane,"success"]));
+  for (const mask of [0,127]) for (const lane of lanes) {
+    for (const bad of ["failure","cancelled","unknown","", undefined])
+      assert.equal(runActualAggregate(flagsFrom(mask),{...good,[lane]:bad}),false,lane+" "+bad);
+  }
+  for (const key of plainFlagNames)
+    for (const bad of ["",undefined,"TRUE","0","unexpected"])
+      assert.equal(runActualAggregate({...flagsFrom(127),[key]:bad},good),false,key);
+  for (const bad of ["failure","cancelled","skipped","unknown",""])
+    assert.equal(runActualAggregate(flagsFrom(127),good,bad),false);
 });
-test("inequivalent executable execution multiplicity is not a throughput comparison",()=>{
-  const a=parityRows();
-  const x=[...a,...a.slice(1,4).map(r=>({...r,path:r.path?.replace("abc123","000001"),execution:5}))];
-  assert.equal(verifyParityExecutions(x,parityMeta,{fixture:1,stdio:1}).length,3);
-  assert.throws(()=>compareWorker(x),/multiplicity differs/);
-});
-test("actual phase comparator never accepts a missing Parity receipt or Full Node provided binary",t=>{
-  const root=mkdtempSync(join(tmpdir(),"nui-proof-unit-"));t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const v={...specimen(),provisioned:[]};
-  writeFileSync(join(root,"vitest.json"),JSON.stringify(v));writeFileSync(join(root,"cargo.tsv"),"");
-  assert.throws(()=>compareVitestPhase(root,root,parityMeta,parityMeta,"parity"),/missing Parity worker executable/);
-  assert.throws(()=>compareVitestPhase(root,root,parityMeta,parityMeta,"full"),/missing selected Full Node/);
-  writeFileSync(join(root,"vitest.json"),JSON.stringify(specimen()));
-  assert.throws(()=>compareVitestPhase(root,root,parityMeta,parityMeta,"parity"),/unexpected Parity global setup/);
-  assert.throws(()=>compareVitestPhase(root,root,parityMeta,parityMeta,"full"),/missing selected Full Node/);
+
+test("required commands, provisioning, and diagnostic paths are preserved on their owner lanes", () => {
+  const runs = (job,name,expected) => {
+    const block=step(job,name);
+    assert.ok(block.split("\n").includes("        run: "+expected));
+    assert.doesNotMatch(block,/^        (?:if|continue-on-error):/m);
+  };
+  const manifest=" --manifest-path rust-evaluator/Cargo.toml";
+  runs("rust","Check evaluator Rust formatting","cargo fmt"+manifest+" --check");
+  runs("rust","Check evaluator crate","cargo check"+manifest);
+  runs("rust","Test evaluator crate","node scripts/ci/runNextestWithJunit.mjs rust-evaluator.xml"+manifest);
+  runs("rust","Test evaluator documentation","cargo test --locked"+manifest+" --doc");
+  runs("rust","Clippy evaluator crate","cargo clippy"+manifest+" --all-targets -- -D warnings");
+  runs("full","Full Node tests","npm test");
+  runs("lifecycle","Lifecycle stress tests","npm run test:stress:lifecycle");
+  runs("parity","TypeScript/Rust parity","npm run test:parity");
+  runs("parity","Prebuild Rust evaluation test binaries",
+    "cargo build --quiet"+manifest+" --example evaluate_fixture --bin evaluation_stdio");
+  assert.match(step("parity","Check English DSL reference for Rust parity changes"),/^        run: npm run docs:dsl:check$/m);
+  const fullSetup=step("full","Prebuild Rust evaluation test binaries");
+  assert.match(fullSetup,/^          BUILD_PARITY: \$\{\{ needs\.classification\.outputs\.parity \}\}$/m);
+  for (const flag of ["true","false"]) {
+    const script="cargo() { printf '%s\\n' \"$@\"; }\n"+runBlock(fullSetup);
+    const p=spawnSync("bash",["-c",script],{env:{BUILD_PARITY:flag},encoding:"utf8"});
+    assert.equal(p.status,0,p.stderr);
+    assert.deepEqual(p.stdout.trim().split("\n"),["build","--quiet","--manifest-path","rust-evaluator/Cargo.toml","--example","evaluate_fixture",
+      ...(flag==="true"?["--bin","evaluation_stdio"]:[])]);
+  }
+  for (const lane of lanes) {
+    const job=getJob(lane);
+    for (const name of ["Checkout", ...(lane==="rust"?[]:["Setup Node","Install Node dependencies"]),
+        ...(["rust","full","parity"].includes(lane)?["Setup Rust"]:[]), ...(lane==="rust"?["Install cargo-nextest"]:[])])
+      assert.doesNotMatch(step(lane,name),/^        (?:if|continue-on-error):/m);
+    if (lane!=="rust") {
+      assert.match(step(lane,"Setup Node"),/^          node-version: 24$/m);
+      runs(lane,"Install Node dependencies","npm ci");
+      assert.doesNotMatch(job,/Install cargo-nextest/);
+    }
+    if (lane==="lifecycle") assert.doesNotMatch(job,/Setup Rust|cargo build|build:mcp/);
+    assert.doesNotMatch(job,/--shard|build:mcp|NODE_OPTIONS|parallel-ci-proof/);
+    const upload=step(lane,"Upload structured test results");
+    assert.match(upload,/^        if: always\(\)$/m);
+    assert.match(upload,/^        continue-on-error: true$/m);
+    assert.ok(upload.includes("name: nuinuicad-ci-test-results-"+lane+"-attempt-${{ github.run_attempt }}"));
+    assert.match(upload,/^          if-no-files-found: ignore$/m);
+    assert.match(upload,/^          retention-days: 1$/m);
+  }
+  const reports={rust:"rust-evaluator.xml",full:"full-node.xml",lifecycle:"lifecycle-stress-*.xml",parity:"parity.xml"};
+  for (const [lane,report] of Object.entries(reports))
+    assert.ok(step(lane,"Upload structured test results").includes("path: ${{ runner.temp }}/"+report));
+  assert.match(step("full","Full Node tests"),/VITEST_JUNIT_OUTPUT_FILE: .*\/full-node\.xml/);
+  assert.match(step("parity","TypeScript\/Rust parity"),/VITEST_JUNIT_OUTPUT_FILE: .*\/parity\.xml/);
+  assert.doesNotMatch(ci,/verifyParallelCi\.mjs|rust_parity|proof_compare|PARALLEL_PROOF/);
 });
