@@ -621,3 +621,38 @@ it("#2171 does not share an explicit inspection across different selected Module
   expect(requestRust).toHaveBeenCalledTimes(2);
   service.dispose();
 });
+
+it("#2172 requires the entire ordered canonical receipt prefix before dispatch", async () => {
+  const source = [
+    "nui 1", "module M(value: number) {", "  const Local: number = value + 1", "}",
+    "module Outer() {", "  instance Inner = M(value: 10)", "}", "instance Only = Outer()"
+  ].join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const target = queryDslEvaluationResult(compiled, { line: 2, character: 9 });
+  expect(target?.selectedModuleInstanceIds).toHaveLength(2);
+  const [outer, inner] = target!.selectedModuleInstanceIds! as readonly [string, string];
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+  const result = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, {
+    ...options, inspectionSelector: target!.selector
+  }));
+  const requestRust = vi.fn().mockResolvedValue(result);
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: requestRust }) } as never,
+    isDocumentCurrent: () => true
+  });
+  const current = requestFor({ source, session, sourceRevision: session.getSourceRevision() });
+  const start = (selected: readonly string[]) => service.evaluateCurrent({
+    ...current, inspectionSelector: target!.selector, selectedModuleInstanceIds: selected
+  });
+  try {
+    for (const invalid of [[inner], [inner, outer], [outer, outer], [outer, "unknown"]]) {
+      expect(await start(invalid)).toBeUndefined();
+    }
+    expect(requestRust).not.toHaveBeenCalled();
+    expect(await start([outer, inner])).toBeDefined();
+    expect(requestRust).toHaveBeenCalledTimes(1);
+  } finally {
+    service.dispose();
+  }
+});

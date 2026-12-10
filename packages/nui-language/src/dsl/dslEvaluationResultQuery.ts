@@ -1,5 +1,5 @@
-import { materializedRuntimeElementId } from "./moduleMaterialization";
-import type { ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
+import { materializedRuntimeElementId, type ModuleOrigin } from "./moduleMaterialization";
+import type { ModuleDefinitionSemantic, ModuleInstanceSemantic, ModuleScalarReference } from "./moduleSemanticTypes";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVersionIdFor,
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
@@ -684,6 +684,155 @@ const queryModuleParameter = (compiled: CompiledDslDocument, site: NonNullable<R
       : { ...address, mode: "ordinary" } };
 };
 
+const sameQualifiedIdentity = (
+  left: { documentId: string; localIdentity: string } | undefined | null,
+  right: { documentId: string; localIdentity: string } | undefined | null
+): boolean => !!left && !!right && left.documentId === right.documentId && left.localIdentity === right.localIdentity;
+
+const maxModuleInspectionInstances = 256;
+
+const ordinaryModuleBoundary = (
+  namespace: CompiledDslDocument["sourceLexicalNamespace"], statementIndex: number
+): { definitionIndex: number | null; scopeId: string } | null => {
+  const index = namespace?.scopeIndex;
+  const first = index?.scopeOfStatement.get(statementIndex);
+  if (!index || !first) return null;
+  const seen = new Set<string>();
+  let id = first;
+  while (!seen.has(id) && seen.size < maxModuleInspectionInstances) {
+    seen.add(id);
+    const scope = index.scopes.get(id);
+    if (!scope) return null;
+    if (scope.kind === "root") return { definitionIndex: null, scopeId: id };
+    if (scope.kind === "module") return scope.openingStatementIndex !== null
+      ? { definitionIndex: scope.openingStatementIndex, scopeId: id } : null;
+    if (scope.kind !== "group" || !scope.parentId) return null;
+    id = scope.parentId;
+  }
+  return null;
+};
+
+const selectDefinitionInstance = (
+  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic
+): { path: readonly string[]; ids: readonly string[] } | null => {
+  const materialization = compiled.moduleMaterialization;
+  const runtime = compiled.moduleRuntimeContext;
+  const semantic = compiled.moduleSemanticAnalysis;
+  if (!materialization || !semantic) return null;
+  // The compiler reserves a snapshot for every emitted instance, including empty ones.
+  // Only this explicit definition-local query reads that bounded metadata.
+  const snapshots = materialization.instanceBaseGeometrySnapshots;
+  if (snapshots.length > maxModuleInspectionInstances) return null;
+  type InstanceMetadata = { origin: ModuleOrigin; instance: ModuleInstanceSemantic; path: readonly string[] };
+  const metadata = new Map<string, InstanceMetadata>();
+  let selected: readonly string[] | undefined;
+  for (const snapshot of snapshots) {
+    const { instanceId, instancePath: path } = snapshot;
+    const origin = materialization.originByRuntimeElementId.get(instanceId);
+    const identity = materialization.runtimeIdentityByElementId.get(instanceId);
+    if (metadata.has(instanceId) || !path?.length || path.length > snapshots.length || origin?.kind !== "moduleInstance" ||
+        identity?.kind !== "moduleInstance" || !sameRuntimePath(identity.path, path) ||
+        !sameRuntimePath(origin.runtimeInstancePath ?? origin.instancePath, path) ||
+        materializedRuntimeElementId("moduleInstance", path) !== instanceId) return null;
+    const instance = runtime ? runtime.instanceFor(origin.sourceIdentity)
+      : semantic.instancesByStatementId.get(origin.sourceStatementId);
+    const callee = instance?.callee;
+    if (!instance || !callee || instance.calleeResolution !== "resolved" ||
+        origin.sourceStatementId !== instance.statementId || origin.sourceStatementIndex !== instance.statementIndex ||
+        origin.moduleDefinitionStatementId !== callee.definitionStatementId ||
+        origin.callerModuleDefinitionStatementId !== instance.callerModuleDefinitionStatementId ||
+        runtime && (!sameQualifiedIdentity(origin.sourceIdentity, instance.identity) ||
+          !sameQualifiedIdentity(origin.moduleDefinitionIdentity, callee.definitionIdentity) ||
+          (origin.sourceDocumentId !== instance.identity?.documentId) ||
+          (origin.moduleDefinitionDocumentId !== callee.definitionIdentity?.documentId))) return null;
+    metadata.set(instanceId, { origin, instance, path });
+    if (runtime ? sameQualifiedIdentity(callee.definitionIdentity, definition.identity)
+      : callee.definitionStatementId === definition.statementId) {
+      if (selected) return null;
+      selected = path;
+    }
+  }
+  if (!selected) return null;
+  const ids: string[] = [];
+  let parent: InstanceMetadata | undefined;
+  for (let depth = 1; depth <= selected.length; depth++) {
+    const prefix = selected.slice(0, depth);
+    const id = materializedRuntimeElementId("moduleInstance", prefix);
+    const current = metadata.get(id);
+    if (!current || !sameRuntimePath(current.path, prefix)) return null;
+    const { origin, instance } = current;
+    const doc = runtime?.documentFor(origin.sourceDocumentId);
+    if (runtime && !doc) return null;
+    const sourceStatements = doc?.statements ?? compiled.statements;
+    const sourceIds = doc?.statementIdByStatementIndex ?? compiled.statementMap?.statementIdByStatementIndex;
+    const boundary = ordinaryModuleBoundary(doc?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace, instance.statementIndex);
+    const caller = boundary?.definitionIndex != null ? sourceIds?.get(boundary.definitionIndex) : null;
+    if (!boundary || sourceStatements[instance.statementIndex]?.kind !== "moduleInstance" ||
+        sourceIds?.get(instance.statementIndex) !== instance.statementId ||
+        !sameRuntimePath(runtime ? runtime.runtimePathForInstance(prefix.slice(0, -1), instance)
+          : [...prefix.slice(0, -1), instance.statementId], prefix) ||
+        !sameRuntimePath(origin.instancePath, [...(parent?.origin.instancePath ?? []), instance.statementId]) ||
+        caller !== (parent?.origin.moduleDefinitionStatementId ?? null) ||
+        instance.callerModuleDefinitionStatementId !== caller ||
+        runtime && (parent ? !sameQualifiedIdentity(instance.callerModuleDefinitionIdentity, parent.origin.moduleDefinitionIdentity) ||
+          !sameQualifiedIdentity(origin.callerModuleDefinitionIdentity, parent.origin.moduleDefinitionIdentity) ||
+          parent.origin.moduleDefinitionIdentity?.documentId !== doc?.documentId
+          : doc?.documentId !== runtime.rootDocumentId || !!origin.callerModuleDefinitionIdentity ||
+            !!instance.callerModuleDefinitionIdentity)) return null;
+    ids.push(id);
+    parent = current;
+  }
+  return { path: selected, ids };
+};
+
+const queryModuleLocal = (compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
+  statementIndex: number): DslEvaluationResultTarget | null => {
+  const statement = compiled.statements[statementIndex];
+  const { map, logical, offset, local } = site;
+  if (statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
+      compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
+      compiled.bindingVersions?.requiresExecutionOrdering !== true) return null;
+  const initializer = statement.payloadSpans.initializer;
+  const type = statement.valueType?.kind;
+  if (!initializer || initializer.end - initializer.start > maxInspectionBytes || !statement.nameSpan || !primitive(type)) return null;
+  const declarationHit = classifyDslCaretHit(caretSpan(statement.nameSpan), local, logical.logicalText.length) !== "none";
+  if (!declarationHit && classifyDslCaretHit(caretSpan(initializer), local, logical.logicalText.length) === "none") return null;
+  const runtime = compiled.moduleRuntimeContext;
+  const rootDoc = runtime?.documentFor(runtime.rootDocumentId);
+  const scope = ordinaryModuleBoundary(rootDoc?.sourceLexicalNamespace ?? compiled.sourceLexicalNamespace, statementIndex);
+  if (scope?.definitionIndex == null || compiled.statements[scope.definitionIndex]?.kind !== "moduleDefinition") return null;
+  const ids = compiled.statementMap?.statementIdByStatementIndex;
+  const statementId = ids?.get(statementIndex);
+  const definitionId = ids?.get(scope.definitionIndex);
+  const definition = definitionId ? (rootDoc?.moduleSemanticAnalysis ?? compiled.moduleSemanticAnalysis)
+    ?.definitionsByStatementId.get(definitionId) : undefined;
+  if (!statementId || !definition || definition.statementIndex !== scope.definitionIndex ||
+      definition.bodyScopeId !== scope.scopeId ||
+      runtime && (!rootDoc || rootDoc.statementIdByStatementIndex.get(statementIndex) !== statementId ||
+        rootDoc.statementIdByStatementIndex.get(scope.definitionIndex) !== definitionId ||
+        definition.identity?.documentId !== runtime.rootDocumentId ||
+        definition.identity.localIdentity !== definitionId)) return null;
+  const selected = selectDefinitionInstance(compiled, definition);
+  if (!selected) return null;
+  const binding = proveModuleScalarBinding(compiled,
+    moduleScalarBindingIdFor(selected.path, definition.statementId, statementId),
+    moduleScalarDeclarationVersionIdFor(selected.path, definition.statementId, statementId), type, statementIndex);
+  if (!binding || binding.initializer.span.start < initializer.start || binding.initializer.span.end > initializer.end) return null;
+  const match = declarationHit ? { node: binding.initializer, tokenSpan: statement.nameSpan, path: [] }
+    : selectionForInitializer(logical.logicalText, initializer, binding.initializer, local);
+  if (!match || !primitive(match.node.type?.kind)) return null;
+  const physical = physicalSpanForLogicalRange(map, logical, match.tokenSpan);
+  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
+  return {
+    owner: binding.proof, token, expression: logical.logicalText.slice(match.node.span.start, match.node.span.end),
+    selectedModuleInstanceIds: selected.ids, authored: { node: match.node, logical }, requiresExecutionOrdering: true,
+    selector: { mode: "ordered", bindingId: binding.proof.bindingId, sourceOrder: binding.version.sourceOrder,
+      rootSpan: binding.initializer.span, targetPath: match.path, targetSpan: match.node.span,
+      versionId: binding.proof.versionId, statementId: binding.proof.statementId }
+  };
+};
+
 export const queryDslEvaluationResult = (
   compiled: CompiledDslDocument,
   caret: { line: number; character: number }
@@ -741,7 +890,8 @@ export const queryDslEvaluationResult = (
   if (statementIndex === undefined) return null;
   if (statements[statementIndex]?.kind === "moduleInstance") return queryModuleParameter(compiled, site, statementIndex);
   const owner = plainDeclaration(statementIndex);
-  if (!owner || spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from) !== logical) return null;
+  if (!owner) return queryModuleLocal(compiled, site, statementIndex);
+  if (spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from) !== logical) return null;
 
   let tokenSpan = owner.nameSpan;
   let reference: BindingProof | undefined;

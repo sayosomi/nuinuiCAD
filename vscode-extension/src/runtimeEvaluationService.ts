@@ -1,4 +1,4 @@
-import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, materializedRuntimeElementId, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { isScalarInspectionSelector, sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -189,8 +189,24 @@ export class NuiRuntimeEvaluationService {
     const compiled = graph?.compiled ?? local?.compiled;
     if (!compiled) return undefined;
     const selected = request.selectedModuleInstanceIds;
-    if (selected !== undefined && (!request.inspectionSelector || request.inspectionSelector.ownerKind !== undefined ||
-      selected.length !== 1 || compiled.moduleMaterialization?.originByRuntimeElementId.get(selected[0]!)?.kind !== "moduleInstance")) return undefined;
+    if (selected !== undefined) {
+      if (!request.inspectionSelector || request.inspectionSelector.ownerKind !== undefined ||
+          selected.length === 0 || selected.length > 256) return undefined;
+      const materialization = compiled.moduleMaterialization;
+      const terminal = materialization?.runtimeIdentityByElementId.get(selected[selected.length - 1]!);
+      // This host-local receipt set is one canonical runtime prefix, not a
+      // selector for additional scalar observations or arbitrary instances.
+      if (!materialization || terminal?.kind !== "moduleInstance" || terminal.path.length !== selected.length) return undefined;
+      for (let index = 0; index < selected.length; index++) {
+        const id = selected[index]!;
+        const prefix = terminal.path.slice(0, index + 1);
+        const origin = materialization.originByRuntimeElementId.get(id);
+        const identity = materialization.runtimeIdentityByElementId.get(id);
+        if (id !== materializedRuntimeElementId("moduleInstance", prefix) || origin?.kind !== "moduleInstance" ||
+            identity?.kind !== "moduleInstance" || !sameSelectedModuleInstances(identity.path, prefix) ||
+            !sameSelectedModuleInstances(origin.runtimeInstancePath ?? origin.instancePath, prefix)) return undefined;
+      }
+    }
     const graphSource = graph?.snapshot.graph.rootSource;
     const normalizedSource = graphSource?.normalizedSource ?? local?.sourceText;
     const sourceRevision = graphSource?.sourceRevision ?? local?.sourceRevision;
