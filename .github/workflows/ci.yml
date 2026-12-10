@@ -256,7 +256,31 @@ jobs:
         if: ${{ needs.classification.outputs.full_node == 'true' }}
         env:
           VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/full-node.xml
-        run: npm test
+          FULL_NODE_PROOF_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2251-full-node-shard-proof' && needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' && needs.classification.outputs.parity == 'true' && needs.classification.outputs.rust == 'true' }}
+          FULL_NODE_PROOF_PART: baseline
+          FULL_NODE_PROOF_IMAGE: ubuntu-24.04
+          FULL_NODE_PROOF_DIRECTORY: ${{ runner.temp }}/full-node-shard-proof
+          FULL_NODE_PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
+          FULL_NODE_PROOF_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "$FULL_NODE_PROOF_ENABLED" == "true" ]]; then
+            node scripts/ci/verifyFullNodeShards.mjs run
+          else
+            npm test
+          fi
+
+      - name: Upload Full Node baseline proof
+        if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2251-full-node-shard-proof' && needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' && needs.classification.outputs.parity == 'true' && needs.classification.outputs.rust == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-node-proof-${{ github.run_id }}-attempt-${{ github.run_attempt }}-baseline
+          path: |
+            ${{ runner.temp }}/full-node-shard-proof/run.json
+            ${{ runner.temp }}/full-node-shard-proof/results.json
+            ${{ runner.temp }}/full-node-shard-proof/cargo.tsv
+            ${{ runner.temp }}/full-node-shard-proof/run.xml
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Lifecycle stress tests
         if: ${{ needs.classification.outputs.full_node == 'true' }}
@@ -281,6 +305,104 @@ jobs:
             ${{ runner.temp }}/parity.xml
           if-no-files-found: ignore
           retention-days: 1
+
+  # Temporary #2251 measurements. No dependency from the protected CI
+  # aggregator, and no alternate execution on main or ordinary PRs.
+  full_node_shard_proof:
+    name: Full Node proof / shard ${{ matrix.shard }}
+    needs: classification
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2251-full-node-shard-proof' && needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' && needs.classification.outputs.parity == 'true' && needs.classification.outputs.rust == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Prebuild Rust evaluation test binaries
+        run: cargo build --quiet --manifest-path rust-evaluator/Cargo.toml --example evaluate_fixture --bin evaluation_stdio
+
+      - name: Full Node proof shard
+        env:
+          VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/full-node.xml
+          FULL_NODE_PROOF_PART: ${{ matrix.shard }}
+          FULL_NODE_PROOF_IMAGE: ubuntu-24.04
+          FULL_NODE_PROOF_DIRECTORY: ${{ runner.temp }}/full-node-shard-proof
+          FULL_NODE_PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
+          FULL_NODE_PROOF_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/ci/verifyFullNodeShards.mjs run
+
+      - name: Upload Full Node shard proof
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: full-node-proof-${{ github.run_id }}-attempt-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/full-node-shard-proof/run.json
+            ${{ runner.temp }}/full-node-shard-proof/results.json
+            ${{ runner.temp }}/full-node-shard-proof/cargo.tsv
+            ${{ runner.temp }}/full-node-shard-proof/run.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  full_node_proof_compare:
+    name: Full Node proof / compare executed tests
+    needs: [classification, rust_parity, full_node_shard_proof]
+    if: ${{ always() && github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2251-full-node-shard-proof' && needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' && needs.classification.outputs.parity == 'true' && needs.classification.outputs.rust == 'true' }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+
+      - name: Test the proof comparator
+        run: node --test scripts/ci/verifyFullNodeShards.node-test.mjs
+
+      - name: Download exact-attempt proof artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prefix="full-node-proof-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}"
+          for part in baseline 1 2 3; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name "$prefix-$part" --dir "$RUNNER_TEMP/full-node-proof-$part"
+          done
+
+      - name: Compare actual results and worker Cargo calls
+        env:
+          FULL_NODE_PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
+          FULL_NODE_PROOF_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          node scripts/ci/verifyFullNodeShards.mjs compare \
+            "$RUNNER_TEMP/full-node-proof-baseline" "$RUNNER_TEMP/full-node-proof-1" \
+            "$RUNNER_TEMP/full-node-proof-2" "$RUNNER_TEMP/full-node-proof-3" | tee -a "$GITHUB_STEP_SUMMARY"
 
   ci:
     name: CI
