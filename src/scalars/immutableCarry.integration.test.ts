@@ -161,6 +161,7 @@ describe("immutable statement-for carries", () => {
         compiledDocument: doc, evaluationLimitIndex: undefined
       }));
       const directElement = doc.document.elements.find(element => element.name === "Direct")!;
+      if (!result.forGroupGeneratedRows) throw new Error("expected generated loop labels");
       const rows = result.forGroupGeneratedRows.filter(row => row.templateElementId === directElement.id);
       expect(rows.map(row => result.computedGeometry.get(row.generatedElementId)))
         .toEqual([expect.objectContaining({ text: "alpha" }), expect.objectContaining({ text: "omega" })]);
