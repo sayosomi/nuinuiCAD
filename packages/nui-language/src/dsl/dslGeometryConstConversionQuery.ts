@@ -39,14 +39,14 @@ const acceptedSpec = (spec: DslConstructionSpec | null): spec is DslConstruction
   spec.category === "point" || spec.category === "line" || spec.category === "arc" || spec.category === "curve"
 );
 
-// This is an edit proposal, not admission to write. The exact candidate still
-// needs semantic, diagnostic and Rust runtime proofs.
-export const proposeGeometryConstConversionHeader = (
+const outsideAuthoredStatement = Symbol("outside-authored-statement");
+
+const selectGeometryConstConversionHeader = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   caretOffset: number,
   direction: GeometryConstConversionDirection
-): GeometryConstConversionHeader | null => {
+): GeometryConstConversionHeader | typeof outsideAuthoredStatement | null => {
   const text = source.normalizedSource;
   if (!Number.isSafeInteger(caretOffset) || caretOffset < 0 || caretOffset > text.length || text.includes("\r") ||
     !compiled.document || !compiled.statementMap || compiled.majorVersion !== 1 ||
@@ -56,6 +56,28 @@ export const proposeGeometryConstConversionHeader = (
       dslAuthoredStatementOwnsCaret(statement.physicalSpan.segments, caretOffset, text.length)
       ? [{ statement, index }] : []
   );
+  if (owners.length === 0) {
+    // Absence is only proven when the authored fragments themselves are current.
+    // A missing or inconsistent projection must keep the generic rejection.
+    const map = compiled.statementMap;
+    if (!map.statementIdByStatementIndex || map.sourceRevision !== source.sourceRevision ||
+        map.statements.length !== compiled.statements.length) return null;
+    for (const [index, statement] of compiled.statements.entries()) {
+      const row = map.statements[index];
+      if (!statement || !row || row.statementIndex !== index || row.sourceRevision !== source.sourceRevision ||
+          row.kind !== statement.kind || row.line !== statement.line || row.endLine !== statement.endLine) return null;
+      const physical = statement.physicalSpan;
+      const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+      if (statement.sourceRevision !== source.sourceRevision || statement.documentRange.sourceRevision !== source.sourceRevision ||
+          physical.sourceRevision !== source.sourceRevision || logical?.range.sourceRevision !== source.sourceRevision ||
+          logical.range.to !== statement.documentRange.to || physical.segments.length === 0 ||
+          physical.segments.length !== logical.segments.length ||
+          !physical.segments.every(({ from, to }, fragmentIndex) =>
+            from >= 0 && from < to && to <= text.length &&
+            from === logical.segments[fragmentIndex]?.from && to === logical.segments[fragmentIndex]?.to)) return null;
+    }
+    return outsideAuthoredStatement;
+  }
   if (owners.length !== 1) return null;
   const { statement, index } = owners[0]!;
   const statementId = compiled.statementMap.statementIdByStatementIndex?.get(index);
@@ -102,6 +124,18 @@ export const proposeGeometryConstConversionHeader = (
   };
 };
 
+// This is an edit proposal, not admission to write. The exact candidate still
+// needs semantic, diagnostic and Rust runtime proofs.
+export const proposeGeometryConstConversionHeader = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  caretOffset: number,
+  direction: GeometryConstConversionDirection
+): GeometryConstConversionHeader | null => {
+  const selected = selectGeometryConstConversionHeader(source, compiled, caretOffset, direction);
+  return selected === outsideAuthoredStatement ? null : selected;
+};
+
 export type GeometryConstConversionSemanticCandidate = {
   header: GeometryConstConversionHeader;
   proposedSource: string;
@@ -114,7 +148,8 @@ export type GeometryConstConversionSemanticCandidate = {
 
 export type GeometryConstConversionSemanticResult =
   | { status: "candidate"; change: GeometryConstConversionSemanticCandidate }
-  | { status: "rejected"; reason: "unsupported-or-stale" | "candidate-unavailable" | "semantic-proof-failed" };
+  | { status: "rejected"; reason: "unsupported-or-stale"; ownership?: "outside-authored-statement" }
+  | { status: "rejected"; reason: "candidate-unavailable" | "semantic-proof-failed" };
 
 const exactDocument = (compiled: CompiledDslDocument | null): compiled is LastGoodDslDocument =>
   !!(compiled?.document && compiled.majorVersion === 1 && compiled.statementMap && compiled.typedDependencyGraph && compiled.sourceLexicalNamespace);
@@ -293,8 +328,11 @@ export const verifyGeometryConstConversionSemantics = (
   caretOffset: number,
   direction: GeometryConstConversionDirection
 ): GeometryConstConversionSemanticResult => {
-  const edit = proposeGeometryConstConversionHeader(source, compiled, caretOffset, direction);
+  const edit = selectGeometryConstConversionHeader(source, compiled, caretOffset, direction);
   if (!edit || !exactDocument(compiled)) return { status: "rejected", reason: "unsupported-or-stale" };
+  if (edit === outsideAuthoredStatement) return {
+    status: "rejected", reason: "unsupported-or-stale", ownership: "outside-authored-statement"
+  };
   const proposedSource = source.normalizedSource.slice(0, edit.from) + edit.newText +
     source.normalizedSource.slice(edit.to);
   const revision = source.sourceRevision + 1;
