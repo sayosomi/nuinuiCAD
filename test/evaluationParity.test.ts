@@ -408,6 +408,39 @@ point Probe = coordinate(x: ${field}.width, y: ${field}.height)
     }
   }, 30000);
 
+  it("#1678 preserves the original record argument dependency under a later match binder", async () => {
+    for (const [outer, shadow] of [[100, 20], [100, 45], [140, 20]] as const) {
+      const fixture = fixtureFromSource(`nui 1
+record Dimensions(width: number, height: number)
+const Input: number = ${outer}
+const Optional: number? = ${shadow}
+const Size: Dimensions = Dimensions(width: Input, height: match Optional { none => 0 some Input => .width })
+point Probe = coordinate(x: Size.width, y: Size.height)
+point Literal = coordinate(x: ${outer}, y: ${outer})
+`);
+      const doc = fixture.compiled!.doc;
+      const bindings = doc.bindingAnalysis!.catalog.bindings;
+      const height = bindings.find(binding => binding.name === "Size.height")!;
+      const input = bindings.find(binding => binding.name === "Input")!;
+      expect(doc.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+        from: expect.objectContaining({ kind: "binding", id: height.id }),
+        to: expect.objectContaining({ kind: "binding", id: input.id }),
+        requiredness: "conditional"
+      }));
+      const options = optionsFor(fixture);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors).toEqual([]);
+        for (const name of ["Probe", "Literal"]) {
+          const point = fixture.elements.find(element => element.name === name)!;
+          expect(result.computedGeometry.get(point.id)).toMatchObject({ x: outer, y: outer });
+        }
+      }
+    }
+  }, 30000);
+
   it("#1705 gives the formal Rust oracle for three Bezier handle positions", async () => {
     const samples = [
       [25, 0, "100"], [35, 10, "100.569"], [45, 20, "102.067"], [55, 30, "104.383"]

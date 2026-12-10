@@ -608,3 +608,39 @@ describe("#1678 incomplete local operands and fixed builtin labels", () => {
     expect(createNuiLanguageSession(source).prepareRename(source.indexOf(".length") + 2)).toBeNull();
   });
 });
+
+describe("#1678 review blockers", () => {
+  it.each([[100, 20], [100, 45], [140, 20]])("keeps the earlier lexical value %s regardless of a shadowing match binder %s", (x, shadow) => {
+    const result = compile(`record Dimensions(width: number, height: number)
+const Input: number = ${x}
+const Optional: number? = ${shadow}
+const Size: Dimensions = Dimensions(width: Input, height: match Optional { none => 0 some Input => .width })
+point Probe = coordinate(x: Size.width, y: Size.height)`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluation = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    expect([...evaluation.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x, y: x });
+  });
+
+  it.each([
+    ["const Angle: number = spreadAngle(length: 100, spread: if (.length > 0) { 10 } else { 0 })", "length"],
+    ["module Sample(width: number, height: number) {\n}\ninstance use = Sample(width: 100, height: if (.width > 0) { 10 } else { 0 })", "width"],
+    ["record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: if (.width > 0) { 10 } else { 0 })", "width"]
+  ])("navigates and completes inside a value-if condition: %s", (body, label) => {
+    const source = "nui 1\n" + body;
+    const session = createNuiLanguageSession(source);
+    const from = source.lastIndexOf("." + label) + 1;
+    const key = source.lastIndexOf(label + ":");
+    expect(session.definition(from + 1)).toEqual({
+      referenceRange: { from, to: from + label.length },
+      declarationRange: { from: key, to: key + label.length }
+    });
+    expect(session.localArgumentHover(from + 1)?.markdown).toContain("number");
+    expect(session.completion(from + 1)?.candidates.map(candidate => candidate.label)).toEqual([label]);
+    const partial = source.replace("." + label, ".");
+    expect(createNuiLanguageSession(partial).completion(from)?.candidates.map(candidate => candidate.label)).toEqual([label]);
+  });
+});

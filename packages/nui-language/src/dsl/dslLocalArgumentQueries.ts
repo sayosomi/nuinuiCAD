@@ -71,7 +71,7 @@ const enclosingArgument = (source: SourceSnapshot, position: number, compiled?: 
     .sort((left, right) => left.open.index - right.open.index)
     .flatMap(({ open, end }) => {
       const name = /((?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*$/.exec(text.slice(0, open.index));
-      if (!name || name[1] === "then" || name[1] === "else") return [];
+      if (!name || name[1] === "if" || name[1] === "then" || name[1] === "else") return [];
       return [{ callee: name[1], start: name.index, span: { start: open.index + 1, end } }];
     });
   const physical = (span: DslSpan) => {

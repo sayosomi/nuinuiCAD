@@ -1,3 +1,4 @@
+import { containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
 import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
 import type { ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic, ModuleRecordFieldSourceTarget } from "../dsl/moduleSemanticTypes";
 import { encodeIdentityTuple } from "../document/identityTuple";
@@ -104,12 +105,16 @@ export type DeferredRecordDefaultProjection = {
   statementIndex: number;
 };
 
-const recordValueUsesDefault = (value: RecordValueExpressionSemantic | null): boolean => {
+const recordFieldUsesLocalArgument = (field: RecordConstructorFieldSemantic): boolean =>
+  !field.defaultOrigin && field.value.includes(".") &&
+  containsCallLocalArgument(parseCallLocalArgumentExpression(field.value));
+
+const recordValueNeedsSemanticProjection = (value: RecordValueExpressionSemantic | null): boolean => {
   if (!value) return false;
-  if (value.kind === "constructor") return value.constructor.fields.some(field => field.defaultOrigin !== undefined);
-  if (value.kind === "if") return recordValueUsesDefault(value.thenBranch) || recordValueUsesDefault(value.elseBranch);
-  if (value.kind === "match") return value.arms.some(arm => recordValueUsesDefault(arm.expression));
-  if (value.kind === "coalesce") return recordValueUsesDefault(value.left) || recordValueUsesDefault(value.right);
+  if (value.kind === "constructor") return value.constructor.fields.some(field => field.defaultOrigin !== undefined || recordFieldUsesLocalArgument(field));
+  if (value.kind === "if") return recordValueNeedsSemanticProjection(value.thenBranch) || recordValueNeedsSemanticProjection(value.elseBranch);
+  if (value.kind === "match") return value.arms.some(arm => recordValueNeedsSemanticProjection(arm.expression));
+  if (value.kind === "coalesce") return recordValueNeedsSemanticProjection(value.left) || recordValueNeedsSemanticProjection(value.right);
   return false;
 };
 
@@ -378,52 +383,6 @@ export const recordScalarMatchArmFor = (
  * owned by a particular field. Whole-record leaves deliberately use the
  * existing record-property adapter with the authored leaf span; the dotted
  * name exists only inside the compiler and cannot become a source occurrence. */
-/** Project the actual preceding argument of this constructor, not a field
- * binding computed across the complete record value or another branch. */
-const recordConstructorScalarAst = (
-  fields: readonly RecordConstructorFieldSemantic[],
-  field: RecordConstructorFieldSemantic
-): ScalarExpressionAst | null => {
-  const parse = (slot: RecordConstructorFieldSemantic, allowLocalArgumentReference: boolean) => parseScalarExpression(
-    `${" ".repeat(slot.valueSpan.start)}${slot.value}`, slot.valueSpan, { allowLocalArgumentReference }
-  ).ast;
-  const authored = (slot: RecordConstructorFieldSemantic) =>
-    !slot.defaultOrigin && slot.labelSpan.end <= slot.valueSpan.start;
-  if (!authored(field) || !field.value.includes(".")) return parse(field, false);
-  const prior = new Map<string, ScalarExpressionAst>();
-  const expand = (node: ScalarExpressionAst): ScalarExpressionAst => {
-    switch (node.kind) {
-      case "reference": {
-        const earlier = node.localArgumentDotSpan ? prior.get(node.name) : undefined;
-        return earlier ? { kind: "group", span: node.span, expression: earlier, inheritedRecordArgument: true } : node;
-      }
-      case "unary": return { ...node, operand: expand(node.operand) };
-      case "binary": return { ...node, left: expand(node.left), right: expand(node.right) };
-      case "group": return { ...node, expression: expand(node.expression) };
-      case "valueIf": return { ...node, condition: expand(node.condition), thenBranch: expand(node.thenBranch),
-        elseBranch: node.elseBranch ? expand(node.elseBranch) : null };
-      case "valueMatch": return { ...node, scrutinee: expand(node.scrutinee),
-        arms: node.arms.map(arm => ({ ...arm, expression: expand(arm.expression) })) };
-      case "collectionIndex": return { ...node, index: expand(node.index) };
-      case "geometryProperty": return node.occurrenceIndex ? { ...node, occurrenceIndex: expand(node.occurrenceIndex) } : node;
-      // A call owns its own arguments. Only the named-builtin compiler
-      // may resolve a local reference under a scalar call's arguments.
-      default: return node;
-    }
-  };
-  for (const slot of fields.filter(authored).sort((a, b) => a.labelSpan.start - b.labelSpan.start)) {
-    if (slot === field) {
-      const own = parse(slot, true);
-      return own ? expand(own) : null;
-    }
-    if (slot.expectedType.kind === "number") {
-      const parsed = parse(slot, true);
-      if (parsed) prior.set(slot.fieldName, expand(parsed));
-    }
-  }
-  return null;
-};
-
 const projectRecordFieldExpression = (
   expression: RecordValueExpressionSemantic,
   field: { fieldIndex: number; name: string },
@@ -433,7 +392,10 @@ const projectRecordFieldExpression = (
     const constructorField = expression.constructor.fields.find((candidate) => candidate.field.fieldIndex === field.fieldIndex);
     if (!constructorField) return null;
     if (constructorField.value === "none") return { kind: "noneLiteral", span: constructorField.valueSpan };
-    return recordConstructorScalarAst(expression.constructor.fields, constructorField);
+    return parseScalarExpression(
+      `${" ".repeat(constructorField.valueSpan.start)}${constructorField.value}`,
+      constructorField.valueSpan
+    ).ast;
   }
   if (expression.kind === "reference") return syntheticRecordField(expression.reference, field.name);
   if (expression.kind === "collectionIndex") {
@@ -556,11 +518,7 @@ export const planRecordScalarLowering = ({
         if (!current.defaultOrigin) current = { ...current, defaultOrigin: origin };
         inheritedDefaultOrigin = origin;
       }
-      if (index === path.length - 1) {
-        const authored = fields.find(candidate => candidate.field.fieldIndex === wanted.fieldIndex);
-        const ast = !current.defaultOrigin && authored?.value.includes(".") ? recordConstructorScalarAst(fields, authored) : null;
-        return { field: current, path, ...(ast ? { ast } : {}) };
-      }
+      if (index === path.length - 1) return { field: current, path };
       if (current.value === "none") return { field: current, path, ast: { kind: "noneLiteral", span: current.valueSpan } };
       const recordType = dslRequiredValueTypeOf(current.expectedType);
       const definition = isDslRecordValueType(recordType)
@@ -674,12 +632,12 @@ export const planRecordScalarLowering = ({
       const pathBindings = new Map<string, BindingId>();
       let complete = true;
       let diagnosticOwnerAssigned = false;
-      const hasDefinitionSiteLeaves = recordValueUsesDefault(value.valueExpression);
+      const needsSemanticProjection = recordValueNeedsSemanticProjection(value.valueExpression);
       for (const { field, path, type: expectedType } of scalarRecordFieldPaths(analysis, definition)) {
         const bindingId = recordScalarBindingIdForPath(value.statementId, path);
         const member = computedMemberFor(field);
-        const ast = hasDefinitionSiteLeaves || member ? null : projectRecordFieldExpression(value.valueExpression, field, path);
-        if (!ast && !hasDefinitionSiteLeaves && !member) {
+        const ast = needsSemanticProjection || member ? null : projectRecordFieldExpression(value.valueExpression, field, path);
+        if (!ast && !needsSemanticProjection && !member) {
           complete = false;
           continue;
         }
@@ -704,9 +662,10 @@ export const planRecordScalarLowering = ({
           appendComputedInitializer(value, bindingId, path, expectedType, member);
           continue;
         }
-        if (hasDefinitionSiteLeaves) {
-          // The ordinary root AST projection cannot own both caller and
-          // definition scopes. Lower the resolved semantic tree as a unit.
+        if (needsSemanticProjection) {
+          // Resolve all fields on each real constructor before projecting.
+          // Neither definition-scope defaults nor typed earlier argument
+          // expressions belong in a later field's lexical traversal.
           deferredDefaultProjections.push({
             bindingId, recordValueStatementId: value.statementId, fieldName: field.name,
             fieldPath: path, type: expectedType, statementIndex: value.statementIndex
@@ -776,6 +735,13 @@ export const planRecordScalarLowering = ({
           continue;
         }
         if (!constructorField) continue;
+        if (recordFieldUsesLocalArgument(constructorField.field)) {
+          deferredDefaultProjections.push({
+            bindingId, recordValueStatementId: value.statementId, fieldName: field.name,
+            fieldPath: path, type: expectedType, statementIndex: value.statementIndex
+          });
+          continue;
+        }
         const origin = constructorField.field.defaultOrigin;
         // A defining document's statement indexes are never caller indexes.
         // The graph runtime installs its compiled initializer, not source text.
@@ -1623,9 +1589,24 @@ const shiftRecordDefaultOperand = (expression: ModuleScalarExpressionSemantic, o
     if (Object.keys(object).length === 2 && typeof object.start === "number" && typeof object.end === "number") {
       return { start: object.start + offset, end: object.end + offset };
     }
-    return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, key === "target" ? item : shift(item)]));
+    return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, key === "target" ? item
+      : key === "localArgumentOccurrences" && item instanceof Map
+        ? new Map([...item].map(([start, prior]) => [start + offset, shift(prior)]))
+        : shift(item)]));
   };
   return shift(expression) as ModuleScalarExpressionSemantic;
+};
+
+const projectedRecordScalarMetadata = (expressions: readonly ModuleScalarExpressionSemantic[]) => {
+  const localArgumentOccurrences = new Map(expressions.flatMap(operand => [...(operand.localArgumentOccurrences ?? [])]));
+  const optionalMembers = expressions.flatMap(operand => operand.optionalMembers ?? []);
+  return {
+    references: expressions.flatMap(operand => operand.references),
+    geometryProperties: expressions.flatMap(operand => operand.geometryProperties),
+    geometryBuiltinArguments: expressions.flatMap(operand => operand.geometryBuiltinArguments),
+    ...(optionalMembers.length ? { optionalMembers } : {}),
+    ...(localArgumentOccurrences.size ? { localArgumentOccurrences } : {})
+  };
 };
 
 type RecordProjectionPosition = { next: number };
@@ -1741,9 +1722,7 @@ export const moduleRecordFieldExpressionFor = (
             elseBranch: elseBranch.ast
           },
           type: field.type,
-          references: [expression.condition.references, thenBranch.references, elseBranch.references].flat(),
-          geometryProperties: [expression.condition.geometryProperties, thenBranch.geometryProperties, elseBranch.geometryProperties].flat(),
-          geometryBuiltinArguments: [expression.condition.geometryBuiltinArguments, thenBranch.geometryBuiltinArguments, elseBranch.geometryBuiltinArguments].flat()
+          ...projectedRecordScalarMetadata([expression.condition, thenBranch, elseBranch])
         }
       : null;
   }
@@ -1768,9 +1747,7 @@ export const moduleRecordFieldExpressionFor = (
           ))
         },
         type: field.type,
-        references: [expression.scrutinee.references, ...arms.map((arm) => arm.expression!.references)].flat(),
-        geometryProperties: [expression.scrutinee.geometryProperties, ...arms.map((arm) => arm.expression!.geometryProperties)].flat(),
-        geometryBuiltinArguments: [expression.scrutinee.geometryBuiltinArguments, ...arms.map((arm) => arm.expression!.geometryBuiltinArguments)].flat()
+        ...projectedRecordScalarMetadata([expression.scrutinee, ...arms.map(arm => arm.expression!)])
       }
     : null;
 };
