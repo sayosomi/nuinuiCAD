@@ -1297,6 +1297,23 @@ failures are reported against the value occurrence and do not create a drawable 
 synthetic `ElementId`; the geometry algorithm and validation semantics remain
 aligned with the drawable construction.
 
+### Call-local numeric arguments in named Module, record, and builtin calls
+
+A leading dot can reference an explicitly supplied earlier nonoptional
+`number` argument in the same Module instance, record constructor, or
+named-only builtin call. The order is the order written in Source, not the
+signature order. For example, `Size(width: 100, height: .width * 0.5)`
+passes `50` to the `height` field. The referenced argument's typed
+expression keeps its dependencies; this is not a snapshot of its current value.
+
+An omitted field or parameter, an implicit default, a Module shorthand
+argument, an optional or nonnumeric slot, and a duplicate, self, or later
+argument are not valid sources. An explicitly supplied number is eligible
+even when its declaration has a default. Each nested call owns only its own
+arguments. Parentheses alone do not start a new scope. Positional builtin
+calls have no local slots. `pathDistance` has no numeric argument slots;
+`spreadAngle(length: 100, spread: .length * 0.1)` supplies a spread of 10.
+
 ### Call-local numeric arguments in geometry constructions
 
 A named numeric argument can use a leading dot to refer to a numeric argument
@@ -1312,8 +1329,8 @@ the outer call's arguments. Each `knot(...)` has its own scope, with eligible
 `angle`, `incoming`, and `outgoing` arguments; for example,
 `knot(point: B, angle: 0, incoming: 8, outgoing: .incoming)`.
 Neither another knot nor the surrounding Bezier call can supply the target.
-This does not change decimal or member syntax. Module instance calls, record
-constructors, scalar functions, and transformations do not use this feature.
+This does not change decimal or member syntax. Transformation calls do not
+acquire call-local slots from these rules.
 
 The earlier argument's typed expression is reused with its dependencies.
 Source completion offers eligible earlier labels, and Go to Definition goes
