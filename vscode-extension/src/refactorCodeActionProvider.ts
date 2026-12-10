@@ -64,29 +64,31 @@ const titleFor = (key: "extract" | "inline" | "replace" | "xy" | "angle-distance
   const japanese = language.toLowerCase().startsWith("ja");
   if (japanese) {
     return {
-      extract: "nuinuiCAD: Moduleを抽出",
-      inline: "nuinuiCAD: Module instanceをインライン化",
-      replace: "nuinuiCAD: ジオメトリ参照を置換",
-      xy: "nuinuiCAD: XYオフセット…",
-      "angle-distance": "nuinuiCAD: 角度と距離のオフセット…"
+      extract: "Moduleを抽出",
+      inline: "Module instanceをインライン化",
+      replace: "ジオメトリ参照を置換",
+      xy: "XYオフセット…",
+      "angle-distance": "角度と距離のオフセット…"
     }[key];
   }
   return {
-    extract: "nuinuiCAD: Extract Module",
-    inline: "nuinuiCAD: Inline Module Instance",
-    replace: "nuinuiCAD: Replace Geometry References",
-    xy: "nuinuiCAD: XY Offset…",
-    "angle-distance": "nuinuiCAD: Angle-Distance Offset…"
+    extract: "Extract Module",
+    inline: "Inline Module Instance",
+    replace: "Replace Geometry References",
+    xy: "XY Offset…",
+    "angle-distance": "Angle-Distance Offset…"
   }[key];
 };
 
 const actionFor = (
-  title: string,
+  operationTitle: string,
   kind: vscode.CodeActionKind,
-  command: string
+  command: string,
+  args?: unknown[]
 ): vscode.CodeAction => {
+  const title = `nuinuiCAD: ${operationTitle.replace(/^(?:nuinuiCAD: )+/, "")}`;
   const action = new vscode.CodeAction(title, kind);
-  action.command = { title, command };
+  action.command = { title, command, ...(args ? { arguments: args } : {}) };
   return action;
 };
 
@@ -151,10 +153,12 @@ export const createNuiRefactorCodeActionProvider = ({
         editor.selections.length === 1) {
       const ticket = conversionTicketFor(editor);
       for (const direction of ["to-const", "to-drawable"] as const) {
-        const title = geometryConstConversionTitle(direction, displayLanguageFor());
-        const action = new vscode.CodeAction(title, vscode.CodeActionKind.RefactorRewrite);
-        action.command = { title, command: geometryConstConversionCommands[direction], arguments: [ticket] };
-        actions.push(action);
+        actions.push(actionFor(
+          geometryConstConversionTitle(direction, displayLanguageFor()),
+          vscode.CodeActionKind.RefactorRewrite,
+          geometryConstConversionCommands[direction],
+          [ticket]
+        ));
       }
     }
 
@@ -162,10 +166,12 @@ export const createNuiRefactorCodeActionProvider = ({
         kindRequestedBy(vscode.CodeActionKind.RefactorRewrite, context.only) &&
         context.triggerKind === vscode.CodeActionTriggerKind.Invoke) {
       for (const { direction, ticket } of referenceSpellingFor(editor)) {
-        const title = referenceSpellingTitle(direction, displayLanguageFor());
-        const action = new vscode.CodeAction(title, vscode.CodeActionKind.RefactorRewrite);
-        action.command = { title, command: referenceSpellingCommandId[direction], arguments: [ticket] };
-        actions.push(action);
+        actions.push(actionFor(
+          referenceSpellingTitle(direction, displayLanguageFor()),
+          vscode.CodeActionKind.RefactorRewrite,
+          referenceSpellingCommandId[direction],
+          [ticket]
+        ));
       }
     }
     return actions;
