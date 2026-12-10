@@ -39,10 +39,11 @@ const actual = (expr, vars) => expr.split(/\s*&&\s*/).map(s => {
 
 // Mapping of the original Node/serial Rust+parity work, used as the oracle.
 // In particular Full Node and Lifecycle were both selected by full_node.
+const shards = ["full_one", "full_two", "full_three"];
 const selection = flags => ({
   node: flags.node === "true",
   rust: flags.rust === "true",
-  full: flags.full_node === "true",
+  ...Object.fromEntries(shards.map(shard => [shard, flags.full_node === "true"])),
   lifecycle: flags.full_node === "true",
   parity: flags.parity === "true"
 });
@@ -79,7 +80,7 @@ test("real job and step selectors preserve original coverage over all 128 flag s
     assert.equal(Number(want.node) + Number(want.parity && dsl),
       Number(want.node || (want.rust && want.parity)), "DSL coverage "+n);
     for (const stepName of ["Changed Node tests","Filesystem-backed binding resolution invariant"])
-      assert.equal(actual(condition(step("node",stepName)),context(flags)),!want.full);
+      assert.equal(actual(condition(step("node",stepName)),context(flags)),!want.full_one);
     assert.equal(actual(condition(step("node","Build VS Code extension")),context(flags)),flags.vscode==="true");
   }
 });
@@ -99,7 +100,7 @@ function runActualAggregate(flags, results, classification = "success") {
   return proc.status === 0;
 }
 
-test("the single always-on CI aggregate directly needs and binds all five actual lane results", () => {
+test("the single always-on CI aggregate directly needs and binds all seven actual lane results", () => {
   const job = getJob("ci");
   assert.equal((ci.match(/^    name: CI$/gm)??[]).length,1);
   assert.equal(condition(job),"always()");
@@ -147,25 +148,15 @@ test("required commands, provisioning, and diagnostic paths are preserved on the
   runs("rust","Test evaluator crate","node scripts/ci/runNextestWithJunit.mjs rust-evaluator.xml"+manifest);
   runs("rust","Test evaluator documentation","cargo test --locked"+manifest+" --doc");
   runs("rust","Clippy evaluator crate","cargo clippy"+manifest+" --all-targets -- -D warnings");
-  runs("full","Full Node tests","npm test");
   runs("lifecycle","Lifecycle stress tests","npm run test:stress:lifecycle");
   runs("parity","TypeScript/Rust parity","npm run test:parity");
   runs("parity","Prebuild Rust evaluation test binaries",
     "cargo build --quiet"+manifest+" --example evaluate_fixture --bin evaluation_stdio");
   assert.match(step("parity","Check English DSL reference for Rust parity changes"),/^        run: npm run docs:dsl:check$/m);
-  const fullSetup=step("full","Prebuild Rust evaluation test binaries");
-  assert.match(fullSetup,/^          BUILD_PARITY: \$\{\{ needs\.classification\.outputs\.parity \}\}$/m);
-  for (const flag of ["true","false"]) {
-    const script="cargo() { printf '%s\\n' \"$@\"; }\n"+runBlock(fullSetup);
-    const p=spawnSync("bash",["-c",script],{env:{BUILD_PARITY:flag},encoding:"utf8"});
-    assert.equal(p.status,0,p.stderr);
-    assert.deepEqual(p.stdout.trim().split("\n"),["build","--quiet","--manifest-path","rust-evaluator/Cargo.toml","--example","evaluate_fixture",
-      ...(flag==="true"?["--bin","evaluation_stdio"]:[])]);
-  }
   for (const lane of lanes) {
     const job=getJob(lane);
     for (const name of ["Checkout", ...(lane==="rust"?[]:["Setup Node","Install Node dependencies"]),
-        ...(["rust","full","parity"].includes(lane)?["Setup Rust"]:[]), ...(lane==="rust"?["Install cargo-nextest"]:[])])
+        ...((["rust","parity"].includes(lane)||shards.includes(lane))?["Setup Rust"]:[]), ...(lane==="rust"?["Install cargo-nextest"]:[])])
       assert.doesNotMatch(step(lane,name),/^        (?:if|continue-on-error):/m);
     if (lane!=="rust") {
       assert.match(step(lane,"Setup Node"),/^          node-version: 24$/m);
@@ -173,18 +164,70 @@ test("required commands, provisioning, and diagnostic paths are preserved on the
       assert.doesNotMatch(job,/Install cargo-nextest/);
     }
     if (lane==="lifecycle") assert.doesNotMatch(job,/Setup Rust|cargo build|build:mcp/);
-    assert.doesNotMatch(job,/--shard|build:mcp|NODE_OPTIONS|parallel-ci-proof/);
+    assert.doesNotMatch(job,/NODE_OPTIONS|parallel-ci-proof/);
+    if (!shards.includes(lane)) assert.doesNotMatch(job,/--shard|build:mcp/);
     const upload=step(lane,"Upload structured test results");
     assert.match(upload,/^        if: always\(\)$/m);
     assert.match(upload,/^        continue-on-error: true$/m);
-    assert.ok(upload.includes("name: nuinuicad-ci-test-results-"+lane+"-attempt-${{ github.run_attempt }}"));
+    if (!shards.includes(lane))
+      assert.ok(upload.includes("name: nuinuicad-ci-test-results-"+lane+"-attempt-${{ github.run_attempt }}"));
     assert.match(upload,/^          if-no-files-found: ignore$/m);
     assert.match(upload,/^          retention-days: 1$/m);
   }
-  const reports={rust:"rust-evaluator.xml",full:"full-node.xml",lifecycle:"lifecycle-stress-*.xml",parity:"parity.xml"};
+  const reports={rust:"rust-evaluator.xml",lifecycle:"lifecycle-stress-*.xml",parity:"parity.xml"};
   for (const [lane,report] of Object.entries(reports))
     assert.ok(step(lane,"Upload structured test results").includes("path: ${{ runner.temp }}/"+report));
-  assert.match(step("full","Full Node tests"),/VITEST_JUNIT_OUTPUT_FILE: .*\/full-node\.xml/);
   assert.match(step("parity","TypeScript\/Rust parity"),/VITEST_JUNIT_OUTPUT_FILE: .*\/parity\.xml/);
-  assert.doesNotMatch(ci,/verifyParallelCi\.mjs|rust_parity|proof_compare|PARALLEL_PROOF/);
+  assert.doesNotMatch(ci,/verifyParallelCi\.mjs|verifyFullNodeShards|rust_parity|(?:shard_proof|proof_compare)|(?:PARALLEL|FULL_NODE)_PROOF/);
+});
+
+
+test("three fixed shards use the same pinned setup, ordered gates, and distinct evidence", () => {
+  const expectedSteps = ["Checkout", "Setup Rust", "Setup Node", "Install Node dependencies",
+    "Prebuild Rust evaluation test binaries", "Prebuild MCP bundle", "Full Node tests",
+    "Upload structured test results"];
+  let canonical;
+  for (const [offset, lane] of shards.entries()) {
+    const n = offset + 1;
+    const job = getJob(lane);
+    assert.ok(job.includes("    name: Full Node (" + n + "/3)\n"));
+    assert.doesNotMatch(job.split("\n    steps:")[0], /^    (?:strategy|continue-on-error|concurrency):/m);
+    assert.deepEqual([...job.matchAll(/^      - name: (.+)$/gm)].map(x => x[1]), expectedSteps);
+    for (const name of expectedSteps.slice(0, -1))
+      assert.doesNotMatch(step(lane, name), /^        (?:if|continue-on-error):/m);
+    const testStep = step(lane, "Full Node tests");
+    assert.ok(testStep.split("\n").includes("        run: npm test -- --shard=" + n + "/3"));
+    const report = "${{ runner.temp }}/full-node-shard-" + n + ".xml";
+    assert.ok(testStep.split("\n").includes("          VITEST_JUNIT_OUTPUT_FILE: " + report));
+    const upload = step(lane, "Upload structured test results");
+    assert.ok(upload.split("\n").includes("          path: " + report));
+    assert.ok(upload.split("\n").includes("          name: nuinuicad-ci-test-results-full-shard-" + n +
+      "-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}"));
+    assert.equal(runBlock(step(lane, "Prebuild MCP bundle")),
+      "npm run build:mcp\ntest -s mcp-server/dist/server.js");
+    for (const [name, action] of [
+      ["Checkout", "actions/checkout"], ["Setup Rust", "dtolnay/rust-toolchain"],
+      ["Setup Node", "actions/setup-node"], ["Upload structured test results", "actions/upload-artifact"]
+    ]) {
+      const uses = new RegExp("^        uses: " + action + "@[a-f0-9]{40}(?: |$)", "m");
+      assert.match(step(lane, name), uses);
+      assert.equal(step(lane, name).match(uses)[0], step("parity", name).match(uses)[0]);
+    }
+    const normalized = job.replace("  " + lane + ":", "  full:")
+      .replaceAll(n + "/3", "N/3").replaceAll("shard-" + n, "shard-N");
+    canonical ??= normalized;
+    assert.equal(normalized, canonical);
+    const fullSetup=step(lane,"Prebuild Rust evaluation test binaries");
+    assert.match(fullSetup,/^          BUILD_PARITY: \$\{\{ needs\.classification\.outputs\.parity \}\}$/m);
+    for (const flag of ["true","false"]) {
+      const script="cargo() { printf '%s\\n' \"$@\"; }\n"+runBlock(fullSetup);
+      const p=spawnSync("bash",["-c",script],{env:{BUILD_PARITY:flag},encoding:"utf8"});
+      assert.equal(p.status,0,p.stderr);
+      assert.deepEqual(p.stdout.trim().split("\n"),["build","--quiet","--manifest-path","rust-evaluator/Cargo.toml","--example","evaluate_fixture",
+        ...(flag==="true"?["--bin","evaluation_stdio"]:[])]);
+    }
+  }
+  assert.equal((ci.match(/^        run: npm test -- --shard=[123]\/3$/gm) ?? []).length, 3);
+  assert.equal((ci.match(/^        run: npm test$/gm) ?? []).length, 0);
+  assert.equal((ci.match(/^          npm run build:mcp$/gm) ?? []).length, 3);
 });
