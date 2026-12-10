@@ -14,7 +14,8 @@ Use it to answer:
 This document is not a roadmap, implementation history, exhaustive source tree,
 or feature-by-feature behavior specification. Source code is authoritative when
 implementation details differ from this index. Durable product and engineering
-policy belongs in `AGENTS.md`.
+policy is routed through [AGENTS.md](AGENTS.md); this index does not own
+verification, test, or command rules.
 
 ## High-level architecture
 
