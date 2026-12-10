@@ -27,7 +27,7 @@ export const nativeReleaseGeometry = (evaluation: EvaluationResult, scenario: Na
 const relevantArguments = {
   coordinate: /\b(point DragPoint\s*=\s*coordinate\(\s*x:\s*)([-\d.]+)(,\s*y:\s*)([-\d.]+)(,?)(\s*\))/,
   offset: /\b(point CurveEnd\s*=\s*offset\(\s*from:\s*DragPoint,\s*dx:\s*)([-\d.]+)(,\s*dy:\s*)([-\d.]+)(,?)(\s*\))/,
-  bezier: /\b(startAngle:\s*)([-\d.]+)(,\s*startLength:\s*)([-\d.]+)(,\s*endAngle:)/
+  bezier: /\b(curve DragCurve\s*=\s*bezier\(\s*start:\s*DragPoint,\s*end:\s*CurveEnd,\s*startAngle:\s*)([-\d.]+)(,\s*startLength:\s*)([-\d.]+)(,\s*endAngle:\s*[-\d.]+,\s*endLength:\s*)([-\d.]+)(,?)(\s*\))/
 } as const;
 
 const normalizeSource = (text: string) => text.replace(/\r\n/g, "\n");
@@ -35,7 +35,7 @@ const normalizeSource = (text: string) => text.replace(/\r\n/g, "\n");
 const maskPermittedChanges = (
   text: string, pattern: RegExp, scenario: NativeReleaseScenario
 ): string => scenario === "bezier"
-  ? text.replace(pattern, "$1<arg>$3<arg>$5")
+  ? text.replace(pattern, "$1<arg>$3<arg>$5$6$8")
   : text.replace(pattern, "$1<arg>$3<arg>$6");
 
 const sourceChangeRejectionCondition = (
@@ -57,8 +57,7 @@ const sourceChangeRejectionCondition = (
   const candidateY = Number(right[4]);
   if (!Number.isFinite(originalX) || !Number.isFinite(originalY) ||
       !Number.isFinite(candidateX) || !Number.isFinite(candidateY)) return "invalid-numeric-argument";
-  if (scenario !== "bezier" &&
-      originalX === candidateX && originalY === candidateY) {
+  if (originalX === candidateX && originalY === candidateY) {
     return "numeric-values-unchanged";
   }
 
@@ -67,7 +66,7 @@ const sourceChangeRejectionCondition = (
     : "masked-source-mismatch";
 };
 
-/** For checked-in synthetic fixtures, mask only the allowed values and optional coordinate/offset comma. */
+/** For checked-in synthetic fixtures, mask only the allowed values and their scenario-specific final comma. */
 export const nativeReleaseSourceChangeIsIsolated = (
   original: string, candidate: string, scenario: NativeReleaseScenario
 ): boolean => sourceChangeRejectionCondition(original, candidate, scenario) === null;

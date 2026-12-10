@@ -50,13 +50,40 @@ group Benchmark {
 const observedCandidateSource = observedOriginalSource
   .replace("x: 0,", "x: 12,")
   .replace("y: 0\n  )", "y: -8,\n  )");
+const observedBezierCandidateSource = observedOriginalSource
+  .replace("startAngle: 25,", "startAngle: 27.105987557857304,")
+  .replace("startLength: 45,", "startLength: 59.296690957024595,")
+  .replace("endLength: 40\n  )", "endLength: 40,\n  )");
 const source = (candidate: string) => nativeReleaseSourceChangeIsIsolated(originalSource, candidate, "coordinate");
+const expectPredicateDecision = (
+  original: string, candidate: string, scenario: "coordinate" | "offset" | "bezier", expected: boolean
+) => {
+  const accepted = nativeReleaseSourceChangeIsIsolated(original, candidate, scenario);
+  const diagnostic = diagnoseNativeReleaseSourceChange(original, candidate, scenario);
+  expect(diagnostic.predicateAccepted).toBe(accepted);
+  expect(accepted).toBe(expected);
+  return diagnostic;
+};
 const evaluation = emptyEvaluationResult([]);
 
 describe("native release capture Webview boundary", () => {
   it("accepts the exact native smoke coordinate Source change with its canonical trailing comma", () => {
     expect(nativeReleaseSourceChangeIsIsolated(observedOriginalSource, observedCandidateSource, "coordinate")).toBe(true);
     expect(diagnoseNativeReleaseSourceChange(observedOriginalSource, observedCandidateSource, "coordinate"))
+      .toMatchObject({
+        originalRegexMatched: true,
+        candidateRegexMatched: true,
+        numericValidationFailed: false,
+        numericValuesChanged: true,
+        maskedSourcesEqual: true,
+        predicateAccepted: true,
+        predicateRejectionCondition: null
+      });
+  });
+
+  it("accepts the exact native smoke Bézier Source change with its canonical trailing comma", () => {
+    expect(nativeReleaseSourceChangeIsIsolated(observedOriginalSource, observedBezierCandidateSource, "bezier")).toBe(true);
+    expect(diagnoseNativeReleaseSourceChange(observedOriginalSource, observedBezierCandidateSource, "bezier"))
       .toMatchObject({
         originalRegexMatched: true,
         candidateRegexMatched: true,
@@ -313,23 +340,109 @@ describe("native release capture Webview boundary", () => {
       predicateRejectionCondition: "candidate-regex-mismatch" });
   });
 
-  it("preserves the existing Bézier numeric predicate", () => {
-    const bezierOriginal = "curve DragCurve = bezier(startAngle: 25, startLength: 45, endAngle: 200, endLength: 40)";
-    const bezierChanged = bezierOriginal.replace("startAngle: 25", "startAngle: 30").replace("startLength: 45", "startLength: 50");
-    const accepted = nativeReleaseSourceChangeIsIsolated(bezierOriginal, bezierChanged, "bezier");
-    const diagnosis = diagnoseNativeReleaseSourceChange(bezierOriginal, bezierChanged, "bezier");
-    expect(accepted).toBe(true);
-    expect(diagnosis.predicateAccepted).toBe(accepted);
-    expect(diagnosis.numericValuesChanged).toBe(true);
-    expect(diagnosis.maskedSourcesEqual).toBe(true);
-    expect(nativeReleaseSourceChangeIsIsolated(bezierOriginal, bezierOriginal + " ", "bezier")).toBe(false);
+  it("accepts only DragCurve start-parameter changes with either final-comma form", () => {
+    const changedWithoutComma = observedOriginalSource
+      .replace("startAngle: 25,", "startAngle: 30,")
+      .replace("startLength: 45,", "startLength: 50,");
+    const originalWithComma = observedOriginalSource.replace("endLength: 40\n  )", "endLength: 40,\n  )");
+    const changedWithComma = originalWithComma
+      .replace("startAngle: 25,", "startAngle: 30,")
+      .replace("startLength: 45,", "startLength: 50,");
 
-    const bezierFormattingOnly = bezierOriginal.replace("startAngle: 25", "startAngle: 25.0");
-    const legacyAcceptance = nativeReleaseSourceChangeIsIsolated(bezierOriginal, bezierFormattingOnly, "bezier");
-    const legacyDiagnosis = diagnoseNativeReleaseSourceChange(bezierOriginal, bezierFormattingOnly, "bezier");
-    expect(legacyAcceptance).toBe(true);
-    expect(legacyDiagnosis.predicateAccepted).toBe(legacyAcceptance);
-    expect(legacyDiagnosis.numericValuesChanged).toBe(false);
+    for (const [original, candidate] of [
+      [observedOriginalSource, changedWithoutComma],
+      [observedOriginalSource, observedBezierCandidateSource],
+      [originalWithComma, changedWithComma]
+    ]) {
+      const diagnosis = expectPredicateDecision(original, candidate, "bezier", true);
+      expect(diagnosis.numericValuesChanged).toBe(true);
+      expect(diagnosis.maskedSourcesEqual).toBe(true);
+      expect(diagnosis.predicateRejectionCondition).toBeNull();
+    }
+  });
+
+  it("rejects Bézier no-ops, invalid values, multiple commas, and changed references or end parameters", () => {
+    const unchanged = expectPredicateDecision(observedOriginalSource, observedOriginalSource, "bezier", false);
+    expect(unchanged.predicateRejectionCondition).toBe("candidate-unchanged");
+
+    const commaOnly = observedOriginalSource.replace("endLength: 40\n  )", "endLength: 40,\n  )");
+    const commaOnlyDiagnosis = expectPredicateDecision(observedOriginalSource, commaOnly, "bezier", false);
+    expect(commaOnlyDiagnosis).toMatchObject({ numericValuesChanged: false, maskedSourcesEqual: true,
+      predicateRejectionCondition: "numeric-values-unchanged" });
+
+    const numericSpellingOnly = observedOriginalSource.replace("startAngle: 25,", "startAngle: 25.0,");
+    const spellingDiagnosis = expectPredicateDecision(observedOriginalSource, numericSpellingOnly, "bezier", false);
+    expect(spellingDiagnosis).toMatchObject({ numericValuesChanged: false, maskedSourcesEqual: true,
+      predicateRejectionCondition: "numeric-values-unchanged" });
+
+    const invalid = observedOriginalSource.replace("startAngle: 25,", "startAngle: ..,");
+    const invalidDiagnosis = expectPredicateDecision(observedOriginalSource, invalid, "bezier", false);
+    expect(invalidDiagnosis).toMatchObject({ candidateRegexMatched: true, numericValidationFailed: true,
+      predicateRejectionCondition: "invalid-numeric-argument" });
+
+    const multipleCommas = observedBezierCandidateSource.replace("endLength: 40,\n  )", "endLength: 40,,\n  )");
+    const commaDiagnosis = expectPredicateDecision(observedOriginalSource, multipleCommas, "bezier", false);
+    expect(commaDiagnosis).toMatchObject({ candidateRegexMatched: false,
+      predicateRejectionCondition: "candidate-regex-mismatch" });
+
+    const changedStartReference = observedBezierCandidateSource.replace(
+      "curve DragCurve = bezier(\n    start: DragPoint,",
+      "curve DragCurve = bezier(\n    start: OtherPoint,"
+    );
+    const startReferenceDiagnosis = expectPredicateDecision(observedOriginalSource, changedStartReference, "bezier", false);
+    expect(startReferenceDiagnosis).toMatchObject({ candidateRegexMatched: false,
+      predicateRejectionCondition: "candidate-regex-mismatch" });
+
+    const changedEndReference = observedBezierCandidateSource.replace(
+      "curve DragCurve = bezier(\n    start: DragPoint,\n    end: CurveEnd,",
+      "curve DragCurve = bezier(\n    start: DragPoint,\n    end: OtherCurveEnd,"
+    );
+    const endReferenceDiagnosis = expectPredicateDecision(observedOriginalSource, changedEndReference, "bezier", false);
+    expect(endReferenceDiagnosis).toMatchObject({ candidateRegexMatched: false,
+      predicateRejectionCondition: "candidate-regex-mismatch" });
+
+    const changedEndAngle = observedOriginalSource
+      .replace("startAngle: 25,", "startAngle: 30,")
+      .replace("endAngle: 200,", "endAngle: 201,");
+    const endAngleDiagnosis = expectPredicateDecision(observedOriginalSource, changedEndAngle, "bezier", false);
+    expect(endAngleDiagnosis).toMatchObject({ numericValuesChanged: true, maskedSourcesEqual: false,
+      predicateRejectionCondition: "masked-source-mismatch" });
+
+    const changedEndLength = observedOriginalSource
+      .replace("startAngle: 25,", "startAngle: 30,")
+      .replace("endLength: 40\n  )", "endLength: 41\n  )");
+    const endLengthDiagnosis = expectPredicateDecision(observedOriginalSource, changedEndLength, "bezier", false);
+    expect(endLengthDiagnosis).toMatchObject({ numericValuesChanged: true, maskedSourcesEqual: false,
+      predicateRejectionCondition: "masked-source-mismatch" });
+
+    const unrelatedEdit = observedBezierCandidateSource.replace("x: 0,", "x: 1,");
+    const unrelatedDiagnosis = expectPredicateDecision(observedOriginalSource, unrelatedEdit, "bezier", false);
+    expect(unrelatedDiagnosis).toMatchObject({ numericValuesChanged: true, maskedSourcesEqual: false,
+      predicateRejectionCondition: "masked-source-mismatch" });
+  });
+
+  it("does not apply the DragCurve allowance to another Bézier call", () => {
+    const otherCurve = `curve OtherCurve = bezier(
+    start: OtherStart,
+    end: OtherEnd,
+    startAngle: 10,
+    startLength: 20,
+    endAngle: 30,
+    endLength: 40
+  )
+`;
+    const original = `${otherCurve}${observedOriginalSource}`;
+    const otherOnlyChanged = original
+      .replace("startAngle: 10,", "startAngle: 11,")
+      .replace("startLength: 20,", "startLength: 21,");
+    const diagnosis = expectPredicateDecision(original, otherOnlyChanged, "bezier", false);
+    expect(diagnosis.numericArguments.original).toEqual([
+      { raw: "25", numericValue: 25, valid: true },
+      { raw: "45", numericValue: 45, valid: true }
+    ]);
+    expect(diagnosis.numericArguments.candidate).toEqual(diagnosis.numericArguments.original);
+    expect(diagnosis).toMatchObject({ numericValuesChanged: false,
+      predicateRejectionCondition: "numeric-values-unchanged" });
   });
 
   it("reports each existing source predicate rejection without changing its boolean result", () => {
