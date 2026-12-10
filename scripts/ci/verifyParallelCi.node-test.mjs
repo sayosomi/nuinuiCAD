@@ -50,6 +50,7 @@ test("the actual four candidate conditions and DSL step match all 128 valid flag
     for(const id of ids){
       const job=getJob("proof_"+id);
       assert.match(job,/^    needs: classification$/m);
+      assert.doesNotMatch(job.split("\n    steps:")[0], /\brunner\./);
       assert.equal(actual(condition(job),v),expected[id],id + " flags " + JSON.stringify(flags));
       for (const q of [
         {"github.event_name":"push"}, {"github.event.pull_request.draft":false},
@@ -65,6 +66,7 @@ test("the actual four candidate conditions and DSL step match all 128 valid flag
 
 test("normal required aggregate excludes experimental lanes; exact production commands remain", () => {
   const requiredJob=getJob("ci");
+  assert.doesNotMatch(getJob("rust_parity").split("\n    steps:")[0], /\brunner\./);
   assert.match(requiredJob,/needs:\s+\- classification\s+\- node\s+\- rust_parity\s+runs-on:/);
   assert.doesNotMatch(requiredJob,/proof_/);
   assert.match(getJob("proof_full"),/collect full npm test\n/);

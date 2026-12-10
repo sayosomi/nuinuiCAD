@@ -76,7 +76,7 @@ function cargoWrapper(directory) {
 
 function collect(phase, executable, args) {
   const part = process.env.PARALLEL_PROOF_PART;
-  const proof = process.env.PARALLEL_PROOF_DIR;
+  const proof = process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, "parallel-ci-proof");
   const tester = process.env.GITHUB_SHA;
   required((part === "baseline" || part in policy) && proof && executable, "invalid receipt route");
   required([...new Set(Object.values(policy).flat()), "dsl"].includes(phase), "invalid receipt phase");

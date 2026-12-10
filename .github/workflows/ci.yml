@@ -195,7 +195,6 @@ jobs:
     env:
       PARALLEL_PROOF_ENABLED: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2253-independent-ci-lanes' && needs.classification.result == 'success' }}
       PARALLEL_PROOF_PART: baseline
-      PARALLEL_PROOF_DIR: ${{ runner.temp }}/parallel-ci-proof
       PARALLEL_PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
       PARALLEL_PROOF_BASE: ${{ github.event.pull_request.base.sha }}
 
@@ -352,9 +351,8 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2253-independent-ci-lanes' && needs.classification.result == 'success' && needs.classification.outputs.rust == 'true' }}
     runs-on: ubuntu-24.04
     env:
-      PARALLEL_PROOF_ENABLED: true
+      PARALLEL_PROOF_ENABLED: 'true'
       PARALLEL_PROOF_PART: rust
-      PARALLEL_PROOF_DIR: ${{ runner.temp }}/parallel-ci-proof
       PARALLEL_PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
       PARALLEL_PROOF_BASE: ${{ github.event.pull_request.base.sha }}
 
@@ -400,9 +398,8 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2253-independent-ci-lanes' && needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' }}
     runs-on: ubuntu-24.04
     env:
-      PARALLEL_PROOF_ENABLED: true
+      PARALLEL_PROOF_ENABLED: 'true'
       PARALLEL_PROOF_PART: full
-      PARALLEL_PROOF_DIR: ${{ runner.temp }}/parallel-ci-proof
       PARALLEL_PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
       PARALLEL_PROOF_BASE: ${{ github.event.pull_request.base.sha }}
 
@@ -454,9 +451,8 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2253-independent-ci-lanes' && needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' }}
     runs-on: ubuntu-24.04
     env:
-      PARALLEL_PROOF_ENABLED: true
+      PARALLEL_PROOF_ENABLED: 'true'
       PARALLEL_PROOF_PART: lifecycle
-      PARALLEL_PROOF_DIR: ${{ runner.temp }}/parallel-ci-proof
       PARALLEL_PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
       PARALLEL_PROOF_BASE: ${{ github.event.pull_request.base.sha }}
 
@@ -491,9 +487,8 @@ jobs:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'dot/issue-2253-independent-ci-lanes' && needs.classification.result == 'success' && needs.classification.outputs.parity == 'true' }}
     runs-on: ubuntu-24.04
     env:
-      PARALLEL_PROOF_ENABLED: true
+      PARALLEL_PROOF_ENABLED: 'true'
       PARALLEL_PROOF_PART: parity
-      PARALLEL_PROOF_DIR: ${{ runner.temp }}/parallel-ci-proof
       PARALLEL_PROOF_HEAD: ${{ github.event.pull_request.head.sha }}
       PARALLEL_PROOF_BASE: ${{ github.event.pull_request.base.sha }}
 
