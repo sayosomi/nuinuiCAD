@@ -795,6 +795,19 @@ impl ScalarMutationResolver<'_> {
         let loop_source_order = self
             .source_order_for_element(element_id)
             .unwrap_or_default() as f64;
+        // Snapshot the incoming collection context before this loop seeds its own
+        // carries. Resolve fields only when the corresponding iteration is entered.
+        let record_snapshot = owner
+            .record_projection
+            .as_ref()
+            .filter(|_| !plan.iteration_values.is_empty())
+            .map(|projection| {
+                let bindings = self
+                    .for_group_binding_resolver(environment)
+                    .visible_bindings();
+                let snapshots = std::sync::Arc::new(self.collection_carry_snapshots.clone());
+                (projection, bindings, snapshots)
+            });
         self.seed_for_group_carries(
             &owner.owner_statement_id,
             environment,
@@ -834,6 +847,25 @@ impl ScalarMutationResolver<'_> {
             }
             if active_iteration != Some(context.iteration_index) {
                 active_iteration = Some(context.iteration_index);
+                if let Some((projection, bindings, snapshots)) = &record_snapshot {
+                    let fields = projection
+                        .fields
+                        .iter()
+                        .map(|(binding_id, field)| {
+                            let value = self.resolve_record_field_with_bindings(
+                                &projection.source_value_id,
+                                context.iteration_value,
+                                field,
+                                state,
+                                &mut HashSet::new(),
+                                bindings,
+                                Some(snapshots),
+                            );
+                            (binding_id.clone(), value)
+                        })
+                        .collect();
+                    environment.install_readonly_record_fields(fields)?;
+                }
                 // Compiler-projected control owners identify frame templates.
                 // Refresh the existing canonical slots; root values stay cached.
                 let occurrences = state

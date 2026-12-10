@@ -54,6 +54,7 @@ struct ActiveFrame<T> {
     iteration_index: usize,
     iteration_value: f64,
     iteration_value_override: Option<T>,
+    readonly_record_fields: HashMap<String, T>,
     locals: HashMap<String, T>,
 }
 
@@ -83,6 +84,9 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
                         .map(LoopRead::TypedIteration)
                         .unwrap_or(LoopRead::Iteration(frame.iteration_value)),
                 );
+            }
+            if let Some(value) = frame.readonly_record_fields.get(binding_id) {
+                return Some(LoopRead::TypedIteration(value.clone()));
             }
             if let Some(value) = frame.locals.get(binding_id) {
                 return Some(LoopRead::Slot(value.clone()));
@@ -115,6 +119,12 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
             );
             bindings.extend(
                 frame
+                    .readonly_record_fields
+                    .iter()
+                    .map(|(id, value)| (id.clone(), LoopRead::TypedIteration(value.clone()))),
+            );
+            bindings.extend(
+                frame
                     .locals
                     .iter()
                     .map(|(binding_id, value)| (binding_id.clone(), LoopRead::Slot(value.clone()))),
@@ -123,11 +133,44 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         bindings
     }
 
+    fn is_readonly_record_field(&self, binding_id: &str) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| frame.readonly_record_fields.contains_key(binding_id))
+    }
+
+    /// Install the compiler-authorized field values for this iteration, before its body runs.
+    /// The scheduler can prepare these lazily when the iteration is actually entered.
+    pub(crate) fn install_readonly_record_fields(
+        &mut self,
+        fields: HashMap<String, T>,
+    ) -> Result<(), ForGroupExecutionError> {
+        if self.frames.is_empty() {
+            return Err(ForGroupExecutionError::NoActiveFrame);
+        }
+        for id in fields.keys() {
+            if self.read(id).is_some() {
+                return Err(ForGroupExecutionError::ReadOnlyIterationBinding(id.clone()));
+            }
+        }
+        self.frames
+            .last_mut()
+            .expect("active frame")
+            .readonly_record_fields
+            .extend(fields);
+        Ok(())
+    }
+
     pub(crate) fn declare_local(
         &mut self,
         binding_id: &str,
         value: T,
     ) -> Result<(), ForGroupExecutionError> {
+        if self.is_readonly_record_field(binding_id) {
+            return Err(ForGroupExecutionError::ReadOnlyIterationBinding(
+                binding_id.to_owned(),
+            ));
+        }
         let Some(frame) = self.frames.last_mut() else {
             return Err(ForGroupExecutionError::NoActiveFrame);
         };
@@ -145,6 +188,11 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         binding_id: &str,
         value: T,
     ) -> Result<(), ForGroupExecutionError> {
+        if self.is_readonly_record_field(binding_id) {
+            return Err(ForGroupExecutionError::ReadOnlyIterationBinding(
+                binding_id.to_owned(),
+            ));
+        }
         self.outer_slots.insert(binding_id.to_owned(), value);
         Ok(())
     }
@@ -157,7 +205,7 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
         let Some(frame) = self.frames.last() else {
             return Err(ForGroupExecutionError::NoActiveFrame);
         };
-        if binding_id == frame.iteration_binding_id {
+        if binding_id == frame.iteration_binding_id || self.is_readonly_record_field(binding_id) {
             return Err(ForGroupExecutionError::ReadOnlyIterationBinding(
                 binding_id.to_owned(),
             ));
@@ -193,6 +241,7 @@ impl<T: Clone> ForGroupExecutionEnvironment<T> {
                     .get(iteration_index)
                     .cloned()
                     .flatten(),
+                readonly_record_fields: HashMap::new(),
                 locals: HashMap::new(),
             });
             let outcome = (|| {

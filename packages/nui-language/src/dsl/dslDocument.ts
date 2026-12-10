@@ -2814,7 +2814,11 @@ export const compileDslDocument = (
           fieldPath: path,
           bindingId: moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${stableId}`, path)
         }));
-        if (fields.length) iterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields });
+        const literalSource = lookup.kind === "resolved" &&
+          rootCollectionAnalysis?.genericValuesByStatementId.get(lookup.declaration.statementId)?.value?.kind === "literal";
+        if (element.carries?.length && literalSource && fields.length) {
+          iterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields });
+        }
         return leaves.map(({ type, name }, index) => ({
           id: fields[index]!.bindingId,
           kind: "typed" as const,
@@ -2885,6 +2889,10 @@ export const compileDslDocument = (
           if (candidate.kind === "map") {
             if (candidate.sourceElementType.kind === "record" || candidate.resultElementType.kind === "record") return;
             mappedValues.push(candidate);
+            return;
+          }
+          if (candidate.kind === "coalesce") {
+            collect(candidate.right);
             return;
           }
           if (candidate.kind === "if") {
@@ -3020,6 +3028,13 @@ export const compileDslDocument = (
     ...rootNonProgramBindingIds,
     ...geometryCarryControllerBindings.map((binding) => binding.id)
   ]);
+  // These preResolvedOnly dependencies are supplied by the ordered iteration
+  // frame, not emitted as declarations. Keep their users eligible without
+  // adding them to the ordinary binding-version graph.
+  const frameProjectionBindingIds = new Set([...iterationRecordProjections.values()]
+    .flatMap(projection => projection.fields.map(field => field.bindingId)));
+  const unavailableDuringScalarAnalysis = new Set([...geometryCarryControllerNonProgramBindingIds]
+    .filter(id => !frameProjectionBindingIds.has(id)));
   const rootValueForBodyInitializers = rootValueForBodyEntries.flatMap(({ mapped, statement }) => {
     const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
     if (!resultElementType) return [];
@@ -3661,7 +3676,7 @@ export const compileDslDocument = (
                 ?? iterationRecordPropertyResolver?.(input) ?? immutableCarryCompilation?.recordPropertyResolver?.(input) ?? null
             }
           : {}),
-        nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds
+        nonProgramBindingIds: unavailableDuringScalarAnalysis
       })
     : { diagnostics: [] };
   let documentScalarAnalysis = scalarAnalysisCompilation.analysis;
@@ -4435,7 +4450,7 @@ export const compileDslDocument = (
           ...(numericConstructionInputs?.initializers ?? []),
           ...geometryCarryControllerInitializers
         ],
-        nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds,
+        nonProgramBindingIds: unavailableDuringScalarAnalysis,
         additionalCollectionIndexResolver: rootCollectionIndexResolver,
         additionalRecordFieldCollectionIndexResolver: rootRecordFieldCollectionIndexResolver,
         additionalRecordValueResolver: (value) => {
@@ -4467,6 +4482,8 @@ export const compileDslDocument = (
         additionalRecordPropertyResolver: ({ statementIndex, node }) => {
           const constructionInput = numericConstructionInputs?.initializerPropertyResolver({ statementIndex, node });
           if (constructionInput) return constructionInput;
+          const iterationResolution = iterationRecordPropertyResolver?.({ statementIndex, node });
+          if (iterationResolution) return iterationResolution;
           const carryResolution = immutableCarryCompilation?.recordPropertyResolver?.({ statementIndex, node });
           if (carryResolution) return carryResolution;
           const selectedRecordLookup = resolveSourceLexicalDeclaration(sourceLexicalNamespace, statementIndex, node.elementName);
@@ -6014,14 +6031,18 @@ export const compileDslDocument = (
       const valueId = declaration.kind === "carry"
         ? immutableCarryCollectionValueId(`binding:${declaration.statementId}`)
         : declaration.statementId;
-      const elementType = scalarTypeOfDslValueType(valueType.elementType);
+      const elementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
       if (!collectionValueIds.has(valueId)) return element;
-      const iterationRecordProjection = literalCollectionValueIds.has(valueId) ? iterationRecordProjections.get(element.id) : undefined;
+      const iterationRecordProjection = element.carries?.length && literalCollectionValueIds.has(valueId)
+        ? iterationRecordProjections.get(element.id)
+        : undefined;
       return {
         ...element,
         iterationSourceValueId: valueId,
         iterationSourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(declaration.statementIndex) ?? declaration.statementIndex,
-        iterationElementValueType: valueType.elementType,
+        iterationElementValueType: iterationRecordProjection && valueType.elementType.kind === "record"
+          ? { ...valueType.elementType, identity: iterationRecordProjection.typeIdentity }
+          : valueType.elementType,
         ...(iterationRecordProjection ? { iterationRecordProjection } : {}),
         ...(elementType ? { iterationElementType: elementType } : {})
       };

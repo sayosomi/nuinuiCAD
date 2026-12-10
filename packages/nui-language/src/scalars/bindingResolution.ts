@@ -1,4 +1,5 @@
 import type { Binding, BindingCatalog, BindingId } from "./bindingCatalog";
+import { scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import { scopeChain, type ScopeId } from "./lexicalScopeIndex";
 
@@ -147,6 +148,32 @@ const resolutionFor = (
   }
 
   const sourceLookup = catalog.sourceNamespaceBindingResolver?.(name, site.statementIndex, site.scopeId);
+  if (sourceLookup?.ordinaryScopeId !== undefined) {
+    const ancestry = scopeChain(catalog.scopeIndex, site.scopeId);
+    const ordinaryDepth = ancestry.indexOf(sourceLookup.ordinaryScopeId);
+    if (ordinaryDepth !== -1 && !ancestry.some((scopeId) => catalog.scopeIndex.scopes.get(scopeId)?.kind === "module")) {
+      for (let depth = 0; depth <= ordinaryDepth; depth += 1) {
+        const scopeId = ancestry[depth]!;
+        if (catalog.scopeIndex.forGroupIterationSlots.get(scopeId)?.name !== name) continue;
+        const candidates = catalog.bindingsByEffectiveScopeAndName.get(scopeId)?.get(name)
+          ?.filter((binding) => binding.resolutionMode !== "preResolvedOnly") ?? [];
+        const iteration = candidates.find((binding) => binding.kind === "iteration");
+        if (!iteration || scalarExpressionTypeOfDslValueType(iteration.declaredType) === null) break;
+
+        if (candidates.length > 1) {
+          return {
+            kind: "duplicate", name, scopeId: site.scopeId, statementIndex: site.statementIndex,
+            bindingIds: candidates.map((binding) => binding.id)
+          };
+        }
+        if (depth < ordinaryDepth) return { kind: "resolved", binding: iteration };
+        // At the same depth a source declaration that cannot be represented
+        // as a scalar still owns its rejection. Do not silently select either.
+        break;
+      }
+    }
+  }
+
   if (sourceLookup?.kind === "resolved") {
     const binding = catalog.bindingsById.get(sourceLookup.bindingId);
     const path = parseDslReferenceToken(name);

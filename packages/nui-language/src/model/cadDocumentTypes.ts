@@ -1,5 +1,5 @@
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
-import type { ScalarType } from "../scalars/types";
+import type { ScalarExpressionType } from "../scalars/types";
 import type { ScalarProgramRecordField } from "../scalars/scalarProgram";
 import type { DslNonArrayValueType } from "../dsl/dslValueTypes";
 import type { printOrientationValues, printPaperOptions } from "../dsl/dslPrintLayoutAttributes";
@@ -549,7 +549,7 @@ export type ForGroupElement = CadElementBase & {
     typeIdentity: string;
     fields: readonly ScalarProgramRecordField[];
   };
-  iterationElementType?: ScalarType;
+  iterationElementType?: ScalarExpressionType;
   carries?: readonly { name: string; typeText: string; initializer: string }[];
 };
 

@@ -798,7 +798,7 @@ fn decode_record_field_identity(
     })
 }
 
-fn decode_record_fields(
+pub(super) fn decode_record_fields(
     json: &Value,
     with_binding_id: bool,
 ) -> Result<Vec<ValidatedScalarProgramRecordField>, ScalarPayloadIssue> {

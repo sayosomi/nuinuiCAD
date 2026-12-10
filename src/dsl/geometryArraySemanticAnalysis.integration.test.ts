@@ -739,6 +739,66 @@ describe("geometry array source semantic integration", () => {
     ]));
   });
 
+  it.each(["none", "[8]"])("lowers the typed scalar map at the right edge of coalesce (%s)", (optional) => {
+    const compiled = compile([
+      "nui 1",
+      "const src: number[] = [1, 2]",
+      "const item: number = 99",
+      `const maybe: number[]? = ${optional}`,
+      "const mapped: number[] = maybe ?? for item in src { item + 1 }",
+      "const result: number = mapped[0]",
+      "const outer: number = item",
+      "const absolute: number = ::item"
+    ].join("\n"));
+    expect([...compiled.diagnostics, ...(compiled.bindingIssueDiagnostics ?? [])]
+      .filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+
+    const program = compiled.scalarProgram;
+    const values = program?.collectionValues ?? [];
+    const coalesce = values.find((value) => value.kind === "coalesce");
+    if (!coalesce || coalesce.kind !== "coalesce") throw new Error("expected coalesce collection");
+    const rightValues = values.filter((value) => value.valueId === coalesce.rightValueId);
+    expect(rightValues).toHaveLength(1);
+    const map = rightValues[0];
+    if (!map || map.kind !== "map") throw new Error("expected coalesce right edge to name a map");
+    const catalog = compiled.bindingAnalysis?.catalog;
+    expect(values.find((value) => value.valueId === map.sourceValueId)).toMatchObject({
+      kind: "literal",
+      members: [
+        { kind: "literal", value: { kind: "number", value: 1 } },
+        { kind: "literal", value: { kind: "number", value: 2 } }
+      ]
+    });
+    expect(map).toMatchObject({
+      sourceElementType: { kind: "number" },
+      resultElementType: { kind: "number" },
+      body: {
+        kind: "binary", operator: "+",
+        left: { kind: "reference", bindingId: map.binderId },
+        right: { kind: "numberLiteral", value: 1 }
+      }
+    });
+    expect(catalog?.bindingsById.get(map.binderId)).toMatchObject({
+      name: "item", mutability: "readonly", resolutionMode: "preResolvedOnly"
+    });
+    expect(program?.statements.some((statement) => statement.bindingId === map.binderId)).toBe(false);
+    expect(compiled.bindingVersions?.versions.some((version) => version.bindingId === map.binderId)).toBe(false);
+  });
+
+  it("does not admit the coalesce value-for binder outside the map body", () => {
+    const compiled = compile([
+      "nui 1",
+      "const src: number[] = [1, 2]",
+      "const maybe: number[]? = none",
+      "const mapped: number[] = maybe ?? for item in src { item + 1 }",
+      "const leaked: number = item"
+    ].join("\n"));
+    expect([...compiled.diagnostics, ...(compiled.bindingIssueDiagnostics ?? [])]
+      .filter((diagnostic) => diagnostic.severity === "error")).toEqual([
+      expect.objectContaining({ code: "undefined-binding" })
+    ]);
+  });
+
   it("keeps the value-for binder immutable and body-local", () => {
     const compiled = compile([
       "nui 1",

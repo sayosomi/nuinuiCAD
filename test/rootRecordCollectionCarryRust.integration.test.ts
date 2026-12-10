@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
+import { moduleRecordCollectionBinderFieldIdForPath } from "@nuinuicad/nui-language";
 import {
   createRustStdioParityClient,
   fixtureFromSource,
@@ -304,6 +306,240 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       issueCode: "evaluation-collection-index-unavailable"
     });
     expect(JSON.stringify(forwardRustPayload)).toContain("evaluation-collection-index-unavailable");
+  }, 60_000);
+
+  it.each([
+    { items: "Pair(value: 7), Pair(value: 23)", expected: 23 },
+    { items: "Pair(value: 23), Pair(value: 7)", expected: 7 },
+    { items: "Pair(value: 31)", expected: 31 },
+    { items: "", expected: 1 }
+  ])("#2243 evaluates a readonly record iteration field ($items)", async ({ items, expected }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record Pair(value: number)",
+      `const Items: Pair[] = [${items}]`,
+      "for item in Items carry last: Pair = Pair(value: 1) {",
+      "  next last = item",
+      "}",
+      "const observed: number = last.value",
+      "point Probe = coordinate(x: observed, y: 0)"
+    ].join("\n"));
+    const doc = fixture.compiled?.doc;
+    if (!doc) throw new Error("canonical fixture must compile");
+    expect(doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, opts);
+    const loop = wire.elements.find(element => element.type === "forGroup");
+    const pair = doc.statementMap.statementIdByStatementIndex?.get(1);
+    const source = doc.statementMap.statementIdByStatementIndex?.get(2);
+    if (!loop || loop.type !== "forGroup" || !pair || !source) throw new Error("missing canonical loop identity");
+    const path = [{ recordStatementId: pair, fieldIndex: 0 }];
+    const owner = wire.bindingVersions?.forGroupOwners.find(entry => entry.elementId === loop.id);
+    expect(owner?.iterationBindingId).toBe(`binding:iteration:${loop.id}`);
+    const field = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${loop.id}`, path);
+    expect(loop).toMatchObject({
+      iterationSourceValueId: source,
+      iterationElementValueType: { kind: "record", identity: pair },
+      iterationRecordProjection: {
+        typeIdentity: pair, fields: [{ ...path[0], fieldPath: path, type: { kind: "number" }, bindingId: field }]
+      }
+    });
+    expect(wire.bindingVersions?.versions.some(version => version.bindingId === field)).toBe(false);
+
+    for (const result of [
+      evaluateElementsReferencePayload(fixture.elements, opts),
+      await rustStdio!.evaluateInput(wire)
+    ]) {
+      const payload = evaluationPayloadToResult(result);
+      expect(payload.errors).toEqual([]);
+      expect(scalarFor(fixture, result, "observed")).toMatchObject({
+        status: "ok", value: { kind: "number", value: expected }
+      });
+      expect([...payload.computedGeometry.values()].find(value => value.name === "Probe"))
+        .toMatchObject({ kind: "point", x: expected, y: 0 });
+      expect(payload.computedScalarBindings?.has(field) ?? false).toBe(false);
+    }
+  }, 60_000);
+
+  it("#2243 preserves full nested paths and reads incoming values before simultaneous next commits", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record Inner(value: number)",
+      "record Pair(size: Inner, other: number)",
+      "const Items: Pair[] = [Pair(size: Inner(value: 7), other: 71), Pair(size: Inner(value: 23), other: 231)]",
+      "for item in Items carry last: Pair = Pair(size: Inner(value: 1), other: 11) carry previous: number = 0 {",
+      "  next last = item",
+      "  next previous = last.size.value",
+      "}",
+      "const leaf: number = last.size.value",
+      "const other: number = last.other",
+      "point Probe = coordinate(x: leaf, y: other)"
+    ].join("\n"));
+    const doc = fixture.compiled?.doc;
+    if (!doc) throw new Error("canonical fixture must compile");
+    expect(doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, opts);
+    const ids = doc.statementMap.statementIdByStatementIndex;
+    const inner = ids?.get(1), pair = ids?.get(2);
+    const loop = wire.elements.find(element => element.type === "forGroup");
+    if (!inner || !pair || !loop || loop.type !== "forGroup") throw new Error("missing nested nominal identity");
+    const leaf = [{ recordStatementId: pair, fieldIndex: 0 }, { recordStatementId: inner, fieldIndex: 0 }];
+    const other = [{ recordStatementId: pair, fieldIndex: 1 }];
+    const projected = [leaf, other].map(path => moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${loop.id}`, path));
+    expect(loop.iterationRecordProjection).toMatchObject({ typeIdentity: pair, fields: [
+      { fieldPath: leaf, bindingId: projected[0] }, { fieldPath: other, bindingId: projected[1] }
+    ] });
+    for (const result of [
+      evaluateElementsReferencePayload(fixture.elements, opts),
+      await rustStdio!.evaluateInput(wire)
+    ]) {
+      const payload = evaluationPayloadToResult(result);
+      expect(payload.errors).toEqual([]);
+      for (const [name, expected] of [["leaf", 23], ["other", 231], ["previous", 7]] as const) {
+        expect(scalarFor(fixture, result, name)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+      }
+      expect([...payload.computedGeometry.values()].find(value => value.name === "Probe"))
+        .toMatchObject({ kind: "point", x: 23, y: 231 });
+    }
+  }, 60_000);
+
+  it("#2243 uses independent nominal owners for same-valued fields and iteration-local aliases", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record A(value: number)",
+      "record B(value: number)",
+      "const a: A[] = [A(value: 7), A(value: 23)]",
+      "const b: B[] = [B(value: 7), B(value: 23)]",
+      "for item in a carry first: number = 0 {",
+      "  const projected: number = item.value",
+      "  next first = projected",
+      "}",
+      "for item in b carry second: number = 0 {",
+      "  const projected: number = item.value",
+      "  next second = projected + 208",
+      "}",
+      "point Probe = coordinate(x: first, y: second)"
+    ].join("\n"));
+    expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, opts);
+    const loops = wire.elements.filter(element => element.type === "forGroup");
+    expect(loops).toHaveLength(2);
+    const projections = loops.map(loop => loop.iterationRecordProjection);
+    expect(projections[0]?.typeIdentity).toBeDefined();
+    expect(projections[1]?.typeIdentity).toBeDefined();
+    expect(projections[0]?.typeIdentity).not.toBe(projections[1]?.typeIdentity);
+    expect(projections[0]?.fields[0]?.bindingId).not.toBe(projections[1]?.fields[0]?.bindingId);
+    for (const result of [
+      evaluateElementsReferencePayload(fixture.elements, opts),
+      await rustStdio!.evaluateInput(wire)
+    ]) {
+      const payload = evaluationPayloadToResult(result);
+      expect(payload.errors).toEqual([]);
+      expect([...payload.computedGeometry.values()].find(value => value.name === "Probe"))
+        .toMatchObject({ kind: "point", x: 23, y: 231 });
+    }
+  }, 60_000);
+
+  it("#2243 keeps an enclosing record projection visible when an inner loop seeds and commits", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record Pair(value: number)",
+      "const Items: Pair[] = [Pair(value: 7), Pair(value: 23)]",
+      "for item in Items carry latest: number = 0 {",
+      "  for i in range(min: 0, max: 1, step: 1) carry inner: number = item.value {",
+      "    next inner = inner + item.value",
+      "  }",
+      "  next latest = inner",
+      "}",
+      "const observed: number = latest",
+      "point Probe = coordinate(x: observed, y: 0)"
+    ].join("\n"));
+    expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const opts = optionsFor(fixture);
+    for (const result of [
+      evaluateElementsReferencePayload(fixture.elements, opts),
+      await rustStdio!.evaluate(fixture.elements, opts)
+    ]) {
+      const payload = evaluationPayloadToResult(result);
+      expect(payload.errors).toEqual([]);
+      expect([...payload.computedGeometry.values()].find(value => value.name === "Probe"))
+        .toMatchObject({ kind: "point", x: 69, y: 0 });
+    }
+  }, 60_000);
+
+  it("#2243 rejects malformed, mistyped or inactive projections at the native payload boundary", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record A(value: number)",
+      "record B(value: number)",
+      "const a: A[] = [A(value: 7)]",
+      "const b: B[] = [B(value: 7)]",
+      "for item in a carry first: number = 0 {",
+      "  const alias: number = item.value",
+      "  next first = item.value",
+      "}",
+      "for item in b carry second: number = 0 {",
+      "  const siblingAlias: number = item.value",
+      "  next second = item.value",
+      "}",
+      "const outside: number = first + second",
+      "point Probe = coordinate(x: outside, y: 0)"
+    ].join("\n"));
+    if (!fixture.compiled) throw new Error("missing canonical fixture");
+    expect(fixture.compiled.doc.diagnostics).toEqual([]);
+    const options = optionsFor(fixture);
+    const original = buildRustEvaluationInput(fixture.elements, options);
+    const native = evaluationPayloadToResult(await rustStdio!.evaluateInput(original));
+    expect(native.errors).toEqual([]);
+    expect([...native.computedGeometry.values()].find(g => g.name === "Probe")).toMatchObject({ x: 14, y: 0 });
+    const catalog = fixture.compiled.doc.bindingAnalysis?.catalog;
+    const versionIdFor = (name: string) => catalog?.bindings.find(binding => binding.name === name)?.id;
+    type Wire = typeof original;
+    const select = (value: Wire) => {
+      const [first, second] = value.elements.filter(e => e.type === "forGroup");
+      const fp = first?.iterationRecordProjection;
+      const sp = second?.iterationRecordProjection;
+      const field = fp?.fields[0];
+      const plans = value.bindingVersions?.immutableForGroups;
+      const p1 = plans?.find(plan => plan.ownerStatementId === first?.id)?.carries[0];
+      const p2 = plans?.find(plan => plan.ownerStatementId === second?.id)?.carries[0];
+      const outside = value.bindingVersions?.versions.find(v => v.bindingId === versionIdFor("outside"));
+      const sibling = value.bindingVersions?.versions.find(v => v.bindingId === versionIdFor("siblingAlias"));
+      if (!first || !second || !fp || !sp || !field || !p1 || !p2 || !outside || !sibling) {
+        throw new Error("missing projection, version or carry under test");
+      }
+      return { first, second, fp, sp, field, p1, p2, outside, sibling };
+    };
+    const cases: [string, (test: ReturnType<typeof select>) => void, RegExp][] = [
+      ["unlisted ID", ({ p1 }) => { Object.assign(p1.nextExpression, { bindingId: "module-collection-binder-field:unlisted" }); }, /unknown binding reference/],
+      ["noncanonical descriptor ID", ({ field }) => { Object.assign(field, { bindingId: "made-up" }); }, /noncanonical bindingId/],
+      ["malformed path", ({ field }) => { Object.assign(field, { fieldPath: [] }); }, /fieldPath must not be empty/],
+      ["duplicate descriptor", ({ fp, field }) => { Object.assign(fp, { fields: [field, field] }); }, /duplicate or noncanonical bindingId/],
+      ["different nominal source", ({ first, second }) => { Object.assign(first, { iterationSourceValueId: second.iterationSourceValueId }); }, /different nominal type/],
+      ["different nominal field", ({ field, sp }) => { Object.assign(field, { fieldPath: sp.fields[0]!.fieldPath }); }, /nominal owner or leaf/],
+      ["wrong owner", ({ first, sp }) => { Object.assign(first, { iterationRecordProjection: { ...sp, typeIdentity: first.iterationRecordProjection!.typeIdentity } }); }, /nominal owner or leaf/],
+      ["wrong descriptor type", ({ field }) => { Object.assign(field, { type: { kind: "string" } }); }, /unique typed member field/],
+      ["wrong reference type", ({ p1 }) => {
+        const type = { kind: "string" };
+        Object.assign(p1, { declaredType: type, initializer: { kind: "stringLiteral", span: { start: 0, end: 2 }, value: "", type } });
+        Object.assign(p1.nextExpression, { type });
+      }, /invalid type or inactive owner/],
+      ["sibling carry reference", ({ p1, p2 }) => { Object.assign(p2, { nextExpression: p1.nextExpression }); }, /invalid type or inactive owner/],
+      ["sibling version initializer", ({ p1, sibling }) => { Object.assign(sibling, { initializer: p1.nextExpression }); }, /invalid type or inactive owner/],
+      ["own carry initializer", ({ p1 }) => { Object.assign(p1, { initializer: p1.nextExpression }); }, /invalid type or inactive owner/],
+      ["escaped version initializer", ({ p1, outside }) => { Object.assign(outside, { initializer: p1.nextExpression }); }, /invalid type or inactive owner/]
+    ];
+    for (const [name, mutate, diagnostic] of cases) {
+      const wire = structuredClone(original);
+      mutate(select(wire));
+      await expect(rustStdio!.evaluateInput(wire), name).rejects.toThrow(diagnostic);
+    }
   }, 60_000);
 
   it.each(successfulCases)("$name", async (testCase) => {

@@ -5,16 +5,19 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
+use super::bindings::record_field_path_matches;
 use super::expression_payload::validate_typed_expression_payload;
 use super::expression_shape_payload::decode_geometry_target_payload;
 use super::issue::{ScalarPayloadIssue, ScalarPayloadIssueCode as Code};
 use super::json_helpers::{as_object, issue, reject_unexpected_fields, require_field};
 use super::program_payload::{
-    decode_collection_values, ValidatedScalarProgramCollection,
+    decode_collection_values, decode_record_fields, ValidatedScalarProgramCollection,
     ValidatedScalarProgramCollectionMember, ValidatedScalarProgramCollectionValue,
+    ValidatedScalarProgramRecordFieldIdentity,
 };
 use super::scalar_payload::{decode_scalar_type, scalar_type_assignable};
 use super::types::{BindingId, ScalarType, TypedBuiltinArgument, TypedScalarExpression};
+use crate::evaluation::conditional_dependency_runtime::encode_identity_tuple;
 use crate::evaluation::geometry_value_runtime::{
     decode_geometry_value_construction_payload, decode_geometry_value_occurrence_payload,
     GeometryValueConstruction,
@@ -361,6 +364,13 @@ pub(crate) struct ValidatedForGroupOwner {
     pub(crate) scope_id: String,
     pub(crate) exit_source_order: usize,
     pub(crate) iteration_binding_id: String,
+    pub(crate) record_projection: Option<ValidatedRecordIterationProjection>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ValidatedRecordIterationProjection {
+    pub(crate) source_value_id: String,
+    pub(crate) fields: Vec<(BindingId, ValidatedScalarProgramRecordFieldIdentity)>,
 }
 
 fn string<'a>(json: &'a Value, context: &str) -> Result<&'a str, ScalarPayloadIssue> {
@@ -971,9 +981,131 @@ fn decode_version(
     ))
 }
 
+fn decode_record_iteration_projection(
+    element: &Value,
+    json: &Value,
+    binder_id: &str,
+    collections: &[ValidatedScalarProgramCollection],
+) -> Result<ValidatedRecordIterationProjection, ScalarPayloadIssue> {
+    let label = "record iteration projection";
+    let projection = as_object(json, label)?;
+    reject_unexpected_fields(projection, &["typeIdentity", "fields"], label)?;
+    let nominal_id = string(require_field(projection, "typeIdentity", label)?, label)?;
+    let source_value_id = string(
+        element
+            .get("iterationSourceValueId")
+            .unwrap_or(&Value::Null),
+        label,
+    )?;
+    if element.get("iterationElementType").is_some()
+        || !element
+            .get("iterationSource")
+            .and_then(Value::as_str)
+            .is_some_and(|source| !source.is_empty())
+        || !element
+            .get("iterationElementValueType")
+            .is_some_and(|kind| {
+                kind.get("kind").and_then(Value::as_str) == Some("record")
+                    && kind.get("identity").and_then(Value::as_str) == Some(nominal_id)
+            })
+    {
+        return Err(issue(
+            Code::InvalidFieldType,
+            "record iteration must match the compiled nominal element type",
+        ));
+    }
+    let Some(ValidatedScalarProgramCollectionValue::Literal(members)) = collections
+        .iter()
+        .find(|collection| collection.value_id == source_value_id)
+        .map(|collection| &collection.value)
+    else {
+        return Err(issue(
+            Code::InvalidFieldType,
+            "record iteration projection requires its literal source collection",
+        ));
+    };
+    let fields = decode_record_fields(require_field(projection, "fields", label)?, true)?;
+    if fields.is_empty() {
+        return Err(issue(
+            Code::InvalidFieldType,
+            "record iteration projection fields must not be empty",
+        ));
+    }
+    let mut ids = HashSet::new();
+    let fields = fields.into_iter().map(|field| {
+        let path = field.field_path.as_deref().unwrap_or_default();
+        let (Some(root), Some(leaf)) = (path.first(), path.last()) else {
+            return Err(issue(Code::InvalidFieldType, "record iteration projection requires a full fieldPath"));
+        };
+        if root.record_statement_id != nominal_id
+            || leaf.record_statement_id != field.record_statement_id || leaf.field_index != field.field_index
+            || matches!(field.r#type, ScalarType::Optional { .. })
+        {
+            return Err(issue(Code::InvalidFieldType, "record iteration projection fieldPath/type disagrees with its nominal owner or leaf"));
+        }
+        let mut parts = vec![binder_id.to_owned()];
+        for entry in path {
+            parts.push(entry.record_statement_id.clone());
+            parts.push(entry.field_index.to_string());
+        }
+        let canonical_id = format!("module-collection-binder-field:{}", encode_identity_tuple(&parts));
+        if canonical_id != field.binding_id || !ids.insert(canonical_id) {
+            return Err(issue(Code::InvalidBindingId, "record iteration projection has duplicate or noncanonical bindingId"));
+        }
+        Ok((field.binding_id, ValidatedScalarProgramRecordFieldIdentity {
+            record_statement_id: field.record_statement_id,
+            field_index: field.field_index,
+            r#type: field.r#type,
+            field_path: field.field_path,
+        }))
+    }).collect::<Result<Vec<_>, _>>()?;
+    for member in members {
+        let ValidatedScalarProgramCollectionMember::Record {
+            type_identity,
+            fields: member_fields,
+        } = member
+        else {
+            return Err(issue(
+                Code::InvalidFieldType,
+                "record iteration source contains a non-record member",
+            ));
+        };
+        if type_identity != nominal_id {
+            return Err(issue(
+                Code::InvalidFieldType,
+                "record iteration source contains a different nominal type",
+            ));
+        }
+        for (_, field) in &fields {
+            let mut matches = member_fields.iter().filter(|member_field| {
+                record_field_path_matches(
+                    &member_field.record_statement_id,
+                    member_field.field_index,
+                    member_field.field_path.as_deref(),
+                    field,
+                )
+            });
+            if !matches
+                .next()
+                .is_some_and(|member_field| member_field.r#type == field.r#type)
+                || matches.next().is_some()
+            {
+                return Err(issue(
+                    Code::InvalidFieldType,
+                    "record iteration projection does not match a unique typed member field",
+                ));
+            }
+        }
+    }
+    Ok(ValidatedRecordIterationProjection {
+        source_value_id: source_value_id.to_owned(),
+        fields,
+    })
+}
+
 fn collect_references<'a>(
     expression: &'a TypedScalarExpression,
-    output: &mut Vec<(&'a str, bool)>,
+    output: &mut Vec<(&'a str, bool, Option<&'a ScalarType>)>,
 ) {
     enum WorkItem<'a> {
         Visit(&'a TypedScalarExpression),
@@ -1002,8 +1134,13 @@ fn collect_references<'a>(
             WorkItem::Visit(node) => match node {
                 TypedScalarExpression::Reference {
                     binding_id: Some(id),
+                    r#type,
                     ..
-                } => output.push((id, active_local_bindings.contains_key(id.as_str()))),
+                } => output.push((
+                    id,
+                    active_local_bindings.contains_key(id.as_str()),
+                    r#type.as_ref(),
+                )),
                 TypedScalarExpression::CollectionIndex { index, .. } => {
                     work.push(WorkItem::Visit(index))
                 }
@@ -1509,47 +1646,6 @@ pub(crate) fn validate_binding_versions_payload(
                 .collect::<HashSet<_>>()
         })
         .unwrap_or_default();
-    for version in &versions {
-        let expression = match &version.kind {
-            ValidatedBindingVersionKind::Declare { initializer } => initializer.as_ref(),
-        };
-        if let Some(expression) = expression {
-            let mut references = Vec::new();
-            collect_references(expression, &mut references);
-            for (reference, is_match_arm_local) in references {
-                if is_match_arm_local || binding_ids.contains(reference) {
-                    continue;
-                }
-                if listed_iteration_binding_ids.contains(reference) {
-                    continue;
-                }
-                return Err(issue(
-                    Code::InvalidBindingId,
-                    format!("unknown binding reference {reference}"),
-                ));
-            }
-        }
-    }
-    for plan in immutable_for_groups.values() {
-        for carry in &plan.carries {
-            for expression in [&carry.initializer, &carry.next_expression] {
-                let mut references = Vec::new();
-                collect_references(expression, &mut references);
-                for (reference, is_match_arm_local) in references {
-                    if is_match_arm_local
-                        || binding_ids.contains(reference)
-                        || listed_iteration_binding_ids.contains(reference)
-                    {
-                        continue;
-                    }
-                    return Err(issue(
-                        Code::InvalidBindingId,
-                        format!("unknown binding reference {reference}"),
-                    ));
-                }
-            }
-        }
-    }
     let source_json = require_field(object, "elementSourceOrders", "binding versions payload")?
         .as_array()
         .ok_or_else(|| {
@@ -1762,11 +1858,15 @@ pub(crate) fn validate_binding_versions_payload(
         .unwrap_or(&empty_conditional_owners)
         .as_array()
         .ok_or_else(|| issue(Code::InvalidControlOwner, "forGroupOwners must be an array"))?;
-    let for_group_elements = elements
+    let elements_by_id = elements
         .iter()
-        .filter(|element| element.get("type").and_then(Value::as_str) == Some("forGroup"))
-        .filter_map(|element| element.get("id").and_then(Value::as_str))
-        .collect::<HashSet<_>>();
+        .filter_map(|element| {
+            element
+                .get("id")
+                .and_then(Value::as_str)
+                .map(|id| (id, element))
+        })
+        .collect::<HashMap<_, _>>();
     let mut for_group_owners_by_element_id = HashMap::new();
     let mut for_group_owner_ids = HashSet::new();
     let mut module_execution_owner_ids = HashSet::new();
@@ -1818,8 +1918,36 @@ pub(crate) fn validate_binding_versions_payload(
             require_field(owner, "exitSourceOrder", "forGroup mutation owner")?,
             "forGroup exitSourceOrder",
         )?;
-        if !for_group_elements.contains(element_id.as_str())
-            || !for_group_owner_ids.insert(owner_statement_id.clone())
+        let Some(element) = elements_by_id
+            .get(element_id.as_str())
+            .filter(|element| element.get("type").and_then(Value::as_str) == Some("forGroup"))
+        else {
+            return Err(issue(
+                Code::InvalidControlOwner,
+                "forGroupOwners contains an unknown owner",
+            ));
+        };
+        let record_projection = element
+            .get("iterationRecordProjection")
+            .map(|projection| {
+                if module_execution_owner
+                    || owner_statement_id != element_id
+                    || iteration_binding_id != format!("binding:iteration:{element_id}")
+                {
+                    return Err(issue(
+                        Code::InvalidControlOwner,
+                        "record iteration must have its canonical root forGroup owner",
+                    ));
+                }
+                decode_record_iteration_projection(
+                    element,
+                    projection,
+                    &iteration_binding_id,
+                    &collection_values,
+                )
+            })
+            .transpose()?;
+        if !for_group_owner_ids.insert(owner_statement_id.clone())
             || for_group_owners_by_element_id
                 .insert(
                     element_id,
@@ -1828,13 +1956,14 @@ pub(crate) fn validate_binding_versions_payload(
                         scope_id,
                         exit_source_order,
                         iteration_binding_id,
+                        record_projection,
                     },
                 )
                 .is_some()
         {
             return Err(issue(
                 Code::InvalidControlOwner,
-                "forGroupOwners contains an unknown or duplicate owner",
+                "forGroupOwners contains a duplicate owner",
             ));
         }
         if module_execution_owner {
@@ -1895,6 +2024,124 @@ pub(crate) fn validate_binding_versions_payload(
             Code::InvalidControlOwner,
             "forGroupOwners contains an unused owner",
         ));
+    }
+    for element in elements {
+        if element.get("iterationRecordProjection").is_some()
+            && !element.get("id").and_then(Value::as_str).is_some_and(|id| {
+                for_group_owners_by_element_id
+                    .get(id)
+                    .is_some_and(|owner| owner.record_projection.is_some())
+            })
+        {
+            return Err(issue(
+                Code::InvalidControlOwner,
+                "record iteration projection has no validated owner",
+            ));
+        }
+    }
+    let mut projected_ids = HashMap::new();
+    for (element_id, owner) in &for_group_owners_by_element_id {
+        if let Some(projection) = &owner.record_projection {
+            for (id, field) in &projection.fields {
+                if binding_ids.contains(id)
+                    || listed_iteration_binding_ids.contains(id.as_str())
+                    || optional_match_binder_ids.contains(id)
+                    || projected_ids
+                        .insert(id.as_str(), (element_id.as_str(), &field.r#type))
+                        .is_some()
+                {
+                    return Err(issue(
+                        Code::InvalidBindingId,
+                        "record iteration projection collides with another binding",
+                    ));
+                }
+            }
+        }
+    }
+    let validate_references = |expression: &TypedScalarExpression,
+                               has_owner: &dyn Fn(&str) -> bool|
+     -> Result<(), ScalarPayloadIssue> {
+        let mut references = Vec::new();
+        collect_references(expression, &mut references);
+        for (reference, is_match_arm_local, reference_type) in references {
+            if let Some((owner, declared_type)) = projected_ids.get(reference) {
+                if is_match_arm_local || reference_type != Some(*declared_type) || !has_owner(owner)
+                {
+                    return Err(issue(Code::InvalidBindingId, format!("record iteration reference has invalid type or inactive owner: {reference}")));
+                }
+            } else if !is_match_arm_local
+                && !binding_ids.contains(reference)
+                && !listed_iteration_binding_ids.contains(reference)
+            {
+                return Err(issue(
+                    Code::InvalidBindingId,
+                    format!("unknown binding reference {reference}"),
+                ));
+            }
+        }
+        Ok(())
+    };
+    for version in &versions {
+        let ValidatedBindingVersionKind::Declare { initializer } = &version.kind;
+        if let Some(expression) = initializer {
+            validate_references(expression, &|element_id| {
+                let owner = &for_group_owners_by_element_id[element_id];
+                let in_range = element_source_orders.get(element_id).is_some_and(|start| {
+                    *start < version.source_order && version.source_order <= owner.exit_source_order
+                });
+                in_range
+                    && version
+                        .control
+                        .get("ownerChain")
+                        .and_then(Value::as_array)
+                        .is_some_and(|chain| {
+                            chain.iter().any(|entry| {
+                                entry.get("kind").and_then(Value::as_str) == Some("forGroup")
+                                    && entry.get("ownerStatementId").and_then(Value::as_str)
+                                        == Some(owner.owner_statement_id.as_str())
+                            })
+                        })
+            })?;
+        }
+    }
+    let owner_elements = for_group_owners_by_element_id
+        .iter()
+        .map(|(element_id, owner)| (owner.owner_statement_id.as_str(), element_id.as_str()))
+        .collect::<HashMap<_, _>>();
+    for plan in immutable_for_groups.values() {
+        let element_id = owner_elements[plan.owner_statement_id.as_str()];
+        let is_enclosing = |owner_id: &str| {
+            let mut child_id = element_id;
+            let mut seen = HashSet::new();
+            while let Some(parent_id) = elements_by_id
+                .get(child_id)
+                .and_then(|element| element.get("parentGroupId"))
+                .and_then(Value::as_str)
+            {
+                if !seen.insert(parent_id) || parent_id == element_id {
+                    return false;
+                }
+                if parent_id == owner_id {
+                    let ancestor = &for_group_owners_by_element_id[owner_id];
+                    let child = &for_group_owners_by_element_id[element_id];
+                    return element_source_orders
+                        .get(owner_id)
+                        .zip(element_source_orders.get(element_id))
+                        .is_some_and(|(outer_start, inner_start)| {
+                            outer_start < inner_start
+                                && child.exit_source_order <= ancestor.exit_source_order
+                        });
+                }
+                child_id = parent_id;
+            }
+            false
+        };
+        for carry in &plan.carries {
+            validate_references(&carry.initializer, &is_enclosing)?;
+            validate_references(&carry.next_expression, &|owner| {
+                owner == element_id || is_enclosing(owner)
+            })?;
+        }
     }
     Ok(ValidatedBindingVersions {
         versions,
