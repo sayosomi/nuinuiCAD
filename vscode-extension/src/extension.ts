@@ -4041,6 +4041,11 @@ export const activate = (
     };
     session.referenceCopy = createCanvasReferenceCopyFeature({
       current: identity => canvasReferenceCopyIdentityIsCurrent(session, identity),
+      currentBatchStamp: (generation, count, incarnationId) =>
+        canvasRefusalGateFor(session, "multi-copy-selection") === generation &&
+        ordinaryDefinitionObservation(session)?.nativeSelection?.count === count &&
+        surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId) &&
+        !canvasRefusalEditableSessions.has(session) && canvasRefusalGateFor(session, "overlap") === undefined,
       currentBatch: identities => {
         const selection = ordinaryDefinitionObservation(session)?.nativeSelection;
         const gate = canvasRefusalGateFor(session, "multi-copy-selection");
@@ -4640,7 +4645,7 @@ export const activate = (
           session.referenceCopy.publish(message.generation, null, []);
           return;
         }
-        if (!session.referenceCopy.canPublish(message.generation)) return;
+        if (message.type === "canvasReferenceCopyProof" && !session.referenceCopy.canPublish(message.generation)) return;
         const prepare = (member: CanvasReferenceCopyBatchMember, forBatch: boolean) => {
           const { identity } = member;
           // Admission and publish stay synchronous; publish still validates freshness
@@ -4744,13 +4749,14 @@ export const activate = (
         };
         if (message.type === "canvasReferenceCopyBatchProof") {
           const selection = ordinaryDefinitionObservation(session)?.nativeSelection;
-          if (!Array.isArray(message.members) || message.members.length < 2 ||
+          if (!Array.isArray(message.members) || !session.referenceCopy.canReceiveBatch(message.requestId,
+                message.generation, message.incarnationId, message.members.length) ||
               selection?.count !== message.members.length ||
               !message.members.every(member => member?.identity?.incarnationId === message.incarnationId &&
                 member.identity.generation === message.generation &&
                 member.identity.batchSelectionGeneration === selection.generation &&
                 !member.identity.staleGraph && canvasReferenceCopyIdentityIsCurrent(session, member.identity, true))) return;
-          session.referenceCopy.publishBatch(message.generation, message.members.map(member => {
+          await session.referenceCopy.publishBatch(message.requestId, message.generation, message.members.map(member => {
             const prepared = prepare(member, true);
             return { identity: prepared.identity, leaves: prepared.leaves, displayName: prepared.displayName,
               ...(prepared.privateModule ? { refusal: "private-module" as const } :
@@ -5860,16 +5866,19 @@ export const activate = (
     if (!session?.referenceCopy || benchmarkConfig) return;
     const shortcut = typeof context === "object" && context !== null &&
       "canvasCopyShortcut" in context && context.canvasCopyShortcut === true && !("webviewSection" in context);
+    const requestBatch = () => {
+      const selection = ordinaryDefinitionObservation(session)?.nativeSelection;
+      const generation = canvasRefusalGateFor(session, "multi-copy-selection");
+      const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession);
+      if (!selection || generation === undefined || !incarnationId) return;
+      return session.referenceCopy?.requestBatch({ generation, count: selection.count, incarnationId });
+    };
     if (context === undefined || shortcut) {
       if (canvasRefusalGateFor(session, "overlap") !== undefined) {
         requestCanvasRefusal(session, "copy", "overlap");
         return;
       }
-      if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) {
-        if (session.referenceCopy.batchAvailableGeneration() !== undefined) return session.referenceCopy.open();
-        requestCanvasRefusal(session, "copy", "multi-copy-selection");
-        return;
-      }
+      if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) return requestBatch();
       if (requestCanvasRefusal(session, "copy", "private-module")) return;
       return session.referenceCopy.open();
     }
@@ -5881,9 +5890,7 @@ export const activate = (
           typeof menu["nuinuiCAD.canvasMultiCopyGeneration"] === "number" &&
           menu["nuinuiCAD.canvasMultiCopyDocument"] === session.hostDocumentUri &&
           menu["nuinuiCAD.canvasMultiCopyIncarnation"] === surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession)) {
-        const batch = session.referenceCopy.batchAvailableGeneration();
-        if (batch !== undefined) return session.referenceCopy.open(batch);
-        requestCanvasRefusal(session, "copy", "multi-copy-selection");
+        return requestBatch();
       }
       return;
     }

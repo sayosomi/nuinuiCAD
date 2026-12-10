@@ -41,6 +41,7 @@ type Invocation = {
 export const createCanvasReferenceCopyFeature = ({
   current,
   currentBatch = () => false,
+  currentBatchStamp = () => false,
   rejectBatch = () => undefined,
   active = () => true,
   checkGraph,
@@ -49,6 +50,7 @@ export const createCanvasReferenceCopyFeature = ({
 }: {
   current: (identity: CanvasReferenceCopyIdentity) => boolean;
   currentBatch?: (identities: readonly CanvasReferenceCopyIdentity[]) => boolean;
+  currentBatchStamp?: (generation: number, count: number, incarnationId: string) => boolean;
   rejectBatch?: (rejections: readonly BatchRejection[]) => void;
   active?: () => boolean;
   checkGraph: (identity: CanvasReferenceCopyIdentity) => Promise<boolean>;
@@ -58,6 +60,7 @@ export const createCanvasReferenceCopyFeature = ({
   let proof: Proof | null = null;
   let privateRefusal: CanvasReferenceCopyIdentity | null = null;
   let invocation: Invocation | null = null;
+  let pendingBatch: { id: number; generation: number; count: number; incarnationId: string } | null = null;
   let generation = -1;
   let nextId = 1;
   let writing = false;
@@ -70,6 +73,7 @@ export const createCanvasReferenceCopyFeature = ({
     proof = null;
     privateRefusal = null;
     invocation = null;
+    pendingBatch = null;
   };
 
   const finish = (invocationToFinish = invocation): void => {
@@ -79,18 +83,27 @@ export const createCanvasReferenceCopyFeature = ({
     void Promise.resolve(post({ type: "canvasReferenceCopyFinish", requestId, generation: identity.generation }))
       .catch(() => undefined);
   };
+  const cancel = (): void => {
+    const pending = pendingBatch;
+    pendingBatch = null;
+    if (pending && !retired) {
+      void Promise.resolve(post({ type: "canvasReferenceCopyFinish", requestId: pending.id, generation: pending.generation }))
+        .catch(() => undefined);
+    }
+    finish();
+  };
   const invalidate = (): void => {
     if (retired) return;
     proof = null;
     privateRefusal = null;
-    finish();
+    cancel();
     availabilityChanged();
   };
   const canPublish = (next: number): boolean => !retired && Number.isSafeInteger(next) && next > generation;
   const publish = (next: number, identity: CanvasReferenceCopyIdentity | null, leaves: readonly CanvasReferenceCopyLeaf[], privateModule = false): readonly CanvasReferenceCopyLeaf[] | null => {
     if (!canPublish(next)) return null;
     generation = next;
-    finish();
+    cancel();
     proof = null;
     privateRefusal = null;
     if (identity?.generation === next && validCanvasReferenceCopyGeneratedIdentity(identity) && current(identity)) {
@@ -110,23 +123,38 @@ export const createCanvasReferenceCopyFeature = ({
     availabilityChanged();
     return proof ? [...proof.leaves.values()] : [];
   };
-  const publishBatch = (next: number, members: readonly BatchMember[]): boolean => {
-    if (!canPublish(next)) return false;
-    generation = next;
-    finish();
-    proof = null;
-    privateRefusal = null;
+  const requestBatch = async (stamp: { generation: number; count: number; incarnationId: string }): Promise<void> => {
+    if (retired || !active() || pendingBatch || invocation || writing || stamp.count < 2 ||
+        !currentBatchStamp(stamp.generation, stamp.count, stamp.incarnationId)) return;
+    const pending = { ...stamp, id: nextId++ };
+    pendingBatch = pending;
+    try {
+      if (await post({ type: "canvasReferenceCopyCollectBatch", ...stamp, requestId: pending.id })) return;
+    } catch {
+      // A transport failure must never initiate an automatic retry.
+    }
+    if (pendingBatch === pending) cancel();
+  };
+  const canReceiveBatch = (requestId: number, generation: number, incarnationId: string, count: number): boolean => {
+    const pending = pendingBatch;
+    return Boolean(!retired && active() && pending && pending.id === requestId && pending.generation === generation &&
+      pending.incarnationId === incarnationId && pending.count === count &&
+      currentBatchStamp(generation, count, incarnationId));
+  };
+  const publishBatch = async (requestId: number, next: number, members: readonly BatchMember[]): Promise<void> => {
+    const pending = pendingBatch;
+    if (!pending || !canReceiveBatch(requestId, next, pending.incarnationId, members.length)) return;
     const identities = members.map(({ identity }) => identity);
     const first = identities[0];
-    if (!first || identities.length < 2 ||
-        new Set(identities.map(identity => identity.runtimeElementId)).size !== identities.length ||
-        !identities.every(identity => identity.generation === next && !identity.staleGraph &&
-          identity.incarnationId === first.incarnationId && identity.hostDocumentUri === first.hostDocumentUri &&
+    if (!first || new Set(identities.map(identity => identity.runtimeElementId)).size !== identities.length ||
+        !identities.every(identity => identity.generation === next && identity.batchSelectionGeneration === next && !identity.staleGraph &&
+          identity.incarnationId === pending.incarnationId && identity.hostDocumentUri === first.hostDocumentUri &&
           identity.documentVersion === first.documentVersion && identity.normalizedSource === first.normalizedSource &&
           validCanvasReferenceCopyGeneratedIdentity(identity)) || !currentBatch(identities)) {
-      availabilityChanged();
-      return false;
+      cancel();
+      return;
     }
+    pendingBatch = null;
     const references: CanvasReferenceCopyLeaf["reference"][] = [];
     const rejections: BatchRejection[] = [];
     for (const { identity, displayName, leaves, refusal } of members) {
@@ -138,19 +166,18 @@ export const createCanvasReferenceCopyFeature = ({
       if (!refusal && bodies.size === 1) references.push(bodies.values().next().value!);
       else rejections.push({ identity, ...(displayName ? { displayName } : {}), reason: refusal ?? "unproven" });
     }
-    proof = { identity: first, leaves: new Map(), batch: { identities, references, rejections } };
-    availabilityChanged();
-    return true;
+    await start({ id: requestId, phase: "opening", proof: {
+      identity: first, leaves: new Map(), batch: { identities, references, rejections }
+    } });
   };
   const proofIsCurrent = (candidate: Proof): boolean =>
     candidate.batch ? currentBatch(candidate.batch.identities) : current(candidate.identity);
   const availableGeneration = (): number | undefined =>
     proof && proofIsCurrent(proof) ? proof.identity.generation : undefined;
-  const batchAvailableGeneration = (): number | undefined => proof?.batch ? availableGeneration() : undefined;
   const privateRefusalGeneration = (): number | undefined =>
     privateRefusal && current(privateRefusal) ? privateRefusal.generation : undefined;
   const isCurrent = (request: Invocation): boolean =>
-    !retired && invocation === request && proof === request.proof && active() && proofIsCurrent(request.proof);
+    !retired && invocation === request && (request.proof.batch || proof === request.proof) && active() && proofIsCurrent(request.proof);
   const awaitGraph = async (request: Invocation): Promise<boolean> => {
     try {
       const identities = request.proof.batch?.identities ?? [request.proof.identity];
@@ -174,22 +201,30 @@ export const createCanvasReferenceCopyFeature = ({
       return false;
     }
   };
-  const open = async (menuGeneration?: number): Promise<void> => {
-    if (retired) return;
-    const available = availableGeneration();
-    if (!active() || available === undefined || !proof || invocation || writing ||
-      (menuGeneration !== undefined && menuGeneration !== available)) return;
-    const request: Invocation = { proof, id: nextId++, phase: "opening" };
+  const start = async (request: Invocation): Promise<void> => {
     invocation = request;
     if (!await awaitGraph(request) || !isCurrent(request)) { finish(request); return; }
     request.phase = "choosing";
     try {
-      if (!await post({ type: "canvasReferenceCopyOpen", requestId: request.id, generation: available, ...(request.proof.batch ? { batch: true as const } : {}) })) finish(request);
+      if (!await post({ type: "canvasReferenceCopyOpen", requestId: request.id, generation: request.proof.identity.generation,
+        ...(request.proof.batch ? { batch: true as const } : {}) })) finish(request);
     } catch {
       finish(request);
     }
   };
+  const open = async (menuGeneration?: number): Promise<void> => {
+    if (retired) return;
+    const available = availableGeneration();
+    if (!active() || available === undefined || !proof || pendingBatch || invocation || writing ||
+      (menuGeneration !== undefined && menuGeneration !== available)) return;
+    await start({ proof, id: nextId++, phase: "opening" });
+  };
   const receive = async (message: Exclude<CanvasReferenceCopyFromWebview, { type: "canvasReferenceCopyProof" | "canvasReferenceCopyBatchProof" }>): Promise<void> => {
+    if (message.type === "canvasReferenceCopyCancel" && pendingBatch?.id === message.requestId &&
+        pendingBatch.generation === message.generation) {
+      cancel();
+      return;
+    }
     const request = invocation;
     if (!request || message.requestId !== request.id || message.generation !== request.proof.identity.generation) return;
     if (message.type === "canvasReferenceCopyCancel" || !isCurrent(request)) { finish(request); return; }
@@ -243,5 +278,5 @@ export const createCanvasReferenceCopyFeature = ({
       }
     }
   };
-  return { canPublish, publish, publishBatch, invalidate, retire, reset: () => { generation = -1; invalidate(); }, cancel: () => finish(), availableGeneration, batchAvailableGeneration, privateRefusalGeneration, open, receive };
+  return { canPublish, publish, requestBatch, canReceiveBatch, publishBatch, invalidate, retire, reset: () => { generation = -1; invalidate(); }, cancel, availableGeneration, privateRefusalGeneration, open, receive };
 };

@@ -71,7 +71,7 @@ export type CanvasReferenceCopyBatchMember = {
 };
 
 export type CanvasReferenceCopyFromWebview =
-  | { type: "canvasReferenceCopyBatchProof"; generation: number; incarnationId: string; members: readonly CanvasReferenceCopyBatchMember[] }
+  | { type: "canvasReferenceCopyBatchProof"; requestId: number; generation: number; incarnationId: string; members: readonly CanvasReferenceCopyBatchMember[] }
   | { type: "canvasReferenceCopyProof"; generation: number; incarnationId: string; identity: null }
   | {
       type: "canvasReferenceCopyProof";
@@ -90,6 +90,7 @@ export type CanvasReferenceCopyFromWebview =
   | { type: "canvasReferenceCopyCancel"; requestId: number; generation: number };
 
 export type CanvasReferenceCopyToWebview =
+  | { type: "canvasReferenceCopyCollectBatch"; requestId: number; generation: number; count: number; incarnationId: string }
   | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[]; unverified?: true; privateModule?: true }
   | { type: "canvasReferenceCopyOpen"; requestId: number; generation: number; batch?: true }
   | { type: "canvasReferenceCopyConfirm"; requestId: number; generation: number; leafKey: string }

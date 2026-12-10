@@ -3178,6 +3178,10 @@ describe("VS Code production document lifecycle", () => {
         .mockImplementation(observeSelected(originalGenerated))
       : vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement")
         .mockImplementation(observeSelected(originalOrdinary));
+    const additionalBatchQuery = multiCopyProbe
+      ? vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement")
+        .mockImplementation(observeSelected(originalOrdinary))
+      : undefined;
     const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
     const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
     const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
@@ -3286,6 +3290,8 @@ describe("VS Code production document lifecycle", () => {
       });
       let holdEmptyCheck = false;
       let heldEmptyCheck: Extract<ExtensionToVscodeMessage, { type: "canvasOperationRefusalCheck" }> | undefined;
+      let holdBatchProof = false;
+      let heldBatchProof: Extract<VscodeToExtensionMessage, { type: "canvasReferenceCopyBatchProof" }> | undefined;
       let holdBatchConfirmation = false;
       let heldBatchConfirmation: Extract<VscodeToExtensionMessage, { type: "canvasReferenceCopyConfirmed" }> | undefined;
       let holdRefusalCheck = false;
@@ -3301,6 +3307,10 @@ describe("VS Code production document lifecycle", () => {
           }
           if (holdOrdinaryDefinitionResponse && message.type === "canvasSourceDefinitionResult") {
             heldOrdinaryDefinitionResponse = message;
+            return;
+          }
+          if (holdBatchProof && message.type === "canvasReferenceCopyBatchProof") {
+            heldBatchProof = message;
             return;
           }
           if (holdBatchConfirmation && message.type === "canvasReferenceCopyConfirmed") {
@@ -3489,25 +3499,34 @@ describe("VS Code production document lifecycle", () => {
         const args = { canvasCopyShortcut: true };
         const eligibleIndex = useCadUiStore.getState().generatedCanvasSelectionEligibility;
         const lastMixed = [20, 5] as const;
+        const batchWork = () => toHost.filter(m => m.type === "canvasReferenceCopyBatchProof");
+        const queried = () => selectedQuery.mock.calls.length + (additionalBatchQuery?.mock.calls.length ?? 0);
         for (const [first, last, literal] of [
           [[5, -20], [5, -30], "[RailA, RailB]"],
           [[-15, -20], [5, -30], "[PointA, RailB]"],
           [[10, 5], [30, 5], "[Mark[0], Mark[2]]"],
           [[5, -20], lastMixed, "[RailA, Mark[1]]"]
         ] as const) {
-          await click(...first);
+          const beforeSelection = batchWork().length;
+          await click(...first); // The pre-existing single-selection path may publish its own proof.
+          const queriesAfterSingle = queried();
           await click(...last, true);
           await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
           expect(latestContextValueFor("nuinuiCAD.canvasCanExplainEmptyCopy")).toBe(false);
+          const cursor = pointer(...last);
+          fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
+          const menu = JSON.parse(viewport.dataset.vscodeContext!);
+          expect(menu).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanExplainMultiCopy": true });
+          expect(batchWork()).toHaveLength(beforeSelection);
+          expect(queried()).toBe(queriesAfterSingle);
           const noticeCount = notices();
           const previousWrites = mocks.writeReferenceClipboard.mock.calls.length;
           await invoke(args);
           await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 1));
           expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(literal);
-          const cursor = pointer(...last);
-          fireEvent.contextMenu(viewport, { clientX: cursor.x, clientY: cursor.y });
-          const menu = JSON.parse(viewport.dataset.vscodeContext!);
-          expect(menu).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanExplainMultiCopy": true });
+          expect(batchWork()).toHaveLength(beforeSelection + 1);
+          expect(batchWork().at(-1)?.members).toHaveLength(2);
+          expect(queried()).toBe(queriesAfterSingle + 2);
           await invoke(menu);
           await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(previousWrites + 2));
           await invoke();
@@ -3563,6 +3582,19 @@ describe("VS Code production document lifecycle", () => {
         await click(30, 5, true);
         await invoke(oldMenu);
         await act(async () => { await handle(held); await handle(held); });
+        expect(notices()).toBe(before);
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeWrites);
+
+        // Retire the entire collection before the accepted Host frame is queried.
+        holdBatchProof = true;
+        await invoke(args);
+        await vi.waitFor(() => expect(heldBatchProof?.members).toHaveLength(2));
+        holdBatchProof = false;
+        await click(5, -20);
+        await click(...lastMixed, true);
+        const queriesBeforeStaleProof = queried();
+        await act(async () => { await handle(heldBatchProof!); await handle(heldBatchProof!); });
+        expect(queried()).toBe(queriesBeforeStaleProof);
         expect(notices()).toBe(before);
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeWrites);
         expect(document.getText()).toBe(source);
@@ -5221,6 +5253,7 @@ describe("VS Code production document lifecycle", () => {
       width.mockRestore();
       height.mockRestore();
       selectedQuery.mockRestore();
+      additionalBatchQuery?.mockRestore();
       graphObserver.dispose();
       graphHost.dispose();
       rust.dispose();

@@ -1556,13 +1556,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     ]);
     const generatedCopyPreparation = useMemo(() => prepareGeneratedCopy(selectedGeneratedOccurrence),
       [prepareGeneratedCopy, selectedGeneratedOccurrence]);
-    const batchCopyPreparation = useMemo<CanvasReferenceCopyPreparation | null>(() => {
-      if (!currentSelectionGeneration || !copySurfaceCurrent ||
-          canvasSelectionMemberCount(selectionSubject, selectedElementIds.length) < 2) return null;
+    const collectBatchCopy = useCallback((generation: number, count: number, incarnationId: string): CanvasReferenceCopyPreparation | null => {
+      if (currentSelectionGeneration?.() !== generation || surfaceFeedbackIncarnationId !== incarnationId ||
+          !copySurfaceCurrent || !drawingCanvasRef.current?.isCanvasReferenceCopyReady?.() ||
+          referencePickActiveRef.current) return null;
       const ui = useCadUiStore.getState();
       const ordered = orderedCanvasSelection(ui)?.canvasMembers ??
-        selectedElementIds.map(elementId => ({ kind: "ordinary" as const, elementId }));
-      const generation = currentSelectionGeneration();
+        ui.selectedElementIds.map(elementId => ({ kind: "ordinary" as const, elementId }));
+      if (count < 2 || ordered.length !== count) return null;
       const members: CanvasReferenceCopyPreparation[] = [];
       for (const member of ordered) {
         const prepared = member.kind === "ordinary"
@@ -1578,14 +1579,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       const first = members[0];
       return first && members.length > 1 ? { ...first, batch: members } : null;
     }, [canvasPresentation.renderEvaluation, copySurfaceCurrent, currentSelectionGeneration, prepareGeneratedCopy,
-      prepareOrdinaryCopy, selectedElementIds, selectionSubject]);
-    const copyPreparation = staleCopyPreparation ?? batchCopyPreparation ?? generatedCopyPreparation ?? currentCopyPreparation;
+      prepareOrdinaryCopy, surfaceFeedbackIncarnationId]);
+    const copyPreparation = staleCopyPreparation ?? generatedCopyPreparation ?? currentCopyPreparation;
     const copyPreparationRef = useRef(copyPreparation);
     useLayoutEffect(() => {
       copyPreparationRef.current = copyPreparation;
     }, [copyPreparation]);
     const copySelectionIsCurrent = useCallback((prepared: CanvasReferenceCopyPreparation) => {
-      if (copyPreparationRef.current?.identity !== prepared.identity ||
+      if ((!prepared.batch && copyPreparationRef.current?.identity !== prepared.identity) ||
         !drawingCanvasRef.current?.isCanvasReferenceCopyReady?.() ||
         referencePickActiveRef.current || !isCanvasReferenceCopyAuthorityCurrent?.(prepared.identity)) return false;
       const ui = useCadUiStore.getState();
@@ -1626,7 +1627,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ));
     }, [canvasFocusRef]);
     const referenceCopy = useVSCodeCanvasReferenceCopy({
-      preparation: copyPreparation,
+      preparation: copyPreparation, collectBatch: collectBatchCopy,
       post: postCanvasReferenceCopy,
       isCurrent: copySelectionIsCurrent,
       popupFits: copyPopupFits
@@ -1728,7 +1729,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ui.selectedElementId === null && ui.selectedElementIds.length === 0 && !ui.activePickModeSession &&
         !referencePickActiveRef.current && drawingCanvasRef.current?.isCanvasEmptyCopyReady?.());
     }, [hasEmptyCopyFocus]);
-    const retireReferenceCopy = referenceCopy.retire;
+    const { currentPreparation: currentReferenceCopyPreparation, retire: retireReferenceCopy } = referenceCopy;
     const selectStaleReference = useCallback((elementId: string | null) => {
       retireReferenceCopy();
       setStaleCopySubject(elementId === null || !staleCopyFrame ? null : {
@@ -1751,7 +1752,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     useLayoutEffect(() => {
       if (!postCanvasReferenceCopy) return;
       const stopUi = useCadUiStore.subscribe((next, previous) => {
-        const prepared = copyPreparationRef.current;
+        const prepared = currentReferenceCopyPreparation() ?? copyPreparationRef.current;
         const members = prepared?.batch ?? (prepared ? [prepared] : []);
         const eligibilityChanged = members.some(member => !member.identity.staleGraph && (
           member.generatedVisibilityToken
@@ -1775,7 +1776,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
       });
       return () => { stopUi(); stopDocument(); };
-    }, [postCanvasReferenceCopy, retireReferenceCopy]);
+    }, [currentReferenceCopyPreparation, postCanvasReferenceCopy, retireReferenceCopy]);
     const restoreReferenceCopyFocus = useCallback(() => {
       if (document.hasFocus()) canvasFocusRef.current?.focus({ preventScroll: true });
     }, [canvasFocusRef]);
