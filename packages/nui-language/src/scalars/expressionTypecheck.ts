@@ -809,11 +809,23 @@ const checkNode = (
         const binderId = optional.scrutineeIsOptional && arm.label === "some" && arm.binder && (someValueType || isCollectionBinder)
           ? optionalMatchBinderId(node.span.start, arm.labelSpan.start, arm.binderSpan?.start ?? arm.labelSpan.end)
           : undefined;
-        if (someValueType && arm.binder && binderId) state.localBindings.set(arm.binder, { id: binderId, type: someValueType });
-        else if (isCollectionBinder && arm.binder && binderId && collectionMatch) state.localBindings.set(arm.binder, { id: binderId, collectionValueType: collectionMatch.valueType });
-        const expression = checkNode(arm.expression, expectedType, state);
-        if ((someValueType || isCollectionBinder) && arm.binder) state.localBindings.delete(arm.binder);
-        return { arm, expression, ...(binderId ? { binderId } : {}), ...(someValueType ? { binderType: someValueType } : {}) };
+        const binderEntry = binderId && someValueType
+          ? { id: binderId, type: someValueType }
+          : binderId && isCollectionBinder && collectionMatch
+            ? { id: binderId, collectionValueType: collectionMatch.valueType }
+            : undefined;
+        const binderName = binderEntry ? arm.binder : null;
+        const previous = binderName ? state.localBindings.get(binderName) : undefined;
+        if (binderName && binderEntry) state.localBindings.set(binderName, binderEntry);
+        try {
+          const expression = checkNode(arm.expression, expectedType, state);
+          return { arm, expression, ...(binderId ? { binderId } : {}), ...(someValueType ? { binderType: someValueType } : {}) };
+        } finally {
+          if (binderName) {
+            if (previous === undefined) state.localBindings.delete(binderName);
+            else state.localBindings.set(binderName, previous);
+          }
+        }
       });
       let armResultsValid = armResults.every(({ expression }) => expression.type !== null);
       let type: ScalarExpressionType | null = null;

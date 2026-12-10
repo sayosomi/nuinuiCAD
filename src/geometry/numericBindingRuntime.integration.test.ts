@@ -49,6 +49,64 @@ const compileWithStatementIds = (source: string, prefix: string): LastGoodDslDoc
 };
 
 describe("general numeric typed binding runtime", () => {
+  it.each([
+    ["same name", "5", "2", "0", "value", "value", "", 7],
+    ["renamed inner", "5", "2", "0", "innerValue", "innerValue", "", 7],
+    ["inner none", "5", "none", "0", "value", "value", "", 5],
+    ["outer none and lazy arm", "none", "2", "0", "value", "value / 0", "", 0],
+    ["inner none reads outer", "5", "none", "value", "value", "value / 0", "", 10],
+    ["root after match", "5", "2", "0", "value", "value", " + value", 106]
+  ] as const)("#2237 evaluates %s on the ordinary compiler and TypeScript path", (
+    _name, outer, inner, innerNone, innerBinder, innerArm, tail, y
+  ) => {
+    const expression = `match outer { none => 0 some value => (match inner { none => ${innerNone} some ${innerBinder} => ${innerArm} }) + value }`;
+    const declaration = `const result: number = ${tail ? `(${expression})${tail}` : expression}`;
+    const compiled = compile([
+      "nui 1",
+      "const value: number = 99",
+      `const outer: number? = ${outer}`,
+      `const inner: number? = ${inner}`,
+      declaration,
+      "point Probe = coordinate(x: ::value, y: result)"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    if (tail) {
+      const catalog = compiled.bindingAnalysis!.catalog;
+      const root = catalog.bindings.find(({ name }) => name === "value")!;
+      expect(root).toBeDefined();
+      const programEntry = compiled.scalarProgram?.statements.find(
+        ({ bindingId }) => catalog.bindingsById.get(bindingId)?.name === "result"
+      );
+      const binderId = (match: string) => {
+        const start = declaration.indexOf(`match ${match}`);
+        const some = declaration.indexOf("some value =>", start);
+        return `optional-match-binder:${start}:${some}:${some + 5}`;
+      };
+      const outerId = binderId("outer");
+      const innerId = binderId("inner");
+      expect(new Set([root.id, outerId, innerId]).size).toBe(3);
+      const reference = (bindingId: string, start: number) => ({
+        kind: "reference", bindingId, span: { start, end: start + "value".length }
+      });
+      expect(programEntry?.declaration.initializer).toMatchObject({
+        kind: "binary", right: reference(root.id, declaration.lastIndexOf("value")),
+        left: { kind: "group", expression: { kind: "valueMatch", arms: [
+          { label: "none" },
+          { label: "some", binderId: outerId, expression: {
+            right: reference(outerId, declaration.indexOf(") + value") + 4),
+            left: { kind: "group", expression: { kind: "valueMatch", arms: [
+              { label: "none" },
+              { label: "some", binderId: innerId, expression: reference(innerId, declaration.indexOf("=> value })") + 3) }
+            ] } }
+          } }
+        ] } }
+      });
+    }
+    const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(point(compiled, "Probe").id)).toMatchObject({ kind: "point", x: 99, y });
+  });
+
   it("enumerates compiler numeric bindings once instead of once per geometry element", () => {
     const source = readFileSync("test/fixtures/issue-1474/continuation-2/R4-canonical.nui", "utf8");
     expect(createHash("sha256").update(source).digest("hex")).toBe(loweringSeal.canonicalSourceSha256);

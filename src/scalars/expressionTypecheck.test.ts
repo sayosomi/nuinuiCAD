@@ -976,6 +976,109 @@ describe("typecheckScalarExpression / optional values and coalescing", () => {
     expect(renamed.typed.arms[1]?.binderId).toBe(unused.typed.arms[1]?.binderId);
   });
 
+  describe("#2237 nested optional match binder scope", () => {
+    const numeric = { kind: "number" } as const;
+    const optionalNumber = { kind: "optional", valueType: numeric } as const;
+    const external = (name: string) => ({ kind: "resolvedType", bindingId: `binding:${name}`, type: optionalNumber } as const);
+
+    const authoredBinder = (source: string, match: string, binder: string) => {
+      const matchStart = source.indexOf(`match ${match}`);
+      const labelStart = source.indexOf(`some ${binder} =>`, matchStart);
+      expect(matchStart).toBeGreaterThanOrEqual(0);
+      expect(labelStart).toBeGreaterThan(matchStart);
+      return `optional-match-binder:${matchStart}:${labelStart}:${labelStart + 5}`;
+    };
+
+    it.each(["x", "inner"] as const)("resolves the nested %s and later outer x by authored span", (binder) => {
+      const source = `match left { none => 0 some x => (match right { none => 0 some ${binder} => ${binder} }) + x }`;
+      const result = check(source, numeric, [external("left"), external("right")]);
+      const outerId = authoredBinder(source, "left", "x");
+      const innerId = authoredBinder(source, "right", binder);
+      const innerUse = source.indexOf(`=> ${binder} })`) + 3;
+      const outerUse = source.lastIndexOf("x");
+      expect(innerId).not.toBe(outerId);
+      expect(result.diagnostics).toEqual([]);
+      expect(result.type).toEqual(numeric);
+      expect(result.typed).toMatchObject({ kind: "valueMatch", arms: [
+        { label: "none" },
+        { label: "some", binderId: outerId, expression: { kind: "binary", left: {
+          kind: "group", expression: { kind: "valueMatch", arms: [
+            { label: "none" },
+            { label: "some", binderId: innerId, expression: {
+              kind: "reference", bindingId: innerId, span: { start: innerUse, end: innerUse + binder.length }
+            } }
+          ] }
+        }, right: { kind: "reference", bindingId: outerId, span: { start: outerUse, end: outerUse + 1 } } } }
+      ] });
+    });
+
+    it("keeps the outer binder in an inner none arm and scrutinee, then restores the root reference", () => {
+      const source = "(match left { none => x some x => (match (if (x > 0) { right } else { fallback }) { none => x some x => x }) + x }) + x";
+      const root = { kind: "resolvedType", bindingId: "binding:root-x", type: numeric } as const;
+      const result = check(source, numeric, [external("left"), root, external("right"), external("fallback"), root]);
+      const outerId = authoredBinder(source, "left", "x");
+      const innerId = authoredBinder(source, "(if", "x");
+      const ref = (bindingId: string) => ({ kind: "reference", bindingId });
+      expect(result.diagnostics).toEqual([]);
+      expect(result.typed).toMatchObject({ kind: "binary", right: ref("binding:root-x"), left: {
+        kind: "group", expression: { kind: "valueMatch", arms: [
+          { label: "none", expression: ref("binding:root-x") },
+          { label: "some", binderId: outerId, expression: { kind: "binary", right: ref(outerId), left: {
+            kind: "group", expression: {
+              kind: "valueMatch",
+              scrutinee: { kind: "group", expression: { condition: { left: ref(outerId) } } },
+              arms: [
+                { label: "none", expression: ref(outerId) },
+                { label: "some", binderId: innerId, expression: ref(innerId) }
+              ]
+            }
+          } } }
+        ] }
+      } });
+    });
+
+    it("restores three nested same-name binders in LIFO order", () => {
+      const source = "match one { none => 0 some x => (match two { none => 0 some x => (match three { none => 0 some x => x }) + x }) + x }";
+      const result = check(source, numeric, ["one", "two", "three"].map(external));
+      const [one, two, three] = ["one", "two", "three"].map((name) => authoredBinder(source, name, "x"));
+      expect(new Set([one, two, three]).size).toBe(3);
+      const ref = (bindingId: string) => ({ kind: "reference", bindingId });
+      const some = (binderId: string, expression: object): object => ({
+        kind: "valueMatch", arms: [{ label: "none" }, { label: "some", binderId, expression }]
+      });
+      const after = (inner: object, bindingId: string): object => ({
+        kind: "binary", left: { kind: "group", expression: inner }, right: ref(bindingId)
+      });
+      expect(result.diagnostics).toEqual([]);
+      expect(result.typed).toMatchObject(some(one, after(some(two, after(some(three, ref(three)), two)), one)));
+    });
+
+    it("restores scalar and collection entries without coalescing their types", () => {
+      const collection = {
+        kind: "resolvedOptionalCollectionMatch",
+        type: { kind: "optional", valueType: { kind: "array", elementType: numeric } },
+        valueType: { kind: "array", elementType: numeric },
+        collectionValueId: "collection:items",
+        collectionLength: 1,
+        targetSourceOrder: 0
+      } as const;
+      const scalarSource = "match scalar { none => 0 some x => (match items { none => 0 some x => 7 }) + x }";
+      const scalar = check(scalarSource, numeric, [external("scalar"), collection]);
+      expect(scalar.diagnostics).toEqual([]);
+      expect(scalar.typed).toMatchObject({ arms: [{ label: "none" }, { expression: {
+        right: { bindingId: authoredBinder(scalarSource, "scalar", "x"), type: numeric }
+      } }] });
+
+      const collectionSource = "match items { none => 0 some x => (match scalar { none => 0 some x => x }) + x }";
+      const collectionResult = check(collectionSource, numeric, [collection, external("scalar")]);
+      const use = collectionSource.lastIndexOf("x");
+      expect(collectionResult.type).toBeNull();
+      expect(collectionResult.diagnostics).toContainEqual(expect.objectContaining({
+        code: "scalar-type-mismatch", span: { start: use, end: use + 1 }
+      }));
+    });
+  });
+
   it("rejects incomplete optional match coverage and non-optional scrutinees", () => {
     const optionalNumber: ScalarExpressionType = { kind: "optional", valueType: { kind: "number" } };
     const missing = check("match value { some x => x }", { kind: "number" }, [{ kind: "resolvedType", bindingId: "binding:value", type: optionalNumber }]);
