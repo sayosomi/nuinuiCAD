@@ -92,9 +92,50 @@ requirements, not the trailer or the classifier, determine what must run.
 Re-evaluate selection and the needed trailer on each replacement HEAD. Do not
 force-push, add unrelated changes, or use empty filler commits to force CI.
 
-Before the ordinary protected merge, verify the independent review on exact
-pushed HEAD, the PR base and tested merge commit, and the automatic, requested,
-and effective CI selection. Verify every required job and step actually
+### Independent review
+
+Require an independent review of the exact pushed HEAD before integration.
+Never omit the first independent review. The implementing agent's own review
+does not qualify.
+
+**Activation gate.** Keep the existing exact-HEAD requirement, including for
+the PR that introduces this policy, until this policy and the corresponding
+[dev-context Issue-policy change](https://github.com/sayosomi/dev-context/issues/381)
+have both been merged, both authoritative main branches have been read back,
+and the explicit activation checkpoint in that Work has been verified.
+Merging this product policy alone does not activate the exception.
+
+After activation, an independent re-review may be omitted only if the last
+actual independent review was PASS with no unresolved findings, the PR Base
+still exactly matches that review's Base, and the cumulative changes from its
+reviewed HEAD to the current pushed HEAD are proven to consist solely of
+one of the following:
+
+1. All tracked file contents are identical, and the only change is an
+   additive `CI-Verification:` trailer request for required CI coverage. No CI
+   configuration or condition may change.
+2. The diff itself proves that the changes are limited to explanatory
+   comments or corrections of typos or presentation in prose, with no effect
+   on specification, execution, or verification.
+
+Use the last **actually reviewed** HEAD for the comparison, not an
+intermediate HEAD whose review was omitted. Line count is not evidence.
+Changes to Base, behavior, specification, dependencies, test verdicts or
+detection power, CI configuration or conditions, or changes with unclear
+impact or insufficient evidence require independent review of the current
+HEAD. When re-review is required, follow the existing independent review
+procedure for delta or full review.
+
+Before merging with an omission, record in the PR the previous independent
+PASS's Base and HEAD and its review record, the current pushed HEAD, and the
+reason supported by the inspected cumulative diff. Do not report the old PASS
+as an actual review of the current HEAD. The exception does not waive any
+current-HEAD CI, local verification, freshness, Human Manual E2E, or ordinary
+protected merge condition.
+
+Before the ordinary protected merge, verify the exact pushed HEAD's
+independent review or the recorded, active exception above, the PR base and
+tested merge commit, and the automatic, requested, and effective CI selection. Verify every required job and step actually
 succeeded for that revision. An intentional skip of an inapplicable gate is
 different from a required skip. Aggregate green alone, a required gate that
 is pending, missing, skipped, failed or cancelled, identity drift, or unknown
