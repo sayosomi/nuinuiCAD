@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import * as ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as nuiLanguage from "@nuinuicad/nui-language";
 import * as languageAnalysis from "./languageAnalysisSession";
@@ -129,36 +131,78 @@ describe("VS Code Refactor Code Action provider", () => {
     ]);
   });
 
-  it("projects the legacy Source transformations and both explicit geometry conversions with localized titles and commands", async () => {
+  it("constructs every Source CodeAction only in the shared actionFor factory", () => {
+    const path = "vscode-extension/src/refactorCodeActionProvider.ts";
+    const source = readFileSync(path, "utf8");
+    const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+    const owners: (string | undefined)[] = [];
+    const visit = (node: ts.Node, owner?: string) => {
+      const current = ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
+        (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+        ? node.name.text
+        : owner;
+      if (ts.isNewExpression(node)) {
+        const target = node.expression;
+        if ((ts.isPropertyAccessExpression(target) && target.name.text === "CodeAction") ||
+            (ts.isElementAccessExpression(target) && ts.isStringLiteral(target.argumentExpression) &&
+             target.argumentExpression.text === "CodeAction") ||
+            (ts.isIdentifier(target) && target.text === "CodeAction")) {
+          owners.push(current);
+        }
+      }
+      ts.forEachChild(node, (child) => visit(child, current));
+    };
+    visit(tree);
+    expect(owners).toEqual(["actionFor"]);
+  });
+
+  it.each(["en", "ja"] as const)("projects all nine Refactor actions consistently in %s", async (locale) => {
     const document = documentFor();
     mocks.activeTextEditor = editorFor(document);
+    const conversion = { uri: document.uri.toString(), version: 1, caret: 0 };
+    const shorten = { uri: document.uri.toString(), version: 1, caret: 11 };
+    const expand = { uri: document.uri.toString(), version: 1, caret: 22 };
+    const spelling = vi.fn(() => [{ direction: "shorten" as const, ticket: shorten }, { direction: "expand" as const, ticket: expand }]);
+    const provider = createNuiRefactorCodeActionProvider({
+      activeModuleSourceEditor: () => mocks.activeTextEditor as unknown as vscode.TextEditor,
+      displayLanguageFor: () => locale,
+      referenceSpellingFor: spelling
+    });
+    const expected = [
+      ["Extract Module", "Moduleを抽出", "refactor.extract", "nuinuiCAD.extractModule"],
+      ["Inline Module Instance", "Module instanceをインライン化", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
+      ["Replace Geometry References", "ジオメトリ参照を置換", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
+      ["XY Offset…", "XYオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
+      ["Angle-Distance Offset…", "角度と距離のオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
+      ["Convert Geometry to Const", "constに変換", "refactor.rewrite", "nuinuiCAD.convertGeometryToConst", conversion],
+      ["Convert Const to Drawable Geometry", "描画ジオメトリに変換", "refactor.rewrite", "nuinuiCAD.convertConstToDrawableGeometry", conversion],
+      ["Shorten Reference", "参照を短縮形に変換", "refactor.rewrite", "nuinuiCAD.shortenReference", shorten],
+      ["Expand Reference", "参照を正規参照に変換", "refactor.rewrite", "nuinuiCAD.expandReference", expand]
+    ] as const;
 
-    const english = await actionsFor(providerFor("en"), document);
-    expect(english.map((action) => [action.title, action.kind, action.command?.command])).toEqual([
-      ["nuinuiCAD: Extract Module", "refactor.extract", "nuinuiCAD.extractModule"],
-      ["nuinuiCAD: Inline Module Instance", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
-      ["nuinuiCAD: Replace Geometry References", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
-      ["nuinuiCAD: XY Offset…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
-      ["nuinuiCAD: Angle-Distance Offset…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
-      ["Convert Geometry to Const", "refactor.rewrite", "nuinuiCAD.convertGeometryToConst"],
-      ["Convert Const to Drawable Geometry", "refactor.rewrite", "nuinuiCAD.convertConstToDrawableGeometry"]
-    ]);
-    expect(english.every((action) => action.edit === undefined)).toBe(true);
-    for (const action of english.slice(-2)) {
-      expect(action.command?.arguments).toEqual([{ uri: document.uri.toString(), version: 1, caret: 0 }]);
+    for (const trigger of [vscode.CodeActionTriggerKind.Automatic, vscode.CodeActionTriggerKind.Invoke]) {
+      for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "quickfix"]) {
+        const explicit = trigger === vscode.CodeActionTriggerKind.Invoke;
+        const includeSpelling = explicit && (only === "refactor" || only === "refactor.rewrite");
+        const rows = expected.filter((_, index) => index < 5 || (index < 7 ? explicit : includeSpelling))
+          .filter(([, , kind]) => !only || kind === only || kind.startsWith(`${only}.`));
+        const callsBefore = spelling.mock.calls.length;
+        const actions = await actionsFor(provider, document, only, trigger);
+        expect(spelling.mock.calls.length - callsBefore).toBe(includeSpelling ? 1 : 0);
+        for (const action of actions) {
+          expect(action.title.match(/nuinuiCAD: /g) ?? []).toHaveLength(1);
+          expect(action.title.startsWith("nuinuiCAD: ")).toBe(true);
+          expect(action.command?.title).toBe(action.title);
+          expect(action.edit).toBeUndefined();
+        }
+        expect(actions.map(({ title, kind, command }) => [title, kind, command])).toEqual(
+          rows.map(([en, ja, kind, command, ticket]) => {
+            const title = `nuinuiCAD: ${locale === "ja" ? ja : en}`;
+            return [title, kind, { title, command, ...(ticket ? { arguments: [ticket] } : {}) }];
+          })
+        );
+      }
     }
-
-    const japanese = await actionsFor(providerFor("ja"), document);
-    expect(japanese.map((action) => action.title)).toEqual([
-      "nuinuiCAD: Moduleを抽出",
-      "nuinuiCAD: Module instanceをインライン化",
-      "nuinuiCAD: ジオメトリ参照を置換",
-      "nuinuiCAD: XYオフセット…",
-      "nuinuiCAD: 角度と距離のオフセット…",
-      "constに変換",
-      "描画ジオメトリに変換"
-    ]);
-
   });
 
   it("lists all Rewrite commands without reading or analyzing Source for automatic and explicit requests", async () => {
