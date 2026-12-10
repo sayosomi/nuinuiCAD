@@ -138,7 +138,7 @@ const createPanel = () => {
       return disposableFor(() => removeListener(disposeListeners, listener));
     }
   };
-  return { panel, messageListeners, disposeListeners };
+  return { panel, messageListeners, disposeListeners, viewStateListeners };
 };
 
 const flush = async () => {
@@ -161,7 +161,7 @@ const register = (displayLanguage = "en") => {
   };
   const editor: TestEditor = { document };
   mocks.activeEditor = editor;
-  const { panel, messageListeners, disposeListeners } = createPanel();
+  const { panel, messageListeners, disposeListeners, viewStateListeners } = createPanel();
   mocks.createWebviewPanel.mockReturnValue(panel);
   const sessions = new Map<string, OutputPreviewSession>();
   const feedback = new SurfaceFeedbackDiagnostics();
@@ -210,6 +210,7 @@ const register = (displayLanguage = "en") => {
     panel,
     messageListeners,
     disposeListeners,
+    viewStateListeners,
     sessions,
     feature,
     feedback,
@@ -320,6 +321,45 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     await sendToHost(state, result);
     expect(state.panel.reveal).toHaveBeenLastCalledWith(2, false);
     expect(state.panel.reveal).toHaveBeenCalledTimes(1);
+    state.feature.dispose();
+  });
+
+  it.each([
+    { delivery: "late", incarnation: "current" },
+    { delivery: "synchronous", incarnation: "prior" },
+    { delivery: "coalesced", incarnation: "current" }
+  ])("waits for the current acknowledgement when Reveal brings a hidden Preview forward ($delivery, $incarnation)", async ({ delivery, incarnation }) => {
+    const state = register();
+    const reveal = commandFor("nuinuiCAD.revealInOutputPreview");
+    await reveal();
+    await sendToHost(state, { type: "webviewReady", incarnationId: "prior" });
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    expect(revealMessagesFor(state.panel).map(({ requestId }) => requestId)).toEqual([1]);
+
+    state.panel.visible = false;
+    if (delivery !== "coalesced") state.viewStateListeners.forEach((listener) => listener());
+    state.panel.reveal.mockImplementation(() => {
+      state.panel.visible = true;
+      if (delivery === "synchronous") state.viewStateListeners.forEach((listener) => listener());
+    });
+    await reveal();
+    expect(state.panel.visible).toBe(true);
+    // The real view-state event arrives later than panel.reveal's visibility update.
+    expect(revealMessagesFor(state.panel).map(({ requestId }) => requestId)).toEqual([1]);
+
+    if (delivery === "late") state.viewStateListeners.forEach((listener) => listener());
+    await sendToHost(state, { type: "outputPreviewRevealResult", requestId: 1, documentVersion: 4, status: "resolved", outputKey: "svg:S" });
+    expect(state.panel.reveal).toHaveBeenCalledTimes(1);
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4, incarnationId: "prior" });
+    expect(revealMessagesFor(state.panel).map(({ requestId }) => requestId)).toEqual([1]);
+    await sendToHost(state, { type: "webviewReady", incarnationId: incarnation });
+    expect(revealMessagesFor(state.panel).map(({ requestId }) => requestId)).toEqual([1]);
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    expect(revealMessagesFor(state.panel)).toHaveLength(2);
+    expect(revealMessagesFor(state.panel)[1]).toMatchObject({ requestId: 2, documentVersion: 4, normalizedSourceOffset: 7 });
+    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
+    await sendToHost(state, { type: "outputPreviewRevealResult", requestId: 2, documentVersion: 4, status: "resolved", outputKey: "svg:S" });
+    expect(state.panel.reveal).toHaveBeenLastCalledWith(2, false);
     state.feature.dispose();
   });
 

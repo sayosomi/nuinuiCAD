@@ -183,15 +183,32 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     }
   };
 
+  const invalidateIncarnationReadiness = (session: OutputPreviewSession): void => {
+    session.webviewReady = false;
+    session.authoritativeDocumentVersion = null;
+    session.standaloneSourceRevisionProof = null;
+    // Keep a request not yet delivered. A result for the old renderer cannot focus this tab.
+    session.inFlightRevealRequestId = null;
+  };
+
   const challengeIncarnation = (session: OutputPreviewSession): void => {
     const feedbackSession = session.surfaceFeedbackSession;
     const challengeId = feedbackSession && host.surfaceFeedbackDiagnostics?.beginIncarnationChallenge(feedbackSession);
     if (!challengeId) return;
+    invalidateIncarnationReadiness(session);
     refreshExportState(session);
     void session.panel.webview.postMessage({
       type: "surfaceFeedbackIncarnationChallenge",
       challengeId
     } satisfies ExtensionToVscodeMessage);
+  };
+
+  const synchronizeVisibility = (session: OutputPreviewSession): void => {
+    const feedback = session.surfaceFeedbackSession;
+    const visible = session.panel.visible;
+    if (!feedback || !host.surfaceFeedbackDiagnostics?.setVisible(feedback, visible)) return;
+    if (visible) challengeIncarnation(session);
+    else invalidateIncarnationReadiness(session);
   };
 
   const activeSession = (): OutputPreviewSession | null => {
@@ -283,7 +300,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
 
   const deliverPendingReveal = async (session: OutputPreviewSession): Promise<void> => {
     const pending = session.pendingReveal;
-    if (!pending || !session.webviewReady || session.authoritativeDocumentVersion !== session.document.version) return;
+    if (!pending || !session.panel.visible || !session.webviewReady ||
+        session.authoritativeDocumentVersion !== session.document.version) return;
     if (
       host.registry.get(session.documentUri) !== session ||
       !host.isOpenDocument(session.document) ||
@@ -302,7 +320,8 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     }
     if (pending.graphAuthority && (
       !await revalidateActionAuthority(session, pending.graphAuthority) ||
-      session.pendingReveal !== pending || session.authoritativeDocumentVersion !== pending.documentVersion
+      session.pendingReveal !== pending || !session.panel.visible || !session.webviewReady ||
+      session.authoritativeDocumentVersion !== pending.documentVersion
     )) return;
     let runtimeTarget: OutputPreviewRevealTarget | undefined;
     if (graphContext) {
@@ -572,8 +591,9 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     session: OutputPreviewSession,
     message: VscodeOutputPreviewRevealResult
   ): Promise<void> => {
-    const isInFlight = () => session.inFlightRevealRequestId === message.requestId &&
-      session.latestRevealRequestId === message.requestId;
+    const isInFlight = () => session.panel.visible && session.webviewReady &&
+      session.authoritativeDocumentVersion === message.documentVersion &&
+      session.inFlightRevealRequestId === message.requestId && session.latestRevealRequestId === message.requestId;
     if (!isInFlight()) return;
     if (
       host.registry.get(session.documentUri) !== session ||
@@ -819,8 +839,11 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
     const documentUri = host.documentKey(document);
     const existing = host.registry.get(documentUri);
     if (existing) {
+      // reveal() can change native visibility before the view-state callback.
+      synchronizeVisibility(existing);
       if (preserveFocus) existing.panel.reveal(vscode.ViewColumn.Beside, true);
       else existing.panel.reveal(vscode.ViewColumn.Beside);
+      synchronizeVisibility(existing);
       return existing;
     }
 
@@ -994,7 +1017,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
         return;
       }
       if (message.type === "webviewAuthoritativeDocumentReady") {
-        if (!session.surfaceFeedbackSession ||
+        if (!panel.visible || !session.webviewReady || !session.surfaceFeedbackSession ||
             !host.surfaceFeedbackDiagnostics?.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
             host.registry.get(session.documentUri) !== session ||
             !host.isOpenDocument(session.document) ||
@@ -1062,10 +1085,7 @@ export const registerOutputPreviewFeature = (host: OutputPreviewFeatureHost): Ou
       if (message.type === "rustEvaluationRequest") await handleRustEvaluationRequest(session, message);
     }));
     session.disposables.push(panel.onDidChangeViewState(() => {
-      const visibilityChanged = session.surfaceFeedbackSession
-        ? host.surfaceFeedbackDiagnostics?.setVisible(session.surfaceFeedbackSession, panel.visible) ?? false
-        : false;
-      if (panel.visible && visibilityChanged) challengeIncarnation(session);
+      synchronizeVisibility(session);
       if (panel.active) lastActiveSession = session;
       refreshExportState(session);
     }));
