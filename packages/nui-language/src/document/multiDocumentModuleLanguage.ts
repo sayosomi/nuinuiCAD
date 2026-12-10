@@ -1,3 +1,4 @@
+import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import type { ModuleGeometryReferenceSite } from "../dsl/moduleSemanticTypes";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
@@ -149,6 +150,24 @@ export const createMultiDocumentModuleIdentityResolver = (
     ? qualifySemanticIdentity(documentId, dslSemanticIdentityKey(identity))
     : null;
   return (identity: DslSemanticIdentity) => {
+    // The graph declaration uses the authored statement ID, not the nominal type ID.
+    if (identity.kind === "recordType" && documentId) {
+      const graph = compiled.moduleRuntimeContext?.graph;
+      const records = compiled.sourceLexicalNamespace?.recordSemanticAnalysis;
+      const definition = records?.definitionsByStatementId.get(identity.statementId);
+      if (graph?.rootDocumentId === documentId && graph.rootSource.kind === "root-current" &&
+          compiledSourceIsExact(graph.rootSource, compiled) && definition &&
+          records?.definitionsByStatementIndex.get(definition.statementIndex) === definition) {
+        const statement = compiled.statements[definition.statementIndex];
+        const rawId = compiled.statementMap?.statementIdByStatementIndex.get(definition.statementIndex);
+        const root = graph.nodes.get(documentId)?.artifact;
+        if (statement?.kind === "recordDefinition" && !statement.exported && !statement.enclosing &&
+            rawId !== undefined && root?.statementIdByStatementIndex.get(definition.statementIndex) === rawId &&
+            definition.statementId === documentRecordTypeIdentity(documentId, rawId)) {
+          return qualifySemanticIdentity(documentId, rawId);
+        }
+      }
+    }
     if (identity.kind === "module" && identity.target.kind === "moduleSource" && identity.target.documentId !== undefined) {
       return publicGeometryMemberIdentity(identity.target.documentId, identity.target.statementId);
     }

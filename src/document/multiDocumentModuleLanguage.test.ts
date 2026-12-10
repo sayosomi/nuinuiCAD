@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -374,6 +374,69 @@ describe("host-neutral multi-document Module language adapter", () => {
       identity: definition.identity,
       range: { from: callOffset - 1, to: callOffset - 1 + "Pocket".length }
     }]));
+  });
+
+  it("#2256 projects the private record to its graph declaration and keeps the exact rename proof", async () => {
+    const text = [
+      "nui 1", 'import "./library.nui" as lib', "instance P = lib::Part()",
+      "record seamSize(wide: number = 7)", "const S: seamSize = seamSize()"
+    ].join("\n");
+    const root = rootSource("2256-root", text);
+    const library = savedSource("2256-library", "2256-library-v1", [
+      "nui 1", "record seamSize(wide: number = 22)",
+      "export module Part() {", "  export point A = coordinate(x: 0, y: 0)", "}"
+    ].join("\n"));
+    const dependencies = new Map([["2256-root|./library.nui", library]]);
+    const cache = new SavedDocumentArtifactCache();
+    const { graph, compiled, context } = await buildRoot(root, dependencies, undefined, cache);
+    expect(graph.valid).toBe(true);
+    expect(context.valid).toBe(true);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+
+    const offsets = ["record ", "const S: ", " = "].map(anchor => text.indexOf(anchor + "seamSize") + anchor.length);
+    const declaration = graph.nodes.get(root.documentId)?.artifact.declarations.find(item =>
+      item.family === "record" && item.declaration.range.from === offsets[0]);
+    expect(declaration?.identity.documentId).toBe(root.documentId);
+    const view = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled });
+    const index = buildMultiDocumentSemanticOccurrenceIndex({ graph, documentViews: [view] });
+    const declarations = index.occurrences.filter(item =>
+      item.location.source.documentId === root.documentId && item.location.range.from === offsets[0] &&
+      item.location.range.to === offsets[0]! + "seamSize".length);
+    expect.soft(declarations.map(item => item.identity)).toEqual([declaration?.identity]);
+
+    const snapshot = {
+      source: { normalizedSource: text, sourceRevision: root.sourceRevision },
+      semantic: { sourceRevision: root.sourceRevision, compiled }
+    };
+    const expectedEdits = offsets.map(from => ({
+      from, to: from + "seamSize".length, expectedText: "seamSize", newText: "seamSizeRenamed"
+    }));
+    for (const offset of offsets) {
+      expect.soft(planDslRenameEditsResult(snapshot, offset + 1, "seamSizeRenamed")).toMatchObject({
+        status: "ok", plan: { edits: expectedEdits }
+      });
+      expect.soft(planDslRenameEditsResult(snapshot, offset + 1, "S")).toMatchObject({
+        status: "rejected", rejection: { reason: "same-scope-collision", conflictingName: "S", conflictingLine: 5 }
+      });
+    }
+    expect(planDslRenameEditsResult({
+      ...snapshot, source: { ...snapshot.source, sourceRevision: root.sourceRevision + 1 }
+    }, offsets[0]! + 1, "seamSizeRenamed")).toMatchObject({ status: "rejected", rejection: { reason: "unavailable" } });
+
+    const edited = expectedEdits.reduceRight((source, edit) =>
+      source.slice(0, edit.from) + edit.newText + source.slice(edit.to), text);
+    const after = await buildRoot(rootSource("2256-root", edited, root.sourceRevision + 1), dependencies,
+      compiled.statementMap?.statementIdByStatementIndex, cache);
+    expect(after.context.valid).toBe(true);
+    expect(after.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const beforeRecord = compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementIndex.get(3);
+    expect(beforeRecord).toMatchObject({ name: "seamSize", fields: [{ name: "wide", type: { kind: "number" } }] });
+    const afterRecord = after.compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementIndex.get(3);
+    expect(afterRecord).toMatchObject({ ...beforeRecord, name: "seamSizeRenamed",
+      fields: [expect.objectContaining({ identity: beforeRecord?.fields[0]?.identity, name: "wide",
+        type: { kind: "number" }, defaultInitializer: expect.objectContaining({ text: "7" }) })] });
+    expect(after.compiled.moduleSemanticAnalysis?.instances[0]?.callee?.definitionIdentity)
+      .toEqual(compiled.moduleSemanticAnalysis?.instances[0]?.callee?.definitionIdentity);
   });
 
   it("keeps non-Module defaults and exact same-file Module ownership", async () => {
