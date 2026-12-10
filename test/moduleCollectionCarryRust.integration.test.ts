@@ -277,4 +277,37 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
       }
     }
   }, 60_000);
+
+  it("#2244 preserves optional iteration values and their order across Module instances", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Scan(items: number?[]) {",
+      "  const localItems: number?[] = items",
+      "  for item in localItems carry last: number? = 1 {",
+      "    next last = item",
+      "  }",
+      "  export const result: number = last ?? -11",
+      "}",
+      "instance A = Scan(items: [7, none])",
+      "instance B = Scan(items: [none, 7])",
+      "point Absent = coordinate(x: A::result, y: 0)",
+      "point Present = coordinate(x: B::result, y: 10)"
+    ].join("\n"));
+    expect(fixture.compiled?.doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const loops = fixture.elements.filter(element => element.type === "forGroup" && element.iterationElementType?.kind === "optional");
+    expect(loops).toHaveLength(2);
+    expect(loops[0]?.iterationSourceValueId).not.toBe(loops[1]?.iterationSourceValueId);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const points = [...result.computedGeometry.values()];
+      expect(points.find(geometry => geometry.name === "Absent")).toMatchObject({ kind: "point", x: -11, y: 0 });
+      expect(points.find(geometry => geometry.name === "Present")).toMatchObject({ kind: "point", x: 7, y: 10 });
+    }
+  }, 60_000);
 });

@@ -6006,7 +6006,7 @@ export const compileDslDocument = (
       const valueId = declaration.kind === "carry"
         ? immutableCarryCollectionValueId(`binding:${declaration.statementId}`)
         : declaration.statementId;
-      const elementType = scalarTypeOfDslValueType(valueType.elementType);
+      const elementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
       if (!collectionValueIds.has(valueId)) return element;
       return {
         ...element,

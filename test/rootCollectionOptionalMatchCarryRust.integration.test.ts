@@ -1,8 +1,11 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { emptyDocument } from "@nuinuicad/nui-language";
+import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import {
   createRustStdioParityClient,
   fixtureFromSource,
@@ -202,6 +205,216 @@ describe("SAY-480 root collection optional-match carry snapshots through persist
           value: { kind: "number", value: expected }
         });
       }
+    }
+  }, 60_000);
+
+  const optionalNumber = { kind: "optional", valueType: { kind: "number" } } as const;
+  it.each([
+    { items: "[7, none]", expected: null },
+    { items: "[none, 7]", expected: 7 },
+    { items: "[]", expected: 1 },
+    { items: "[none]", expected: null },
+    { items: "[0]", expected: 0 }
+  ])("#2244 carries the exact member for $items instead of an iteration ordinal", async ({ items, expected }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `const Items: number?[] = ${items}`,
+      "for item in Items carry last: number? = 1 {",
+      "  next last = item",
+      "}",
+      "const observed: number = last ?? -11",
+      "point Probe = coordinate(x: observed, y: 0)"
+    ].join("\n"));
+    expect(fixture.compiled?.doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const loop = input.elements.find(element => element.type === "forGroup");
+    expect(loop).toBeDefined();
+    const owner = input.bindingVersions?.forGroupOwners.find(entry => entry.elementId === loop?.id);
+    expect(owner?.iterationBindingId).toBeDefined();
+    const carry = input.bindingVersions?.immutableForGroups?.find(entry => entry.ownerStatementId === owner?.ownerStatementId)?.carries[0];
+    expect(carry?.nextExpression).toMatchObject({ kind: "reference", bindingId: owner?.iterationBindingId, type: optionalNumber });
+    expect(loop).toMatchObject({ iterationElementType: optionalNumber, iterationElementValueType: optionalNumber });
+
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    const native = await rustStdio!.evaluateInput(input);
+    for (const payload of [reference, native]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(scalarFor(fixture, payload, "last")).toMatchObject({
+        status: "ok", type: optionalNumber,
+        value: expected === null ? { kind: "none" } : { kind: "number", value: expected }
+      });
+      expect([...result.computedGeometry.values()].find(geometry => geometry.name === "Probe"))
+        .toMatchObject({ kind: "point", x: expected ?? -11, y: 0 });
+    }
+  }, 60_000);
+
+  it("#2244 rejects a type-incompatible optional scalar member before iteration", () => {
+    const source = [
+      "nui 1",
+      "const Items: number?[] = [true]",
+      "for item in Items carry last: number? = 1 {",
+      "  next last = item",
+      "}",
+      "const observed: number = last ?? -11",
+      "point Probe = coordinate(x: observed, y: 0)"
+    ].join("\n");
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([
+      expect.objectContaining({ code: "array-member-type-mismatch", line: 2 })
+    ]);
+  });
+
+  it.each([false, true])("#2244 distinguishes an unavailable optional member from none (out of range: %s)", async invalid => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const Values: number[] = [7]",
+      invalid ? "const member: number? = Values[1]" : "const member: number? = none",
+      "const Items: number?[] = [3, member]",
+      "for item in Items carry last: number? = 1 {",
+      "  next last = item",
+      "}",
+      "const observed: number = last ?? -11",
+      "point Probe = coordinate(x: observed, y: 0)"
+    ].join("\n"));
+    const doc = fixture.compiled?.doc;
+    if (!doc) throw new Error("missing canonical compiler output");
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const loop = input.elements.find(element => element.type === "forGroup");
+    expect(loop).toMatchObject({ iterationElementType: optionalNumber });
+    const member = doc.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "member");
+    if (!member || !loop || loop.type !== "forGroup") throw new Error("missing member or loop identity");
+    const collection = input.bindingVersions?.collectionValues?.find(value => value.valueId === loop.iterationSourceValueId);
+    expect(collection).toMatchObject({
+      kind: "literal",
+      members: [
+        { kind: "literal", type: optionalNumber, value: { kind: "number", value: 3 } },
+        { kind: "binding", type: optionalNumber, bindingId: member.id }
+      ]
+    });
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluateInput(input)
+    ]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      const geometry = [...evaluated.computedGeometry.values()].find(value => value.name === "Probe");
+      if (invalid) {
+        for (const name of ["member", "last", "observed"]) {
+          expect(scalarFor(fixture, payload, name), name).toMatchObject({
+            status: "error", issueCode: "evaluation-collection-index-invalid"
+          });
+        }
+        expect(evaluated.errors).toContainEqual(expect.objectContaining({ elementName: "Probe" }));
+        expect(geometry).toBeUndefined();
+      } else {
+        expect(evaluated.errors).toEqual([]);
+        expect(scalarFor(fixture, payload, "last")).toMatchObject({
+          status: "ok", type: optionalNumber, value: { kind: "none" }
+        });
+        expect(geometry).toMatchObject({ kind: "point", x: -11, y: 0 });
+      }
+    }
+  }, 60_000);
+
+  it.each([
+    { outer: "number", items: "[7, none]", expected: null },
+    { outer: "number", items: "[none, 7]", expected: 7 },
+    { outer: "number?", items: "[7, none]", expected: null },
+    { outer: "number?", items: "[none, 7]", expected: 7 }
+  ])("#2244 isolates optional direct and alias carries from a same-name $outer outer binding ($items)", async ({ outer, items, expected }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `const item: ${outer} = 99`,
+      `const Items: number?[] = ${items}`,
+      "for item in Items carry direct: number? = 1 carry viaAlias: number? = 1 {",
+      "  const alias: number? = item",
+      "  next direct = item",
+      "  next viaAlias = alias",
+      "}",
+      "const observed: number = direct ?? -11",
+      "const via: number = viaAlias ?? -11",
+      "const outside: number = item" + (outer === "number?" ? " ?? -11" : ""),
+      "point Probe = coordinate(x: observed, y: via)"
+    ].join("\n"));
+    const doc = fixture.compiled?.doc;
+    if (!doc) throw new Error("missing canonical compiler output");
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const loop = input.elements.find(element => element.type === "forGroup");
+    expect(loop).toMatchObject({ iterationElementType: optionalNumber, iterationElementValueType: optionalNumber });
+    const owner = input.bindingVersions?.forGroupOwners.find(entry => entry.elementId === loop?.id);
+    const binder = owner?.iterationBindingId;
+    const bindings = doc.bindingAnalysis?.catalog.bindings ?? [];
+    const outerId = bindings.find(binding => binding.kind === "typed" && binding.name === "item")?.id;
+    const lexicalBinder = bindings.find(binding => binding.kind === "iteration" && binding.name === "item");
+    const aliasId = bindings.find(binding => binding.kind === "typed" && binding.name === "alias")?.id;
+    expect(binder).toBeDefined();
+    expect(outerId).toBeDefined();
+    expect(aliasId).toBeDefined();
+    expect(lexicalBinder).toMatchObject({ id: binder, declaredType: optionalNumber });
+    expect(binder).not.toBe(outerId);
+    expect(input.bindingVersions?.versions.find(version => version.bindingId === aliasId)?.initializer)
+      .toMatchObject({ kind: "reference", bindingId: binder, type: optionalNumber });
+    const plan = input.bindingVersions?.immutableForGroups?.find(entry => entry.ownerStatementId === owner?.ownerStatementId);
+    expect(plan?.carries).toMatchObject([
+      { nextExpression: { kind: "reference", bindingId: binder, type: optionalNumber } },
+      { nextExpression: { kind: "reference", bindingId: aliasId, type: optionalNumber } }
+    ]);
+
+    const value = expected === null ? { kind: "none" } : { kind: "number", value: expected };
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluateInput(input)
+    ]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      for (const name of ["direct", "viaAlias"]) {
+        expect(scalarFor(fixture, payload, name)).toMatchObject({ status: "ok", type: optionalNumber, value });
+      }
+      expect(scalarFor(fixture, payload, "item")).toMatchObject({ status: "ok", value: { kind: "number", value: 99 } });
+      expect(scalarFor(fixture, payload, "outside")).toMatchObject({ status: "ok", value: { kind: "number", value: 99 } });
+      expect([...evaluated.computedGeometry.values()].find(geometry => geometry.name === "Probe"))
+        .toMatchObject({ kind: "point", x: expected ?? -11, y: expected ?? -11 });
+    }
+  }, 60_000);
+
+  it("#2244 resolves an iteration-local alias and preserves a distinct outer binding", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const outer: number? = 99",
+      "const Items: number?[] = [none, 7]",
+      "for item in Items carry last: number? = 1 {",
+      "  const alias: number? = item",
+      "  next last = alias",
+      "}",
+      "const result: number = last ?? -11",
+      "const outside: number = outer ?? -11"
+    ].join("\n"));
+    expect(fixture.compiled?.doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const binder = input.bindingVersions?.forGroupOwners?.[0]?.iterationBindingId;
+    expect(binder).toBeDefined();
+    const aliasId = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "alias")?.id;
+    expect(aliasId).toBeDefined();
+    const version = input.bindingVersions?.versions.find(({ bindingId }) => bindingId === aliasId);
+    expect(version?.initializer).toMatchObject({ kind: "reference", bindingId: binder, type: optionalNumber });
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluateInput(input)
+    ]) {
+      expect(evaluationPayloadToResult(payload).errors).toEqual([]);
+      expect(scalarFor(fixture, payload, "result")).toMatchObject({ status: "ok", value: { kind: "number", value: 7 } });
+      expect(scalarFor(fixture, payload, "outside")).toMatchObject({ status: "ok", value: { kind: "number", value: 99 } });
     }
   }, 60_000);
 });

@@ -1,5 +1,5 @@
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
-import type { ScalarType } from "../scalars/types";
+import type { ScalarExpressionType } from "../scalars/types";
 import type { DslNonArrayValueType } from "../dsl/dslValueTypes";
 import type { printOrientationValues, printPaperOptions } from "../dsl/dslPrintLayoutAttributes";
 
@@ -543,7 +543,7 @@ export type ForGroupElement = CadElementBase & {
   /** Exact nui1 source-level element type for collection iteration, including
    * geometry and nominal-record members that are not ScalarType values. */
   iterationElementValueType?: DslNonArrayValueType;
-  iterationElementType?: ScalarType;
+  iterationElementType?: ScalarExpressionType;
   carries?: readonly { name: string; typeText: string; initializer: string }[];
 };
 

@@ -167,7 +167,7 @@ export type MaterializedForGroupCollectionSource = {
   iterationSourceValueId: string;
   iterationSourceOrder: number;
   iterationElementValueType: DslNonArrayValueType;
-  iterationElementType?: ScalarType;
+  iterationElementType?: ScalarExpressionType;
 };
 
 export type ModuleScalarRuntimeCompilation = {
@@ -3177,7 +3177,7 @@ export const compileModuleScalarRuntime = ({
         id: moduleIterationIdFor(path, body.statementId),
         declarationVersionId: moduleIterationIdFor(path, body.statementId),
         name: sourceSlot?.name ?? "",
-        type: scalarTypeOfDslValueType(sourceSlot?.valueType ?? null) ?? { kind: "number" },
+        type: scalarExpressionTypeOfDslValueType(sourceSlot?.valueType ?? null) ?? { kind: "number" },
         bindingKind: "const",
         sourceScopeId,
         scopeId: moduleScopeIdFor(path, sourceScopeId),
@@ -8824,7 +8824,7 @@ export const compileModuleScalarRuntime = ({
 
     const iterationSourceValueId = collectionValueIdFor(sourceValueId, context);
     if (!materializedCollectionValueIds.has(iterationSourceValueId)) continue;
-    const iterationElementType = scalarTypeOfDslValueType(valueType.elementType);
+    const iterationElementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
     materializedForGroupCollectionSourcesByElementId.set(entry.runtimeElementId, {
       iterationSourceValueId,
       iterationSourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
