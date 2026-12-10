@@ -3,7 +3,7 @@ import { parseDsl } from "@nuinuicad/nui-language";
 import { buildSourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { collectionLengthForValueId } from "@nuinuicad/nui-language";
-import { analyzeGeometryArraySemantics } from "@nuinuicad/nui-language";
+import { analyzeGeometryArraySemantics, physicalSpanForLogicalRange } from "@nuinuicad/nui-language";
 
 const analyze = (source: string) => {
   const parsed = parseDsl(source);
@@ -799,55 +799,74 @@ describe("geometry array source semantic integration", () => {
     ]);
   });
 
-  it("#2238 preserves both map occurrences and their source spans across multiline layout", () => {
+  it("#2238 preserves both map occurrences and their physical spans across multiline layout", () => {
     const header = ["nui 1", "const src: number[] = [1, 2]", "const flag: boolean = true"];
     const variants = [
-      "if (flag) { for item in src { item + 1 } } else { for other in src { other + 2 } }",
-      ["if (flag) {", "  for item in src {", "    item + 1", "  }", "} else {", "  for other in src {", "    other + 2", "  }", "}"].join("\n")
+      "if (flag) { for item in src { item + 1 } } else { for item in src { item + 2 } }",
+      ["if (flag) {", "  for item in src {", "    item + 1", "  }", "} else {", "  for item in src {", "    item + 2", "  }", "}"].join("\n")
     ];
     const identities = variants.map(initializer => {
       const source = [...header, "const mapped: number[] = " + initializer].join("\n");
+      const parsed = parseDsl(source);
       const compiled = compile(source);
       expect(compiled.diagnostics).toEqual([]);
-      const statement = parseDsl(source).statements.find(candidate =>
+      expect(compiled.bindingIssueDiagnostics ?? []).toEqual([]);
+      const statement = parsed.statements.find(candidate =>
         candidate.kind === "typedDeclaration" && candidate.name === "mapped");
-      if (statement?.kind !== "typedDeclaration") throw new Error("missing mapped declaration");
-      const begin = statement.payloadSpans.initializer!.start;
-      const slice = (span: { start: number; end: number }) => statement.initializer.slice(span.start - begin, span.end - begin).trim();
+      const logical = parsed.sourceMap.statements.find(candidate =>
+        candidate.range.from === statement?.documentRange.from && candidate.range.to === statement.documentRange.to);
+      if (!logical) throw new Error("missing mapped statement source map");
+
+      const clause = "for item in src";
+      const expected = (branchStart: number, increment: number) => {
+        const binderStart = branchStart + "for ".length;
+        const sourceStart = branchStart + "for item in ".length;
+        const body = `item + ${increment}`;
+        const bodyStart = source.indexOf(body, branchStart + clause.length);
+        return [
+          [{ from: binderStart, to: binderStart + "item".length }],
+          [{ from: sourceStart, to: sourceStart + "src".length }],
+          [{ from: bodyStart, to: bodyStart + body.length }]
+        ];
+      };
       const value = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.genericValues.find(candidate => candidate.name === "mapped")?.value;
       if (value?.kind !== "if" || value.thenValue.kind !== "map" || value.elseValue.kind !== "map") throw new Error("missing both semantic branch maps");
       const { thenValue, elseValue } = value;
+      const segments = (map: typeof thenValue) => [map.binderSpan, map.sourceSpan, map.bodySpan].map(span =>
+        physicalSpanForLogicalRange(parsed.sourceMap, logical, span)?.segments);
       expect(thenValue.binderId).not.toBe(elseValue.binderId);
-      expect(thenValue.bodySpan.start).not.toBe(elseValue.bodySpan.start);
-      expect(thenValue.sourceSpan.start).not.toBe(elseValue.sourceSpan.start);
-      expect([slice(thenValue.binderSpan), slice(thenValue.sourceSpan), slice(thenValue.bodySpan)]).toEqual(["item", "src", "item + 1"]);
-      expect([slice(elseValue.binderSpan), slice(elseValue.sourceSpan), slice(elseValue.bodySpan)]).toEqual(["other", "src", "other + 2"]);
+      expect(segments(thenValue)).toEqual(expected(source.indexOf(clause), 1));
+      expect(segments(elseValue)).toEqual(expected(source.lastIndexOf(clause), 2));
       return [thenValue.binderId, elseValue.binderId];
     });
     expect(identities[0]).toEqual(identities[1]);
   });
 
   it.each([
-    { thenBody: "rightOnly + 1", elseBody: "rightOnly + 2", use: "", needle: "rightOnly", expectedCode: "undefined" },
-    { thenBody: "item + 1", elseBody: "rightOnly + 2", use: "const leaked: number = rightOnly", needle: "rightOnly", expectedCode: "undefined" },
-    { thenBody: "item + 1", elseBody: "false", use: "", needle: "false", expectedCode: "scalar-type-mismatch" }
-  ])("#2238 diagnoses inaccessible names or a type error in either branch at its own span", ({thenBody, elseBody, use, needle, expectedCode}) => {
-    const source = [
+    { where: "then reads the else binder", bodies: ["rightOnly + 1", "rightOnly + 2"], line: 4, token: "rightOnly", code: "undefined-binding" },
+    { where: "else reads the then binder", bodies: ["item + 1", "item + 2"], line: 6, token: "item", code: "undefined-binding" },
+    { where: "outside the map", bodies: ["item + 1", "rightOnly + 2"], line: 8, token: "rightOnly", code: "undefined-binding" },
+    { where: "the unselected else body has a type error", bodies: ["item + 1", "false"], line: 6, token: "false", code: "scalar-type-mismatch" }
+  ])("#2238 attributes the error to the physical occurrence: $where", ({ bodies, line, token, code }) => {
+    const lines = [
       "nui 1", "const src: number[] = [1, 2]", "const flag: boolean = true",
       "const mapped: number[] = if (flag) {",
-      "  for item in src { " + thenBody + " }",
+      "  for item in src { " + bodies[0] + " }",
       "} else {",
-      "  for rightOnly in src { " + elseBody + " }",
+      "  for rightOnly in src { " + bodies[1] + " }",
       "}",
-      use
-    ].join("\n");
+      ...(line === 8 ? ["const leaked: number = rightOnly"] : [])
+    ];
+    const source = lines.join("\n");
+    const from = lines.slice(0, line).reduce((offset, row) => offset + row.length + 1, 0) +
+      lines[line]!.lastIndexOf(token);
     const result = compile(source);
     const errors = [...result.diagnostics, ...(result.bindingIssueDiagnostics ?? [])].filter(d => d.severity === "error");
-    const diagnostic = errors.find(d => d.code?.includes(expectedCode));
-    expect(errors).not.toEqual([]);
-    expect(diagnostic).toBeDefined();
-    const fragments = diagnostic?.physicalSpan?.segments.map(range => source.slice(range.from, range.to)).join("");
-    expect(fragments).toContain(needle);
+    // The complete range list must contain only this occurrence, never a legal declaration or use.
+    expect(errors.map(diagnostic => ({
+      code: diagnostic.code,
+      segments: diagnostic.physicalSpan?.segments
+    }))).toEqual([{ code, segments: [{ from, to: from + token.length }] }]);
   });
 
   it("keeps the value-for binder immutable and body-local", () => {
