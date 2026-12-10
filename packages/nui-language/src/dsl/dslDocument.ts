@@ -2875,6 +2875,10 @@ export const compileDslDocument = (
             mappedValues.push(candidate);
             return;
           }
+          if (candidate.kind === "coalesce") {
+            collect(candidate.right);
+            return;
+          }
           if (candidate.kind === "if") {
             collect(candidate.thenValue);
             collect(candidate.elseValue);
@@ -4455,6 +4459,8 @@ export const compileDslDocument = (
         additionalRecordPropertyResolver: ({ statementIndex, node }) => {
           const constructionInput = numericConstructionInputs?.initializerPropertyResolver({ statementIndex, node });
           if (constructionInput) return constructionInput;
+          const iterationResolution = iterationRecordPropertyResolver?.({ statementIndex, node });
+          if (iterationResolution) return iterationResolution;
           const carryResolution = immutableCarryCompilation?.recordPropertyResolver?.({ statementIndex, node });
           if (carryResolution) return carryResolution;
           const selectedRecordLookup = resolveSourceLexicalDeclaration(sourceLexicalNamespace, statementIndex, node.elementName);

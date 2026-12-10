@@ -249,6 +249,70 @@ describe("SAY-480 root collection optional-match carry snapshots through persist
     }
   }, 60_000);
 
+  it.each([
+    { outer: "number", items: "[7, none]", expected: null },
+    { outer: "number", items: "[none, 7]", expected: 7 },
+    { outer: "number?", items: "[7, none]", expected: null },
+    { outer: "number?", items: "[none, 7]", expected: 7 }
+  ])("#2244 isolates optional direct and alias carries from a same-name $outer outer binding ($items)", async ({ outer, items, expected }) => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `const item: ${outer} = 99`,
+      `const Items: number?[] = ${items}`,
+      "for item in Items carry direct: number? = 1 carry viaAlias: number? = 1 {",
+      "  const alias: number? = item",
+      "  next direct = item",
+      "  next viaAlias = alias",
+      "}",
+      "const observed: number = direct ?? -11",
+      "const via: number = viaAlias ?? -11",
+      "const outside: number = item" + (outer === "number?" ? " ?? -11" : ""),
+      "point Probe = coordinate(x: observed, y: via)"
+    ].join("\n"));
+    const doc = fixture.compiled?.doc;
+    if (!doc) throw new Error("missing canonical compiler output");
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const loop = input.elements.find(element => element.type === "forGroup");
+    expect(loop).toMatchObject({ iterationElementType: optionalNumber, iterationElementValueType: optionalNumber });
+    const owner = input.bindingVersions?.forGroupOwners.find(entry => entry.elementId === loop?.id);
+    const binder = owner?.iterationBindingId;
+    const bindings = doc.bindingAnalysis?.catalog.bindings ?? [];
+    const outerId = bindings.find(binding => binding.kind === "typed" && binding.name === "item")?.id;
+    const lexicalBinder = bindings.find(binding => binding.kind === "iteration" && binding.name === "item");
+    const aliasId = bindings.find(binding => binding.kind === "typed" && binding.name === "alias")?.id;
+    expect(binder).toBeDefined();
+    expect(outerId).toBeDefined();
+    expect(aliasId).toBeDefined();
+    expect(lexicalBinder).toMatchObject({ id: binder, declaredType: optionalNumber });
+    expect(binder).not.toBe(outerId);
+    expect(input.bindingVersions?.versions.find(version => version.bindingId === aliasId)?.initializer)
+      .toMatchObject({ kind: "reference", bindingId: binder, type: optionalNumber });
+    const plan = input.bindingVersions?.immutableForGroups?.find(entry => entry.ownerStatementId === owner?.ownerStatementId);
+    expect(plan?.carries).toMatchObject([
+      { nextExpression: { kind: "reference", bindingId: binder, type: optionalNumber } },
+      { nextExpression: { kind: "reference", bindingId: aliasId, type: optionalNumber } }
+    ]);
+
+    const value = expected === null ? { kind: "none" } : { kind: "number", value: expected };
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluateInput(input)
+    ]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      for (const name of ["direct", "viaAlias"]) {
+        expect(scalarFor(fixture, payload, name)).toMatchObject({ status: "ok", type: optionalNumber, value });
+      }
+      expect(scalarFor(fixture, payload, "item")).toMatchObject({ status: "ok", value: { kind: "number", value: 99 } });
+      expect(scalarFor(fixture, payload, "outside")).toMatchObject({ status: "ok", value: { kind: "number", value: 99 } });
+      expect([...evaluated.computedGeometry.values()].find(geometry => geometry.name === "Probe"))
+        .toMatchObject({ kind: "point", x: expected ?? -11, y: expected ?? -11 });
+    }
+  }, 60_000);
+
   it("#2244 resolves an iteration-local alias and preserves a distinct outer binding", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
