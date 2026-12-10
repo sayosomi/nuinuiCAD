@@ -9486,6 +9486,38 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
   }, 30000);
 
+  it.each([
+    ["same name", "5", "2", "0", "value", "value", "", 7],
+    ["renamed inner", "5", "2", "0", "innerValue", "innerValue", "", 7],
+    ["inner none", "5", "none", "0", "value", "value", "", 5],
+    ["outer none", "none", "2", "0", "value", "value / 0", "", 0],
+    ["lazy inner arm reads outer from none", "5", "none", "value", "value", "value / 0", " + value", 109]
+  ] as const)("#2237 preserves %s on persistent Rust stdio and TypeScript", async (
+    _name, outer, inner, innerNone, innerBinder, innerArm, tail, y
+  ) => {
+    const expression = `match outer { none => 0 some value => (match inner { none => ${innerNone} some ${innerBinder} => ${innerArm} }) + value }`;
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const value: number = 99",
+      `const outer: number? = ${outer}`,
+      `const inner: number? = ${inner}`,
+      `const result: number = ${tail ? `(${expression})${tail}` : expression}`,
+      "point Probe = coordinate(x: ::value, y: result)"
+    ].join("\n"));
+    expect(fixture.compiled!.diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const probe = fixture.elements.find(({ name }) => name === "Probe")!;
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 99, y });
+    }
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+  });
+
   it("resolves inline optional match binders in numeric geometry inputs through persistent Rust stdio", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
