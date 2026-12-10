@@ -168,6 +168,7 @@ const register = (displayLanguage = "en", graph?: {
   target: () => VscodeOutputPreviewRevealSourceTargetResult;
 }) => {
   let currentSource = graph?.source ?? source;
+  let revealOffset = resolvedTarget.normalizedSourceOffset;
   const revalidateGraphAuthority = vi.fn(async () => Boolean(graph));
   const document: TestDocument = {
     version: 4,
@@ -214,7 +215,7 @@ const register = (displayLanguage = "en", graph?: {
     exportValidity: { statusFor: () => "unavailable", revalidate: async () => false, forget: () => undefined },
     exportOutput: async () => undefined,
     activeNuiTextEditorForCommand: () => editor,
-    outputPreviewRevealSourceTargetForEditor: () => graph?.target() ?? resolvedTarget,
+    outputPreviewRevealSourceTargetForEditor: () => graph?.target() ?? { ...resolvedTarget, normalizedSourceOffset: revealOffset },
     activeCanvasDocumentForOpenCommand: () => null,
     isOutputPreviewTabActive: () => false,
     displayLanguageFor: () => displayLanguage,
@@ -231,6 +232,7 @@ const register = (displayLanguage = "en", graph?: {
     feature,
     feedback,
     revalidateGraphAuthority,
+    selectRevealOffset: (offset: number) => { revealOffset = offset; },
     incarnationId: null as string | null,
     setSource: (nextSource: string, nextVersion: number) => {
       currentSource = nextSource;
@@ -380,7 +382,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
     state.feature.dispose();
   });
 
-  it("waits for current graph-backed hydration and does not focus after hiding during result revalidation", async () => {
+  it("replaces pending L with M and rechecks visibility during graph dispatch and result proofs", async () => {
     const uri = "file:///tmp/reveal.nui";
     const graphSource = [
       "nui 1", 'import "./probe.nui" as probe',
@@ -447,36 +449,119 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
       state.panel.visible = false;
       state.viewStateListeners.forEach((listener) => listener());
       state.panel.reveal.mockImplementation(() => { state.panel.visible = true; });
+      await reveal(); // L remains pending while the reopened Preview has not ACKed.
       caret = offset;
       await reveal();
+      expect(session.pendingReveal).toMatchObject({ requestId: 3, normalizedSourceOffset: offset });
       expect(revealMessagesFor(state.panel)).toHaveLength(1);
       state.viewStateListeners.forEach((listener) => listener());
       await sendToHost(state, { type: "webviewReady", incarnationId: "second" });
+      expect(revealMessagesFor(state.panel)).toHaveLength(1);
+      // Delay the dispatch proof, not the command's preflight or its later result.
+      let finishDispatch!: (current: boolean) => void;
+      state.revalidateGraphAuthority.mockImplementationOnce(() => new Promise(resolve => { finishDispatch = resolve; }));
+      await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+      expect(finishDispatch).toBeTypeOf("function");
+      expect(revealMessagesFor(state.panel)).toHaveLength(1);
+      state.panel.visible = false;
+      state.viewStateListeners.forEach((listener) => listener());
+      finishDispatch(true);
+      await flush();
+      expect(revealMessagesFor(state.panel)).toHaveLength(1);
+
+      // The same request is still pending. Native visibility alone is not hydration.
+      state.panel.visible = true;
+      state.viewStateListeners.forEach((listener) => listener());
+      await sendToHost(state, { type: "webviewReady", incarnationId: "third" });
       expect(revealMessagesFor(state.panel)).toHaveLength(1);
       await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
       const expectedId = compiled.document!.elements.find((element) => element.name === "M")?.id;
       expect(expectedId).toBeDefined();
       expect(revealMessagesFor(state.panel)).toHaveLength(2);
       expect(revealMessagesFor(state.panel)[1]).toMatchObject({
-        requestId: 2, documentVersion: 4, normalizedSourceOffset: offset,
+        requestId: 3, documentVersion: 4, normalizedSourceOffset: offset,
         graphAuthority: authority, runtimeTarget: { kind: "geometry", runtimeElementIds: [expectedId] }
       });
 
       let finishRevalidation!: (current: boolean) => void;
       state.revalidateGraphAuthority.mockImplementationOnce(() => new Promise(resolve => { finishRevalidation = resolve; }));
       const result = sendToHost(state, {
-        type: "outputPreviewRevealResult", requestId: 2, documentVersion: 4,
+        type: "outputPreviewRevealResult", requestId: 3, documentVersion: 4,
         graphAuthority: authority, status: "resolved", outputKey: "svg:P"
       });
       state.panel.visible = false;
       state.viewStateListeners.forEach((listener) => listener());
       finishRevalidation(true);
       await result;
-      expect(state.panel.reveal).toHaveBeenCalledTimes(1);
+      expect(state.panel.reveal).toHaveBeenCalledTimes(2);
       expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
     } finally {
       state.feature.dispose();
     }
+  });
+
+  it("supersedes the pending hidden Reveal target before fresh ACK and delivers only the newest offset", async () => {
+    const state = register();
+    const reveal = commandFor("nuinuiCAD.revealInOutputPreview");
+    await reveal();
+    await sendToHost(state, { type: "webviewReady", incarnationId: "first" });
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    expect(revealMessagesFor(state.panel).map(message => message.requestId)).toEqual([1]);
+    state.panel.visible = false;
+    state.viewStateListeners.forEach(listener => listener());
+    state.panel.reveal.mockImplementation(() => { state.panel.visible = true; });
+    state.selectRevealOffset(7);
+    await reveal();
+    state.selectRevealOffset(29);
+    await reveal();
+    const session = [...state.sessions.values()][0]!;
+    expect(session.pendingReveal).toMatchObject({ requestId: 3, normalizedSourceOffset: 29 });
+    expect(revealMessagesFor(state.panel).map(message => message.requestId)).toEqual([1]);
+
+    await sendToHost(state, { type: "webviewReady", incarnationId: "second" });
+    expect(revealMessagesFor(state.panel).map(message => message.requestId)).toEqual([1]);
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    expect(revealMessagesFor(state.panel).map(message => message.requestId)).toEqual([1, 3]);
+    expect(revealMessagesFor(state.panel)[1]).toMatchObject({ documentVersion: 4, normalizedSourceOffset: 29 });
+    expect(mocks.createWebviewPanel).toHaveBeenCalledTimes(1);
+    state.feature.dispose();
+  });
+
+  it.each(["edit", "dispose"] as const)("invalidates an undispatched hidden Reveal on %s before ACK", async (change) => {
+    const state = register();
+    const reveal = commandFor("nuinuiCAD.revealInOutputPreview");
+    await reveal();
+    await sendToHost(state, { type: "webviewReady", incarnationId: "first" });
+    await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+    state.panel.visible = false;
+    state.viewStateListeners.forEach(listener => listener());
+    state.panel.reveal.mockImplementation(() => { state.panel.visible = true; });
+    await reveal();
+    const session = [...state.sessions.values()][0]!;
+    const delayedListener = state.messageListeners[0]!;
+    expect(session.pendingReveal).toMatchObject({ requestId: 2, documentVersion: 4 });
+    expect(revealMessagesFor(state.panel).map(message => message.requestId)).toEqual([1]);
+
+    if (change === "edit") {
+      state.setSource(source + "\n// new revision", 5);
+      mocks.documentChangeListeners[0]?.({ document: state.document, contentChanges: [{}] });
+      await sendToHost(state, { type: "webviewReady", incarnationId: "second" });
+      await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 4 });
+      await sendToHost(state, { type: "webviewAuthoritativeDocumentReady", documentVersion: 5 });
+      expect(session.authoritativeDocumentVersion).toBe(5);
+    } else {
+      state.disposeListeners[0]?.();
+      await delayedListener({ type: "webviewAuthoritativeDocumentReady", documentVersion: 4, incarnationId: "first" });
+    }
+    expect(session.pendingReveal).toBeNull();
+    await delayedListener({ type: "outputPreviewRevealResult", requestId: 2, documentVersion: 4,
+      status: "resolved", outputKey: "svg:S" });
+    await flush();
+    expect(revealMessagesFor(state.panel).map(message => message.requestId)).toEqual([1]);
+    expect(state.panel.reveal).toHaveBeenCalledTimes(1);
+    expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+    state.feature.dispose();
   });
 
   it("replaces older warm requests and ignores their late results", async () => {
