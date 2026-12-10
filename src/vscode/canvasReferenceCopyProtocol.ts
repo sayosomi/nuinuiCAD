@@ -37,6 +37,7 @@ export type CanvasReferenceCopyIdentity = {
   hostDocumentUri: string;
   normalizedSource: string;
   runtimeElementId: string;
+  batchSelectionGeneration?: number;
   generated?: CanvasReferenceCopyGeneratedIdentity;
   staleGraph?: VscodeCanvasStaleRustIdentity & {
     evaluationRequestId: number;
@@ -56,7 +57,21 @@ export type CanvasReferenceCopyIdentity = {
   };
 };
 
+/** One command leaf for the ordered body-only clipboard write, never a source reference. */
+export const CANVAS_REFERENCE_COPY_ARRAY_KEY = "canvas-reference-copy:body-array";
+
+export type CanvasReferenceCopyBatchRefusal = "private-module" | "unsupported" | "unproven";
+export type CanvasReferenceCopyBatchMember = {
+  displayName?: string;
+  localUnsupported?: true;
+  identity: CanvasReferenceCopyIdentity;
+  localLeaves?: readonly CanvasReferenceCopyLeaf[];
+  localPrivateModule?: true;
+  graphPrivateTemplateId?: string;
+};
+
 export type CanvasReferenceCopyFromWebview =
+  | { type: "canvasReferenceCopyBatchProof"; requestId: number; generation: number; incarnationId: string; members: readonly CanvasReferenceCopyBatchMember[] }
   | { type: "canvasReferenceCopyProof"; generation: number; incarnationId: string; identity: null }
   | {
       type: "canvasReferenceCopyProof";
@@ -75,7 +90,8 @@ export type CanvasReferenceCopyFromWebview =
   | { type: "canvasReferenceCopyCancel"; requestId: number; generation: number };
 
 export type CanvasReferenceCopyToWebview =
+  | { type: "canvasReferenceCopyCollectBatch"; requestId: number; generation: number; count: number; incarnationId: string }
   | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[]; unverified?: true; privateModule?: true }
-  | { type: "canvasReferenceCopyOpen"; requestId: number; generation: number }
+  | { type: "canvasReferenceCopyOpen"; requestId: number; generation: number; batch?: true }
   | { type: "canvasReferenceCopyConfirm"; requestId: number; generation: number; leafKey: string }
-  | { type: "canvasReferenceCopyFinish"; requestId: number; generation: number };
+  | { type: "canvasReferenceCopyFinish"; requestId: number; generation: number; batchIncarnationId?: string };

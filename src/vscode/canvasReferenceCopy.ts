@@ -1,3 +1,4 @@
+import type { ComputedGeometry } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
@@ -62,3 +63,9 @@ export const canvasReferenceCopyLeavesForCandidate = (
   }
   return [...leaves.values()];
 };
+
+/** Body copy currently uses the existing drawable reference candidate families. */
+export const canvasReferenceCopyBodyGeometrySupported = (geometry: ComputedGeometry): boolean =>
+  geometry.kind === "point" || geometry.kind === "line" || geometry.kind === "arcLine" ||
+  geometry.kind === "bezierCurve" || geometry.kind === "offsetLine" ||
+  geometry.kind === "joinedPath" || geometry.kind === "polyline";

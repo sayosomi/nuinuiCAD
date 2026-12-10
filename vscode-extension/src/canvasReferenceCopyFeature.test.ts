@@ -179,3 +179,89 @@ it("#2053 retains a refusal independently of clipboard availability and retires 
   feature.retire();
   expect(feature.privateRefusalGeneration()).toBeUndefined();
 });
+
+it("copies verified body references once in selection order, never point leaves or presentation text", async () => {
+  const { CANVAS_REFERENCE_COPY_ARRAY_KEY } = await import("../../src/vscode/canvasReferenceCopyProtocol");
+  const { referencePickReferenceKey } = await import("../../src/vscode/referencePickProtocol");
+  const makeLeaf = (reference: { base: string; pointKey?: string }, kind: "point" | "geometry") => ({
+    key: JSON.stringify([referencePickReferenceKey(reference), null]),
+    optionKey: "test", kind, reference,
+    presentation: { kind: "geometry" as const, label: "not a source reference", reference },
+    sourceText: "not clipboard authority"
+  });
+  const currentBatch = vi.fn(() => true);
+  const currentBatchStamp = vi.fn(() => true);
+  const stamp = { generation: 1, count: 2, incarnationId: identity.incarnationId };
+  const batchIdentity = { ...identity, batchSelectionGeneration: 1 };
+  const post = vi.fn<(message: unknown) => Promise<boolean>>().mockResolvedValue(true);
+  const feature = createCanvasReferenceCopyFeature({
+    current: () => false, currentBatch, currentBatchStamp, post, checkGraph: vi.fn(async () => true), availabilityChanged: vi.fn()
+  });
+  const members = [
+    { identity: batchIdentity, leaves: [makeLeaf({ base: "G::Straight", pointKey: "start" }, "point"), makeLeaf({ base: "G::Straight" }, "geometry")] },
+    { identity: { ...batchIdentity, runtimeElementId: "point1" }, leaves: [makeLeaf({ base: "Point" }, "point")] }
+  ];
+  const selected = { requestId: 1, generation: 1, leafKey: CANVAS_REFERENCE_COPY_ARRAY_KEY } as const;
+  await feature.publishBatch(1, 1, members); // Unsolicited proof is not a request.
+  expect(post).not.toHaveBeenCalled();
+  await feature.requestBatch(stamp);
+  expect(post).toHaveBeenCalledExactlyOnceWith({ ...stamp, requestId: 1, type: "canvasReferenceCopyCollectBatch" });
+  await feature.publishBatch(1, 1, members);
+  expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "canvasReferenceCopyOpen", batch: true }));
+  await feature.receive({ ...selected, type: "canvasReferenceCopyLeaf" });
+  expect(write).not.toHaveBeenCalled();
+  const ack = { ...selected, type: "canvasReferenceCopyConfirmed" } as const;
+  await Promise.all([feature.receive(ack), feature.receive(ack)]);
+  expect(write).toHaveBeenCalledExactlyOnceWith("[G::Straight, Point]");
+
+  // A native write error consumes its request too. Only a fresh user
+  // invocation may retry; a delayed duplicate acknowledgement may not.
+  await feature.requestBatch(stamp);
+  await feature.publishBatch(2, 1, members);
+  await feature.receive({ ...selected, requestId: 2, type: "canvasReferenceCopyLeaf" });
+  write.mockRejectedValueOnce(new Error("clipboard unavailable"));
+  const failedAck = { ...ack, requestId: 2 };
+  await expect(feature.receive(failedAck)).rejects.toThrow("clipboard unavailable");
+  await feature.receive(failedAck);
+  expect(write).toHaveBeenCalledTimes(2);
+  await feature.requestBatch(stamp);
+  await feature.publishBatch(3, 1, members);
+  await feature.receive({ ...selected, requestId: 3, type: "canvasReferenceCopyLeaf" });
+  await feature.receive({ ...ack, requestId: 3 });
+  expect(write).toHaveBeenCalledTimes(3);
+});
+
+it("rejects the whole body-array if any member is unproven or selection changes before the write", async () => {
+  const { CANVAS_REFERENCE_COPY_ARRAY_KEY } = await import("../../src/vscode/canvasReferenceCopyProtocol");
+  const post = vi.fn<(message: unknown) => Promise<boolean>>().mockResolvedValue(true);
+  const currentBatch = vi.fn(() => true);
+  const currentBatchStamp = vi.fn(() => true);
+  const stamp = { generation: 1, count: 2, incarnationId: identity.incarnationId };
+  const batchIdentity = { ...identity, batchSelectionGeneration: 1 };
+  const rejectBatch = vi.fn();
+  const feature = createCanvasReferenceCopyFeature({
+    current: () => false, currentBatch, currentBatchStamp, rejectBatch, post,
+    checkGraph: vi.fn(async () => true), availabilityChanged: vi.fn()
+  });
+  const run = async (generation: number) => {
+    await feature.requestBatch({ ...stamp, generation });
+    await feature.publishBatch(generation, generation, [
+      { identity: { ...batchIdentity, generation, batchSelectionGeneration: generation }, leaves: [], refusal: "private-module" },
+      { identity: { ...batchIdentity, generation, batchSelectionGeneration: generation, runtimeElementId: "other" }, leaves: [] }
+    ]);
+  };
+  await run(1);
+  const selected = { requestId: 1, generation: 1, leafKey: CANVAS_REFERENCE_COPY_ARRAY_KEY } as const;
+  await feature.receive({ ...selected, type: "canvasReferenceCopyLeaf" });
+  await feature.receive({ ...selected, type: "canvasReferenceCopyConfirmed" });
+  expect(rejectBatch).toHaveBeenCalledWith([
+    { identity: batchIdentity, reason: "private-module" },
+    { identity: { ...batchIdentity, runtimeElementId: "other" }, reason: "unproven" }
+  ]);
+  await run(2);
+  await feature.receive({ ...selected, generation: 2, requestId: 2, type: "canvasReferenceCopyLeaf" });
+  currentBatch.mockReturnValue(false);
+  await feature.receive({ ...selected, generation: 2, requestId: 2, type: "canvasReferenceCopyConfirmed" });
+  expect(rejectBatch).toHaveBeenCalledTimes(1);
+  expect(write).not.toHaveBeenCalled();
+});

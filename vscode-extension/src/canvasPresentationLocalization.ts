@@ -35,9 +35,16 @@ export const canvasPresentationTranslationCatalog = {
     ja: "nuinuiCAD: コピーする図形を選択してください。"
   },
   "canvas.refusalMultiCopy": {
-    en: "nuinuiCAD: Copy Reference is not available for multiple selected elements.",
-    ja: "nuinuiCAD: 複数選択の参照コピーには未対応です。"
+    en: "nuinuiCAD: No references copied. The current selection could not be verified. Select the elements again and retry.",
+    ja: "nuinuiCAD: 参照はコピーされませんでした。現在の選択を確認できません。図形を選び直して、もう一度お試しください。"
   },
+  "canvas.multiCopyRejected": {
+    en: "nuinuiCAD: No references copied. These selections cannot be copied:",
+    ja: "nuinuiCAD: 参照はコピーされませんでした。以下の選択項目はコピーできません："
+  },
+  "canvas.multiCopyPrivate": { en: "private Module geometry", ja: "非公開のModule内図形" },
+  "canvas.multiCopyUnsupported": { en: "unsupported geometry", ja: "非対応の図形" },
+  "canvas.multiCopyUnproven": { en: "no verified body reference", ja: "本体参照を確認できません" },
   "canvas.refusalPrivateModule": {
     en: "nuinuiCAD: Cannot copy a reference to private Module geometry.",
     ja: "nuinuiCAD: 非公開のModule内図形は参照をコピーできません。"

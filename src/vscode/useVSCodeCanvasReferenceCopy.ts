@@ -4,12 +4,15 @@ import type { ViewportSize } from "../components/canvasViewport";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { isCanonicalReferencePickReference, referencePickReferenceKey } from "./referencePickProtocol";
-import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
+import { CANVAS_REFERENCE_COPY_ARRAY_KEY, type CanvasReferenceCopyFromWebview, type CanvasReferenceCopyIdentity, type CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
 
 export type CanvasReferenceCopyPreparation = {
   identity: Omit<CanvasReferenceCopyIdentity, "generation">;
   localLeaves?: readonly CanvasReferenceCopyLeaf[];
   hiddenLayerIds: ReadonlySet<string>;
+  batch?: readonly CanvasReferenceCopyPreparation[];
+  displayName?: string;
+  localUnsupported?: true;
   generatedVisibilityToken?: object;
   localPrivateModule?: true;
   graphPrivateTemplateId?: string;
@@ -54,9 +57,11 @@ const matchesLocalGeneratedLeaves = (
 
 /** Keeps one exact-generation availability proof apart from the single-use popup request. */
 export const useVSCodeCanvasReferenceCopy = ({
-  preparation, post, isCurrent, popupFits
+  preparation, collectBatch, incarnationId, post, isCurrent, popupFits
 }: {
   preparation: CanvasReferenceCopyPreparation | null;
+  incarnationId: string | null | undefined;
+  collectBatch: (generation: number, count: number, incarnationId: string) => CanvasReferenceCopyPreparation | null;
   post?: (message: CanvasReferenceCopyFromWebview) => void;
   isCurrent: (preparation: CanvasReferenceCopyPreparation) => boolean;
   popupFits: () => boolean;
@@ -64,6 +69,16 @@ export const useVSCodeCanvasReferenceCopy = ({
   const generation = useRef(0);
   const proofRef = useRef<Proof | null>(null);
   const requestRef = useRef<CopyRequest | null>(null);
+  // Request IDs increase within the current Canvas transport. Retirement
+  // clears live state, not the replay fence. A Finish may overtake Collect.
+  const lastBatchRequest = useRef<{ incarnationId: string; id: number } | null>(null);
+  const advanceBatchRequest = useCallback((id: number, targetIncarnationId: string): boolean => {
+    if (!incarnationId || targetIncarnationId !== incarnationId || !Number.isSafeInteger(id) || id < 1) return false;
+    const previous = lastBatchRequest.current;
+    if (previous?.incarnationId === incarnationId && id <= previous.id) return false;
+    lastBatchRequest.current = { incarnationId, id };
+    return true;
+  }, [incarnationId]);
   const [available, setAvailable] = useState<Proof | null>(null);
   const [popup, setPopup] = useState<CopyRequest | null>(null);
   const [refused, setRefused] = useState<Proof | null>(null);
@@ -72,6 +87,7 @@ export const useVSCodeCanvasReferenceCopy = ({
     const request = requestRef.current;
     if (!request) return;
     requestRef.current = null;
+    if (request.proof.batch && proofRef.current === request.proof) proofRef.current = null;
     setPopup(null);
     if (notify) post?.({
       type: "canvasReferenceCopyCancel", requestId: request.id, generation: request.proof.generation
@@ -86,7 +102,7 @@ export const useVSCodeCanvasReferenceCopy = ({
     cancel();
     setAvailable(null);
     setRefused(null);
-    post?.({ type: "canvasReferenceCopyProof", generation: ++generation.current, incarnationId: previous.identity.incarnationId, identity: null });
+    if (!previous.batch) post?.({ type: "canvasReferenceCopyProof", generation: ++generation.current, incarnationId: previous.identity.incarnationId, identity: null });
   }, [cancel, post]);
 
   useLayoutEffect(() => retire, [isCurrent, post, preparation, retire]);
@@ -117,7 +133,7 @@ export const useVSCodeCanvasReferenceCopy = ({
     if (!request || request.chosen) return;
     const proof = proofRef.current;
     if (request.proof !== proof || !isCurrent(proof) || isEditableFocusTarget(document.activeElement)) { cancel(); return; }
-    if (!proof.leaves.some(leaf => leaf.key === leafKey)) return;
+    if (proof.batch ? leafKey !== CANVAS_REFERENCE_COPY_ARRAY_KEY : !proof.leaves.some(leaf => leaf.key === leafKey)) return;
     request.chosen = leafKey;
     post?.({
       type: "canvasReferenceCopyLeaf", requestId: request.id, generation: proof.generation, leafKey
@@ -125,10 +141,44 @@ export const useVSCodeCanvasReferenceCopy = ({
   }, [cancel, isCurrent, post]);
 
   const receive = useCallback((message: CanvasReferenceCopyToWebview): void => {
+    if (message.type === "canvasReferenceCopyCollectBatch") {
+      if (!advanceBatchRequest(message.requestId, message.incarnationId)) return;
+      if (!post || requestRef.current || isEditableFocusTarget(document.activeElement)) {
+        post?.({ type: "canvasReferenceCopyCancel", requestId: message.requestId, generation: message.generation });
+        return;
+      }
+      const prepared = collectBatch(message.generation, message.count, message.incarnationId);
+      if (!prepared?.batch || !isCurrent(prepared)) {
+        post({ type: "canvasReferenceCopyCancel", requestId: message.requestId, generation: message.generation });
+        return;
+      }
+      const proof = { ...prepared, generation: message.generation, leaves: [] };
+      proofRef.current = proof;
+      requestRef.current = { id: message.requestId, proof };
+      post({
+        type: "canvasReferenceCopyBatchProof", requestId: message.requestId, generation: message.generation,
+        incarnationId: message.incarnationId,
+        members: prepared.batch.map(member => ({
+          identity: { ...member.identity, generation: message.generation },
+          localLeaves: member.localLeaves,
+          ...(member.displayName ? { displayName: member.displayName } : {}),
+          ...(member.localUnsupported ? { localUnsupported: true } : {}),
+          ...(member.localPrivateModule ? { localPrivateModule: true } : {}),
+          ...(member.graphPrivateTemplateId ? { graphPrivateTemplateId: member.graphPrivateTemplateId } : {})
+        }))
+      });
+      return;
+    }
     const proof = proofRef.current;
     if (message.type === "canvasReferenceCopyFinish") {
+      if (message.batchIncarnationId !== undefined) {
+        if (message.batchIncarnationId !== incarnationId) return;
+        advanceBatchRequest(message.requestId, message.batchIncarnationId);
+      }
       const request = requestRef.current;
-      if (request?.id === message.requestId && request.proof.generation === message.generation) stop(false);
+      if (request?.id === message.requestId && request.proof.generation === message.generation &&
+          (request.proof.batch ? message.batchIncarnationId === request.proof.identity.incarnationId :
+            message.batchIncarnationId === undefined)) stop(false);
       return;
     }
     const reject = (requestId: number) => post?.({
@@ -139,6 +189,7 @@ export const useVSCodeCanvasReferenceCopy = ({
       return;
     }
     if (message.type === "canvasReferenceCopyProofResult") {
+      if (proof.batch) return;
       if (proof.leaves.length || proof.privateModule) return;
       if (message.privateModule === true && !proof.identity.staleGraph && !message.leaves.length) {
         proof.privateModule = true;
@@ -165,27 +216,34 @@ export const useVSCodeCanvasReferenceCopy = ({
       setRefused(null);
       setAvailable(proof);
     } else if (message.type === "canvasReferenceCopyOpen") {
-      if (isEditableFocusTarget(document.activeElement) || requestRef.current || !proof.leaves.length || (proof.leaves.length > 1 && !popupFits())) {
+      const pending = requestRef.current;
+      if (isEditableFocusTarget(document.activeElement) ||
+          (proof.batch ? !pending || pending.id !== message.requestId || pending.proof !== proof || pending.chosen !== undefined : Boolean(pending)) ||
+          Boolean(message.batch) !== Boolean(proof.batch) ||
+          (!proof.batch && (!proof.leaves.length || (proof.leaves.length > 1 && !popupFits())))) {
         reject(message.requestId);
         return;
       }
-      const request = { proof, id: message.requestId };
+      const request = pending ?? { proof, id: message.requestId };
       requestRef.current = request;
-      if (proof.leaves.length === 1) choose(proof.leaves[0]!.key);
+      if (proof.batch) choose(CANVAS_REFERENCE_COPY_ARRAY_KEY);
+      else if (proof.leaves.length === 1) choose(proof.leaves[0]!.key);
       else setPopup(request);
     } else {
       const request = requestRef.current;
       if (isEditableFocusTarget(document.activeElement) || !request || request.proof !== proof || request.id !== message.requestId ||
-        request.chosen !== message.leafKey || !proof.leaves.some(leaf => leaf.key === message.leafKey)) {
+        request.chosen !== message.leafKey || (proof.batch
+          ? message.leafKey !== CANVAS_REFERENCE_COPY_ARRAY_KEY : !proof.leaves.some(leaf => leaf.key === message.leafKey))) {
         reject(message.requestId);
         return;
       }
       post?.({ ...message, type: "canvasReferenceCopyConfirmed" });
     }
-  }, [choose, isCurrent, popupFits, post, retire, stop]);
+  }, [advanceBatchRequest, choose, collectBatch, incarnationId, isCurrent, popupFits, post, retire, stop]);
   const hasCurrentPrivateRefusal = useCallback((generation: number): boolean => {
     const proof = proofRef.current;
     return Boolean(proof?.privateModule && proof.generation === generation && isCurrent(proof));
   }, [isCurrent]);
-  return { available, popup, refused, hasCurrentPrivateRefusal, receive, choose, cancel, retire };
+  const currentPreparation = useCallback(() => proofRef.current, []);
+  return { available, popup, refused, currentPreparation, hasCurrentPrivateRefusal, receive, choose, cancel, retire };
 };

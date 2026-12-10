@@ -10,3 +10,10 @@ export const writeCanonicalReferenceToClipboard = (
 ): Thenable<void> => vscode.env.clipboard.writeText(
   referencePickSourceForReference(reference) + (property === undefined ? "" : `.${property}`)
 );
+
+/** Ordered, body-only references from a single current selection proof. */
+export const writeCanonicalReferenceArrayToClipboard = (
+  references: readonly CanonicalGeometrySourceReference[]
+): Thenable<void> => vscode.env.clipboard.writeText(
+  `[${references.map(referencePickSourceForReference).join(", ")}]`
+);
