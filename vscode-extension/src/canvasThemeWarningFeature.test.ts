@@ -40,8 +40,8 @@ describe("fixed-color Canvas contrast warnings", () => {
     });
   });
 
-  it("warns only for very low-contrast stroke and fill on light and dark backgrounds", () => {
-    const warningsForBothProperties = (colors: readonly string[], background: string) => {
+  it("#2281 warns only at very low-contrast stroke ranges on light and dark backgrounds", () => {
+    const expectStrokeWarnings = (colors: readonly string[], background: string, warnedIndices: readonly number[]) => {
       const source = [
         "nui 1",
         ...colors.flatMap((color, index) => [
@@ -51,19 +51,21 @@ describe("fixed-color Canvas contrast warnings", () => {
           "}"
         ])
       ].join("\n");
-      return warningsFor(source, background).map(({ range }) => source.slice(range.from, range.to));
+      expect(warningsFor(source, background).map(({ range }) => range)).toEqual(
+        warnedIndices.map((index) => {
+          const from = source.indexOf(colors[index]!, source.indexOf(`style M${index} {`));
+          return { from, to: from + 7 };
+        })
+      );
     };
 
     // Independent sRGB ratios against #f4f4f4:
     // 2.889, 2.424, 2.590 (no warning), then 1.053, 1.100, 1.055 (warning).
-    expect(warningsForBothProperties(
-      ["#42a357", "#23aade", "#999999", "#d0fbb2", "#ffffff", "#eeeeee"], "#f4f4f4"
-    )).toEqual(["#d0fbb2", "#d0fbb2", "#ffffff", "#ffffff", "#eeeeee", "#eeeeee"]);
+    expectStrokeWarnings(["#42a357", "#23aade", "#999999", "#d0fbb2", "#ffffff", "#eeeeee"],
+      "#f4f4f4", [3, 4, 5]);
 
     // Against black: 1.160 (warning), 1.662 and 21 (no warning).
-    expect(warningsForBothProperties(
-      ["#161616", "#333333", "#ffffff"], "#000000"
-    )).toEqual(["#161616", "#161616"]);
+    expectStrokeWarnings(["#161616", "#333333", "#ffffff"], "#000000", [0]);
   });
 
   it.each([
@@ -131,6 +133,30 @@ describe("fixed-color Canvas contrast warnings", () => {
       { code: "style-fixed-color-low-contrast", range: { from, to: from + 7 } }
     ]);
     expect(warningsFor(source.replace("#eeeeee", "#000000"), "#ffffff")).toEqual([]);
+  });
+
+  it("#2281 refreshes warnings, but not swatches, as a const switches between fill and color", () => {
+    const source = [
+      "nui 1",
+      'const PaleFill: string = "#D0FBB2"',
+      "style Swatch {", "  fill: PaleFill,", "}"
+    ].join("\n");
+    const session = createNuiLanguageSession(source);
+    const from = source.indexOf("#D0FBB2");
+    const range = { from, to: from + 7 };
+    const expectedSwatches = [{ hex: "#D0FBB2", range,
+      color: { red: 208 / 255, green: 251 / 255, blue: 178 / 255, alpha: 1 } }];
+    const projected = () => fixedColorContrastWarningsFor({
+      fixedColors: session.fixedColors(), background: "#F4F4F4"
+    });
+    expect(session.sourceColorSwatches()).toEqual(expectedSwatches);
+    expect(projected()).toEqual([]);
+    session.replaceSource(source.replace("fill:", "color:"));
+    expect(session.sourceColorSwatches()).toEqual(expectedSwatches);
+    expect(projected().map(warning => warning.range)).toEqual([range]);
+    session.replaceSource(source);
+    expect(session.sourceColorSwatches()).toEqual(expectedSwatches);
+    expect(projected()).toEqual([]);
   });
 
   it("uses already-resolved fixed colors and fails closed for unparseable backgrounds", () => {

@@ -17,6 +17,45 @@ const query = (source: string, revision = 1) => queryDslFixedColors({
 });
 
 describe("DSL fixed-color query", () => {
+  it("#2281 keeps exact stroke warning ranges and all authored swatches", () => {
+    const hex = "#D0FBB2";
+    const source = [
+      "nui 1",
+      'const Ink: string = "#EEEEEE"',
+      'const FillOnly: string = "#FFFFFF"',
+      'const SharedFillFirst: string = "#F0F0F0"',
+      'const SharedColorFirst: string = "#EFEFEF"',
+      'const Unused: string = "#F2F2F2"',
+      "style Fill {", `  fill: ${hex},`, "}",
+      "style Stroke {", `  color: ${hex},`, "}",
+      "style FillRef {", "  fill: FillOnly,", "}",
+      "style InkRef {", "  color: Ink,", "}",
+      "style SharedFill {", "  fill: SharedFillFirst,", "}",
+      "style SharedStroke {", "  color: SharedFillFirst,", "}",
+      "style SharedStrokeAgain {", "  color: SharedFillFirst,", "}",
+      "style OtherStroke {", "  color: SharedColorFirst,", "}",
+      "style OtherFill {", "  fill: SharedColorFirst,", "}"
+    ].join("\n");
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const input = { source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled } };
+    const expected = (value: string, rgb: readonly [number, number, number], after = "") => {
+      const from = source.indexOf(value, source.indexOf(after));
+      return { hex: value, range: { from, to: from + 7 },
+        color: { red: rgb[0] / 255, green: rgb[1] / 255, blue: rgb[2] / 255, alpha: 1 } };
+    };
+    const ink = expected("#EEEEEE", [238, 238, 238]);
+    const sharedFillFirst = expected("#F0F0F0", [240, 240, 240]);
+    const sharedColorFirst = expected("#EFEFEF", [239, 239, 239]);
+    const stroke = expected(hex, [208, 251, 178], "style Stroke");
+    expect(queryDslSourceColorSwatches(input)).toEqual([
+      ink, expected("#FFFFFF", [255, 255, 255]), sharedFillFirst, sharedColorFirst,
+      expected("#F2F2F2", [242, 242, 242]), expected(hex, [208, 251, 178], "style Fill"), stroke
+    ]);
+    expect(queryDslFixedColors(input)).toEqual([ink, sharedFillFirst, sharedColorFirst, stroke]);
+  });
+
   it("#2254 finds direct string const colors without Style consumers, including nested scopes", () => {
     const source = [
       "nui 1",

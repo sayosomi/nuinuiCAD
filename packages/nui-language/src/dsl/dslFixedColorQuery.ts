@@ -43,8 +43,11 @@ const parseFixedColor = (value: string): DslFixedColor | null => {
   };
 };
 
-const directStyleColors = (source: SourceSnapshot, index: ReturnType<typeof createModifierAuthoringIndex>) =>
-  index.properties.flatMap((property) =>
+const directStyleColors = (
+  source: SourceSnapshot,
+  properties: ReturnType<typeof createModifierAuthoringIndex>["properties"]
+) =>
+  properties.flatMap((property) =>
     property.tokens.flatMap((token) => {
       if (token.kind !== "fixedColor") return [];
       const value = source.normalizedSource.slice(token.range.from, token.range.to);
@@ -53,17 +56,16 @@ const directStyleColors = (source: SourceSnapshot, index: ReturnType<typeof crea
     })
   );
 
-/** Exact-current fixed style colors for contrast warnings. Theme roles remain host-owned. */
+/** Exact-current fixed stroke colors for Canvas contrast warnings. Theme roles remain host-owned. */
 export const queryDslFixedColors = ({ source, semantic }: DslFixedColorQueryInput): readonly DslFixedColorResult[] => {
   if (!semantic?.compiled || !semanticIsExact(source, semantic)) return [];
   const compiled = semantic.compiled;
-  const index = createModifierAuthoringIndex(compiled);
-  const literals = directStyleColors(source, index);
+  const strokeProperties = createModifierAuthoringIndex(compiled).properties.filter(({ key }) => key === "color");
+  const literals = directStyleColors(source, strokeProperties);
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return literals;
   const referenced = new Map<number, DslFixedColorResult>();
-  for (const property of index.properties) {
-    if (property.key !== "color" && property.key !== "fill") continue;
+  for (const property of strokeProperties) {
     const use = compiled.statements[property.statementIndex];
     const ownerIndex = use?.enclosing?.statementIndex;
     if (use?.kind !== "modifierProperty" || ownerIndex === undefined) continue;
@@ -99,7 +101,7 @@ export const queryDslSourceColorSwatches = ({ source, semantic }: DslFixedColorQ
   if (!compiled || !semanticIsExact(source, semantic) || compiled.majorVersion !== 1 ||
       compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
       compiled.spans.sourceMap.source !== source.normalizedSource) return [];
-  const swatches = directStyleColors(source, createModifierAuthoringIndex(compiled));
+  const swatches = directStyleColors(source, createModifierAuthoringIndex(compiled).properties);
   for (const statement of compiled.statements) {
     if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
         statement.valueType?.kind !== "string") continue;
