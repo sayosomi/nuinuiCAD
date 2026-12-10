@@ -441,6 +441,36 @@ point Literal = coordinate(x: ${outer}, y: ${outer})
     }
   }, 30000);
 
+  it("#1678 retains an enclosing match binder across local argument lowering", async () => {
+    for (const [optional, x, y, field] of [
+      ["20", 20, 20, ".width"],
+      ["45", 45, 45, ".width"],
+      ["none", 0, 0, ".width"],
+      ["20", 20, 65, "match Inner { none => .width some Input => .width + Input }"]
+    ] as const) {
+      const fixture = fixtureFromSource(`nui 1
+record Dimensions(width: number, height: number)
+const Optional: number? = ${optional}
+const Inner: number? = 45
+const Size: Dimensions = match Optional { none => Dimensions(width: 0, height: 0) some Input => Dimensions(width: Input, height: ${field}) }
+const ControlHeight: number = match Optional { none => 0 some Value => Value${y !== x ? " + 45" : ""} }
+point Probe = coordinate(x: Size.width, y: Size.height)
+point Control = coordinate(x: ${x}, y: ControlHeight)
+`);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        expect(result.errors).toEqual([]);
+        for (const name of ["Probe", "Control"]) {
+          const point = fixture.elements.find(element => element.name === name)!;
+          expect(result.computedGeometry.get(point.id)).toMatchObject({ x, y });
+        }
+      }
+    }
+  }, 30000);
+
   it("#1705 gives the formal Rust oracle for three Bezier handle positions", async () => {
     const samples = [
       [25, 0, "100"], [35, 10, "100.569"], [45, 20, "102.067"], [55, 30, "104.383"]

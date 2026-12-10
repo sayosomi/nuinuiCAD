@@ -644,3 +644,19 @@ point Probe = coordinate(x: Size.width, y: Size.height)`);
     expect(createNuiLanguageSession(partial).completion(from)?.candidates.map(candidate => candidate.label)).toEqual([label]);
   });
 });
+
+describe("#1678 enclosing record match binder", () => {
+  it.each([["20", 20], ["45", 45], ["none", 0]])("preserves the earlier operand's actual enclosing binder for %s", (optional, expected) => {
+    const result = compile(`record Dimensions(width: number, height: number)
+const Optional: number? = ${optional}
+const Size: Dimensions = match Optional { none => Dimensions(width: 0, height: 0) some Input => Dimensions(width: Input, height: .width) }
+point Probe = coordinate(x: Size.width, y: Size.height)`);
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
+    if (result.status === "fatal") return;
+    const evaluated = evaluateElements(result.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: result.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluated.errors).toEqual([]);
+    expect([...evaluated.computedGeometry.values()].filter(value => value.kind === "point").at(-1)).toMatchObject({ x: expected, y: expected });
+  });
+});
