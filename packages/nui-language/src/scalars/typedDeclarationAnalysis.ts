@@ -1228,9 +1228,10 @@ export const analyzeTypedDeclarations = ({
   for (const binding of catalog.bindings) {
     if (!isScalarTypedBinding(binding) || !analyzesInitializer(binding.id, binding.resolutionMode)) continue;
     const isDefinitionDefault = recordDefaultBindingIds.has(binding.id);
-    if (unavailableProgramBindings.has(binding.id) && !isDefinitionDefault) continue;
+    const isValueForBody = binding.initializerLocalBinder === "valueFor";
+    if (unavailableProgramBindings.has(binding.id) && !isDefinitionDefault && !isValueForBody) continue;
     const references: InitializerReference[] = isDefinitionDefault ? []
-      : computedValidationBindingIds.has(binding.id) ? computedValidationReferences : initializerReferences;
+      : computedValidationBindingIds.has(binding.id) || isValueForBody ? computedValidationReferences : initializerReferences;
     if (isDefinitionDefault) defaultReferencesByBindingId.set(binding.id, references);
     const parsed = parsedByBindingId.get(binding.id);
     if (!parsed) continue;
@@ -1269,6 +1270,9 @@ export const analyzeTypedDeclarations = ({
       const entry = normalStart <= extraStart ? normalEntry! : extraEntry!;
       if (normalStart <= extraStart) normalIndex += 1;
       else extraIndex += 1;
+      // A value-for binder/body is not a scalar declaration or a cycle
+      // vertex, but unresolved references still need their authored diagnostic.
+      if (isValueForBody && entry.resolution.kind === "resolved") continue;
       references.push({
         fromBindingId: binding.id,
         occurrenceIndex,
@@ -1293,8 +1297,8 @@ export const analyzeTypedDeclarations = ({
   if (computedValidationReferences.length > 0) {
     const validation = analyzeBindings({ catalog, initializerReferences: computedValidationReferences });
     for (const issue of validation.issues) {
-      if (!computedValidationBindingIds.has(issue.bindingId)) continue;
       const binding = catalog.bindingsById.get(issue.bindingId);
+      if (!computedValidationBindingIds.has(issue.bindingId) && binding?.initializerLocalBinder !== "valueFor") continue;
       const statement = binding && diagnosticStatementFor(binding);
       if (!statement) continue;
       const formatted = formatBindingIssue(validation, issue);

@@ -57,6 +57,8 @@ export type BindingSeed = {
   declarationVersionId?: string;
   /** Synthetic bindings can remain in the combined graph without entering source lookup. */
   resolutionMode?: BindingResolutionMode;
+  /** Only the synthetic value-for body may resolve its own bare binder. */
+  initializerLocalBinder?: "valueFor";
   /** Source-owned synthetic bindings opt into statement-lane ordering; runtime/materialized bindings stay appended. */
   catalogOrder?: BindingCatalogOrder;
 };
@@ -77,6 +79,8 @@ export type Binding = {
   declarationVersionId?: string;
   /** Source-name candidates are explicitly separated from pre-resolved edges. */
   resolutionMode?: BindingResolutionMode;
+  /** Retained on the catalog owner; never exposed as a source-name candidate. */
+  initializerLocalBinder?: "valueFor";
   /** Retained so a combined catalog can preserve a source-owned synthetic binding's ordering contract. */
   catalogOrder?: BindingCatalogOrder;
 };
