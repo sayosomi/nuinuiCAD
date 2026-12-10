@@ -2446,6 +2446,33 @@ describe("Canvas drag frame continuity", () => {
     return drawingContext;
   };
 
+  it("records an actual production pointerdown rejection without admitting a drag", () => {
+    useRealCanvas();
+    const source = "nui 1";
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const { compiledDocumentRevision } = useCadDocumentStore.getState();
+    const evaluation = emptyEvaluationResult([]);
+    const observations: Array<{ stage: string; condition?: string; pointerId: number }> = [];
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    render(<VSCodeDrawingCanvas
+      evaluation={evaluation}
+      evaluationState={makeEvaluationState(evaluation, compiledDocumentRevision, { status: "ready" })}
+      canvasFocusRef={canvasFocusRef}
+      postCanonicalSourceText={vi.fn()}
+      currentReferencePickAuthorityFor={() => null}
+      onNativeReleasePointerObservation={observation => observations.push(observation)}
+    />);
+    const viewport = preparePointerCapture(canvasFocusRef.current!);
+    fireEvent.pointerDown(viewport, { button: 2, buttons: 0, clientX: 40, clientY: 30, pointerId: 31 });
+    expect(observations).toContainEqual(expect.objectContaining({
+      stage: "handler-reached", pointerId: 31
+    }));
+    expect(observations).toContainEqual(expect.objectContaining({
+      stage: "rejected", condition: "unsupported-pointer-button", pointerId: 31
+    }));
+    expect(observations.some(observation => observation.stage === "admitted" && observation.pointerId === 31)).toBe(false);
+  });
+
   it.each(["point", "handle"] as const)("draws successive %s positions before evaluation settles", async (dragType) => {
     const drawing = useRealCanvas();
     const source = dragSource;
@@ -2461,6 +2488,9 @@ describe("Canvas drag frame continuity", () => {
     }) };
     vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
     const postCanonicalSourceText = vi.fn();
+    const pointerObservations: Array<{
+      stage: string; pointerId: number; dragKind?: string; targetElementId?: string; movementPx?: number
+    }> = [];
     const canvasFocusRef = createRef<HTMLDivElement>();
     render(<VSCodeDrawingCanvas
       evaluation={evaluation}
@@ -2470,6 +2500,7 @@ describe("Canvas drag frame continuity", () => {
       currentReferencePickAuthorityFor={() => null}
       documentVersion={9}
       canvasUpdateProgress={{ documentVersion: 9, generation: 4 }}
+      onNativeReleasePointerObservation={observation => pointerObservations.push(observation)}
       onProductionDrawCompleted={({ isProjectedDraw }) => drawEvents.push(isProjectedDraw ? "projected" : "current")}
     />);
     expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -2499,12 +2530,30 @@ describe("Canvas drag frame continuity", () => {
     }
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: startX, clientY: 200, pointerId: 1 });
     expect(viewport).toHaveClass(dragType === "point" ? "is-point-dragging" : "is-bezier-handle-dragging");
+    const draggedElementId = dragType === "point"
+      ? elements.find((element) => element.name === "A")!.id
+      : curve.id;
+    expect(pointerObservations).toContainEqual(expect.objectContaining({
+      stage: "handler-reached", pointerId: 1
+    }));
+    expect(pointerObservations).toContainEqual(expect.objectContaining({
+      stage: "admitted", pointerId: 1, dragKind: dragType === "point" ? "point" : "bezier-handle",
+      targetElementId: draggedElementId
+    }));
     const positions = [10, 20].map((dx) => {
       drawing.arc.mockClear();
       drawing.moveTo.mockClear();
       drawing.lineTo.mockClear();
       drawing.bezierCurveTo.mockClear();
       fireEvent.pointerMove(viewport, { buttons: 1, clientX: startX + dx, clientY: 190, pointerId: 1 });
+      expect(pointerObservations).toContainEqual(expect.objectContaining({
+        stage: "matching-pointermove", pointerId: 1, dragKind: dragType === "point" ? "point" : "bezier-handle",
+        targetElementId: draggedElementId
+      }));
+      if (dragType === "point") {
+        expect(pointerObservations.some(observation => observation.stage === "threshold-reached" && observation.pointerId === 1 &&
+          observation.movementPx !== undefined && observation.movementPx >= 4)).toBe(true);
+      }
       return {
         target: (dragType === "point" ? drawing.arc : drawing.bezierCurveTo).mock.calls
           .some(([x, y]) => Math.abs(x - startX - dx) < 0.001 && Math.abs(y - 190) < 0.001),
@@ -2528,6 +2577,14 @@ describe("Canvas drag frame continuity", () => {
       .some(([x, y]) => x === startX + 20 && y === 200)).toBe(true);
     expectAcksToFollowCurrentDraws();
     fireEvent.pointerUp(viewport, { buttons: 0, clientX: startX + 20, clientY: 190, pointerId: 1, shiftKey: true });
+    expect(pointerObservations).toContainEqual(expect.objectContaining({
+      stage: "matching-pointerup", pointerId: 1, dragKind: dragType === "point" ? "point" : "bezier-handle",
+      targetElementId: draggedElementId
+    }));
+    expect(pointerObservations).toContainEqual(expect.objectContaining({
+      stage: "release-mutation-attempted", eventType: "pointerup", pointerId: 1,
+      dragKind: dragType === "point" ? "point" : "bezier-handle", targetElementId: draggedElementId
+    }));
     expect(postCanonicalSourceText).toHaveBeenCalledTimes(1);
     const committed = evaluateElements(useCadDocumentStore.getState().elements);
     const target = committed.computedGeometry.get(dragType === "point"

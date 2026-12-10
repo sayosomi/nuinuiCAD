@@ -12,6 +12,58 @@ const source = (candidate: string) => nativeReleaseSourceChangeIsIsolated(origin
 const evaluation = emptyEvaluationResult([]);
 
 describe("native release capture Webview boundary", () => {
+  it("retains the existing takeReleaseCommit rejection condition in the trial snapshot", () => {
+    const capture = new NativeCanvasReleaseWebview("capture-1", () => 1, true);
+    const target = { identity: "target-1", tagName: "DIV", id: "canvas" };
+    capture.beginTrial({
+      scenario: "coordinate", phase: "measured", trial: 1, pointerId: 10_001,
+      target, start: { x: 10, y: 20 }, end: { x: 18, y: 27 }, initialDocument: before, elementId: "point"
+    });
+    const trace = capture.arm({ document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source });
+    const rejected = capture.takeReleaseCommit({ document: before, elementId: "other", operationId: -12, source: next });
+    expect(rejected).toBeNull();
+    expect(trace.failure).toBeNull();
+    capture.recordTerminalFailure("No matching Source/ACK/graph/Rust/frame before timeout");
+    capture.close(trace);
+    expect(capture.diagnosticSnapshot()).toMatchObject({
+      identity: { runId: "capture-1", scenario: "coordinate", phase: "measured", trial: 1,
+        pointerId: 10_001, target, operationId: -12 },
+      pipeline: {
+        commitPost: { status: "rejected", condition: "element-id-mismatch" },
+        nativeSource: { status: "not-observed" },
+        terminalFailure: "No matching Source/ACK/graph/Rust/frame before timeout"
+      }
+    });
+  });
+
+  it("excludes pointer and pipeline events that cannot correlate to the active trial", () => {
+    const capture = new NativeCanvasReleaseWebview("capture-1", () => 1, true);
+    const target = { identity: "target-1", tagName: "DIV", id: "canvas" };
+    capture.beginTrial({
+      scenario: "coordinate", phase: "measured", trial: 1, pointerId: 10_001,
+      target, start: { x: 10, y: 20 }, end: { x: 18, y: 27 }, initialDocument: before, elementId: "point"
+    });
+    capture.observePointerDispatch({
+      type: "pointerdown", pointerId: 99, target, clientX: 10, clientY: 20, buttons: 1,
+      dispatchReturned: true, defaultPrevented: false
+    });
+    capture.observeCanvasPointer({ stage: "handler-reached", eventType: "pointerdown", pointerId: 99 });
+    const trace = capture.arm({ document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source });
+    capture.observeSource({ ...after, rootUri: "file:///unrelated.nui" }, next);
+    capture.observeAck(-99, 8, false);
+    capture.observeGraph({ ...after, rootUri: "file:///unrelated.nui" }, next);
+    capture.observeRustReady({ ...after, rootUri: "file:///unrelated.nui" });
+    capture.close(trace);
+
+    const snapshot = capture.diagnosticSnapshot();
+    expect(snapshot?.pointerDispatches).toEqual([]);
+    expect(snapshot?.canvasObservations).toEqual([]);
+    expect(snapshot?.pipeline.nativeSource.status).toBe("not-observed");
+    expect(snapshot?.pipeline.hostAcknowledgement.status).toBe("not-observed");
+    expect(snapshot?.pipeline.graph.status).toBe("not-observed");
+    expect(snapshot?.pipeline.rustResult.status).toBe("not-observed");
+  });
+
   it("admits only one expected target and mutation at the armed root and version", () => {
     const capture = new NativeCanvasReleaseWebview("capture-1", () => 1);
     const trace = capture.arm({ document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source });
