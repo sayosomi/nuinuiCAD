@@ -142,10 +142,16 @@ const readCargo = (directory, run) => {
     const canonical = value => value
       .replaceAll(run.workspace + "/", "<workspace>/")
       .replaceAll(run.temp ? run.temp + "/" : "\u0000", "<runner-temp>/");
-    return {
-      worker: worker !== "none" || pool !== "none",
-      call: JSON.stringify([canonical(target), canonical(args)])
-    };
+    const isWorker = worker !== "none" || pool !== "none";
+    const command = canonical(args);
+    // The existing #1535 suite allocates one fresh Cargo target with mkdtemp.
+    // Normalize only that invocation's nonce, not other targets, commands or counts.
+    const targetIdentity = isWorker && run.runner?.os === "Linux" &&
+      /^\/tmp\/nuinuicad-issue1535-rust-[a-zA-Z0-9]{6}$/.test(target) &&
+      command === "build --quiet --message-format=json-render-diagnostics --manifest-path <workspace>/rust-evaluator/Cargo.toml --bin evaluation_stdio "
+      ? "/tmp/nuinuicad-issue1535-rust-<mkdtemp>"
+      : canonical(target);
+    return { worker: isWorker, call: JSON.stringify([targetIdentity, command]) };
   });
   return calls;
 };

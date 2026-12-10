@@ -108,3 +108,35 @@ test("fails closed on missing or malformed on-disk evidence and normalizes runne
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("ignores only the #1535 worker build nonce without conflating other invocations", () => {
+  const directory = mkdtempSync(join(tmpdir(), "nui-proof-cargo-"));
+  try {
+    const [base, first, second, third] = fixture();
+    const save = (name, input) => writeFileSync(join(directory, name), input);
+    save("run.json", JSON.stringify(base.run));
+    save("results.json", JSON.stringify(base.result));
+    save("run.xml", "<testsuites/>");
+    const build = "build --quiet --message-format=json-render-diagnostics --manifest-path /work/tree/rust-evaluator/Cargo.toml --bin evaluation_stdio ";
+    const path = suffix => "/tmp/nuinuicad-issue1535-rust-" + suffix;
+    const row = (target, command = build, worker = "0") => [worker, "none", target, command].join("\t") + "\n";
+    const read = rows => {
+      save("cargo.tsv", rows);
+      return readProof(directory).cargo;
+    };
+    const reference = read(row(path("8iQ6Rh")));
+    const candidate = read(row(path("UgyKM0")));
+    assert.deepEqual(candidate, reference);
+    assert.notDeepEqual(read(row("/tmp/other-UgyKM0")), reference);
+    assert.notDeepEqual(read(row(path("UgyKM0"), build + "--release ")), reference);
+    assert.notDeepEqual(read(row(path("UgyKM0"), build, "none")), reference);
+    base.cargo = reference;
+    first.cargo = second.cargo = [];
+    third.cargo = candidate;
+    assert.doesNotThrow(() => compareProofs([base, first, second, third], expected));
+    third.cargo = read(row(path("UgyKM0")) + row(path("VgyKM0")));
+    assert.throws(() => compareProofs([base, first, second, third], expected), /new or increased/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
