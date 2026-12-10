@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { emptyDocument, resolveBindingReferenceForTests } from "@nuinuicad/nui-language";
-import { resolveReferencesAtSites, visibleBindingsAt } from "../../packages/nui-language/src/scalars/bindingResolution";
+import { emptyDocument, resolveBindingReferenceForTests, resolveReferencesAtSites, visibleBindingsAt } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "./forGroupMutationControl";
