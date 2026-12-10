@@ -187,10 +187,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
-  rust_parity:
-    name: Rust + parity
+  rust:
+    name: Rust
     needs: classification
-    if: ${{ needs.classification.result == 'success' && (needs.classification.outputs.rust == 'true' || needs.classification.outputs.parity == 'true' || needs.classification.outputs.full_node == 'true') }}
+    if: ${{ needs.classification.result == 'success' && needs.classification.outputs.rust == 'true' }}
     runs-on: ubuntu-24.04
 
     steps:
@@ -203,46 +203,58 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        if: ${{ needs.classification.outputs.rust == 'true' }}
         uses: taiki-e/install-action@4765db214858792ed289a2b5e543daf93d682a48 # nextest
 
       - name: Check evaluator Rust formatting
-        if: ${{ needs.classification.outputs.rust == 'true' }}
         run: cargo fmt --manifest-path rust-evaluator/Cargo.toml --check
 
       - name: Check evaluator crate
-        if: ${{ needs.classification.outputs.rust == 'true' }}
         run: cargo check --manifest-path rust-evaluator/Cargo.toml
 
       - name: Test evaluator crate
-        if: ${{ needs.classification.outputs.rust == 'true' }}
         run: node scripts/ci/runNextestWithJunit.mjs rust-evaluator.xml --manifest-path rust-evaluator/Cargo.toml
 
       - name: Test evaluator documentation
-        if: ${{ needs.classification.outputs.rust == 'true' }}
         run: cargo test --locked --manifest-path rust-evaluator/Cargo.toml --doc
 
       - name: Clippy evaluator crate
-        if: ${{ needs.classification.outputs.rust == 'true' }}
         run: cargo clippy --manifest-path rust-evaluator/Cargo.toml --all-targets -- -D warnings
 
+      - name: Upload structured test results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuinuicad-ci-test-results-rust-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rust-evaluator.xml
+          if-no-files-found: ignore
+          retention-days: 1
+
+  full:
+    name: Full Node
+    needs: classification
+    if: ${{ needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: rustfmt, clippy
+
       - name: Setup Node
-        if: ${{ needs.classification.outputs.parity == 'true' || needs.classification.outputs.full_node == 'true' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: npm
 
       - name: Install Node dependencies
-        if: ${{ needs.classification.outputs.parity == 'true' || needs.classification.outputs.full_node == 'true' }}
         run: npm ci
 
-      - name: Check English DSL reference for Rust parity changes
-        if: ${{ needs.classification.outputs.rust == 'true' && needs.classification.outputs.parity == 'true' && needs.classification.outputs.node != 'true' }}
-        run: npm run docs:dsl:check
-
       - name: Prebuild Rust evaluation test binaries
-        if: ${{ needs.classification.outputs.full_node == 'true' || needs.classification.outputs.parity == 'true' }}
         env:
           BUILD_PARITY: ${{ needs.classification.outputs.parity }}
         run: |
@@ -253,17 +265,84 @@ jobs:
           cargo build --quiet --manifest-path rust-evaluator/Cargo.toml "${targets[@]}"
 
       - name: Full Node tests
-        if: ${{ needs.classification.outputs.full_node == 'true' }}
         env:
           VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/full-node.xml
         run: npm test
 
+      - name: Upload structured test results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuinuicad-ci-test-results-full-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/full-node.xml
+          if-no-files-found: ignore
+          retention-days: 1
+
+  lifecycle:
+    name: Lifecycle
+    needs: classification
+    if: ${{ needs.classification.result == 'success' && needs.classification.outputs.full_node == 'true' }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
       - name: Lifecycle stress tests
-        if: ${{ needs.classification.outputs.full_node == 'true' }}
         run: npm run test:stress:lifecycle
 
+      - name: Upload structured test results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuinuicad-ci-test-results-lifecycle-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lifecycle-stress-*.xml
+          if-no-files-found: ignore
+          retention-days: 1
+
+  parity:
+    name: Parity
+    needs: classification
+    if: ${{ needs.classification.result == 'success' && needs.classification.outputs.parity == 'true' }}
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Check English DSL reference for Rust parity changes
+        if: ${{ needs.classification.outputs.rust == 'true' && needs.classification.outputs.parity == 'true' && needs.classification.outputs.node != 'true' }}
+        run: npm run docs:dsl:check
+
+      - name: Prebuild Rust evaluation test binaries
+        run: cargo build --quiet --manifest-path rust-evaluator/Cargo.toml --example evaluate_fixture --bin evaluation_stdio
+
       - name: TypeScript/Rust parity
-        if: ${{ needs.classification.outputs.parity == 'true' }}
         env:
           VITEST_JUNIT_OUTPUT_FILE: ${{ runner.temp }}/parity.xml
         run: npm run test:parity
@@ -273,12 +352,8 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nuinuicad-ci-test-results-rust-parity-attempt-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/rust-evaluator.xml
-            ${{ runner.temp }}/full-node.xml
-            ${{ runner.temp }}/lifecycle-stress-*.xml
-            ${{ runner.temp }}/parity.xml
+          name: nuinuicad-ci-test-results-parity-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parity.xml
           if-no-files-found: ignore
           retention-days: 1
 
@@ -288,7 +363,10 @@ jobs:
     needs:
       - classification
       - node
-      - rust_parity
+      - rust
+      - full
+      - lifecycle
+      - parity
     runs-on: ubuntu-24.04
 
     steps:
@@ -303,7 +381,10 @@ jobs:
           CLASSIFICATION_WORKFLOW: ${{ needs.classification.outputs.workflow }}
           CLASSIFICATION_UNKNOWN: ${{ needs.classification.outputs.unknown }}
           NODE_RESULT: ${{ needs.node.result }}
-          RUST_PARITY_RESULT: ${{ needs.rust_parity.result }}
+          RUST_RESULT: ${{ needs.rust.result }}
+          FULL_RESULT: ${{ needs.full.result }}
+          LIFECYCLE_RESULT: ${{ needs.lifecycle.result }}
+          PARITY_RESULT: ${{ needs.parity.result }}
         run: |
           set -euo pipefail
 
@@ -326,25 +407,19 @@ jobs:
             fi
           done
 
-          if [[ "$CLASSIFICATION_NODE" == "true" ]]; then
-            if [[ "$NODE_RESULT" != "success" ]]; then
-              echo "Required Node job did not succeed: $NODE_RESULT"
+          check_lane() {
+            local lane="$1" required="$2" result="$3"
+            if [[ "$required" == "true" && "$result" != "success" ]]; then
+              echo "Required $lane job did not succeed: '$result'"
+              exit 1
+            elif [[ "$required" == "false" && "$result" != "success" && "$result" != "skipped" ]]; then
+              echo "Optional $lane job did not succeed: '$result'"
               exit 1
             fi
-          elif [[ "$NODE_RESULT" != "success" && "$NODE_RESULT" != "skipped" ]]; then
-            echo "Optional Node job did not succeed: $NODE_RESULT"
-            exit 1
-          fi
+          }
 
-          if [[ "$CLASSIFICATION_RUST" == "true" ||
-                "$CLASSIFICATION_PARITY" == "true" ||
-                "$CLASSIFICATION_FULL_NODE" == "true" ]]; then
-            if [[ "$RUST_PARITY_RESULT" != "success" ]]; then
-              echo "Required Rust/parity job did not succeed: $RUST_PARITY_RESULT"
-              exit 1
-            fi
-          elif [[ "$RUST_PARITY_RESULT" != "success" &&
-                  "$RUST_PARITY_RESULT" != "skipped" ]]; then
-            echo "Optional Rust/parity job did not succeed: $RUST_PARITY_RESULT"
-            exit 1
-          fi
+          check_lane Node "$CLASSIFICATION_NODE" "$NODE_RESULT"
+          check_lane Rust "$CLASSIFICATION_RUST" "$RUST_RESULT"
+          check_lane "Full Node" "$CLASSIFICATION_FULL_NODE" "$FULL_RESULT"
+          check_lane Lifecycle "$CLASSIFICATION_FULL_NODE" "$LIFECYCLE_RESULT"
+          check_lane Parity "$CLASSIFICATION_PARITY" "$PARITY_RESULT"
