@@ -4,7 +4,7 @@ import {
   createNuiLanguageSession,
   dslCompletionInsertionTextFor,
   parseDslSnapshot,
-  parseDslSourceReference,
+  parseDslAuthoredConstructionInputReference,
   queryDslCompletion,
   queryDslDefinition,
   queryDslReferences,
@@ -371,13 +371,11 @@ describe("numeric construction-input source navigation", () => {
 
 describe("SAY-357 construction-input references", () => {
   it("parses input as a member after an optional generated occurrence", () => {
-    expect(parseDslSourceReference("B[0].input.from")).toMatchObject({
-      kind: "valid",
-      reference: {
-        pathText: "B",
-        occurrenceIndex: "0",
-        property: "input.from"
-      }
+    expect(parseDslAuthoredConstructionInputReference("B[0]#input#from")).toMatchObject({
+      pathText: "B",
+      occurrenceIndex: "0",
+      property: "input.from",
+      postfix: [{ kind: "index" }, { kind: "geometry", name: "input" }, { kind: "geometry", name: "from" }]
     });
   });
 
@@ -386,9 +384,9 @@ describe("SAY-357 construction-input references", () => {
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = offset(from: A, dx: 1, dy: 0)",
-      "point C = offset(from: B.input.from, dx: 2, dy: 0)"
+      "point C = offset(from: B#input#from, dx: 2, dy: 0)"
     ].join("\n");
-    const compiled = compile(source);
+    const compiled = compileAuthored(source);
     const target = targetFor(compiled, "C", "fromPoint");
 
     expect(errorCodes(compiled)).toEqual([]);
@@ -397,9 +395,9 @@ describe("SAY-357 construction-input references", () => {
       elementId: elementByName(compiled, "A").id,
       geometryType: "point",
       stagePath: ["final"],
-      sourceText: "B.input.from"
+      sourceText: "B#input#from"
     });
-    expect(serializeDocumentToDsl(compiled.document!, 1)).toContain("from: B.input.from");
+    expect(serializeDocumentToDsl(compiled.document!, 1)).toContain("from: B#input#from");
   });
 
   it("keeps strict line and broad path input interfaces distinct", () => {
@@ -408,31 +406,31 @@ describe("SAY-357 construction-input references", () => {
       "line L = segment(start: (0, 0), end: (10, 0))",
       "line B = from(source: L)",
       "path P = from(source: L)",
-      "line C = from(source: B.input.source)",
-      "path Q = from(source: P.input.source)"
+      "line C = from(source: B#input#source)",
+      "path Q = from(source: P#input#source)"
     ].join("\n");
-    const compiled = compile(source);
+    const compiled = compileAuthored(source);
 
     expect(errorCodes(compiled)).toEqual([]);
     expect(targetFor(compiled, "C", "source")).toMatchObject({
       kind: "drawable",
       elementId: elementByName(compiled, "L").id,
       geometryType: "line",
-      sourceText: "B.input.source"
+      sourceText: "B#input#source"
     });
     expect(targetFor(compiled, "Q", "source")).toMatchObject({
       kind: "drawable",
       elementId: elementByName(compiled, "L").id,
       geometryType: "path",
-      sourceText: "P.input.source"
+      sourceText: "P#input#source"
     });
   });
 
   it("rejects incomplete, unknown, scalar, and invalid input dependencies with focused diagnostics", () => {
     const cases = [
-      ["A.input", "module-incomplete-construction-input"],
-      ["A.input.nope", "module-unknown-construction-input"],
-      ["A.input.x", "module-unsupported-construction-input"]
+      ["A#input", "module-incomplete-construction-input"],
+      ["A#input#nope", "module-unknown-construction-input"],
+      ["A#input#x", "module-unsupported-construction-input"]
     ] as const;
     for (const [reference, code] of cases) {
       const source = [
@@ -440,19 +438,19 @@ describe("SAY-357 construction-input references", () => {
         "point A = coordinate(x: 0, y: 0)",
         `point C = offset(from: ${reference}, dx: 1, dy: 0)`
       ].join("\n");
-      const compiled = compile(source);
+      const compiled = compileAuthored(source);
       const diagnostic = compiled.diagnostics.find((candidate) => candidate.code === code);
       expect(diagnostic, `${reference} should report ${code}`).toBeDefined();
-      const memberName = reference === "A.input" ? "input" : reference.slice(reference.lastIndexOf(".") + 1);
+      const memberName = reference === "A#input" ? "input" : reference.slice(reference.lastIndexOf("#") + 1);
       expect(diagnostic?.physicalSpan?.segments[0]).toMatchObject({
         from: source.indexOf(memberName, source.indexOf(reference))
       });
     }
 
-    const invalid = compile([
+    const invalid = compileAuthored([
       "nui 1",
       "point B = offset(from: Missing, dx: 1, dy: 0)",
-      "point C = offset(from: B.input.from, dx: 1, dy: 0)"
+      "point C = offset(from: B#input#from, dx: 1, dy: 0)"
     ].join("\n"));
     expect(errorCodes(invalid)).toContain("module-invalid-construction-input");
   });
@@ -465,14 +463,14 @@ describe("SAY-357 construction-input references", () => {
       "const A_moved: line = A",
       "line B = from(source: A_moved, visible: false, enabled: false)",
       "reverse B ()",
-      "line C = from(source: B.input.source)",
+      "line C = from(source: B#input#source)",
       "const Value: point = coordinate(x: 5, y: 5)",
       "point V = offset(from: Value, dx: 1, dy: 0)",
-      "point W = offset(from: V.input.from, dx: 1, dy: 0)",
+      "point W = offset(from: V#input#from, dx: 1, dy: 0)",
       "line InlineLine = segment(start: (2, 3), end: (4, 3))",
-      "point InlineConsumer = offset(from: InlineLine.input.start, dx: 1, dy: 0)"
+      "point InlineConsumer = offset(from: InlineLine#input#start, dx: 1, dy: 0)"
     ].join("\n");
-    const compiled = compile(source);
+    const compiled = compileAuthored(source);
 
     expect(errorCodes(compiled)).toEqual([]);
     expect(targetFor(compiled, "C", "source")).toMatchObject({
@@ -480,40 +478,40 @@ describe("SAY-357 construction-input references", () => {
       occurrence: { sourceStatementId: compiled.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === "A_moved") >= 0
         ? "say357:3" : "missing", instancePath: [] },
       geometryType: "line",
-      sourceText: "B.input.source"
+      sourceText: "B#input#source"
     });
     expect(targetFor(compiled, "W", "fromPoint")).toMatchObject({
       kind: "geometryValue",
       geometryType: "point",
-      sourceText: "V.input.from"
+      sourceText: "V#input#from"
     });
     expect(targetFor(compiled, "InlineConsumer", "fromPoint")).toMatchObject({
       kind: "coordinate",
       geometryType: "point",
-      sourceText: "InlineLine.input.start"
+      sourceText: "InlineLine#input#start"
     });
   });
 
   it("supports generated occurrence owners and schedules input cycles in the canonical graph", () => {
-    const generated = compile([
+    const generated = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "for i in range(min: 0, max: 1, step: 1) {",
       "  point B = offset(from: A, dx: 1, dy: 0)",
       "}",
-      "point C = offset(from: B[0].input.from, dx: 2, dy: 0)"
+      "point C = offset(from: B[0]#input#from, dx: 2, dy: 0)"
     ].join("\n"));
     expect(errorCodes(generated)).toEqual([]);
     expect(targetFor(generated, "C", "fromPoint")).toMatchObject({
       kind: "drawable",
       elementId: elementByName(generated, "A").id,
       geometryType: "point",
-      sourceText: "B[0].input.from"
+      sourceText: "B[0]#input#from"
     });
 
-    const cycle = compile([
+    const cycle = compileAuthored([
       "nui 1",
-      "point A = offset(from: B.input.from, dx: 1, dy: 0)",
+      "point A = offset(from: B#input#from, dx: 1, dy: 0)",
       "point B = offset(from: C, dx: 1, dy: 0)",
       "point C = offset(from: A, dx: 1, dy: 0)"
     ].join("\n"));
@@ -521,7 +519,7 @@ describe("SAY-357 construction-input references", () => {
   });
 
   it("reserves input as a transformation stage and keeps Module inputs private", () => {
-    const reserved = compile([
+    const reserved = compileAuthored([
       "nui 1",
       "line A = segment(start: (0, 0), end: (1, 0))",
       "move A(from: (0, 0), to: (1, 0))",
@@ -529,23 +527,25 @@ describe("SAY-357 construction-input references", () => {
     ].join("\n"));
     expect(errorCodes(reserved)).toContain("malformed-transformation-target");
 
-    const privateInput = compile([
+    const privateInput = compileAuthored([
       "nui 1",
       "module M() {",
       "  point P = coordinate(x: 0, y: 0)",
       "  export line L = segment(start: P, end: (10, 0))",
       "}",
       "instance I = M()",
-      "point Root = offset(from: I::L.input.start, dx: 1, dy: 0)"
+      "point Root = offset(from: I.L#input#start, dx: 1, dy: 0)"
     ].join("\n"));
-    expect(errorCodes(privateInput)).toContain("module-construction-input-inaccessible");
+    // Member receivers cannot enter the lexical construction-input grammar.
+    expect(errorCodes(privateInput)).toEqual(["invalid-source-reference"]);
+    expect(privateInput.document).toBeNull();
 
-    const localInput = compile([
+    const localInput = compileAuthored([
       "nui 1",
       "module M() {",
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = offset(from: A, dx: 1, dy: 0)",
-      "  point C = offset(from: B.input.from, dx: 2, dy: 0)",
+      "  point C = offset(from: B#input#from, dx: 2, dy: 0)",
       "}"
     ].join("\n"));
     expect(errorCodes(localInput)).not.toContain("module-construction-input-inaccessible");
@@ -559,19 +559,19 @@ describe("SAY-357 construction-input references", () => {
       }
     });
 
-    const localGenerated = compile([
+    const localGenerated = compileAuthored([
       "nui 1",
       "module M() {",
       "  point A = coordinate(x: 0, y: 0)",
       "  for i in range(min: 0, max: 1, step: 1) {",
       "    point B = offset(from: A, dx: 1, dy: 0)",
       "  }",
-      "  point C = offset(from: B[0].input.from, dx: 2, dy: 0)",
+      "  point C = offset(from: B[0]#input#from, dx: 2, dy: 0)",
       "}"
     ].join("\n"));
     expect(errorCodes(localGenerated)).toEqual([]);
     const localGeneratedBody = localGenerated.moduleSemanticAnalysis?.definitions[0].bodyStatements.find((statement) =>
-      statement.geometryReferences.some((site) => site.reference.source.includes("B[0].input.from"))
+      statement.geometryReferences.some((site) => site.reference.source.includes("B[0]#input#from"))
     );
     expect(localGeneratedBody?.geometryReferences[0]?.reference).toMatchObject({
       resolution: "resolved",
@@ -586,11 +586,11 @@ describe("SAY-357 construction-input references", () => {
     const unresolved = [
       "nui 1",
       "point B = offset(from: Missing, dx: 1, dy: 0)",
-      "point C = offset(from: B.input.from, dx: 2, dy: 0)"
+      "point C = offset(from: B#input#from, dx: 2, dy: 0)"
     ].join("\n");
-    expect(completionLabels(unresolved, "B.input.from", "B.".length)).not.toContain("input");
-    expect(completionLabels(unresolved, "B.input.from", "B.input".length)).not.toContain("input");
-    expect(completionLabels(unresolved, "B.input.from", "B.input.".length)).not.toContain("from");
+    expect(authoredLabels(unresolved, "B#input#from", "B#".length)).not.toContain("input");
+    expect(authoredLabels(unresolved, "B#input#from", "B#input".length)).not.toContain("input");
+    expect(authoredLabels(unresolved, "B#input#from", "B#input#".length)).not.toContain("from");
 
     const privateGenerated = [
       "nui 1",
@@ -601,12 +601,12 @@ describe("SAY-357 construction-input references", () => {
       "  }",
       "}",
       "instance I = M()",
-      "point Root = offset(from: PrivateGenerated[0].input.from, dx: 2, dy: 0)"
+      "point Root = offset(from: PrivateGenerated[0]#input#from, dx: 2, dy: 0)"
     ].join("\n");
-    const privateCompiled = compile(privateGenerated);
+    const privateCompiled = compileAuthored(privateGenerated);
     expect(errorCodes(privateCompiled)).toContain("module-undefined-construction-input-owner");
-    expect(completionLabels(privateGenerated, "PrivateGenerated[0].input.from", "PrivateGenerated[0].input.".length)).not.toContain("from");
-    expect(completionLabels(privateGenerated, "PrivateGenerated[0].input.from", "PrivateGenerated[0].".length)).not.toContain("input");
+    expect(authoredLabels(privateGenerated, "PrivateGenerated[0]#input#from", "PrivateGenerated[0]#input#".length)).not.toContain("from");
+    expect(authoredLabels(privateGenerated, "PrivateGenerated[0]#input#from", "PrivateGenerated[0]#".length)).not.toContain("input");
   });
 
   it("scopes indexed generated owners before uniqueness and preserves same-owner ambiguity", () => {
@@ -623,26 +623,26 @@ describe("SAY-357 construction-input references", () => {
       "  }",
       "}",
       "instance I = M()",
-      "point C = offset(from: B[0].input.from, dx: 2, dy: 0)"
+      "point C = offset(from: B[0]#input#from, dx: 2, dy: 0)"
     ].join("\n");
-    const rootCompiled = compile(rootCollision);
+    const rootCompiled = compileAuthored(rootCollision);
     expect(errorCodes(rootCompiled)).not.toContain("module-ambiguous-construction-input-owner");
     expect(errorCodes(rootCompiled)).not.toContain("module-outer-capture");
     expect(targetFor(rootCompiled, "C", "fromPoint")).toMatchObject({
       kind: "drawable",
       elementId: elementByName(rootCompiled, "A").id,
-      sourceText: "B[0].input.from"
+      sourceText: "B[0]#input#from"
     });
-    expect(completionLabels(rootCollision, "B[0].input.from", "B[0].input.".length)).toEqual(["from"]);
+    expect(authoredLabels(rootCollision, "B[0]#input#from", "B[0]#input#".length)).toEqual(["from"]);
 
-    const moduleCollision = compile([
+    const moduleCollision = compileAuthored([
       "nui 1",
       "module M() {",
       "  point A = coordinate(x: 0, y: 0)",
       "  for i in range(min: 0, max: 1, step: 1) {",
       "    point B = offset(from: A, dx: 1, dy: 0)",
       "  }",
-      "  point C = offset(from: B[0].input.from, dx: 2, dy: 0)",
+      "  point C = offset(from: B[0]#input#from, dx: 2, dy: 0)",
       "}",
       "module N() {",
       "  point A = coordinate(x: 10, y: 0)",
@@ -654,7 +654,7 @@ describe("SAY-357 construction-input references", () => {
       "instance NInstance = N()"
     ].join("\n"));
     const moduleCollisionBody = moduleCollision.moduleSemanticAnalysis?.definitions[0].bodyStatements.find((statement) =>
-      statement.geometryReferences.some((site) => site.reference.source.includes("B[0].input.from"))
+      statement.geometryReferences.some((site) => site.reference.source.includes("B[0]#input#from"))
     );
     expect(errorCodes(moduleCollision)).not.toContain("module-ambiguous-construction-input-owner");
     expect(errorCodes(moduleCollision)).not.toContain("module-outer-capture");
@@ -663,7 +663,7 @@ describe("SAY-357 construction-input references", () => {
       target: { kind: "constructionInput", sourceTarget: expect.any(Object) }
     });
 
-    const ambiguous = compile([
+    const ambiguous = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "for i in range(min: 0, max: 1, step: 1) {",
@@ -672,23 +672,12 @@ describe("SAY-357 construction-input references", () => {
       "for j in range(min: 0, max: 1, step: 1) {",
       "  point B = offset(from: A, dx: 2, dy: 0)",
       "}",
-      "point C = offset(from: B[0].input.from, dx: 3, dy: 0)"
+      "point C = offset(from: B[0]#input#from, dx: 3, dy: 0)"
     ].join("\n"));
     expect(errorCodes(ambiguous)).toContain("module-ambiguous-construction-input-owner");
   });
 
-  it("adds input to existing member completion and preserves source-stable insertion", () => {
-    const source = [
-      "nui 1",
-      "point A = coordinate(x: 0, y: 0)",
-      "point B = offset(from: A, dx: 1, dy: 0)",
-      "point C = offset(from: B.input.from, dx: 2, dy: 0)"
-    ].join("\n");
-    const ownerPrefixSource = source.replace("B.input.from", "B.");
-    const ownerCompletion = completionResult(source, "B.input.from", "B.".length);
-    expect(completionLabels(source, "B.input.from", "B.".length)).toContain("input");
-    expect(applyCompletion(ownerPrefixSource, ownerCompletion!, "input")).toContain("from: B.input,");
-
+  it("keeps the legacy endpoint-site construction-input offers until the authored endpoint route is migrated", () => {
     const endpointSource = [
       "nui 1",
       "point Anchor = coordinate(x: 0, y: 0)",
@@ -706,10 +695,24 @@ describe("SAY-357 construction-input references", () => {
     expect(completionLabels(inlineInputSource, "B.input.start", "B.".length)).toContain("input");
     expect(completionLabels(inlineInputSource, "B.input.start", "B.input.".length)).toEqual(["start"]);
 
-    const inputNamespaceSource = source.replace("B.input.from", "B.input.");
-    const inputNamespaceCompletion = completionResult(source, "B.input.from", "B.input.".length);
-    expect(completionLabels(source, "B.input.from", "B.input.".length)).toEqual(["from"]);
-    expect(applyCompletion(inputNamespaceSource, inputNamespaceCompletion!, "from")).toContain("from: B.input.from,");
+  });
+
+  it("adds input to existing member completion and preserves source-stable insertion", () => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = offset(from: A, dx: 1, dy: 0)",
+      "point C = offset(from: B#input#from, dx: 2, dy: 0)"
+    ].join("\n");
+    const ownerPrefixSource = source.replace("B#input#from", "B#");
+    const ownerCompletion = authoredResult(source, "B#input#from", "B#".length);
+    expect(authoredLabels(source, "B#input#from", "B#".length)).toContain("input");
+    expect(applyCompletion(ownerPrefixSource, ownerCompletion!, "input")).toContain("from: B#input,");
+
+    const inputNamespaceSource = source.replace("B#input#from", "B#input#");
+    const inputNamespaceCompletion = authoredResult(source, "B#input#from", "B#input#".length);
+    expect(authoredLabels(source, "B#input#from", "B#input#".length)).toEqual(["from"]);
+    expect(applyCompletion(inputNamespaceSource, inputNamespaceCompletion!, "from")).toContain("from: B#input#from,");
 
     const indexedSource = [
       "nui 1",
@@ -717,15 +720,15 @@ describe("SAY-357 construction-input references", () => {
       "for i in range(min: 0, max: 1, step: 1) {",
       "  point B = offset(from: A, dx: 1, dy: 0)",
       "}",
-      "point C = offset(from: B[0].input.from, dx: 2, dy: 0)"
+      "point C = offset(from: B[0]#input#from, dx: 2, dy: 0)"
     ].join("\n");
-    const indexedCompletion = completionResult(indexedSource, "B[0].input.from", "B[0].input.".length);
-    expect(completionLabels(indexedSource, "B[0].input.from", "B[0].input.".length)).toEqual(["from"]);
-    const indexedInputSource = indexedSource.replace("B[0].input.from", "B[0].input.");
-    expect(applyCompletion(indexedInputSource, indexedCompletion!, "from")).toContain("from: B[0].input.from,");
+    const indexedCompletion = authoredResult(indexedSource, "B[0]#input#from", "B[0]#input#".length);
+    expect(authoredLabels(indexedSource, "B[0]#input#from", "B[0]#input#".length)).toEqual(["from"]);
+    const indexedInputSource = indexedSource.replace("B[0]#input#from", "B[0]#input#");
+    expect(applyCompletion(indexedInputSource, indexedCompletion!, "from")).toContain("from: B[0]#input#from,");
 
-    const compiled = compile(source);
-    const aliasPosition = source.indexOf("B.input.from") + "B".length;
+    const compiled = compileAuthored(source);
+    const aliasPosition = source.indexOf("B#input#from") + "B".length;
     const references = queryDslReferences({
       source: { normalizedSource: source, sourceRevision: 7 },
       position: aliasPosition,
