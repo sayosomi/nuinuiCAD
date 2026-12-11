@@ -156,7 +156,7 @@ type RecordFieldCollectionIndexResolver = (input: {
 }) => ScalarExpressionResolvedCollectionIndex | null;
 
 type AuthoredOrdinaryMemberProof = Pick<Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
-  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan">;
+  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> & { authoredRecordGeometry?: true };
 
 type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedDeclarationReference[] };
 
@@ -184,6 +184,7 @@ const projectAuthoredInitializerAccesses = (
         if (ordinaryProof?.span.end === node.span.end) {
           const ordinary = projectAuthoredOrdinaryMember(node);
           if (ordinary) return visit({ ...ordinary, ...ordinaryProof });
+          if (ordinaryProof.authoredRecordGeometry) return { kind: "geometryProperty", ...ordinaryProof };
         }
         return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
           part.kind === "index" ? { ...part, index: visit(part.index) } : part) };

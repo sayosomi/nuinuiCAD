@@ -1065,6 +1065,13 @@ const lowerScalarPropertyAst = (
         if (indexed && semantic.geometryProperties.some(property => (property.target?.kind === "geometryCollectionIndexProperty" ||
             (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index !== null)) &&
           property.span.start === node.span.start && property.span.end === node.span.end)) return visit(indexed);
+        const recordGeometry = semantic.geometryProperties.find(property => property.authoredRecordGeometry &&
+          property.span.start === node.span.start && property.span.end === node.span.end);
+        if (recordGeometry) return {
+          kind: "geometryProperty", span: recordGeometry.span, elementName: recordGeometry.geometryName,
+          elementNameSpan: recordGeometry.elementNameSpan, property: recordGeometry.property,
+          propertySpan: recordGeometry.propertySpan
+        };
         const ordinary = projectAuthoredOrdinaryMember(node);
         const proof = semantic.geometryProperties.find(property => property.authoredOrdinaryMember &&
           property.span.start === node.span.start && property.span.end === node.span.end);

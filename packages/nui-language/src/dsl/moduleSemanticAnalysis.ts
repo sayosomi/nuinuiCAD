@@ -1775,6 +1775,46 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength"
               ) ? { node: ordinary, resolution: { ...resolution, authoredOrdinaryMember: true } } : null;
             }
+            // A Record field is an ordinary member even when its value is
+            // geometry. Prove the field and any literal collection selection
+            // before interpreting the remaining selectors as geometry.
+            const geometryStart = access.postfix.findIndex(part => part.kind === "geometry");
+            const fieldStart = access.postfix[0];
+            if (fieldStart?.kind === "member" && geometryStart > 0 && !isMappedBinder(receiver.name, receiver.nameSpan)) {
+              const record = recordSourceLookup(lookupIndex, ownerIndex, receiver.name, receiver.nameSpan);
+              if (record.kind === "record" && record.target.kind !== "deferredModuleRecordExport") {
+                if (isDslOptionalValueType(record.valueType)) return null;
+                let fieldPath = "";
+                let hasFieldIndex = false;
+                for (const part of access.postfix.slice(0, geometryStart)) {
+                  if (part.kind === "member" && !part.optional) fieldPath += (fieldPath ? "." : "") + part.name;
+                  else if (fieldPath && !hasFieldIndex && part.kind === "index" && part.index.kind === "numberLiteral" &&
+                      Number.isSafeInteger(part.index.value) && part.index.value >= 0) {
+                    hasFieldIndex = true;
+                    fieldPath += `[${part.index.value}]`;
+                  } else return null;
+                }
+                const field = recordMemberFor(record, fieldPath);
+                if (!field || !isDslGeometryValueType(field.valueType)) return null;
+                const geometryParts = access.postfix.slice(geometryStart);
+                const selectors: Array<string | number> = [];
+                for (const part of geometryParts) {
+                  if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+                  else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
+                  else return null;
+                }
+                const property = sourceNumericGeometryPropertyForStaticTarget(
+                  numericGeometryStaticTargetForModuleInterface(field.valueType.kind), selectors);
+                if (!property) return null;
+                const node = {
+                  kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                  elementNameSpan: receiver.nameSpan, property: `${fieldPath}.${property.replace(/^(start|end)Point\.([xy])$/, "$1.$2")}`,
+                  propertySpan: { start: fieldStart.nameRange.start, end: access.span.end }
+                };
+                const target = recordFieldTargetFor(record, node);
+                return target?.type ? { node, resolution: { target, type: target.type, resolution: "resolved", authoredRecordGeometry: true } } : null;
+              }
+            }
             const path = parseDslReferenceToken(receiver.name);
             const head = access.postfix[0];
             const publicMember = head?.kind === "member" && !head.optional ? head : undefined;
@@ -5700,6 +5740,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
     let receiverType = reference.receiver.kind === "geometryProperty"
       ? (() => {
+          if (reference.authoredOperator?.role === "geometry") {
+            // A required Record can expose an optional geometry field. The
+            // geometry guard does not also unwrap an optional Record receiver.
+            const container = valueTypeForName(reference.receiver.elementName, reference.receiver.elementNameSpan);
+            if (!isDslRecordValueType(container)) return null;
+          }
           const base = resolveGeometryProperty(statementIndex, ownerIndex, {
             elementName: reference.receiver.elementName,
             property: reference.receiver.property,

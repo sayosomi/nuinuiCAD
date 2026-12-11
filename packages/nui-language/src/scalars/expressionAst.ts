@@ -290,6 +290,19 @@ export const projectAuthoredGuardedScalarAccess = (
   endpoint?: { name: "start" | "end"; axis: "x" | "y" };
   recordGeometry?: { field: string; fieldSpan: ScalarSpan; property: string } } | null => {
   const [first, second] = node.postfix;
+  if (node.postfix.length === 2 && first?.kind === "member" && !first.optional &&
+      second?.kind === "geometry" && second.optional && node.receiver.kind === "reference" &&
+      !node.receiver.localArgumentDotSpan) {
+    return { role: "geometry", access: {
+      kind: "optionalMember", span: node.span,
+      receiver: {
+        kind: "geometryProperty", span: { start: node.receiver.span.start, end: first.nameRange.end },
+        elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+        property: first.name, propertySpan: first.nameRange
+      },
+      operatorSpan: second.markerRange, memberSpan: second.nameRange, member: second.name
+    } };
+  }
   if (!first || first.kind === "index" || !first.optional) return null;
   const access: ScalarOptionalMemberExpressionNode = {
     kind: "optionalMember", span: node.span, receiver: node.receiver,

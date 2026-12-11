@@ -2450,16 +2450,17 @@ describe("module scalar runtime integration", () => {
   });
 
   it("resolves geometry-valued record fields and collection members through existing geometry consumers", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Baseline = segment(start: A, end: B)",
       "record Piece(outline: path, edge: line, points: point[])",
       "const piece: Piece = Piece(outline: Baseline, edge: Baseline, points: [A, B])",
-      "const outlineLength: number = piece.outline.length",
-      "const firstPointX: number = piece.points[1].x",
-      "const height: number = lineDistance(B, piece.edge)"
+      "const outlineLength: number = piece.outline#length",
+      "const firstPointX: number = piece.points[1]#x",
+      "const height: number = lineDistance(B, piece.edge)",
+      "point Measured = coordinate(x: outlineLength, y: firstPointX)"
     ].join("\n"), "record-geometry-collection-runtime");
     expectValid(compiled);
 
@@ -2475,14 +2476,20 @@ describe("module scalar runtime integration", () => {
     expect(scalarValue("outlineLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(scalarValue("firstPointX")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(scalarValue("height")).toMatchObject({ status: "ok", value: { kind: "number", value: 0 } });
+    const options = buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    });
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements, options));
+    expect(rust.errors).toEqual([]);
+    expect(rust.computedGeometry.get(elementNamed(compiled, "Measured").id)).toMatchObject({ kind: "point", x: 10, y: 10 });
   });
 
   it("evaluates a pure geometry construction projected from a record field", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "record Piece(outline: path)",
       "const piece: Piece = Piece(outline: polyline(points: [(0, 0), (10, 0)], closed: false))",
-      "const outlineLength: number = piece.outline.length"
+      "const outlineLength: number = piece.outline#length"
     ].join("\n"), "record-geometry-construction-runtime");
     expectValid(compiled);
 
@@ -2499,7 +2506,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("short-circuits optional record-field geometry access and preserves present values", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
@@ -2510,12 +2517,14 @@ describe("module scalar runtime integration", () => {
       "const presentNote: string? = present?.note",
       "const absentNote: string? = absent?.note",
       "const absentRecord: Piece = Piece(note: \"record\", outline: none)",
-      "const presentRecordLength: number? = present.outline?.length",
-      "const absentRecordLength: number? = absentRecord.outline?.length",
+      "const presentRecordLength: number? = present?.outline?#length",
+      'const requiredRecord: Piece = Piece(note: "required", outline: Baseline)',
+      "const requiredRecordLength: number? = requiredRecord.outline?#length",
+      "const absentRecordLength: number? = absentRecord.outline?#length",
       "const presentOutline: path? = Baseline",
       "const absentOutline: path? = none",
-      "const presentLength: number? = presentOutline?.length",
-      "const absentLength: number? = absentOutline?.length"
+      "const presentLength: number? = presentOutline?#length",
+      "const absentLength: number? = absentOutline?#length"
     ].join("\n"), "optional-record-geometry-runtime");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -2530,6 +2539,7 @@ describe("module scalar runtime integration", () => {
     expect(scalarValue("presentNote")).toMatchObject({ status: "ok", value: { kind: "string", value: "present" } });
     expect(scalarValue("absentNote")).toMatchObject({ status: "ok", value: { kind: "none" } });
     expect(scalarValue("presentRecordLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
+    expect(scalarValue("requiredRecordLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(scalarValue("absentRecordLength")).toMatchObject({ status: "ok", value: { kind: "none" } });
     expect(scalarValue("presentLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(scalarValue("absentLength")).toMatchObject({ status: "ok", value: { kind: "none" } });
@@ -2543,6 +2553,26 @@ describe("module scalar runtime integration", () => {
       kind: "optionalMember",
       type: { kind: "optional", valueType: { kind: "string" } }
     });
+  });
+
+  it.each([
+    "piece.outline.length",
+    "piece#outline#length",
+    "piece.outline#length",
+    "maybe.outline?#length",
+    "piece?.outline?#length",
+    "maybe?.outline?.length",
+    "piece.label?#length"
+  ])("rejects mismatched Record field or geometry guards: %s", (expression) => {
+    const compiled = compileAuthored([
+      "nui 1",
+      "record Piece(outline: path?, label: string?)",
+      'const piece: Piece = Piece(outline: none, label: "a")',
+      "const maybe: Piece? = none",
+      `const result: number? = ${expression}`
+    ].join("\n"), "record-geometry-authored-invalid");
+    expect([...compiled.diagnostics, ...(compiled.bindingIssueDiagnostics ?? [])]
+      .some(diagnostic => diagnostic.severity === "error")).toBe(true);
   });
 
   it("evaluates optional collection cardinality for present and none collections", () => {
@@ -2640,11 +2670,11 @@ describe("module scalar runtime integration", () => {
   });
 
   it("evaluates constructed geometry record fields through a Module parameter", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "record Piece(outline: path)",
       "module Consumer(input: Piece) {",
-      "  const outlineLength: number = input.outline.length",
+      "  const outlineLength: number = input.outline#length",
       "}",
       "instance Use = Consumer(input: Piece(outline: polyline(points: [(0, 0), (10, 0)], closed: false)))"
     ].join("\n"), "record-geometry-construction-parameter-runtime");
