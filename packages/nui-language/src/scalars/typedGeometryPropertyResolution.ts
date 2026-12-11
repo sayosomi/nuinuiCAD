@@ -5,7 +5,8 @@ import { tokenize } from "../geometry/numericExpressionParser";
 import {
   numericGeometryPropertySupportedByStaticTarget,
   numericGeometryStaticTargetForElementInDocument,
-  sourceNumericGeometryPropertyForStaticTarget
+  sourceNumericGeometryPropertyForStaticTarget,
+  sourceNumericGeometryPropertyFromSelectors
 } from "../geometry/numericGeometryProperties";
 import { createElementNameContext, resolveElementName } from "../model/elementNames";
 import type { ElementNameContext } from "../model/elementNames";
@@ -147,6 +148,20 @@ export const resolveGeometryPropertyMetadata = (
       authoredElement = elementId == null ? undefined : elementsById.get(elementId);
       const useOrder = context?.currentSourceOrder;
       const targetOrder = authoredElement && sourceOrderByElementId.get(authoredElement.id);
+      if (!authoredElement && !member && useOrder !== undefined) {
+        const property = sourceNumericGeometryPropertyFromSelectors(selectors);
+        const endpoint = property ? /^(start|end)Point\.([xy])$/.exec(property) : null;
+        const proof = property ? context?.additionalGeometryPropertyResolver?.({ node: {
+          kind: "geometryProperty", span: input.span, elementName: receiver.name, elementNameSpan: receiver.nameSpan,
+          property: endpoint ? `${endpoint[1]}.${endpoint[2]}` : property,
+          propertySpan: { start: first.nameRange.start, end: input.span.end }
+        } }) : null;
+        if (proof?.kind === "geometryValue" && proof.targetSourceOrder < useOrder &&
+            proof.property === (endpoint ? endpoint[2] : property) && proof.pointKey === endpoint?.[1]) {
+          geometryPropertyReferences.set(input.span.start, proof);
+          return;
+        }
+      }
       if (!authoredElement || useOrder === undefined || targetOrder === undefined || targetOrder >= useOrder) {
         reject(member?.nameRange ?? receiver.nameSpan);
         return;

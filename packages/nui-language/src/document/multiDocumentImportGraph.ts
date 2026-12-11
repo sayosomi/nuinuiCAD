@@ -349,12 +349,13 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
 
   // Only documents with imports receive the dependency-first strict pass.
   // Leaf artifacts must diagnose unresolved qualified names immediately.
-  const preliminaryNamespace = buildSourceLexicalNamespaceIndex(parsed.statements, statementIdByStatementIndex, { recordTypes: {
+  const preliminaryNamespace = buildSourceLexicalNamespaceIndex(parsed.statements, statementIdByStatementIndex, { stagedAuthoredEndpoint: options.stagedAuthoredEndpoint, recordTypes: {
     deferImportedTypes: imports.length > 0,
     identityForDefinition: id => documentRecordTypeIdentity(source.documentId, id)
   } });
   const prefixes = collectTransformationPrefixDeclarationsForSource({ statements: parsed.statements, stableStatementIdByIndex: statementIdByStatementIndex, sourceNamespace: preliminaryNamespace, stagedAuthoredEndpoint: options.stagedAuthoredEndpoint });
   const sourceLexicalNamespace = prefixes.size === 0 ? preliminaryNamespace : buildSourceLexicalNamespaceIndex(parsed.statements, statementIdByStatementIndex, {
+    stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
     recordTypes: { deferImportedTypes: imports.length > 0, identityForDefinition: id => documentRecordTypeIdentity(source.documentId, id) },
     resolveGeometryStageSelection: ({ statementId, members, useStatementIndex }) => resolveTransformationStageSelection({
       ownerId: statementId, members, useStatementIndex, recipes: [], stageDeclarations: prefixes.get(statementId)

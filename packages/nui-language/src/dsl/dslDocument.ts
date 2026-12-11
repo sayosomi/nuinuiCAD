@@ -1247,7 +1247,7 @@ export const compileDslDocument = (
   );
   const hasCollectionControlFlowStatements = parsed.statements.some((statement) => {
     if (statement.kind !== "typedDeclaration" || statement.valueType?.kind !== "array") return false;
-    const parsedCollection = parseGeometryArrayExpression(statement.initializer);
+    const parsedCollection = parseGeometryArrayExpression(statement.initializer, undefined, options.stagedRootScalarReferenceRoles);
     return parsedCollection.expression?.kind === "if" || parsedCollection.expression?.kind === "match";
   });
   const hasCompilableGeometryStatements = parsed.statements.some(
@@ -1371,7 +1371,9 @@ export const compileDslDocument = (
     stableStatementIdByIndex && [...graphRoot.statementIdByStatementIndex].every(([index, id]) => stableStatementIdByIndex.get(index) === id)
       ? graphRoot.sourceLexicalNamespace : undefined;
   const initialBaseSourceLexicalNamespace = sourceNamespaceHasCompleteIdentity
-    ? graphNamespace ?? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!)
+    ? graphNamespace ?? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
+        stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
+      })
     : undefined;
   const moduleTransformationStageDeclarationsByOwnerId = initialBaseSourceLexicalNamespace && stableStatementIdByIndex
     ? collectTransformationPrefixDeclarationsForSource({
@@ -1398,6 +1400,7 @@ export const compileDslDocument = (
     : undefined;
   const baseSourceLexicalNamespace = initialBaseSourceLexicalNamespace && resolveGeometryArrayStageSelection
     ? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
+        stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles,
         resolveGeometryStageSelection: resolveGeometryArrayStageSelection,
         ...(graphNamespace && options.moduleRuntimeContext ? {
           recordSemanticAnalysis: graphNamespace.recordSemanticAnalysis ?? undefined,
@@ -1678,7 +1681,7 @@ export const compileDslDocument = (
       }
     ];
     for (const expressionSource of expressions) {
-      const parsedExpression = parseGeometryArrayExpression(expressionSource.raw);
+      const parsedExpression = parseGeometryArrayExpression(expressionSource.raw, undefined, options.stagedRootScalarReferenceRoles);
       const expressionKind = parsedExpression.expression?.kind;
       const isCollectionControlFlow = expressionKind === "if" || expressionKind === "match" || expressionKind === "coalesce" || expressionKind === "none";
       if (
@@ -1927,7 +1930,7 @@ export const compileDslDocument = (
         }
       }
     }
-    const parsedArray = parseGeometryArrayExpression(raw.trim());
+    const parsedArray = parseGeometryArrayExpression(raw.trim(), undefined, options.stagedRootScalarReferenceRoles);
     if (parsedArray.expression?.kind !== "literal") return null;
     const geometryElementTypeFor = (
       geometryType: "point" | "line" | "path",
@@ -3516,7 +3519,7 @@ export const compileDslDocument = (
         if (!isDslArrayValueType(source.valueType) || !isDslValueTypeAssignable(source.valueType, valueType)) return null;
         return { valueId, kind: "alias", targetValueId: source.targetValueId };
       }
-      const parsedArray = parseGeometryArrayExpression(trimmed);
+      const parsedArray = parseGeometryArrayExpression(trimmed, undefined, options.stagedRootScalarReferenceRoles);
       if (!parsedArray.expression || parsedArray.expression.kind !== "literal") return null;
       const members: ScalarProgramCollectionMember[] = [];
       for (const member of parsedArray.expression.members) {

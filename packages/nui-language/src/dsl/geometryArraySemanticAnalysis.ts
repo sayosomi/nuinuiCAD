@@ -123,6 +123,7 @@ export type GeometryArraySemanticAnalysis = {
     expressionOffset?: number;
   }) => ResolveDslArrayExpressionResult<GenericArraySourceTarget>;
   moduleArgumentCollectionLiteralsByStatementIndex: ReadonlyMap<number, ReadonlyMap<number, DslArrayLiteralValue<GenericArraySourceTarget>>>;
+  stagedAuthoredEndpoint?: true;
   resolveGeometryStageSelection?: GeometryArraySemanticAnalysisInput["resolveGeometryStageSelection"];
   diagnostics: readonly DslDiagnostic[];
 };
@@ -161,6 +162,7 @@ export const collectionLengthForValueId = (
 };
 
 export type GeometryArraySemanticAnalysisInput = {
+  stagedAuthoredEndpoint?: true;
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, string>;
   resolveExternalRecordDefinition?: import("./recordSemanticAnalysis").RecordSemanticAnalysisInput["resolveExternalDefinition"];
@@ -570,7 +572,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     valuesByStatementIndex.set(statementIndex, semantic);
     if (!initializerSpan) continue;
 
-    const parsed = parseGeometryArrayExpression(statement.initializer);
+    const parsed = parseGeometryArrayExpression(statement.initializer, undefined, input.stagedAuthoredEndpoint);
     for (const issue of parsed.diagnostics) {
       const span = { start: issue.span.start + initializerSpan.start, end: issue.span.end + initializerSpan.start };
       diagnostics.push(diagnostic(statement, span, issue.code, issue.message));
@@ -1560,7 +1562,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     if (!statement || statement.kind !== "typedDeclaration") continue;
     const initializerSpan = statement.payloadSpans.initializer;
     if (!initializerSpan) continue;
-    const parsed = parseGeometryArrayExpression(statement.initializer);
+    const parsed = parseGeometryArrayExpression(statement.initializer, undefined, input.stagedAuthoredEndpoint);
     for (const issue of parsed.diagnostics) {
       const span = { start: issue.span.start + initializerSpan.start, end: issue.span.end + initializerSpan.start };
       diagnostics.push(diagnostic(statement, span, issue.code.replace(/^geometry-array/, "array"), issue.message));
@@ -1595,7 +1597,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       if (argument.value.trim() === "none") continue;
       const reference = referencePath(argument.value);
       if (!reference) {
-        const parsed = parseGeometryArrayExpression(argument.value);
+        const parsed = parseGeometryArrayExpression(argument.value, undefined, input.stagedAuthoredEndpoint);
         const expectedType = genericModuleParametersBySlot.get(`${calleeLookup.declaration.statementId}:${parameterIndex}`)?.valueType
           ?? arrayValueTypeOfParameter(parameter);
         if (parsed.expression?.kind !== "literal" || parsed.diagnostics.length > 0 || !expectedType) {
@@ -1667,6 +1669,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     genericModuleParametersBySlot,
     resolveGenericArrayExpressionAt,
     moduleArgumentCollectionLiteralsByStatementIndex,
+    ...(input.stagedAuthoredEndpoint ? { stagedAuthoredEndpoint: true as const } : {}),
     ...(input.resolveGeometryStageSelection
       ? { resolveGeometryStageSelection: input.resolveGeometryStageSelection }
       : {}),

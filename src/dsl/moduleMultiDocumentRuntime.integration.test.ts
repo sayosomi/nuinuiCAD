@@ -148,6 +148,48 @@ const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument
   ));
 };
 
+it("#2320 preserves authored geometry selectors in graph-bound collection conditions", async () => {
+  const libraryText = `nui 1
+export module Pick(width: number) {
+  point Near = coordinate(x: 5, y: 0)
+  point Far = coordinate(x: 20, y: 0)
+  line Probe = segment(start: (0, 0), end: (width, 0))
+  const Chosen: point[] = if (width > 0) { if (Probe#length > 8) { [Far] } else { [Near] } } else { [Near] }
+  export point Result = offset(from: Chosen[0], dx: 1, dy: 2)
+}`;
+  const root = rootSource("file:///issue-2320/main.nui", `nui 1
+import "./library.nui" as Lib
+instance Short = Lib::Pick(width: 5)
+instance Long = Lib::Pick(width: 12)
+point First = offset(from: Short.Result, dx: 0, dy: 0)
+point Second = offset(from: Long.Result, dx: 0, dy: 0)
+line Span = segment(start: First, end: Second)
+const SpanList: line[] = [Span]
+const selected: line = SpanList[0]
+point LengthRead = coordinate(x: selected#length, y: selected#end#x)`);
+  const dependencies = (text: string) => new Map([[`${root.documentId}|./library.nui`,
+    savedSource("file:///issue-2320/library.nui", text === libraryText ? "authored" : "retired", text)]]);
+  const { graph, compiled } = await compileImported(root, dependencies(libraryText), undefined, undefined, true);
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(result.errors).toEqual([]);
+    for (const [name, x] of [["First", 6], ["Second", 21]] as const) {
+      const point = compiled.document?.elements.find(element => element.name === name);
+      expect(result.computedGeometry.get(point!.id)).toMatchObject({ kind: "point", x, y: 2 });
+    }
+    const measure = compiled.document?.elements.find(element => element.name === "LengthRead");
+    expect(result.computedGeometry.get(measure!.id)).toMatchObject({ kind: "point", x: 15, y: 21 });
+  }
+  const old = await compileImported(root, dependencies(libraryText.replace("Probe#length", "Probe.length")), undefined, undefined, true);
+  expect(old.compiled.document).toBeNull();
+  for (const invalid of ["selected.length", "SpanList#length", "selected#radius"]) {
+    const source = { ...root, normalizedSource: root.normalizedSource.replace("selected#length", invalid) };
+    const rejected = await compileImported(source, dependencies(libraryText), undefined, undefined, true);
+    expect(rejected.compiled.document, invalid).toBeNull();
+  }
+});
+
 it.each(["plain", "annotated"])("#1831 %s local and saved imported Source have fixed runtime values", async mode => {
   // Independent control removes only the known fixture suffixes, never by invoking production lowering.
   const fixture = (raw: string) => mode === "annotated" ? raw : raw.replaceAll(

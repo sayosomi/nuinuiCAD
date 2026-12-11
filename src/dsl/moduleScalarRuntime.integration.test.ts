@@ -432,30 +432,30 @@ describe("module scalar runtime integration", () => {
       "const paths: path[] = [A, B]",
       "const index: number = 1",
       "const count: number = paths.length",
-      "const first: number = paths[0].length",
-      "const second: number = paths[1].length",
-      "const dynamic: number = paths[index].length",
+      "const first: number = paths[0]#length",
+      "const second: number = paths[1]#length",
+      "const dynamic: number = paths[index]#length",
       "const selected: path = paths[0]",
-      "const selectedLength: number = selected.length",
+      "const selectedLength: number = selected#length",
       "line Curve = polyline(points: [(0, 0), (30, 0), (30, 40)], closed: false)",
       "const curvePaths: path[] = [Curve]",
-      "const indexedCurveLength: number = curvePaths[0].length",
+      "const indexedCurveLength: number = curvePaths[0]#length",
       "const takeBoth: boolean = true",
       "const many: path[] = if (takeBoth) { [A, B] } else { [A] }",
       "const manyCount: number = many.length",
-      "const manySecond: number = many[1].length",
+      "const manySecond: number = many[1]#length",
       "const takeOne: boolean = false",
       "const one: path[] = if (takeOne) { [A, B] } else { [A] }",
       "const oneCount: number = one.length",
-      "const oneFirst: number = one[0].length",
+      "const oneFirst: number = one[0]#length",
       "module Measure(paths: path[], index: number) {",
       "  export const count: number = paths.length",
-      "  export const selected: number = paths[index].length",
+      "  export const selected: number = paths[index]#length",
       "}",
       "instance First = Measure(paths: [A, B], index: 0)",
       "instance Second = Measure(paths: [A, B], index: 1)",
       "instance Curved = Measure(paths: [Curve], index: 0)"
-    ].join("\n"), "issue-1817-root-module-path-property");
+    ].join("\n"), "issue-1817-root-module-path-property", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -473,7 +473,8 @@ describe("module scalar runtime integration", () => {
       oneFirst: 50
     };
     for (const [name, value] of Object.entries(expectedRootValues)) {
-      expect(scalarBindingResultFor(compiled, result, name), name).toMatchObject({
+      const actual = scalarBindingResultFor(compiled, result, name);
+      expect(actual, `${name}: ${JSON.stringify(actual)}`).toMatchObject({
         status: "ok",
         value: { kind: "number", value }
       });
@@ -584,13 +585,13 @@ describe("module scalar runtime integration", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "const selectedByProperty: point[] = if (AB.length > 0) { [A, B] } else { [A] }",
+      "const selectedByProperty: point[] = if (AB#length > 0) { [A, B] } else { [A] }",
       "const propertyCount: number = selectedByProperty.length",
       "line PropertyUse = segment(start: selectedByProperty[0], end: selectedByProperty[1])",
       "const selectedByBuiltin: point[] = if (distance(A, B) > 0) { [A, B] } else { [A] }",
       "const builtinCount: number = selectedByBuiltin.length",
       "line BuiltinUse = segment(start: selectedByBuiltin[0], end: selectedByBuiltin[1])"
-    ].join("\n"), "collection-selector-source-order");
+    ].join("\n"), "collection-selector-source-order", true);
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
     expect(evaluated.errors).toEqual([]);

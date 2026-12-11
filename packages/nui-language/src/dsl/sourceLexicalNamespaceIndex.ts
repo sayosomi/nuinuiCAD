@@ -226,6 +226,7 @@ export type SourceLexicalPathResolution = {
 };
 
 export type BuildSourceLexicalNamespaceOptions = {
+  stagedAuthoredEndpoint?: true;
   recordSemanticAnalysis?: RecordSemanticAnalysis;
   recordTypes?: Pick<RecordSemanticAnalysisInput, "identityForDefinition" | "externalDefinitions" | "resolveExternalDefinition" | "deferImportedTypes">;
   externalNamespaceResolver?: SourceLexicalExternalNamespaceResolver;
@@ -711,6 +712,7 @@ export const buildSourceLexicalNamespaceIndex = (
     resolveDeclaration: (statementIndex, name) => resolveRecordPath(statementIndex, parseDslReferenceToken(name))
   });
   const geometryArraySemanticAnalysis = analyzeGeometryArraySemantics({
+    stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
     statements,
     stableStatementIdByIndex,
     resolvePath: resolveRecordPath,

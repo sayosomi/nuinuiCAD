@@ -1825,6 +1825,22 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               const resolution = geometryPropertyResolver?.(node);
               return resolution?.target?.kind === "parameterProperty" ? { node, resolution } : null;
             }
+            if (lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration" &&
+                lookup.declaration.statement.kind === "typedDeclaration" &&
+                moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex) {
+              const valueType = lookup.declaration.statement.valueType;
+              if (!isDslGeometryValueType(valueType)) return null;
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(valueType.kind), selectors);
+              if (!property) return null;
+              const node = {
+                kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+              };
+              const resolution = geometryPropertyResolver?.(node);
+              return resolution?.target && resolution.resolution === "resolved" && resolution.type?.kind === "number"
+                ? { node, resolution } : null;
+            }
             if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
                 lookup.declaration.statement.kind !== "element" || lookup.declaration.statement.extractPart ||
                 moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
@@ -3672,7 +3688,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (!candidate) return { members, collection: null };
       const listSpan = candidate.valueSpan;
       const listSource = source.slice(listSpan.start, listSpan.end);
-      const parsed = parseGeometryArrayExpression(listSource);
+      const parsed = parseGeometryArrayExpression(listSource, undefined, input.stagedRootScalarReferenceRoles);
       for (const diagnostic of parsed.diagnostics) {
         addLocal(statementIndex, issue(
           diagnostic.code,
@@ -6331,7 +6347,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const logicalSource = input.logicalTextByStatementIndex?.get(statementIndex);
       const source = logicalSource ?? rawValue;
       const span = logicalSource ? valueSpan : { start: 0, end: rawValue.length };
-      const parsed = parseGeometryArrayExpression(source, span);
+      const parsed = parseGeometryArrayExpression(source, span, input.stagedRootScalarReferenceRoles);
       for (const diagnostic of parsed.diagnostics) {
         addLocal(statementIndex, issue(diagnostic.code, diagnostic.span, diagnostic.message));
       }
@@ -7617,7 +7633,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // already-resolved parameter type in the caller's lexical environment.
     const literal = preanalyzedLiteral ?? (() => {
       if (isDslGeometryValueType(expectedType.elementType)) return null;
-      const parsed = parseGeometryArrayExpression(source);
+      const parsed = parseGeometryArrayExpression(source, undefined, input.stagedRootScalarReferenceRoles);
       if (parsed.expression?.kind !== "literal") return null;
       const resolved = sourceNamespace.geometryArraySemanticAnalysis?.resolveGenericArrayExpressionAt({
         statementIndex, statementId: statementIdAt(stableStatementIdByIndex, statementIndex),

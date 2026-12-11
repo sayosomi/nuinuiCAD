@@ -242,16 +242,16 @@ const topLevelCoalesceOperator = (source: string, span: DslSpan): number => {
   return -1;
 };
 
-const parseNested = (source: string, span: DslSpan): GeometryArrayExpressionParseResult => parseGeometryArrayExpression(source, span);
+const parseNested = (source: string, span: DslSpan, authored?: true): GeometryArrayExpressionParseResult => parseGeometryArrayExpression(source, span, authored);
 
-const scalarSyntaxDiagnostics = (source: string, span: DslSpan): GeometryArrayExpressionDiagnostic[] =>
-  parseScalarExpression(source, span).diagnostics.map((diagnostic) => ({
+const scalarSyntaxDiagnostics = (source: string, span: DslSpan, authored?: true): GeometryArrayExpressionDiagnostic[] =>
+  parseScalarExpression(source, span, { rolePostfix: authored }).diagnostics.map((diagnostic) => ({
     code: diagnostic.code,
     message: diagnostic.message,
     span: diagnostic.span
   }));
 
-const parseValueIf = (source: string, span: DslSpan): GeometryArrayExpressionParseResult => {
+const parseValueIf = (source: string, span: DslSpan, authored?: true): GeometryArrayExpressionParseResult => {
   let cursor = span.start + 2;
   while (cursor < span.end && whitespace.test(source[cursor]!)) cursor += 1;
   if (source[cursor] !== "(") {
@@ -262,7 +262,7 @@ const parseValueIf = (source: string, span: DslSpan): GeometryArrayExpressionPar
     return { expression: null, diagnostics: [{ code: "value-if-malformed-condition", message: "value-if の条件を閉じる「)」がありません。", span: { start: cursor, end: cursor + 1 } }] };
   }
   const conditionSpan = trimSpan(source, cursor + 1, conditionClose);
-  const conditionDiagnostics = scalarSyntaxDiagnostics(source, conditionSpan);
+  const conditionDiagnostics = scalarSyntaxDiagnostics(source, conditionSpan, authored);
   if (conditionDiagnostics.length > 0) return { expression: null, diagnostics: conditionDiagnostics };
   cursor = conditionClose + 1;
   while (cursor < span.end && whitespace.test(source[cursor]!)) cursor += 1;
@@ -273,7 +273,7 @@ const parseValueIf = (source: string, span: DslSpan): GeometryArrayExpressionPar
   if (thenClose < 0) {
     return { expression: null, diagnostics: [{ code: "value-if-malformed-branch", message: "value-if の then ブランチを閉じる「}」がありません。", span: { start: cursor, end: cursor + 1 } }] };
   }
-  const thenResult = parseNested(source, trimSpan(source, cursor + 1, thenClose));
+  const thenResult = parseNested(source, trimSpan(source, cursor + 1, thenClose), authored);
   cursor = thenClose + 1;
   while (cursor < span.end && whitespace.test(source[cursor]!)) cursor += 1;
   const elseSpan = { start: cursor, end: Math.min(span.end, cursor + 4) };
@@ -295,7 +295,7 @@ const parseValueIf = (source: string, span: DslSpan): GeometryArrayExpressionPar
   if (elseClose < 0) {
     return { expression: null, diagnostics: [{ code: "value-if-malformed-branch", message: "value-if の else ブランチを閉じる「}」がありません。", span: { start: cursor, end: cursor + 1 } }] };
   }
-  const elseResult = parseNested(source, trimSpan(source, cursor + 1, elseClose));
+  const elseResult = parseNested(source, trimSpan(source, cursor + 1, elseClose), authored);
   const trailing = trimSpan(source, elseClose + 1, span.end);
   if (trailing.start !== trailing.end) {
     return { expression: null, diagnostics: [{ code: "geometry-array-trailing-token", message: "value-if の後に余分なトークンがあります。", span: trailing }] };
@@ -353,14 +353,14 @@ const nextMatchArm = (source: string, start: number, end: number) => {
   return end;
 };
 
-const parseValueMatch = (source: string, span: DslSpan): GeometryArrayExpressionParseResult => {
+const parseValueMatch = (source: string, span: DslSpan, authored?: true): GeometryArrayExpressionParseResult => {
   let cursor = span.start + 5;
   while (cursor < span.end && whitespace.test(source[cursor]!)) cursor += 1;
   const open = firstTopLevelBrace(source, cursor, span.end);
   if (open < 0) return { expression: null, diagnostics: [{ code: "value-match-malformed", message: "match には「{ ケース }」の本体が必要です。", span }] };
   const scrutineeSpan = trimSpan(source, cursor, open);
   if (scrutineeSpan.start === scrutineeSpan.end) return { expression: null, diagnostics: [{ code: "value-match-missing-scrutinee", message: "match にはscrutinee式が必要です。", span: { start: open, end: open + 1 } }] };
-  const scrutineeDiagnostics = scalarSyntaxDiagnostics(source, scrutineeSpan);
+  const scrutineeDiagnostics = scalarSyntaxDiagnostics(source, scrutineeSpan, authored);
   if (scrutineeDiagnostics.length > 0) return { expression: null, diagnostics: scrutineeDiagnostics };
   const close = matchingDelimiter(source, open, span.end, "{", "}");
   if (close < 0) return { expression: null, diagnostics: [{ code: "value-match-missing-closing-brace", message: "match を閉じる「}」がありません。", span: { start: open, end: open + 1 } }] };
@@ -418,7 +418,7 @@ const parseValueMatch = (source: string, span: DslSpan): GeometryArrayExpression
     const bodyStart = cursor;
     const bodyEnd = nextMatchArm(source, bodyStart, close);
     const bodySpan = trimSpan(source, bodyStart, bodyEnd);
-    const body = parseNested(source, bodySpan);
+    const body = parseNested(source, bodySpan, authored);
     diagnostics.push(...body.diagnostics);
     if (body.expression) arms.push({
       label,
@@ -549,7 +549,8 @@ const splitMembers = (source: string, span: DslSpan) => {
  */
 export const parseGeometryArrayExpression = (
   source: string,
-  sourceSpan: DslSpan = { start: 0, end: source.length }
+  sourceSpan: DslSpan = { start: 0, end: source.length },
+  authored?: true
 ): GeometryArrayExpressionParseResult => {
   const span = trimSpan(source, sourceSpan.start, sourceSpan.end);
   if (span.start === span.end) {
@@ -574,8 +575,8 @@ export const parseGeometryArrayExpression = (
     if (rightSpan.start === rightSpan.end) {
       diagnostics.push({ code: "coalesce-missing-right", message: "?? には右辺の collection 値が必要です。", span: { start: coalesceIndex, end: coalesceIndex + 2 } });
     }
-    const left = leftSpan.start === leftSpan.end ? null : parseNested(source, leftSpan);
-    const right = rightSpan.start === rightSpan.end ? null : parseNested(source, rightSpan);
+    const left = leftSpan.start === leftSpan.end ? null : parseNested(source, leftSpan, authored);
+    const right = rightSpan.start === rightSpan.end ? null : parseNested(source, rightSpan, authored);
     if (left) diagnostics.push(...left.diagnostics);
     if (right) diagnostics.push(...right.diagnostics);
     return left?.expression && right?.expression && diagnostics.length === 0
@@ -618,8 +619,8 @@ export const parseGeometryArrayExpression = (
     return parseValueFor(source, span);
   }
 
-  if (keywordAt(source, span, "if")) return parseValueIf(source, span);
-  if (keywordAt(source, span, "match")) return parseValueMatch(source, span);
+  if (keywordAt(source, span, "if")) return parseValueIf(source, span, authored);
+  if (keywordAt(source, span, "match")) return parseValueMatch(source, span, authored);
 
   const text = source.slice(span.start, span.end);
   if (text.trim() === "none") return { expression: { kind: "none", span: trimSpan(source, span.start, span.end) }, diagnostics: [] };
