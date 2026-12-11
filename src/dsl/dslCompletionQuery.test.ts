@@ -38,6 +38,64 @@ const queryIncomplete = (source: string, position = source.length) => queryDslCo
 });
 
 describe("queryDslCompletion", () => {
+  it("#2322 resolves exact current Module binding identities in an empty numeric initializer", () => {
+    const source = [
+      "nui 1", "const outer: number = 10", "module M(width: number) {",
+      "  const first: number = 1", "  const second: number = ",
+      '  const caption: string = "label"', "  const later: number = 2", "}"
+    ].join("\n");
+    const cursor = source.indexOf("  const second: number = ") + "  const second: number = ".length;
+    const compiled = compileWithIds(source);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.map(diagnostic => diagnostic.code)).toContain("empty-declaration-initializer");
+    const request = { source: { normalizedSource: source, sourceRevision: 7 }, position: cursor };
+    const exact = queryDslCompletion({
+      ...request, semantic: { sourceRevision: 7, compiled }
+    });
+    expect(exact?.category).toBe("typedInitializer");
+    expect(exact?.replacementRange).toEqual({ from: cursor, to: cursor });
+    expect(exact?.candidates.filter(candidate => candidate.kind === "binding")).toEqual([
+      expect.objectContaining({ label: "first", identity: "completion-test:3" }),
+      expect.objectContaining({ label: "later", identity: "completion-test:6" }),
+      expect.objectContaining({ label: "width", identity: "module-parameter:width" })
+    ]);
+    expect(exact?.candidates).toContainEqual(expect.objectContaining({ label: "round", kind: "builtin" }));
+    const stale = queryDslCompletion({ ...request, semantic: { sourceRevision: 6, compiled } });
+    expect(stale?.candidates?.some(candidate => candidate.kind === "binding")).toBe(false);
+    const forged = queryDslCompletion({ ...request, semantic: {
+      sourceRevision: 7, sourceText: source, compiled: compileWithIds(source.replace("const later", "const stale"))
+    } });
+    expect(forged?.candidates?.some(candidate => candidate.kind === "binding")).toBe(false);
+  });
+
+  it("#2322 preserves ordinary root and completed Module completion in their respective scopes", () => {
+    const source = [
+      "nui 1", "const outer: number = 10", "module M(width: number) {",
+      "  const first: number = 1", "  const use: number = first", "}",
+      "module Other(width: number) {", '  const first: string = "only Other"',
+      '  const use: string = first', "}", "const rootUse: number = outer"
+    ].join("\n");
+    const rootBindings = exactQuery(source, "const rootUse: number = ", "const rootUse: number = ".length)
+      ?.candidates.filter(candidate => candidate.kind === "binding") ?? [];
+    expect(rootBindings).toContainEqual(expect.objectContaining({ label: "outer" }));
+    expect(rootBindings.some(candidate => candidate.label === "first" || candidate.label === "width")).toBe(false);
+
+    const numberBindings = exactQuery(source, "  const use: number = fi")
+      ?.candidates.filter(candidate => candidate.kind === "binding") ?? [];
+    expect(numberBindings.filter(candidate => candidate.label === "first")).toEqual([
+      expect.objectContaining({ identity: "completion-test:3" })
+    ]);
+    expect(numberBindings).toContainEqual(expect.objectContaining({ label: "width", identity: "module-parameter:width" }));
+    expect(numberBindings.some(candidate => candidate.label === "outer")).toBe(false);
+
+    const stringBindings = exactQuery(source, "  const use: string = fi")
+      ?.candidates.filter(candidate => candidate.kind === "binding") ?? [];
+    expect(stringBindings.filter(candidate => candidate.label === "first")).toEqual([
+      expect.objectContaining({ identity: "completion-test:7" })
+    ]);
+    expect(stringBindings.some(candidate => candidate.label === "width")).toBe(false);
+  });
+
   it("#1653 completes numeric members inside authored offset components", () => {
     const head = "nui 1\npoint Origin = coordinate(x: 0, y: 0)\nconst Shift: number = 5\n";
     for (const line of [

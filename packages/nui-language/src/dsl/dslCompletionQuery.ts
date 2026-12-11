@@ -45,6 +45,7 @@ import {
   moduleRecordFieldCompletions,
   moduleQualifiedRecordFieldCompletions,
   isInsideModuleSemanticStatement,
+  currentEmptyModuleNumericInitializerBindings,
   type ModuleCompletionCandidate,
   type ModuleCompletionParameterMetadata
 } from "./moduleCompletionCandidates";
@@ -1878,6 +1879,17 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, expectedType)
           .filter((candidate) => positionContext?.kind !== "operand" || !positionContext.literalOnly || candidate.kind === "literal")
       )
+    ]);
+  }
+
+  if (context.kind === "typedInitializer" && context.positionContext?.kind === "operand" &&
+      context.positionContext.expectedType?.kind === "number" && !context.positionContext.literalOnly &&
+      context.from === context.to && compiled && exact &&
+      compiled.spans.sourceMap.source === source.normalizedSource &&
+      compiled.spans.sourceMap.sourceRevision === source.sourceRevision) {
+    candidates = uniqueCandidates([
+      ...candidates,
+      ...currentEmptyModuleNumericInitializerBindings(compiled, statementIndex, position).map(moduleCandidate)
     ]);
   }
 

@@ -1130,6 +1130,39 @@ describe("VS Code native nui completion provider", () => {
     expect(items.map((item) => item.label)).not.toContain("old");
   });
 
+  it("#2322 inserts an exact current forward Module binding from a new empty initializer", () => {
+    const before = [
+      "nui 1", "const outer: number = 10", "module M(width: number) {",
+      "  const first: number = 1", "  const later: number = 2", "}"
+    ].join("\n");
+    const prefix = "  const second: number = ";
+    const source = before.replace("  const later", prefix + "\n  const later");
+    const session = createLanguageAnalysisSession(before);
+    session.replaceSource(source);
+    const provider = createNuiCompletionProvider(() => session);
+    const raw = provider.provideCompletionItems(documentFor(source) as vscode.TextDocument,
+      new vscode.Position(4, prefix.length), undefined as never, undefined as never
+    ) as vscode.CompletionItem[] | vscode.CompletionList;
+    const items = Array.isArray(raw) ? raw : raw.items;
+    const names = items.map(item => item.label);
+    expect(names).toEqual(expect.arrayContaining(["first", "later", "width"]));
+    expect(names).not.toContain("second");
+    expect(names).not.toContain("outer");
+    const item = items.find(candidate => candidate.label === "later");
+    expect(item).toMatchObject({ insertText: "later", range: {
+      start: { line: 4, character: prefix.length }, end: { line: 4, character: prefix.length }
+    } });
+    const range = item!.range as vscode.Range;
+    const from = normalizedOffsetAt(source, range.start);
+    const to = normalizedOffsetAt(source, range.end);
+    const after = source.slice(0, from) + item!.insertText + source.slice(to);
+    expect(after).toBe(before.replace("  const later", "  const second: number = later\n  const later"));
+    session.replaceSource(after);
+    expect(session.diagnostics().filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const declaration = after.indexOf("const later") + "const ".length;
+    expect(session.definition(from)).toMatchObject({ declarationRange: { from: declaration, to: declaration + "later".length } });
+  });
+
   it("recovers Module argument labels from the last-good call identity while typing", () => {
     const session = createLanguageAnalysisSession(optionalModuleSource);
     const provider = createNuiCompletionProvider(() => session);
