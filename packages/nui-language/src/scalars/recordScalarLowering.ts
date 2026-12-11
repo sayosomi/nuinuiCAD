@@ -1290,7 +1290,11 @@ export const prepareRecordScalarExpressionFromCatalog = ({
       }
       case "referenceAccess": {
         const projected = projectAuthoredConstructionInput(node);
-        return projected ? rewrite(projected, boundNames) : node;
+        if (projected) return rewrite(projected, boundNames);
+        // The drawable binding collector already captured index dependencies.
+        // Preserve their order even for an access the semantic owner rejects.
+        return { ...node, postfix: node.postfix.map(part => part.kind === "index"
+          ? { ...part, index: rewrite(part.index, boundNames) } : part) };
       }
       case "geometryProperty": {
         const resolution = referencesBySpanStart.get(node.span.start);

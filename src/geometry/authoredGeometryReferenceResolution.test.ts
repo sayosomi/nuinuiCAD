@@ -345,3 +345,48 @@ it.each([
   expect(compiled.document).toBeNull();
   if (code) expect(compiled.diagnostics.map(item => item.code)).toContain(code);
 });
+
+const compileIndexedAuthoredInput = (access: string) => {
+  const text = [
+    "nui 1",
+    "point Origin = coordinate(x: 0, y: 0)",
+    "for n in range(min: 0, max: 1, step: 1) {",
+    "  point Mark = offset(from: Origin, dx: n + 5, dy: 0)",
+    "}",
+    "const which: number = 1",
+    `point Use = coordinate(x: ${access} + 1, y: 0)`
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  const compiled = compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-indexed-slots-${i}`]))
+  });
+  return compiled;
+};
+
+it("#2320 retains the authored per-occurrence input slot and zero-based index", () => {
+  const compiled = compileIndexedAuthoredInput("Mark[which]#input#dx");
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid indexed input read");
+  const useIndex = compiled.statements.findIndex(statement => statement.name === "Use");
+  const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(useIndex, "x"));
+  const properties = geometryPropertiesIn(binding!.typedExpression!);
+  const which = compiled.bindingAnalysis?.catalog.bindings.find(candidate => candidate.name === "which");
+  expect(properties).toMatchObject([{
+    forGroupInputBindingId: expect.stringContaining("binding:numeric-construction-input:"),
+    forGroupOccurrenceIndex: { kind: "reference", bindingId: which?.id }
+  }]);
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(compiled.sourceElementsByStatementIndex.get(useIndex)!.id))
+      .toMatchObject({ kind: "point", x: 7, y: 0 });
+  }
+});
+
+it("#2320 diagnoses a wrong indexed construction marker without losing its index reference", () => {
+  const compiled = compileIndexedAuthoredInput("Mark[which].input.dx");
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+});

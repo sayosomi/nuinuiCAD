@@ -157,7 +157,10 @@ export const rootNumericConstructionInputs = ({
       switch (node.kind) {
         case "referenceAccess": {
           const projected = projectAuthoredConstructionInput(node);
-          if (projected) add(projected);
+          if (projected) {
+            add(projected);
+            if (projected.occurrenceIndex) visit(projected.occurrenceIndex);
+          }
           break;
         }
         case "geometryProperty": add(node); if (node.occurrenceIndex) visit(node.occurrenceIndex); break;

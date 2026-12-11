@@ -96,19 +96,23 @@ export interface ScalarReferenceAccessNode {
   readonly postfix: readonly ScalarReferenceAccessPostfix[];
 }
 
-/** Project the authored unindexed construction-input shape to the existing
+/** Project the authored construction-input shape to the existing
  * compiler slot carrier. This changes neither the receiver nor its spans;
  * the slot owner still decides whether the input exists and is accessible. */
 export const projectAuthoredConstructionInput = (
   node: Extract<ScalarExpressionAst, { kind: "referenceAccess" }>
 ): ScalarGeometryPropertyReferenceNode | null => {
-  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan || node.postfix.length !== 2) return null;
-  const [input, argument] = node.postfix;
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const index = node.postfix[0]?.kind === "index" ? node.postfix[0] : undefined;
+  if (node.postfix.length !== (index ? 3 : 2)) return null;
+  const input = node.postfix[index ? 1 : 0];
+  const argument = node.postfix[index ? 2 : 1];
   if (input?.kind !== "geometry" || input.optional || input.name !== "input" ||
       argument?.kind !== "geometry" || argument.optional) return null;
   return {
     kind: "geometryProperty", span: node.span, elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
-    property: `input.${argument.name}`, propertySpan: { start: input.nameRange.start, end: argument.nameRange.end }
+    property: `input.${argument.name}`, propertySpan: { start: input.nameRange.start, end: argument.nameRange.end },
+    ...(index ? { occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range } : {})
   };
 };
 
