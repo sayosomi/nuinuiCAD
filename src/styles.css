@@ -4230,23 +4230,30 @@ textarea {
   color: var(--canvas-foreground);
 }
 
-/* Keep the theme's existing text/background pair as the fallback on engines
-   without contrast-color(). Role decorations never sit behind the label. */
+/* Older WebViews cannot use a color-mix() as the origin of a relative
+   color. Use the Canvas background directly for text polarity, and tint
+   toward the neutral .17913 luminance where black/white contrast is equal.
+   This keeps every legacy surface on the readable side of that crossover. */
 [data-canvas-reference-copy-ui] .canvas-reference-copy-heading {
-  --reference-copy-surface: color-mix(in srgb, var(--canvas-foreground) 14%, var(--canvas-background));
+  --reference-copy-weight: 14%;
+  --reference-copy-surface: color-mix(in srgb, var(--canvas-foreground) var(--reference-copy-weight), var(--canvas-background));
   border-block-end: 3px solid color-mix(in srgb, var(--canvas-foreground) 64%, var(--canvas-background));
-  background: var(--canvas-background);
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"] {
-  --reference-copy-role-surface: var(--canvas-background);
-  --reference-copy-surface: var(--reference-copy-role-surface);
+  --reference-copy-role-weight: 0%;
+  --reference-copy-state-weight: 0%;
+  --reference-copy-weight: calc(var(--reference-copy-role-weight) + var(--reference-copy-state-weight));
+  --reference-copy-role-surface: color-mix(in srgb,
+    var(--canvas-foreground) var(--reference-copy-role-weight), var(--canvas-background));
+  --reference-copy-surface: color-mix(in srgb,
+    var(--canvas-accent) var(--reference-copy-state-weight), var(--reference-copy-role-surface));
   position: relative;
   background: var(--canvas-background);
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"][aria-expanded] {
-  --reference-copy-role-surface: color-mix(in srgb, var(--canvas-foreground) 7%, var(--canvas-background));
+  --reference-copy-role-weight: 7%;
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"][aria-expanded] .reference-candidate-affordance {
@@ -4256,16 +4263,26 @@ textarea {
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"]:hover {
-  --reference-copy-surface: color-mix(in srgb, var(--canvas-accent) 9%, var(--reference-copy-role-surface));
+  --reference-copy-state-weight: 9%;
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"].is-active {
-  --reference-copy-surface: color-mix(in srgb, var(--canvas-accent) 18%, var(--reference-copy-role-surface));
+  --reference-copy-state-weight: 18%;
   box-shadow: none;
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"].is-active:hover {
-  --reference-copy-surface: color-mix(in srgb, var(--canvas-accent) 24%, var(--reference-copy-role-surface));
+  --reference-copy-state-weight: 24%;
+}
+
+[data-canvas-reference-copy-ui] .canvas-reference-copy-heading,
+[data-canvas-reference-copy-ui] button[role="treeitem"]:is([aria-expanded], .is-active, :hover) {
+  background: color-mix(in xyz-d65, var(--canvas-background),
+    color(xyz-d65 0.17025474 0.17912878 0.19508199) var(--reference-copy-weight));
+  color: color(from var(--canvas-background) xyz-d65
+    calc(0.95046 * clamp(0, calc((0.17912878 - y) * infinity), 1))
+    clamp(0, calc((0.17912878 - y) * infinity), 1)
+    calc(1.08906 * clamp(0, calc((0.17912878 - y) * infinity), 1)));
 }
 
 @supports (color: contrast-color(white)) {

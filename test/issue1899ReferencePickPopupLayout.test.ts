@@ -2353,6 +2353,31 @@ it("#2054 keeps the production Copy Reference headings and leaves accessible in 
   }
 });
 
+const copyRoleAppearance = (node: import("playwright").Locator) => node.evaluate(row => {
+  const css = getComputedStyle(row);
+  const stripe = getComputedStyle(row, "::after");
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d")!;
+  const luminance = (color: string) => {
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map(channel => {
+      const value = channel / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const fg = luminance(css.color);
+  const bg = luminance(css.backgroundColor);
+  return {
+    background: css.backgroundColor, foreground: css.color, separator: css.borderBottomStyle,
+    outline: css.outlineStyle, stripe: stripe.inlineSize, stripeInset: stripe.insetInlineStart,
+    stripeBackground: stripe.backgroundColor,
+    contrast: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+  };
+});
+
 it.each([
   { name: "Light", scheme: "light", locale: "en", bodyLabel: "Body", foreground: "#333333", background: "#ffffff", accent: "#0066cc" },
   { name: "Monokai", scheme: "dark", locale: "ja", bodyLabel: "本体", foreground: "#f8f8f2", background: "#272822", accent: "#66d9ef" },
@@ -2390,53 +2415,29 @@ it.each([
     expect(await branch.locator("[aria-hidden='true']").getAttribute("data-glyph")).not.toBe(
       await leaf.locator("[aria-hidden='true']").getAttribute("data-glyph")
     );
-    const appearance = (node: import("playwright").Locator) => node.evaluate(row => {
-      const css = getComputedStyle(row);
-      const stripe = getComputedStyle(row, "::after");
-      const canvas = document.createElement("canvas");
-      const context = canvas.getContext("2d")!;
-      const luminance = (color: string) => {
-        context.clearRect(0, 0, 1, 1);
-        context.fillStyle = color;
-        context.fillRect(0, 0, 1, 1);
-        const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map(channel => {
-          const value = channel / 255;
-          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-        });
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      };
-      const fg = luminance(css.color);
-      const bg = luminance(css.backgroundColor);
-      return {
-        background: css.backgroundColor, foreground: css.color, separator: css.borderBottomStyle,
-        outline: css.outlineStyle, stripe: stripe.inlineSize, stripeInset: stripe.insetInlineStart,
-        stripeBackground: stripe.backgroundColor,
-        contrast: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
-      };
-    });
-    const cleanHeading = await appearance(heading);
-    const cleanBranch = await appearance(branch);
-    const cleanLeaf = await appearance(leaf);
+    const cleanHeading = await copyRoleAppearance(heading);
+    const cleanBranch = await copyRoleAppearance(branch);
+    const cleanLeaf = await copyRoleAppearance(leaf);
     expect(cleanHeading.separator).toBe("solid");
     expect(new Set([cleanHeading.background, cleanBranch.background, cleanLeaf.background]).size).toBe(3);
     expect(cleanHeading.foreground).not.toBe(cleanLeaf.foreground);
     expect(cleanBranch.foreground).not.toBe(cleanLeaf.foreground);
     for (const role of [cleanHeading, cleanBranch, cleanLeaf]) expect(role.contrast).toBeGreaterThanOrEqual(4.5);
     await leaf.hover();
-    expect((await appearance(leaf)).background).not.toBe(cleanLeaf.background);
+    expect((await copyRoleAppearance(leaf)).background).not.toBe(cleanLeaf.background);
     await branch.click();
     expect(await branch.getAttribute("aria-expanded")).toBe("true");
     expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([]);
     await page.mouse.move(500, 15);
-    const activeBranch = await appearance(branch);
+    const activeBranch = await copyRoleAppearance(branch);
     expect(activeBranch.background).not.toBe(cleanBranch.background);
     expect(activeBranch.stripe).toBe("3px");
     await tree.press("ArrowLeft");
     expect(await branch.getAttribute("aria-expanded")).toBe("false");
     expect(await tree.getAttribute("aria-activedescendant")).toBe(await branch.getAttribute("id"));
-    expect((await appearance(branch)).outline).toBe("solid");
+    expect((await copyRoleAppearance(branch)).outline).toBe("solid");
     await branch.hover();
-    const activeHovered = await appearance(branch);
+    const activeHovered = await copyRoleAppearance(branch);
     expect(activeHovered.background).not.toBe(activeBranch.background);
     expect(activeHovered.outline).toBe("solid");
     expect(activeHovered.stripe).toBe("3px");
@@ -2445,9 +2446,9 @@ it.each([
     expect(activeHovered.contrast).toBeGreaterThanOrEqual(4.5);
     expect(await tree.evaluate(node => document.activeElement === node)).toBe(true);
     await page.emulateMedia({ colorScheme: scheme, forcedColors: "active" });
-    expect((await appearance(heading)).separator).toBe("solid");
-    expect((await appearance(branch)).outline).toBe("solid");
-    expect((await appearance(branch)).stripe).toBe("3px");
+    expect((await copyRoleAppearance(heading)).separator).toBe("solid");
+    expect((await copyRoleAppearance(branch)).outline).toBe("solid");
+    expect((await copyRoleAppearance(branch)).stripe).toBe("3px");
     const hoverChangesPixels = async (row: import("playwright").Locator) => {
       await page.mouse.move(500, 15);
       const idle = await row.screenshot();
@@ -2456,8 +2457,8 @@ it.each([
     };
     await hoverChangesPixels(leaf);
     await hoverChangesPixels(branch);
-    expect((await appearance(branch)).outline).toBe("solid");
-    expect((await appearance(branch)).stripe).toBe("3px");
+    expect((await copyRoleAppearance(branch)).outline).toBe("solid");
+    expect((await copyRoleAppearance(branch)).stripe).toBe("3px");
     await tree.press("Escape");
     await tree.waitFor({ state: "detached" });
     expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([]);
@@ -2468,12 +2469,17 @@ it.each([
   }
 });
 
-it("#2054 keeps the theme text pair and non-color cues without contrast-color support", async () => {
+it.each([
+  { theme: "Solarized Dark", foreground: "#839496", background: "#002b36" },
+  { theme: "Abyss", foreground: "#6688cc", background: "#000c18" }
+])("#2054 keeps contrast, role and interaction surfaces without contrast-color in $theme", async ({
+  foreground, background
+}) => {
   const { page, pageErrors } = await mountCanvas(260, 250);
   try {
-    const removedRules = await page.evaluate(() => {
-      // Model older WebView parsing: the progressive enhancement is ignored,
-      // but keep all production declarations outside that @supports block.
+    const removedRules = await page.evaluate(({ foreground, background }) => {
+      // On newer Chromium, omit only the modern foreground function so the
+      // actual legacy declarations run. Older Chromium already ignores it.
       let removed = 0;
       for (const sheet of document.styleSheets) {
         for (let i = sheet.cssRules.length - 1; i >= 0; i -= 1) {
@@ -2486,34 +2492,37 @@ it("#2054 keeps the theme text pair and non-color cues without contrast-color su
         }
       }
       const style = document.querySelector<HTMLElement>(".canvas-viewport")!.style;
-      style.setProperty("--canvas-foreground", "#839496");
-      style.setProperty("--canvas-background", "#002b36");
+      style.setProperty("--canvas-foreground", foreground);
+      style.setProperty("--canvas-background", background);
       window.issue1899Fixture.setScenario("referenceCopy");
       return removed;
-    });
+    }, { foreground, background });
     expect(removedRules).toBe(1);
     const tree = page.getByRole("tree", { name: "Copy Reference" });
     const heading = tree.getByRole("heading");
     const branch = tree.getByRole("treeitem", { name: "endPoint", exact: true });
     const leaf = tree.getByRole("treeitem", { name: "length", exact: true });
     await heading.waitFor();
-    const pair = (row: import("playwright").Locator) => row.evaluate(node => {
-      const css = getComputedStyle(node);
-      return [css.color, css.backgroundColor];
-    });
-    const original = await pair(leaf);
-    expect(await pair(heading)).toEqual(original);
-    expect(await pair(branch)).toEqual(original);
-    expect(await heading.evaluate(node => getComputedStyle(node).borderBottomStyle)).toBe("solid");
-    expect(await branch.locator("[data-glyph]").evaluate(node => getComputedStyle(node).borderBottomStyle)).toBe("solid");
+    const roles = await Promise.all([heading, branch, leaf].map(copyRoleAppearance));
+    const [headingStyle, branchStyle, leafStyle] = roles;
+    expect(new Set(roles.map(row => row.background)).size).toBe(3);
+    expect(headingStyle.foreground).not.toBe(leafStyle.foreground);
+    expect(branchStyle.foreground).not.toBe(leafStyle.foreground);
+    expect(headingStyle.separator).toBe("solid");
+    for (const role of roles) expect(role.contrast).toBeGreaterThanOrEqual(4.5);
     await branch.click();
     await tree.press("ArrowLeft");
+    await page.mouse.move(500, 15);
+    const active = await copyRoleAppearance(branch);
+    expect(active.background).not.toBe(branchStyle.background);
+    expect(active.contrast).toBeGreaterThanOrEqual(4.5);
     await branch.hover();
-    expect(await pair(branch)).toEqual(original);
-    expect(await branch.evaluate(node => {
-      const css = getComputedStyle(node);
-      return [css.outlineStyle, getComputedStyle(node, "::before").content, getComputedStyle(node, "::after").content];
-    })).toEqual(["solid", '""', '""']);
+    const activeHover = await copyRoleAppearance(branch);
+    expect(activeHover.background).not.toBe(active.background);
+    expect(activeHover.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(activeHover.outline).toBe("solid");
+    expect(activeHover.stripe).toBe("3px");
+    expect(await branch.evaluate(node => getComputedStyle(node, "::before").content)).toBe('""');
     expect(pageErrors).toEqual([]);
   } finally {
     await page.close();
