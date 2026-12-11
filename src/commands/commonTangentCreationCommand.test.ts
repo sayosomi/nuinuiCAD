@@ -11,7 +11,7 @@ describe("common tangent creation command", () => {
     useCadDocumentStore.getState().commitText("nui 1", "test");
   });
 
-  it("starts the shared command-line creation recipe from the palette command", () => {
+  it("starts the shared command-line creation recipe without legacy Palette metadata", () => {
     const recipe = creationRecipeForLegacyCommand("addCommonTangentLine");
     expect(recipe).not.toBeNull();
     expect(recipe!.type).toBe("commonTangentLine");
@@ -20,10 +20,8 @@ describe("common tangent creation command", () => {
       "firstLineId",
       "secondLineId"
     ]);
-    expect(commands.addCommonTangentLine).toMatchObject({
-      label: "Add Common Tangent",
-      palette: { order: 8.75 }
-    });
+    expect(commands.addCommonTangentLine).toMatchObject({ label: "Add Common Tangent" });
+    expect(commands.addCommonTangentLine).not.toHaveProperty("palette");
 
     expect(dispatchCommand("addCommonTangentLine")).toBe(true);
     expect(useCadUiStore.getState().commandLineSession).toMatchObject({

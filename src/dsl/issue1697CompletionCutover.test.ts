@@ -89,6 +89,44 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     expect(compileWithIds(completedChoiceSource).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
+  it("compiles the exact bare numeric completion with the original binding identity", () => {
+    const source = "nui 1\nconst width: number = 40\nconst copied: number = wi";
+    const result = queryAt(source, source.length);
+    const width = candidate(result, "binding", "width");
+    expect(result?.replacementRange).toEqual({ from: source.length - 2, to: source.length });
+    expect(width).toBeDefined();
+    const completed = insert(source, result!, width!);
+    expect(completed).toBe("nui 1\nconst width: number = 40\nconst copied: number = width");
+
+    const compiled = compileWithIds(completed);
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    const bindings = compiled.bindingAnalysis?.catalog.bindings ?? [];
+    const original = bindings.find((binding) => binding.kind === "typed" && binding.name === "width");
+    const copied = bindings.find((binding) => binding.kind === "typed" && binding.name === "copied");
+    expect(original?.id).toBeDefined();
+    expect(copied?.id).toBeDefined();
+    expect(original?.id).not.toBe(copied?.id);
+    const initializer = compiled.scalarProgram?.statements.find((statement) => statement.bindingId === copied?.id)?.declaration.initializer;
+    expect(initializer).toMatchObject({ kind: "reference", name: "width", bindingId: original?.id });
+  });
+
+  it("compiles the exact completed choice as a typed choice literal", () => {
+    const source = "nui 1\nconst selected: choice(left, right) = @le";
+    const result = queryAt(source, source.length);
+    const left = candidate(result, "literal", "left");
+    expect(result?.replacementRange).toEqual({ from: source.length - 2, to: source.length });
+    expect(left).toBeDefined();
+    const completed = insert(source, result!, left!);
+    expect(completed).toBe("nui 1\nconst selected: choice(left, right) = @left");
+
+    const compiled = compileWithIds(completed);
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    const selected = compiled.bindingAnalysis?.catalog.bindings.find((binding) => binding.kind === "typed" && binding.name === "selected");
+    expect(selected?.id).toBeDefined();
+    const initializer = compiled.scalarProgram?.statements.find((statement) => statement.bindingId === selected?.id)?.declaration.initializer;
+    expect(initializer).toMatchObject({ kind: "choiceLiteral", value: "left", type: { kind: "choice", options: ["left", "right"] } });
+  });
+
   it("#2208 completes the authored numeric input namespace from the exact Source-only fixture", () => {
     const source = [
       "nui 1",
