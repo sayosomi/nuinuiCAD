@@ -16,7 +16,7 @@ import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
 import type { DslAttribute, DslDiagnosticPresentation, DslForCarryClause, DslSpan } from "./dslTypes";
 import { parseDslDeclaredValueType } from "./dslTypeParser";
 import { isBareDslName, unquoteDslString } from "./dslTokens";
-import { parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 
 export type DslCallDiagnostic = { message: string; span: DslSpan; code?: string; presentation?: DslDiagnosticPresentation };
 
@@ -782,7 +782,7 @@ const parseTransformationStatement = (
   }
 
   for (const target of targets) {
-    if (options.stagedAuthoredEndpoint && parseDslAuthoredEndpointReference(target.source)) continue;
+    if (options.stagedAuthoredEndpoint && parseDslAuthoredTransformationTarget(target.source)) continue;
     const parsed = parseDslSourceReference(target.source);
     if (parsed.kind !== "valid") {
       diagnostic(

@@ -27,6 +27,53 @@ const evaluateCompiled = (compiled: ReturnType<typeof runtimeNames>) =>
   evaluateElements(compiled.document!.elements, buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined }));
 
 describe("module materialization", () => {
+  it("mutates only the exact public geometry instance and named generated part", () => {
+    const source = `nui 1
+module Shape() {
+  export line Edge = segment(start: (1, 2), end: (8, 2))
+  line Private = segment(start: (2, 5), end: (9, 5))
+}
+instance First = Shape()
+instance Second = Shape()
+line Original = segment(start: (0, 0), end: (16, 0))
+extract Pieces(source: Original, parts: [Whole: start..end])
+reverse Second.Edge()
+move Pieces.Whole(from: (0, 0), to: (0, 5))
+extend Second.Edge#end(to: (-4, 2))`;
+    const compiled = runtimeNames(source);
+    const elements = compiled.document!.elements;
+    const firstId = elements.find((element) => element.name === "First")!.id;
+    const secondId = elements.find((element) => element.name === "Second")!.id;
+    const first = elements.find((element) => element.name === "Edge" && element.parentGroupId === firstId)!;
+    const second = elements.find((element) => element.name === "Edge" && element.parentGroupId === secondId)!;
+    const whole = elements.find((element) => element.name === "Whole")!;
+    const original = elements.find((element) => element.name === "Original")!;
+    expect(compiled.runtimeTransformationRecipes?.map((recipe) => recipe.targets.map(({ ownerId, canonical }) => [ownerId, canonical])))
+      .toEqual([[[second.id, "Second.Edge"]], [[whole.id, "Pieces.Whole"]], [[second.id, "Second.Edge#end"]]]);
+    expect(compiled.runtimeTransformationRecipes?.at(-1)?.targets[0]?.endpointKey).toBe("end");
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+      buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+    for (const result of [evaluateCompiled(compiled), rust]) {
+      expect(result.errors).toEqual([]);
+      for (const [element, kind, start, end] of [
+        [first, "line", { x: 1, y: 2 }, { x: 8, y: 2 }],
+        [second, "line", { x: 8, y: 2 }, { x: -4, y: 2 }],
+        [original, "line", { x: 0, y: 0 }, { x: 16, y: 0 }],
+        [whole, "joinedPath", { x: 0, y: 5 }, { x: 16, y: 5 }]
+      ] as const) {
+        expect(result.computedGeometry.get(element.id)).toMatchObject({ kind, start, end });
+      }
+    }
+    for (const invalid of ["Second.Private", "Second.Missing", "Pieces.Missing", "Original.Whole"]) {
+      const rejected = compileWithStableIds(source.replaceAll("Second.Edge", invalid));
+      expect(rejected.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ severity: "error", code: "unresolved-transformation-target", presentation: expect.objectContaining({
+          parameters: { target: invalid }
+        }) })
+      ]));
+    }
+  });
+
   it("keeps a module definition inert without an instance", () => {
     const compiled = runtimeNames([
       "nui 1",

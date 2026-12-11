@@ -2639,7 +2639,7 @@ group 前身頃 {
 }
 
 layout A4(scale: 1) {
-  place front.outline(at: (10, 10), angle: 0, mirror: false)
+  place 前身頃(at: (10, 10), angle: 0, mirror: false)
 }
 
 print 家庭用A4(layout: A4, layers: [default], paper: a4, orientation: portrait, overlap: 10)

@@ -364,6 +364,12 @@ export const parseDslAuthoredGeometryOperandReference = (source: string): DslSou
     ? parsed.reference : authoredEndpointReference(parsed.reference, true, true);
 };
 
+/** A writable selector can name a member or its start/end, never a read-only geometry property. */
+export const parseDslAuthoredTransformationTarget = (source: string): DslSourceReference | null => {
+  const reference = parseDslAuthoredGeometryOperandReference(source);
+  return reference?.property === "center" ? null : reference;
+};
+
 /** Reads a source reference at an absolute source position, stopping at the
  * next expression/argument boundary. Returned ranges are absolute. */
 export const parseDslSourceReferenceAt = (

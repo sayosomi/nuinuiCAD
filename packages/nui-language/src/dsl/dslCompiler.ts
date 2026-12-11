@@ -32,8 +32,8 @@ import { constructionFor, type DslConstructionSpec } from "./dslConstructions";
 import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
-import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredGeometryOperandReference, parseDslAuthoredEndpointReference, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
-import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
+import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
   CompileDslResult,
@@ -504,8 +504,8 @@ const parseTransformationTargetSelector = (
   diagnostics: DslDiagnostic[],
   stagedAuthoredEndpoint?: true
 ): TransformationTargetSelector | null => {
-  const authoredEndpoint = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(source) : null;
-  const parsed = authoredEndpoint ? { kind: "valid" as const, reference: authoredEndpoint } : parseDslSourceReference(source);
+  const authoredTarget = stagedAuthoredEndpoint ? parseDslAuthoredTransformationTarget(source) : null;
+  const parsed = authoredTarget ? { kind: "valid" as const, reference: authoredTarget } : parseDslSourceReference(source);
   if (parsed.kind !== "valid") {
     diagnostics.push(transformationDiagnostic(
       statement,
@@ -542,7 +542,20 @@ const parseTransformationTargetSelector = (
     diagnostics.push(transformationDiagnostic(statement, `${operation} の target には `.concat("`.start` または `.end` が必要です。"), "transformation-target-kind-incompatible", span, statementIndex, { operation, target: source }));
   }
   const moduleOwner = resolveModuleOwner?.(reference, statementIndex);
-  const ownerId = moduleOwner?.id ?? resolveTransformationOwner({
+  const memberSelector = authoredTarget?.postfix?.[0];
+  const member = memberSelector?.kind === "member" ? memberSelector : undefined;
+  const generated = member && sourceNamespace && !moduleOwner
+    ? resolveAuthoredSourceGeometryDeclaration(sourceNamespace, statementIndex, reference.path, member.name)
+    : undefined;
+  const generatedId = generated ? sourceElementIds?.get(generated.statementIndex) : undefined;
+  if (member && !moduleOwner && !generatedId) {
+    diagnostics.push(transformationDiagnostic(statement, `transformation target「${source}」を解決できません。`,
+      "unresolved-transformation-target",
+      { start: span.start + member.nameRange.start, end: span.start + member.nameRange.end },
+      statementIndex, { target: source }));
+    return null;
+  }
+  const ownerId = moduleOwner?.id ?? generatedId ?? resolveTransformationOwner({
       target: {
         ...reference,
         pathRange: { start: span.start + reference.pathRange.start, end: span.start + reference.pathRange.end }
@@ -575,7 +588,7 @@ const parseTransformationTargetSelector = (
   if (occurrenceIndex !== undefined && owner && !hasForGroupAncestor(owner, index.elementsById)) {
     diagnostics.push(transformationDiagnostic(statement, `明示された generated occurrence「${source}」は利用できません。`, "generated-occurrence-unavailable", span, statementIndex, { target: source }));
   }
-  const canonical = `${formatDslReferencePath(reference.path)}${occurrenceIndex === undefined ? "" : `[${occurrenceIndex}]`}${reference.property ? `${authoredEndpoint ? "#" : "."}${reference.property}` : ""}`;
+  const canonical = `${formatDslReferencePath(reference.path)}${member ? `.${member.name}` : ""}${occurrenceIndex === undefined ? "" : `[${occurrenceIndex}]`}${reference.property ? `${authoredTarget ? "#" : "."}${reference.property}` : ""}`;
   const stageKey = `${ownerId}\u0000${occurrenceIndex ?? "*"}\u0000${stagePath.join(".")}`;
   const stageDeclared = stageDeclarations.has(stageKey) ||
     (occurrenceIndex !== undefined && stageDeclarations.has(`${ownerId}\u0000*\u0000${stagePath.join(".")}`));
@@ -1099,20 +1112,23 @@ const moduleQualifiedOwnerFor = ({
   moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"];
   runtime: boolean;
 }): ResolvedModuleTransformationOwner | undefined => {
+  if (!sourceNamespace) return undefined;
+  const postfix = target.postfix?.[0];
+  const member = postfix?.kind === "member" ? postfix.name : undefined;
   const segments = target.path.segments;
-  if (!sourceNamespace || segments.length < 2 || target.postfix) return undefined;
-  const instanceLookup = resolveSourceLexicalPath(
-    sourceNamespace,
-    statementIndex,
-    { absolute: target.path.absolute, segments: segments.slice(0, -1) }
-  );
+  if (!member && (segments.length < 2 || target.postfix)) return undefined;
+  const instanceLookup = member
+    ? resolveSourceLexicalPath(sourceNamespace, statementIndex, target.path, { authoredRolePath: true })
+    : resolveSourceLexicalPath(sourceNamespace, statementIndex, {
+        absolute: target.path.absolute, segments: segments.slice(0, -1)
+      });
   if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance") return undefined;
   const instance = moduleSemanticAnalysis.instancesByStatementId.get(instanceLookup.declaration.statementId);
   if (!instance?.callee) return undefined;
   const definition = moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
     ?? moduleSemanticAnalysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
   const exported = definition?.exports.find((candidate) =>
-    candidate.kind === "geometry" && candidate.name === segments[segments.length - 1]
+    candidate.kind === "geometry" && candidate.name === (member ?? segments.at(-1))
   );
   if (!definition || !exported || exported.kind !== "geometry") return undefined;
   const entry = materialization.executionStatements.find((candidate) =>
@@ -1219,7 +1235,7 @@ const compileModuleTransformationRecipes = ({
     for (const [statementIndex, candidate] of statements.entries()) {
       if (!includeDefinitionTransformation(candidate, statementIndex) || candidate.kind !== "transformation") continue;
       for (const target of candidate.targets) {
-        const authored = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(target.source) : null;
+        const authored = stagedAuthoredEndpoint ? parseDslAuthoredTransformationTarget(target.source) : null;
         const parsedTarget = authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(target.source);
         const parameterName = parsedTarget.kind === "valid" ? parsedTarget.reference.path.segments[0] : undefined;
         if (parsedTarget.kind !== "valid" || parsedTarget.reference.path.segments.length !== 1 || !parameterName || !geometryParameterNames.has(parameterName)) continue;
