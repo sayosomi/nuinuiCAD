@@ -65,7 +65,11 @@ export type TextPatchInput = {
   newDocument: DslDocumentData;
   /** Module source bridges patch authored element statements separately. */
   skipElements?: boolean;
+  stagedAuthoredEndpoints?: true;
 };
+
+const authoredEndpointsForPatch = (input: TextPatchInput) => input.stagedAuthoredEndpoints ??
+  (input.old.moduleSemanticAnalysis ?? input.old.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
 
 /** A structural patch must never guess where a continuation/comment belongs. */
 export class UnappliedTextPatchError extends Error {}
@@ -179,7 +183,8 @@ const namesAndParentsUnchanged = (oldDoc: DslDocumentData, newDoc: DslDocumentDa
 const elementUpdateSet = (
   oldDoc: DslDocumentData,
   newDoc: DslDocumentData,
-  precomputedRefsNew?: DslSerializerRefs
+  precomputedRefsNew?: DslSerializerRefs,
+  stagedAuthoredEndpoints?: true
 ): Set<ElementId> => {
   const oldById = new Map(oldDoc.elements.map((element) => [element.id, element]));
   const updates = new Set<ElementId>();
@@ -195,8 +200,8 @@ const elementUpdateSet = (
     return updates;
   }
 
-  const refsOld = documentDslRefs(oldDoc.elements);
-  const refsNew = precomputedRefsNew ?? documentDslRefs(newDoc.elements);
+  const refsOld = documentDslRefs(oldDoc.elements, undefined, undefined, undefined, stagedAuthoredEndpoints);
+  const refsNew = precomputedRefsNew ?? documentDslRefs(newDoc.elements, undefined, undefined, undefined, stagedAuthoredEndpoints);
   for (const element of newDoc.elements) {
     const oldElement = oldById.get(element.id);
     if (!oldElement) continue;
@@ -415,10 +420,11 @@ const patchElements = (input: TextPatchInput, ops: PatchOps) => {
   const { old, newDocument } = input;
   const oldDocument = old.document!;
   const statementMap = old.statementMap!;
-  const refsNew = documentDslRefs(newDocument.elements);
+  const authoredEndpoints = authoredEndpointsForPatch(input);
+  const refsNew = documentDslRefs(newDocument.elements, undefined, undefined, undefined, authoredEndpoints);
   const layout = layoutElementTree(newDocument.elements, refsNew, newDocument.evaluationLimitIndex);
   const newById = new Map(newDocument.elements.map((element) => [element.id, element]));
-  const updates = elementUpdateSet(oldDocument, newDocument, refsNew);
+  const updates = elementUpdateSet(oldDocument, newDocument, refsNew, authoredEndpoints);
   const preserveAuthoredReferences = sourceNamesAndParentsUnchanged(oldDocument.elements, newDocument.elements);
 
   // 文の実際の旧終端行(ヘッダ自身のendLineと、旧文書が次行単独 `{` を
@@ -808,8 +814,9 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
   const { old, newDocument } = input;
   const oldDocument = old.document!;
   const statementMap = old.statementMap!;
-  const oldPlan = planSourceOutputSection(oldDocument);
-  const newPlan = planSourceOutputSection(newDocument);
+  const authoredEndpoints = authoredEndpointsForPatch(input);
+  const oldPlan = planSourceOutputSection(oldDocument, authoredEndpoints);
+  const newPlan = planSourceOutputSection(newDocument, authoredEndpoints);
   const planEqual =
     oldPlan.activeSourceOutputLine === newPlan.activeSourceOutputLine &&
     oldPlan.blocks.length === newPlan.blocks.length &&
@@ -900,7 +907,7 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
           sameModelValue({ ...oldLayout, scale: newLayout.scale }, newLayout)) {
         const newWithOldScale = planSourceOutputSection({
           ...newDocument, layouts: newDocument.layouts.map(layout => layout.id === newLayout.id ? { ...layout, scale: oldLayout.scale } : layout)
-        }).blocks.find(candidate => candidate.layoutId === block.layoutId);
+        }, authoredEndpoints).blocks.find(candidate => candidate.layoutId === block.layoutId);
         if (newWithOldScale?.lines.join("\n") === block.lines.join("\n") &&
             patchAuthoredLayoutScale(ops, old, info, oldLayout.scale, newLayout.scale)) continue;
       }

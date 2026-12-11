@@ -525,11 +525,11 @@ export type SourceOutputBlock = { layoutId: string; lines: string[] };
 /** Structural source-output plan used by the existing statement patch bridge.
  * It preserves source declaration order while keeping output declarations as
  * independent blocks; no runtime preview/export model is involved. */
-export const planSourceOutputSection = (data: DslDocumentData): {
+export const planSourceOutputSection = (data: DslDocumentData, stagedAuthoredGeometry?: true): {
   blocks: SourceOutputBlock[];
   activeSourceOutputLine: string | null;
 } => {
-  const lines = serializeSourceOutputLines(data);
+  const lines = serializeSourceOutputLines(data, stagedAuthoredGeometry);
   const blocks: SourceOutputBlock[] = [];
   let cursor = 0;
   const takeBlock = (matches: (line: string) => boolean, id: string, close: string) => {
