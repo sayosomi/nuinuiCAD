@@ -1785,7 +1785,12 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     if (statementIndex === undefined) continue;
     for (const { expression } of sites) {
       for (const reference of expression.geometryProperties) {
-        if (reference.resolution === "resolved") addGeometry(statementIndex, reference);
+        if (reference.resolution === "resolved" ||
+            (reference.authoredModuleMember && reference.resolution === "deferred" &&
+              reference.target?.kind === "deferredModuleExportProperty" &&
+              moduleSourceTargetForDeferredGeometry(compiled, reference.target))) {
+          addGeometry(statementIndex, reference);
+        }
       }
       addGeometryBuiltinArguments(statementIndex, expression);
     }

@@ -3,6 +3,7 @@ import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-lan
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
   queryDslDefinition,
+  queryDslReferences,
   type DslDefinitionQueryResult
 } from "@nuinuicad/nui-language";
 
@@ -785,4 +786,48 @@ describe("queryDslDefinition", () => {
     expect(originPoint && sourceSlice(source, originPoint.referenceRange)).toBe("Origin");
     expect(originPoint && sourceSlice(source, originPoint.declarationRange)).toBe("Origin");
   });
+});
+
+it("#2320 separates a Module member, its receiver, and its computed selector in native definition", () => {
+  const source = [
+    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
+    "line Q = segment(start: (0, 0), end: M.Edge#end)"
+  ].join("\n");
+  const sourceRevision = 7;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `authored-definition-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const declaration = source.indexOf("Edge", source.indexOf(" export line"));
+  const groupUse = source.indexOf("G::Edge#length") + 3;
+  const groupDeclaration = source.indexOf("Edge");
+  const current = { normalizedSource: source, sourceRevision };
+  const semantic = { sourceRevision, compiled };
+  expect(queryDslDefinition({ source: current, semantic, position: groupUse + 1 }))
+    .toEqual({ referenceRange: { from: groupUse, to: groupUse + 4 },
+      declarationRange: { from: groupDeclaration, to: groupDeclaration + 4 } });
+  expect(queryDslDefinition({ source: { ...current, sourceRevision: sourceRevision + 1 }, semantic,
+    position: source.indexOf("M.Edge#length") + 3 })).toBeNull();
+  for (const expression of ["M.Edge#length", "M.Edge#end"]) {
+    const start = source.indexOf(expression);
+    const find = (rel: number) => queryDslDefinition({ source: { normalizedSource: source, sourceRevision },
+      position: start + rel, semantic: { sourceRevision, compiled } });
+    expect(find(3)).toEqual({ referenceRange: { from: start + 2, to: start + 6 },
+      declarationRange: { from: declaration, to: declaration + 4 } });
+    const receiver = source.indexOf("M = Maker");
+    expect(find(0)).toEqual({ referenceRange: { from: start, to: start + 1 },
+      declarationRange: { from: receiver, to: receiver + 1 } });
+    expect(find(8)).toBeNull();
+    const usages = queryDslReferences({ source: { normalizedSource: source, sourceRevision },
+      position: start + 3, semantic: { sourceRevision, compiled } });
+    expect(usages).toEqual({
+      declarationRange: { from: declaration, to: declaration + 4 },
+      referenceRanges: ["M.Edge#length", "M.Edge#end"].map(text => {
+        const start = source.indexOf(text) + 2;
+        return { from: start, to: start + 4 };
+      })
+    });
+  }
 });
