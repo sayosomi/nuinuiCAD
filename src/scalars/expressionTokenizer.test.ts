@@ -274,3 +274,14 @@ describe("tokenizeScalarExpression / span boundaries", () => {
     ]);
   });
 });
+
+describe("#2178 compact operators", () => {
+  it.each([["n+3", "+"], ["AB.length-1", "-"], ["G::AB.length+1", "+"], ["::AB.length^2", "^"],
+    ["Mark[0].length%3", "%"], ["n<=3", "<="], ["flag||other", "||"]])(
+    "preserves the exact operator span in %s", (source, operator) => {
+      const start = source.indexOf(operator);
+      expect(tokenizeOk(source).find(token => token.kind === "operator"))
+        .toEqual({ kind: "operator", value: operator, span: { start, end: start + operator.length } });
+    }
+  );
+});

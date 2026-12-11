@@ -14,7 +14,7 @@ import type {
   DrawingModifierStrokeStyle,
   DrawingModifierStrokeColor
 } from "../types/geometry";
-import { isBareDslIdentifierChar, splitDslTerms, unquoteDslString } from "./dslTokens";
+import { isBareDslIdentifierChar, isDslSymbolicOperatorChar, splitDslTerms, unquoteDslString } from "./dslTokens";
 import {
   createLogicalStatementSourceMap,
   physicalSpanForLogicalRange,
@@ -1468,9 +1468,43 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot): ParseDslResult => {
           diagnostics.push(diagnostic(statement.line, "宣言名に引用符は使えません。", "quoted-identifier-not-allowed", physicalSpan));
         } else if (rawName.includes("@")) {
           diagnostics.push(diagnostic(statement.line, "宣言名に「@」は使えません。", "marked-identifier-not-allowed", project(nameSpan) ?? undefined));
+        } else if ([...rawName].some(isDslSymbolicOperatorChar)) {
+          diagnostics.push(diagnostic(statement.line, "宣言名に演算子は使えません。", "operator-in-identifier", project(nameSpan) ?? undefined));
         }
       };
       checkDeclarationName(statement.nameSpan);
+      switch (statement.kind) {
+        case "import":
+          if (statement.aliasSpan !== statement.nameSpan &&
+              (statement.aliasSpan.start !== statement.nameSpan?.start || statement.aliasSpan.end !== statement.nameSpan.end)) {
+            checkDeclarationName(statement.aliasSpan);
+          }
+          break;
+        case "moduleDefinition":
+          for (const parameter of statement.parameters) {
+            checkDeclarationName(parameter.nameSpan);
+            for (const optionSpan of parameter.choiceOptionSpans) checkDeclarationName(optionSpan);
+          }
+          break;
+        case "recordDefinition":
+          for (const field of statement.fields) {
+            checkDeclarationName(field.nameSpan);
+            for (const optionSpan of field.choiceOptionSpans) checkDeclarationName(optionSpan);
+          }
+          break;
+        case "typedDeclaration":
+          for (const optionSpan of statement.choiceOptionSpans) checkDeclarationName(optionSpan);
+          break;
+        case "element":
+          for (const carry of statement.forCarries ?? []) {
+            checkDeclarationName(carry.nameSpan);
+            for (const optionSpan of carry.choiceOptionSpans) checkDeclarationName(optionSpan);
+          }
+          break;
+        case "transformation":
+          checkDeclarationName(statement.stageNameSpan);
+          break;
+      }
       const declarationIndex = statements.length;
       statements.push(statement);
       if (statement.kind === "extract") {

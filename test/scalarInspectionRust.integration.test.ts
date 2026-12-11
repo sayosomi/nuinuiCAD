@@ -1,5 +1,5 @@
 import { compileDslDocument, createModuleRuntimeContext, readDslEvaluationResult } from "@nuinuicad/nui-language";
-import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -1356,3 +1356,54 @@ it("#2172 does not publish an observed local if the owning Module never complete
     await rust.dispose();
   }
 }, 30000);
+
+describe("#2178 interpolation and explicit geometry IDs", () => {
+  it.each(["n+3", "n + 3", "n+ 3", "n +3", "2+3"])("evaluates authored label with %s", async expression => {
+    const source = ["nui 1", "const n: number = 2", "const flag: boolean = false",
+      'text T = label(text: "prefix ${' + expression + '} / ${flag}", anchor: none, size: 3)'].join("\n");
+    const compiled = compileFreshCanonicalText(source);
+    expect(compiled.diagnostics).toEqual([]);
+    if (compiled.status === "fatal") throw new Error("expected an evaluable typed label");
+    const d = compiled.doc;
+    const { elements } = d.document;
+    const options = buildEvaluationOptions({ compiledDocument: d, evaluationLimitIndex: d.document.evaluationLimitIndex });
+    const path = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof path !== "string" || !isAbsolute(path)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: path });
+    try {
+      const ts = evaluateElementsReferencePayload(elements, options);
+      const ru = await rust.evaluateInput(buildRustEvaluationInput(elements, options));
+      for (const result of [ts, ru]) {
+        expect(result.errors).toEqual([]);
+        expect(result.computedGeometry).toContainEqual(expect.objectContaining({ name: "T", text: "prefix 5 / false" }));
+      }
+    } finally {
+      await rust.dispose();
+    }
+  });
+
+  it("retains a hyphenated explicit ID only in the geometry role", async () => {
+    const source = ["nui 1", "point A = coordinate(x: 0, y: 1, id: pinned-b)", "point B = coordinate(x: 3, y: 4)",
+      "line L = segment(start: pinned-b, end: B)"].join("\n");
+    const compiled = compileFreshCanonicalText(source);
+    expect(compiled.diagnostics).toEqual([]);
+    if (compiled.status === "fatal") throw new Error("expected an evaluable exact ID");
+    const d = compiled.doc;
+    const { elements } = d.document;
+    expect(elements.find(x => x.name === "L")).toMatchObject({ startPoint: { mode: "reference", pointId: "pinned-b" } });
+    const options = buildEvaluationOptions({ compiledDocument: d, evaluationLimitIndex: d.document.evaluationLimitIndex });
+    const path = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof path !== "string" || !isAbsolute(path)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: path });
+    try {
+      for (const result of [evaluateElementsReferencePayload(elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(elements, options))]) {
+        expect(result.errors).toEqual([]);
+        expect(result.computedGeometry).toContainEqual(expect.objectContaining({ name: "L",
+          start: expect.objectContaining({ x: 0, y: 1, elementId: "pinned-b" }), end: expect.objectContaining({ x: 3, y: 4 }) }));
+      }
+    } finally {
+      await rust.dispose();
+    }
+  });
+});

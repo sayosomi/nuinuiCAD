@@ -284,6 +284,11 @@ const parseForCarries = (
       diagnostic(diagnostics, "carry には `name: Type = initializer` の型注釈が必要です。", nameSpan, "missing-carry-type");
       break;
     }
+    const authoredName = trimSpan(source, nameStart, colon);
+    if (authoredName.end !== nameSpan.end) {
+      diagnostic(diagnostics, "carry の宣言名には単一の識別子が必要です。", authoredName, "invalid-carry");
+      break;
+    }
     const equals = topLevelIndex(source, "=", colon + 1);
     if (equals < 0 || equals >= end) {
       diagnostic(diagnostics, "carry には `name: Type = initializer` の初期化式が必要です。", { start: colon, end: colon + 1 }, "missing-carry-initializer");

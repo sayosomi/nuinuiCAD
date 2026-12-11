@@ -81,6 +81,10 @@ export const unquoteDslString = (value: string) => {
   return result;
 };
 
+/** Symbolic scalar operators delimit authored identifiers, never internal IDs. */
+export const isDslSymbolicOperatorChar = (value: string): boolean =>
+  value.length === 1 && "+-*/%^<>=!&|?".includes(value);
+
 /** A single character allowed in an unquoted bare DSL name/token - anything
  * but whitespace && DSL-structural punctuation. User-authored names
  * (element and Layer names) are frequently non-ASCII
@@ -91,6 +95,12 @@ export const isBareDslIdentifierChar = (value: string) => /[^\s"'#=()[\]{},;:]/.
 const bareIdentifierPattern = /^[^@\s"'#=()[\]{},;:]+$/;
 
 export const isBareDslName = (value: string) => bareIdentifierPattern.test(value);
+
+export const isAuthoredDslIdentifierChar = (value: string) =>
+  isBareDslIdentifierChar(value) && !isDslSymbolicOperatorChar(value);
+
+export const isAuthoredDslName = (value: string) =>
+  isBareDslName(value) && ![...value].some(isDslSymbolicOperatorChar);
 
 export const formatDslName = (value: string): string => {
   if (!isBareDslName(value)) throw new TypeError("source name must be an unquoted identifier");

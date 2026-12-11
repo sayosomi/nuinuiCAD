@@ -113,3 +113,15 @@ describe("strict source reference grammar", () => {
     if (result.kind === "valid") expect(formatDslSourceReference(result.reference)).toBe("::外側::内側.end");
   });
 });
+
+describe("#2178 separation of authored expressions and model paths", () => {
+  it.each(["n+3", "pinned-b", "G::AB.length-1", "AB.length^2", "Mark[0].length%3"])(
+    "rejects the entire arithmetic spelling as an exact authored reference: %s", source => {
+      expect(parseDslSourceReference(source)).toMatchObject({ kind: "invalid", code: "trailing-junk" });
+      expect(() => formatDslReferenceToken(source)).toThrow(TypeError);
+    }
+  );
+  it("retains exact hyphenated identity in the path-only API", () => {
+    expect(parseDslReferenceToken("pinned-b")).toEqual({ absolute: false, segments: ["pinned-b"] });
+  });
+});

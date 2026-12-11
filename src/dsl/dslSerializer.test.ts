@@ -300,3 +300,26 @@ describe("serializeElementStatementLogical with documentDslRefs", () => {
     expect(serializeElementStatementLogical(dangling as never, refs)).toBe("line AB = segment(start: freePoint-gone, end: B)");
   });
 });
+
+it("#2178 round-trips an explicit hyphenated point and a derived endpoint without serializing them as names", () => {
+  const source = [
+    "nui 1", "point = coordinate(x: 0, y: 1, id: pinned-b)",
+    "point B = coordinate(x: 3, y: 4, id: pinned-c)",
+    "line L = segment(start: pinned-b, end: B, id: pinned-line)",
+    "point Again = offset(from: pinned-line.start, dx: 3, dy: 4, id: pinned-out)"
+  ].join("\n");
+  const first = compileDslToElements(source, { elements: [] });
+  expect(first.diagnostics).toEqual([]);
+  const output = serializeElementsToDsl(first.elements);
+  expect(output.split("\n")[0]).toBe("point = coordinate(");
+  expect(output).toContain("id: pinned-b,");
+  expect(output).toContain("from: pinned-line.start");
+  const second = compileDslToElements(output, { elements: [] });
+  expect(second.diagnostics).toEqual([]);
+  expect(second.elements.find(element => element.id === "pinned-line")).toMatchObject({
+    startPoint: { mode: "reference", pointId: "pinned-b" }
+  });
+  expect(second.elements.find(element => element.id === "pinned-out")).toMatchObject({
+    fromPoint: { mode: "derived", elementId: "pinned-line", pointKey: "start" }
+  });
+});

@@ -737,3 +737,31 @@ describe("DSL parser compatibility", () => {
   });
 
 });
+
+describe("#2178 authored names and operators", () => {
+  it.each(["+", "-", "*", "/", "%", "^", "<", ">", "=", "!", "&", "|", "?"])(
+    "does not admit an operator-bearing declaration: %s", operator => {
+      const name = "n" + operator + "3";
+      const source = "nui 1\nconst " + name + ": number = 99\n";
+      const issues = errors(source);
+      expect(issues.length).toBeGreaterThan(0);
+      expect(issues.some(issue => issue.physicalSpan?.segments.some(
+        span => span.from >= source.indexOf(name) && span.to <= source.indexOf(name) + name.length
+      ))).toBe(true);
+    }
+  );
+  it.each([
+    ["point A-B = coordinate(x: 0, y: 0)", "A-B"],
+    ["group G+2 {\n}", "G+2"],
+    ["module Demo(p-1: number) {\n}", "p-1"],
+    ["record Details(field-1: number)", "field-1"]
+  ])("preserves the invalid name span in %s", (line, name) => {
+    const source = "nui 1\n" + line;
+    expect(errors(source).some(issue => issue.physicalSpan?.segments.some(span =>
+      source.slice(span.from, span.to) === name
+    ))).toBe(true);
+  });
+  it("retains otherwise legal authored spellings and opaque strings", () => {
+    expect(errors('nui 1\nconst 手芸_1: string = "A-B + C"\nconst ordinary: number = 3\n')).toEqual([]);
+  });
+});

@@ -304,7 +304,11 @@ In a value position, a bare identifier is an ordinary lexical reference. It
 does not fall back to a choice option according to the expected type; write a
 choice value as `@option`. Choice option declarations remain unprefixed inside
 `choice(...)`. Quoted identifiers are forbidden: quoting a name does not make
-an invalid identifier legal. Double-quoted string values, string interpolation,
+an invalid identifier legal. The characters `+ - * / % ^ < > = ! & | ?`
+are operator syntax, not authored identifier characters. The words `and`,
+`or`, and `not` keep their whole-token meanings. This does not alter optional
+types, optional member access, qualified references, index syntax, or the
+separate existing model ID positions. Double-quoted string values, string interpolation,
 quoted import paths, and documentation locale markers retain their separate
 meanings. Reserved words and names in other non-value grammar positions keep
 their defined roles. A missing, disabled, invalid, private, or cyclic reference
@@ -2060,7 +2064,9 @@ A `const` string expression may use concatenation without gaining template
 interpolation.
 
 Text interpolation uses `${...}` with a typed expression. Ordinary references
-inside a hole use bare names:
+inside a hole use bare names. Operators do not need surrounding spaces:
+`${n+3}` means the same addition as `${n + 3}`, not a lookup for a name
+spelled `n+3`:
 
 ```text
 text note = label(

@@ -22,7 +22,7 @@
 // ("every before/after reference slot; rename targets receive no exception").
 import type { DslSpan, DslStatement } from "../dsl/dslTypes";
 import type { DslPhysicalSpan } from "../dsl/logicalStatementSourceMap";
-import { isBareDslIdentifierChar } from "../dsl/dslTokens";
+import { isAuthoredDslIdentifierChar } from "../dsl/dslTokens";
 import type { Binding, BindingCatalog, BindingId, BindingKind, SourceNamespaceBindingLookup } from "./bindingCatalog";
 import {
   resolveInitializerReferences,
@@ -105,7 +105,7 @@ const RESERVED_SCALAR_WORDS = new Set(["true", "false"]);
 const validateScalarIdentifier = (name: string): string | null => {
   if (name.length === 0) return "名前は空にできません。";
   if (RESERVED_SCALAR_WORDS.has(name)) return `"${name}" は予約語のため使用できません。`;
-  if (![...name].every(isBareDslIdentifierChar)) return "名前をDSLトークンとして安全に表現できません。";
+  if (![...name].every(isAuthoredDslIdentifierChar)) return "名前をDSLトークンとして安全に表現できません。";
   return null;
 };
 
