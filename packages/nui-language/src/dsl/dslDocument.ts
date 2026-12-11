@@ -468,10 +468,10 @@ const resolveElementReferenceToken = (
   });
 };
 
-const serializeSourceOutputLines = (data: DslDocumentData): string[] => {
+const serializeSourceOutputLines = (data: DslDocumentData, stagedAuthoredGeometry?: true): string[] => {
   const nameContext = createElementNameContext(data.elements);
   const numeric = (value: Parameters<typeof formatNumericValueForDsl>[0]) =>
-    formatNumericValueForDsl(value, data.elements, undefined, nameContext);
+    formatNumericValueForDsl(value, data.elements, undefined, nameContext, stagedAuthoredGeometry);
   const lines: string[] = [];
   for (const layout of data.layouts) {
     if (layout.scale === 1) {
@@ -817,7 +817,7 @@ export const serializeDocumentToDsl = (
       refs,
       data.elements.find((element) => element.id === recipe.targets[0]?.ownerId)
     )),
-    serializeSourceOutputLines(data)
+    serializeSourceOutputLines(data, options.stagedAuthoredEndpoints)
   ];
   return sections
     .filter((section) => section.length > 0)

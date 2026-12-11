@@ -21,6 +21,7 @@ import { evaluateElements } from "./evaluate";
 import { evaluationPayloadToResult } from "./evaluationPayload";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
+import { evaluateOutputPlan } from "../output/outputCore";
 import { resolveDocumentGeometryProperty } from "./scalarProgramEvaluation";
 
 const fixture = [
@@ -1358,5 +1359,55 @@ it("#2320 materializes the named part of a Module-local generated path", () => {
   for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 17, y: 0 });
+  }
+});
+
+it("#2320 emits and evaluates authored layout, placement, print and SVG values", async () => {
+  const source = [
+    "nui 1",
+    "line Guide = segment(start: (2, 3), end: (12, 3))",
+    "group Pattern {",
+    "  line Visible = segment(start: (0, 0), end: (4, 0))",
+    "}",
+    "layout Sheet(scale: Guide.length / 5) {",
+    "  place Pattern(at: (Guide.endPoint.x, 0), scale: Guide.length / 5 + 1)",
+    "  place Pattern(at: (0, 20))",
+    "}",
+    "svg Vector(layout: Sheet, layers: [default], margin: Guide.startPoint.x)",
+    "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: Guide.startPoint.x)"
+  ].join("\n");
+  const legacy = compileDslDocument(source);
+  expect(legacy.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(legacy)) throw new Error("Expected a legacy output document");
+  const authored = serializeDocumentToDsl(legacy.document, 1, { stagedAuthoredEndpoints: true });
+  expect(authored).toContain("scale: Guide#length / 5");
+  expect(authored).toContain("at: (Guide#end#x, 0)");
+  expect(authored).toContain("margin: Guide#start#x");
+  expect(authored).toContain("overlap: Guide#start#x");
+  for (const invalid of [
+    authored.replace("scale: Guide#length / 5", "scale: Guide.length / 5"),
+    authored.replace("margin: Guide#start#x", "margin: Guide#startPoint#x")
+  ]) {
+    const refused = compileDslDocument(invalid, { stagedRootScalarReferenceRoles: true });
+    expect(refused.document).toBeNull();
+    expect(refused.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.physicalSpan)).toBe(true);
+  }
+  const preparsed = parseDsl(authored);
+  const compiled = compileDslDocument(authored, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-output-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected an authored output document");
+  for (const output of [compiled.document.svgOutputs[0]!, compiled.document.printOutputs[0]!]) {
+    const fromTs = await evaluateOutputPlan({ compiledDocument: compiled, output });
+    const fromRust = await evaluateOutputPlan({ compiledDocument: compiled, output,
+      evaluate: (elements, options) => evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options)) });
+    for (const plan of [fromTs, fromRust]) {
+      expect(plan.kind === "svg" ? plan.marginMm : plan.print?.overlapMm).toBe(2);
+      expect(plan.placements.map(placement => placement.scale)).toEqual([3, 2]);
+      expect(plan.drawables.filter(drawable => drawable.name === "Visible")).toMatchObject([
+        { kind: "line", start: { x: 12, y: 0 }, end: { x: 24, y: 0 } },
+        { kind: "line", start: { x: 0, y: 20 }, end: { x: 8, y: 20 } }
+      ]);
+    }
   }
 });
