@@ -869,3 +869,74 @@ test("CI workflow sends complete PR identity to both classifier paths", () => {
   assert.match(step, /classifyChanges\.mjs --full "\$@"/);
   assert.match(step, /git diff --no-renames --name-only -z "\$BASE_SHA" "\$GITHUB_SHA"/);
 });
+
+test("#2264: the observed Refs-adjacent request equals its canonical Git trailer", async () => {
+  await withGitFixture(async (fixture) => {
+    const subject = "ci: verify the actual Parity worker Rust executables";
+    const expected = requestedFlags(verificationTokens);
+    let canonical;
+    for (const separator of ["\n\n", "\n"]) {
+      const commits = makePullRequestCommits({
+        fixture,
+        headMessage: `${subject}\n\nRefs #2253${separator}CI-Verification: full-node, parity, rust\n`,
+        mergeMessage: "Synthetic merge\n\nCI-Verification: parity\n"
+      });
+      const result = runClassifierCli({ cwd: fixture.root, paths: ["docs/ci.md"], args: prArgs(commits) });
+      assertBooleanOutputs(result, expected);
+      assert.match(result.stderr, /requested=full-node,parity,rust/);
+      if (canonical === undefined) canonical = result.stdout;
+      else assert.equal(result.stdout, canonical);
+    }
+  });
+});
+
+test("#2264: exact compatibility forms retain normalized subsets and additive outputs", async () => {
+  await withGitFixture(async (fixture) => {
+    for (let mask = 1; mask < 8; mask++) {
+      const selected = verificationTokens.filter((_token, index) => mask & (1 << index));
+      const value = [...selected].reverse().join(" , \t");
+      for (const tail of ["", "\n", "\n\t \n\n"]) {
+        const commits = makePullRequestCommits({ fixture,
+          headMessage: `Check pipeline\n\n\nRefs #2264 \t\nCI-Verification: \t${value} \t${tail}` });
+        const automatic = flags({ node: true, vscode: true });
+        const result = runClassifierCli({ cwd: fixture.root, paths: ["src/components/Canvas.tsx"], args: prArgs(commits) });
+        assertBooleanOutputs(result, requestedFlags(selected, automatic));
+        assert.match(result.stderr, new RegExp(`requested=${selected.join(",")} `));
+      }
+    }
+    const commits = makePullRequestCommits({ fixture,
+      headMessage: "Check fallback\n\nRefs #2264\nCI-Verification: parity\n" });
+    assertBooleanOutputs(runClassifierCli({ cwd: fixture.root, paths: ["unknown-path"], args: ["--full", ...prArgs(commits)] }),
+      flags({ node: true, full_node: true, vscode: true, rust: true, parity: true, unknown: true }));
+  });
+});
+
+test("#2264: adjacent compatibility must not accept prose, dividers, quotes, or malformed requests", async () => {
+  await withGitFixture(async (fixture) => {
+    for (const message of [
+      "Subject\n\nOther text\nCI-Verification: parity\n",
+      "Subject\n\nRefs #0\nCI-Verification: parity\n",
+      "Subject\n\nRefs  #6\nCI-Verification: parity\n",
+      "Subject\n\nrefs #6\nCI-Verification: parity\n",
+      "Subject\n\n Refs #6\nCI-Verification: parity\n",
+      "Subject\n\nRefs #6\nCI-Verification: parity\ncontinued",
+      "Subject\n\nProse\nRefs #6\nCI-Verification: parity\n",
+      "Subject\n\nRefs #6\nCI-Verification: parity\nCI-Verification: rust\n",
+      "Subject\n\nRefs #6\nCI-Verification: parity, parity\n",
+      "Subject\n\nRefs #6\nCI-Verification: parity, unknown-token-sentinel\n",
+      "Subject\n\nRefs #6\nci-verification: parity\n",
+      "Subject\n\nRefs #6\nCI-Verification=parity\n",
+      "Subject\n\nRefs #6\nCI-Verification: parity\n---\nBody",
+      "---\n\nRefs #6\nCI-Verification: parity\n",
+      "> Subject\n\nRefs #6\nCI-Verification: parity\n",
+      "    Subject\n\nRefs #6\nCI-Verification: parity\n",
+      "```text\n\nRefs #6\nCI-Verification: parity\n",
+      "~~~\n\nRefs #6\nCI-Verification: parity\n~~~"
+    ]) {
+      const commits = makePullRequestCommits({ fixture, headMessage: message });
+      const result = runClassifierCli({ cwd: fixture.root, paths: ["docs/ci.md"], args: prArgs(commits) });
+      assertRejectedWithoutOutputs(result);
+      assert.doesNotMatch(result.stderr, /unknown-token-sentinel|Other text/);
+    }
+  });
+});
