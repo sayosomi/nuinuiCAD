@@ -340,8 +340,9 @@ export const parseDslAuthoredEndpointReference = (source: string): DslSourceRefe
   const parsed = parseCompleteSourceReference(source, true);
   if (parsed.kind !== "valid") return null;
   const postfix = parsed.reference.postfix;
-  const endpoint = postfix?.[0];
-  if (postfix?.length !== 1 || endpoint?.kind !== "geometry" || endpoint.optional ||
+  const endpoint = postfix?.at(-1);
+  const indexed = postfix?.length === 2 && postfix[0]?.kind === "index";
+  if ((postfix?.length !== 1 && !indexed) || endpoint?.kind !== "geometry" || endpoint.optional ||
       (endpoint.name !== "start" && endpoint.name !== "end")) return null;
   return { ...parsed.reference, property: endpoint.name, propertyRange: endpoint.nameRange };
 };

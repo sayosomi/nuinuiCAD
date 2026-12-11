@@ -2502,9 +2502,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return semantic(activeGeometryValueBinder, "resolved");
       }
     }
+    const authoredEndpoint = input.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(trimmed) : null;
+    const indexedEndpoint = authoredEndpoint?.occurrenceRange ? authoredEndpoint.property : null;
+    const indexedEnd = indexedEndpoint ? authoredEndpoint!.occurrenceRange!.end : null;
     const parsedScalar = logicalSource
-      ? parseScalarExpression(logicalSource, semanticSpan)
-      : parseScalarExpression(trimmed, { start: 0, end: trimmed.length });
+      ? parseScalarExpression(logicalSource, indexedEnd === null ? semanticSpan : { start: semanticSpan.start, end: semanticSpan.start + indexedEnd })
+      : parseScalarExpression(trimmed, { start: 0, end: indexedEnd ?? trimmed.length });
     if (parsedScalar.ast?.kind === "collectionIndex") {
       const node = parsedScalar.ast;
       const base = node.name;
@@ -2514,7 +2517,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       referenceNameSpan = baseSpan;
       const collectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
       const path = parseDslReferenceToken(base);
-      const qualified = path.segments.length > 1
+      const qualified = path.segments.length > 1 && !indexedEndpoint
         ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan)
         : null;
       const deferredQualified = qualified?.kind === "deferred" ? qualified : null;
@@ -2562,9 +2565,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           : null
         : null;
       const expectedInterfaceType = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
-      const compatible = elementType !== null && (expected === "point"
-        ? elementType === "point"
-        : isModuleGeometryInterfaceAssignable(elementType, expectedInterfaceType));
+      const compatible = elementType !== null && (indexedEndpoint
+        ? expected === "point" && isModuleGeometryInterfaceAssignable(elementType, "path")
+        : expected === "point" ? elementType === "point" : isModuleGeometryInterfaceAssignable(elementType, expectedInterfaceType));
       const indexSource = logicalSource ?? trimmed;
       const indexSpan = node.index.span;
       const indexSemantic = analyzeExpression(
@@ -2615,7 +2618,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
         const sourceTarget = declarationGeometryTarget(occurrenceDeclaration, stableStatementIdByIndex);
         const actualInterfaceType = moduleGeometryInterfaceTypeOfElement(occurrenceDeclaration.statement);
-        if (!sourceTarget || !actualInterfaceType || !isModuleGeometryInterfaceAssignable(actualInterfaceType, expectedInterfaceType)) {
+        if (!sourceTarget || !actualInterfaceType || !(indexedEndpoint ? expected === "point" && isModuleGeometryInterfaceAssignable(actualInterfaceType, "path")
+          : isModuleGeometryInterfaceAssignable(actualInterfaceType, expectedInterfaceType))) {
           addLocal(statementIndex, issue("module-geometry-type-mismatch", baseSpan, `geometry reference「${base}」の型が一致しません(期待: ${expectedDiagnosticType})。`, {
             relatedSources: expectedRelatedSources.length ? expectedRelatedSources : declarationRelated,
             presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: base } }
@@ -2639,7 +2643,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           occurrenceIndexSpan: logicalSource
             ? node.index.span
             : { start: semanticSpan.start + node.index.span.start, end: semanticSpan.start + node.index.span.end },
-          occurrenceRange: { start: baseSpan.end, end: semanticSpan.end },
+          occurrenceRange: { start: baseSpan.end, end: indexedEnd === null ? semanticSpan.end : semanticSpan.start + indexedEnd },
+          ...(indexedEndpoint ? { pointKey: indexedEndpoint } : {}),
           ...(input.documentId ? { identity: qualifySemanticIdentity(input.documentId, sourceTarget.statementId) } : {})
         };
         return semantic(target, "resolved", null, expected === "point" ? "pointReference" : role);
@@ -2671,6 +2676,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         expectedGeometryKind: expected === "point" ? "point" : "line",
         expectedInterfaceType,
         index: indexSemantic,
+        ...(indexedEndpoint ? { pointKey: indexedEndpoint } : {}),
         source: base,
         referenceSpan: semanticSpan,
         nameSpan: baseSpan
@@ -2700,7 +2706,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ));
       return semantic(null, "invalid");
     }
-    const authoredEndpoint = input.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(trimmed) : null;
     const parsedReference = authoredEndpoint ? { kind: "valid" as const, reference: authoredEndpoint } : parseDslSourceReference(trimmed);
     if (parsedReference.kind !== "valid") {
       const relativeSpan = parsedReference.range;
@@ -4603,7 +4608,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     options: Parameters<typeof resolveGeometry>[5] = {}
   ) => {
     const previous = suppressLocalDiagnostics;
-    suppressLocalDiagnostics = true;
+    suppressLocalDiagnostics = previous || !(input.stagedRootScalarReferenceRoles && parseDslAuthoredEndpointReference(rawValue));
     try {
       return resolveGeometry(statementIndex, null, rawValue, span, expected, options);
     } finally {
@@ -7424,6 +7429,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : resolveRootGeometry(statementIndex, rawValue, span, referenceExpected, referenceOptions);
       const sitesFor = (reference: ModuleGeometryReferenceSemantic, parameterKey: string | null, span: DslSpan) => sites.push({ parameterKey, span, reference });
       const referenceKind = (value: string): "module" | "ordinary" | "skip" => {
+        if (input.stagedRootScalarReferenceRoles && parseDslAuthoredEndpointReference(value)) return "ordinary";
         const parsedReference = parseDslSourceReference(value);
         if (parsedReference.kind === "valid" && parsedReference.reference.property?.split(".")[0] === "input") return "module";
         const parsedScalar = parseScalarExpression(value, { start: 0, end: value.length });

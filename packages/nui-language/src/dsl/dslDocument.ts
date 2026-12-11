@@ -123,7 +123,7 @@ import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -1237,7 +1237,8 @@ export const compileDslDocument = (
     isElementDslStatement(statement) && includeStatement(statement, statementIndex) && statement.attrs.some((attribute) => {
       const sources = [attribute.value, ...splitDslList(attribute.value)];
       return sources.some((source) =>
-        containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }).ast)
+        containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }).ast) ||
+        Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredEndpointReference(source)?.occurrenceRange)
       );
     })
   );

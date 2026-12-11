@@ -940,3 +940,47 @@ it.each([false, true])("#2320 uses authored endpoints on both sides of a transfo
     expect(result.computedScalarBindings?.get(bindings[1]!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 20 } });
   }
 });
+
+it.each([
+  [false, false, false], [true, false, false], [false, false, true], [false, true, false], [true, true, false]
+] as const)("#2320 checks indexed endpoint ownership and selection (Module=%s, wrongOwner=%s, branch=%s)", (inModule, wrongOwner, branch) => {
+  const body = [
+    ...(wrongOwner
+      ? ["point Edge = coordinate(x: 1, y: 2)", "point Guide = coordinate(x: 10, y: 6)", "const paths: point[] = [Edge, Guide]"]
+      : ["line Edge = segment(start: (1, 2), end: (8, 2))", "line Guide = segment(start: (10, 6), end: (16, 6))",
+        branch ? "const paths: path[] = if (true) { [Guide, Edge] } else { [Edge, Guide] }"
+          : "const paths: path[] = [Edge, Guide]"]),
+    "const selected: number = 1",
+    "line Join = segment(start: paths[selected]#end, end: paths[0]#start)"
+  ];
+  const text = [
+    "nui 1",
+    ...(inModule ? ["module Test() {", ...body.map(line => `  ${line}`), "}", "instance Use = Test()"] : body)
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  const compiled = compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-index-endpoint-${i}`]))
+  });
+  if (wrongOwner) {
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(item => item.code === "module-geometry-type-mismatch")).toBe(true);
+    return;
+  }
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const elements = compiled.document.elements;
+  const join = elements.find(element => element.name === "Join");
+  expect(join).toBeDefined();
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  expect(options.geometryInputTargetsByElementId?.get(join!.id)?.get("startPoint")).toMatchObject({
+    kind: "collectionIndex", index: { kind: "reference", name: "selected" }
+  });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(join!.id)).toMatchObject({ kind: "line",
+      start: branch ? { x: 8, y: 2 } : { x: 16, y: 6 },
+      end: branch ? { x: 10, y: 6 } : { x: 1, y: 2 }
+    });
+  }
+});
