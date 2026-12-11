@@ -105,7 +105,8 @@ export const resolveGeometryPropertyMetadata = (
     if (indexed) {
       if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
       const proof = context?.additionalGeometryPropertyResolver?.({ node: indexed });
-      if (proof?.kind === "geometryCollectionIndex" && matchesAuthoredIndexedGeometryProperty(indexed, proof)) {
+      if ((proof?.kind === "geometryCollectionIndex" || proof?.kind === "forGroupOccurrence") &&
+          matchesAuthoredIndexedGeometryProperty(indexed, proof)) {
         geometryPropertyReferences.set(input.span.start, proof);
       } else {
         geometryPropertyReferences.set(input.span.start, null);

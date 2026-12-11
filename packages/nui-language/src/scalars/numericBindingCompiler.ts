@@ -1,3 +1,5 @@
+import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "../dsl/moduleSemanticAnalysis";
+import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForElementInDocument } from "../geometry/numericGeometryProperties";
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
 import { constructionFor } from "../dsl/dslConstructions";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
@@ -810,9 +812,36 @@ export const compileNumericBindings = ({
               ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
               ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
             ]),
-            additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
-              ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex: candidate.statementIndex, node })
-              : undefined,
+            additionalGeometryPropertyResolver: ({ node }) => {
+              const resolved = additionalGeometryPropertyResolver?.({ statementIndex: candidate.statementIndex, node });
+              if (resolved || !sourceNamespace || !stagedRootScalarReferenceRoles || !node.authoredIndexed || !node.occurrenceIndex ||
+                  !["layout", "place", "print", "svg"].includes(candidate.statement.kind)) return resolved ?? null;
+              // Output statements do not publish Module scalar sites. Reuse
+              // the same declaration authority as the indexed drawable path
+              // without inferring a template from its display name or id.
+              const path = parseDslReferenceToken(node.elementName);
+              const lookup = resolveSourceLexicalPath(sourceNamespace, candidate.statementIndex, path, { authoredRolePath: true });
+              const bare = lookup.kind === "undefined" && !path.absolute && path.segments.length === 1
+                ? indexedForGroupTemplateDeclarationsAt(sourceNamespace, statements, candidate.statementIndex, path.segments[0]!, null).declarations
+                : [];
+              const declaration = lookup.kind === "resolved" ? lookup.declaration : bare.length === 1 ? bare[0] : undefined;
+              if (!declaration || declaration.kind !== "geometry" || declaration.statementIndex >= candidate.statementIndex ||
+                  moduleOwnerIndexOf(statements, declaration.statementIndex) !== null ||
+                  !isMaterializedForGroupTemplate(statements, declaration.statementIndex)) return null;
+              const target = byId.get(elementIdByStatementIndex.get(declaration.statementIndex) ?? "");
+              const axis = /^(start|end)\.(x|y)$/.exec(node.property);
+              const property = axis ? `${axis[1]}Point.${axis[2]}` : node.property;
+              if (!target || !numericGeometryPropertySupportedByStaticTarget(
+                numericGeometryStaticTargetForElementInDocument(target, elements), property
+              )) return null;
+              return {
+                kind: "forGroupOccurrence", templateElementId: target.id, index: null,
+                targetSourceOrder: declaration.statementIndex, type: { kind: "number" },
+                property: axis?.[2] ?? property, ...(axis ? { pointKey: axis[1]! } : {}),
+                stagePath: resolveGeometryStageSelection?.({ elementId: target.id,
+                  useStatementIndex: candidate.statementIndex, members: [] }).stagePath ?? ["final"]
+              };
+            },
             resolveStageSelection: resolveGeometryStageSelection
           }
         );

@@ -581,7 +581,8 @@ const checkNode = (
       }
       const indexed = projectAuthoredIndexedGeometryProperty(node);
       if (indexed) {
-        if (resolved?.kind === "geometryCollectionIndex" && matchesAuthoredIndexedGeometryProperty(indexed, resolved)) {
+        if ((resolved?.kind === "geometryCollectionIndex" || resolved?.kind === "forGroupOccurrence") &&
+            matchesAuthoredIndexedGeometryProperty(indexed, resolved)) {
           return checkNode(indexed, expectedType, state);
         }
         if (indexed.occurrenceIndex) checkNode(indexed.occurrenceIndex, NUMBER_TYPE, state);

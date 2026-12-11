@@ -1456,3 +1456,44 @@ it.each([
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expectedX, y: 12 });
   }
 });
+
+it("#2320 preserves the exact authored drawable occurrence in output-time expressions", async () => {
+  const source = `nui 1
+for i in range(min: 0, max: 1, step: 1) {
+  line Mark = segment(start: (0, 0), end: (10 + i * 5, 0))
+}
+group Pattern {
+  line Visible = segment(start: (0, 0), end: (4, 0))
+}
+layout Sheet(scale: Mark[1]#length / 5) {
+  place Pattern(at: (Mark[0]#end#x, 0))
+}
+svg Vector(layout: Sheet, layers: [default], margin: Mark[0]#length / 5)`;
+  const compile = (normalizedSource: string) => {
+    const preparsed = parseDsl(normalizedSource);
+    return compileDslDocument(normalizedSource, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-output-occurrence:${index}`])) });
+  };
+  const compiled = compile(source);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected an authored occurrence output");
+  const output = compiled.document.svgOutputs[0]!;
+  for (const plan of [
+    await evaluateOutputPlan({ compiledDocument: compiled, output }),
+    await evaluateOutputPlan({ compiledDocument: compiled, output,
+      evaluate: (elements, options) => evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options)) })
+  ]) {
+    expect(plan.marginMm).toBe(2);
+    expect(plan.placements[0]?.scale).toBe(3);
+    expect(plan.drawables.find(drawable => drawable.name === "Visible")).toMatchObject({
+      kind: "line", start: { x: 10, y: 0 }, end: { x: 22, y: 0 }
+    });
+  }
+  for (const invalid of ["Visible[0]#length", "Mark[true]#length", "Mark[0]#direction"]) {
+    expect(compile(source.replace("Mark[1]#length", invalid)).document).toBeNull();
+  }
+  const outOfRange = compile(source.replace("Mark[1]#length", "Mark[2]#length"));
+  if (!isLastGoodDslDocument(outOfRange)) throw new Error("Index availability is checked at evaluation");
+  await expect(evaluateOutputPlan({ compiledDocument: outOfRange, output: outOfRange.document.svgOutputs[0]! }))
+    .rejects.toThrow("Cannot resolve");
+});

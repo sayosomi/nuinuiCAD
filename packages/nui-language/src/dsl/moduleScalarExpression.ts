@@ -341,7 +341,8 @@ const resolveAndTypecheck = ({
           const resolution = resolveGeometryProperty({
             ...indexed, collectionMatchBinders: [...collectionMatchBinders.values()]
           });
-          if (resolution.target?.kind === "geometryCollectionIndexProperty") {
+          if (resolution.target?.kind === "geometryCollectionIndexProperty" ||
+              (resolution.target?.kind === "forGroupOccurrenceProperty" && resolution.target.index !== null)) {
             return resolve(indexed, boundNames, collectionMatchBinders, resolution);
           }
         }

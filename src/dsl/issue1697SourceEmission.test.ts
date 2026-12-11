@@ -11,21 +11,24 @@ import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 
-const compileWithStableElementIds = (source: string) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 });
+const compileWithStableElementIds = (source: string, authoredRoles?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authoredRoles);
   const occurrencesByName = new Map<string, number>();
   const assignedStatementIds = new Map<number, string>();
   parsed.statements.forEach((statement, statementIndex) => {
     if (
       (statement.kind !== "element" && statement.kind !== "group" && statement.kind !== "typedDeclaration") ||
       !("name" in statement)
-    ) return;
+    ) {
+      assignedStatementIds.set(statementIndex, `issue1697-other-${statementIndex}`);
+      return;
+    }
     const identityKey = `${statement.kind}-${statement.name}`;
     const occurrence = occurrencesByName.get(identityKey) ?? 0;
     occurrencesByName.set(identityKey, occurrence + 1);
     assignedStatementIds.set(statementIndex, `issue1697-${identityKey}-${occurrence}`);
   });
-  return compileDslDocument(source, { preparsed: parsed, assignedStatementIds });
+  return compileDslDocument(source, { preparsed: parsed, assignedStatementIds, stagedRootScalarReferenceRoles: authoredRoles });
 };
 
 const errors = (compiled: ReturnType<typeof compileDslDocument>) =>
@@ -90,12 +93,12 @@ const roundTripSource = [
   "point A = coordinate(x: 0, y: 0)",
   "point B = coordinate(x: 40, y: 20)",
   "line AB = segment(start: A, end: B)",
-  "point Derived = onLine(from: AB.end, distance: AB.length / 2)",
+  "point Derived = onLine(from: AB#end, distance: AB#length / 2)",
   "group front {",
   "  point A = coordinate(x: 5, y: 5)",
   "  line edge = segment(start: ::A, end: ::A)",
   "}",
-  "line Use in Pattern = offset(sources: [front::edge], distance: AB.length / 2, side: @left)",
+  "line Use in Pattern = offset(sources: [front::edge], distance: AB#length / 2, side: @left)",
   "point Tangent = tangentOffset(line: AB, base: B, curveSide: @convex, distance: 2)",
   "text Tag = label(text: \"literal @left\", anchor: A, size: 4)",
   "image Reference = image(source: \"assets/underlay@front.png\", origin: A, scale: 1)",
@@ -108,7 +111,7 @@ const roundTripSource = [
 
 describe("Issue #1697 canonical source emission", () => {
   it("round-trips bare geometry references, choices, layers and source outputs by identity", () => {
-    const first = compileWithStableElementIds(roundTripSource);
+    const first = compileWithStableElementIds(roundTripSource, true);
     expect(errors(first)).toEqual([]);
     expect(first.diagnostics.some((diagnostic) => diagnostic.code === "property-reference-requires-sigil")).toBe(false);
     expect(first.document).not.toBeNull();
@@ -119,13 +122,13 @@ describe("Issue #1697 canonical source emission", () => {
       ...first.document!,
       geometryInputTargetsByElementId: new Map()
     };
-    const emitted = serializeDocumentToDsl(generatedDocument, 1);
+    const emitted = serializeDocumentToDsl(generatedDocument, 1, { stagedAuthoredEndpoints: true });
 
     expect(emitted).toContain("line AB = segment(");
     expect(emitted).toContain("start: A,");
     expect(emitted).toContain("end: B,");
-    expect(emitted).toContain("from: AB.end,");
-    expect(emitted).toContain("distance: AB.length / 2,");
+    expect(emitted).toContain("from: AB#end,");
+    expect(emitted).toContain("distance: AB#length / 2,");
     expect(emitted).toContain("line edge = segment(");
     expect(emitted).toContain("start: ::A,");
     expect(emitted).toContain("end: ::A,");
@@ -143,7 +146,7 @@ describe("Issue #1697 canonical source emission", () => {
     expect(emitted).toContain('source: "assets/underlay@front.png"');
     expect(emitted).not.toMatch(/(?:start|end|from|sources|origin|layout|layers):\s*@/);
 
-    const second = compileWithStableElementIds(emitted);
+    const second = compileWithStableElementIds(emitted, true);
     expect(errors(second)).toEqual([]);
     expect(second.document).not.toBeNull();
     expect(second.document!.elements.map(({ id, name, type, parentGroupId }) => ({ id, name, type, parentGroupId })))
@@ -175,13 +178,13 @@ describe("Issue #1697 canonical source emission", () => {
     expect(sourceOutputSemantics(second.document!)).toEqual(sourceOutputSemantics(first.document!));
   });
 
-  it("rejects the removed @geometry-property spelling while accepting bare AB.length", () => {
-    const valid = compileWithStableElementIds(roundTripSource);
+  it("rejects the removed @geometry-property spelling while accepting AB#length", () => {
+    const valid = compileWithStableElementIds(roundTripSource, true);
     expect(errors(valid)).toEqual([]);
     expect(valid.diagnostics.some((diagnostic) => diagnostic.code === "property-reference-requires-sigil")).toBe(false);
 
-    const formerSource = roundTripSource.replaceAll("AB.length", "@AB.length");
-    const formerSyntax = compileWithStableElementIds(formerSource);
+    const formerSource = roundTripSource.replaceAll("AB#length", "@AB.length");
+    const formerSyntax = compileWithStableElementIds(formerSource, true);
     expect(errors(formerSyntax).length).toBeGreaterThan(0);
     const diagnostic = errors(formerSyntax).find((item) => item.code === "invalid-source-reference");
     expect(diagnostic).toBeDefined();
@@ -224,8 +227,8 @@ describe("Issue #1697 canonical source emission", () => {
       const span = diagnostic?.physicalSpan?.segments[0];
       expect(span && source.slice(span.from, span.to)).toBe(expectedText);
     }
-    const source = `${prelude}\n${body.replace("VALUE", "Mark[0].length")}`;
-    expect(errors(compileWithStableElementIds(source))).toEqual([]);
+    const source = `${prelude}\n${body.replace("VALUE", "Mark[0]#length")}`;
+    expect(errors(compileWithStableElementIds(source, true))).toEqual([]);
   });
 
   it.each(["@A", "'A'"])("refuses %s as a geometry receiver in a label hole", (receiver) => {
@@ -242,11 +245,11 @@ describe("Issue #1697 canonical source emission", () => {
     const source = [
       "nui 1",
       "line AB = segment(start: (0, 0), end: (10, 0))",
-      "const invalid: number = AB.notAProperty",
-      "const unresolved: number = Missing.length",
-      "const wrongType: string = AB.length"
+      "const invalid: number = AB#notAProperty",
+      "const unresolved: number = Missing#length",
+      "const wrongType: string = AB#length"
     ].join("\n");
-    const compiled = compileWithStableElementIds(source);
+    const compiled = compileWithStableElementIds(source, true);
     const propertyDiagnostic = errors(compiled).find((diagnostic) => diagnostic.code === "geometry-property-invalid");
     expect(propertyDiagnostic).toBeDefined();
     const propertySpan = propertyDiagnostic?.physicalSpan?.segments[0];
@@ -262,11 +265,11 @@ describe("Issue #1697 canonical source emission", () => {
     const wrongTypeDiagnostic = errors(compiled).find((diagnostic) => diagnostic.line === 5);
     expect(wrongTypeDiagnostic).toBeDefined();
     const wrongTypeSpan = wrongTypeDiagnostic?.physicalSpan?.segments[0];
-    expect(wrongTypeSpan && source.slice(wrongTypeSpan.from, wrongTypeSpan.to)).toBe("AB.length");
+    expect(wrongTypeSpan && source.slice(wrongTypeSpan.from, wrongTypeSpan.to)).toBe("AB#length");
   });
 
   it("preserves literal text and import path contents while formatting generated numeric references", () => {
-    const compiled = compileWithStableElementIds(roundTripSource);
+    const compiled = compileWithStableElementIds(roundTripSource, true);
     expect(errors(compiled)).toEqual([]);
     const line = compiled.document!.elements.find((element) => element.name === "AB")!;
     const consumer = compiled.document!.elements.find((element) => element.name === "Derived")!;
@@ -275,8 +278,8 @@ describe("Issue #1697 canonical source emission", () => {
       expression: `${line.id}.length + "literal @${line.id}.length"`
     };
 
-    expect(formatNumericValueForDsl(value, compiled.document!.elements, consumer))
-      .toBe(`AB.length + "literal @${line.id}.length"`);
+    expect(formatNumericValueForDsl(value, compiled.document!.elements, consumer, undefined, true))
+      .toBe(`AB#length + "literal @${line.id}.length"`);
 
     const importSource = 'nui 1\nimport "patterns/@front.nui" as PatternLibrary';
     const importStatement = parseDsl(importSource).statements.find((statement) => statement.kind === "import");
