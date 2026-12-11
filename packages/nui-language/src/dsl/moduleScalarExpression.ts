@@ -339,6 +339,19 @@ const resolveAndTypecheck = ({
             return reference;
           }
         }
+        if (node.postfix.length === 1 && member?.kind === "member" && !member.optional && member.name === "length" &&
+            node.receiver.kind === "reference" && collectionMatchBinders.has(node.receiver.name) && resolveGeometryProperty) {
+          // A matched collection is required in this arm. Its local binder
+          // owns .length; an outer declaration with the same name cannot.
+          const projected = {
+            kind: "geometryProperty" as const, span: node.span, elementName: node.receiver.name,
+            elementNameSpan: node.receiver.nameSpan, property: member.name, propertySpan: member.nameRange
+          };
+          const resolution = resolveGeometryProperty({ ...projected, collectionMatchBinders: [...collectionMatchBinders.values()] });
+          if (resolution.target?.kind === "collectionValueLength") {
+            return resolve(projected, boundNames, collectionMatchBinders, { ...resolution, authoredOrdinaryMember: true });
+          }
+        }
         const guarded = projectAuthoredGuardedScalarAccess(node);
         if (guarded && resolveOptional(guarded.access, {
           role: guarded.role, span: guarded.access.operatorSpan, endpoint: guarded.endpoint, recordGeometry: guarded.recordGeometry

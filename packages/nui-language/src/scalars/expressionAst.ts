@@ -205,14 +205,27 @@ export const projectAuthoredBuiltinEndpoint = (node: ScalarReferenceAccessNode):
   if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
   const [first, second] = node.postfix;
   const indexed = first?.kind === "index" ? first : null;
-  const endpoint = indexed ? second : first;
-  if (node.postfix.length !== (indexed ? 2 : 1) || endpoint?.kind !== "geometry" || endpoint.optional ||
+  const member = first?.kind === "member" && !first.optional ? first : null;
+  const endpoint = indexed || member ? second : first;
+  if (node.postfix.length !== (indexed || member ? 2 : 1) || endpoint?.kind !== "geometry" || endpoint.optional ||
       (endpoint.name !== "start" && endpoint.name !== "end")) return null;
   return {
-    kind: "geometryProperty", span: node.span, elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+    kind: "geometryProperty", span: node.span,
+    elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,
+    elementNameSpan: member ? { start: node.receiver.nameSpan.start, end: member.nameRange.end } : node.receiver.nameSpan,
     property: endpoint.name, propertySpan: endpoint.nameRange,
     ...(indexed ? { occurrenceIndex: indexed.index, occurrenceIndexSpan: indexed.index.span, occurrenceRange: indexed.range } : {})
   };
+};
+
+/** A geometry-typed builtin argument can carry a direct member name. The
+ * receiver and export still have to be proven by geometry argument resolution. */
+export const projectAuthoredBuiltinGeometryMember = (node: ScalarReferenceAccessNode): ScalarReferenceNode | null => {
+  const member = node.postfix[0];
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan ||
+      node.postfix.length !== 1 || member?.kind !== "member" || member.optional) return null;
+  return { kind: "reference", name: `${node.receiver.name}.${member.name}`,
+    nameSpan: { start: node.receiver.nameSpan.start, end: member.nameRange.end }, span: node.span };
 };
 
 /** A first-class zero-based lookup into a declared one-dimensional collection. */

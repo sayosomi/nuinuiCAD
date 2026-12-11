@@ -4819,10 +4819,16 @@ export const compileDslDocument = (
             dependency: { bindingId: lookup.bindingId, name: `${node.elementName}.${node.property}`, span: node.span }
           };
         },
-        additionalGeometryPropertyResolver: (input) =>
-          numericConstructionInputs?.occurrenceProperty(input) ??
-          moduleGeometryPropertyResolver?.(input) ??
-          rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true }) ?? null,
+        additionalGeometryPropertyResolver: (input) => {
+          const constructionInput = numericConstructionInputs?.occurrenceProperty(input);
+          if (constructionInput) return constructionInput;
+          if (!options.stagedRootScalarReferenceRoles) return moduleGeometryPropertyResolver?.(input) ??
+            rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true }) ?? null;
+          const local = rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true });
+          // The authored proof belongs to the immutable geometry receiver.
+          // A backing endpoint is not a different authored selector.
+          return local?.kind === "geometryValue" ? local : moduleGeometryPropertyResolver?.(input) ?? local ?? null;
+        },
         additionalGeometryResolver: ({ statementIndex, node, expectedGeometryType }) => {
           const statementId = stableStatementIdByIndex.get(statementIndex);
           const site = statementId

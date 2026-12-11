@@ -1102,7 +1102,7 @@ export const analyzeTypedDeclarations = ({
       const members = (!additional || additional.authoredValueForBody)
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
-      if ((!additional && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
+      if (((!additional || additional.authoredValueForBody) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
         const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,
           !additional ? authoredPublicCollections?.(sourceStatementIndexFor(binding)) : undefined);
         parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });

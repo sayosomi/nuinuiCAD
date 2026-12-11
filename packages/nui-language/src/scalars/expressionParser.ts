@@ -22,6 +22,7 @@
 
 import {
   projectAuthoredBuiltinEndpoint,
+  projectAuthoredBuiltinGeometryMember,
   projectAuthoredCollectionIndex,
   type ScalarBinaryOperator,
   type ScalarCallArgumentNode,
@@ -647,7 +648,9 @@ class Parser {
       const projected = isEndpoint || expected === "point" ? projectAuthoredBuiltinEndpoint(expression) : null;
       const indexed = expected === "point" || expected === "line" || expected === "path"
         ? projectAuthoredCollectionIndex(expression) : null;
-      const operand = projected ?? indexed;
+      const member = expected === "point" || expected === "line" || expected === "path"
+        ? projectAuthoredBuiltinGeometryMember(expression) : null;
+      const operand = projected ?? indexed ?? member;
       return operand ? { ...argument, expression: operand } : argument;
     });
   }
