@@ -318,29 +318,29 @@ const fromPaths: number = Paths[0]#le`;
       "}",
       "print Output(layout: Layout, layers: [Pat], paper: a4, overlap: 0)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileAuthored(source);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const sourceValueCursor = source.indexOf("start: A") + "start: A".length;
-    const construction = queryAt(source, sourceValueCursor, compiled);
+    const construction = queryAuthored(source, sourceValueCursor, compiled);
     const pointA = candidate(construction, "geometry", "A");
     expect(pointA?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(pointA!, construction!.category, construction!.replacementRange, source)).toBe("A");
 
     const arrayCursor = source.indexOf("sources: [L") + "sources: [L".length;
-    const arrayQuery = queryAt(source, arrayCursor, compiled);
+    const arrayQuery = queryAuthored(source, arrayCursor, compiled);
     const lineL = candidate(arrayQuery, "geometry", "L");
     expect(lineL?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(lineL!, arrayQuery!.category, arrayQuery!.replacementRange, source)).toBe("L");
 
     const choiceCursor = source.indexOf("@left", source.indexOf("line Offset")) + "@left".length;
-    const choiceQuery = queryAt(source, choiceCursor, compiled);
+    const choiceQuery = queryAuthored(source, choiceCursor, compiled);
     const leftOption = candidate(choiceQuery, "literal", "left");
     expect(leftOption).toMatchObject({ identity: "left", sourceText: "@left" });
     expect(dslCompletionInsertionTextFor(leftOption!, choiceQuery!.category, choiceQuery!.replacementRange, source)).toBe("left");
 
     const moduleWidthCursor = source.indexOf("= width", source.indexOf("module Maker")) + "= width".length;
-    const moduleWidthQuery = queryAt(source, moduleWidthCursor, compiled);
+    const moduleWidthQuery = queryAuthored(source, moduleWidthCursor, compiled);
     const moduleWidth = candidate(moduleWidthQuery, "binding", "width");
     expect(moduleWidth?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(moduleWidth!, moduleWidthQuery!.category, moduleWidthQuery!.replacementRange, source)).toBe("width");
@@ -353,7 +353,7 @@ const fromPaths: number = Paths[0]#le`;
       "instance Use = Shorthand()"
     ].join("\n");
     const shorthandCursor = shorthandSource.indexOf("Shorthand()") + "Shorthand(".length;
-    const shorthandQuery = queryAt(shorthandSource, shorthandCursor);
+    const shorthandQuery = queryAuthored(shorthandSource, shorthandCursor);
     const shorthand = candidate(shorthandQuery, "literal", "width");
     const named = candidate(shorthandQuery, "argumentName", "width");
     expect(shorthand?.identity).toContain("module-argument-shorthand:");
@@ -361,20 +361,20 @@ const fromPaths: number = Paths[0]#le`;
     expect(dslCompletionInsertionTextFor(named!, shorthandQuery!.category, shorthandQuery!.replacementRange, shorthandSource)).toBe("width: ");
 
     const targetCursor = source.indexOf("reverse L") + "reverse L".length;
-    const targetQuery = queryAt(source, targetCursor, compiled);
+    const targetQuery = queryAuthored(source, targetCursor, compiled);
     const targetA = candidate(targetQuery, "geometry", "L");
     expect(targetQuery?.category).toBe("transformationTarget");
     expect(targetA?.sourceText).toBe("L");
     expect(dslCompletionInsertionTextFor(targetA!, targetQuery!.category, targetQuery!.replacementRange, source)).toBe("L");
 
     const layerCursor = source.indexOf("in Pat") + "in Pat".length;
-    const layerQuery = queryAt(source, layerCursor, compiled);
+    const layerQuery = queryAuthored(source, layerCursor, compiled);
     const layer = candidate(layerQuery, "layer", "Pat");
     expect(layer?.sourceText).toBe("Pat");
     expect(dslCompletionInsertionTextFor(layer!, layerQuery!.category, layerQuery!.replacementRange, source)).toBe("Pat");
 
     const printCursor = source.indexOf("layers: [Pat") + "layers: [Pat".length;
-    const printQuery = queryAt(source, printCursor, compiled);
+    const printQuery = queryAuthored(source, printCursor, compiled);
     expect(candidate(printQuery, "layer", "Pat")?.sourceText).toBe("Pat");
   });
 
@@ -387,36 +387,36 @@ const fromPaths: number = Paths[0]#le`;
       "  export line outline = segment(start: (0, 0), end: (10, 0))",
       "  export const copy: Piece = Piece(width: 4, label: \"seam\")",
       "  export const measure: number = 8",
-      "  const pathLength: number = path.length",
+      "  const pathLength: number = path#length",
       "}",
       "instance Use = Maker(path: L, input: Piece(width: 4, label: \"seam\"))",
-      "const copiedWidth: number = Use::copy.width",
-      "const outlineCopy: path = Use::outline",
-      "const measuredCopy: number = Use::measure"
+      "const copiedWidth: number = Use.copy.width",
+      "const outlineCopy: path = Use.outline",
+      "const measuredCopy: number = Use.measure"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileAuthored(source);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
-    const moduleParameterCursor = source.indexOf("path.length") + "path.length".length;
-    const moduleParameterQuery = queryAt(source, moduleParameterCursor, compiled);
+    const moduleParameterCursor = source.indexOf("path#length") + "path#length".length;
+    const moduleParameterQuery = queryAuthored(source, moduleParameterCursor, compiled);
     const pathLength = candidate(moduleParameterQuery, "property", "length");
     expect(pathLength?.identity).toContain("module-parameter:");
     expect(dslCompletionInsertionTextFor(pathLength!, moduleParameterQuery!.category, moduleParameterQuery!.replacementRange, source)).toBe("length");
 
-    const recordCursor = source.indexOf("Use::copy.width") + "Use::copy.width".length;
-    const recordQuery = queryAt(source, recordCursor, compiled);
+    const recordCursor = source.indexOf("Use.copy.width") + "Use.copy.width".length;
+    const recordQuery = queryAuthored(source, recordCursor, compiled);
     const recordWidth = candidate(recordQuery, "property", "width");
     expect(recordWidth?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(recordWidth!, recordQuery!.category, recordQuery!.replacementRange, source)).toBe("width");
 
-    const qualifiedGeometryCursor = source.indexOf("Use::outline") + "Use::".length;
-    const qualifiedGeometryQuery = queryAt(source, qualifiedGeometryCursor, compiled);
+    const qualifiedGeometryCursor = source.indexOf("Use.outline") + "Use.".length;
+    const qualifiedGeometryQuery = queryAuthored(source, qualifiedGeometryCursor, compiled);
     const outline = candidate(qualifiedGeometryQuery, "geometry", "outline");
     expect(outline?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(outline!, qualifiedGeometryQuery!.category, qualifiedGeometryQuery!.replacementRange, source)).toBe("outline");
 
-    const qualifiedScalarCursor = source.indexOf("Use::measure") + "Use::".length + 2;
-    const qualifiedScalarQuery = queryAt(source, qualifiedScalarCursor, compiled);
+    const qualifiedScalarCursor = source.indexOf("Use.measure") + "Use.".length + 2;
+    const qualifiedScalarQuery = queryAuthored(source, qualifiedScalarCursor, compiled);
     const measure = candidate(qualifiedScalarQuery, "binding", "measure");
     expect(measure?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(measure!, qualifiedScalarQuery!.category, qualifiedScalarQuery!.replacementRange, source)).toBe("measure");

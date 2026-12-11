@@ -65,10 +65,11 @@ export type DslCompletionContext =
       elementToken: string;
       tokenStart: number;
       sigil: boolean;
-      expectedScalarType: ScalarType;
+      expectedScalarType: ScalarType | null;
       occurrenceIndex?: string;
       authoredGeometryMember?: string;
       authoredMemberAccess?: true;
+      authoredGeometryValueType?: "point" | "line" | "path";
       authoredGeometrySelectors?: readonly (string | number)[];
       optional?: true;
       expectedGeometryEndpoint?: true;
@@ -777,7 +778,20 @@ export const dslCompletionContextAt = (
 
   const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos, authoredGeometry);
   const geometryValueContext = geometryValueInitializerCompletionContextAt(code, pos);
-  if (geometryValueContext) return { kind: "geometryValueInitializer", ...geometryValueContext };
+  if (geometryValueContext) {
+    if (authoredGeometry) {
+      const reference = expressionReferenceTokenEndingAt(code, pos, { boundaryStart: geometryValueContext.from, authoredGeometry });
+      if (reference?.kind === "elementProperty" && reference.authoredMemberAccess &&
+          !reference.authoredGeometryMember && !reference.optional && reference.tokenStart === geometryValueContext.from) {
+        return {
+          kind: "elementParameter", from: reference.from, to: reference.to, tokenStart: reference.tokenStart,
+          elementToken: reference.elementToken, sigil: false, expectedScalarType: null,
+          authoredMemberAccess: true, authoredGeometryValueType: geometryValueContext.declaredType
+        };
+      }
+    }
+    return { kind: "geometryValueInitializer", ...geometryValueContext };
+  }
   if (typedDeclarationContext) {
     if (typedDeclarationContext.geometryProperty) {
       return {

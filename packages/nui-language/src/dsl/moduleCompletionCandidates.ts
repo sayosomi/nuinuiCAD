@@ -320,13 +320,15 @@ export const moduleAuthoredOrdinaryExportMemberCandidates = (
 export const moduleAuthoredTerminalMemberCandidates = (
   compiled: CompiledDslDocument, statementIndex: number, receiver: string, expected: ScalarType | null,
   geometryOnly = false,
-  writablePathOnly = false
+  writablePathOnly = false,
+  expectedGeometry?: "point" | "line" | "path"
 ): ModuleCompletionCandidate[] => {
   const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
   if (!definition) return [];
   return definition.exports.flatMap<ModuleCompletionCandidate>(entry => {
     const identity = exportIdentityForCandidate(compiled, definition, entry);
-    if (entry.kind === "geometry") return !writablePathOnly || entry.interfaceType !== "point"
+    if (entry.kind === "geometry") return (!writablePathOnly || entry.interfaceType !== "point") &&
+      (!expectedGeometry || isModuleGeometryInterfaceAssignable(entry.interfaceType, expectedGeometry))
       ? [{ kind: "geometry", label: entry.name, identity }] : [];
     if (geometryOnly || entry.kind !== "scalar" || (expected && !isScalarTypeAssignable(entry.declaredType, expected))) return [];
     return [{ kind: "binding", label: entry.name, identity }];

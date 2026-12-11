@@ -17,10 +17,11 @@ import {
   type DependencySavedSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 
-const compile = (source: string) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+const compile = (source: string, authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 }, authored);
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `copy-reference:${index}`]))
   });
   expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
@@ -69,6 +70,34 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 
     expect(canvasReferenceCopyLeavesForCandidate(select(elements.find(element => element.name === "A")!.id))
       .map(leaf => leaf.sourceText)).toEqual(["A", "A.x", "A.y"]);
+  });
+
+  it("#2320 copies authored references that recompile to the selected geometry", () => {
+    const source = [
+      "nui 1", "group Front {",
+      "  line Seam = segment(start: (2, 3), end: (6, 3))", "}",
+      "module Maker(x: number) {",
+      "  export line Public = segment(start: (x, 0), end: (x + 8, 0))",
+      "  line Private = segment(start: (0, 7), end: (2, 7))", "}",
+      "instance First = Maker(x: 10)", "instance Second = Maker(x: 30)"
+    ].join("\n");
+    const { evaluation, select } = setup(compile(source, true));
+    const leafFor = (x: number, y: number, expected: string) => {
+      const match = [...evaluation.computedGeometry.values()].filter(geometry =>
+        geometry.kind === "line" && geometry.start.x === x && geometry.start.y === y);
+      expect(match).toHaveLength(1);
+      const candidate = select(match[0]!.elementId, true);
+      const leaves = canvasReferenceCopyLeavesForCandidate(candidate, true);
+      expect(leaves.map(leaf => leaf.sourceText)).toContain(expected);
+      expect(leaves.some(leaf => leaf.sourceText.includes("Private"))).toBe(false);
+      return leaves.find(leaf => leaf.sourceText === expected)!.sourceText;
+    };
+    const x = leafFor(30, 0, "Second.Public#start#x");
+    const y = leafFor(2, 3, "Front::Seam#end#y");
+    const roundTrip = setup(compile(source + `\npoint Copied = coordinate(x: ${x}, y: ${y})`, true));
+    const copied = roundTrip.elements.find(element => element.name === "Copied");
+    expect(copied).toBeDefined();
+    expect(roundTrip.evaluation.computedGeometry.get(copied!.id)).toMatchObject({ kind: "point", x: 30, y: 3 });
   });
 
   it("projects the existing canonical references for a curve, local export, nested group and extract parts", () => {

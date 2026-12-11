@@ -1,3 +1,4 @@
+import { isNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
@@ -667,7 +668,7 @@ const sourceNumericConstructionInputCandidates = (
 ): DslCompletionCandidate[] | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const consuming = compiled.statements[statementIndex];
-  if (!namespace || context.sigil || context.expectedScalarType.kind !== "number" ||
+  if (!namespace || context.sigil || context.expectedScalarType?.kind !== "number" ||
       (consuming?.kind !== "typedDeclaration" &&
         (consuming?.kind !== "element" || !isGeometryDeclarationCategory(consuming.category)))) return null;
   if (!"input".startsWith(memberPrefix) && !memberPrefix.startsWith("input.")) return null;
@@ -753,7 +754,10 @@ const authoredTransformationTargetCandidates = (
   const example = enclosingExampleIndex(compiled.statements, statementIndex);
   const allowed = (owner: number) => exampleAllowsTransformationOwner(compiled.statements, example, owner);
   const options = (label: string, identity: string): DslCompletionCandidate[] => (endpoint ? ["start", "end"] : [undefined])
-    .map<DslCompletionCandidate>(key => ({ kind: "geometry", label: key ? `${label}#${key}` : label, identity: key ? `${identity}:${key}` : identity }))
+    .map<DslCompletionCandidate>(key => {
+      const sourceText = key ? `${label}#${key}` : label;
+      return { kind: "geometry", label: sourceText, sourceText, identity: key ? `${identity}:${key}` : identity };
+    })
     .filter(candidate => candidate.label.startsWith(typedSelector));
   const parsed = parseDslSourceReferenceAt(typedSelector, 0, typedSelector.length,
     { rolePostfix: true, allowIncompleteProperty: true });
@@ -1722,7 +1726,8 @@ const queryCandidates = (
       if (lookup.kind === "resolved" && lookup.declaration.kind === "moduleInstance") {
         if (optional) return [];
         return moduleAuthoredTerminalMemberCandidates(
-          compiled, statementIndex, context.elementToken, context.expectedScalarType, followingGeometry
+          compiled, statementIndex, context.elementToken, context.expectedScalarType,
+          followingGeometry || context.authoredGeometryValueType !== undefined, false, context.authoredGeometryValueType
         ).map(moduleCandidate);
       }
       if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry") return [];
@@ -1760,8 +1765,16 @@ const queryCandidates = (
           : [];
         return [...properties, ...(candidates ?? [])];
       }
-      return [...sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType,
-        selectors, context.authoredGeometryMember), ...(candidates ?? [])];
+      const properties = sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType,
+        selectors, context.authoredGeometryMember);
+      if (!context.authoredGeometryMember && context.expectedScalarType?.kind === "number" &&
+          isInsideModuleSemanticStatement(compiled, position)) {
+        const moduleProperties = moduleGeometryPropertyCandidates(compiled, statementIndex, context.elementToken)
+          .flatMap(candidate => candidate.identity && isNumericComputedGeometryProperty(candidate.label)
+            ? authoredGeometryPropertyCandidate(candidate.label, candidate.identity, selectors) : []);
+        return [...properties, ...moduleProperties, ...(candidates ?? [])];
+      }
+      return [...properties, ...(candidates ?? [])];
     }
     if (context.expectedGeometryEndpoint) {
       if (!context.expectedGeometryEndpointStageMembers) {
