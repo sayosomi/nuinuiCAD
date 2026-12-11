@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
 
 const fixture = (reference: string) => `nui 1
@@ -19,8 +19,12 @@ group Front {
 `;
 
 const sourceFor = (normalizedSource: string, sourceRevision = 17) => ({ normalizedSource, sourceRevision });
-const compile = (source: ReturnType<typeof sourceFor>) =>
-  compileDslDocument(source.normalizedSource, { sourceRevision: source.sourceRevision });
+const compile = (source: ReturnType<typeof sourceFor>, authoredRoles?: true) => {
+  if (!authoredRoles) return compileDslDocument(source.normalizedSource, { sourceRevision: source.sourceRevision });
+  const preparsed = parseDslSnapshot(source, authoredRoles);
+  return compileDslDocument(source.normalizedSource, { preparsed, stagedRootScalarReferenceRoles: authoredRoles,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `spelling:${index}`])) });
+};
 const proof = (compiled: ReturnType<typeof compile>, declarationIndex: number, point: string | null) => {
   expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
   const probe = compiled.sourceElementsByStatementIndex.get(9);
@@ -40,20 +44,21 @@ describe("#1838 S1 reference spelling: compiler-owned anchor and exact source sp
     ["A", "::Front::A", "expand", 3, null],
     ["::Front::Sub::A", "Sub::A", "shorten", 7, null],
     ["Sub::A", "::Front::Sub::A", "expand", 7, null],
-    ["::Front::AB.start", "AB.start", "shorten", 5, "start"],
-    ["AB.end", "::Front::AB.end", "expand", 5, "end"]
+    ["::Front::AB#start", "AB#start", "shorten", 5, "start"],
+    ["AB#end", "::Front::AB#end", "expand", 5, "end"]
   ] as const)("%s → %s preserves the independently fixed declaration and endpoint", (before, after, direction, target, point) => {
     const source = sourceFor(fixture(before));
-    const original = compile(source);
+    const authored = point !== null ? true : undefined;
+    const original = compile(source, authored);
     proof(original, target, point);
     const offset = source.normalizedSource.indexOf(`start: ${before}, //`) + "start: ".length;
     const edit = queryDslReferenceSpellingEdits(source, original, offset + before.length - 1)[direction];
-    const path = before.split(".")[0]!;
-    expect(edit).toEqual({ from: offset, to: offset + path.length, expectedText: path, newText: after.split(".")[0] });
+    const path = before.split("#")[0]!;
+    expect(edit).toEqual({ from: offset, to: offset + path.length, expectedText: path, newText: after.split("#")[0] });
     if (!edit) throw new Error("Missing edit");
     const candidate = source.normalizedSource.slice(0, edit.from) + edit.newText + source.normalizedSource.slice(edit.to);
     expect(candidate).toBe(fixture(after));
-    proof(compile(sourceFor(candidate)), target, point);
+    proof(compile(sourceFor(candidate), authored), target, point);
   });
 
   it("cannot shorten an absolute root reference to the Group's shadowing point", () => {
@@ -110,23 +115,24 @@ describe("#2141 exact terminal caret", () => {
   it.each([
     ["A", "::Front::A", "expand", 3, null],
     ["::Front::A", "A", "shorten", 3, null],
-    ["AB.end", "::Front::AB.end", "expand", 5, "end"],
-    ["::Front::AB.start", "AB.start", "shorten", 5, "start"]
+    ["AB#end", "::Front::AB#end", "expand", 5, "end"],
+    ["::Front::AB#start", "AB#start", "shorten", 5, "start"]
   ] as const)("preserves the bound endpoint when %s ends at the caret", (before, after, direction, target, property) => {
     const s = fixture(before);
     const source = sourceFor(s);
-    const compiled = compile(source);
+    const authored = property !== null ? true : undefined;
+    const compiled = compile(source, authored);
     proof(compiled, target, property);
     const start = s.indexOf(`start: ${before}, //`) + "start: ".length;
     const terminal = start + before.length;
-    const expected = { from: start, to: start + before.split(".")[0]!.length, expectedText: before.split(".")[0], newText: after.split(".")[0] };
+    const expected = { from: start, to: start + before.split("#")[0]!.length, expectedText: before.split("#")[0], newText: after.split("#")[0] };
     expect(queryDslReferenceSpellingEdits(source, compiled, start)[direction]).toEqual(expected);
     const edit = queryDslReferenceSpellingEdits(source, compiled, terminal)[direction];
     expect(edit).toEqual(expected);
     if (!edit) throw new Error("Missing terminal-caret edit");
     const candidate = s.slice(0, edit.from) + edit.newText + s.slice(edit.to);
     expect(candidate).toBe(fixture(after));
-    proof(compile(sourceFor(candidate)), target, property);
+    proof(compile(sourceFor(candidate), authored), target, property);
     expect(queryDslReferenceSpellingEdits(source, compiled, terminal + 1)).toEqual({});
   });
 

@@ -7,16 +7,17 @@ import { planVscodeReferencePickSourceEdit, planVscodeReferencePickExplicitEdit 
 
 const REVISION = 82;
 
-const compile = (source: string, sourceRevision = REVISION): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compile = (source: string, sourceRevision = REVISION, authoredRoles?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authoredRoles);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authoredRoles,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `pick-edit:${index}`]))
   });
 };
 
-const fixture = (source: string, fragment: string, cursorOffset = 0) => {
-  const compiled = compile(source);
+const fixture = (source: string, fragment: string, cursorOffset = 0, authoredRoles?: true) => {
+  const compiled = compile(source, REVISION, authoredRoles);
   const fragmentStart = source.indexOf(fragment);
   if (fragmentStart < 0) throw new Error(`missing fragment: ${fragment}`);
   const position = fragmentStart + cursorOffset;
@@ -163,9 +164,9 @@ describe("planVscodeReferencePickSourceEdit", () => {
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
       "line Other = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const { compiled, position, proof } = fixture(source, "Base.length");
+    const { compiled, position, proof } = fixture(source, "Base#length", 0, true);
     const plan = planVscodeReferencePickSourceEdit({
       source: { normalizedSource: source, sourceRevision: REVISION },
       compiled,
@@ -182,13 +183,13 @@ describe("planVscodeReferencePickSourceEdit", () => {
 
     expect(plan).not.toBeNull();
     expect(plan?.range).toEqual({
-      from: source.indexOf("Base.length"),
-      to: source.indexOf("Base.length") + "Base.length".length
+      from: source.indexOf("Base#length"),
+      to: source.indexOf("Base#length") + "Base#length".length
     });
     const next = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);
-    expect(next).toContain("dx: Other.length");
-    expect(next).not.toContain("Base.length");
-    expect(plan?.caretNormalizedOffset).toBe(plan!.range.from + "Other.length".length);
+    expect(next).toContain("dx: Other#length");
+    expect(next).not.toContain("Base#length");
+    expect(plan?.caretNormalizedOffset).toBe(plan!.range.from + "Other#length".length);
   });
 
   it("replaces a reference list as one canonical edit and permits removing every draft item", () => {
@@ -258,7 +259,7 @@ describe("planVscodeReferencePickSourceEdit", () => {
       "line Base = segment(start: A, end: B)",
       "point P = offset(from: A, dx: 20, dy: 0)"
     ].join("\n");
-    const { compiled, position, proof } = fixture(source, "20", 1);
+    const { compiled, position, proof } = fixture(source, "20", 1, true);
     const plan = planVscodeReferencePickSourceEdit({
       source: { normalizedSource: source, sourceRevision: REVISION },
       compiled,
@@ -269,9 +270,9 @@ describe("planVscodeReferencePickSourceEdit", () => {
       numericProperty: { reference: { base: "Base" }, property: "length" },
       allowedNumericCandidates: [{ reference: { base: "Base" }, properties: ["length"] }]
     });
-    expect(plan).toMatchObject({ replacement: "Base.length" });
+    expect(plan).toMatchObject({ replacement: "Base#length" });
     expect(source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to))
-      .toContain("dx: Base.length");
+      .toContain("dx: Base#length");
   });
 
   it("inserts complete numeric property expressions for empty declaration and coordinate operands", () => {
@@ -330,9 +331,9 @@ describe("planVscodeReferencePickSourceEdit", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const { compiled, position, proof } = fixture(source, "Base.length");
+    const { compiled, position, proof } = fixture(source, "Base#length", 0, true);
     const planFor = (reference: { base: string; pointKey?: string }, property: string) =>
       planVscodeReferencePickSourceEdit({
         source: { normalizedSource: source, sourceRevision: REVISION },
