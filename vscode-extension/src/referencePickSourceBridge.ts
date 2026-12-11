@@ -93,6 +93,7 @@ export const createVscodeReferencePickSourceBridge = ({
   preserveSourceFocus,
   expectedTargetProof,
   browse = false,
+  stagedAuthoredGeometry,
   semanticSnapshot,
   validateSemanticSnapshot,
   postMessage
@@ -106,6 +107,7 @@ export const createVscodeReferencePickSourceBridge = ({
   preserveSourceFocus?: true;
   expectedTargetProof?: VscodeReferencePickTargetProof;
   browse?: boolean;
+  stagedAuthoredGeometry?: true;
   semanticSnapshot?: import("./multiDocumentHost").VscodeMultiDocumentLanguageSemanticSnapshot;
   validateSemanticSnapshot?: () => Promise<boolean>;
   postMessage: (message: VscodeReferencePickStartRequest | VscodeReferencePickCancelRequest) => unknown;
@@ -255,14 +257,19 @@ export const createVscodeReferencePickSourceBridge = ({
       if (current.phase === "confirming" || current.phase === "applying") return "ignored";
       try {
       if (JSON.stringify(current.snapshot) !== JSON.stringify(result.snapshot)) return "rejected";
-      if (current.phase !== "active" || !isCanonicalReferencePickReference(result.reference) ||
-        !current.browseReferences.some(ref => referencePickReferenceKey(ref) === referencePickReferenceKey(result.reference)) ||
-        (result.property !== undefined && (!current.browseNumericCandidates.some(c => referencePickReferenceKey(c.reference) === referencePickReferenceKey(result.reference) && c.properties.includes(result.property!)) || result.reference.pointKey !== undefined))) return "rejected";
+      if (current.phase !== "active" || !isCanonicalReferencePickReference(result.reference)) return "rejected";
+      const selectedKey = referencePickReferenceKey(result.reference);
+      const selected = current.browseReferences.find(reference => referencePickReferenceKey(reference) === selectedKey);
+      const property = result.property;
+      if (!selected || (property !== undefined && (selected.pointKey !== undefined ||
+        !current.browseNumericCandidates.some(candidate => referencePickReferenceKey(candidate.reference) === selectedKey &&
+          candidate.properties.includes(property))))) return "rejected";
+      // The result identifies the published candidate; it cannot replace its authored-member spelling.
       if (result.status === "copy") {
-        await writeCanonicalReferenceToClipboard(result.reference, result.property);
+        await writeCanonicalReferenceToClipboard(selected, property, stagedAuthoredGeometry);
         return "active";
       }
-      const canonicalText = referencePickAuthoredText(result.reference, result.property);
+      const canonicalText = referencePickAuthoredText(selected, property, stagedAuthoredGeometry);
       if (!isOpenDocument(document) || document.version !== current.request.documentVersion) { cancel(); return "stale"; }
       current.phase = "confirming";
       const beforeFocusSource = document.getText();
