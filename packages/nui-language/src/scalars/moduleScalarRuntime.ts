@@ -1,3 +1,4 @@
+import { projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
@@ -1043,7 +1044,10 @@ const lowerScalarPropertyAst = (
     switch (node.kind) {
       case "referenceAccess": {
         const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
-        return reference ? { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span } : node;
+        if (reference) return { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span };
+        const ordinary = projectAuthoredOrdinaryMember(node);
+        return ordinary && semantic.geometryProperties.some(property => property.authoredOrdinaryMember &&
+          property.span.start === node.span.start && property.span.end === node.span.end) ? visit(ordinary) : node;
       }
       case "geometryProperty": {
         // Keep the exact source binding chosen by the document compiler
@@ -7278,7 +7282,7 @@ export const compileModuleScalarRuntime = ({
         target?.kind === "geometryCollectionIndexProperty" &&
         target.elementInterfaceType === "point" && parseGeometryArrayDeferredModuleExportId(target.collectionValueId) !== null);
       const existingOverlay = indexedExportedPoint || constructionMeasurement || site.expression.optionalMembers?.length ||
-        site.expression.geometryProperties.some(property => property.authoredModuleMember) ||
+        site.expression.geometryProperties.some(property => property.authoredModuleMember || property.authoredOrdinaryMember) ||
         site.expression.references.some(reference => reference.authoredMember || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
         site.expression.geometryProperties.some(property => property.target?.kind === "recordField");
       if (!site.parameterKey || (!mixedModuleProperty && !existingOverlay)) continue;

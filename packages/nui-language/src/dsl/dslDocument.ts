@@ -3869,7 +3869,13 @@ export const compileDslDocument = (
   const hasComputedRecordMembers = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
     .some(definition => definition.computedFields?.length);
   const hasInlinePointOffsets = Boolean(sourceSemanticCompilation?.geometryValues.some(value => value.inlinePointOffset));
-  const moduleSemanticCompilation = hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  const hasAuthoredOrdinaryMembers = options.stagedRootScalarReferenceRoles && sourceSemanticCompilation && (
+    [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
+      site.expression.geometryProperties.some(property => property.authoredOrdinaryMember)) ||
+    [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
+      sites.some(site => site.expression.geometryProperties.some(property => property.authoredOrdinaryMember)))
+  );
+  const moduleSemanticCompilation = hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -4067,7 +4073,7 @@ export const compileDslDocument = (
       ));
     const hasRootElementModuleGeometryPropertyOccurrences = [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()]
       .some((sites) => sites.some((site) => site.expression.geometryProperties.some((property) =>
-        property.target?.kind === "deferredModuleExportProperty" ||
+        property.authoredOrdinaryMember || property.target?.kind === "deferredModuleExportProperty" ||
         property.target?.kind === "forGroupOccurrenceProperty"
       )));
     const hasRootCollectionLengthOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
@@ -4471,6 +4477,12 @@ export const compileDslDocument = (
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
         authoredScalarMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) =>
           new Map(authoredScalarReferences(statementIndex).map(ref => [ref.span.start, ref])) : undefined,
+        authoredOrdinaryMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          return new Map(site?.expression.geometryProperties.filter(read => read.authoredOrdinaryMember)
+            .map(read => [read.span.start, read.span]) ?? []);
+        } : undefined,
         pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;

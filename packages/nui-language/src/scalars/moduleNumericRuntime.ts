@@ -69,6 +69,13 @@ export const numericSourceForModuleValue = (
   const compiledReferences: CompiledNumericBindingReference[] = [];
   const usedMatchIndexes = new Set<number>();
   for (const reference of references) {
+    if (site.expression.geometryProperties.some(read => read.authoredOrdinaryMember &&
+        read.span.start === reference.span.start && read.span.end === reference.span.end)) {
+      // Record field identity is already present in the typed operand (as a
+      // field binding or a typed collection selection), not a legacy splice.
+      if (loweredExpression?.type?.kind !== "number") return undefined;
+      continue;
+    }
     if (reference.authoredMember) {
       // This member is an already-lowered binding dependency, never a
       // legacy token eligible for numeric string splicing.

@@ -758,3 +758,74 @@ it("#2320 diagnoses a wrong indexed construction marker without losing its index
   expect(compiled.document).toBeNull();
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
+
+const compileOrdinaryAuthoredMembers = (expression: string, root: false | "scalar" | "drawable" = false) => {
+  const body = [
+    "const shape: Size = Size(width: 8)",
+    "const items: number[] = [1, 2, 3]",
+    "line Edge = segment(start: (0, 0), end: (17, 0))"
+  ];
+  const text = [
+    "nui 1",
+    "record Size(width: number)",
+    ...(root
+      ? [...body, root === "scalar" ? `const measured: number = ${expression}` : `point Use = coordinate(x: ${expression}, y: 0)`]
+      : ["module Test() {", ...body.map(line => `  ${line}`), `  export const measured: number = ${expression}`, "}", "instance Use = Test()"])
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  return compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-ordinary-members-${i}`]))
+  });
+};
+
+it("#2320 reads ordinary record and collection members inside Module Source", () => {
+  const compiled = compileOrdinaryAuthoredMembers("shape.width + items.length + Edge#length");
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const instance = compiled.moduleSemanticAnalysis!.instances.find(entry => entry.name === "Use")!;
+  const definition = compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const member = definition.localScalars.find(entry => entry.name === "measured")!;
+  expect(member.initializer?.geometryProperties.map(ref => ref.target?.kind))
+    .toEqual(["recordField", "collectionValueLength", "sourceGeometryProperty"]);
+  const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 28 } });
+  }
+});
+
+it.each(["shape#width", "items#length", "Edge.length", "shape.missing", "items.missing"])(
+  "#2320 refuses an invalid ordinary member role %s", expression => {
+    for (const site of [false, "scalar", "drawable"] as const) {
+      const compiled = compileOrdinaryAuthoredMembers(expression, site);
+      expect(compiled.document).toBeNull();
+      expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+    }
+  }
+);
+
+
+it.each(["scalar", "drawable"] as const)("#2320 reads ordinary record and collection members from root %s Source", root => {
+  const compiled = compileOrdinaryAuthoredMembers("shape.width + items.length + Edge#length", root);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "measured");
+  const elements = compiled.document.elements;
+  const useId = elements.find(element => element.name === "Use")?.id;
+  const expression = root === "drawable"
+    ? compiled.materializedNumericBindings?.find(entry => entry.elementId === useId && entry.binding.parameterKey === "x")?.binding.typedExpression
+    : compiled.scalarProgram?.statements.find(entry => entry.bindingId === binding?.id)?.declaration.initializer;
+  expect(expression).toMatchObject({ kind: "binary", left: {
+    kind: "binary", left: { kind: "reference", name: "shape.width" },
+    right: { kind: "geometryProperty", property: "length", collectionLength: 3 }
+  } });
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    if (root === "drawable") expect(result.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 28, y: 0 });
+    else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 28 } });
+  }
+});

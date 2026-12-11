@@ -96,6 +96,16 @@ export interface ScalarReferenceAccessNode {
   readonly postfix: readonly ScalarReferenceAccessPostfix[];
 }
 
+/** Project an ordinary member after its semantic receiver has been checked.
+ * The carrier is shared with existing scalar field/collection lowering. */
+export const projectAuthoredOrdinaryMember = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
+  const [member] = node.postfix;
+  if (node.postfix.length !== 1 || member?.kind !== "member" || member.optional ||
+      node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  return { kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
+    elementNameSpan: node.receiver.nameSpan, property: member.name, propertySpan: member.nameRange };
+};
+
 /** Project the authored construction-input shape to the existing
  * compiler slot carrier. This changes neither the receiver nor its spans;
  * the slot owner still decides whether the input exists and is accessible. */

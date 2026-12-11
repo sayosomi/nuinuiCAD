@@ -39,7 +39,7 @@ import { analyzeModuleBody } from "./moduleBodySemantic";
 import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
-import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { validateChoiceMatchExhaustiveness, validateOptionalMatchExhaustiveness } from "../scalars/expressionTypecheck";
 import { optionalMatchBinderId } from "../scalars/optionalMatchBinder";
@@ -1717,6 +1717,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? access => {
             const receiver = access.receiver;
             if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
+            const ordinary = projectAuthoredOrdinaryMember(access);
+            if (ordinary) {
+              const resolution = geometryPropertyResolver?.(ordinary);
+              const target = resolution?.target;
+              return resolution && target && (
+                (target.kind === "recordField" && !target.property) || target.kind === "collectionValueLength" ||
+                target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength"
+              ) ? { node: ordinary, resolution: { ...resolution, authoredOrdinaryMember: true } } : null;
+            }
             const path = parseDslReferenceToken(receiver.name);
             const head = access.postfix[0];
             const publicMember = head?.kind === "member" && !head.optional ? head : undefined;

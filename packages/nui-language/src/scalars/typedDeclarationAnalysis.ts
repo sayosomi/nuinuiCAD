@@ -17,7 +17,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import type { ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -159,13 +159,18 @@ type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedD
 // it the source reference only after Module semantics proved this exact slot.
 const projectAuthoredScalarMembers = (
   ast: ScalarExpressionAst,
-  members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }>
+  members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined,
+  ordinaryMembers: ReadonlyMap<number, DslSpan> | undefined
 ): ScalarExpressionAst => {
   const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
-        const reference = members.get(node.span.start);
+        const reference = members?.get(node.span.start);
         if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
+        if (ordinaryMembers?.get(node.span.start)?.end === node.span.end) {
+          const ordinary = projectAuthoredOrdinaryMember(node);
+          if (ordinary) return ordinary;
+        }
         return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
           part.kind === "index" ? { ...part, index: visit(part.index) } : part) };
       }
@@ -746,6 +751,7 @@ export const analyzeTypedDeclarations = ({
   additionalOptionalCollectionMatchResolver,
   guardedInitializerMembers,
   authoredScalarMembers,
+  authoredOrdinaryMembers,
   pendingAuthoredModuleProperties,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection,
@@ -775,6 +781,7 @@ export const analyzeTypedDeclarations = ({
   additionalOptionalCollectionMatchResolver?: OptionalCollectionMatchResolver;
   guardedInitializerMembers?: (statementIndex: number) => ReadonlyMap<number, ScalarExpressionResolvedOptionalMember> | undefined;
   authoredScalarMembers?: (statementIndex: number) => ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined;
+  authoredOrdinaryMembers?: (statementIndex: number) => ReadonlyMap<number, DslSpan> | undefined;
   pendingAuthoredModuleProperties?: (statementIndex: number) => ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>> | undefined;
   additionalInitializers?: readonly AdditionalScalarInitializer[];
   /** Synthetic bindings used to typecheck an embedded expression but never
@@ -1071,8 +1078,9 @@ export const analyzeTypedDeclarations = ({
           "record-computed-bare-self", "計算フィールドでは self をフィールドへの参照としてのみ使用できます。"));
       }
       const members = !additional ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
-      if (members?.size) {
-        const ast = projectAuthoredScalarMembers(parsed.value.ast, members);
+      const ordinary = !additional ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
+      if (members?.size || ordinary?.size) {
+        const ast = projectAuthoredScalarMembers(parsed.value.ast, members, ordinary);
         parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
       } else parsedByBindingId.set(binding.id, parsed.value);
     }
