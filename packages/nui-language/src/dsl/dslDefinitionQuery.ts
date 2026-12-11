@@ -3,6 +3,7 @@ import { classifyDslCaretHit } from "./dslCaretTarget";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { geometryPropertiesIn } from "../scalars/typedDependencyGraph";
+import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { CompiledDslDocument } from "./dslDocument";
 import {
@@ -328,7 +329,7 @@ const geometryPropertyDefinitionAt = (
     });
   };
 
-  const considerScalarExpression = (statementIndex: number, expression: { ast: { kind: string }; geometryProperties: readonly {
+  const considerScalarExpression = (statementIndex: number, expression: { ast: ScalarExpressionAst; geometryProperties: readonly {
     elementNameSpan: { start: number; end: number };
     propertySpan: { start: number; end: number };
     property: string;
@@ -336,7 +337,12 @@ const geometryPropertyDefinitionAt = (
     target: unknown;
     type: { kind: string } | null;
   }[] }) => {
+    const finalPostfix = expression.ast.kind === "referenceAccess" ? expression.ast.postfix.at(-1) : undefined;
     for (const property of expression.geometryProperties) {
+      const standalone = expression.ast.kind === "geometryProperty" ||
+        (finalPostfix?.kind === "geometry" && !finalPostfix.optional &&
+          expression.ast.span.start === property.elementNameSpan.start &&
+          finalPostfix.nameRange.end === property.propertySpan.end);
       considerProperty(
         statementIndex,
         property.elementNameSpan,
@@ -345,7 +351,7 @@ const geometryPropertyDefinitionAt = (
         property.type,
         property.resolution === "resolved",
         property.target !== null && semanticTargetKind(property.target) !== "recordField",
-        expression.ast.kind === "geometryProperty"
+        standalone
       );
     }
   };
