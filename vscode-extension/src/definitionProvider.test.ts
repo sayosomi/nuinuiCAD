@@ -450,6 +450,35 @@ describe("VS Code native nui definition provider", () => {
     expect(links).toBeUndefined();
   });
 
+  it("#2208 does not reuse the Module export target after its live reference token changes", () => {
+    const reference = "const Read: number = I::Public";
+    const before = [
+      "nui 1",
+      "module M(width: number) {",
+      "  export const Public: number = width",
+      "}",
+      "instance I = M(width: 10)",
+      reference
+    ].join("\n");
+    const after = before.replace("I::Public", "I::Replaced");
+    const session = createLanguageAnalysisSession(before);
+    const provider = createNuiDefinitionProvider(() => session);
+    const find = (source: string, column: number) => provider.provideDefinition(
+      documentFor(source) as vscode.TextDocument,
+      new vscode.Position(5, column),
+      undefined as never
+    ) as vscode.DefinitionLink[] | undefined;
+
+    const initial = find(before, reference.length);
+    expect(initial).toHaveLength(1);
+    expect(initial?.[0]?.targetSelectionRange).toMatchObject({
+      start: { line: 2, character: 15 },
+      end: { line: 2, character: 21 }
+    });
+    expect(find(after, reference.length + 2)).toBeUndefined();
+    expect(session.getSource()).toBe(after);
+  });
+
   it("synchronizes the session from the current TextDocument before querying", () => {
     const initialSource = "nui 1\npoint A = coordinate(x: 0, y: 0)";
     const currentSource = [

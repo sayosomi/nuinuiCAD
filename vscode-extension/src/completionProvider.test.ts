@@ -1130,6 +1130,99 @@ describe("VS Code native nui completion provider", () => {
     expect(items.map((item) => item.label)).not.toContain("old");
   });
 
+  it("#2208 completes the existing Boolean binding in a current dirty initializer", () => {
+    const before = "nui 1\nconst flagA: boolean = true\nconst target: boolean = true";
+    const source = before + "  and  fla";
+    const line = source.split("\n")[2]!;
+    const session = createLanguageAnalysisSession(before);
+    const provider = createNuiCompletionProvider(() => session);
+    const raw = provider.provideCompletionItems(documentFor(source) as vscode.TextDocument,
+      new vscode.Position(2, line.length), undefined as never, undefined as never
+    ) as vscode.CompletionItem[] | vscode.CompletionList;
+    const items = Array.isArray(raw) ? raw : raw.items;
+    const flag = items.find(item => item.label === "flagA");
+    expect(flag).toMatchObject({ insertText: "flagA", range: {
+      start: { line: 2, character: line.length - 3 }, end: { line: 2, character: line.length }
+    } });
+    expect(session.getSource()).toBe(source);
+  });
+
+  it("#2324 inserts the root numeric binding from an empty live initializer", () => {
+    const before = "nui 1\nconst outer: number = 10\npoint P = coordinate(x: 0, y: 0)";
+    const prefix = "const inside: number = ";
+    const live = before + "\n" + prefix;
+    const session = createLanguageAnalysisSession(before);
+    const provider = createNuiCompletionProvider(() => session);
+    for (const partial of ["o", ""]) {
+      const source = live + partial;
+      session.replaceSource(source);
+      const raw = provider.provideCompletionItems(documentFor(source) as vscode.TextDocument,
+        new vscode.Position(3, prefix.length + partial.length), undefined as never, undefined as never
+      ) as vscode.CompletionItem[] | vscode.CompletionList;
+      const list = Array.isArray(raw) ? raw : raw.items;
+      const outer = list.find(item => item.label === "outer");
+      expect(outer).toMatchObject({ insertText: "outer", range: {
+        start: { line: 3, character: prefix.length }, end: { line: 3, character: prefix.length + partial.length }
+      } });
+      expect(list.some(item => item.label === "inside")).toBe(false);
+      const range = outer!.range as vscode.Range;
+      const from = normalizedOffsetAt(source, range.start);
+      const completed = source.slice(0, from) + outer!.insertText + source.slice(normalizedOffsetAt(source, range.end));
+      expect(completed).toBe(live + "outer");
+      session.replaceSource(completed);
+      const declaration = completed.indexOf("outer");
+      expect(session.definition(from)).toMatchObject({ declarationRange: { from: declaration, to: declaration + 5 } });
+    }
+  });
+
+  it("#2324 suppresses root bindings when an empty live initializer hides an independent type error", () => {
+    const before = "nui 1\nconst outer: number = 10";
+    const slot = "const inside: number = ";
+    const live = ['nui 1', 'const outer: number = "not numeric"', slot].join("\n");
+    const session = createLanguageAnalysisSession(before);
+    const provider = createNuiCompletionProvider(() => session);
+    session.replaceSource(live);
+    const raw = provider.provideCompletionItems(documentFor(live) as vscode.TextDocument,
+      new vscode.Position(2, slot.length), undefined as never, undefined as never
+    ) as vscode.CompletionItem[] | vscode.CompletionList;
+    const items = Array.isArray(raw) ? raw : raw.items;
+    expect(items.map(item => item.label)).not.toContain("outer");
+    expect(items.map(item => item.label)).toContain("round");
+  });
+
+  it("#2322 inserts an exact current forward Module binding from a new empty initializer", () => {
+    const before = [
+      "nui 1", "const outer: number = 10", "module M(width: number) {",
+      "  const first: number = 1", "  const later: number = 2", "}"
+    ].join("\n");
+    const prefix = "  const second: number = ";
+    const source = before.replace("  const later", prefix + "\n  const later");
+    const session = createLanguageAnalysisSession(before);
+    session.replaceSource(source);
+    const provider = createNuiCompletionProvider(() => session);
+    const raw = provider.provideCompletionItems(documentFor(source) as vscode.TextDocument,
+      new vscode.Position(4, prefix.length), undefined as never, undefined as never
+    ) as vscode.CompletionItem[] | vscode.CompletionList;
+    const items = Array.isArray(raw) ? raw : raw.items;
+    const names = items.map(item => item.label);
+    expect(names).toEqual(expect.arrayContaining(["first", "later", "width"]));
+    expect(names).not.toContain("second");
+    expect(names).not.toContain("outer");
+    const item = items.find(candidate => candidate.label === "later");
+    expect(item).toMatchObject({ insertText: "later", range: {
+      start: { line: 4, character: prefix.length }, end: { line: 4, character: prefix.length }
+    } });
+    const range = item!.range as vscode.Range;
+    const from = normalizedOffsetAt(source, range.start);
+    const to = normalizedOffsetAt(source, range.end);
+    const after = source.slice(0, from) + item!.insertText + source.slice(to);
+    expect(after).toBe(before.replace("  const later", "  const second: number = later\n  const later"));
+    session.replaceSource(after);
+    expect(session.diagnostics().filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const declaration = after.indexOf("const later") + "const ".length;
+    expect(session.definition(from)).toMatchObject({ declarationRange: { from: declaration, to: declaration + "later".length } });
+  });
+
   it("recovers Module argument labels from the last-good call identity while typing", () => {
     const session = createLanguageAnalysisSession(optionalModuleSource);
     const provider = createNuiCompletionProvider(() => session);
