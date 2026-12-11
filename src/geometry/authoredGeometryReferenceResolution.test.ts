@@ -327,12 +327,13 @@ it("#2320 binds authored construction input reads to the original constructor's 
   const node = compiled.scalarProgram?.statements.find(item => item.bindingId === binding?.id)?.declaration.initializer;
   expect(node).toMatchObject({ kind: "reference", bindingId: expect.stringContaining("binding:numeric-construction-input:") });
   const use = compiled.sourceElementsByStatementIndex.get(5)?.id;
-  const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
-    compiledDocument: compiled, evaluationLimitIndex: undefined
-  }));
-  expect(result.errors).toEqual([]);
-  expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 5 } });
-  expect(result.computedGeometry.get(use!)).toMatchObject({ kind: "point", x: 6, y: 5 });
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 5 } });
+    expect(result.computedGeometry.get(use!)).toMatchObject({ kind: "point", x: 6, y: 5 });
+  }
 });
 
 it.each([
