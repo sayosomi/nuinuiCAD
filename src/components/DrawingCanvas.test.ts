@@ -3950,6 +3950,61 @@ describe("DrawingCanvas point dragging", () => {
     expect(view.container.querySelectorAll(".overlay-draggable-point")).toHaveLength(1);
   });
 
+  it.each(["finish", "cancel"] as const)("#2212 preserves ordinary point-list Pick order and transaction boundaries (%s)", (outcome) => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 10, y: 0)",
+      "point C = coordinate(x: 0, y: 10)",
+      "line Target = polyline(",
+      "  points: [A, C],",
+      "  closed: false,",
+      ")",
+      "line Control = segment(start: B, end: C)"
+    ].join("\n");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const before = useCadDocumentStore.getState();
+    const id = (name: string) => before.elements.find(element => element.name === name)!.id;
+    const draftPoints = () => useCadUiStore.getState().activePickModeSession?.draft.map(entry =>
+      entry.kind === "point" && entry.anchor.mode === "reference" ? entry.anchor.pointId : null
+    );
+    dispatchCommand("startPointPick", { elementId: id("Target"), parameterKey: "points" });
+    expect(draftPoints()).toEqual([id("A"), id("C")]);
+    const pick = (name: string) => dispatchCommand("applyPickedPoint", { pickedPointId: id(name) });
+    pick("A");
+    pick("C");
+    expect(draftPoints()).toEqual([]);
+    pick("A");
+    pick("B");
+    pick("A");
+    expect(draftPoints()).toEqual([id("B")]);
+    pick("A");
+    expect(draftPoints()).toEqual([id("B"), id("A")]);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(useCadDocumentStore.getState().past).toEqual(before.past);
+
+    const focusSourceEditor = vi.fn();
+    dispatchCommand(outcome === "finish" ? "finishPointPick" : "cancelPointPick", { focusSourceEditor });
+    const after = useCadDocumentStore.getState();
+    if (outcome === "finish") {
+      expect(after.sourceText).toBe(source.replace("points: [A, C]", "points: [B, A]"));
+      expect(after.past).toHaveLength(before.past.length + 1);
+      expect(after.elements.find(element => element.name === "Target")).toMatchObject({
+        type: "polyline", points: [{ mode: "reference", pointId: id("B") }, { mode: "reference", pointId: id("A") }]
+      });
+    } else {
+      expect(after.sourceText).toBe(source);
+      expect(after.past).toEqual(before.past);
+      expect(focusSourceEditor).toHaveBeenCalledOnce();
+    }
+    const ui = useCadUiStore.getState();
+    expect(ui.activePointPickTarget).toBeNull();
+    expect(ui.activePickModeSession).toBeNull();
+    expect(ui.activePickCursor).toBeNull();
+  });
+
   it("adds a base line while line picking is active", async () => {
     useCadStore.setState({
       elements: [

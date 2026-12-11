@@ -628,6 +628,40 @@ describe("queryDslCompletion", () => {
     expect(result?.candidates.find((candidate) => candidate.label === "width")?.kind).toBe("binding");
   });
 
+  it("#2212 uses the nearest binding type and exact else-branch identity for native numeric completion", () => {
+    const shadowed = [
+      "nui 1",
+      "const length: number = 10",
+      "group G {",
+      '  const length: string = "inner"',
+      "  const control: number = 2",
+      "  point Existing = coordinate(x: control, y: 0)",
+      "}"
+    ].join("\n");
+    const shadowedQuery = exactQuery(shadowed, "x: control", "x: co".length);
+    expect(compileWithIds(shadowed).diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(shadowedQuery?.candidates).toContainEqual(expect.objectContaining({ kind: "binding", label: "control" }));
+    expect(labels(shadowedQuery)).not.toContain("length");
+
+    const branched = [
+      "nui 1",
+      'const length: string = "outer"',
+      "if (true) {",
+      '  const length: string = "then"',
+      "} else {",
+      "  const length: number = 2",
+      "  point Existing = coordinate(x: length, y: 0)",
+      "}"
+    ].join("\n");
+    const marker = "x: length";
+    const result = exactQuery(branched, marker);
+    const start = branched.indexOf(marker) + "x: ".length;
+    expect(compileWithIds(branched).diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(result?.replacementRange).toEqual({ from: start, to: start + "length".length });
+    expect(result?.candidates.filter(candidate => candidate.kind === "binding" && candidate.label === "length"))
+      .toEqual([expect.objectContaining({ identity: "binding:completion-test:5" })]);
+  });
+
   it("returns typed builtins, numeric operators, and array/list references without filtering or truncation", () => {
     const points = Array.from({ length: 12 }, (_, index) => `point P${index} = coordinate(x: ${index}, y: 0)`);
     const source = ["nui 1", ...points, "line L = segment(start: P0, end: P1)"].join("\n");

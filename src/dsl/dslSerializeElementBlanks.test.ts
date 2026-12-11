@@ -6,7 +6,7 @@ import {
   materializeCreationRecipeDraft
 } from "../commands/creationRecipes";
 import { elementTypeLabels, type CadElement, type CadElementType } from "../types/geometry";
-import { documentDslRefs, serializedStatementLines } from "@nuinuicad/nui-language";
+import { compileDslDocument, documentDslRefs, serializedStatementLines } from "@nuinuicad/nui-language";
 import { serializeElementStatementBlockWithBlanks } from "@nuinuicad/nui-language";
 
 const emptyContext = { elements: [], referenceElements: [] };
@@ -29,6 +29,50 @@ describe("serializeElementStatementBlockWithBlanks", () => {
       "  end: ,",
       ")"
     ]);
+  });
+
+  it("#2212 reports missing arguments for an incomplete segment without inserting defaults", () => {
+    const draft = materializeCreationRecipeDraft(creationRecipeForType("line")!, {}, emptyContext);
+    const statement = serializeElementStatementBlockWithBlanks(
+      draft.element, documentDslRefs([draft.element]), draft.blankParameterKeys
+    );
+    const source = ["nui 1", ...serializedStatementLines(statement, "")].join("\n");
+    expect(source).toBe("nui 1\nline = segment(\n  start: ,\n  end: ,\n)");
+    const diagnostics = compileDslDocument(source).diagnostics;
+    expect(diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        code: "missing-attribute-value", severity: "error",
+        presentation: { key: "diagnostic.missing-attribute-value", parameters: { parameter: "start" } }
+      }),
+      expect.objectContaining({
+        code: "missing-attribute-value", severity: "error",
+        presentation: { key: "diagnostic.missing-attribute-value", parameters: { parameter: "end" } }
+      })
+    ]));
+  });
+
+  it("#2212 serializes genuinely blank division anchors and ratio, including the numeric default", () => {
+    const draft = materializeCreationRecipeDraft(creationRecipeForType("divisionPoint")!, {}, emptyContext);
+    const statement = serializeElementStatementBlockWithBlanks(
+      draft.element, documentDslRefs([draft.element]), draft.blankParameterKeys
+    );
+    expect(statement.args).toEqual([
+      { key: "start", text: "start: " }, { key: "end", text: "end: " }, { key: "ratio", text: "ratio: " }
+    ]);
+  });
+
+  it("#2212 keeps an unresolved numeric expression verbatim for the actual compiler", () => {
+    const draft = materializeCreationRecipeDraft(creationRecipeForType("freePoint")!, {
+      x: { kind: "expression", expression: "doesNotExist + 5" }, y: 0
+    }, emptyContext);
+    const statement = serializeElementStatementBlockWithBlanks(
+      draft.element, documentDslRefs([draft.element]), draft.blankParameterKeys
+    );
+    expect(statement.args).toContainEqual({ key: "x", text: "x: doesNotExist + 5" });
+    const source = ["nui 1", ...serializedStatementLines(statement, "")].join("\n");
+    expect(compileDslDocument(source).diagnostics).toContainEqual(expect.objectContaining({
+      code: "numeric-binding-unresolved", severity: "error"
+    }));
   });
 
   it("renders a fully-filled start alongside a blank end", () => {

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { compileDslToElements } from "@nuinuicad/nui-language";
 import type { CommandLineSession } from "../commands/commandLineSession";
 import { referenceAnchor } from "../model/pointAnchors";
 import type { CadElement } from "../types/geometry";
-import { completedCommandLineSteps } from "./commandLineProgress";
+import { completedCommandLineSteps, pointAnchorName } from "./commandLineProgress";
 
 describe("completedCommandLineSteps", () => {
   it("uses recipe order and safe fallbacks when a completed reference is unavailable", () => {
@@ -76,5 +77,36 @@ describe("completedCommandLineSteps", () => {
       { stepIndex: 0, key: "points", label: "点", value: "A, B, A" },
       { stepIndex: 1, key: "name", label: "名前", value: "折れ線" }
     ]);
+  });
+});
+
+describe("pointAnchorName", () => {
+  it("#2212 labels live named, qualified, derived and missing anchors independently of the wizard", () => {
+    const source = [
+      "nui 1",
+      "point Root = coordinate(x: 0, y: 0)",
+      "group Outer {",
+      "  point Nested = coordinate(x: 1, y: 2)",
+      "  line Edge = segment(start: Nested, end: (3, 4))",
+      "}"
+    ].join("\n");
+    const { elements, diagnostics } = compileDslToElements(source, { elements: [] });
+    expect(diagnostics).toEqual([]);
+    const root = elements.find(element => element.name === "Root")!;
+    const nested = elements.find(element => element.name === "Nested")!;
+    const edge = elements.find(element => element.name === "Edge")!;
+    expect(pointAnchorName(referenceAnchor(root.id), elements)).toBe("Root");
+    expect(pointAnchorName(referenceAnchor(nested.id), elements)).toBe("Outer::Nested");
+    expect(pointAnchorName({ mode: "derived", elementId: edge.id, pointKey: "end" }, elements)).toBe("Edge.終点");
+    expect(pointAnchorName(referenceAnchor("missing-point"), elements)).toBe("missing-point");
+  });
+
+  it("#2212 formats source-owned geometry values and numeric coordinate expressions", () => {
+    expect(pointAnchorName({
+      mode: "geometryValue", occurrence: { sourceStatementId: "source-point", instancePath: [] }
+    }, [])).toBe("geometry value");
+    expect(pointAnchorName({
+      mode: "coordinate", x: { kind: "expression", expression: "rise / 2" }, y: -5
+    }, [])).toBe("(rise / 2, -5)");
   });
 });

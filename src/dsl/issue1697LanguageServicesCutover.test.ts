@@ -506,6 +506,16 @@ const length: number = AB.length`;
     });
   });
 
+  it.each(["two words", "@Point"])("#2212 rejects invalid geometry Rename names (%s)", newName => {
+    const source = "nui 1\npoint Point = coordinate(x: 0, y: 0)\npoint Referencing = offset(from: Point, dx: 1, dy: 0)";
+    const snapshot = compile(source);
+    expect(errors(snapshot)).toEqual([]);
+    const cursor = range(source, "point Point", "Point").from;
+    expect(planDslRenameEditsResult(snapshot, cursor, newName)).toMatchObject({
+      status: "rejected", rejection: { reason: "invalid-name" }
+    });
+  });
+
   it("starts F2 on the compiler-proven shorthand caller", () => {
     const snapshot = compile(shorthandSource);
     expect(errors(snapshot)).toEqual([]);

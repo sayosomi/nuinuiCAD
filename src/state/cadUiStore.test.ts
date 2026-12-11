@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { initialCadUiState, useCadUiStore } from "./cadUiStore";
 import { isElseExpanded, isFoldTargetExpanded, isGroupExpanded, isStatementExpanded } from "@nuinuicad/nui-language";
 import { initialCadDocumentState, useCadDocumentStore } from "./cadDocumentStore";
+import { cancelPointPick } from "../commands/pickCommands";
 import { startSession } from "../commands/commandLineSession";
 import type { CreationRecipe } from "../commands/creationRecipes";
 import { replaceCanvasSelection, selectElement } from "../commands/selectionCommands";
@@ -305,6 +306,38 @@ describe("cadUiStore group fold state", () => {
     expect(useCadUiStore.getState().activePointPickTarget).toBeNull();
     expect(useCadUiStore.getState().activePickCursor).toBeNull();
   });
+  it("#2212 leaves measurement progress intact through selection changes and ordinary Pick cancellation", () => {
+    const elements = useCadDocumentStore.getState().elements;
+    const first = elements[0]!;
+    const next = elements[1]!;
+    const measurementTarget = {
+      elementId: first.id,
+      parameterKey: "offset" as never,
+      mode: "distance" as const,
+      point1Anchor: { mode: "reference" as const, pointId: first.id },
+      point2Anchor: null,
+      lineId: null,
+      displayedExpression: "1 + 2",
+      selectionStart: 0,
+      selectionEnd: 5
+    };
+    useCadUiStore.setState({ activeMeasurementInsertTarget: measurementTarget });
+    expect(replaceCanvasSelection([next.id], next.id)).toBe(true);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([next.id]);
+    expect(useCadUiStore.getState().activeMeasurementInsertTarget).toEqual(measurementTarget);
+    const target = { elementId: next.id, parameterKey: "startPoint" as never };
+    useCadUiStore.getState().setActivePointPickTarget(target);
+    useCadUiStore.getState().setActivePickModeSession({
+      kind: "point", targetElementId: next.id, targetParameterKey: target.parameterKey,
+      selectionCardinality: "single", draft: []
+    });
+    expect(useCadUiStore.getState().activePickModeSession).not.toBeNull();
+    cancelPointPick();
+    expect(useCadUiStore.getState().activePointPickTarget).toBeNull();
+    expect(useCadUiStore.getState().activePickModeSession).toBeNull();
+    expect(useCadUiStore.getState().activeMeasurementInsertTarget).toEqual(measurementTarget);
+  });
+
 });
 
 describe("cadUiStore element/binding selection mutual exclusion", () => {
