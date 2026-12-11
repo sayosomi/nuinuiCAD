@@ -11,7 +11,7 @@ import { createElementNameContext, resolveElementName } from "../model/elementNa
 import type { ElementNameContext } from "../model/elementNames";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import type { CadElement, ElementId } from "../types/geometry";
-import { projectAuthoredIndexedGeometryProperty, type ScalarExpressionAst } from "./expressionAst";
+import { matchesAuthoredIndexedGeometryProperty, projectAuthoredIndexedGeometryProperty, type ScalarExpressionAst } from "./expressionAst";
 import type { DslDiagnosticPresentation } from "../dsl/dslTypes";
 import type { ScalarExpressionResolvedGeometryProperty } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
@@ -105,7 +105,7 @@ export const resolveGeometryPropertyMetadata = (
     if (indexed) {
       if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
       const proof = context?.additionalGeometryPropertyResolver?.({ node: indexed });
-      if (proof?.kind === "geometryCollectionIndex" && proof.property === indexed.property && !proof.pointKey) {
+      if (proof?.kind === "geometryCollectionIndex" && matchesAuthoredIndexedGeometryProperty(indexed, proof)) {
         geometryPropertyReferences.set(input.span.start, proof);
       } else {
         geometryPropertyReferences.set(input.span.start, null);

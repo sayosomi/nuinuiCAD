@@ -14,7 +14,9 @@
 // optional, never the property choice-subset rule used by property binding.
 
 import {
-  projectAuthoredCollectionIndex, projectAuthoredIndexedGeometryProperty,
+  matchesAuthoredIndexedGeometryProperty,
+  projectAuthoredCollectionIndex,
+  projectAuthoredIndexedGeometryProperty,
   projectAuthoredGuardedScalarAccess,
   type ScalarCallArgumentNode,
   type ScalarBinaryExpressionNode,
@@ -579,7 +581,7 @@ const checkNode = (
       }
       const indexed = projectAuthoredIndexedGeometryProperty(node);
       if (indexed) {
-        if (resolved?.kind === "geometryCollectionIndex" && resolved.property === indexed.property && !resolved.pointKey) {
+        if (resolved?.kind === "geometryCollectionIndex" && matchesAuthoredIndexedGeometryProperty(indexed, resolved)) {
           return checkNode(indexed, expectedType, state);
         }
         if (indexed.occurrenceIndex) checkNode(indexed.occurrenceIndex, NUMBER_TYPE, state);

@@ -138,15 +138,23 @@ export const projectAuthoredCollectionIndex = (node: ScalarReferenceAccessNode):
 
 /** Syntactic projection only; callers must prove the indexed geometry receiver. */
 export const projectAuthoredIndexedGeometryProperty = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
-  const [index, property] = node.postfix;
-  if (node.postfix.length !== 2 || index?.kind !== "index" || property?.kind !== "geometry" ||
-      property.optional || node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const [index, property, axis] = node.postfix;
+  if (index?.kind !== "index" || property?.kind !== "geometry" || property.optional ||
+      node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const endpoint = node.postfix.length === 3 && axis?.kind === "geometry" && !axis.optional &&
+    (property.name === "start" || property.name === "end") && (axis.name === "x" || axis.name === "y");
+  if (node.postfix.length !== 2 && !endpoint) return null;
   return {
     kind: "geometryProperty", span: node.span, elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
-    property: property.name, propertySpan: property.nameRange, authoredIndexed: true,
-    occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range
+    property: endpoint ? `${property.name}.${axis.name}` : property.name,
+    propertySpan: { start: property.nameRange.start, end: endpoint ? axis.nameRange.end : property.nameRange.end },
+    authoredIndexed: true, occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range
   };
 };
+
+export const matchesAuthoredIndexedGeometryProperty = (
+  authored: ScalarGeometryPropertyReferenceNode, resolved: { property: string; pointKey?: string }
+): boolean => authored.property === (resolved.pointKey ? `${resolved.pointKey}.${resolved.property}` : resolved.property);
 
 /** A first-class zero-based lookup into a declared one-dimensional collection. */
 export interface ScalarCollectionIndexNode {

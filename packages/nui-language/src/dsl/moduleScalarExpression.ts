@@ -39,6 +39,7 @@ export type ModuleGeometryPropertyReferenceInput = {
   occurrenceIndex?: ScalarExpressionAst;
   occurrenceIndexSpan?: DslSpan;
   occurrenceRange?: DslSpan;
+  authoredIndexed?: true;
   /** Optional chaining may traverse the one general optional wrapper while
    * ordinary `.` access remains non-unwrapping. */
   allowOptionalTraversal?: boolean;

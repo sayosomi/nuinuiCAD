@@ -1142,3 +1142,42 @@ it.each([
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: expected });
   }
 });
+
+it.each([
+  [false, "paths[selected]#start#x", 10], [true, "paths[selected]#end#y", 12],
+  [false, "paths[selected]#startPoint#x", null], [true, "paths[selected]#end.y", null],
+  [false, "pts[selected]#start#x", null], [true, "pts[selected]#end#x", null]
+] as const)("#2320 checks both markers of an indexed endpoint axis (Module=%s, %s)", (inModule, expression, expected) => {
+  const body = [
+    "line A = segment(start: (2, 3), end: (5, 7))",
+    "line B = segment(start: (10, 9), end: (16, 12))",
+    "point P = coordinate(x: 20, y: 20)",
+    "const pts: point[] = [P, P]",
+    "const paths: path[] = [A, B]",
+    "const selected: number = 1",
+    `const value: number = ${expression}`,
+    `point Result = coordinate(x: ${expression}, y: value)`
+  ];
+  const source = ["nui 1", ...(inModule
+    ? ["module Test() {", ...body.map(line => `  ${line}`), "}", "instance Use = Test()"]
+    : body)].join("\n");
+  const preparsed = parseDsl(source);
+  const compiled = compileDslDocument(source, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-index-axes-${index}`]))
+  });
+  if (expected === null) {
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.physicalSpan)).toBe(true);
+    return;
+  }
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected an indexed endpoint axis");
+  const elements = compiled.document.elements;
+  const point = elements.find(element => element.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: expected });
+  }
+});

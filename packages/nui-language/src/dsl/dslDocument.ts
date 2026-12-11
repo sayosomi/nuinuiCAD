@@ -2056,8 +2056,9 @@ export const compileDslDocument = (
           statementIndex,
           parseDslReferenceToken(node.elementName)
         );
+        const indexedEndpointAxis = node.authoredIndexed ? /^(start|end)\.(x|y)$/.exec(node.property) : null;
         if (
-          (node.property === "length" || node.property === "x" || node.property === "y") &&
+          (node.property === "length" || node.property === "x" || node.property === "y" || indexedEndpointAxis) &&
           node.occurrenceIndex &&
           lookup.kind === "resolved" &&
           lookup.declaration.kind === "typedDeclaration" &&
@@ -2073,10 +2074,10 @@ export const compileDslDocument = (
             isDslArrayValueType(valueType) &&
             isDslGeometryValueType(valueType.elementType) &&
             (valueType.elementType.kind === "point"
-              ? node.property !== "length" && !isDslOptionalValueType(lookup.declaration.statement.valueType)
-              : node.property === "length")
+              ? (node.property === "x" || node.property === "y") && !isDslOptionalValueType(lookup.declaration.statement.valueType)
+              : node.property === "length" || indexedEndpointAxis !== null)
           ) {
-            const pointPath = /^(start|end)\.(x|y)$/.exec(node.property);
+            const pointPath = indexedEndpointAxis;
             const property = pointPath ? pointPath[2]! : node.property;
             const propertyTarget = valueType.elementType.kind === "point"
               ? { kind: "family" as const, family: "point" as const }

@@ -4778,8 +4778,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const occurrenceMember = isDslArrayValueType(occurrenceCollectionType) &&
       isDslGeometryValueType(occurrenceCollectionType.elementType) ? occurrenceCollectionType.elementType.kind : null;
     const pointOccurrence = occurrenceMember === "point";
+    const indexedEndpointAxis = reference.authoredIndexed ? /^(start|end)\.(x|y)$/.exec(reference.property) : null;
     if (reference.occurrenceIndex && collectionAnalysis && occurrenceMember &&
-        (pointOccurrence ? (reference.property === "x" || reference.property === "y") : reference.property === "length")) {
+        (pointOccurrence ? (reference.property === "x" || reference.property === "y") : reference.property === "length" || indexedEndpointAxis !== null)) {
       const source = input.logicalTextByStatementIndex?.get(statementIndex);
       const indexEnd = reference.occurrenceRange?.end ?? reference.occurrenceIndexSpan?.end;
       if (source && indexEnd !== undefined) {
@@ -4790,7 +4791,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           role: pointOccurrence ? "pointReference" : "lineReference"
         });
         if (selected.target?.kind === "collectionIndex" && selected.resolution === "resolved") {
-          const pointPath = /^(start|end)\.(x|y)$/.exec(reference.property);
+          const pointPath = indexedEndpointAxis;
           const property = pointPath ? pointPath[2]! : reference.property;
           const pointKey = pointPath?.[1];
           const type = pointPath || numericGeometryPropertySupportedByStaticTarget(
