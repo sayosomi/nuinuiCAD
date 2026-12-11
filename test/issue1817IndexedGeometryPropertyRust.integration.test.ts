@@ -306,13 +306,39 @@ describe("Issue #2304 indexed point collection properties through production Rus
     "const Points: point[] = [First, Second]"
   ];
 
-  const verify = async (lines: string[], x: number, y: number, scalar?: Readonly<Record<string, number>>) => {
+  const checkPointArguments = (
+    input: ReturnType<typeof buildRustEvaluationInput>,
+    options: ReturnType<typeof optionsFor>,
+    targetId: string
+  ) => {
+    const entries = input.scalarExpressionPayload!.numericBindings.filter((entry) => entry.elementId === targetId);
+    expect(entries.map((entry) => entry.parameterKey).sort()).toEqual(["x", "y"]);
+    const collectionIds = entries.map(({ typedExpression, parameterKey }) => {
+      const properties = geometryPropertiesIn(typedExpression!);
+      expect(properties).toHaveLength(1);
+      expect(properties[0]).toMatchObject({
+        elementId: null, property: parameterKey, geometryCollectionDeclaredMemberType: "point",
+        geometryCollectionPropertyArgument: {
+          expectedGeometryType: "point", target: { kind: "geometryCollectionIndex", geometryType: "point",
+            index: { kind: "numberLiteral", value: 1 } }
+        }
+      });
+      const selected = properties[0]!.geometryCollectionPropertyArgument!.target!;
+      if (selected.kind !== "geometryCollectionIndex") throw new Error("missing indexed point target");
+      expect(options.geometryCollectionNodesByValueId?.has(selected.collectionValueId)).toBe(true);
+      return selected.collectionValueId;
+    });
+    expect(new Set(collectionIds).size).toBe(1);
+  };
+
+  const verify = async (lines: string[], x: number, y: number, scalar?: Readonly<Record<string, number>>, expectPointArguments = false) => {
     const fixture = fixtureFromSource(lines.join("\n"));
     expect(fixture.compiled?.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     const target = fixture.elements.find((element) => element.name === "Target");
     expect(target).toBeDefined();
     const options = optionsFor(fixture);
     const input = buildRustEvaluationInput(fixture.elements, options);
+    if (expectPointArguments) checkPointArguments(input, options, target!.id);
     const payloads = [
       ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
       ["Rust", await client.evaluateInput(input)]
@@ -414,12 +440,33 @@ describe("Issue #2304 indexed point collection properties through production Rus
     ], 13, 24, { xx: 10, yy: 20, swapped: 30, absent: 7, qualified: 40 });
   });
 
+  it("uses the published point collection directly in both drawable axes", async () => {
+    await verify([...points,
+      "module Read(input: point[]) {",
+      "  export const values: point[] = input",
+      "}",
+      "instance One = Read(input: Points)",
+      "point Target = coordinate(x: One::values[1].x + 3, y: One::values[1].y + 4)"
+    ], 33, 44, undefined, true);
+  });
+
+  it("reads x and y from inline coordinate members rather than drawable IDs", async () => {
+    await verify(["nui 1",
+      "const Inline: point[] = [(10, 20), (30, 40)]",
+      "const i: number = 1",
+      "const xx: number = Inline[i].x",
+      "const yy: number = Inline[i].y",
+      "point Target = coordinate(x: xx + 3, y: yy + 4)"
+    ], 33, 44, { xx: 30, yy: 40 });
+  });
+
   it("evaluates the indexed point exported by an imported Module", async () => {
     const source = [...points.slice(0, 1), 'import "./library.nui" as lib', ...points.slice(1),
       "instance One = lib::Read(input: Points)",
       "const xx: number = One::values[1].x",
       "const yy: number = One::values[1].y",
-      "point Target = coordinate(x: xx + 3, y: yy + 4)"
+      "point Target = coordinate(x: xx + 3, y: yy + 4)",
+      "point Direct = coordinate(x: One::values[1].x + 3, y: One::values[1].y + 4)"
     ].join("\n");
     const library = [
       "nui 1",
@@ -451,13 +498,17 @@ describe("Issue #2304 indexed point collection properties through production Rus
     const target = elements.find((element) => element.name === "Target")!;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
     const payload = buildRustEvaluationInput(elements, options);
+    const direct = elements.find((element) => element.name === "Direct")!;
+    checkPointArguments(payload, options, direct.id);
     for (const [engine, result] of [
       ["TypeScript", evaluateElementsReferencePayload(elements, options)],
       ["Rust", await client.evaluateInput(payload)]
     ] as const) {
       const evaluated = evaluationPayloadToResult(result);
       expect(evaluated.errors, engine).toEqual([]);
-      expect(evaluated.computedGeometry.get(target.id), engine).toMatchObject({ kind: "point", x: 33, y: 44 });
+      for (const point of [target, direct]) {
+        expect(evaluated.computedGeometry.get(point.id), engine).toMatchObject({ kind: "point", x: 33, y: 44 });
+      }
     }
   });
 

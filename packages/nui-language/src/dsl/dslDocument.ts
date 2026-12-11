@@ -2032,9 +2032,10 @@ export const compileDslDocument = (
   if (earlyFatalDiagnostics.length > 0 && !canDeferIndependentFatal) return rejectPreflight();
 
   const rootGeometryValuePropertyResolver = sourceLexicalNamespace
-    ? ({ statementIndex, node }: {
+    ? ({ statementIndex, node, provisionalQualifiedPoint = false }: {
         statementIndex: number;
         node: Extract<import("../scalars/expressionAst").ScalarExpressionAst, { kind: "geometryProperty" }>;
+        provisionalQualifiedPoint?: boolean;
       }) => {
         const lookup = resolveSourceLexicalPath(
           sourceLexicalNamespace,
@@ -2229,14 +2230,15 @@ export const compileDslDocument = (
           // Module export property resolution is owned by the later Module
           // semantic pass. Keep the first scalar pass fail-closed without
           // emitting a duplicate geometry diagnostic for a qualified
-          // collection candidate; the later pass replaces this placeholder
-          // with the exact export identity or its diagnostic.
+          // collection candidate; Module lowering replaces this placeholder
+          // with the exact export identity or its diagnostic. For indexed
+          // point properties only the scalar analysis passes may use it.
           const path = parseDslReferenceToken(node.elementName);
           const instanceLookup = path.segments.length === 2
             ? resolveSourceLexicalDeclaration(sourceLexicalNamespace, statementIndex, path.segments[0]!)
             : null;
           if ((node.property === "length" ||
-              (node.occurrenceIndex && (node.property === "x" || node.property === "y"))) &&
+              (provisionalQualifiedPoint && node.occurrenceIndex && (node.property === "x" || node.property === "y"))) &&
               instanceLookup?.kind === "resolved" && instanceLookup.declaration.kind === "moduleInstance") {
             return {
               kind: "collection" as const,
@@ -3640,7 +3642,7 @@ export const compileDslDocument = (
         additionalGeometryPropertyResolver: (input) => {
           return numericConstructionInputs?.occurrenceProperty(input)
             ?? immutableCarryCompilation?.collectionLengthPropertyResolver?.(input)
-            ?? rootGeometryValuePropertyResolver?.(input)
+            ?? rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true })
             ?? null;
         },
         resolveGeometryStageSelection: ({ elementId, members, useStatementIndex }) => resolveTransformationStageSelection({
@@ -4683,7 +4685,8 @@ export const compileDslDocument = (
         },
         additionalGeometryPropertyResolver: (input) =>
           numericConstructionInputs?.occurrenceProperty(input) ??
-          moduleGeometryPropertyResolver?.(input) ?? rootGeometryValuePropertyResolver?.(input) ?? null,
+          moduleGeometryPropertyResolver?.(input) ??
+          rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true }) ?? null,
         additionalGeometryResolver: ({ statementIndex, node, expectedGeometryType }) => {
           const statementId = stableStatementIdByIndex.get(statementIndex);
           const site = statementId
