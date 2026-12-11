@@ -786,6 +786,14 @@ const containsRange = (
   ? position === range.from
   : range.from <= position && position < range.to;
 
+type ReferencePickProbeObserver = (kind: "targetCandidateAt" | "broadResolution", position: number) => void;
+let observeReferencePickProbe: ReferencePickProbeObserver | undefined;
+
+/** Test-only work accounting; the real selection and probes always run. */
+export const setDslReferencePickProbeObserverForTest = (observer?: ReferencePickProbeObserver): void => {
+  observeReferencePickProbe = observer;
+};
+
 const targetCandidateAt = (
   source: SourceSnapshot,
   position: number,
@@ -794,6 +802,7 @@ const targetCandidateAt = (
   queryCache?: ReferencePickQueryCache,
   statementCandidates?: readonly StatementReference[]
 ): ReferencePickTargetCandidate | null => {
+  observeReferencePickProbe?.("targetCandidateAt", position);
   const exact = exactPositionAt(source, position, map, statementCandidates);
   if (!exact) return null;
   const anchor = queryCache ? cachedSourceAnchorFor(compiled, exact, queryCache) : sourceAnchorFor(compiled, exact);
@@ -1053,6 +1062,22 @@ const targetResolutionForCandidates = (
   };
 };
 
+/** Prove the authored slot containing a selected occurrence, without Canvas activation. */
+export const queryDslReferencePickTargetAtOccurrence = (
+  { source, position, semantic }: DslReferencePickQueryInput,
+  statementIndex: number,
+  occurrence: DslReferencePickRange
+): DslReferencePickTarget | null => {
+  if (!Number.isInteger(position) || occurrence.from < 0 || occurrence.to > source.normalizedSource.length ||
+      occurrence.from >= occurrence.to || !containsRange(occurrence, position)) return null;
+  const compiled = exactCompiledSemantic(source, semantic);
+  if (!compiled) return null;
+  const map = createLogicalStatementSourceMap(source);
+  const target = targetCandidateAt(source, position, compiled, map)?.target;
+  return target && target.sourceAnchor.statementIndex === statementIndex &&
+    target.range.from <= occurrence.from && target.range.to >= occurrence.to ? target : null;
+};
+
 /**
  * Identify the one exact-current Source Editor range that may be mutated by a
  * Canvas reference-pick session. The query is host-neutral and read-only. It
@@ -1079,6 +1104,7 @@ export const queryDslReferencePickTargetResolution = ({
   position,
   semantic
 }: DslReferencePickQueryInput): DslReferencePickTargetResolution => {
+  observeReferencePickProbe?.("broadResolution", position);
   if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length) return { kind: "none" };
   const compiled = exactCompiledSemantic(source, semantic);
   if (!compiled) return { kind: "none" };

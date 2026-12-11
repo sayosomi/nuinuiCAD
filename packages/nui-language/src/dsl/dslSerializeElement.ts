@@ -10,6 +10,7 @@ import {
   type DslConstructionSpec,
 } from "./dslConstructions";
 import type { DslSerializerRefs } from "./dslSerializer";
+import { formatDslModelIdToken } from "./dslReferenceTokens";
 import { formatDslName, quoteDslString } from "./dslTokens";
 
 export type SerializedStatement = {
@@ -48,7 +49,7 @@ const specialArgText = (element: CadElement, arg: DslArgSpec, refs: DslSerialize
         ? `[${element.points.map((point) => refs.anchor(point, element)).join(", ")}]`
         : null;
     case "id":
-      return refs.includeRecordIds ? formatDslName(element.id) : null;
+      return refs.includeRecordIds ? formatDslModelIdToken(element.id) : null;
     case "parent":
       return refs.includeRecordIds && element.parentGroupId
         ? refs.token(element.parentGroupId, element)

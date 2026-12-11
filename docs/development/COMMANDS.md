@@ -1,0 +1,102 @@
+# Commands, keyboard, and parameters
+
+Follow the repository-wide [AGENTS.md](../../AGENTS.md), which owns the
+Palette scope list, manifest condition split, and authoritative execution
+rule. This document owns detailed implementation behavior for commands; it
+does not replace the current Task contract.
+
+## Shared entry points
+
+Major operations must be implemented as commands. Buttons, menus, keyboard
+shortcuts, command palette entries, and Canvas interactions should dispatch the
+same command implementation instead of duplicating business logic in UI
+components.
+
+## Command names and native localization
+
+Keep internal command IDs and canonical/original command titles in English.
+VS Code `contributes.commands[].title` may use native manifest NLS: the
+English value in `package.nls.json` is canonical/original, and locale-specific
+package NLS values are translated presentation.
+
+In non-English locales, preserve native Palette lookup by both localized title
+and the original English title alias. Do not create a custom Command Palette or
+Quick Pick to show both languages. In English/default locales, use the normal
+canonical English title, without duplicating it for localization. Menus, Ribbon
+and other surfaces retain their own presentation contracts. Localization alone
+must not change IDs, Palette scope, target semantics, or execution semantics.
+
+## Source targets and context menus
+
+Unless the Task explicitly says otherwise, Source Editor context commands use
+the current active caret (`activeTextEditor.selection.active`), not the
+right-click coordinates. Preserve existing selection-based commands,
+provider-argument targets, insertion anchors, document commands, the
+`dslCaretTarget` contract, and approved exceptions such as
+[#2141](https://github.com/sayosomi/nuinuiCAD/issues/2141).
+
+Palette visibility and context-menu visibility are separate surface contracts.
+Do not create a context menu entry solely because an operation appears in the
+Palette. Preserve the established context and visibility conditions.
+
+For Source commands and language queries that resolve a semantic target at the
+caret, use the canonical owner's proven Source span and the shared Language
+Core `dslCaretTarget` relation. Admit the first position, interior and exact
+terminal position; prefer an eligible inside hit over a terminal-only hit and
+reject unresolved identity ties. This does not change half-open edit or
+diagnostic ranges. Do not approximate the target with nearest-token search or
+Host offset shifts. State the target unit, selection behavior, fallback and
+exceptions in the Issue contract. Keep explicit insertion anchors and document
+commands separate. For new or changed targets, independently review and test
+start, inside, terminal, outside and ambiguity where applicable; document any
+existing contract or Human-approved exception.
+
+## Availability and invocation-only work
+
+For features needed only when a user invokes an operation, do not start extra
+semantic searches, index or snapshot construction, session acquisition or
+synchronization that triggers analysis, compilation, runtime evaluation, trace
+collection, or plan generation merely to decide availability, populate UI, or
+prefetch. This applies to normal editing, open/save, caret or selection changes,
+editor switches, Hover, diagnostics, ordinary Canvas evaluation, Palette and
+menu display, and Code Action listing even when the user opens the list
+explicitly. Selecting the action, not requesting the list, is the invocation.
+
+Keep existing surface and menu contracts. Use inexpensive existing surface,
+context and selection checks, and writability only when the operation writes.
+Reuse available canonical exact-current results without triggering new work; a
+missing result does not justify starting feature-specific analysis early.
+For target-contextual Canvas commands, projecting a cheap proof for the current
+selected target from already available, exact-current compiler, evaluation,
+selection and presentation results is allowed. This is reuse of existing
+results, not permission to start new analysis, compilation, graph construction
+or runtime evaluation. It does not change the rules for Source editing, caret
+movement or action listing.
+Once invoked, resolve and validate the exact target, availability, value or edit
+plan through the canonical owner. Preserve identity, revision, cancellation,
+stale-result and source-write proof, and safely refuse unproved actions. Do not
+introduce another resolver, evaluator or cache owner, or treat stale or last-good
+results as current.
+
+Keep necessary automatic diagnostics, normal drawing and Canvas evaluation,
+and standard completion, including legitimate reuse of their canonical results.
+Changing an existing automatic feature requires its own approved contract. An
+exception for early work specific to an invocation-only feature must be
+approved in its Issue and identify the concrete user benefit, why a cheaper
+alternative is insufficient, the canonical owner and execution path, and
+supporting evidence and independent acceptance criteria.
+
+## Keyboard and parameter editing
+
+Global shortcuts must not interfere with normal text and number entry. When an
+`input`, `textarea`, `select`, or `contenteditable` element is focused,
+ordinary typing and editing shortcuts continue to work normally.
+
+Do not restore the retired Inspector or form-style parameter editing.
+Parameter editing and other editing workflows must remain available through
+keyboard-accessible production surfaces such as the Source Editor and commands.
+
+Do not maintain a hand-written shortcut list in repository policy. Use the VS Code
+Keyboard Shortcuts editor as the authority for effective bindings: defaults come
+from VS Code and the extension manifest, and users can override them in their
+VS Code keybindings.

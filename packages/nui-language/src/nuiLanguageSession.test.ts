@@ -51,6 +51,40 @@ describe("NuiLanguageSession", () => {
   ].join("\n");
   const editedImportSource = importSource.replace("width", "height").replace("widht", "heigth");
 
+  it.each([[], ["  const first: number = 1"]].map(declarations => ({ declarations })))(
+    "#2322 resolves a new empty initializer before the closing brace (earlier declarations: %j)",
+    ({ declarations }) => {
+      const before = ["nui 1", "const outer: number = 10", "module M(width: number) {",
+        ...declarations, "}", "module Other(width: number) {", "  const unrelated: number = 3", "}"].join("\n");
+      const authoringLine = "  const second: number = ";
+      const live = before.replace("\n}", `\n${authoringLine}\n}`);
+      const session = createNuiLanguageSession(before);
+      session.replaceSource(live);
+      const result = session.completion(live.indexOf(authoringLine) + authoringLine.length);
+      const labels = result?.candidates.filter(candidate => candidate.kind === "binding").map(candidate => candidate.label);
+      expect(labels).toEqual(declarations.length ? ["first", "width"] : ["width"]);
+      expect(result?.replacementRange).toEqual({
+        from: live.indexOf(authoringLine) + authoringLine.length, to: live.indexOf(authoringLine) + authoringLine.length
+      });
+      for (const invalid of [
+        live.replace("M(width: number) {", "M(width: number)"),
+        live.replace("M(width: number) {", "M(width:) {"),
+        live.replace("\n}\nmodule Other", "\nmodule Other")
+      ]) {
+        session.replaceSource(invalid);
+        const result = session.completion(invalid.indexOf(authoringLine) + authoringLine.length);
+        expect(result?.candidates.some(candidate => candidate.kind === "binding")).toBe(false);
+        expect(result?.candidates.some(candidate => candidate.label === "round")).toBe(true);
+      }
+      const renamed = live.replace("width: number", "height: number").replace("const first: number = 1\n", "");
+      session.replaceSource(renamed);
+      const fresh = session.completion(renamed.indexOf(authoringLine) + authoringLine.length);
+      expect(fresh?.candidates.filter(candidate => candidate.kind === "binding")).toEqual([
+        expect.objectContaining({ label: "height", identity: "module-parameter:height" })
+      ]);
+    }
+  );
+
   it("reuses the exact-current typo query across diagnostics and Quick Fixes", () => {
     const session = createNuiLanguageSession([
       "nui 1",
@@ -476,6 +510,21 @@ describe("NuiLanguageSession", () => {
     const hover = session.placeMirrorHover(source.indexOf("both") + 1);
     expect(hover?.range).toEqual({ from: source.indexOf("both"), to: source.indexOf("both") + 4 });
     expect(hover?.markdown).toContain("ordinary side followed by mirrored side");
+  });
+
+  it("#2254 serves swatches from the existing compiled session and refreshes them on source change", () => {
+    const source = 'nui 1\nconst Unused: string = "#445566"';
+    const session = createNuiLanguageSession(source);
+    const before = session.quickFixCompilationIdentity();
+    const revision = session.getSourceRevision();
+    expect(session.sourceColorSwatches().map(({ hex }) => hex)).toEqual(["#445566"]);
+    expect(session.fixedColors()).toEqual([]);
+    expect(session.sourceColorSwatches().map(({ hex }) => hex)).toEqual(["#445566"]);
+    expect(session.quickFixCompilationIdentity()).toBe(before);
+    expect(session.getSourceRevision()).toBe(revision);
+    session.replaceSource(source.replace("#445566", "#22bbee"));
+    expect(session.sourceColorSwatches().map(({ hex }) => hex)).toEqual(["#22bbee"]);
+    expect(session.fixedColors()).toEqual([]);
   });
 
   it("projects folding, document symbols, fixed/theme colors, and source value steps", () => {

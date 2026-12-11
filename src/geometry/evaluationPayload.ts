@@ -12,7 +12,8 @@ import type {
   GeometryValueEvaluationError,
   GeometryMutationExecution
 } from "../types/geometry";
-import type { ComputedGeometryValueEntry, MirrorCopyPreview } from "./evaluationTypes";
+import type { ComputedBezierSegment, ComputedGeometryValueEntry, ComputedOffsetLineSegment,
+  ComputedPolylineSegment, MirrorCopyPreview } from "./evaluationTypes";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { BindingVersionId } from "@nuinuicad/nui-language";
@@ -133,10 +134,22 @@ const parseConditionEvaluationTraces = (value: unknown): Map<ElementId, Conditio
 const parseModifierWinner = (value: unknown, path: string): DrawingModifierPropertyWinner | null => {
   if (value === null) return null;
   if (!isPlainObject(value) ||
-    Object.keys(value).some(key => key !== "ownerElementId" && key !== "modifierName" && key !== "modifierSourceIdentity") ||
+    Object.keys(value).some(key => key !== "ownerElementId" && key !== "ownerExampleSourceIdentity" &&
+      key !== "modifierName" && key !== "modifierSourceIdentity") ||
     ("modifierSourceIdentity" in value && (typeof value.modifierSourceIdentity !== "string" || !value.modifierSourceIdentity)) ||
-    typeof value.ownerElementId !== "string" || !value.ownerElementId ||
     typeof value.modifierName !== "string" || !value.modifierName) {
+    return failModifierInspection(`${path}.winner is malformed`);
+  }
+  if ("ownerExampleSourceIdentity" in value) {
+    if ("ownerElementId" in value ||
+      typeof value.ownerExampleSourceIdentity !== "string" || !value.ownerExampleSourceIdentity ||
+      typeof value.modifierSourceIdentity !== "string" || !value.modifierSourceIdentity) {
+      return failModifierInspection(`${path}.winner is malformed`);
+    }
+    return { ownerExampleSourceIdentity: value.ownerExampleSourceIdentity,
+      modifierName: value.modifierName, modifierSourceIdentity: value.modifierSourceIdentity };
+  }
+  if (typeof value.ownerElementId !== "string" || !value.ownerElementId) {
     return failModifierInspection(`${path}.winner is malformed`);
   }
   return {
@@ -375,8 +388,114 @@ const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspecti
   return inspectionResult ? { inspectionResult } : {};
 };
 
+type TerminalField = (value: unknown) => boolean;
+type TerminalShape<T> = { [K in keyof T]-?: TerminalField };
+
+const finite: TerminalField = value => typeof value === "number" && Number.isFinite(value);
+const string: TerminalField = value => typeof value === "string";
+const bool: TerminalField = value => typeof value === "boolean";
+const nullable = (check: TerminalField): TerminalField => value => value === null || check(value);
+const optional = (check: TerminalField): TerminalField => value => value === undefined || check(value);
+const arrayOf = (check: TerminalField): TerminalField => value => Array.isArray(value) && value.every(check);
+const literal = (expected: string): TerminalField => value => value === expected;
+const fields = (shape: Readonly<Record<string, TerminalField>>): TerminalField => {
+  const entries = Object.entries(shape);
+  return value => isPlainObject(value) && entries.every(([key, check]) => check(value[key]));
+};
+
+const xy = fields({ x: finite, y: finite } satisfies TerminalShape<{ x: number; y: number }>);
+const identityFields = { elementId: string, name: string };
+const nullableId = nullable(string);
+const nullableNumber = nullable(finite);
+const tangents = { startTangentAngleDeg: nullableNumber, endTangentAngleDeg: nullableNumber };
+const pointShape = { ...identityFields, kind: literal("point"), x: finite, y: finite } satisfies
+  TerminalShape<Extract<ComputedGeometry, { kind: "point" }>>;
+const point = fields(pointShape);
+const ends = { start: point, end: point };
+const openEnds = { start: nullable(point), end: nullable(point) };
+const polylineSegmentShape = { kind: literal("line"), ...ends, length: finite } satisfies
+  TerminalShape<ComputedPolylineSegment>;
+const polylineSegment = fields(polylineSegmentShape);
+const bezierSegment = fields({
+  ...ends, startPointId: nullableId, endPointId: nullableId, control1: xy, control2: xy
+} satisfies TerminalShape<ComputedBezierSegment>);
+const arcCenter = { center: point, radius: finite, startAngleDeg: finite, sweepAngleDeg: finite };
+const pathSegmentShapes = {
+  line: polylineSegmentShape,
+  bezier: { kind: literal("bezier"), ...ends, control1: xy, control2: xy, length: finite },
+  arc: { kind: literal("arc"), ...ends, ...arcCenter, length: finite }
+} satisfies { [K in ComputedOffsetLineSegment["kind"]]: TerminalShape<Extract<ComputedOffsetLineSegment, { kind: K }>> };
+
+const byKind = (shapes: Readonly<Record<string, Readonly<Record<string, TerminalField>>>>): TerminalField => {
+  const checks = new Map(Object.entries(shapes).map(([kind, shape]) => [kind, fields(shape)]));
+  return value => isPlainObject(value) && typeof value.kind === "string" && (checks.get(value.kind)?.(value) ?? false);
+};
+const pathSegment = byKind(pathSegmentShapes);
+const pathFields = { ...identityFields, ...openEnds, ...tangents, segments: arrayOf(pathSegment), closed: bool, length: finite };
+type ExtractionStations = NonNullable<Extract<ComputedGeometry, { kind: "joinedPath" }>["extractionStations"]>;
+const station = fields({ segmentIndex: finite, t: finite } satisfies TerminalShape<ExtractionStations["left"]>);
+const extractionStations = fields({ left: station, right: station } satisfies TerminalShape<ExtractionStations>);
+
+// Validate the selected receipt's declared wire shape, not the semantics
+// of its geometry. The mapped type makes newly added required fields explicit.
+const terminalGeometryShapes = {
+  point: pointShape,
+  line: {
+    ...identityFields, ...ends, ...tangents, kind: literal("line"), startPointId: nullableId, endPointId: nullableId,
+    length: finite, startAngleDeg: nullableNumber, endAngleDeg: nullableNumber
+  },
+  arcLine: {
+    ...identityFields, ...ends, ...arcCenter, kind: literal("arcLine"), centerPointId: nullableId,
+    length: finite, endAngleDeg: finite, startTangentAngleDeg: finite, endTangentAngleDeg: finite
+  },
+  bezierCurve: {
+    ...identityFields, ...tangents, kind: literal("bezierCurve"), startPointId: nullableId, endPointId: nullableId,
+    intermediatePointIds: arrayOf(string), intermediateSlotIds: arrayOf(string), segments: arrayOf(bezierSegment),
+    length: finite, startHandleAngleDeg: finite, startHandleLength: finite, endHandleAngleDeg: finite, endHandleLength: finite
+  },
+  polyline: {
+    ...identityFields, ...ends, ...tangents, kind: literal("polyline"), segments: arrayOf(polylineSegment),
+    closed: bool, length: finite
+  },
+  offsetLine: { ...pathFields, kind: literal("offsetLine"), baseLineIds: arrayOf(string) },
+  joinedPath: {
+    ...pathFields, kind: literal("joinedPath"), pathIds: arrayOf(string),
+    extractionStations: optional(extractionStations)
+  },
+  text: {
+    ...identityFields, kind: literal("text"), text: string, anchor: nullable(point),
+    fontSize: finite, angleDeg: optional(finite)
+  },
+  image: {
+    ...identityFields, kind: literal("image"), sourcePath: string, origin: point, naturalWidthPx: finite,
+    naturalHeightPx: finite, sourceDpi: finite, targetPixelsPerMm: finite, scale: finite, angleDeg: finite,
+    mirrorX: bool, widthMm: finite, heightMm: finite
+  }
+} satisfies { [K in ComputedGeometry["kind"]]: TerminalShape<Extract<ComputedGeometry, { kind: K }>> };
+const isTerminalGeometry = byKind(terminalGeometryShapes);
+
+const selectedModuleBaseGeometry = (
+  entries: EvaluationPayload["instanceBaseGeometry"], selected: readonly ElementId[]
+): Map<ElementId, ComputedGeometry[]> => {
+  const remaining = new Set(selected);
+  const chosen = new Set(selected);
+  const values = new Map<ElementId, ComputedGeometry[]>();
+  if (entries !== undefined && !Array.isArray(entries)) throw new Error("Malformed Module terminal geometry table");
+  // Prove raw uniqueness before the canonical Map can hide duplicated keys.
+  for (const { instanceId, geometry } of entries ?? []) {
+    if (chosen.has(instanceId) && (!remaining.delete(instanceId) || !Array.isArray(geometry) ||
+        !geometry.every(isTerminalGeometry))) {
+      throw new Error("Ambiguous or malformed selected Module terminal geometry");
+    }
+    values.set(instanceId, geometry);
+  }
+  if (remaining.size !== 0) throw new Error("Missing selected Module terminal geometry");
+  return values;
+};
+
 export const evaluationPayloadToResult = (
-  payload: EvaluationPayload
+  payload: EvaluationPayload,
+  selectedModuleInstanceIds?: readonly ElementId[]
 ): EvaluationResultWithDrawingModifierInspection => ({
   ...inspectionFieldFor(payload.inspectionResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
@@ -392,9 +511,9 @@ export const evaluationPayloadToResult = (
     (payload.preMutationGeometry ?? []).map((geometry) => [geometry.elementId, geometry])
   ),
   geometryMutationExecutions: payload.geometryMutationExecutions ?? [],
-  instanceBaseGeometry: new Map(
-    (payload.instanceBaseGeometry ?? []).map(({ instanceId, geometry }) => [instanceId, geometry])
-  ),
+  instanceBaseGeometry: selectedModuleInstanceIds
+    ? selectedModuleBaseGeometry(payload.instanceBaseGeometry, selectedModuleInstanceIds)
+    : new Map((payload.instanceBaseGeometry ?? []).map(({ instanceId, geometry }) => [instanceId, geometry])),
   errors: payload.errors,
   warnings: payload.warnings,
   evaluatedElementIds: new Set(payload.evaluatedElementIds),

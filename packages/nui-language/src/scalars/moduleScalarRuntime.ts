@@ -167,7 +167,7 @@ export type MaterializedForGroupCollectionSource = {
   iterationSourceValueId: string;
   iterationSourceOrder: number;
   iterationElementValueType: DslNonArrayValueType;
-  iterationElementType?: ScalarType;
+  iterationElementType?: ScalarExpressionType;
 };
 
 export type ModuleScalarRuntimeCompilation = {
@@ -943,15 +943,21 @@ export const moduleScalarExportBindingSeeds = (
     });
 };
 
+export const moduleParameterScalarBindingIdFor = (path: readonly string[], definitionStatementId: string, parameterIndex: string) =>
+  `module-binding:${encodeIdentityTuple(["parameter", ...path, definitionStatementId, parameterIndex])}`;
+
+export const moduleParameterScalarDeclarationVersionIdFor = (path: readonly string[], definitionStatementId: string, parameterIndex: string) =>
+  `module-declaration:${encodeIdentityTuple(["parameter", ...path, definitionStatementId, parameterIndex])}`;
+
 const bindingIdFor = (kind: "parameter" | "local", context: InstanceContext, discriminator: string) =>
   kind === "local"
     ? moduleScalarBindingIdFor(context.path, context.definition.statementId, discriminator)
-    : `module-binding:${encodeIdentityTuple([kind, ...context.path, context.definition.statementId, discriminator])}`;
+    : moduleParameterScalarBindingIdFor(context.path, context.definition.statementId, discriminator);
 
 const declarationVersionIdFor = (kind: "parameter" | "local", context: InstanceContext, discriminator: string) =>
   kind === "local"
     ? moduleScalarDeclarationVersionIdFor(context.path, context.definition.statementId, discriminator)
-    : `module-declaration:${encodeIdentityTuple([kind, ...context.path, context.definition.statementId, discriminator])}`;
+    : moduleParameterScalarDeclarationVersionIdFor(context.path, context.definition.statementId, discriminator);
 
 const moduleScopeIdFor = (path: readonly string[], sourceScopeId: string) =>
   `module-instance-scope:${encodeIdentityTuple([...path, sourceScopeId])}`;
@@ -3177,7 +3183,7 @@ export const compileModuleScalarRuntime = ({
         id: moduleIterationIdFor(path, body.statementId),
         declarationVersionId: moduleIterationIdFor(path, body.statementId),
         name: sourceSlot?.name ?? "",
-        type: scalarTypeOfDslValueType(sourceSlot?.valueType ?? null) ?? { kind: "number" },
+        type: scalarExpressionTypeOfDslValueType(sourceSlot?.valueType ?? null) ?? { kind: "number" },
         bindingKind: "const",
         sourceScopeId,
         scopeId: moduleScopeIdFor(path, sourceScopeId),
@@ -8824,7 +8830,7 @@ export const compileModuleScalarRuntime = ({
 
     const iterationSourceValueId = collectionValueIdFor(sourceValueId, context);
     if (!materializedCollectionValueIds.has(iterationSourceValueId)) continue;
-    const iterationElementType = scalarTypeOfDslValueType(valueType.elementType);
+    const iterationElementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
     materializedForGroupCollectionSourcesByElementId.set(entry.runtimeElementId, {
       iterationSourceValueId,
       iterationSourceOrder: executionPositionForValue(context.path, sourceStatementIndex),

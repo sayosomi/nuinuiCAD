@@ -14,6 +14,7 @@
   "command.openOutputPreview.shortTitle": "Output Previewを開く",
   "command.inlineModuleInstance.title": "Module instanceをインライン化",
   "command.inlineModuleInstance.shortTitle": "Module instanceをインライン化",
+  "command.moveElementToGroup.title": "別グループへ移動…",
   "command.extractModule.title": "Moduleを抽出",
   "command.extractModule.shortTitle": "Moduleを抽出",
   "command.copyCanvasReference.title": "参照をコピー",

@@ -3,6 +3,7 @@ import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/n
 import { emptyDocument } from "@nuinuicad/nui-language";
 import { propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
 import { evaluateScalarProgram } from "./declarationEvaluator";
+import { buildRecordImport } from "../../test/issue1439Support";
 
 const compileCanonical = (source: string) => {
   const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
@@ -23,6 +24,32 @@ const statementIndexOfElementType = (
 ) => compiled.statements.findIndex((statement) => statement.kind === "element" && statement.type === type);
 
 describe("SAY-128 record scalar integration", () => {
+  it("keeps same-name, same-shape saved record definitions nominally distinct", async () => {
+    const library = "nui 1\nexport record Inner(value: number)\nexport record Pair(size: Inner)";
+    const dependencies = { "first.nui": library, "second.nui": library };
+    const source = [
+      "nui 1",
+      'import "./first.nui" as a',
+      'import "./second.nui" as b',
+      "const first: a::Pair = a::Pair(size: a::Inner(value: 7))",
+      "const second: b::Pair = b::Pair(size: b::Inner(value: 23))",
+      "const firstLeaf: number = first.size.value",
+      "const secondLeaf: number = second.size.value"
+    ].join("\n");
+    const result = await buildRecordImport(source, dependencies);
+    expect(result.graph.valid).toBe(true);
+    expect(result.errors).toEqual([]);
+    const saved = [...result.graph.nodes.values()].filter(node => node.documentId !== result.graph.rootDocumentId);
+    expect(saved).toHaveLength(2);
+    for (const name of ["Pair", "Inner"]) {
+      const ids = saved.map(node => node.publicApi.publicEntriesByName.get(name)?.identity);
+      expect(ids.every(Boolean)).toBe(true);
+      expect(ids[0]).not.toEqual(ids[1]);
+    }
+    const incompatible = await buildRecordImport(`${source}\nconst wrong: b::Pair = first`, dependencies);
+    expect(incompatible.errors).toContainEqual(expect.objectContaining({ severity: "error", line: 8 }));
+  });
+
   it("#1659 evaluates forward computed dependencies independently for each record value", () => {
     const compiled = compileCanonical([
       "nui 1",

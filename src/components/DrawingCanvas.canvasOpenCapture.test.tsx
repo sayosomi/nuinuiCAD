@@ -36,7 +36,6 @@ const drawingHost = (elements: CadElement[]): CanvasHostAdapter => ({
   activePointPickTarget: null,
   activeNumericReferencePickTarget: null,
   activeLinePickTarget: null,
-  commandLineSession: null,
   flushSourceEditorOnCanvasPointerDown: () => "clean",
   setCommandErrorMessage: () => undefined,
   focusSourceEditor: () => undefined,

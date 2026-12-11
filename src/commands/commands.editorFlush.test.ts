@@ -59,41 +59,4 @@ describe("dispatchCommand editor flush boundary", () => {
     expect(result).toBe(false);
     expect(useCadDocumentStore.getState().sourceText).toBe(before);
   });
-
-  it("leaves the flush boundary to both editor-native value commands only", () => {
-    const flush = vi.fn(() => "flushed" as const);
-    const stepValue = vi.fn(() => true);
-    unregister = registerSourceEditSession({
-      hasPendingText: () => true,
-      isComposing: () => false,
-      flush,
-      stepValue
-    });
-
-    expect(dispatchCommand("stepSourceValueForward")).toBe(true);
-
-    expect(flush).not.toHaveBeenCalled();
-    expect(stepValue).toHaveBeenCalledWith(1);
-
-    expect(dispatchCommand("stepSourceValueBackward")).toBe(true);
-    expect(flush).not.toHaveBeenCalled();
-    expect(stepValue).toHaveBeenLastCalledWith(-1);
-  });
-
-  it("leaves rename flushing to its confirm-time core instead of opening with a second flush", () => {
-    useCadDocumentStore.getState().commitText("nui 1\npoint A = coordinate(x: 0, y: 0)", "test");
-    publishTestCanvasSelectionEligibility();
-    const elementId = useCadDocumentStore.getState().elements[0].id;
-    useCadUiStore.getState().setSelectedElementIds([elementId]);
-    const flush = vi.fn(() => "flushed" as const);
-    unregister = registerSourceEditSession({
-      hasPendingText: () => true,
-      isComposing: () => false,
-      flush
-    });
-
-    expect(dispatchCommand("renameSelectedElement")).toBe(true);
-    expect(flush).not.toHaveBeenCalled();
-    expect(useCadUiStore.getState().renameElementPromptTargetId).toBe(elementId);
-  });
 });

@@ -111,7 +111,7 @@ export const resolveMirrorCopyGroupPaint = (
 ): { group: MirrorCopyPreviewGroup; suppressedFill: boolean } => {
   const value = <T>(
     inherited: { value: T },
-    direct: { value: T; winner: { ownerElementId: ElementId } | null }
+    direct: { value: T; winner: { ownerElementId?: ElementId } | null }
   ): T => direct.winner?.ownerElementId === ownerDeclarationId ? direct.value : inherited.value;
   const color = value(source.fill, owner.fill);
   const visibleFill = group.closed && color && color.kind !== "none" ? color : null;

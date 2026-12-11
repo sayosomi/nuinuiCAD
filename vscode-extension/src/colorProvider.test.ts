@@ -66,6 +66,47 @@ const documentFor = (initialSource: string, fileName = "/tmp/guide.nui") => {
 };
 
 describe("VS Code fixed-color provider", () => {
+  it("#2254 edits the shared string swatch in CRLF/BOM Source without changing its Style references", () => {
+    const source = "\uFEFF" + [
+      "nui 1",
+      'const Bright: string = "#D0FBB2"',
+      "group Part {",
+      '  const Dark: string = "#6f2F00"',
+      "}",
+      "style Fill {",
+      "  fill: Bright,",
+      "}",
+      "style Ink {",
+      "  color: Bright,",
+      "}"
+    ].join("\r\n");
+    const document = documentFor(source);
+    const session = createLanguageAnalysisSession(source);
+    const provider = createNuiColorProvider(() => session);
+    const colors = provider.provideDocumentColors(document) as vscode.ColorInformation[];
+    expect(colors.map(({ range, color }) => [
+      source.slice(document.offsetAt(range.start), document.offsetAt(range.end)), color.red, color.green, color.blue, color.alpha
+    ])).toEqual([["#D0FBB2", 208 / 255, 251 / 255, 178 / 255, 1], ["#6f2F00", 111 / 255, 47 / 255, 0, 1]]);
+    const presentations = provider.provideColorPresentations(new vscode.Color(0, 128 / 255, 1, 0.25), {
+      document, range: colors[0]!.range
+    } as vscode.ColorPresentationContext) as vscode.ColorPresentation[];
+    expect(presentations.map(presentation => presentation.label)).toEqual(["#0080ff"]);
+    const edit = presentations[0]!.textEdit!;
+    const updated = source.slice(0, document.offsetAt(edit.range.start)) + edit.newText +
+      source.slice(document.offsetAt(edit.range.end));
+    expect(updated).toBe(source.replace('"#D0FBB2"', '"#0080ff"'));
+    document.setSourceText(updated);
+    const next = provider.provideDocumentColors(document) as vscode.ColorInformation[];
+    expect(next.map(({ range, color }) => ({
+      hex: updated.slice(document.offsetAt(range.start), document.offsetAt(range.end)),
+      color
+    }))).toEqual([
+      { hex: "#0080ff", color: new vscode.Color(0, 128 / 255, 1, 1) },
+      { hex: "#6f2F00", color: new vscode.Color(111 / 255, 47 / 255, 0, 1) }
+    ]);
+    expect(session.fixedColors().map(({ hex }) => hex)).toEqual(["#0080ff"]);
+  });
+
   it("projects independent exact style fixed colors through CRLF source offsets", () => {
     const source = [
       "nui 1",
@@ -286,8 +327,8 @@ describe("VS Code fixed-color provider", () => {
       range: staleRange
     } as vscode.ColorPresentationContext)).toEqual([]);
 
-    const originalSnapshot = session.fixedColors.bind(session);
-    vi.spyOn(session, "fixedColors").mockImplementation(() => {
+    const originalSnapshot = session.sourceColorSwatches.bind(session);
+    vi.spyOn(session, "sourceColorSwatches").mockImplementation(() => {
       document.setSourceText(source.replace("#0a10ff", "#00ff00"));
       return originalSnapshot();
     });

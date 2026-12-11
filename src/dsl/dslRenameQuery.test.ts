@@ -802,6 +802,71 @@ describe("host-neutral DSL rename query", () => {
     expect(plan?.edits.every((edit) => edit.newText === "横幅")).toBe(true);
   });
 
+  it.each([
+    {
+      source: "nui 1\n\nconst zoom_ratio: number = 2\nconst SA: number = 7 * zoom_ratio",
+      before: "zoom_ratio",
+      after: "ZOOM_RATIO",
+      expected: "nui 1\n\nconst ZOOM_RATIO: number = 2\nconst SA: number = 7 * ZOOM_RATIO"
+    },
+    {
+      source: "nui 1\nconst length: number = 12\npoint B = coordinate(x: length + 5, y: 0)",
+      before: "length",
+      after: "width",
+      expected: "nui 1\nconst width: number = 12\npoint B = coordinate(x: width + 5, y: 0)"
+    },
+    {
+      source: "nui 1\nconst printScale: number = 120\nlayout Main (scale: printScale) {\n}",
+      before: "printScale",
+      after: "outputScale",
+      expected: "nui 1\nconst outputScale: number = 120\nlayout Main (scale: outputScale) {\n}"
+    },
+    {
+      source: "nui 1\nconst length: number = 12\n\npoint P = coordinate(\n  x: length,\n  y: 0\n)",
+      before: "length",
+      after: "width",
+      expected: "nui 1\nconst width: number = 12\n\npoint P = coordinate(\n  x: width,\n  y: 0\n)"
+    }
+  ])("preserves exact Source when renaming $before in its authored context", ({ source, before, after, expected }) => {
+    const state = snapshot(source);
+    const declarationStart = source.indexOf(before);
+    const referenceStart = source.lastIndexOf(before);
+    expect(referenceStart).toBeGreaterThan(declarationStart);
+    const expectedEdits = [declarationStart, referenceStart].map(from => ({
+      from, to: from + before.length, expectedText: before, newText: after
+    }));
+    for (const cursor of [declarationStart, referenceStart, referenceStart + 3, referenceStart + before.length - 1]) {
+      const plan = planDslRenameEdits(state, cursor, after);
+      expect(plan).not.toBeNull();
+      expect([...plan!.edits].sort((left, right) => left.from - right.from)).toEqual(expectedEdits);
+      expect(applyEdits(source, plan!.edits)).toBe(expected);
+    }
+  });
+
+  it("renames the exact bound choice property reference without touching the property label", () => {
+    const source = [
+      "nui 1",
+      "const side: choice(right, left) = @left",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 20, y: 0)",
+      "line AB = segment(start: A, end: B)",
+      "line Off = offset(sources: [AB], distance: 3, side: side)"
+    ].join("\n");
+    const state = snapshot(source);
+    const reference = source.lastIndexOf("side");
+    const plan = planDslRenameEdits(state, reference, "offsetSide");
+    expect(plan).not.toBeNull();
+    expect([...plan!.edits].sort((a, b) => a.from - b.from)).toEqual(
+      [source.indexOf("side"), reference].map(from => ({
+        from, to: from + 4, expectedText: "side", newText: "offsetSide"
+      }))
+    );
+    expect(applyEdits(source, plan!.edits)).toBe(
+      source.replace("const side:", "const offsetSide:").replace("side: side)", "side: offsetSide)")
+    );
+    expect(queryDslRenameTarget(state, 0)).toBeNull();
+  });
+
   it("renames a named broad-path array consumed by Join", () => {
     const source = [
       "nui 1",
@@ -1047,6 +1112,16 @@ describe("host-neutral DSL rename query", () => {
       rejection: { reason: "same-scope-collision", conflictingName: "result", conflictingLine: 3 }
     });
     expect(planDslRenameEdits(baseSnapshot, at(source, "= width") + "= ".length, "result")).toBeNull();
+  });
+
+  it.each(["A-B", "A+B", "A*B", "A/B", "A%B", "A^B", "A??B"])("#2178 refuses drawable rename to %s without a plan", name => {
+    const source = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = offset(from: A, dx: 1, dy: 0)"].join("\n");
+    const state = snapshot(source);
+    const atName = source.indexOf("A =");
+    expect(queryDslRenameTarget(state, atName)).not.toBeNull();
+    expect(planDslRenameEditsResult(state, atName, name)).toMatchObject({ status: "rejected", rejection: { reason: "invalid-name" } });
+    expect(planDslRenameEdits(state, atName, name)).toBeNull();
+    expect(planDslRenameEdits(state, atName, "手芸_1")).not.toBeNull();
   });
 
   it("returns a structured invalid-name rejection from the typed analyzer", () => {
@@ -1502,6 +1577,63 @@ describe("host-neutral DSL rename query", () => {
     expect(plan?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["label", "label"]);
     expect(plan?.edits.every((edit) => edit.newText === "caption")).toBe(true);
     expect(plan?.edits.some((edit) => source.slice(edit.from, edit.to).includes("?."))).toBe(false);
+  });
+
+  describe("#2329 ordinary typed binding rename", () => {
+    const source = "nui 1\nconst base: number = 1\nconst result: number = base";
+    const declaration = source.indexOf("base");
+    const reference = source.lastIndexOf("base");
+    const renamed = "nui 1\nconst renamedBase: number = 1\nconst result: number = renamedBase";
+
+    it.each([["declaration", declaration], ["reference", reference]] as const)(
+      "succeeds without edits from the same-name %s target", (_origin, from) => {
+        const original = snapshot(source);
+        const target = { sourceRevision: 7, oldName: "base", range: { from, to: from + 4 } };
+        expect(queryDslRenameTarget(original, from)).toEqual(target);
+        const occurrence = createDslSemanticOccurrenceIndex(original.semantic!.compiled!).occurrences.find(item =>
+          item.from === from && item.to === from + 4 && item.identity.kind === "typed"
+        );
+        expect(occurrence?.identity).toEqual({ kind: "typed", bindingId: "binding:rename-test:1" });
+        const expected = { sourceRevision: 7, target, edits: [] };
+        expect(planDslRenameEditsResult(original, from, "base")).toEqual({ status: "ok", plan: expected });
+        expect(planDslRenameEdits(original, from, "base")).toEqual(expected);
+      }
+    );
+
+    it("succeeds without edits for a binding without references", () => {
+      const only = "nui 1\nconst base: number = 1";
+      expect(planDslRenameEditsResult(snapshot(only), only.indexOf("base"), "base"))
+        .toMatchObject({ status: "ok", plan: { sourceRevision: 7, edits: [] } });
+    });
+
+    it("preserves exact edits and resolved reference identity for a different name", () => {
+      const actual = planDslRenameEditsResult(snapshot(source), reference, "renamedBase");
+      if (actual.status !== "ok") throw new Error("expected a rename plan");
+      expect(actual.plan.edits).toEqual([declaration, reference].map(from => ({
+        from, to: from + 4, expectedText: "base", newText: "renamedBase"
+      })));
+      const updated = applyEdits(source, actual.plan.edits);
+      expect(updated).toBe(renamed);
+      const compiled = compile(updated);
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      expect(createDslSemanticOccurrenceIndex(compiled).occurrences).toContainEqual(expect.objectContaining({
+        kind: "reference", from: renamed.lastIndexOf("renamedBase"), to: renamed.length,
+        identity: { kind: "typed", bindingId: "binding:rename-test:1" }
+      }));
+    });
+
+    it("does not use a same-name request to accept stale, mismatched, or invalid Source", () => {
+      const original = snapshot(source);
+      expect(planDslRenameEditsResult({
+        ...original, source: { ...original.source, sourceRevision: 8 }
+      }, declaration, "base")).toMatchObject({ status: "rejected" });
+      expect(planDslRenameEditsResult({
+        ...original, source: { ...original.source, normalizedSource: source + "\n// current change" }
+      }, declaration, "base")).toMatchObject({ status: "rejected" });
+      expect(planDslRenameEditsResult(original, 0, "base")).toMatchObject({ status: "rejected" });
+      const fatal = source + "\npoint Broken = coordinate(";
+      expect(planDslRenameEditsResult(snapshot(fatal), declaration, "base")).toMatchObject({ status: "rejected" });
+    });
   });
 
   it("fails closed for stale, fatal, unresolved, and module-iteration snapshots", () => {

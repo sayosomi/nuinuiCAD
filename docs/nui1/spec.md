@@ -304,7 +304,11 @@ In a value position, a bare identifier is an ordinary lexical reference. It
 does not fall back to a choice option according to the expected type; write a
 choice value as `@option`. Choice option declarations remain unprefixed inside
 `choice(...)`. Quoted identifiers are forbidden: quoting a name does not make
-an invalid identifier legal. Double-quoted string values, string interpolation,
+an invalid identifier legal. The characters `+ - * / % ^ < > = ! & | ?`
+are operator syntax, not authored identifier characters. The words `and`,
+`or`, and `not` keep their whole-token meanings. This does not alter optional
+types, optional member access, qualified references, index syntax, or the
+separate existing model ID positions. Double-quoted string values, string interpolation,
 quoted import paths, and documentation locale markers retain their separate
 meanings. Reserved words and names in other non-value grammar positions keep
 their defined roles. A missing, disabled, invalid, private, or cyclic reference
@@ -455,6 +459,17 @@ by its runtime occurrences; an instance does not create a new layer identity.
 ### Example blocks
 
 A document may contain one anonymous top-level `example { ... }` block.
+Its header may select Styles declared in the enclosing document scope:
+`example [Guide, Other] { ... }`. Apply those Styles in list order, one
+property at a time, before ordinary enclosing and drawable Styles.
+
+Drawables authored directly in the example, including inside its ordinary
+groups and control blocks, use the `muted` theme color by default instead of
+`foreground`. The default width (1 px) and solid line type are unchanged.
+An explicit color, including `foreground`, overrides the default. Neither
+the example's default color nor its header Styles apply to geometry authored
+inside a Module definition, even when an instance is placed in the example.
+Ordinary Group and instance Styles still cascade as usual.
 Its body may contain ordinary values, drawables, groups, layers, instances,
 control flow, and transformation recipes. Keep the version, imports, Module
 definitions, exports, record type and style definitions, output declarations,
@@ -773,8 +788,9 @@ dependencies remain explicit type, dependency, or evaluation errors.
 Measurement uses the exact captured evaluated prefix, including move, reverse,
 extend, offset, join and extract results. Segment lengths use the established
 line, analytic arc (`radius * abs(sweep radians)`) and cubic subinterval length
-rules, independent of Canvas rendering samples. This builtin does not change
-`extract`'s prohibition on closed sources. Runtime named arguments lower to
+rules, independent of Canvas rendering samples. Unlike `extract`, which follows
+the source traversal on closed paths, `pathDistance` returns the shorter distance.
+Runtime named arguments lower to
 canonical `[path, point1, point2]` geometry arguments through the existing
 compiler-resolved dependency graph.
 
@@ -1102,8 +1118,8 @@ runtime group. `E::lower` denotes the part; `lower` outside that namespace
 does not. Part names must be unique within a head. Ordinary lexical namespace
 collision and Module isolation rules apply.
 
-`source` accepts an evaluated open line, arc, cubic Bezier, offset, polyline,
-or joined path, including typed path values. It captures the source's preceding
+`source` accepts an evaluated line, arc, cubic Bezier, offset, polyline,
+or joined path, including open or closed typed path values. It captures the source's preceding
 transformation recipe prefix at this declaration. Each part has an independent
 runtime owner and subsequent transformations do not affect the captured source
 or siblings. Module instances and statement `for`/`if` occurrences preserve
@@ -1112,12 +1128,22 @@ these separate identities, including references to an outer-loop source.
 Each boundary is `start`, `end`, or an explicit point reference. Points must
 resolve to exactly one station on the captured source within 0.001 mm. Adjacent
 segment endpoints denote one shared station; distinct visits to a repeated
-coordinate remain ambiguous. Off-source or ambiguous points, closed or
-non-finite sources, and zero intervals fail deterministically. A reversed
-interval reverses traversal. Parts may be middle-only, disjoint, overlapping,
-or cover the whole source; they need not form a partition. Exact line, arc,
-and cubic segment representations are retained, including reversed controls
-and directed arc sweeps. Sampling is only a display operation.
+coordinate remain ambiguous. Off-source or ambiguous points, invalid or
+non-finite sources, and zero intervals fail deterministically.
+
+On an open path, swapping the two boundaries reverses the same physical
+interval. On a closed path, each part follows the captured source forward
+from its left boundary until it reaches its right boundary, wrapping across
+the seam when needed. Swapping the boundaries selects the complementary
+interval; use `reverse` on a part to reverse that same interval. The seam is
+one station: `start` and `end` both name it, so `start..end` on a closed path
+is a zero interval rather than a whole-path extraction. A source reversal
+before capture changes which closed section is selected.
+
+Parts are open and may be disjoint, overlapping, or (for an open source)
+cover the whole source. They retain exact line, arc, and cubic segment
+representations, including reversed controls and directed arc sweeps.
+Sampling is only a display operation.
 
 An invalid boundary has its own part diagnostic and does not turn a healthy
 sibling into invalid geometry. Output validates selected parts and their
@@ -1328,9 +1354,16 @@ Arithmetic grouping does not introduce scope. Another call cannot capture
 the outer call's arguments. Each `knot(...)` has its own scope, with eligible
 `angle`, `incoming`, and `outgoing` arguments; for example,
 `knot(point: B, angle: 0, incoming: 8, outgoing: .incoming)`.
-Neither another knot nor the surrounding Bezier call can supply the target.
-This does not change decimal or member syntax. Transformation calls do not
-acquire call-local slots from these rules.
+A `knot` that is a direct member of a Bezier `intermediates` list can also
+use the parent Bezier's explicitly written `startAngle`, `startLength`,
+`endAngle`, or `endLength` in its three numeric fields, but only when that
+parent argument is unique and written before `intermediates`. For example,
+`knot(point: B, angle: 0, incoming: .startLength, outgoing: .incoming)`
+reuses the earlier parent length and then the knot's own incoming length.
+Another knot cannot supply a target; the parent cannot read a knot's
+arguments. An intervening call cannot inherit this scope. This does not
+change decimal or member syntax. Transformation calls do not acquire
+call-local slots from these rules.
 
 The earlier argument's typed expression is reused with its dependencies.
 Source completion offers eligible earlier labels, and Go to Definition goes
@@ -2031,7 +2064,9 @@ A `const` string expression may use concatenation without gaining template
 interpolation.
 
 Text interpolation uses `${...}` with a typed expression. Ordinary references
-inside a hole use bare names:
+inside a hole use bare names. Operators do not need surrounding spaces:
+`${n+3}` means the same addition as `${n + 3}`, not a lookup for a name
+spelled `n+3`:
 
 ```text
 text note = label(

@@ -78,7 +78,8 @@ use `/* ... */`. The `#` character does not start a comment.
 The first meaningful statement must be `nui 1`; comments and blank lines may
 come before it. Names follow the DSL identifier grammar, including non-ASCII
 names. Identifiers are always unquoted; quoted identifiers, including names
-with spaces, are not valid. Double-quoted string values and quoted import paths
+with spaces, are not valid. Operator characters (`+ - * / % ^ < > = ! & | ?`)
+are not part of an authored name. Double-quoted string values and quoted import paths
 remain strings. Ordinary references use bare names: `Front` names a
 declaration, `Front::Hem` selects a module export, `Line[0]` selects an explicit
 generated occurrence, and `Line[0].length` reads a property from that
@@ -763,8 +764,14 @@ same drawable or pure geometry construction. The selected signature defines
 the eligible arguments. The earlier expression keeps its dependencies;
 omitted defaults, forward references, and arguments from another call are
 not available. Parenthesized arithmetic keeps the same scope. Each
-`knot(...)` has its own scope for `angle`, `incoming`, and `outgoing`, but
-cannot use an argument of the surrounding Bezier call or another knot.
+`knot(...)` has its own scope for `angle`, `incoming`, and `outgoing`.
+In a Bezier's direct `intermediates` list, these three fields may also refer
+to the parent's `startAngle`, `startLength`, `endAngle`, or `endLength`
+when the argument is explicitly supplied once and written before the list.
+For example, `incoming: .startLength, outgoing: .incoming` shares the
+parent length without copying its value. Each knot sees those same eligible
+parent arguments independently; it cannot read a sibling knot's arguments.
+Calls nested inside a knot field do not inherit the parent or knot scope.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -890,6 +897,9 @@ const selected: number = marks[index + 1]
 
 ## Function calls and interpolation
 
+Operators separate identifiers even without whitespace. In a label,
+`${n+3}` and `${n + 3}` both add 3 to `n`.
+
 Builtin calls use a bare function name followed by typed expressions in
 parentheses. Calls may be nested. Existing builtins are positional except for
 the named-only `spreadAngle`; see [Builtins](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/builtins.md) for signatures and
@@ -942,7 +952,7 @@ text note = label(
 
 ## Extract named path intervals
 
-`extract` keeps an open source path and creates independent named drawable
+`extract` keeps its source path and creates independent named drawable
 intervals. For example:
 
 <!-- dsl-example: compile-success -->
@@ -967,13 +977,18 @@ drawable geometry, and the original `L` remains independently visible and
 exportable. Use Canvas layer toggles to hide drafting geometry while editing;
 choose explicit output layers in SVG/Print separately.
 
-Sources may be open straight lines, arcs, cubic Beziers, offsets, polylines,
+Sources may be straight lines, arcs, cubic Beziers, offsets, polylines,
 joined paths, or typed path captures. Boundaries are `start`, `end`, or explicit
 point references. Referenced points must lie uniquely on the captured source
-(within 0.001 mm). Closed paths, ambiguous repeated coordinates, off-path
-points, non-finite geometry, and zero intervals produce diagnostics. Reversing
-the two boundaries reverses the result. Middle-only intervals, gaps, and
-overlaps are allowed. Curves retain their exact controls and arc parameters.
+(within 0.001 mm). Ambiguous repeated coordinates, off-path points, invalid
+or non-finite geometry, and zero intervals produce diagnostics.
+
+On an open path, swapping the boundaries reverses the same interval. On a
+closed path, each part follows the captured traversal forward, crossing the
+seam if necessary. Swapping the points selects the complementary interval;
+to reverse the same interval, apply `reverse` to the part. On a closed path,
+`start` and `end` name the same seam station, so `start..end` is a zero interval,
+not a full loop. Parts are open and keep exact line, arc, and cubic geometry.
 
 The source is captured at the extract declaration's transformation prefix;
 later transformations of the original or one part leave the other owners
@@ -2151,6 +2166,10 @@ points. Handle angles are in degrees and handle lengths are millimetres.
 Optional intermediate points split the path into ordered cubic segments:
 `intermediates: [knot(point: B, angle: 45, incoming: 20, outgoing: 25),
 knot(point: C, angle: 60, incoming: 15, outgoing: 30)]`.
+A knot's numeric fields can use a unique parent `startAngle`, `startLength`,
+`endAngle`, or `endLength` written before `intermediates`. For example, write
+`startLength: 2.7` before the list, then give a knot
+`incoming: .startLength, outgoing: .incoming` to reuse that length twice.
 The array is comma-delimited and may be empty. All four named fields are
 required; their order inside a knot is unrestricted. `point` follows existing
 point-reference/coordinate rules. The three numeric fields accept ordinary
@@ -2491,6 +2510,10 @@ does not supply a call-local name.
 
 Open a Module definition file in the normal Canvas to work on trial instances.
 Declare them in one top-level `example` block and edit their inputs in Source.
+Directly authored helpers use the muted theme color by default; Module
+instance geometry keeps its normal Style. Optionally add a document-scope
+Style list to the header, for example `example [Guide] { ... }`, to style
+the helpers without changing the instance geometry.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -3074,6 +3097,15 @@ For `mirrorCopy` previews, paint is inherited from each reflected source
 element. Only paint set by a Style assigned directly to the mirror declaration
 overrides it, including explicit `fill: none` or `width: 0px`. A source-less
 path value falls back to the mirror owner's effective Style. See the [mirrorCopy reference](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/constructions.md#mirrorcopy).
+
+
+### Example helpers
+
+Use `example [Guide, Accent] { ... }` to apply Styles to geometry authored in
+the example. Start with the muted theme color, then apply the header Styles
+left to right, then the ordinary Group and drawable Styles. Each property
+overrides only that property. Geometry authored inside a Module definition
+does not inherit the example header or muted default.
 
 <!-- Source document: docs/dsl/en/output.md -->
 <!-- Source URL: https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/output.md -->

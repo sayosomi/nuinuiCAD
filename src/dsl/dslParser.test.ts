@@ -23,6 +23,21 @@ describe("example blocks", () => {
   });
 
   it.each([
+    "example [Guide, Other] {",
+    "example [Guide, Other]\n{",
+    "example [\n  Guide, // selector note\n  Other\n] {",
+  ])("example Style selector physical ranges survive %s", header => {
+    const source = `nui 1\n${header}\n  point P = coordinate(x: 0, y: 0)\n}`;
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const example = parsed.statements[1];
+    expect(example).toMatchObject({ kind: "example", name: "", modifierNames: ["Guide", "Other"] });
+    expect(example?.modifierNamePhysicalSpans?.map(span =>
+      span?.segments.map(({ from, to }) => source.slice(from, to)).join("")
+    )).toEqual(["Guide", "Other"]);
+  });
+
+  it.each([
     ["example named {\n}", "invalid-example-header"],
     ["example {\n}\nexample {\n}", "duplicate-example"],
     ["example {\n  example {\n  }\n}", "example-top-level-only"],
@@ -721,4 +736,42 @@ describe("DSL parser compatibility", () => {
     );
   });
 
+});
+
+describe("#2178 authored names and operators", () => {
+  it.each(["+", "-", "*", "/", "%", "^", "<", ">", "=", "!", "&", "|", "?"])(
+    "does not admit an operator-bearing declaration: %s", operator => {
+      const name = "n" + operator + "3";
+      const source = "nui 1\nconst " + name + ": number = 99\n";
+      const issues = errors(source);
+      expect(issues.length).toBeGreaterThan(0);
+      expect(issues.some(issue => issue.physicalSpan?.segments.some(
+        span => span.from >= source.indexOf(name) && span.to <= source.indexOf(name) + name.length
+      ))).toBe(true);
+    }
+  );
+  it.each([
+    ["point A-B = coordinate(x: 0, y: 0)", "A-B"],
+    ["group G+2 {\n}", "G+2"],
+    ["module Demo(p-1: number) {\n}", "p-1"],
+    ["record Details(field-1: number)", "field-1"]
+  ])("preserves the invalid name span in %s", (line, name) => {
+    const source = "nui 1\n" + line;
+    expect(errors(source).some(issue => issue.physicalSpan?.segments.some(span =>
+      source.slice(span.from, span.to) === name
+    ))).toBe(true);
+  });
+  it("refuses an authored n+3 collision rather than shadowing the existing n expression", () => {
+    const source = ["nui 1", "const n: number = 2", "const n+3: number = 99",
+      'text T = label(text: "${n+3}", anchor: none, size: 3)'].join("\n");
+    const atName = source.indexOf("n+3");
+    expect(errors(source)).toContainEqual(expect.objectContaining({
+      code: "operator-in-identifier",
+      physicalSpan: expect.objectContaining({ segments: [{ from: atName, to: atName + 3 }] })
+    }));
+  });
+
+  it("retains otherwise legal authored spellings and opaque strings", () => {
+    expect(errors('nui 1\nconst 手芸_1: string = "A-B + C"\nconst ordinary: number = 3\n')).toEqual([]);
+  });
 });

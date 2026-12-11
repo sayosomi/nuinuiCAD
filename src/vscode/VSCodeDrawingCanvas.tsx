@@ -354,7 +354,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const activeNumericReferencePickTarget = useCadUiStore((state) => state.activeNumericReferencePickTarget);
     const activeLinePickTarget = useCadUiStore((state) => state.activeLinePickTarget);
     const activePickModeSession = useCadUiStore((state) => state.activePickModeSession);
-    const commandLineSession = useCadUiStore((state) => state.commandLineSession);
     const rootOnlySourceEditing = runtimePresentationForRoot?.sourceEditing;
     const rootOnlySourceElementIds = new Set(rootOnlySourceEditing?.compiled.document.elements.map((element) => element.id) ?? []);
     const rootOnlyRuntimeElementIds = new Set(runtimePresentationForRoot?.elements.map((element) => element.id) ?? []);
@@ -1246,7 +1245,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (!missingDefinitionDisplay || documentVersion === null || !graphFramePinned ||
           !canvasPresentation.hasCoherentSnapshot || canvasPresentation.graphRootDocumentId !== hostRootDocumentId ||
           frameSourceText !== normalizedSourceFor(sourceText) || suppressUnverifiedGeometry || canvasModalMode ||
-          commandLineSession || selectionSubject.kind !== "elements" || selectedElementId === null ||
+          selectionSubject.kind !== "elements" || selectedElementId === null ||
           selectedElementIds.length !== 1 || selectedElementIds[0] !== selectedElementId ||
           !canvasPresentationEligibleElementIds({
             elements: canvasPresentation.elements, evaluation: canvasPresentation.renderEvaluation,
@@ -1257,7 +1256,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         frame: canvasPresentation.renderEvaluationState, hiddenLayers: copyHiddenLayerIds };
     }, [missingDefinitionDisplay, documentVersion, graphFramePinned, canvasPresentation.hasCoherentSnapshot,
       canvasPresentation.graphRootDocumentId, hostRootDocumentId, frameSourceText, sourceText,
-      suppressUnverifiedGeometry, canvasModalMode, commandLineSession, selectionSubject, selectedElementId, selectedElementIds,
+      suppressUnverifiedGeometry, canvasModalMode, selectionSubject, selectedElementId, selectedElementIds,
       canvasPresentation.elements, canvasPresentation.renderEvaluation, canvasPresentation.renderEvaluationState,
       canvasLayerPresentation, copyHiddenLayerIds]);
     const missingDefinitionGate = useRef(0);
@@ -1280,13 +1279,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     }, []);
     const copyEligible = useCadUiStore(state => selectedElementId !== null &&
       state.canvasSelectionEligibleElementIds?.has(selectedElementId) === true);
-    const copySurfaceCurrent = referenceCopyReady && !canvasModalMode && !commandLineSession &&
+    const copySurfaceCurrent = referenceCopyReady && !canvasModalMode &&
       !compilerEditingBlocked && !graphFramePinned && !canvasPresentation.isPinned &&
       canvasPresentation.hasCoherentSnapshot && !staleCanvasPresentation && !awaitingHostGraph &&
       evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision);
     const copyFrameCurrent = copySurfaceCurrent && copyEligible;
     const staleCopyFrame = stalePresentationIsCurrent && !suppressUnverifiedGeometry &&
-      canvasPresentation.renderEvaluation === evaluation && canvasPresentation.hasCoherentSnapshot && !canvasModalMode && !commandLineSession && postCanvasReferenceCopy ? staleCanvasReferenceCopyFrame : null;
+      canvasPresentation.renderEvaluation === evaluation && canvasPresentation.hasCoherentSnapshot && !canvasModalMode && postCanvasReferenceCopy ? staleCanvasReferenceCopyFrame : null;
     const [staleCopySubject, setStaleCopySubject] = useState<{
       frame: NonNullable<typeof staleCopyFrame>;
       elementId: string;
@@ -1390,7 +1389,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const nativeGeneratedSelectionDraft = useMemo<CanvasGeneratedSelectionDraft | null>(() => {
       const selected = selectedGeneratedOccurrence;
       if (!selected?.visibilityToken || !publishGeneratedSelection || !generatedFrameIsCurrent || !referenceCopyReady ||
-          canvasModalMode || commandLineSession || awaitingHostGraph ||
+          canvasModalMode || awaitingHostGraph ||
           documentVersion === null || !hostRootDocumentId || !surfaceFeedbackIncarnationId || !evaluationState) return null;
       const normalizedSource = normalizedSourceFor(sourceText);
       const runtime = multiDocumentRuntimePresentation;
@@ -1428,7 +1427,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         ...(localGraph ? { localGraph, templateStatementIndex: localTemplateIndex } : {})
       };
     }, [
-      awaitingHostGraph, canvasModalMode, canvasReferenceCopyEvaluationRequestId, commandLineSession, compiledDocument,
+      awaitingHostGraph, canvasModalMode, canvasReferenceCopyEvaluationRequestId, compiledDocument,
       currentSourceRevision, documentVersion, evaluationState, feedbackGraphRevision, feedbackGraphSourceRevision,
       generatedFrameIsCurrent, generatedLocalGraphIdentityOnly, hasFeedbackGraphIdentity, hostDocumentEpoch, hostRootDocumentId, multiDocumentRuntimePresentation,
       publishGeneratedSelection, referenceCopyReady, selectedGeneratedOccurrence, sourceText, surfaceFeedbackIncarnationId,
@@ -1460,7 +1459,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     }, [nativeGeneratedSelectionDraft, publishGeneratedSelection, selectedGeneratedOccurrence]);
     const prepareGeneratedCopy = useCallback((occurrence: typeof selectedGeneratedOccurrence, forBatch = false): CanvasReferenceCopyPreparation | null => {
       if (!occurrence?.visibilityToken || !postCanvasReferenceCopy || !generatedFrameIsCurrent ||
-          !referenceCopyReady || canvasModalMode || commandLineSession || awaitingHostGraph ||
+          !referenceCopyReady || canvasModalMode || awaitingHostGraph ||
           documentVersion === null || !hostRootDocumentId || !surfaceFeedbackIncarnationId ||
           !evaluationState) return null;
       const id = occurrence.generatedElementId;
@@ -1550,7 +1549,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         } } : {})
       } };
     }, [
-      awaitingHostGraph, canvasModalMode, canvasReferenceCopyEvaluationRequestId, commandLineSession,
+      awaitingHostGraph, canvasModalMode, canvasReferenceCopyEvaluationRequestId,
       currentReferencePickContext, currentSourceRevision, documentVersion, evaluation, evaluationState,
       feedbackGraphHostDocumentUri, feedbackGraphRevision, feedbackGraphSourceRevision, generatedFrameIsCurrent,
       hasFeedbackGraphIdentity, copyHiddenLayerIds, hostRootDocumentId, multiDocumentRuntimePresentation,
@@ -1990,8 +1989,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       focusCanvas: () => canvasFocusRef.current?.focus(),
       clearPendingCanvasPointerIntent: () => drawingCanvasRef.current?.clearPendingCanvasPointerIntent(),
       clearSourceEditorFocusReservation: () => drawingCanvasRef.current?.clearEditorFocusReservation(),
-      postCanonicalSourceText: postCanvasSourceText,
-      completeCommandLineSession: true
+      postCanonicalSourceText: postCanvasSourceText
     }), [canvasFocusRef, canvasPresentation.renderEvaluationState, commandEvaluation, compiledDocumentRevision, postCanvasSourceText]);
 
     useEffect(() => () => {
@@ -2240,7 +2238,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       activeNumericReferencePickTarget,
       activeLinePickTarget,
       activePickModeSession,
-      commandLineSession,
       canvasContextMenuData: vscodeCanvasContextDataFor(
         "blank",
         selectedElementIds.length > 0,
@@ -2270,7 +2267,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             multiDocumentRuntimePresentation ? canvasPresentation.elements : undefined);
         }
       } : undefined,
-      staleReferenceCopy: staleCanvasPresentation && !canvasModalMode && !commandLineSession ? {
+      staleReferenceCopy: staleCanvasPresentation && !canvasModalMode ? {
         highlightedElementId: staleCopyHighlight,
         onSelect: selectStaleReference
       } : undefined,
@@ -2668,7 +2665,6 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasLayerPresentation,
       canvasViewport,
       canvasModalMode,
-      commandLineSession,
       commitGeometryCommand,
       compilerEditingBlocked,
       canvasTheme,

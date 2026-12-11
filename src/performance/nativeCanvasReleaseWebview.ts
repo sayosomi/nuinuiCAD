@@ -171,9 +171,7 @@ export class NativeCanvasReleaseWebview {
   ): null {
     if (this.diagnosticsEnabled) {
       if (sourcePredicate && this.pointerTrial) this.pointerTrial.sourcePredicate = sourcePredicate;
-      if (Number.isSafeInteger(input.operationId) && this.pointerTrial) {
-        this.pointerTrial.identity.operationId = input.operationId;
-      }
+      // Rejected attempts are diagnostic events, not the trial's admitted operation.
       trial.trace.recordCommitPostRejected(condition, {
         operationId: input.operationId, rootUri: input.document.rootUri,
         documentVersion: input.document.documentVersion, elementId: input.elementId

@@ -1,14 +1,19 @@
 import * as vscode from "vscode";
+import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
+import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
+import { canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
 import {
   referenceSpellingCommandId,
   referenceSpellingTitle,
   type registerVscodeReferenceSpellingFeature
 } from "./referenceSpellingCommandFeature";
 import { conversionTicketFor, geometryConstConversionCommands, geometryConstConversionTitle } from "./geometryConstConversionCommandFeature";
-import { VSCODE_EXTRACT_MODULE_COMMAND_ID } from "./extractModuleCommandFeature";
-import { VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID } from "./inlineModuleCommandFeature";
+import { projectExtractModuleSourceTargets, VSCODE_EXTRACT_MODULE_COMMAND_ID } from "./extractModuleCommandFeature";
+import { projectInlineModuleSourceTargets, VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID } from "./inlineModuleCommandFeature";
 import { VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID } from "./geometryReferenceRetargetCommandFeature";
 import {
+  canConvertCoordinateAtSource,
   VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID,
   VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
 } from "./coordinatePointConversionCommandFeature";
@@ -18,14 +23,23 @@ export const nuiRefactorCodeActionSelector: vscode.DocumentSelector = {
   scheme: "file"
 };
 
+// Older supported hosts can manufacture the same native child kind.
+const moveKind = vscode.CodeActionKind.RefactorMove ?? vscode.CodeActionKind.Refactor?.append?.("move");
+
 export const nuiRefactorCodeActionKinds: readonly vscode.CodeActionKind[] = [
   vscode.CodeActionKind.RefactorExtract,
   vscode.CodeActionKind.RefactorInline,
+  ...(moveKind ? [moveKind] : []),
   vscode.CodeActionKind.RefactorRewrite
 ];
 
 type RefactorCodeActionProviderHost = {
   activeModuleSourceEditor: () => vscode.TextEditor | undefined;
+  currentSourceFor?: (document: vscode.TextDocument) => {
+    rawSource: string;
+    source: SourceSnapshot;
+    compiled: CompiledDslDocument;
+  } | null;
   displayLanguageFor?: () => string;
   referenceSpellingFor?: ReturnType<typeof registerVscodeReferenceSpellingFeature>["availableFor"];
 };
@@ -60,45 +74,55 @@ const kindRequestedBy = (
   return action === requested || action.startsWith(`${requested}.`);
 };
 
+const sameLocation = (left: vscode.Position, right: vscode.Position): boolean =>
+  left.line === right.line && left.character === right.character;
+
+const sameSelection = (left: vscode.Selection, right: vscode.Selection): boolean =>
+  left === right || sameLocation(left.anchor, right.anchor) && sameLocation(left.active, right.active);
+
 const titleFor = (key: "extract" | "inline" | "replace" | "xy" | "angle-distance", language: string): string => {
   const japanese = language.toLowerCase().startsWith("ja");
   if (japanese) {
     return {
-      extract: "nuinuiCAD: Moduleを抽出",
-      inline: "nuinuiCAD: Module instanceをインライン化",
-      replace: "nuinuiCAD: ジオメトリ参照を置換",
-      xy: "nuinuiCAD: XYオフセット…",
-      "angle-distance": "nuinuiCAD: 角度と距離のオフセット…"
+      extract: "Moduleを抽出",
+      inline: "Module instanceをインライン化",
+      replace: "ジオメトリ参照を置換",
+      xy: "XYオフセット…",
+      "angle-distance": "角度と距離のオフセット…"
     }[key];
   }
   return {
-    extract: "nuinuiCAD: Extract Module",
-    inline: "nuinuiCAD: Inline Module Instance",
-    replace: "nuinuiCAD: Replace Geometry References",
-    xy: "nuinuiCAD: XY Offset…",
-    "angle-distance": "nuinuiCAD: Angle-Distance Offset…"
+    extract: "Extract Module",
+    inline: "Inline Module Instance",
+    replace: "Replace Geometry References",
+    xy: "XY Offset…",
+    "angle-distance": "Angle-Distance Offset…"
   }[key];
 };
 
 const actionFor = (
-  title: string,
+  operationTitle: string,
   kind: vscode.CodeActionKind,
-  command: string
+  command: string,
+  args?: unknown[]
 ): vscode.CodeAction => {
+  const title = `nuinuiCAD: ${operationTitle.replace(/^(?:nuinuiCAD: )+/, "")}`;
   const action = new vscode.CodeAction(title, kind);
-  action.command = { title, command };
+  action.command = { title, command, ...(args ? { arguments: args } : {}) };
   return action;
 };
 
 export const createNuiRefactorCodeActionProvider = ({
   activeModuleSourceEditor,
   referenceSpellingFor,
+  currentSourceFor,
   displayLanguageFor = () => vscode.env?.language ?? "en"
 }: RefactorCodeActionProviderHost): vscode.CodeActionProvider => ({
   provideCodeActions: (
     document,
     _range,
-    context
+    context,
+    token
   ): vscode.CodeAction[] => {
     if (!isWritableNuiDocument(document)) return [];
     const editor = activeSourceEditorFor(document);
@@ -106,55 +130,70 @@ export const createNuiRefactorCodeActionProvider = ({
 
     const requested = (kind: vscode.CodeActionKind): boolean => kindRequestedBy(kind, context.only);
     const actions: vscode.CodeAction[] = [];
+    let moveInsertAt = 0;
 
     const extractRequested = requested(vscode.CodeActionKind.RefactorExtract);
     const inlineRequested = requested(vscode.CodeActionKind.RefactorInline);
-    if (extractRequested || inlineRequested) {
-      const sourceEditor = activeModuleSourceEditor();
-      if (sourceEditor === editor && editor.document === document) {
-        if (extractRequested) actions.push(actionFor(
-          titleFor("extract", displayLanguageFor()),
-          vscode.CodeActionKind.RefactorExtract,
-          VSCODE_EXTRACT_MODULE_COMMAND_ID
-        ));
-        if (inlineRequested) actions.push(actionFor(
-          titleFor("inline", displayLanguageFor()),
-          vscode.CodeActionKind.RefactorInline,
-          VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID
-        ));
+    const rewriteRequested = requested(vscode.CodeActionKind.RefactorRewrite);
+    if (context.triggerKind === vscode.CodeActionTriggerKind.Invoke && !token?.isCancellationRequested &&
+        (extractRequested || inlineRequested || rewriteRequested) && currentSourceFor &&
+        activeModuleSourceEditor() === editor && !document.isClosed) {
+      const version = document.version;
+      const selection = editor.selection;
+      const selections = editor.selections;
+      const exact = currentSourceFor(document);
+      const isCurrent = () => !token?.isCancellationRequested && !document.isClosed && document.version === version &&
+        activeModuleSourceEditor() === editor && sameSelection(editor.selection, selection) &&
+        editor.selections.length === selections.length && editor.selections.every((value, i) => sameSelection(value, selections[i]!));
+      if (exact && isCurrent()) {
+        if (extractRequested) {
+          const { targets } = projectExtractModuleSourceTargets(editor, exact);
+          if (canExtractModuleSourceTargets({ ...exact, statementIds: targets })) actions.push(actionFor(
+            titleFor("extract", displayLanguageFor()), vscode.CodeActionKind.RefactorExtract, VSCODE_EXTRACT_MODULE_COMMAND_ID
+          ));
+        }
+        if (inlineRequested) {
+          const { targets } = projectInlineModuleSourceTargets(editor, exact);
+          if (canInlineModuleSourceTargets({ ...exact, targets })) actions.push(actionFor(
+            titleFor("inline", displayLanguageFor()), vscode.CodeActionKind.RefactorInline, VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID
+          ));
+        }
+        moveInsertAt = actions.length;
+        if (rewriteRequested) {
+          const position = normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.active));
+          if (canRetargetGeometryReferenceAtSource({
+            source: exact.source,
+            semantic: { sourceRevision: exact.source.sourceRevision, compiled: exact.compiled }
+          }, position)) actions.push(actionFor(
+            titleFor("replace", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID
+          ));
+          if (canConvertCoordinateAtSource(exact.compiled, exact.source, position)) actions.push(
+            actionFor(titleFor("xy", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID),
+            actionFor(titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID)
+          );
+        }
+        if (!isCurrent()) actions.length = 0;
       }
     }
 
-    if (requested(vscode.CodeActionKind.RefactorRewrite)) {
-      // Listing owns only the active Source guard. The command resolves the
-      // caret and proves the exact-current edit after selection.
-      actions.push(
-        actionFor(
-          titleFor("replace", displayLanguageFor()),
-          vscode.CodeActionKind.RefactorRewrite,
-          VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID
-        ),
-        actionFor(
-          titleFor("xy", displayLanguageFor()),
-          vscode.CodeActionKind.RefactorRewrite,
-          VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
-        ),
-        actionFor(
-          titleFor("angle-distance", displayLanguageFor()),
-          vscode.CodeActionKind.RefactorRewrite,
-          VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
-        )
-      );
+    if (moveKind && requested(moveKind) && activeModuleSourceEditor() === editor) {
+      actions.splice(moveInsertAt, 0, actionFor(
+        moveElementToGroupTitle(displayLanguageFor()),
+        moveKind,
+        VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID
+      ));
     }
 
     if (requested(vscode.CodeActionKind.RefactorRewrite) && context.triggerKind === vscode.CodeActionTriggerKind.Invoke &&
         editor.selections.length === 1) {
       const ticket = conversionTicketFor(editor);
       for (const direction of ["to-const", "to-drawable"] as const) {
-        const title = geometryConstConversionTitle(direction, displayLanguageFor());
-        const action = new vscode.CodeAction(title, vscode.CodeActionKind.RefactorRewrite);
-        action.command = { title, command: geometryConstConversionCommands[direction], arguments: [ticket] };
-        actions.push(action);
+        actions.push(actionFor(
+          geometryConstConversionTitle(direction, displayLanguageFor()),
+          vscode.CodeActionKind.RefactorRewrite,
+          geometryConstConversionCommands[direction],
+          [ticket]
+        ));
       }
     }
 
@@ -162,10 +201,12 @@ export const createNuiRefactorCodeActionProvider = ({
         kindRequestedBy(vscode.CodeActionKind.RefactorRewrite, context.only) &&
         context.triggerKind === vscode.CodeActionTriggerKind.Invoke) {
       for (const { direction, ticket } of referenceSpellingFor(editor)) {
-        const title = referenceSpellingTitle(direction, displayLanguageFor());
-        const action = new vscode.CodeAction(title, vscode.CodeActionKind.RefactorRewrite);
-        action.command = { title, command: referenceSpellingCommandId[direction], arguments: [ticket] };
-        actions.push(action);
+        actions.push(actionFor(
+          referenceSpellingTitle(direction, displayLanguageFor()),
+          vscode.CodeActionKind.RefactorRewrite,
+          referenceSpellingCommandId[direction],
+          [ticket]
+        ));
       }
     }
     return actions;

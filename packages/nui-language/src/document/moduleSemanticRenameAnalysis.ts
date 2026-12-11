@@ -1,9 +1,9 @@
-import { readableRecordFields } from "../dsl/recordSemanticAnalysis";
+import { documentRecordTypeIdentity, readableRecordFields } from "../dsl/recordSemanticAnalysis";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "../dsl/dslSemanticOccurrenceIndex";
 import { parseGeometryArrayDeferredModuleExportId } from "../dsl/geometryArraySemanticAnalysis";
-import { isBareDslIdentifierChar } from "../dsl/dslTokens";
+import { isAuthoredDslIdentifierChar } from "../dsl/dslTokens";
 import {
   createModuleSemanticRangeIndex,
   moduleSemanticDeclarationRange,
@@ -52,7 +52,7 @@ export type RecordRenameAnalysis =
   | RecordRenameAnalysisRejected;
 
 const validIdentifier = (name: string) => {
-  if (!name || ![...name].every(isBareDslIdentifierChar) || !/^[^0-9\s]/.test(name)) return false;
+  if (!name || ![...name].every(isAuthoredDslIdentifierChar) || !/^[^0-9\s]/.test(name)) return false;
   return !new Set(["true", "false", "module", "export", "point", "line", "path", "curve", "arc"]).has(name);
 };
 
@@ -488,7 +488,7 @@ const recordRenameCollision = (
   target: RecordRenameTarget,
   newName: string,
   occurrenceIndex: ReturnType<typeof createDslSemanticOccurrenceIndex>
-): ModuleRenameCollision | null => {
+): ModuleRenameCollision | "target-not-found" | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const records = namespace?.recordSemanticAnalysis;
   if (!namespace || !records) return { conflictingName: newName };
@@ -502,13 +502,34 @@ const recordRenameCollision = (
     );
     return { conflictingName: conflict.name, ...(range ? { conflictingRange: { from: range.from, to: range.to } } : {}) };
   }
-  const declaration = namespace.allDeclarations.find((candidate) =>
-    candidate.statementId === target.statementId &&
-    (target.kind === "recordType" ? candidate.kind === "recordDefinition" : candidate.kind === "recordValue")
+  let lexicalId = target.statementId;
+  let recordStatementIndex: number | undefined;
+  if (target.kind === "recordType") {
+    const definition = records.definitionsByStatementId.get(target.statementId);
+    if (!definition || records.definitionsByStatementIndex.get(definition.statementIndex) !== definition) {
+      return "target-not-found";
+    }
+    const statement = compiled.statements[definition.statementIndex];
+    const rawId = compiled.statementMap?.statementIdByStatementIndex?.get(definition.statementIndex);
+    const documentId = compiled.moduleRuntimeContext?.rootDocumentId;
+    if (statement?.kind !== "recordDefinition" || rawId === undefined ||
+        definition.statementId !== (documentId ? documentRecordTypeIdentity(documentId, rawId) : rawId)) {
+      return "target-not-found";
+    }
+    lexicalId = rawId;
+    recordStatementIndex = definition.statementIndex;
+  }
+  const declarations = namespace.allDeclarations.filter((candidate) =>
+    candidate.statementId === lexicalId &&
+    (target.kind === "recordType"
+      ? candidate.kind === "recordDefinition" && candidate.statementIndex === recordStatementIndex
+      : candidate.kind === "recordValue")
   );
+  const declaration = declarations[0];
+  if (target.kind === "recordType" && declarations.length !== 1) return "target-not-found";
   if (!declaration) return { conflictingName: newName };
   const conflict = (namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
-    .find((candidate) => candidate.statementId !== target.statementId);
+    .find((candidate) => candidate.statementId !== lexicalId);
   if (!conflict) return null;
   const range = conflict.nameSpan
     ? occurrenceIndex.occurrences.find((occurrence) => occurrence.kind === "declaration" && occurrence.from >= 0 && occurrence.to > occurrence.from &&
@@ -542,6 +563,7 @@ export const analyzeRecordSemanticRename = (
   if (!oldName || !validIdentifier(oldName)) return { verdict: "rejected", reason: "span-mismatch" };
   if (newName === oldName) return { verdict: "ok", target, oldName, newName, entries: [] };
   const collision = recordRenameCollision(compiled, target, newName, occurrenceIndex);
+  if (collision === "target-not-found") return { verdict: "rejected", reason: "target-not-found" };
   if (collision) return { verdict: "rejected", reason: "same-scope-collision", detail: collision.conflictingName, ...(collision.conflictingRange ? { conflictingRange: collision.conflictingRange } : {}) };
 
   const moduleIndex = createModuleSemanticRangeIndex(compiled);

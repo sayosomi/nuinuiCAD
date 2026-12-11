@@ -8,11 +8,15 @@ import { webviewPresentationFor } from "../../vscode-extension/src/webviewPresen
 import { webviewCanvasPresentationFor } from "../vscode/webviewCanvasPresentation";
 import { CommandLineBar } from "./CommandLineBar";
 
-const conversionSession = () => {
+const conversionSession = (multiple = false) => {
   const source = [
     "nui 1",
     "point Base = coordinate(x: 0, y: 0)",
-    "point Target = coordinate(x: 10, y: 5)"
+    "point Target = coordinate(x: 10, y: 5)",
+    ...(multiple ? [
+      "point BaseAlt = coordinate(x: 2, y: 1)",
+      "point Target2 = coordinate(x: 20, y: 5)"
+    ] : [])
   ].join("\n");
   const compiled = compileFreshCanonicalText(source);
   if (compiled.status === "fatal") throw new Error("expected a valid document");
@@ -20,14 +24,15 @@ const conversionSession = () => {
     compiledDocument: compiled.doc,
     evaluationLimitIndex: undefined
   }));
-  const targetId = compiled.doc.document.elements.find((element) => element.name === "Target")!.id;
+  const targetNames = multiple ? ["Target", "Target2"] : ["Target"];
+  const targetIds = targetNames.map(name => compiled.doc.document.elements.find(element => element.name === name)!.id);
   const started = startCoordinatePointConversionSession({
     requestId: 9,
     documentUri: "file:///tmp/pattern.nui",
     documentVersion: 3,
     mode: "xy",
     origin: "canvas",
-    targetIds: [targetId],
+    targetIds,
     snapshot: { document: compiled, evaluation }
   });
   if (started.status !== "started") throw new Error("expected a conversion session");
@@ -86,6 +91,35 @@ describe("CommandLineBar coordinate point conversion", () => {
 
     expect(callbacks.onStartPick).toHaveBeenCalledTimes(1);
     expect(callbacks.onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("#2212 keeps the conversion form, multiple-target status, errors and keyboard base selection", () => {
+    const session = conversionSession(true);
+    const callbacks = { onQuery: vi.fn(), onSelectBase: vi.fn(), onStartPick: vi.fn(), onConfirm: vi.fn(), onCancel: vi.fn() };
+    render(<CommandLineBar coordinatePointConversion={{
+      session: { ...session, query: "Ba", error: { code: "target-not-found", message: "The base changed." } },
+      ...callbacks
+    }} />);
+
+    const form = screen.getByRole("form", { name: "Convert Point to XY Offset" });
+    expect(form).toHaveClass("command-line-bar");
+    expect(form).toHaveAttribute("data-coordinate-point-conversion-bar", "true");
+    expect(screen.getByText("2 targets · choose one shared base point")).toHaveAttribute("aria-live", "polite");
+    expect(screen.getByRole("alert")).toHaveTextContent("The base changed.");
+
+    const main = screen.getByText("Base", { exact: true }).closest('[role="option"]')!;
+    const alternate = screen.getByText("BaseAlt", { exact: true }).closest('[role="option"]')!;
+    const input = screen.getByRole("textbox", { name: "Coordinate conversion base reference" });
+    expect(main).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(alternate).toHaveAttribute("aria-selected", "true");
+    fireEvent.submit(form);
+    const alternateKey = session.baseCandidates.find(candidate => candidate.point.name === "BaseAlt")?.key;
+    expect(alternateKey).toBeDefined();
+    expect(callbacks.onSelectBase).toHaveBeenCalledExactlyOnceWith(alternateKey);
+    expect(callbacks.onConfirm).toHaveBeenCalledOnce();
+    fireEvent.change(input, { target: { value: "BaseAlt" } });
+    expect(callbacks.onQuery).toHaveBeenCalledWith("BaseAlt");
   });
 
   it.each([

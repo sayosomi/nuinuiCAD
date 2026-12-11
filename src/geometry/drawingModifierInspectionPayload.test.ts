@@ -144,3 +144,27 @@ describe("Drawing Modifier inspection evaluation payload", () => {
     })).toThrow(DrawingModifierInspectionDecodeError);
   });
 });
+
+it("decodes exactly one example Style owner with its required definition identity", () => {
+  const template = evaluationResultToPayload(evaluateElements([groupElement()], {
+    drawingModifiers: [{ name: "detail", widthPx: 2 }],
+  }));
+  const owner = { ownerExampleSourceIdentity: "source-example:0:5:trial", modifierName: "detail",
+    modifierSourceIdentity: "source-style:0:6:detail" };
+  const withWinner = (winner: unknown) => {
+    const payload = structuredClone(template);
+    const resolution = payload.effectiveDrawingModifierResolutions![0]!.resolution;
+    Object.assign(resolution.widthPx, { winner });
+    return payload;
+  };
+  expect(evaluationPayloadToResult(withWinner(owner)).effectiveDrawingModifierResolutions?.get("group")?.widthPx.winner).toEqual(owner);
+  for (const winner of [
+    { ...owner, ownerElementId: "group" },
+    { ...owner, ownerExampleSourceIdentity: "" },
+    { ...owner, modifierSourceIdentity: "" },
+    { ownerExampleSourceIdentity: owner.ownerExampleSourceIdentity, modifierName: "detail" },
+    { modifierName: "detail", modifierSourceIdentity: owner.modifierSourceIdentity }
+  ]) {
+    expect(() => evaluationPayloadToResult(withWinner(winner))).toThrow(DrawingModifierInspectionDecodeError);
+  }
+});

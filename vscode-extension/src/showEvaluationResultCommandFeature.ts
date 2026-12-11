@@ -17,7 +17,7 @@ import {
 import { pointEvaluationResultRows } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
-import { createNuiRuntimeEvaluationService, type NuiRuntimeEvaluationServiceDependencies,
+import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
   type NuiRuntimeEvaluationSnapshot } from "./runtimeEvaluationService";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
 import type { VscodeGraphScalarEvaluationAuthority } from "./multiDocumentHost";
@@ -110,6 +110,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
   let closeActive: (() => void) | undefined;
   let flight: {
     captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
+    selectedModuleInstanceIds?: readonly string[];
     waiter: () => boolean; joinable: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
   } | undefined;
   let graphBoundary: Promise<void> | undefined;
@@ -150,7 +151,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
 
   const start = (
     captured: Capture, selector: ScalarInspectionSelector | undefined,
-    allowRustFallback: boolean, waiter: () => boolean
+    allowRustFallback: boolean, waiter: () => boolean, selectedModuleInstanceIds?: readonly string[]
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -180,7 +181,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
         session: captured.session,
         ...(graph ? { graphAuthority: graph } : {}),
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
-        ...(selector ? { inspectionSelector: selector } : {})
+        ...(selector ? { inspectionSelector: selector } : {}),
+        ...(selectedModuleInstanceIds ? { selectedModuleInstanceIds } : {})
       });
       if (graph && (!evaluated || !await verify())) {
         active.joinable = false;
@@ -195,7 +197,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       service.dispose();
       if (flight?.result === result) flight = undefined;
     });
-    const active = { captured, selector, allowRustFallback, waiter, joinable: true, result };
+    const active = { captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds };
     flight = active;
     return active;
   };
@@ -307,9 +309,11 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (!target) return setReason(text.unsupported);
     const allowRustFallback = !graph && target.kind !== "point";
     const selector = target.kind === "point" ? undefined : target.value.selector;
+    const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
-      flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector))) {
+      flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector) ||
+      !sameSelectedModuleInstances(flight.selectedModuleInstanceIds, selectedModuleInstanceIds))) {
       await flight.result;
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     }
@@ -318,7 +322,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     }
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
-    const active = flight ?? start(proof, selector, allowRustFallback, selectionIsCurrent);
+    const active = flight ?? start(proof, selector, allowRustFallback, selectionIsCurrent, selectedModuleInstanceIds);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();

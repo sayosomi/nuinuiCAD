@@ -3,7 +3,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { queryDslEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
 import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor,
@@ -572,6 +572,86 @@ it("#2187 strict point requests use the reference evaluator when Rust is ineligi
     expect(point).toMatchObject({ kind: "point", x: 1, y: 2 });
     expect(await service.evaluateCurrent(strict)).toBe(result);
     expect(rust).not.toHaveBeenCalled();
+  } finally {
+    service.dispose();
+  }
+});
+
+it("#2171 does not share an explicit inspection across different selected Module terminal identities", async () => {
+  const source = [
+    "nui 1", "module Sample(value: number) {", "  export const answer: number = value", "}",
+    "instance A = Sample(value: 10)", "instance B = Sample(value: 20)"
+  ].join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const choose = (line: number) => queryDslEvaluationResult(compiled, {
+    line, character: source.split("\n")[line]!.lastIndexOf(line === 4 ? "10" : "20")
+  })!;
+  const a = choose(4);
+  const b = choose(5);
+  expect(a.selectedModuleInstanceIds).not.toEqual(b.selectedModuleInstanceIds);
+  const current = requestFor({ source, session, sourceRevision: session.getSourceRevision() });
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  const payload = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, {
+    ...options, inspectionSelector: a.selector
+  }));
+  expect(payload.inspectionResult?.status).toBe("ok");
+  // Only A's terminal record is present in this response.
+  const result = { ...payload, instanceBaseGeometry: payload.instanceBaseGeometry?.filter(
+    entry => entry.instanceId === a.selectedModuleInstanceIds?.[0])
+  };
+  const gate = deferred<EvaluationPayload>();
+  const requestRust = vi.fn(() => gate.promise);
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: requestRust }) } as never,
+    isDocumentCurrent: () => true
+  });
+  const start = (selectedModuleInstanceIds: readonly string[] | undefined) => service.evaluateCurrent({
+    ...current, inspectionSelector: a.selector, selectedModuleInstanceIds
+  });
+  const first = start(a.selectedModuleInstanceIds);
+  const same = start(a.selectedModuleInstanceIds);
+  const different = start(b.selectedModuleInstanceIds);
+  expect(requestRust).toHaveBeenCalledTimes(2);
+  gate.resolve(result);
+  expect(await first).toBeDefined();
+  expect(await same).toBe(await first);
+  expect(await different).toBeUndefined();
+  expect(await start(a.selectedModuleInstanceIds)).toBe(await first);
+  expect(requestRust).toHaveBeenCalledTimes(2);
+  service.dispose();
+});
+
+it("#2172 requires the entire ordered canonical receipt prefix before dispatch", async () => {
+  const source = [
+    "nui 1", "module M(value: number) {", "  const Local: number = value + 1", "}",
+    "module Outer() {", "  instance Inner = M(value: 10)", "}", "instance Only = Outer()"
+  ].join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const target = queryDslEvaluationResult(compiled, { line: 2, character: 9 });
+  expect(target?.selectedModuleInstanceIds).toHaveLength(2);
+  const [outer, inner] = target!.selectedModuleInstanceIds! as readonly [string, string];
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+  const result = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, {
+    ...options, inspectionSelector: target!.selector
+  }));
+  const requestRust = vi.fn().mockResolvedValue(result);
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: requestRust }) } as never,
+    isDocumentCurrent: () => true
+  });
+  const current = requestFor({ source, session, sourceRevision: session.getSourceRevision() });
+  const start = (selected: readonly string[]) => service.evaluateCurrent({
+    ...current, inspectionSelector: target!.selector, selectedModuleInstanceIds: selected
+  });
+  try {
+    for (const invalid of [[inner], [inner, outer], [outer, outer], [outer, "unknown"]]) {
+      expect(await start(invalid)).toBeUndefined();
+    }
+    expect(requestRust).not.toHaveBeenCalled();
+    expect(await start([outer, inner])).toBeDefined();
+    expect(requestRust).toHaveBeenCalledTimes(1);
   } finally {
     service.dispose();
   }

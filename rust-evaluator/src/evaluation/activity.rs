@@ -32,7 +32,10 @@ impl Default for EffectiveElementActivity {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DrawingModifierPropertyWinner {
-    owner_element_id: ElementId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_element_id: Option<ElementId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_example_source_identity: Option<String>,
     modifier_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     modifier_source_identity: Option<String>,
@@ -171,7 +174,8 @@ fn winner_for(
     contribution: &DrawingModifierContribution<'_>,
 ) -> DrawingModifierPropertyWinner {
     DrawingModifierPropertyWinner {
-        owner_element_id: owner_element_id.to_owned(),
+        owner_element_id: Some(owner_element_id.to_owned()),
+        owner_example_source_identity: None,
         modifier_name: contribution.name.to_owned(),
         modifier_source_identity: contribution.source_identity.map(str::to_owned),
     }
@@ -194,20 +198,73 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
         let Some(id) = element_id(element) else {
             continue;
         };
-        let mut has_modifier = false;
+        let example_style = element.get("exampleDrawingStyle").and_then(|example| {
+            let source_identity = example.get("sourceIdentity")?.as_str()?;
+            let bindings = example.get("modifierSourceIdentities")?.as_array()?;
+            (!source_identity.is_empty()).then_some((source_identity, bindings))
+        });
+        let mut has_modifier = example_style.is_some();
         let mut style_visible = true;
         let mut visible_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut width = Value::from(1.0);
         let mut width_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut style = Value::from("solid");
         let mut style_winner: Option<DrawingModifierPropertyWinner> = None;
-        let mut color = serde_json::json!({ "kind": "themeRole", "role": "foreground" });
+        let mut color = serde_json::json!({
+            "kind": "themeRole",
+            "role": if example_style.is_some() { "muted" } else { "foreground" }
+        });
         let mut color_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut fill = Value::Null;
         let mut fill_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut fill_opacity = Value::from(1.0);
         let mut fill_opacity_winner: Option<DrawingModifierPropertyWinner> = None;
 
+        let mut apply = |contribution: &DrawingModifierContribution<'_>,
+                         winner: DrawingModifierPropertyWinner| {
+            has_modifier = true;
+            if let Some(property) = contribution.visible.as_ref() {
+                if let Some(value) = property.value.as_bool() {
+                    style_visible = value;
+                    visible_winner = Some(winner.clone());
+                }
+            }
+            if let Some(property) = contribution.width_px.as_ref() {
+                width = property.value.clone();
+                width_winner = Some(winner.clone());
+            }
+            if let Some(property) = contribution.line_type.as_ref() {
+                style = property.value.clone();
+                style_winner = Some(winner.clone());
+            }
+            if let Some(property) = contribution.color.as_ref() {
+                color = property.value.clone();
+                color_winner = Some(winner.clone());
+            }
+            if let Some(property) = contribution.fill.as_ref() {
+                fill = property.value.clone();
+                fill_winner = Some(winner.clone());
+            }
+            if let Some(property) = contribution.fill_opacity.as_ref() {
+                fill_opacity = property.value.clone();
+                fill_opacity_winner = Some(winner.clone());
+            }
+        };
+        if let Some((source_identity, bindings)) = example_style {
+            for identity in bindings.iter().filter_map(Value::as_str) {
+                if let Some(contribution) = modifier_contributions.get(&(true, identity)) {
+                    apply(
+                        contribution,
+                        DrawingModifierPropertyWinner {
+                            owner_element_id: None,
+                            owner_example_source_identity: Some(source_identity.to_owned()),
+                            modifier_name: contribution.name.to_owned(),
+                            modifier_source_identity: Some(identity.to_owned()),
+                        },
+                    );
+                }
+            }
+        }
         for owner_index in modifier_owner_indices(index, elements, &by_id) {
             let owner = &elements[owner_index];
             let Some(owner_id) = element_id(owner) else {
@@ -226,33 +283,7 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
                 let Some(contribution) = modifier_contributions.get(&(uses_identity, key)) else {
                     continue;
                 };
-                has_modifier = true;
-                if let Some(property) = contribution.visible.as_ref() {
-                    if let Some(value) = property.value.as_bool() {
-                        style_visible = value;
-                        visible_winner = Some(winner_for(&owner_id, contribution));
-                    }
-                }
-                if let Some(property) = contribution.width_px.as_ref() {
-                    width = property.value.clone();
-                    width_winner = Some(winner_for(&owner_id, contribution));
-                }
-                if let Some(property) = contribution.line_type.as_ref() {
-                    style = property.value.clone();
-                    style_winner = Some(winner_for(&owner_id, contribution));
-                }
-                if let Some(property) = contribution.color.as_ref() {
-                    color = property.value.clone();
-                    color_winner = Some(winner_for(&owner_id, contribution));
-                }
-                if let Some(property) = contribution.fill.as_ref() {
-                    fill = property.value.clone();
-                    fill_winner = Some(winner_for(&owner_id, contribution));
-                }
-                if let Some(property) = contribution.fill_opacity.as_ref() {
-                    fill_opacity = property.value.clone();
-                    fill_opacity_winner = Some(winner_for(&owner_id, contribution));
-                }
+                apply(contribution, winner_for(&owner_id, contribution));
             }
         }
 
@@ -274,7 +305,7 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
                 activity: ElementActivity::Hidden,
                 hidden_by_element_id: visible_winner
                     .as_ref()
-                    .map(|winner| winner.owner_element_id.clone()),
+                    .and_then(|winner| winner.owner_element_id.clone()),
                 disabled_by_element_id: None,
             }
         };

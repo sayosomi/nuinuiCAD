@@ -6,6 +6,7 @@ import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/drawingModifierInspection";
 import { isFillEligibleClosedPath } from "../src/geometry/linePaths";
 import {
+  createRustStdioParityClient,
   evaluateWithRustFixture,
   fixtureFromSource,
   isRustEligibleFixture,
@@ -234,4 +235,87 @@ describe.skipIf(!runRustParity)("Drawing Modifier inspection Rust parity", () =>
     expect(tsResult.effectiveDrawingModifierResolutions?.get(zeroNoFill.id)?.fill.value).toEqual({ kind: "none" });
     expect(tsResult.effectiveDrawingModifierResolutions?.get(positive.id)?.fillOpacity.value).toBe(0.5);
   }, 30000);
+});
+
+describe.skipIf(!runRustParity)("example Style", () => {
+  it.each([false, true])("example Style affects direct authored geometry only (selector=%s)", async header => {
+    const source = [
+      "nui 1",
+      ...(header ? ["style Guide {", "  color: muted,", "  width: 0.8px,", "}"] : []),
+      "style Emphasis {", "  color: accent,", "  width: 2px,", "  visible: true,", "}",
+      "style Hide {", "  visible: false,", "}",
+      "module Panel() {", "  export line Outline = segment(start: (0, 10), end: (30, 10))", "}",
+      "line RootLine = segment(start: (0, 15), end: (30, 15))",
+      header ? "example [Guide] {" : "example {",
+      "  line Base = segment(start: (0, 0), end: (30, 0))",
+      "  line Mark[Emphasis] = segment(start: (0, 5), end: (30, 5))",
+      "  line Hidden[Hide] = segment(start: (0, 6), end: (30, 6))",
+      "  extract Sections(source: Base, parts: [Part: start..end])",
+      "  group Holder {",
+      "    instance Sample = Panel()",
+      "    line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 20), baseLines: [Base, Sample::Outline])",
+      "    line Overridden[Emphasis] = mirrorCopy(axis1: (0, 0), axis2: (0, 20), baseLines: [Sample::Outline])",
+      "    for i in range(min: 0, max: 1, step: 1) {",
+      "      point Dot = coordinate(x: i, y: 9)",
+      "    }", "  }", "}"
+    ].join("\n");
+    const fixture = fixtureFromSource(source);
+    const doc = fixture.compiled!.doc;
+    expect(doc.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const named = (name: string) => fixture.elements.find(element => element.name === name)!;
+    const guide = doc.document.modifiers?.find(style => style.name === "Guide")?.sourceIdentity;
+    const emphasis = doc.document.modifiers?.find(style => style.name === "Emphasis")?.sourceIdentity;
+    const openerIndex = doc.statements.findIndex(statement => statement.kind === "example");
+    const opener = doc.statementMap.statementIdByStatementIndex!.get(openerIndex)!;
+    const identity = `source-example:0:${opener.length}:${opener}`;
+    expect(named("Base").exampleDrawingStyle).toEqual({
+      sourceIdentity: identity, modifierSourceIdentities: header ? [guide] : []
+    });
+    for (const name of ["Outline", "Sample", "RootLine"]) {
+      expect(named(name).exampleDrawingStyle).toBeUndefined();
+    }
+    const options = optionsFor(fixture), rust = createRustStdioParityClient(repoRoot);
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluate(fixture.elements, options)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.errors).toEqual([]);
+        const stroke = (id: string) => result.effectiveDrawingModifierStrokes?.get(id);
+        for (const name of ["Outline", "RootLine"]) {
+          expect(result.computedGeometry.get(named(name).id)?.kind).toBe("line");
+          expect(stroke(named(name).id)).toBeUndefined();
+        }
+        const base = named("Base").id, mark = named("Mark").id;
+        const builtIn = { color: { kind: "themeRole", role: "muted" }, widthPx: header ? 0.8 : 1, style: "solid" };
+        expect(stroke(base)).toMatchObject(builtIn);
+        expect(stroke(mark)).toMatchObject({ color: { kind: "themeRole", role: "accent" }, widthPx: 2 });
+        expect(stroke(named("Part").id)).toMatchObject(builtIn);
+        expect(result.computedGeometry.get(named("Part").id)).toMatchObject({ kind: "joinedPath", length: 30 });
+        expect(result.effectiveVisibleElementIds?.has(named("Hidden").id)).toBe(false);
+        expect(result.effectiveEnabledElementIds?.has(named("Hidden").id)).toBe(true);
+        expect(result.computedGeometry.get(named("Hidden").id)?.kind).toBe("line");
+        const reflected = result.mirrorCopyPreviews?.get(named("Reflected").id)?.groups;
+        expect(reflected?.map(group => [group.sourceElementId, group.stroke])).toEqual([
+          [base, builtIn],
+          [named("Outline").id, { color: { kind: "themeRole", role: "foreground" }, widthPx: 1, style: "solid" }]
+        ]);
+        expect(result.mirrorCopyPreviews?.get(named("Overridden").id)?.groups[0]?.stroke)
+          .toEqual({ color: { kind: "themeRole", role: "accent" }, widthPx: 2, style: "solid" });
+        const resolutions = effectiveDrawingModifierResolutionsFromResult(result);
+        const exampleWinner = header ? { ownerExampleSourceIdentity: identity,
+          modifierName: "Guide", modifierSourceIdentity: guide } : null;
+        expect(resolutions.get(base)?.color.winner).toEqual(exampleWinner);
+        expect(resolutions.get(mark)?.widthPx.winner).toEqual({
+          ownerElementId: mark, modifierName: "Emphasis", modifierSourceIdentity: emphasis
+        });
+        const generated = result.forGroupGeneratedRows!.filter(row => row.templateElementId === named("Dot").id);
+        expect(generated).toHaveLength(2);
+        for (const row of generated) {
+          expect(stroke(row.generatedElementId)).toMatchObject(builtIn);
+          expect(resolutions.get(row.generatedElementId)?.color.winner).toEqual(exampleWinner);
+        }
+      }
+    } finally { await rust.dispose(); }
+  }, 120000);
 });

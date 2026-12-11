@@ -1,3 +1,4 @@
+import { registerVscodeMoveElementToGroupCommandFeature } from "./moveElementToGroupCommandFeature";
 import { NativeCanvasReleaseHostTimeline } from "../../src/performance/nativeCanvasReleaseHostTimeline";
 import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
@@ -5456,10 +5457,29 @@ export const activate = (
       };
     }
   });
+  const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    languageAnalysisSessionFor,
+    displayLanguageFor: extensionDisplayLanguage
+  });
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: activeNuiTextEditorForCommand,
+      currentSourceFor: document => {
+        const version = document.version;
+        const captured = openDocumentAnalysis.peekWithSource(document);
+        if (!captured || document.isClosed || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
+        const { rawSource, session } = captured;
+        if (rawSource !== session.getSource()) return null;
+        const source = { normalizedSource: normalizedSourceFor(rawSource), sourceRevision: session.getSourceRevision() };
+        const snapshot = currentCompiledSemanticSnapshotFor(session);
+        const compiled = snapshot?.compiled;
+        if (!compiled || snapshot.sourceText !== source.normalizedSource || snapshot.sourceRevision !== source.sourceRevision ||
+            compiled.spans.sourceMap.source !== source.normalizedSource || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
+            compiled.statementMap?.sourceRevision !== source.sourceRevision) return null;
+        return { rawSource, source, compiled };
+      },
       referenceSpellingFor: referenceSpellingFeature.availableFor,
       displayLanguageFor: extensionDisplayLanguage
     }),
@@ -5997,6 +6017,7 @@ export const activate = (
     geometryReferenceRetargetFeature,
     referenceSpellingFeature,
     geometryConstConversionFeature,
+    moveElementToGroupFeature,
     refactorCodeActionProvider,
     sourceValueStepFeature,
     showEvaluationResultFeature,

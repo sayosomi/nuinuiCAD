@@ -158,8 +158,12 @@ const drawingModifierColor = (stroke: DrawingModifierStroke, canvasTheme: Canvas
     ? stroke.color.hex
     : canvasThemeColorForRole(canvasTheme, stroke.color.role);
 
-const drawingModifierDash = (style: DrawingModifierStroke["style"]) =>
-  style === "solid" ? [] : style === "dashed" ? [6, 4] : [1, 3];
+const drawingModifierDash = (style: DrawingModifierStroke["style"], effectiveLineWidth: number) => {
+  if (style === "solid") return [];
+  if (style === "dashed") return [6, 4];
+  // The two round caps occupy one stroke width of each CSS-pixel gap.
+  return [1, Math.max(3, effectiveLineWidth + 1)];
+};
 
 const lineWidthForGeometry = ({
   isSelected,
@@ -241,7 +245,7 @@ const applyGeometryStroke = ({
   ctx.lineWidth = lineWidth;
   // Every geometry establishes its own dash state. Interaction emphasis may
   // change color/width, but never replaces the document's explicit dash style.
-  ctx.setLineDash(modifierStroke ? drawingModifierDash(modifierStroke.style) : []);
+  ctx.setLineDash(modifierStroke ? drawingModifierDash(modifierStroke.style, lineWidth) : []);
   return lineWidth > 0;
 };
 
@@ -582,7 +586,7 @@ export const renderCanvasGeometry = ({
       ? Math.max(pointStroke.widthPx, legacyPointWidth)
       : pointStroke?.widthPx ?? legacyPointWidth;
     ctx.lineWidth = pointLineWidth;
-    ctx.setLineDash(pointStroke ? drawingModifierDash(pointStroke.style) : []);
+    ctx.setLineDash(pointStroke ? drawingModifierDash(pointStroke.style, pointLineWidth) : []);
     ctx.fill();
     if (pointLineWidth > 0) ctx.stroke();
   }};

@@ -1,13 +1,9 @@
 import { create } from "zustand";
 import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
-import type { CommandRibbonSettings } from "../commandRibbons/commandRibbonSettings";
 import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
-import type { ShortcutSettings } from "../keyboard/shortcutTypes";
 import type { ParameterKey } from "@nuinuicad/nui-language";
 import { useCadDocumentStore } from "./cadDocumentStore";
 import { sourceEditSession } from "../editor/sourceEditSession";
-import type { CommandLineSession } from "../commands/commandLineSession";
-import type { SourceCreationInsertion } from "../commands/sourceCreationInsertion";
 import type {
   CadElement,
   ElementId,
@@ -16,7 +12,6 @@ import type {
 import { isGroupExpanded } from "@nuinuicad/nui-language";
 import type { FoldTarget, GroupFoldById, GroupFoldState } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
-import type { ModuleSemanticTarget } from "@nuinuicad/nui-language";
 import {
   matchingPickModeSessionForTargets,
   type PickModeSelectionCardinality,
@@ -91,23 +86,6 @@ export type ActivePickCursor = {
 
 export type CanvasViewport = Viewport;
 
-export type ReferenceHelperPosition = {
-  x: number;
-  y: number;
-};
-
-export type PendingImageImport = {
-  sourcePath: string;
-  displayName: string;
-  naturalWidthPx: number;
-  naturalHeightPx: number;
-  detectedDpi: number | null;
-  sourceDpi: number;
-  targetPixelsPerMm: number;
-  sourceInsertion: SourceCreationInsertion | null;
-  error: string | null;
-};
-
 export const DEFAULT_CANVAS_VIEWPORT: CanvasViewport = {
   panX: 0,
   panY: 0,
@@ -116,11 +94,6 @@ export const DEFAULT_CANVAS_VIEWPORT: CanvasViewport = {
 
 export const MIN_CANVAS_ZOOM = 0.1;
 export const MAX_CANVAS_ZOOM = 20;
-export const DEFAULT_REFERENCE_HELPER_POSITION: ReferenceHelperPosition = {
-  x: 24,
-  y: 72
-};
-
 const uniqueElementIds = (ids: ElementId[]) => Array.from(new Set(ids));
 
 const currentDocumentElements = () => useCadDocumentStore.getState().elements;
@@ -378,11 +351,7 @@ export type CadUiState = CadElementSelection & {
   activeLinePickTarget: ActiveLinePickTarget | null;
   activePickModeSession: PickModeSession | null;
   activeMeasurementInsertTarget: ActiveMeasurementInsertTarget | null;
-  commandLineSession: CommandLineSession | null;
   activePickCursor: ActivePickCursor | null;
-  elementSearchQuery: string;
-  elementSearchCursorId: ElementId | null;
-  elementSearchPickableOnly: boolean;
   /** Canonical identity-label visibility flags. */
   showCanvasPointNames: boolean;
   showCanvasGeometryNames: boolean;
@@ -394,25 +363,9 @@ export type CadUiState = CadElementSelection & {
   canvasSelectionEligibleElementIds: CanvasSelectionEligibility | null;
   generatedCanvasSelectionEligibility: GeneratedCanvasSelectionIndex | null;
   canvasReadOnlyElementIds: ReadonlySet<ElementId> | null;
-  showShortcutHelp: boolean;
-  showShortcutSettings: boolean;
-  showCommandRibbonSettings: boolean;
-  renameElementPromptTargetId: ElementId | null;
-  renameTypedBindingPromptTargetId: BindingId | null;
-  renameModuleSemanticPromptTarget: ModuleSemanticTarget | null;
   commandErrorMessage: string | null;
   commandErrorEvent: { id: number; message: string; alreadyReportedByHost: boolean } | null;
-  pendingImageImport: PendingImageImport | null;
-  imageImportError: string | null;
-  shortcutSettings: ShortcutSettings;
-  shortcutSettingsLoading: boolean;
-  shortcutSettingsError: string | null;
-  commandRibbonSettings: CommandRibbonSettings | null;
-  commandRibbonSettingsLoading: boolean;
-  commandRibbonSettingsError: string | null;
-  showCommandPalette: boolean;
   canvasViewport: CanvasViewport;
-  referenceHelperPosition: ReferenceHelperPosition | null;
   setActivePointPickTarget: (activePointPickTarget: ActivePointPickTarget | null) => void;
   setActiveNumericReferencePickTarget: (
     activeNumericReferencePickTarget: ActiveNumericReferencePickTarget | null
@@ -422,18 +375,13 @@ export type CadUiState = CadElementSelection & {
   setActiveMeasurementInsertTarget: (
     activeMeasurementInsertTarget: ActiveMeasurementInsertTarget | null
   ) => void;
-  setCommandLineSession: (commandLineSession: CommandLineSession | null) => void;
   /**
    * Replaces a creation session && all in-store pick state atomically. The 4c
    * command layer must first clear pending Canvas pointer intent && pending
    * Source Editor focus reservations, which live outside this store.
    */
-  startCommandLineSession: (commandLineSession: CommandLineSession) => void;
   setActivePickCursor: (activePickCursor: ActivePickCursor | null) => void;
   clearPickMode: () => void;
-  setElementSearchQuery: (elementSearchQuery: string) => void;
-  setElementSearchCursorId: (elementSearchCursorId: ElementId | null) => void;
-  setElementSearchPickableOnly: (elementSearchPickableOnly: boolean) => void;
   setShowCanvasPointNames: (showCanvasPointNames: boolean) => void;
   setShowCanvasGeometryNames: (showCanvasGeometryNames: boolean) => void;
   setShowCanvasPoints: (showCanvasPoints: boolean) => void;
@@ -448,25 +396,10 @@ export type CadUiState = CadElementSelection & {
     canvasSelectionEligibleElementIds: CanvasSelectionEligibility,
     canvasReadOnlyElementIds?: ReadonlySet<ElementId>
   ) => void;
-  setShowShortcutHelp: (showShortcutHelp: boolean) => void;
-  setShowShortcutSettings: (showShortcutSettings: boolean) => void;
-  setShowCommandRibbonSettings: (showCommandRibbonSettings: boolean) => void;
-  setRenameElementPromptTargetId: (renameElementPromptTargetId: ElementId | null) => void;
-  setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId: BindingId | null) => void;
-  setRenameModuleSemanticPromptTarget: (target: ModuleSemanticTarget | null) => void;
   setCommandErrorMessage: (
     commandErrorMessage: string | null,
     options?: { alreadyReportedByHost?: boolean }
   ) => void;
-  setPendingImageImport: (pendingImageImport: PendingImageImport | null) => void;
-  setImageImportError: (imageImportError: string | null) => void;
-  setShortcutSettings: (shortcutSettings: ShortcutSettings) => void;
-  setShortcutSettingsLoading: (shortcutSettingsLoading: boolean) => void;
-  setShortcutSettingsError: (shortcutSettingsError: string | null) => void;
-  setCommandRibbonSettings: (commandRibbonSettings: CommandRibbonSettings | null) => void;
-  setCommandRibbonSettingsLoading: (commandRibbonSettingsLoading: boolean) => void;
-  setCommandRibbonSettingsError: (commandRibbonSettingsError: string | null) => void;
-  setShowCommandPalette: (showCommandPalette: boolean) => void;
   setCanvasViewport: (canvasViewport: CanvasViewport) => void;
   panCanvasViewport: (dx: number, dy: number) => void;
   zoomCanvasViewportAt: (
@@ -474,7 +407,6 @@ export type CadUiState = CadElementSelection & {
     anchor?: { x: number; y: number; width: number; height: number }
   ) => void;
   resetCanvasViewport: () => void;
-  setReferenceHelperPosition: (referenceHelperPosition: ReferenceHelperPosition) => void;
   /** Updates one presentation branch without changing document semantics. */
   setFoldTargetExpanded: (target: FoldTarget, expanded: boolean) => void;
   /** Batches many targets into a single groupFoldById update (one subscription notification). */
@@ -512,13 +444,8 @@ export const initialCadUiState = (): Omit<
   | "setActiveLinePickTarget"
   | "setActivePickModeSession"
   | "setActiveMeasurementInsertTarget"
-  | "setCommandLineSession"
-  | "startCommandLineSession"
   | "setActivePickCursor"
   | "clearPickMode"
-  | "setElementSearchQuery"
-  | "setElementSearchCursorId"
-  | "setElementSearchPickableOnly"
   | "setShowCanvasPointNames"
   | "setShowCanvasGeometryNames"
   | "setShowCanvasPoints"
@@ -528,27 +455,11 @@ export const initialCadUiState = (): Omit<
   | "invalidateCanvasSelectionEligibility"
   | "setCanvasSelectionEligibility"
   | "setGeneratedCanvasSelectionEligibility"
-  | "setShowShortcutHelp"
-  | "setShowShortcutSettings"
-  | "setShowCommandRibbonSettings"
-  | "setRenameElementPromptTargetId"
-  | "setRenameTypedBindingPromptTargetId"
-  | "setRenameModuleSemanticPromptTarget"
   | "setCommandErrorMessage"
-  | "setPendingImageImport"
-  | "setImageImportError"
-  | "setShortcutSettings"
-  | "setShortcutSettingsLoading"
-  | "setShortcutSettingsError"
-  | "setCommandRibbonSettings"
-  | "setCommandRibbonSettingsLoading"
-  | "setCommandRibbonSettingsError"
-  | "setShowCommandPalette"
   | "setCanvasViewport"
   | "panCanvasViewport"
   | "zoomCanvasViewportAt"
   | "resetCanvasViewport"
-  | "setReferenceHelperPosition"
   | "setFoldTargetExpanded"
   | "setFoldTargetsExpanded"
   | "setGroupFold"
@@ -576,11 +487,7 @@ export const initialCadUiState = (): Omit<
   activeLinePickTarget: null,
   activePickModeSession: null,
   activeMeasurementInsertTarget: null,
-  commandLineSession: null,
   activePickCursor: null,
-  elementSearchQuery: "",
-  elementSearchCursorId: null,
-  elementSearchPickableOnly: false,
   showCanvasPointNames: true,
   showCanvasGeometryNames: false,
   showCanvasPoints: true,
@@ -589,25 +496,9 @@ export const initialCadUiState = (): Omit<
   canvasSelectionEligibleElementIds: null,
   generatedCanvasSelectionEligibility: null,
   canvasReadOnlyElementIds: null,
-  showShortcutHelp: false,
-  showShortcutSettings: false,
-  showCommandRibbonSettings: false,
-  renameElementPromptTargetId: null,
-  renameTypedBindingPromptTargetId: null,
-  renameModuleSemanticPromptTarget: null,
   commandErrorMessage: null,
   commandErrorEvent: null,
-  pendingImageImport: null,
-  imageImportError: null,
-  shortcutSettings: { version: 1, overrides: [] },
-  shortcutSettingsLoading: false,
-  shortcutSettingsError: null,
-  commandRibbonSettings: null,
-  commandRibbonSettingsLoading: false,
-  commandRibbonSettingsError: null,
-  showCommandPalette: false,
   canvasViewport: DEFAULT_CANVAS_VIEWPORT,
-  referenceHelperPosition: null,
 });
 
 const isFinitePositive = (value: number): boolean => Number.isFinite(value) && value > 0;
@@ -615,7 +506,7 @@ const isFinitePositive = (value: number): boolean => Number.isFinite(value) && v
 const normalizeCanvasZoom = (zoom: number): number | null =>
   isFinitePositive(zoom) ? zoom : null;
 
-export const useCadUiStore = create<CadUiState>((set, get) => ({
+export const useCadUiStore = create<CadUiState>((set) => ({
   ...initialCadUiState(),
   setActivePointPickTarget: (activePointPickTarget) =>
     set((state) => ({
@@ -657,46 +548,20 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
     })),
   setActiveMeasurementInsertTarget: (activeMeasurementInsertTarget) =>
     set({ activeMeasurementInsertTarget }),
-  setCommandLineSession: (commandLineSession) => {
-    if (commandLineSession === null && get().commandLineSession) {
-      useCadDocumentStore.getState().clearPreviewDocumentChange();
-    }
-    set({ commandLineSession });
-  },
-  startCommandLineSession: (commandLineSession) => {
-    if (get().commandLineSession) useCadDocumentStore.getState().clearPreviewDocumentChange();
-    set({
-      activePointPickTarget: null,
-      activeNumericReferencePickTarget: null,
-      activeLinePickTarget: null,
-      activePickModeSession: null,
-      activeMeasurementInsertTarget: null,
-      activePickCursor: null,
-      commandLineSession
-    });
-  },
   setActivePickCursor: (activePickCursor) => set({ activePickCursor }),
   // activeMeasurementInsertTarget is deliberately NOT cleared ,here: it is the
   // Source Editor's accumulated measurement-insert state, && selection changes
   // (clearTransientSelectionUi) && rejected commits route through this without
-  // meaning to abandon a measurement in progress. Only an explicit creation-
-  // session replacement (startCommandLineSession above) resets it.
+  // meaning to abandon a measurement in progress.
   clearPickMode: () => {
-    if (get().commandLineSession) useCadDocumentStore.getState().clearPreviewDocumentChange();
     set({
       activePointPickTarget: null,
       activeNumericReferencePickTarget: null,
       activeLinePickTarget: null,
       activePickModeSession: null,
-      activePickCursor: null,
-      commandLineSession: null
+      activePickCursor: null
     });
   },
-  setElementSearchQuery: (elementSearchQuery) =>
-    set({ elementSearchQuery, elementSearchCursorId: null }),
-  setElementSearchCursorId: (elementSearchCursorId) => set({ elementSearchCursorId }),
-  setElementSearchPickableOnly: (elementSearchPickableOnly) =>
-    set({ elementSearchPickableOnly, elementSearchCursorId: null }),
   setShowCanvasPointNames: (showCanvasPointNames) => set({ showCanvasPointNames }),
   setShowCanvasGeometryNames: (showCanvasGeometryNames) => set({ showCanvasGeometryNames }),
   setShowCanvasPoints: (showCanvasPoints) =>
@@ -766,13 +631,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
         })
       };
     }),
-  setShowShortcutHelp: (showShortcutHelp) => set({ showShortcutHelp }),
-  setShowShortcutSettings: (showShortcutSettings) => set({ showShortcutSettings }),
-  setShowCommandRibbonSettings: (showCommandRibbonSettings) =>
-    set({ showCommandRibbonSettings }),
-  setRenameElementPromptTargetId: (renameElementPromptTargetId) => set({ renameElementPromptTargetId }),
-  setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId) => set({ renameTypedBindingPromptTargetId }),
-  setRenameModuleSemanticPromptTarget: (renameModuleSemanticPromptTarget) => set({ renameModuleSemanticPromptTarget }),
   setCommandErrorMessage: (commandErrorMessage, options) => set({
     commandErrorMessage,
     commandErrorEvent: commandErrorMessage === null
@@ -783,17 +641,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
           alreadyReportedByHost: options?.alreadyReportedByHost === true
         }
   }),
-  setPendingImageImport: (pendingImageImport) => set({ pendingImageImport }),
-  setImageImportError: (imageImportError) => set({ imageImportError }),
-  setShortcutSettings: (shortcutSettings) => set({ shortcutSettings }),
-  setShortcutSettingsLoading: (shortcutSettingsLoading) => set({ shortcutSettingsLoading }),
-  setShortcutSettingsError: (shortcutSettingsError) => set({ shortcutSettingsError }),
-  setCommandRibbonSettings: (commandRibbonSettings) => set({ commandRibbonSettings }),
-  setCommandRibbonSettingsLoading: (commandRibbonSettingsLoading) =>
-    set({ commandRibbonSettingsLoading }),
-  setCommandRibbonSettingsError: (commandRibbonSettingsError) =>
-    set({ commandRibbonSettingsError }),
-  setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
   setCanvasViewport: (canvasViewport) =>
     set(() => {
       if (!isFinitePositive(canvasViewport.zoom) || !Number.isFinite(canvasViewport.panX) || !Number.isFinite(canvasViewport.panY)) {
@@ -811,13 +658,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
       return canvasViewport === state.canvasViewport ? {} : { canvasViewport };
     }),
   resetCanvasViewport: () => set({ canvasViewport: DEFAULT_CANVAS_VIEWPORT }),
-  setReferenceHelperPosition: (referenceHelperPosition) =>
-    set({
-      referenceHelperPosition: {
-        x: Math.round(referenceHelperPosition.x),
-        y: Math.round(referenceHelperPosition.y)
-      }
-    }),
   setFoldTargetExpanded: (target, expanded) =>
     set((state) => {
       const previous = state.groupFoldById.get(target.elementId) ?? {};

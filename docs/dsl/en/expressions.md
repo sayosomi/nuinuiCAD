@@ -139,8 +139,14 @@ same drawable or pure geometry construction. The selected signature defines
 the eligible arguments. The earlier expression keeps its dependencies;
 omitted defaults, forward references, and arguments from another call are
 not available. Parenthesized arithmetic keeps the same scope. Each
-`knot(...)` has its own scope for `angle`, `incoming`, and `outgoing`, but
-cannot use an argument of the surrounding Bezier call or another knot.
+`knot(...)` has its own scope for `angle`, `incoming`, and `outgoing`.
+In a Bezier's direct `intermediates` list, these three fields may also refer
+to the parent's `startAngle`, `startLength`, `endAngle`, or `endLength`
+when the argument is explicitly supplied once and written before the list.
+For example, `incoming: .startLength, outgoing: .incoming` shares the
+parent length without copying its value. Each knot sees those same eligible
+parent arguments independently; it cannot read a sibling knot's arguments.
+Calls nested inside a knot field do not inherit the parent or knot scope.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -265,6 +271,9 @@ const selected: number = marks[index + 1]
 ```
 
 ## Function calls and interpolation
+
+Operators separate identifiers even without whitespace. In a label,
+`${n+3}` and `${n + 3}` both add 3 to `n`.
 
 Builtin calls use a bare function name followed by typed expressions in
 parentheses. Calls may be nested. Existing builtins are positional except for

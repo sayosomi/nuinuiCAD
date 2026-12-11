@@ -95,7 +95,11 @@ describe("native release capture Webview boundary", () => {
       });
   });
 
-  it("retains the existing takeReleaseCommit rejection condition in the trial snapshot", () => {
+  it.each([
+    { document: before, elementId: "other", condition: "element-id-mismatch" },
+    { document: { ...before, rootUri: "file:///other.nui" }, elementId: "point", condition: "root-uri-mismatch" },
+    { document: { ...before, documentVersion: 6 }, elementId: "point", condition: "document-version-mismatch" }
+  ])("records $condition as an attempt, not an admitted operation", ({ document, elementId, condition }) => {
     const capture = new NativeCanvasReleaseWebview("capture-1", () => 1, true);
     const target = { identity: "target-1", tagName: "DIV", id: "canvas" };
     capture.beginTrial({
@@ -103,20 +107,54 @@ describe("native release capture Webview boundary", () => {
       target, start: { x: 10, y: 20 }, end: { x: 18, y: 27 }, initialDocument: before, elementId: "point"
     });
     const trace = capture.arm({ document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source });
-    const rejected = capture.takeReleaseCommit({ document: before, elementId: "other", operationId: -12, source: next });
+    const rejected = capture.takeReleaseCommit({ document, elementId, operationId: -12, source: next });
     expect(rejected).toBeNull();
     expect(trace.failure).toBeNull();
     capture.recordTerminalFailure("No matching Source/ACK/graph/Rust/frame before timeout");
     capture.close(trace);
     expect(capture.diagnosticSnapshot()).toMatchObject({
       identity: { runId: "capture-1", scenario: "coordinate", phase: "measured", trial: 1,
-        pointerId: 10_001, target, operationId: -12 },
+        pointerId: 10_001, target, operationId: null },
       pipeline: {
-        commitPost: { status: "rejected", condition: "element-id-mismatch" },
+        correlation: { operationId: null },
+        commitPost: { status: "rejected", condition, observations: [expect.objectContaining({
+          status: "rejected", condition, identity: { operationId: -12, rootUri: document.rootUri,
+            documentVersion: document.documentVersion, elementId }
+        })] },
         nativeSource: { status: "not-observed" },
         terminalFailure: "No matching Source/ACK/graph/Rust/frame before timeout"
       }
     });
+  });
+
+  it("keeps the admitted identity after duplicate and foreign attempts without hiding their diagnostics", () => {
+    const capture = new NativeCanvasReleaseWebview("capture-1", () => 1, true);
+    const target = { identity: "target-1", tagName: "DIV", id: "canvas" };
+    capture.beginTrial({
+      scenario: "coordinate", phase: "measured", trial: 1, pointerId: 10_001,
+      target, start: { x: 10, y: 20 }, end: { x: 18, y: 27 }, initialDocument: before, elementId: "point"
+    });
+    const trace = capture.arm({ document: before, originalSource, elementId: "point", expectedGeometry: () => true, expectedSource: source });
+    expect(capture.takeReleaseCommit({ document: before, elementId: "point", operationId: -12, source: next }))
+      .toEqual({ runId: "capture-1", purpose: "release" });
+    expect(capture.takeReleaseCommit({ document: before, elementId: "point", operationId: -12, source: next })).toBeNull();
+    expect(capture.takeReleaseCommit({
+      document: { rootUri: "file:///other.nui", documentVersion: 91 },
+      elementId: "other", operationId: -99, source: next
+    })).toBeNull();
+    expect(trace.failure).toBeNull();
+    const snapshot = capture.diagnosticSnapshot();
+    expect(snapshot?.identity.operationId).toBe(-12);
+    expect(snapshot?.pipeline.correlation.operationId).toBe(-12);
+    expect(snapshot?.pipeline.commitPost.observations).toEqual([
+      expect.objectContaining({ status: "observed", identity: expect.objectContaining({ operationId: -12 }) }),
+      expect.objectContaining({ status: "rejected", condition: "already-posted", identity: expect.objectContaining({ operationId: -12 }) }),
+      expect.objectContaining({ status: "rejected", condition: "already-posted",
+        identity: { operationId: -99, rootUri: "file:///other.nui", documentVersion: 91, elementId: "other" } })
+    ]);
+    capture.close(trace);
+    expect(capture.diagnosticSnapshot()?.identity.operationId).toBe(-12);
+    expect(capture.diagnosticSnapshot()?.pipeline.correlation.operationId).toBe(-12);
   });
 
   it("records exact source isolation evidence only when the smoke predicate rejects", () => {
@@ -136,8 +174,10 @@ describe("native release capture Webview boundary", () => {
     capture.close(trace);
 
     const snapshot = capture.diagnosticSnapshot();
+    expect(snapshot?.identity.operationId).toBeNull();
     expect(snapshot?.pipeline.commitPost).toMatchObject({
-      status: "rejected", condition: "expected-Source-change-rejected"
+      status: "rejected", condition: "expected-Source-change-rejected",
+      identity: { operationId: -12, rootUri: before.rootUri, documentVersion: before.documentVersion, elementId: "point" }
     });
     expect(snapshot?.sourcePredicate).toEqual(diagnoseNativeReleaseSourceChange(originalSource, candidate, "coordinate"));
     expect(snapshot?.sourcePredicate).toMatchObject({

@@ -1,5 +1,5 @@
 import { movePointElementByDelta } from "./geometryEditCommands";
-import { commands } from "./commands";
+import { commands, dispatchCommand } from "./commands";
 import { startNumericReferencePick } from "./pickCommands";
 import { commitCanvasRectangleSelection } from "./canvasRectangleSelectionCommands";
 import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
@@ -322,15 +322,20 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
   expect(useCadUiStore.getState().commandErrorMessage).toContain("編集できません");
   expect(ids()).toEqual([c, mark.generatedElementId, a]);
   const selectedSnapshot = state();
+  for (const retiredId of ["duplicateSelectedElement", "deleteSelectedElement"] as const) {
+    expect(dispatchCommand(retiredId as never)).toBe(false);
+    expect(useCadDocumentStore.getState().sourceText).toBe(docBefore.sourceText);
+    expect(state()).toEqual(selectedSnapshot);
+  }
   for (const id of [
     "reverseSelectedPath", "moveSelectedElementUp", "moveSelectedElementDown", "movePointElementByDelta",
-    "moveBezierHandleByDelta", "renameSelectedElement", "groupSelectedElements", "ungroupSelectedGroup",
+    "moveBezierHandleByDelta", "groupSelectedElements", "ungroupSelectedGroup",
     "wrapSelectedElementsInConditionalGroup", "addElseBranchToSelectedConditionalGroup",
     "deleteElseBranchFromSelectedConditionalGroup", "wrapSelectedElementsInForGroup",
     "toggleSelectedForGroupGenerated", "indentSelectedElements", "outdentSelectedElements",
     "cycleElementActivity", "setElementActivity", "setSelectedElementsVisible",
     "setSelectedElementsHidden", "setSelectedElementsDisabled", "moveElementToInsertionIndex",
-    "duplicateSelectedElement", "deleteSelectedElement", "duplicateAsSnapshot",
+    "duplicateAsSnapshot",
     "addBezierIntermediatePoint", "deleteBezierIntermediatePoint"
   ] as const) {
     useCadUiStore.getState().setCommandErrorMessage(null);
@@ -509,11 +514,9 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(plain.current().elements.map(element => element.name)).toEqual(["B", "A"]);
   });
 
-  it("renames and changes activity for ordinary Canvas targets through the shared registry", () => {
+  it("changes activity for ordinary Canvas targets through the shared registry", () => {
     const { named, select } = setup([a, b]);
     select("A");
-    expect(commands.renameSelectedElement.run(undefined)).toBe(true);
-    expect(useCadUiStore.getState().renameElementPromptTargetId).toBe(named("A").id);
     commands.cycleElementActivity.run({ elementId: named("A").id });
     expect(named("A").activity).toBe("hidden");
     commands.setElementActivity.run({ elementId: named("A").id, activity: "visible" });
@@ -541,19 +544,11 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(named("Curve")).toMatchObject({ intermediatePoints: [] });
   });
 
-  it("inserts a path reverse, duplicates an authored point, and removes an ordinary selection", () => {
-    const { current, named, select } = setup(["line AB = segment(start: (1, 2), end: (3, 4))", a, b]);
+  it("inserts a path reverse for an ordinary selection", () => {
+    const { current, select } = setup(["line AB = segment(start: (1, 2), end: (3, 4))", a, b]);
     select("AB");
     const reversed = commands.reverseSelectedPath.run();
     expect(reversed, useCadUiStore.getState().commandErrorMessage ?? undefined).toBe(true);
     expect(current().sourceText).toContain("reverse AB(");
-    select("B");
-    const count = current().elements.length;
-    commands.duplicateSelectedElement.run();
-    expect(current().elements).toHaveLength(count + 1);
-    select("A");
-    const id = named("A").id;
-    commands.deleteSelectedElement.run();
-    expect(current().elements.some(element => element.id === id)).toBe(false);
   });
 });

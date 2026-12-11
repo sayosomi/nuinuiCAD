@@ -27,12 +27,12 @@ const styleSource = (colors: readonly string[]): string => [
 
 describe("fixed-color Canvas contrast warnings", () => {
   it("localizes the warning presentation without changing its range or severity", () => {
-    const source = styleSource(["#999999"]);
+    const source = styleSource(["#eeeeee"]);
     const english = warningsFor(source, "#ffffff", "en")[0];
     const japanese = warningsFor(source, "#ffffff", "ja-JP")[0];
 
-    expect(english?.message).toBe("Fixed style color #999999 has low contrast against the current Canvas background.");
-    expect(japanese?.message).toBe("固定Style色 #999999 は現在のCanvas背景とのコントラストが低くなっています。");
+    expect(english?.message).toBe("Fixed style color #eeeeee has low contrast against the current Canvas background.");
+    expect(japanese?.message).toBe("固定Style色 #eeeeee は現在のCanvas背景とのコントラストが低くなっています。");
     expect(japanese).toMatchObject({
       severity: "warning",
       code: "style-fixed-color-low-contrast",
@@ -40,27 +40,57 @@ describe("fixed-color Canvas contrast warnings", () => {
     });
   });
 
-  it("uses the existing contrast formula and warns strictly below 3:1", () => {
-    const foreground = parseCssColor("#ffffff");
-    const background = parseCssColor("#000000");
-    if (!foreground || !background) throw new Error("Expected test colors to parse");
-    expect(contrastRatio(foreground, background)).toBe(21);
+  it("#2281 warns only at very low-contrast stroke ranges on light and dark backgrounds", () => {
+    const expectStrokeWarnings = (colors: readonly string[], background: string, warnedIndices: readonly number[]) => {
+      const source = [
+        "nui 1",
+        ...colors.flatMap((color, index) => [
+          `style M${index} {`,
+          `  color: ${color},`,
+          `  fill: ${color},`,
+          "}"
+        ])
+      ].join("\n");
+      expect(warningsFor(source, background).map(({ range }) => range)).toEqual(
+        warnedIndices.map((index) => {
+          const from = source.indexOf(colors[index]!, source.indexOf(`style M${index} {`));
+          return { from, to: from + 7 };
+        })
+      );
+    };
 
-    expect(warningsFor(styleSource(["#999999"]), "#ffffff")).toHaveLength(1);
-    const thresholdBackgroundValue = "rgb(148.87702996536567, 148.87702996536567, 148.87702996536567)";
-    const thresholdBackground = parseCssColor(thresholdBackgroundValue);
-    if (!thresholdBackground) throw new Error("Expected threshold background to parse");
-    expect(contrastRatio(foreground, thresholdBackground)).toBeCloseTo(3, 12);
-    expect(warningsFor(styleSource(["#ffffff"]), thresholdBackgroundValue)).toEqual([]);
-    expect(warningsFor(styleSource(["#000000"]), "#ffffff")).toEqual([]);
+    // Independent sRGB ratios against #f4f4f4:
+    // 2.889, 2.424, 2.590 (no warning), then 1.053, 1.100, 1.055 (warning).
+    expectStrokeWarnings(["#42a357", "#23aade", "#999999", "#d0fbb2", "#ffffff", "#eeeeee"],
+      "#f4f4f4", [3, 4, 5]);
+
+    // Against black: 1.160 (warning), 1.662 and 21 (no warning).
+    expectStrokeWarnings(["#161616", "#333333", "#ffffff"], "#000000", [0]);
+  });
+
+  it.each([
+    { side: "below", gray: 203.0786349924194, ratio: 1.4999999846980794, warnings: 1 },
+    { side: "equal", gray: 203.0786339924194, ratio: 1.5, warnings: 0 },
+    { side: "above", gray: 203.0786329924194, ratio: 1.5000000153019215, warnings: 0 }
+  ])("has the strict 1.5:1 boundary: $side", ({ gray, ratio, warnings }) => {
+    // Solve L(bg) = (L(#f6f6f6) + 0.05) / 1.5 - 0.05, then invert sRGB.
+    // The selected decimal parses to an IEEE-754 value that yields exactly 1.5.
+    const backgroundValue = `rgb(${gray}, ${gray}, ${gray})`;
+    const foreground = parseCssColor("#f6f6f6");
+    const background = parseCssColor(backgroundValue);
+    if (!foreground || !background) throw new Error("Expected test colors to parse");
+    const actualRatio = contrastRatio(foreground, background);
+    if (ratio === 1.5) expect(actualRatio).toBe(1.5);
+    else expect(actualRatio).toBeCloseTo(ratio, 12);
+    expect(warningsFor(styleSource(["#f6f6f6"]), backgroundValue)).toHaveLength(warnings);
   });
 
   it("evaluates fixed colors independently and excludes roles, lookalikes, malformed values, and comments", () => {
     const source = [
       "nui 1",
-      "// color: #999999",
+      "// color: #eeeeee",
       "style Low {",
-      "  color: #999999,",
+      "  color: #eeeeee,",
       "}",
       "style High {",
       "  color: #0000ff,",
@@ -68,20 +98,20 @@ describe("fixed-color Canvas contrast warnings", () => {
       "style Role {",
       "  color: accent,",
       "}",
-      'style "#999999" {',
+      'style "#eeeeee" {',
       "  color: #12345,",
       "}",
       "style Medium {",
-      "  color: #aaaaaa,",
+      "  color: #f6f6f6,",
       "}"
     ].join("\n");
 
     const warnings = warningsFor(source, "#ffffff");
     expect(warnings).toHaveLength(2);
-    const lowColorStart = source.indexOf("#999999", source.indexOf("style Low"));
+    const lowColorStart = source.indexOf("#eeeeee", source.indexOf("style Low"));
     expect(warnings.map((warning) => warning.range)).toEqual([
-      { from: lowColorStart, to: lowColorStart + "#999999".length },
-      { from: source.indexOf("#aaaaaa"), to: source.indexOf("#aaaaaa") + "#aaaaaa".length }
+      { from: lowColorStart, to: lowColorStart + "#eeeeee".length },
+      { from: source.indexOf("#f6f6f6"), to: source.indexOf("#f6f6f6") + "#f6f6f6".length }
     ]);
     expect(warnings.every((warning) => warning.severity === "warning")).toBe(true);
     expect(warnings.every((warning) => warning.code === "style-fixed-color-low-contrast")).toBe(true);
@@ -91,20 +121,46 @@ describe("fixed-color Canvas contrast warnings", () => {
   it("warns once at a shared const's editable fixed-color literal, not at the references", () => {
     const source = [
       "nui 1",
-      'const Shared: string = "#999999"',
-      'const Unused: string = "#aaaaaa"',
+      'const Shared: string = "#eeeeee"',
+      'const Unused: string = "#f6f6f6"',
       "style Fill {", "  fill: Shared,", "}",
       "style Ink {", "  color: Shared,", "}"
     ].join("\n");
-    const from = source.indexOf("#999999");
+    const from = source.indexOf("#eeeeee");
+    const session = createNuiLanguageSession(source);
+    expect(session.sourceColorSwatches().map(({ hex }) => hex)).toEqual(["#eeeeee", "#f6f6f6"]);
     expect(warningsFor(source, "#ffffff")).toMatchObject([
       { code: "style-fixed-color-low-contrast", range: { from, to: from + 7 } }
     ]);
-    expect(warningsFor(source.replace("#999999", "#000000"), "#ffffff")).toEqual([]);
+    expect(warningsFor(source.replace("#eeeeee", "#000000"), "#ffffff")).toEqual([]);
+  });
+
+  it("#2281 refreshes warnings, but not swatches, as a const switches between fill and color", () => {
+    const source = [
+      "nui 1",
+      'const PaleFill: string = "#D0FBB2"',
+      "style Swatch {", "  fill: PaleFill,", "}"
+    ].join("\n");
+    const session = createNuiLanguageSession(source);
+    const from = source.indexOf("#D0FBB2");
+    const range = { from, to: from + 7 };
+    const expectedSwatches = [{ hex: "#D0FBB2", range,
+      color: { red: 208 / 255, green: 251 / 255, blue: 178 / 255, alpha: 1 } }];
+    const projected = () => fixedColorContrastWarningsFor({
+      fixedColors: session.fixedColors(), background: "#F4F4F4"
+    });
+    expect(session.sourceColorSwatches()).toEqual(expectedSwatches);
+    expect(projected()).toEqual([]);
+    session.replaceSource(source.replace("fill:", "color:"));
+    expect(session.sourceColorSwatches()).toEqual(expectedSwatches);
+    expect(projected().map(warning => warning.range)).toEqual([range]);
+    session.replaceSource(source);
+    expect(session.sourceColorSwatches()).toEqual(expectedSwatches);
+    expect(projected()).toEqual([]);
   });
 
   it("uses already-resolved fixed colors and fails closed for unparseable backgrounds", () => {
-    const source = styleSource(["#999999"]);
+    const source = styleSource(["#eeeeee"]);
     const session = createNuiLanguageSession(source);
     const fixedColors = session.fixedColors();
     expect(fixedColorContrastWarningsFor({
@@ -130,7 +186,7 @@ describe("Canvas theme warning observation lifecycle", () => {
     });
     const sessionToken = {};
     const otherSessionToken = {};
-    const source = styleSource(["#999999"]);
+    const source = styleSource(["#eeeeee"]);
     const session = createNuiLanguageSession(source);
     const fixedColors = session.fixedColors();
     const publication = {

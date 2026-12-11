@@ -393,6 +393,23 @@ const extractCommitMessage = (headSha) => {
   }
 };
 
+// Compatibility for the specific two-line body used when a separating
+// blank line was forgotten. This is not a general final-line trailer parser.
+const isAdjacentRefsVerification = (lines, reservedLine) => {
+  const [subject, firstBlank] = lines;
+  if (firstBlank !== "" || !subject || /^[\s>"']/.test(subject) ||
+      /^---(?:[ \t\r]|$)/.test(subject) ||
+      /^(?:```|~~~|#? ?-{3,}[ \t]*>8)/.test(subject) ||
+      /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(subject)) {
+    return false;
+  }
+  let refsIndex = 2;
+  while (lines[refsIndex] === "") refsIndex += 1;
+  return /^Refs #[1-9][0-9]*[ \t]*$/.test(lines[refsIndex] ?? "") &&
+    lines[refsIndex + 1] === reservedLine &&
+    lines.slice(refsIndex + 2).every((line) => /^[ \t]*$/.test(line));
+};
+
 const parseCommitVerification = (message) => {
   const rawLines = message.split("\n");
   const reservedLines = rawLines.filter(isReservedVerificationLine);
@@ -405,7 +422,7 @@ const parseCommitVerification = (message) => {
     if (parsedVerificationLines.length !== 0) throw new Error("Unexpected parsed CI-Verification trailer");
     return [];
   }
-  if (reservedLines.length !== 1 || parsedVerificationLines.length !== 1) {
+  if (reservedLines.length !== 1 || parsedVerificationLines.length > 1) {
     throw new Error("CI-Verification must appear once in the final trailer block");
   }
 
@@ -413,6 +430,13 @@ const parseCommitVerification = (message) => {
   const rawMatch = /^CI-Verification:[ \t]+(.*?)[ \t]*$/.exec(rawLine);
   if (!rawMatch) throw new Error("Malformed CI-Verification trailer line");
   const rawTokens = parseRequestedTokens(rawMatch[1]);
+
+  if (parsedVerificationLines.length === 0) {
+    if (!isAdjacentRefsVerification(rawLines, rawLine)) {
+      throw new Error("Separate the final CI-Verification trailer with a blank line; allowed checks: full-node, parity, rust");
+    }
+    return rawTokens;
+  }
 
   const parsedMatch = /^CI-Verification: (.*)$/.exec(parsedVerificationLines[0]);
   if (!parsedMatch) throw new Error("Git did not parse a canonical CI-Verification trailer");

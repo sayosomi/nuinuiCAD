@@ -274,7 +274,7 @@ pub(crate) fn decode_conditional_dependency_graph(
     Ok(Some(ConditionalDependencyGraph::from_edges(edges)))
 }
 
-fn encode_identity_tuple(parts: &[String]) -> String {
+pub(super) fn encode_identity_tuple(parts: &[String]) -> String {
     let mut encoded = String::new();
     for part in parts {
         encoded.push_str(&part.encode_utf16().count().to_string());

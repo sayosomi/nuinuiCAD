@@ -7585,6 +7585,94 @@ export module Helper(x: number) {
     }
   );
 
+  it.each(["no-import", "import-only", "instance"] as const)(
+    "#2256 renames the local nominal record from all three origins with %s",
+    async mode => {
+      const rootPath = "/workspace/record-rename/test.nui";
+      const libraryPath = "/workspace/record-rename/library.nui";
+      const librarySource = "nui 1\n\nexport module Part() {\n  export point A = coordinate(x: 0, y: 0)\n}";
+      const prefix = mode === "no-import" ? "nui 1\n\n" :
+        'nui 1\nimport "./library.nui" as lib\n\n' + (mode === "instance" ? "instance P = lib::Part()\n\n" : "");
+      const source = prefix + "record seamSize(wide: number = 7)\nconst S: seamSize = seamSize()";
+      const candidate = prefix + "record seamSizeRenamed(wide: number = 7)\nconst S: seamSizeRenamed = seamSizeRenamed()";
+      const origins = ["record ", "const S: ", " = "].map(anchor => source.indexOf(anchor + "seamSize") + anchor.length);
+      const root = documentFor(rootPath, source);
+      mocks.files.set(libraryPath, encoder.encode(librarySource));
+      mocks.textDocuments = [root];
+
+      const host = createVscodeModuleMultiDocumentHost();
+      host.start();
+      const sessionFor = vi.fn((document: vscode.TextDocument) => createLanguageAnalysisSession(document.getText()));
+      const provider = createNuiRenameProvider(sessionFor);
+      type Replacements = { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> };
+      const positionRange = (range: vscode.Range) => [
+        normalizedOffsetAt(source, range.start),
+        normalizedOffsetAt(source, range.end)
+      ];
+      const expected = origins.map(from => [root.uri.toString(), from, from + "seamSize".length, "seamSize", "seamSizeRenamed"]);
+      try {
+        await vi.waitFor(() => {
+          expect(host.diagnosticsStateFor(root).status).toBe("current");
+          if (mode === "instance") expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(true);
+        });
+        if (mode === "instance") {
+          const state = await host.languageSemanticSnapshotFor(root);
+          if (!state || !isLastGoodDslDocument(state.compiled)) throw new Error("expected exact current graph compilation");
+          expect(state.compiled.moduleRuntimeContext?.valid).toBe(true);
+          expect(state.compiled.spans.sourceMap.source).toBe(source);
+          expect(state.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+        }
+        const editorDocument = root as unknown as vscode.TextDocument;
+        for (const from of origins) {
+          const position = normalizedPositionAt(source, from + 1);
+          const preparation = await Promise.resolve(
+            provider.prepareRename!(editorDocument, position, undefined as never)
+          ).then(prepared => ({ prepared }), (error: unknown) => ({ error: String(error) }));
+          const prepared = "prepared" in preparation ? preparation.prepared : undefined;
+          expect.soft(prepared, `prepare at ${from}: ${"error" in preparation ? preparation.error : "no rejection"}`).toMatchObject({
+            placeholder: "seamSize"
+          });
+          if (prepared && "range" in prepared) {
+            expect.soft(positionRange(prepared.range)).toEqual([from, from + "seamSize".length]);
+          }
+          const result = await Promise.resolve(
+            provider.provideRenameEdits!(editorDocument, position, "seamSizeRenamed", undefined as never)
+          ).then(value => ({ edit: value as unknown as Replacements }), (error: unknown) => ({ error: String(error) }));
+          const rows = "edit" in result ? (result.edit?.replacements ?? []).map(({ uri, range, newText }) => {
+            const [start, end] = positionRange(range);
+            return [uri.toString(), start, end, source.slice(start, end), newText];
+          }) : [];
+          expect.soft(rows, `edit at ${from}: ${"error" in result ? result.error : "no rejection"}`).toEqual(expected);
+          if ("edit" in result && result.edit?.replacements?.length === 3) {
+            const edited = [...result.edit.replacements].reverse().reduce((text, { range, newText }) => {
+              const [start, end] = positionRange(range);
+              return text.slice(0, start) + newText + text.slice(end);
+            }, source);
+            expect.soft(edited).toBe(candidate);
+          }
+        }
+        if (mode === "instance") {
+          const line = source.split("\n").findIndex(row => row.startsWith("const S:")) + 1;
+          expect(line).toBeGreaterThan(0);
+          const position = normalizedPositionAt(source, origins[0]! + 1);
+          for (const [locale, expected] of [
+            ["en", `Rename rejected: 'S' already exists in this scope on line ${line}. Choose a different name.`],
+            ["ja", `名前を変更できませんでした。'S' はこのスコープの ${line} 行目にすでに存在します。別の名前を指定してください。`]
+          ] as const) {
+            const collisionProvider = createNuiRenameProvider(sessionFor, () => locale);
+            await expect.soft(collisionProvider.provideRenameEdits!(editorDocument, position, "S", undefined as never))
+              .rejects.toThrow(new Error(expected));
+          }
+          expect(root.getText()).toBe(source);
+          expect(mocks.files.get(libraryPath)).toEqual(encoder.encode(librarySource));
+          expect(sessionFor).not.toHaveBeenCalled();
+        }
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+
   it("#1711 prepares and plans extract Rename through the production multi-document Host/provider", async () => {
     const rootPath = "/workspace/rename-test.nui";
     const libraryPath = "/workspace/rename-lib.nui";

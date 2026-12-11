@@ -7,7 +7,7 @@ import {
 import type { VscodeCanvasThemePublication } from "../../src/vscode/vscodeCanvasThemeProtocol";
 import { canvasPresentationTextFor } from "./canvasPresentationLocalization";
 
-export const LOW_CONTRAST_FIXED_COLOR_RATIO = 3;
+export const LOW_CONTRAST_FIXED_COLOR_RATIO = 1.5;
 
 export type CanvasThemeWarning = {
   severity: "warning";

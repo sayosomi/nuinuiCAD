@@ -641,6 +641,7 @@ vi.mock("vscode", () => {
       QuickFix: "quickfix",
       RefactorExtract: "refactor.extract",
       RefactorInline: "refactor.inline",
+      RefactorMove: "refactor.move",
       RefactorRewrite: "refactor.rewrite"
     },
     FoldingRangeKind: { Comment: "comment" },
@@ -8120,10 +8121,7 @@ describe("VS Code production document lifecycle", () => {
         const actions = await provider.provideCodeActions(document, undefined, { only, triggerKind });
         const moduleActions = actions.map(action => action.command?.command)
           .filter(command => command === "nuinuiCAD.extractModule" || command === "nuinuiCAD.inlineModuleInstance");
-        expect.soft(moduleActions, `listing ${triggerKind}/${only}`).toEqual([
-          ...(only !== "refactor.inline" ? ["nuinuiCAD.extractModule"] : []),
-          ...(only !== "refactor.extract" ? ["nuinuiCAD.inlineModuleInstance"] : [])
-        ]);
+        expect.soft(moduleActions, `listing ${triggerKind}/${only} at the comment`).toEqual([]);
       }
     }
     record("automatic/explicit and unrestricted listing");
@@ -18045,7 +18043,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
   };
 
   it("publishes an authoritative initial background into the existing Source diagnostics", async () => {
-    const source = sourceFor("#999999");
+    const source = sourceFor("#eeeeee");
     const document = documentFor("/tmp/contrast-initial.nui", "file:///tmp/contrast-initial.nui", source);
     const editor = editorFor(document);
     setup(false, editor, [document]);
@@ -18067,17 +18065,17 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     expect(warning).toMatchObject({
       severity: 1,
       source: "nuinuiCAD",
-      message: "Fixed style color #999999 has low contrast against the current Canvas background.",
+      message: "Fixed style color #eeeeee has low contrast against the current Canvas background.",
       range: {
         start: { line: 2, character: "  color: ".length },
-        end: { line: 2, character: "  color: #999999".length }
+        end: { line: 2, character: "  color: #eeeeee".length }
       }
     });
     expect(panel.webview.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasWarning" }));
   });
 
   it("preserves the exact fixed-color token range for CRLF Source documents", async () => {
-    const source = sourceFor("#999999").replace(/\n/g, "\r\n");
+    const source = sourceFor("#eeeeee").replace(/\n/g, "\r\n");
     const document = documentFor("/tmp/contrast-crlf.nui", "file:///tmp/contrast-crlf.nui", source);
     const editor = editorFor(document);
     setup(false, editor, [document]);
@@ -18091,7 +18089,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     }>;
     expect(diagnostics.find((diagnostic) => diagnostic.code === "style-fixed-color-low-contrast")?.range).toEqual({
       start: { line: 2, character: "  color: ".length },
-      end: { line: 2, character: "  color: #999999".length }
+      end: { line: 2, character: "  color: #eeeeee".length }
     });
   });
 
@@ -18099,7 +18097,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     const document = documentFor(
       "/tmp/contrast-edit.nui",
       "file:///tmp/contrast-edit.nui",
-      sourceFor("#999999")
+      sourceFor("#eeeeee")
     );
     const editor = editorFor(document);
     setup(false, editor, [document]);
@@ -18117,7 +18115,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     expect(warningCodesFor(collection)).not.toContain("style-fixed-color-low-contrast");
 
     document.version = 3;
-    document.setSourceText(sourceFor("#999999"));
+    document.setSourceText(sourceFor("#eeeeee"));
     emitDocumentChange(document);
     expect(warningCodesFor(collection)).not.toContain("style-fixed-color-low-contrast");
     await synchronizeCanvasTheme(panel, 3, "#ffffff");
@@ -18125,7 +18123,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
   });
 
   it("rejects stale and wrong-session background publications", async () => {
-    const document = documentFor("/tmp/contrast-stale.nui", "file:///tmp/contrast-stale.nui", sourceFor("#999999"));
+    const document = documentFor("/tmp/contrast-stale.nui", "file:///tmp/contrast-stale.nui", sourceFor("#eeeeee"));
     const editor = editorFor(document);
     setup(false, editor, [document]);
     const firstPanel = openPanelFor(editor);
@@ -18153,7 +18151,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
   });
 
   it("invalidates on theme change before refresh and clears on Canvas close", async () => {
-    const document = documentFor("/tmp/contrast-theme.nui", "file:///tmp/contrast-theme.nui", sourceFor("#999999"));
+    const document = documentFor("/tmp/contrast-theme.nui", "file:///tmp/contrast-theme.nui", sourceFor("#eeeeee"));
     const editor = editorFor(document);
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
@@ -18174,7 +18172,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
   });
 
   it("does not guess a warning before Canvas is opened", () => {
-    const document = documentFor("/tmp/contrast-no-canvas.nui", "file:///tmp/contrast-no-canvas.nui", sourceFor("#999999"));
+    const document = documentFor("/tmp/contrast-no-canvas.nui", "file:///tmp/contrast-no-canvas.nui", sourceFor("#eeeeee"));
     setup(false, null, [document]);
 
     expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
@@ -18496,8 +18494,129 @@ describe("VS Code native choice Quick Fix lifecycle", () => {
   });
 });
 
+it.each([0, 1000])("#2105 registered provider filters the five target-dependent actions (%i extra statements)", async (extra) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2105-"));
+  const path = join(folder, "pattern.nui");
+  const source = [
+    "nui 1", "// plain comment", "const width: number = 10",
+    "point Alpha = coordinate(x: 0, y: 0)", "point Beta = coordinate(x: 20, y: 0)",
+    "point Dep = coordinate(x: width, y: 0)", "point Use = offset(from: Alpha, dx: 1, dy: 0)",
+    "module Stamp() {", "  point Anchor = coordinate(x: 2, y: 3)", "}", "instance Copy = Stamp()",
+    ...Array.from({ length: extra }, (_, i) => `point Unrelated${i} = coordinate(x: 1, y: 0)`), ""
+  ].join("\n");
+  const doc = documentFor(path, `file://${path}`, source);
+  doc.languageId = "nui";
+  const editor = editorFor(doc);
+  let handle: ReturnType<typeof setup> | undefined;
+  let compilerEntries = 0;
+  setDslCompilerEntryObserverForTest(() => { compilerEntries += 1; });
+  const work = () => ({
+    compiles: compilerEntries,
+    sessions: observationInstrumentation.languageSessions.length,
+    rust: mocks.rustProcesses.reduce((total, process) => total + process.request.mock.calls.length, 0)
+  });
+  const ids = {
+    E: "nuinuiCAD.extractModule", I: "nuinuiCAD.inlineModuleInstance", R: "nuinuiCAD.replaceGeometryReferences",
+    X: "nuinuiCAD.convertPointToXYOffset", P: "nuinuiCAD.convertPointToAngleDistanceOffset"
+  } as const;
+  try {
+    await writeFile(path, source);
+    handle = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const document = doc as unknown as vscode.TextDocument;
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(document)).toMatchObject({
+      status: "current", owner: "local", documentVersion: 1
+    }));
+    const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!
+      .provider as vscode.CodeActionProvider;
+    const onlyFive = (triggerKind: vscode.CodeActionTriggerKind, only?: string, cancel = false) =>
+      (provider.provideCodeActions(document, undefined as never,
+        { diagnostics: [], triggerKind, only: only as unknown as vscode.CodeActionKind },
+        { isCancellationRequested: cancel } as vscode.CancellationToken) as vscode.CodeAction[])
+        .map(action => action.command?.command).filter(id => id && Object.values(ids).includes(id as never));
+    const select = (from: number, to = from) => {
+      const start = doc.positionAt(from);
+      const end = doc.positionAt(to);
+      editor.selection = { start, end, anchor: start, active: end };
+      editor.selections = [editor.selection];
+    };
+    const invoke = vscode.CodeActionTriggerKind.Invoke;
+    const automatic = vscode.CodeActionTriggerKind.Automatic;
+    let sourceReads = 0;
+    doc.onGetText = () => { sourceReads += 1; };
+    const readsWhile = (run: () => void) => {
+      const before = sourceReads;
+      run();
+      return sourceReads - before;
+    };
+    for (const [token, at, expected] of [
+      ["nui 1", 1, []], ["plain comment", 2, []], ["width:", 1, [ids.E]], ["x: width", 4, [ids.E]],
+      ["Alpha = coordinate", 2, [ids.E, ids.X, ids.P]], ["x: 20", 4, [ids.E, ids.X, ids.P]],
+      ["Use =", 1, [ids.E]], ["from: Alpha", 7, [ids.E, ids.R]], ["Copy = Stamp", 2, [ids.E, ids.I]]
+    ] as const) {
+      select(source.indexOf(token) + at);
+      const beforeListing = work();
+      expect.soft(readsWhile(() => expect.soft(onlyFive(invoke), token).toEqual(expected)), token).toBe(1);
+      expect.soft(readsWhile(() => {
+        expect.soft(onlyFive(automatic), token).toEqual([]);
+        expect.soft(onlyFive(99 as vscode.CodeActionTriggerKind), token).toEqual([]);
+        expect.soft(onlyFive(invoke, "quickfix"), token).toEqual([]);
+      }), token).toBe(0);
+      expect.soft(work(), token).toEqual(beforeListing);
+    }
+    select(source.indexOf("Alpha = coordinate") + 2);
+    expect(onlyFive(invoke, "refactor.rewrite")).toEqual([ids.X, ids.P]);
+    expect(readsWhile(() => expect(onlyFive(invoke, undefined, true)).toEqual([]))).toBe(0);
+    select(source.indexOf("point Alpha"), source.indexOf("Beta = coordinate") + 2);
+    expect(onlyFive(invoke)).toEqual([ids.E, ids.X, ids.P]);
+    select(source.indexOf("point Use"), source.indexOf("Anchor = coordinate") + 2);
+    expect(onlyFive(invoke)).not.toContain(ids.E);
+    if (extra === 0) {
+      const session = observationInstrumentation.languageSessions.at(-1) as ReturnType<typeof createLanguageAnalysisSession>;
+      expect(session.getSource()).toBe(source);
+      const commentCaret = source.indexOf("plain comment") + 2;
+      select(commentCaret);
+      expect(onlyFive(invoke)).toEqual([]);
+      session.replaceSource(source.replace("// plain comment", "point Replacement = coordinate(x: 1, y: 0)"));
+      const beforeDifferentText = work();
+      expect.soft(readsWhile(() => expect.soft(onlyFive(invoke)).toEqual([]))).toBe(1);
+      expect(work()).toEqual(beforeDifferentText);
+
+      select(source.indexOf("Alpha = coordinate") + 2);
+      session.replaceSource(source.replaceAll("\n", "\r\n"));
+      expect(onlyFive(invoke)).toEqual([]);
+      session.replaceSource(source);
+      expect(onlyFive(invoke)).toEqual([ids.E, ids.X, ids.P]);
+
+      const bad = source + "const typo: number = widht\n";
+      doc.setSourceText(bad);
+      doc.version++;
+      select(bad.indexOf("Alpha = coordinate") + 2);
+      expect(readsWhile(() => expect(onlyFive(invoke)).toEqual([]))).toBe(0); // registry still owns version 1
+      emitDocumentChange(doc);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(document)).toMatchObject({
+        status: "current", owner: "local", documentVersion: 2
+      }));
+      select(bad.indexOf("widht") + 2);
+      expect(onlyFive(invoke)).toEqual([]);
+      select(bad.indexOf("from: Alpha") + 7);
+      expect(onlyFive(invoke)).toEqual([ids.R]);
+      select(bad.indexOf("Copy = Stamp") + 2);
+      expect(onlyFive(invoke)).toEqual([]);
+    }
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    setDslCompilerEntryObserverForTest();
+    try {
+      for (const sub of handle?.subscriptions ?? []) sub.dispose();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+}, 30000);
+
 describe("VS Code native Refactor Code Action lifecycle", () => {
-  it("registers exactly one nui/file provider with the three Refactor child kinds while preserving Quick Fix", () => {
+  it("registers exactly one nui/file provider with the current Refactor child kinds while preserving Quick Fix", () => {
     const context = setup(false, null, []);
     const quickFixRegistrations = mocks.codeActionRegistrations.filter((registration) =>
       registration.providedCodeActionKinds.includes("quickfix")
@@ -18510,7 +18629,7 @@ describe("VS Code native Refactor Code Action lifecycle", () => {
     expect(refactorRegistrations).toHaveLength(1);
     expect(refactorRegistrations[0]).toMatchObject({
       selector: { language: "nui", scheme: "file" },
-      providedCodeActionKinds: ["refactor.extract", "refactor.inline", "refactor.rewrite"]
+      providedCodeActionKinds: ["refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite"]
     });
     expect(refactorRegistrations[0]?.provider).toEqual(expect.objectContaining({
       provideCodeActions: expect.any(Function)
@@ -21043,12 +21162,10 @@ it("#1624 measures native Source/Canvas work separately from explicit conversion
     const explicit = listing(vscode.CodeActionTriggerKind.Invoke);
     for (const action of explicit) await provider.resolveCodeAction?.(action, { isCancellationRequested: false } as vscode.CancellationToken);
     since("listingAndResolve", beforeListing);
-    const legacy = [
-      "nuinuiCAD.extractModule", "nuinuiCAD.inlineModuleInstance", "nuinuiCAD.replaceGeometryReferences",
-      "nuinuiCAD.convertPointToXYOffset", "nuinuiCAD.convertPointToAngleDistanceOffset"
-    ];
-    expect(automatic.map(action => action.command?.command)).toEqual(legacy);
-    expect(explicit.filter(action => !isConversion(action)).map(action => action.command?.command)).toEqual(legacy);
+    expect(automatic.map(action => action.command?.command)).toEqual(["nuinuiCAD.moveElementToGroup"]);
+    expect(explicit.filter(action => !isConversion(action)).map(action => action.command?.command)).toEqual([
+      "nuinuiCAD.extractModule", "nuinuiCAD.moveElementToGroup", "nuinuiCAD.convertPointToXYOffset", "nuinuiCAD.convertPointToAngleDistanceOffset"
+    ]);
 
     const beforeCanvas = work();
     const panel = openPanelFor();
@@ -21108,7 +21225,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Canvas mutation": "inlineModuleInstance extractModule convertPointToXYOffset convertPointToAngleDistanceOffset duplicateAsSnapshot",
     "Single proof": "copyCanvasReference goToSourceDefinition",
     "Selection": "clearCanvasSelection selectParentGroup selectInstance",
-    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber",
+    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber",
     "Open/find": "openCanvas findUnusedItems",
     "Output": "openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
     "Canvas history/view/create": "canvasUndo canvasRedo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
@@ -21120,8 +21237,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
   };
-  expect(manifestIds).toHaveLength(59);
-  expect(new Set(manifestIds).size).toBe(59);
+  expect(manifestIds).toHaveLength(60);
+  expect(new Set(manifestIds).size).toBe(60);
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));
@@ -21200,3 +21317,138 @@ it.each(
     finally { await rm(folder, { recursive: true, force: true }); }
   }
 });
+
+it("#2171 shows only the selected public scalar or authored argument through native saved graph and real Rust", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2171-native-")));
+  const path = join(folder, "root.nui");
+  const dependency = join(folder, "library.nui");
+  const otherDependency = join(folder, "other.nui");
+  const library = [
+    "nui 1", 'export module Sample(value: number = 30, flag: boolean = true, word: string = "default") {',
+    "  export const answer: number = value + 1", "  export const active: boolean = flag",
+    "  export const label: string = word", "}",
+    "export module Geometry(value: number) {",
+    "  point P = coordinate(x: value, y: 0)",
+    "  line L = segment(start: P, end: (0, 10))",
+    "}"
+  ].join("\n");
+  const lines = [
+    "nui 1", 'import "./library.nui" as lib', 'import "./other.nui" as other', "const caller: number = 10",
+    'instance First = lib::Sample(value: abs(caller - 20), flag: false, word: "")',
+    "instance Second(visible: false) = other::Sample(value: 19)", "instance Default = lib::Sample()",
+    "const Number: number = First::answer + Second::answer",
+    "const Status: boolean = First::active", "const Caption: string = First::label",
+    "instance Ordered = lib::Geometry(value: spreadAngle(length: 20, spread: 10))",
+    "instance Reordered = lib::Geometry(value: spreadAngle(spread: 10, length: 20))"
+  ];
+  const source = lines.join("\n");
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const requests = vi.fn(rust.evaluateInput);
+  let corruption: "duplicate" | "missing" | "null-geometry" | "line-angle" | undefined;
+  const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
+    accept?: () => unknown }> = [];
+  try {
+    await writeFile(path, source);
+    await writeFile(dependency, library);
+    await writeFile(otherDependency, library.replace("value + 1", "value + 2"));
+    mocks.evaluateRust = async input => {
+      const result = await requests(input);
+      if (corruption === "line-angle") {
+        let didCorrupt = false;
+        return { ...result, instanceBaseGeometry: result.instanceBaseGeometry?.map(receipt => {
+          if (didCorrupt || !receipt.geometry.some(value => value.kind === "line")) return receipt;
+          didCorrupt = true;
+          return { ...receipt, geometry: receipt.geometry.map(value => value.kind !== "line" ? value : {
+            ...value, startAngleDeg: { invalid: true } as unknown as number
+          }) };
+        }) };
+      }
+      const first = result.instanceBaseGeometry?.[0];
+      if (!first || !corruption) return result;
+      const tail = result.instanceBaseGeometry?.slice(1) ?? [];
+      const malformed = { ...first, geometry: [null] as unknown as typeof first.geometry };
+      return { ...result, instanceBaseGeometry: corruption === "duplicate"
+        ? [first, ...tail, first] : corruption === "missing" ? tail : [malformed, ...tail] };
+    };
+    mocks.createEvaluationResultPicker = () => {
+      const picker = { items: [] as readonly vscode.QuickPickItem[], selectedItems: [] as readonly vscode.QuickPickItem[],
+        accept: undefined as (() => unknown) | undefined, show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
+        onDidAccept: (listener: () => unknown) => { picker.accept = listener; return disposable(); }, onDidHide: () => disposable() };
+      pickers.push(picker);
+      return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
+    };
+    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    const nativeDoc = document as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
+      status: "current", owner: "multi-document"
+    }));
+    requests.mockClear();
+    mocks.writeReferenceClipboard.mockClear();
+    const run = commandHandlerFor("nuinuiCAD.showEvaluationResult")!;
+    const show = async (line: number, token: string) => {
+      const col = lines[line]!.lastIndexOf(token);
+      expect(col).toBeGreaterThanOrEqual(0);
+      const position = document.positionAt(lines.slice(0, line).reduce((sum, text) => sum + text.length + 1, 0) + col);
+      editor.selection = { active: position, anchor: position, start: position, end: position };
+      await run();
+      return pickers.at(-1)!;
+    };
+    const choose = async (picker: typeof pickers[number]) => {
+      picker.selectedItems = picker.items.slice(0, 1);
+      await picker.accept?.();
+    };
+    for (const [line, name, result, expr, copy] of [
+      [7, "First::answer", "11", "First::answer", "11"],
+      [7, "Second::answer", "21", "Second::answer", "21"],
+      [4, "abs", "10", "abs(caller - 20)", "10"],
+      [4, "-", "-10", "caller - 20", "-10"],
+      [8, "First::active", "false", "First::active", "false"],
+      [9, "First::label", '""', "First::label", ""]
+    ] as const) {
+      const picker = await show(line, name);
+      expect(picker.items).toEqual([expect.objectContaining({ label: result, description: `= ${expr}` })]);
+      await choose(picker);
+      expect(mocks.writeReferenceClipboard.mock.lastCall).toEqual([copy]);
+    }
+    expect(requests).toHaveBeenCalledTimes(6);
+    for (const [input] of requests.mock.calls) {
+      expect(input).toHaveProperty("inspectionSelector");
+      expect(input).not.toHaveProperty("selectedModuleInstanceIds");
+    }
+    expect((await show(6, "()")).items[0]?.label).toBe("Close");
+    expect(requests).toHaveBeenCalledTimes(6);
+    // The named child's Source range is authored, but its capture role
+    // stays in the evaluator's signature order. Both valid selections
+    // also have a non-empty terminal geometry produced by actual Rust.
+    expect((await show(10, "10")).items).toEqual([expect.objectContaining({ label: "10", description: "= 10" })]);
+    expect.soft((await show(11, "10")).items)
+      .toEqual([expect.objectContaining({ label: "10", description: "= 10" })]);
+    for (const malformed of ["duplicate", "missing", "null-geometry"] as const) {
+      corruption = malformed;
+      const picker = await show(7, "First::answer");
+      expect.soft(picker.items[0]?.label, malformed).toBe("Close");
+      if (picker.items[0]?.label === "Close") await choose(picker);
+    }
+    corruption = "line-angle";
+    const invalid = await show(10, "10");
+    expect(invalid.items[0]?.label).toBe("Close");
+    await choose(invalid);
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(6);
+    corruption = undefined;
+    const fresh = await show(7, "Second::answer");
+    expect(fresh.items[0]?.label).toBe("21");
+    await writeFile(otherDependency, library.replace("value + 1", "value + 12"));
+    await choose(fresh);
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(6);
+    expect(document.getText()).toBe(source);
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    await rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import * as ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as nuiLanguage from "@nuinuicad/nui-language";
 import * as languageAnalysis from "./languageAnalysisSession";
@@ -36,6 +38,7 @@ vi.mock("vscode", () => {
       Refactor: "refactor",
       RefactorExtract: "refactor.extract",
       RefactorInline: "refactor.inline",
+      RefactorMove: "refactor.move",
       RefactorRewrite: "refactor.rewrite",
       QuickFix: "quickfix"
     },
@@ -43,14 +46,6 @@ vi.mock("vscode", () => {
   };
 // @ts-expect-error Vitest's runtime supports the virtual-module options used here.
 }, { virtual: true });
-
-vi.mock("./extractModuleCommandFeature", () => ({
-  VSCODE_EXTRACT_MODULE_COMMAND_ID: "nuinuiCAD.extractModule"
-}));
-
-vi.mock("./inlineModuleCommandFeature", () => ({
-  VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID: "nuinuiCAD.inlineModuleInstance"
-}));
 
 import * as vscode from "vscode";
 import {
@@ -68,10 +63,17 @@ type TestDocument = {
   offsetAt: (position: { line: number; character: number }) => number;
 };
 
+type TestPosition = { line: number; character: number };
+type TestSelection = { anchor: TestPosition; active: TestPosition; start: TestPosition; end: TestPosition };
+const selectionAt = (line: number, character: number): TestSelection => {
+  const position = { line, character };
+  return { anchor: position, active: position, start: position, end: position };
+};
+
 type TestEditor = {
   document: TestDocument;
-  selection: { active: { line: number; character: number } };
-  selections: readonly unknown[];
+  selection: TestSelection;
+  selections: readonly TestSelection[];
 };
 
 const documentFor = (
@@ -87,11 +89,10 @@ const documentFor = (
   offsetAt: () => 0
 });
 
-const editorFor = (document: TestDocument): TestEditor => ({
-  document,
-  selections: [{}],
-  selection: { active: { line: 1, character: 0 } }
-});
+const editorFor = (document: TestDocument): TestEditor => {
+  const selection = selectionAt(1, 0);
+  return { document, selection, selections: [selection] };
+};
 
 const providerFor = (language = "en") => {
   mocks.language = language;
@@ -120,48 +121,160 @@ afterEach(() => {
 });
 
 describe("VS Code Refactor Code Action provider", () => {
-  it("uses the file-backed selector and the three concrete provided child kinds", () => {
+  it("uses the file-backed selector and the four concrete provided child kinds", () => {
     expect(nuiRefactorCodeActionSelector).toEqual({ language: "nui", scheme: "file" });
     expect(nuiRefactorCodeActionKinds).toEqual([
       "refactor.extract",
       "refactor.inline",
+      "refactor.move",
       "refactor.rewrite"
     ]);
   });
 
-  it("projects the legacy Source transformations and both explicit geometry conversions with localized titles and commands", async () => {
-    const document = documentFor();
-    mocks.activeTextEditor = editorFor(document);
-
-    const english = await actionsFor(providerFor("en"), document);
-    expect(english.map((action) => [action.title, action.kind, action.command?.command])).toEqual([
-      ["nuinuiCAD: Extract Module", "refactor.extract", "nuinuiCAD.extractModule"],
-      ["nuinuiCAD: Inline Module Instance", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
-      ["nuinuiCAD: Replace Geometry References", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
-      ["nuinuiCAD: XY Offset…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
-      ["nuinuiCAD: Angle-Distance Offset…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
-      ["Convert Geometry to Const", "refactor.rewrite", "nuinuiCAD.convertGeometryToConst"],
-      ["Convert Const to Drawable Geometry", "refactor.rewrite", "nuinuiCAD.convertConstToDrawableGeometry"]
-    ]);
-    expect(english.every((action) => action.edit === undefined)).toBe(true);
-    for (const action of english.slice(-2)) {
-      expect(action.command?.arguments).toEqual([{ uri: document.uri.toString(), version: 1, caret: 0 }]);
-    }
-
-    const japanese = await actionsFor(providerFor("ja"), document);
-    expect(japanese.map((action) => action.title)).toEqual([
-      "nuinuiCAD: Moduleを抽出",
-      "nuinuiCAD: Module instanceをインライン化",
-      "nuinuiCAD: ジオメトリ参照を置換",
-      "nuinuiCAD: XYオフセット…",
-      "nuinuiCAD: 角度と距離のオフセット…",
-      "constに変換",
-      "描画ジオメトリに変換"
-    ]);
-
+  it("constructs every Source CodeAction only in the shared actionFor factory", () => {
+    const path = "vscode-extension/src/refactorCodeActionProvider.ts";
+    const source = readFileSync(path, "utf8");
+    const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+    const owners: (string | undefined)[] = [];
+    const visit = (node: ts.Node, owner?: string) => {
+      const current = ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
+        (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+        ? node.name.text
+        : owner;
+      if (ts.isNewExpression(node)) {
+        const target = node.expression;
+        if ((ts.isPropertyAccessExpression(target) && target.name.text === "CodeAction") ||
+            (ts.isElementAccessExpression(target) && ts.isStringLiteral(target.argumentExpression) &&
+             target.argumentExpression.text === "CodeAction") ||
+            (ts.isIdentifier(target) && target.text === "CodeAction")) {
+          owners.push(current);
+        }
+      }
+      ts.forEachChild(node, (child) => visit(child, current));
+    };
+    visit(tree);
+    expect(owners).toEqual(["actionFor"]);
   });
 
-  it("lists all Rewrite commands without reading or analyzing Source for automatic and explicit requests", async () => {
+  it.each(["en", "ja"] as const)("preserves Refactor localization, creation tickets and kind filters in %s", async (locale) => {
+    const rawSource = [
+      "nui 1", "point Alpha = coordinate(x: 0, y: 0)", "point Use = offset(from: Alpha, dx: 1, dy: 0)",
+      "module Stamp() {", "  point Anchor = coordinate(x: 2, y: 3)", "}", "instance Copy = Stamp()"
+    ].join("\n");
+    const document = documentFor();
+    document.getText = () => rawSource;
+    document.offsetAt = ({ line, character }) => rawSource.split("\n").slice(0, line).reduce((sum, text) => sum + text.length + 1, 0) + character;
+    const editor = editorFor(document);
+    mocks.activeTextEditor = editor;
+    const compiled = nuiLanguage.compileDslDocument(rawSource);
+    const source = { normalizedSource: rawSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+    let conversion = { uri: document.uri.toString(), version: 1, caret: 0 };
+    const shorten = { uri: document.uri.toString(), version: 1, caret: 11 };
+    const expand = { uri: document.uri.toString(), version: 1, caret: 22 };
+    const spelling = vi.fn(() => [{ direction: "shorten" as const, ticket: shorten }, { direction: "expand" as const, ticket: expand }]);
+    const provider = createNuiRefactorCodeActionProvider({
+      activeModuleSourceEditor: () => mocks.activeTextEditor as unknown as vscode.TextEditor,
+      displayLanguageFor: () => locale,
+      currentSourceFor: () => ({ rawSource, source, compiled }),
+      referenceSpellingFor: spelling
+    });
+    const expected = [
+      ["Extract Module", "Moduleを抽出", "refactor.extract", "nuinuiCAD.extractModule"],
+      ["Inline Module Instance", "Module instanceをインライン化", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
+      ["Move to Another Group…", "別グループへ移動…", "refactor.move", "nuinuiCAD.moveElementToGroup"],
+      ["Replace Geometry References", "ジオメトリ参照を置換", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
+      ["XY Offset…", "XYオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
+      ["Angle-Distance Offset…", "角度と距離のオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
+      ["Convert Geometry to Const", "constに変換", "refactor.rewrite", "nuinuiCAD.convertGeometryToConst"],
+      ["Convert Const to Drawable Geometry", "描画ジオメトリに変換", "refactor.rewrite", "nuinuiCAD.convertConstToDrawableGeometry"],
+      ["Shorten Reference", "参照を短縮形に変換", "refactor.rewrite", "nuinuiCAD.shortenReference", shorten],
+      ["Expand Reference", "参照を正規参照に変換", "refactor.rewrite", "nuinuiCAD.expandReference", expand]
+    ] as const;
+
+    for (const { line, character, eligible } of [
+      { line: 1, character: 8, eligible: [0, 4, 5] }, // ordinary coordinate point
+      { line: 2, character: rawSource.split("\n")[2]!.indexOf("Alpha") + 1, eligible: [0, 3] }, // authored reference within the offset
+      { line: 6, character: 11, eligible: [0, 1] } // authored Module instance
+    ]) {
+      editor.selection = selectionAt(line, character);
+      editor.selections = [editor.selection];
+      conversion = { uri: document.uri.toString(), version: 1, caret: document.offsetAt(editor.selection.active) };
+      for (const trigger of [vscode.CodeActionTriggerKind.Automatic, vscode.CodeActionTriggerKind.Invoke]) {
+        for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite", "quickfix"]) {
+          const explicit = trigger === vscode.CodeActionTriggerKind.Invoke;
+          const includeSpelling = explicit && (only === "refactor" || only === "refactor.rewrite");
+          const rows = expected.map((v, index) => ({ v, index }))
+            .filter(({ index }) => index === 2 ? true : index < 6 ? explicit && eligible.includes(index) : index < 8 ? explicit : includeSpelling)
+            .filter(({ v: [, , kind] }) => !only || kind === only || kind.startsWith(`${only}.`));
+          const callsBefore = spelling.mock.calls.length;
+          const actions = await actionsFor(provider, document, only, trigger);
+          expect(spelling.mock.calls.length - callsBefore).toBe(includeSpelling ? 1 : 0);
+          for (const action of actions) {
+            expect(action.title.match(/nuinuiCAD: /g) ?? []).toHaveLength(1);
+            expect(action.title.startsWith("nuinuiCAD: ")).toBe(true);
+            expect(action.command?.title).toBe(action.title);
+            expect(action.edit).toBeUndefined();
+          }
+          expect(actions.map(({ title, kind, command }) => [title, kind, command])).toEqual(
+            rows.map(({ v: [en, ja, kind, command, fixedTicket], index }) => {
+              const title = `nuinuiCAD: ${locale === "ja" ? ja : en}`;
+              const ticket = index === 6 || index === 7 ? conversion : fixedTicket;
+              return [title, kind, { title, command, ...(ticket ? { arguments: [ticket] } : {}) }];
+            })
+          );
+        }
+      }
+    }
+  });
+
+  it("projects the selected element of a CRLF multiline array without probing its neighbor", async () => {
+    const lines = [
+      "nui 1",
+      "point P = coordinate(x: 0, y: 0)",
+      "point Q = coordinate(x: 20, y: 0)",
+      "line Alpha = segment(start: P, end: Q)",
+      "line Beta = segment(start: Q, end: P)",
+      "line Use = offset(sources: [",
+      "  Alpha,",
+      "  Beta",
+      "], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+    ];
+    const rawSource = lines.join("\r\n");
+    const normalizedSource = lines.join("\n");
+    const document = documentFor();
+    document.getText = () => rawSource;
+    document.offsetAt = ({ line, character }) =>
+      lines.slice(0, line).reduce((sum, text) => sum + text.length + 2, 0) + character;
+    const editor = editorFor(document);
+    mocks.activeTextEditor = editor;
+    const compiled = nuiLanguage.compileDslDocument(normalizedSource);
+    const source = { normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+    const provider = createNuiRefactorCodeActionProvider({
+      activeModuleSourceEditor: () => editor as unknown as vscode.TextEditor,
+      currentSourceFor: () => ({ rawSource, source, compiled })
+    });
+
+    const betaStart = normalizedSource.indexOf("\n  Beta") + "\n  ".length;
+    const probes = vi.fn();
+    nuiLanguage.setDslReferencePickProbeObserverForTest(probes);
+    try {
+      editor.selection = selectionAt(7, 6); // Exact terminal of Beta.
+      editor.selections = [editor.selection];
+      const inArray = await actionsFor(provider, document, "refactor.rewrite");
+      expect(inArray.map(action => action.command?.command)).toContain("nuinuiCAD.replaceGeometryReferences");
+      expect(probes.mock.calls).toEqual([["targetCandidateAt", betaStart + 1]]);
+      probes.mockClear();
+      editor.selection = selectionAt(7, 1); // Indentation, outside either reference.
+      editor.selections = [editor.selection];
+      const outside = await actionsFor(provider, document, "refactor.rewrite");
+      expect(outside.map(action => action.command?.command)).not.toContain("nuinuiCAD.replaceGeometryReferences");
+      expect(probes).not.toHaveBeenCalled();
+    } finally {
+      nuiLanguage.setDslReferencePickProbeObserverForTest();
+    }
+  });
+
+  it("keeps automatic cold and does not fall back to work when the exact Invoke snapshot is unavailable", async () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -179,28 +292,27 @@ describe("VS Code Refactor Code Action provider", () => {
     const snapshot = vi.spyOn(languageAnalysis, "currentCompiledSemanticSnapshotFor");
     const query = vi.spyOn(nuiLanguage, "queryDslGeometryReferenceRetargetTarget");
     const plan = vi.spyOn(nuiLanguage, "planDslGeometryReferenceRetargetEditsResult");
+    const capture = vi.fn(() => null);
     const provider = createNuiRefactorCodeActionProvider({
-      activeModuleSourceEditor: () => editor as unknown as vscode.TextEditor
+      activeModuleSourceEditor: () => editor as unknown as vscode.TextEditor,
+      currentSourceFor: capture
     });
     try {
       for (const active of [{ line: 3, character: 27 }, { line: 1, character: 6 }]) {
-        Object.assign(editor.selection, { active });
-        for (const triggerKind of [1, 2] as vscode.CodeActionTriggerKind[]) {
+        editor.selection = selectionAt(active.line, active.character);
+        editor.selections = [editor.selection];
+        for (const trigger of [1, 2, 99] as vscode.CodeActionTriggerKind[]) {
           for (const only of ["refactor.rewrite", "quickfix"]) {
-            const actions = await actionsFor(provider, document, only, triggerKind);
-            expect.soft(actions.map(action => action.command?.command))
-              .toEqual(only === "quickfix" ? [] : [
-                "nuinuiCAD.replaceGeometryReferences",
-                "nuinuiCAD.convertPointToXYOffset",
-                "nuinuiCAD.convertPointToAngleDistanceOffset",
-                ...(triggerKind === vscode.CodeActionTriggerKind.Invoke
-                  ? ["nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"] : [])
-              ]);
+            const previous = capture.mock.calls.length;
+            const actions = await actionsFor(provider, document, only, trigger);
+            const shouldCapture = only === "refactor.rewrite" && trigger === vscode.CodeActionTriggerKind.Invoke;
+            expect(capture.mock.calls.length - previous).toBe(shouldCapture ? 1 : 0);
+            expect(actions.map(action => action.command?.command)).toEqual(shouldCapture
+              ? ["nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"] : []);
           }
         }
       }
-      expect.soft([read, snapshot, query, plan].map(spy => spy.mock.calls.length))
-        .toEqual([0, 0, 0, 0]);
+      expect([read, snapshot, query, plan].map(spy => spy.mock.calls.length)).toEqual([0, 0, 0, 0]);
     } finally {
       snapshot.mockRestore();
       query.mockRestore();
@@ -208,34 +320,32 @@ describe("VS Code Refactor Code Action provider", () => {
     }
   });
 
-  it("respects Refactor, Extract, Inline, Rewrite, and unrelated context.only requests", async () => {
+  it.each(["version", "selection", "editor"] as const)("discards a snapshot if the %s changes during capture", async (drift) => {
+    const rawSource = "nui 1\npoint Alpha = coordinate(x: 0, y: 0)";
+    const compiled = nuiLanguage.compileDslDocument(rawSource);
+    const source = { normalizedSource: rawSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
     const document = documentFor();
-    mocks.activeTextEditor = editorFor(document);
-
-    const provider = providerFor();
-
-    expect((await actionsFor(provider, document, "refactor")).map((action) => action.kind)).toEqual([
-      "refactor.extract",
-      "refactor.inline",
-      "refactor.rewrite",
-      "refactor.rewrite",
-      "refactor.rewrite",
-      "refactor.rewrite",
-      "refactor.rewrite"
-    ]);
-    expect((await actionsFor(provider, document, "refactor.extract")).map((action) => action.command?.command))
-      .toEqual(["nuinuiCAD.extractModule"]);
-    expect((await actionsFor(provider, document, "refactor.inline")).map((action) => action.command?.command))
-      .toEqual(["nuinuiCAD.inlineModuleInstance"]);
-    expect((await actionsFor(provider, document, "refactor.rewrite")).map((action) => action.command?.command))
-      .toEqual([
-        "nuinuiCAD.replaceGeometryReferences",
-        "nuinuiCAD.convertPointToXYOffset",
-        "nuinuiCAD.convertPointToAngleDistanceOffset",
-        "nuinuiCAD.convertGeometryToConst",
-        "nuinuiCAD.convertConstToDrawableGeometry"
-      ]);
-    expect(await actionsFor(provider, document, "quickfix")).toEqual([]);
+    document.getText = () => rawSource;
+    document.offsetAt = ({ line, character }) => (line === 0 ? 0 : "nui 1\n".length) + character;
+    const editor = editorFor(document);
+    editor.selection = selectionAt(1, 8);
+    editor.selections = [editor.selection];
+    mocks.activeTextEditor = editor;
+    const capture = vi.fn(() => {
+      if (drift === "version") document.version++;
+      if (drift === "selection") {
+        editor.selection = selectionAt(0, 0);
+        editor.selections = [editor.selection];
+      }
+      if (drift === "editor") mocks.activeTextEditor = editorFor(documentFor());
+      return { rawSource, source, compiled };
+    });
+    const provider = createNuiRefactorCodeActionProvider({
+      activeModuleSourceEditor: () => mocks.activeTextEditor as unknown as vscode.TextEditor,
+      currentSourceFor: capture
+    });
+    expect(await actionsFor(provider, document, "refactor.extract")).toEqual([]);
+    expect(capture).toHaveBeenCalledTimes(1);
   });
 
   it("fails closed for unsupported, read-only, and non-current Source contexts", async () => {

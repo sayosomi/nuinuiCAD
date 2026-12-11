@@ -11,7 +11,6 @@ import type {
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { prepareBezierDragLabels, renderBezierDragLabels, type BezierDragLabelPlan } from "../geometry/bezierDragLabelPreview";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
-import { creationPlacementForTarget } from "../model/elementCreationPlacement";
 import type { CanvasRectangleSelectionUpdateMode } from "../commands/canvasRectangleSelectionCommands";
 import { numericReferencePropertiesForGeometry } from "../geometry/numericReferenceProperties";
 import { numericGeometryStaticTargetForElementInDocument } from "../geometry/numericGeometryProperties";
@@ -596,7 +595,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const {
     elements,
     canonicalElements: documentElements,
-    evaluationLimitIndex,
     compiledDocumentRevision,
     canvasTheme,
     moduleSemanticContext,
@@ -610,8 +608,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     showCanvasDirectionArrows = false,
     activePointPickTarget,
     activeNumericReferencePickTarget,
-    activeLinePickTarget,
-    commandLineSession
+    activeLinePickTarget
   } = hostAdapter;
   const canvasGridSettings = normalizeCanvasGridSettings(
     hostAdapter.canvasGridSettings ?? DEFAULT_CANVAS_GRID_SETTINGS
@@ -647,33 +644,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       .filter((element) => !documentElementIds.has(element.id) && !hostAdapter.runtimeElementIds?.has(element.id))
       .map((element) => element.id));
   }, [documentElements, elements, hostAdapter.runtimeElementIds]);
-  const hasCommandLineGhost = Boolean(commandLineSession && previewElementIds.size > 0);
-  const commandLinePlacement = useMemo(
-    () => commandLineSession
-      ? creationPlacementForTarget(
-          documentElements,
-          commandLineSession.insertionTarget,
-          evaluationLimitIndex
-        )
-      : null,
-    [commandLineSession, documentElements, evaluationLimitIndex]
-  );
-  const commandLinePickParentGroupId = commandLinePlacement?.parentGroupId;
   const sharedPickCandidates = useMemo(() => hostAdapter.pickModeCandidates ?? pickCandidates(documentElements, evaluation, {
     activePointPickTarget,
     activeNumericReferencePickTarget: null,
     activeLinePickTarget,
     pickModeDraft: pickModeSession?.draft,
-    commandLineSession,
-    commandLinePickParentGroupId,
-    referenceElements: commandLinePlacement?.referenceElements,
     moduleSemanticContext
   }), [
     activeLinePickTarget,
     activePointPickTarget,
-    commandLinePickParentGroupId,
-    commandLinePlacement?.referenceElements,
-    commandLineSession,
     documentElements,
     evaluation,
     hostAdapter.pickModeCandidates,
@@ -685,15 +664,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     activeNumericReferencePickTarget,
     activeLinePickTarget: null,
     pickModeDraft: pickModeSession?.draft,
-    commandLineSession,
-    commandLinePickParentGroupId,
-    referenceElements: commandLinePlacement?.referenceElements,
     moduleSemanticContext
   }), [
     activeNumericReferencePickTarget,
-    commandLinePickParentGroupId,
-    commandLinePlacement?.referenceElements,
-    commandLineSession,
     documentElements,
     evaluation,
     moduleSemanticContext,
@@ -1937,7 +1910,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     viewportSize
   ]);
 
-  const canvasReferenceCopyReady = !canvasModalMode && !commandLineSession &&
+  const canvasReferenceCopyReady = !canvasModalMode &&
     !isPanning && !isPointDragging && !isBezierHandleDragging && !rectangleSelectionSession &&
     !overlapCandidateSession && pendingPointerState.kind !== "waiting";
   const publishCanvasReferenceCopyReady = hostAdapter.publishCanvasReferenceCopyReady;
@@ -1953,7 +1926,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     rectangleSelectionSession ||
     pendingPointerState.kind === "waiting" ||
     Boolean(canvasModalMode) ||
-    hasCommandLineGhost ||
     overlapCandidateSession ||
     !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)
   );
@@ -2039,12 +2011,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   ]);
 
   useEffect(() => {
-    if (overlapCandidateSession && (canvasModalMode || commandLineSession)) {
+    if (overlapCandidateSession && canvasModalMode) {
       cancelOverlapSession();
     }
   }, [
     canvasModalMode,
-    commandLineSession,
     cancelOverlapSession,
     overlapCandidateSession
   ]);
@@ -2161,10 +2132,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       commitRectangleSelectionAt(nextSession.start, nextSession.current, nextSession.updateMode);
     } else if (event.type === "pointerup" && event.button === 0 && nextSession.canClearOnClick &&
                !event.shiftKey && !event.metaKey && !event.ctrlKey &&
-               !canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost && !selectStaleReference) {
+               !canvasModalMode && !isCoordinatePointCreationActive && !selectStaleReference) {
       hostAdapter.clearCanvasSelection();
     }
-  }, [canvasModalMode, captureLedger, commitRectangleSelectionAt, hasCommandLineGhost, hostAdapter, isCoordinatePointCreationActive, selectStaleReference]);
+  }, [canvasModalMode, captureLedger, commitRectangleSelectionAt, hostAdapter, isCoordinatePointCreationActive, selectStaleReference]);
 
   // Normal Canvas selection reserves a Source Editor focus handoff for once the
   // gesture settles. Reference picking, blank clicks, && panning never call this,
@@ -2254,7 +2225,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (deferredBlank?.blankOnlyAfterCaptureLoss) {
       // After capture loss never replay an ordinary pending action. Only
       // an unmodified short release that is still truly blank may clear.
-      if (!deferredBlank.preserveSelectionOnClick && !canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost &&
+      if (!deferredBlank.preserveSelectionOnClick && !canvasModalMode && !isCoordinatePointCreationActive &&
           !isLinePickActive && !isPointPickActive && !isNumericReferencePickActive &&
           !selectStaleReference && !overlapCandidateSessionRef.current && !panDragRef.current &&
           !hitTestBezierHandle(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX) &&
@@ -2323,11 +2294,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       }
       setPointPickCandidateMenu(null);
       setLinePickCandidateMenu(null);
-      return;
-    }
-
-    if (hasCommandLineGhost) {
-      focusCanvas();
       return;
     }
 
@@ -2542,7 +2508,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     isPointPickActive,
     canvasModalMode,
     isCoordinatePointCreationActive,
-    hasCommandLineGhost,
     linePickCandidatesAt,
     numericReferenceCandidatesAt,
     hitCandidatesAt,
@@ -3183,7 +3148,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const screen = screenPointForPointerEvent(event);
     const pointer = publishWorldPointerForScreen(screen);
     const kind = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
-      hitCandidatesAt(screen, !canvasModalMode && !commandLineSession).length > 0 ? "element" : "blank";
+      hitCandidatesAt(screen, !canvasModalMode).length > 0 ? "element" : "blank";
     const eventTarget = event.target instanceof Element ? event.target : null;
     if (!eventTarget?.closest(".canvas-overlap-candidate-menu--ordinary")) cancelOverlapSession();
     const contextOnBezierHandle = Boolean(
@@ -3197,7 +3162,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       kind,
       selectionPriorityEligible: canvasPointerBoundaryFallbackShouldRun(event.nativeEvent) &&
         !canvasModalMode &&
-        !commandLineSession &&
         !overlapCandidateSessionRef.current &&
         !isPointDragging &&
         !isBezierHandleDragging &&
@@ -3420,7 +3384,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       generatedGesture.current = null;
       captureLedger.release(event.pointerId);
       const { clientX, clientY } = generated.intent.start;
-      if (!generated.cancelled && !canvasModalMode && !commandLineSession &&
+      if (!generated.cancelled && !canvasModalMode &&
           !overlapCandidateSessionRef.current && !panDragRef.current && event.button === 0 &&
           !event.altKey &&
           (event.metaKey || event.ctrlKey ? "toggle" : event.shiftKey ? "add" : "replace") === generated.selectionMode &&
@@ -3506,7 +3470,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           deferredBlank.peakHeldDistance < POINT_DRAG_THRESHOLD_PX &&
           Math.hypot(release.clientX - pending.intent.start.clientX, release.clientY - pending.intent.start.clientY) <
             POINT_DRAG_THRESHOLD_PX &&
-          !canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost &&
+          !canvasModalMode && !isCoordinatePointCreationActive &&
           !isLinePickActive && !isPointPickActive && !isNumericReferencePickActive && !selectStaleReference) {
         deferredBlank.blankOnlyAfterCaptureLoss = true;
         return;

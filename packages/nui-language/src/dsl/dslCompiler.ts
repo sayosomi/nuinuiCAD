@@ -1,6 +1,8 @@
+import { isContainerElementType } from "../model/containers";
+import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
-import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
+import { createExampleDrawingStyleResolver, enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
 import { lowerNumericLiteralMetadata, numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { tokenize } from "../geometry/numericExpressionParser";
@@ -2119,6 +2121,9 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     includeStatement
   });
 
+  const exampleStyleFor = createExampleDrawingStyleResolver(
+    parsed.statements, context.stableStatementIdByIndex, sourceNamespace, rootDocumentId
+  );
   const updates = new Map<ElementId, CadElement>();
   const insertions: CadElement[] = [];
   for (const { statement, type } of statementsWithIds) {
@@ -2156,7 +2161,13 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       statement
     );
     const styleIds = sourceStyleIdsForStatement(sourceNamespace, statement, statementIndexOf.get(statement)!, rootDocumentId);
-    const withStyle = styleIds === undefined ? compiled : { ...compiled, modifierSourceIdentities: styleIds };
+    const exampleDrawingStyle = !isContainerElementType(compiled.type) && !elementTypesWithoutOwnDrawableGeometry.has(compiled.type)
+      ? exampleStyleFor(statementIndexOf.get(statement)!) : undefined;
+    const withStyle = styleIds === undefined && !exampleDrawingStyle ? compiled : {
+      ...compiled,
+      ...(styleIds !== undefined ? { modifierSourceIdentities: styleIds } : {}),
+      ...(exampleDrawingStyle ? { exampleDrawingStyle } : {})
+    };
     if (current) {
       updates.set(id, withStyle);
     } else {

@@ -41,6 +41,7 @@ import { isChoiceOptionMember } from "../scalars/scalarAssignability";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { immutableCarryCollectionValueId } from "../scalars/immutableCarryIdentity";
 import type { TransformationStageSelection } from "./transformationRecipes";
+import { encodeIdentityTuple } from "../document/identityTuple";
 
 export type GeometryArraySourceTarget =
   | { kind: "geometryCarry"; bindingId: string; statementId: string; statementIndex: number; interfaceType: ModuleGeometryInterfaceType; pointKey?: string }
@@ -1297,6 +1298,34 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         recordIdentityForType(expectedType.elementType, statementIndex, input.recordSemanticAnalysis, input.resolvePath, input.resolveExternalRecordDefinition)
       )
     };
+    type ValueFor = Extract<GeometryArrayExpression, { kind: "valueFor" }>;
+    type MapOccurrence = { node: ValueFor; path: readonly string[] };
+    const conditionalMapPaths = new Map<ValueFor, readonly string[]>();
+    if (enrichedExpectedType.elementType.kind !== "record" &&
+        statements[statementIndex]?.kind === "typedDeclaration" &&
+        geometryArrayModuleOwnerIndexOf(statements, statementIndex) === null) {
+      const collect = (candidate: GeometryArrayExpression, path: readonly string[]): MapOccurrence[] => {
+        switch (candidate.kind) {
+          case "valueFor": return [{ node: candidate, path }];
+          case "if": {
+            const thenMaps = collect(candidate.thenBranch, [...path, "then"]);
+            const elseMaps = candidate.elseBranch ? collect(candidate.elseBranch, [...path, "else"]) : [];
+            if (thenMaps.length > 0 && elseMaps.length > 0) {
+              for (const occurrence of [...thenMaps, ...elseMaps]) {
+                conditionalMapPaths.set(occurrence.node, occurrence.path);
+              }
+            }
+            return [...thenMaps, ...elseMaps];
+          }
+          case "match":
+            return candidate.arms.flatMap((arm, index) => collect(arm.expression, [...path, "arm", String(index)]));
+          case "coalesce":
+            return collect(candidate.right, [...path, "fallback"]);
+          default: return [];
+        }
+      };
+      collect(expression, []);
+    }
     const resolveArrayReference: ResolveDslArrayExpressionInput<GenericArraySourceTarget>["resolveArrayReference"] = (sourceText, sourceSpan, localBindings) => {
         const recordCollection = recordCollectionReferenceFor(statementIndex, sourceText);
         if (recordCollection) return { kind: "resolved", ...recordCollection };
@@ -1512,7 +1541,9 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           sourceValueId,
           sourceElementType,
           resultElementType,
-          binderId: `value-for-binder:${statementId}`,
+          binderId: conditionalMapPaths.has(valueFor)
+            ? `value-for-binder:branch:${encodeIdentityTuple([statementId, ...conditionalMapPaths.get(valueFor)!])}`
+            : `value-for-binder:${statementId}`,
           binder: valueFor.binder,
           binderSpan: valueFor.binderSpan,
           sourceSpan: valueFor.sourceSpan,

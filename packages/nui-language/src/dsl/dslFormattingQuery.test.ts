@@ -684,3 +684,35 @@ describe("nui source formatting query", () => {
 const scanDslSourceForComments = (source: string) => {
   return scanDslSource(source).lines.flatMap((line) => line.comments.map((comment) => comment.text));
 };
+
+it("#2268 preserves parent and knot argument order, references and comments", () => {
+  const source = [
+    "nui 1",
+    "curve C = bezier(start:(0,0),end:(9,0),",
+    "startLength:3, // preserve parent",
+    "intermediates:[knot(point:(4,0),angle:0,incoming:.startLength,outgoing:.incoming)],",
+    "endLength:.startLength)"
+  ].join("\n");
+  const formatted = applyEdits(source, format(source));
+  expect(formatted).not.toBe(source);
+  expect(scanDslSourceForComments(formatted)).toEqual(["// preserve parent"]);
+  expect(formatted.indexOf("startLength:")).toBeLessThan(formatted.indexOf("intermediates:"));
+  expect(formatted.indexOf("incoming: .startLength")).toBeLessThan(formatted.indexOf("outgoing: .incoming"));
+  expect(formatted).toContain("incoming: .startLength");
+  expect(formatted).toContain("outgoing: .incoming");
+  expect(formatted.indexOf("endLength:")).toBeGreaterThan(formatted.indexOf("intermediates:"));
+  expect(format(formatted)).toEqual([]);
+});
+
+it("keeps an example Style header's order, comments and opener identity through formatting", () => {
+  const source = "nui 1\nstyle Guide {\nwidth: 0.8px,\n}\nstyle Ink {\ncolor: accent,\n}\nexample [\nGuide, // first\nInk\n] {\npoint P = coordinate(x: 0, y: 0)\n}";
+  const first = compileFreshCanonicalText(source);
+  expect(first.diagnostics).toEqual([]);
+  const formatted = applyEdits(source, format(source));
+  expect(formatted).toContain("Guide, // first");
+  const edited = compileCanonicalText(first, formatted);
+  expect(edited.diagnostics).toEqual([]);
+  const i = first.doc.statements.findIndex(statement => statement.kind === "example");
+  expect(edited.doc.statements[i]?.modifierNames).toEqual(["Guide", "Ink"]);
+  expect(edited.doc.statementMap.statementIdByStatementIndex!.get(i)).toBe(first.doc.statementMap.statementIdByStatementIndex!.get(i));
+});

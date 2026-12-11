@@ -315,6 +315,74 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     }
   }, 30000);
 
+
+  it("#2268 preserves parent Bezier dependencies and exact cubic controls in persistent Rust and TS", async () => {
+    const call = (length: string, knotLength: string) => `bezier(start: (0, 0), end: (0, 0), ` +
+      `endAngle: 90, startAngle: .endAngle, startLength: ${length}, endLength: .startLength, ` +
+      `intermediates: [knot(point: (10, 0), angle: .endAngle + 180, incoming: ${knotLength}, outgoing: .incoming)])`;
+    for (const length of [2.7, 3.5]) {
+      const expected = [
+        { start: { x: 0, y: 0 }, control1: { x: 0, y: length }, control2: { x: 10, y: length }, end: { x: 10, y: 0 } },
+        { start: { x: 10, y: 0 }, control1: { x: 10, y: -length }, control2: { x: 0, y: -length }, end: { x: 0, y: 0 } }
+      ];
+      const rootControl = `const N: number = ${length}\ncurve Probe = ${call("N", "N")}`;
+      const rootDependency = `line G = segment(start: (0, 0), end: (${2 * length}, 0))\ncurve Probe = ${call("G.length / 2", ".startLength")}`;
+      const moduleCurve = `module M(L: number) {\n  export curve Probe = ${call("L", ".startLength")}\n}\ninstance I = M(L: ${length})`;
+      const branch = `module M(L: number) {\n  export const Probe: path = if (L > 0) { ${call("L", ".startLength")} } else { ` +
+        `bezier(start: (0, 0), end: (1, 0)) }\n}\ninstance I = M(L: ${length})`;
+      for (const source of [rootControl, rootDependency, moduleCurve, branch]) {
+        const fixture = fixtureFromSource("nui 1\n" + source);
+        expect(fixture.compiled?.diagnostics, source).toEqual([]);
+        expect(isRustEligibleFixture(fixture), source).toBe(true);
+        const options = optionsFor(fixture);
+        const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+        const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+        for (const result of [rust, ts]) {
+          expect(result.errors, source).toEqual([]);
+          expect(result.geometryValueErrors ?? [], source).toEqual([]);
+          const curve = [...result.computedGeometry.values(), ...[...result.computedGeometryValues?.values() ?? []]
+            .map(entry => entry.value)].find(value => value.kind === "bezierCurve");
+          expect(curve?.segments, source).toHaveLength(2);
+          curve?.segments.forEach((segment, index) => {
+            for (const key of ["start", "control1", "control2", "end"] as const) {
+              expect(segment[key].x, source).toBeCloseTo(expected[index]![key].x, 9);
+              expect(segment[key].y, source).toBeCloseTo(expected[index]![key].y, 9);
+            }
+          });
+        }
+      }
+    }
+  }, 30000);
+
+
+  it("#2268 keeps sibling knots independent and propagates an invalid parent expression", async () => {
+    const controls = [
+      [0, 2, 2, 4], [4, 6, 5, 8], [8, 12, 10, 12]
+    ];
+    const knots = "intermediates: [knot(point: (4, 0), angle: 0, incoming: .startLength, outgoing: .incoming), " +
+      "knot(point: (8, 0), angle: 0, incoming: .startLength + 1, outgoing: .incoming + 1)]";
+    for (const divisor of [1, 0]) {
+      const fixture = fixtureFromSource(`nui 1\nconst Denominator: number = ${divisor}\n` +
+        `curve Probe = bezier(start: (0, 0), end: (12, 0), startLength: 2 / Denominator, ${knots}, endLength: .startLength)`);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      const options = optionsFor(fixture);
+      const rust = evaluationPayloadToResult(await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, options)));
+      const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+      for (const result of [rust, ts]) {
+        const curve = [...result.computedGeometry.values()].find(value => value.kind === "bezierCurve");
+        if (!divisor) {
+          expect(curve).toBeUndefined();
+          expect(result.errors).not.toEqual([]);
+          expect(result.errors.some(error => error.message.includes("0での除算"))).toBe(true);
+        } else {
+          expect(result.errors).toEqual([]);
+          expect(curve?.segments.map(segment =>
+            [segment.start.x, segment.control1.x, segment.control2.x, segment.end.x])).toEqual(controls);
+        }
+      }
+    }
+  }, 30000);
+
   it("#1677 evaluates construction-local numeric inputs through actual Rust and TS", async () => {
     const knotCurve = "bezier(start: (0, 0), end: (100, 0), intermediates: " +
       "[knot(point: (25, 10), angle: 0, incoming: 4, outgoing: .incoming), " +
@@ -9485,6 +9553,38 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     }
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
   }, 30000);
+
+  it.each([
+    ["same name", "5", "2", "0", "value", "value", "", 7],
+    ["renamed inner", "5", "2", "0", "innerValue", "innerValue", "", 7],
+    ["inner none", "5", "none", "0", "value", "value", "", 5],
+    ["outer none", "none", "2", "0", "value", "value / 0", "", 0],
+    ["lazy inner arm reads outer from none", "5", "none", "value", "value", "value / 0", " + value", 109]
+  ] as const)("#2237 preserves %s on persistent Rust stdio and TypeScript", async (
+    _name, outer, inner, innerNone, innerBinder, innerArm, tail, y
+  ) => {
+    const expression = `match outer { none => 0 some value => (match inner { none => ${innerNone} some ${innerBinder} => ${innerArm} }) + value }`;
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const value: number = 99",
+      `const outer: number? = ${outer}`,
+      `const inner: number? = ${inner}`,
+      `const result: number = ${tail ? `(${expression})${tail}` : expression}`,
+      "point Probe = coordinate(x: ::value, y: result)"
+    ].join("\n"));
+    expect(fixture.compiled!.diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const probe = fixture.elements.find(({ name }) => name === "Probe")!;
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 99, y });
+    }
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+  });
 
   it("resolves inline optional match binders in numeric geometry inputs through persistent Rust stdio", async () => {
     const fixture = fixtureFromSource([
