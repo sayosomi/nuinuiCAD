@@ -24,9 +24,12 @@ export type GeometryPropertyResolutionIssue = {
 
 export type TypedGeometryPropertyResolutionContext = {
   currentElement?: Pick<CadElement, "parentGroupId">;
-  /** Canonical owner lookup for a plain authored receiver, never a search by
-   * model id or a reinterpretation of member separators. */
-  resolveAuthoredGeometryReceiver?: (receiver: Extract<ScalarExpressionAst, { kind: "reference" }>) => ElementId | null;
+  /** Canonical owner lookup for an authored receiver or its one named member,
+   * never a search by model id or a reinterpretation of member separators. */
+  resolveAuthoredGeometryReceiver?: (
+    receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
+    member?: { name: string; nameRange: GeometryPropertyResolutionIssue["span"] }
+  ) => ElementId | null;
   nameContext?: ElementNameContext;
   /** Closed frontend hook for geometry values not represented in the current
    * document's CadElement list, such as a document-qualified Module export. */
@@ -98,17 +101,19 @@ export const resolveGeometryPropertyMetadata = (
     let authoredElement: CadElement | undefined;
     if (input.kind === "referenceAccess") {
       const { receiver, postfix } = input;
-      const first = postfix[0];
+      const leading = postfix[0];
+      const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+      const first = postfix[member ? 1 : 0];
       const reject = (span: GeometryPropertyResolutionIssue["span"]): void => {
         geometryPropertyReferences.set(input.span.start, null);
         issues.push({ span, message: "数値ジオメトリ属性と受け手が一致しません。" });
       };
       if (receiver.kind !== "reference" || receiver.localArgumentDotSpan || first?.kind !== "geometry") {
-        reject(first && first.kind !== "index" ? first.markerRange : receiver.span);
+        reject(leading && leading.kind !== "index" ? leading.markerRange : receiver.span);
         return;
       }
       const selectors: Array<string | number> = [];
-      for (const part of postfix) {
+      for (const part of postfix.slice(member ? 1 : 0)) {
         if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
         else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
         else {
@@ -116,12 +121,12 @@ export const resolveGeometryPropertyMetadata = (
           return;
         }
       }
-      const elementId = context?.resolveAuthoredGeometryReceiver?.(receiver);
+      const elementId = context?.resolveAuthoredGeometryReceiver?.(receiver, member);
       authoredElement = elementId == null ? undefined : elementsById.get(elementId);
       const useOrder = context?.currentSourceOrder;
       const targetOrder = authoredElement && sourceOrderByElementId.get(authoredElement.id);
       if (!authoredElement || useOrder === undefined || targetOrder === undefined || targetOrder >= useOrder) {
-        reject(receiver.nameSpan);
+        reject(member?.nameRange ?? receiver.nameSpan);
         return;
       }
       const propertySpan = { start: first.nameRange.start, end: input.span.end };
@@ -132,8 +137,9 @@ export const resolveGeometryPropertyMetadata = (
         reject(propertySpan);
         return;
       }
-      node = { kind: "geometryProperty", span: input.span, elementName: receiver.name,
-        elementNameSpan: receiver.nameSpan, property, propertySpan };
+      const elementName = member ? `${receiver.name}.${member.name}` : receiver.name;
+      const elementNameSpan = member ? { start: receiver.nameSpan.start, end: member.nameRange.end } : receiver.nameSpan;
+      node = { kind: "geometryProperty", span: input.span, elementName, elementNameSpan, property, propertySpan };
     }
 
     if (node.kind === "geometryProperty") {

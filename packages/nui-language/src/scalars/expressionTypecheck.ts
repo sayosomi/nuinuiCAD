@@ -556,12 +556,15 @@ const checkNode = (
 
     case "referenceAccess": {
       const resolved = state.geometryPropertyReferences?.get(node.span.start);
-      const first = node.postfix[0];
+      const leading = node.postfix[0];
+      const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+      const first = node.postfix[member ? 1 : 0];
       if (resolved && "elementId" in resolved && node.receiver.kind === "reference" && first?.kind === "geometry") {
         return checkNode({
-          kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
-          elementNameSpan: node.receiver.nameSpan, property: resolved.property,
-          propertySpan: { start: first.nameRange.start, end: node.span.end }
+          kind: "geometryProperty", span: node.span,
+          elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,
+          elementNameSpan: member ? { start: node.receiver.nameSpan.start, end: member.nameRange.end } : node.receiver.nameSpan,
+          property: resolved.property, propertySpan: { start: first.nameRange.start, end: node.span.end }
         }, expectedType, state);
       }
       addDiagnostic(state, { code: "scalar-type-mismatch", span: node.span, message: "参照のアクセス形式を解決できません。" });

@@ -799,6 +799,27 @@ export const resolveSourceLexicalPathFromDeclaration = (
   return { kind: "resolved", declaration: current };
 };
 
+/** Resolve a named generated part from its exact authored head. This is a
+ * member lookup, not a lexical namespace traversal or a model-id guess. */
+export const resolveSourceGeneratedPart = (
+  index: SourceLexicalNamespaceIndex,
+  head: SourceLexicalDeclaration,
+  memberName: string
+): SourceLexicalLookup => {
+  if (head.kind !== "extract" || head.statement.kind !== "extract") {
+    return { kind: "invalidTraversal", declaration: head, segment: memberName, segmentIndex: 1 };
+  }
+  const declarationKind = head.statement.declaration;
+  const scopeId = sourceNamespaceScopeIdForDeclaration(head)!;
+  const candidates = (index.declarationsByScopeAndName.get(scopeId)?.get(memberName) ?? []).filter(candidate => {
+    const part = candidate.statement.kind === "element" ? candidate.statement.extractPart : undefined;
+    return part?.declarationIndex === head.statementIndex && part.declaration === declarationKind;
+  });
+  if (candidates.length === 1) return { kind: "resolved", declaration: candidates[0]! };
+  if (candidates.length > 1) return { kind: "ambiguous", scopeId, declarations: candidates };
+  return { kind: "undefined" };
+};
+
 /** Resolve a source-level qualified path using the same lexical visibility
  * rule as a simple name. The first segment is resolved through the nearest
  * visible scope; every later segment is a direct member of the container
