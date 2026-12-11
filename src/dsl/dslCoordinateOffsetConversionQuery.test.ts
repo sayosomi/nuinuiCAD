@@ -183,3 +183,13 @@ it.each([
   expect(at(f.plan.candidate.spans.sourceMap.source, "to-coordinate").status).toBe("planned");
   expect(at(source.replace("[(i)].y", "[(j)].y"), "to-offset")).toEqual({ status: "rejected", reason: "proof" });
 });
+
+
+it("does not treat unrelated definitions or recipe owners as changes to the literal anchor", () => {
+  const source = ["nui 1", "module Other() {", "  point Base = coordinate(x: 80,y: 90)", "}",
+    "point Base = coordinate(x: 10, y: 20)", "line Edge = segment(start: (0, 0), end: (20, 5))",
+    "reverse Edge()", "point Target = coordinate(x: Base.x, y: Base.y + 4)"].join("\n");
+  const f = at(source, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status === "planned") expect(f.plan.candidate.spans.sourceMap.source).toContain("offset(from: Base, dx: 0, dy: 4)");
+});

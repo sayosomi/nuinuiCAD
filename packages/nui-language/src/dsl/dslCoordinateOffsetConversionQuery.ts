@@ -9,6 +9,7 @@ import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
+import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
@@ -274,9 +275,24 @@ const bareAxisZero: Term = { sign: "+", text: "0", wrapped: false, syntax: null,
 const bareAxisCanAddZero = (call: PointCall, base: PointBase, axis: Axis): boolean => {
   const doc = call.compiled;
   if (base.target.kind !== "sourceGeometryProperty" || base.index === null || sourcePointKey(base.target) ||
-      call.moduleDefinitionId || doc.moduleRuntimeContext || doc.moduleSemanticAnalysis?.definitions.length ||
-      doc.sourceSemanticAnalysis?.definitions.length || doc.transformationRecipes?.length ||
-      doc.runtimeTransformationRecipes?.length) return false;
+      call.moduleDefinitionId || !base.runtimeAnchor || comparable(base.runtimeAnchor.path) !== comparable(stage())) return false;
+  const context = doc.moduleRuntimeContext;
+  const identity = base.target.identity;
+  if (context && (!context.valid || !context.graph.valid ||
+      context.graph.rootSource.normalizedSource !== doc.spans.sourceMap.source ||
+      context.graph.rootSource.sourceRevision !== doc.spans.sourceMap.sourceRevision)) return false;
+  if (identity && (identity.documentId !== context?.rootDocumentId ||
+      identity.localIdentity !== base.target.statementId)) return false;
+
+  const anchorId = base.runtimeAnchor.id;
+  const selectedOwner = sourceOwnerForRuntimeElementId(doc, anchorId);
+  if (selectedOwner?.kind !== "ordinary" || selectedOwner.sourceStatementIndex !== base.index ||
+      selectedOwner.sourceStatementId !== base.target.statementId ||
+      doc.document.elements.find(element => element.id === anchorId)?.type !== "freePoint") return false;
+  // Inspect the selected owner in authored and materialized recipes, not the
+  // presence of unrelated imports, Module declarations, or transformations.
+  if ([doc.transformationRecipes, doc.runtimeTransformationRecipes, doc.document.transformationRecipes].some(recipes =>
+    recipes?.some(recipe => recipe.targets.some(target => target.ownerId === anchorId)))) return false;
   const owner = functionCall(doc, base.index);
   if (!owner || owner.statement.enclosing || owner.construction !== "coordinate") return false;
   const ast = expression(owner, axis);

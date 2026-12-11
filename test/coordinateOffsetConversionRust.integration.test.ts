@@ -535,3 +535,32 @@ it.each([
     }
   }
 });
+
+it("keeps the ordinary root literal proof in a current saved graph with unrelated imports and instances", async () => {
+  const library = ["nui 1", "export module Basis() {",
+    "  export point Base = coordinate(x: 90, y: 99)", "}"].join("\n");
+  const source = [
+    "nui 1", 'import "./basis.nui" as lib',
+    "module Unused() {", "  point Base = coordinate(x: 80, y: 89)", "}",
+    "instance Other = lib::Basis()",
+    "point Base = coordinate(x: 10, y: 20)",
+    "line Edge = segment(start: (0, 0), end: (20, 10))", "reverse Edge()",
+    "point Target = coordinate(x: Base.x, y: Base.y + 4)"
+  ].join("\n");
+  const original = await compileSavedGraph("root.nui", source, { "basis.nui": library });
+  const forward = planGraph(original.compiled, "to-offset");
+  expect(forward.candidate.spans.sourceMap.source).toContain("offset(from: Base, dx: 0, dy: 4)");
+  const reverse = planGraph(forward.candidate, "to-coordinate");
+  for (const change of [forward, reverse]) {
+    expect(change.candidate.moduleRuntimeContext?.graph.nodes.get(documentIdFromHost("/issue2232/basis.nui")))
+      .toBe(original.graph.nodes.get(documentIdFromHost("/issue2232/basis.nui")));
+    expect(await proveCoordinateOffsetConversion(change, input => rust.evaluateInput(input), () => true)).toBe("proven");
+    await compareTargetPoints(change.candidate, [[10, 24]]);
+  }
+  const live = await compileSavedGraph("root.nui",
+    source.replace("point Base = coordinate(x: 10, y: 20)", "const v: number = 1\npoint Base = coordinate(x: -1 * v, y: 20)"),
+    { "basis.nui": library });
+  const raw = live.compiled.spans.sourceMap.source, caret = raw.indexOf("Target");
+  expect(planCoordinateOffsetConversion({ normalizedSource: raw, sourceRevision: live.compiled.spans.sourceMap.sourceRevision },
+    live.compiled, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+});
