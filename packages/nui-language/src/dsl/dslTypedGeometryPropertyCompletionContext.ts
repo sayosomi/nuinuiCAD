@@ -15,6 +15,7 @@ export type TypedGeometryPropertyCompletionContext = {
   occurrenceIndex?: string;
   optional?: true;
   authoredGeometryMember?: string;
+  authoredMemberAccess?: true;
   authoredGeometrySelectors?: readonly (string | number)[];
   expectedGeometryEndpoint?: true;
   expectedGeometryEndpointStageMembers?: readonly string[];
@@ -48,6 +49,7 @@ export const typedGeometryPropertyCompletionContextAt = (
     to: endpointStageMembers ? pos : reference.to,
     tokenStart: reference.tokenStart,
     elementToken: reference.elementToken,
+    ...(reference.authoredMemberAccess ? { authoredMemberAccess: true as const } : {}),
     ...(reference.authoredGeometryMember ? { authoredGeometryMember: reference.authoredGeometryMember } : {}),
     ...(reference.authoredGeometrySelectors ? { authoredGeometrySelectors: reference.authoredGeometrySelectors } : {}),
     ...(reference.optional ? { optional: true as const } : {}),

@@ -46,6 +46,7 @@ export type ExpressionReferenceTokenMatch =
       readonly optional?: true;
       readonly authoredGeometrySelectors?: readonly (string | number)[];
       readonly authoredGeometryMember?: string;
+      readonly authoredMemberAccess?: true;
     };
 
 const isNumericLiteralToken = (token: string) => /^\d+$/.test(token);
@@ -88,6 +89,13 @@ export const expressionReferenceTokenEndingAt = (
     if (options?.authoredGeometry && reference.postfix?.length) {
       const suffix = reference.postfix;
       const last = suffix.at(-1);
+      if (suffix.length === 1 && last?.kind === "member" && !last.optional) {
+        return {
+          kind: "elementProperty", tokenStart, tokenEnd: pos, from: last.nameRange.start, to: last.nameRange.end,
+          sigil: false, elementToken: reference.pathText, elementFrom: reference.pathRange.start, elementTo: reference.pathRange.end,
+          query: last.name, authoredMemberAccess: true
+        };
+      }
       if (last?.kind !== "geometry" || last.optional) continue;
       const selectors: (string | number)[] = [];
       let supported = true;

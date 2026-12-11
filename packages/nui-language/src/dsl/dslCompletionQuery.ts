@@ -32,6 +32,7 @@ import { parseDslReferenceToken, parseDslSourceReferenceAt, formatDslReferencePa
 import {
   resolveSourceLexicalPath,
   resolveAuthoredSourceGeometryDeclaration,
+  resolveSourceGeneratedPart,
   resolveSourceLexicalDeclaration,
   sourceNamespaceScopeIdForDeclaration
 } from "./sourceLexicalNamespaceIndex";
@@ -40,6 +41,7 @@ import {
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
   moduleAuthoredGeometryMemberNumericProperties,
+  moduleAuthoredTerminalMemberCandidates,
   moduleNumericConstructionInputCompletionOwner,
   moduleCollectionLengthCandidates,
   moduleQualifiedCollectionLengthCandidates,
@@ -1595,6 +1597,36 @@ const queryCandidates = (
   }
   if (context.kind === "elementParameter") {
     if (!compiled || !exact) return [];
+    if (context.authoredMemberAccess) {
+      const namespace = compiled.sourceLexicalNamespace;
+      if (!namespace || statementIndex < 0) return [];
+      const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(context.elementToken), { authoredRolePath: true });
+      const followingGeometry = /^[\p{L}\p{N}_]*#/u.test(input.lineText.slice(context.to));
+      if (lookup.kind === "resolved" && lookup.declaration.kind === "extract") {
+        const owner = lookup.declaration;
+        const scope = sourceNamespaceScopeIdForDeclaration(owner);
+        return (scope ? namespace.declarationsByScope.get(scope) ?? [] : []).flatMap(entry => {
+          const selected = resolveSourceGeneratedPart(namespace, owner, entry.name);
+          return selected.kind === "resolved" && selected.declaration.statementId === entry.statementId
+            ? [{ label: entry.name, kind: "geometry" as const, identity: entry.statementId }] : [];
+        });
+      }
+      if (lookup.kind === "resolved" && lookup.declaration.kind === "moduleInstance") {
+        return moduleAuthoredTerminalMemberCandidates(
+          compiled, statementIndex, context.elementToken, context.expectedScalarType, followingGeometry
+        ).map(moduleCandidate);
+      }
+      if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry") return [];
+      const records = sourceRecordPropertyCandidates(compiled, statementIndex, context.elementToken, position);
+      if (records.length > 0) return records;
+      if (isInsideModuleSemanticStatement(compiled, position)) {
+        const moduleRecords = moduleRecordFieldCompletions(compiled, statementIndex, context.elementToken);
+        if (moduleRecords.length > 0) return moduleRecords.map(moduleCandidate);
+        const moduleCollections = moduleCollectionLengthCandidates(compiled, statementIndex, context.elementToken);
+        if (moduleCollections.length > 0) return moduleCollections.map(moduleCandidate);
+      }
+      return sourceCollectionLengthCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType);
+    }
     if (context.authoredGeometrySelectors) {
       return sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType, context.authoredGeometrySelectors, context.authoredGeometryMember);
     }
@@ -2006,7 +2038,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     // namespace outside it so only the member prefix is ranked/replaced.
     logicalRange.from += "input.".length;
   }
-  if (candidates.some((candidate) => candidate.authoredNumericInput) || (context.kind === "elementParameter" && context.authoredGeometrySelectors)) {
+  if (candidates.some((candidate) => candidate.authoredNumericInput) || (context.kind === "elementParameter" && (context.authoredGeometrySelectors || context.authoredMemberAccess))) {
     // The prefix ends at the caret for candidate selection. Applying the
     // candidate replaces the rest of that identifier, not adjacent syntax.
     const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];

@@ -68,6 +68,7 @@ export type DslCompletionContext =
       expectedScalarType: ScalarType;
       occurrenceIndex?: string;
       authoredGeometryMember?: string;
+      authoredMemberAccess?: true;
       authoredGeometrySelectors?: readonly (string | number)[];
       optional?: true;
       expectedGeometryEndpoint?: true;
@@ -785,6 +786,7 @@ export const dslCompletionContextAt = (
         to: typedDeclarationContext.geometryProperty.to,
         elementToken: typedDeclarationContext.geometryProperty.elementToken,
         tokenStart: typedDeclarationContext.geometryProperty.tokenStart,
+        ...(typedDeclarationContext.geometryProperty.authoredMemberAccess ? { authoredMemberAccess: true as const } : {}),
         ...(typedDeclarationContext.geometryProperty.authoredGeometryMember
           ? { authoredGeometryMember: typedDeclarationContext.geometryProperty.authoredGeometryMember } : {}),
         ...(typedDeclarationContext.geometryProperty.authoredGeometrySelectors

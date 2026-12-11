@@ -1552,3 +1552,33 @@ it.each(["M.Private#length", "G.Edge#length"] as const)("#2320 offers no geometr
   expect(access?.category).toBe("elementParameter");
   expect(access?.candidates).toEqual([]);
 });
+
+it.each([
+  ["M.Width", "M.Wi", "Width", ["Private"]],
+  ["A.width", "A.wi", "width", ["length"]],
+  ["items.length", "items.le", "length", ["width"]],
+  ["E.Part#length", "E.Pa", "Part", ["Edge"]],
+  ["L.length", "L.le", null, ["length", "start", "end"]]
+] as const)("#2320 completes authored members by receiver kind: %s", (expression, prefix, expected, excluded) => {
+  const source = [
+    "nui 1", "line L = segment(start: (0, 0), end: (7, 0))",
+    "extract E(source: L, parts: [Part: start..end])",
+    "record Size(width: number)", "const A: Size = Size(width: 9)", "const items: number[] = [1, 2]",
+    "module Maker() {", " export const Width: number = 10", " const Private: number = 11", "}", "instance M = Maker()",
+    `const result: number = ${expression}`
+  ].join("\n");
+  const sourceRevision = 7;
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `completion-terminal:${index}`])) });
+  const position = source.lastIndexOf(prefix) + prefix.length;
+  const access = queryDslCompletion({ source: { normalizedSource: source, sourceRevision }, position,
+    semantic: { sourceRevision, compiled }, stagedAuthoredReferenceRoles: true });
+  if (expected) {
+    expect(compiled.diagnostics).toEqual([]);
+    const from = source.lastIndexOf(prefix) + prefix.indexOf(".") + 1;
+    expect(access?.replacementRange).toEqual({ from, to: from + expected.length });
+    expect(labels(access)).toContain(expected);
+  }
+  for (const label of excluded) expect(labels(access)).not.toContain(label);
+});
