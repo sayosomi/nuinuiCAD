@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createElementNameContext } from "@nuinuicad/nui-language";
+import { compileDslDocument, numericLiteralSourceProjection, createElementNameContext } from "@nuinuicad/nui-language";
 import { createCadElement } from "@nuinuicad/nui-language";
 import { derivedAnchor, referenceAnchor } from "../model/pointAnchors";
 import { getParameterValue } from "@nuinuicad/nui-language";
@@ -85,6 +85,27 @@ describe("#2178 drawable exponent literals", () => {
     const result = applyX(source);
     expect(result.diagnostics.map(diagnostic => diagnostic.code)).toContain("trailing-token");
     expect(getParameterValue(result.element, "x")).toBe(getParameterValue(sample("freePoint"), "x"));
+  });
+
+  it("keeps exponent annotation options and projects their raw Source spans", () => {
+    const raw = "5e-08(step: 1e-2, min: 0, max: 1)";
+    const source = "nui 1\npoint P = coordinate(x: " + raw + ", y: 0)";
+    const compiled = compileDslDocument(source);
+    expect(compiled.diagnostics).toEqual([]);
+    const owner = compiled.statements.find(statement => statement.name === "P");
+    const arg = owner?.attrs.find(attribute => attribute.key === "x");
+    expect(arg?.value).toBe(raw);
+    const origin = source.indexOf(raw);
+    expect(arg?.physicalSpan?.segments).toEqual([{ from: origin, to: origin + raw.length }]);
+    const annotation = numericLiteralSourceProjection(arg!.value);
+    expect(annotation.error).toBeNull();
+    expect(annotation.annotations).toHaveLength(1);
+    expect(annotation.annotations[0]).toMatchObject({ span: { start: 5, end: raw.length },
+      options: { step: 0.01, min: 0, max: 1 } });
+    expect(annotation.annotations[0].optionSpans.map(option => [
+      source.slice(origin + option.keySpan.start, origin + option.keySpan.end),
+      source.slice(origin + option.valueSpan.start, origin + option.valueSpan.end)
+    ])).toEqual([["step", "1e-2"], ["min", "0"], ["max", "1"]]);
   });
 
   it("preserves the invalid numeric metadata diagnostic without lowering its prefix", () => {

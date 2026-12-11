@@ -1491,6 +1491,9 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot): ParseDslResult => {
             checkDeclarationName(field.nameSpan);
             for (const optionSpan of field.choiceOptionSpans) checkDeclarationName(optionSpan);
           }
+          // Inline computed members are stored on this statement, not traversed
+          // as independent lines. Their name spans are already offset to it.
+          for (const field of statement.computedFields ?? []) checkDeclarationName(field.nameSpan);
           break;
         case "typedDeclaration":
           for (const optionSpan of statement.choiceOptionSpans) checkDeclarationName(optionSpan);

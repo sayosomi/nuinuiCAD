@@ -761,6 +761,16 @@ describe("#2178 authored names and operators", () => {
       source.slice(span.from, span.to) === name
     ))).toBe(true);
   });
+  it("refuses an authored n+3 collision rather than shadowing the existing n expression", () => {
+    const source = ["nui 1", "const n: number = 2", "const n+3: number = 99",
+      'text T = label(text: "${n+3}", anchor: none, size: 3)'].join("\n");
+    const atName = source.indexOf("n+3");
+    expect(errors(source)).toContainEqual(expect.objectContaining({
+      code: "operator-in-identifier",
+      physicalSpan: expect.objectContaining({ segments: [{ from: atName, to: atName + 3 }] })
+    }));
+  });
+
   it("retains otherwise legal authored spellings and opaque strings", () => {
     expect(errors('nui 1\nconst 手芸_1: string = "A-B + C"\nconst ordinary: number = 3\n')).toEqual([]);
   });

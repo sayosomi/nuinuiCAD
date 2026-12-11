@@ -276,6 +276,33 @@ describe("tokenizeScalarExpression / span boundaries", () => {
 });
 
 describe("#2178 compact operators", () => {
+  it.each([["n", "+", "3"], ["n", "-", "3"], ["n", "*", "3"], ["n", "/", "2"],
+    ["n", "%", "3"], ["n", "^", "3"], ["幅", "+", "3"], ["n", "==", "2"], ["n", "!=", "3"],
+    ["n", ">", "2"], ["n", "<=", "3"]])("keeps the bounded operand/operator/operand spans for %s%s%s", (left, operator, right) => {
+    const start = 6;
+    const expr = left + operator + right;
+    const opStart = start + left.length, rightStart = opStart + operator.length, end = start + expr.length;
+    const { tokens, error } = tokenizeScalarExpression("prefix" + expr + "suffix", { start, end });
+    expect(error).toBeNull();
+    expect(tokens).toEqual([
+      { kind: "reference", name: left, span: { start, end: opStart }, nameSpan: { start, end: opStart } },
+      { kind: "operator", value: operator, span: { start: opStart, end: rightStart } },
+      { kind: "literal", literal: { kind: "number", raw: right, value: Number(right), span: { start: rightStart, end } } }
+    ]);
+  });
+  it("retains compact precedence and optional/logical boundaries without swallowing later operators", () => {
+    expect(tokenizeOk("n+3*2").filter(token => token.kind === "operator")).toEqual([
+      { kind: "operator", value: "+", span: { start: 1, end: 2 } },
+      { kind: "operator", value: "*", span: { start: 3, end: 4 } }
+    ]);
+    expect(tokenizeOk("rec?.value??n").map(token => token.kind)).toEqual([
+      "reference", "optionalPostfixProperty", "operator", "reference"
+    ]);
+    expect(tokenizeOk("rec?.value??n").find(token => token.kind === "operator")).toMatchObject({
+      value: "??", span: { start: 10, end: 12 }
+    });
+  });
+
   it.each([["n+3", "+"], ["AB.length-1", "-"], ["G::AB.length+1", "+"], ["::AB.length^2", "^"],
     ["Mark[0].length%3", "%"], ["n<=3", "<="], ["flag||other", "||"]])(
     "preserves the exact operator span in %s", (source, operator) => {
