@@ -314,12 +314,13 @@ it.each([
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
 
-const compileAuthoredModuleMember = (expression: string) => {
+const compileAuthoredModuleMember = (expression: string, value = false) => {
   const text = [
     "nui 1",
     "module Part() {",
     "  export line Edge = segment(start: (2, 0), end: (18, 0))",
     "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+    ...(value ? ["  export const Outline: path = if (true) { Edge } else { Hidden }"] : []),
     "}",
     "module Owner() {",
     "  instance Child = Part()",
@@ -334,17 +335,28 @@ const compileAuthoredModuleMember = (expression: string) => {
   });
 };
 
-it("#2320 reads the public geometry of a lexically selected child instance", () => {
-  const compiled = compileAuthoredModuleMember("Child.Edge#length + 1");
+it.each([
+  ["Child.Edge#length + 1", false, "Edge", 6],
+  ["Child.Outline#length + 1", true, "Outline", 7]
+] as const)("#2320 reads public geometry %s of a lexically selected child instance", (expression, value, exportName, instanceIndex) => {
+  const compiled = compileAuthoredModuleMember(expression, value);
   expect(compiled.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
   const instance = compiled.moduleSemanticAnalysis!.instances.find(entry => entry.name === "Use")!;
   const definition = compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
   const member = definition.localScalars.find(entry => entry.name === "Measured")!;
   expect(member.initializer?.geometryProperties).toMatchObject([{
-    target: { kind: "deferredModuleExportProperty", instanceStatementId: "authored-export-6", exportName: "Edge", property: "length" }
+    target: { kind: "deferredModuleExportProperty", instanceStatementId: `authored-export-${instanceIndex}`, exportName, property: "length" }
   }]);
   const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
+  if (value) {
+    const initializer = compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding)?.declaration.initializer;
+    expect(initializer).toBeDefined();
+    expect(geometryPropertiesIn(initializer!)).toMatchObject([{
+      elementId: null, property: "length",
+      geometryValueOccurrence: { sourceStatementId: "authored-export-4", instancePath: [instance.statementId, `authored-export-${instanceIndex}`] }
+    }]);
+  }
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
   for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {

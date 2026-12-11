@@ -14,7 +14,7 @@ import { parsePdf } from "../../test/pdfArtifactInspector";
 import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
 import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
-import { analyzeDslLintDiagnostics, compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, compileDslDocument, moduleScalarBindingIdFor, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { applyLineSplices, buildModuleModelPatch, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
@@ -97,7 +97,8 @@ const compileImported = async (
   root: RootCurrentSourceSnapshot,
   dependencies: ReadonlyMap<string, DependencySavedSourceSnapshot>,
   cache?: SavedDocumentArtifactCache,
-  rootStatementIdByStatementIndex?: ReadonlyMap<number, string>
+  rootStatementIdByStatementIndex?: ReadonlyMap<number, string>,
+  stagedRootScalarReferenceRoles?: true
 ) => {
   const graph = await buildMultiDocumentImportGraph({
     root,
@@ -106,14 +107,15 @@ const compileImported = async (
     loader: loaderFrom(dependencies),
     declarationContributors: [moduleDeclarationContributor]
   });
-  const semantics = analyzeMultiDocumentModuleSemantics(graph);
+  const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
   const context = createModuleRuntimeContext(graph, semantics);
   const rootNode = graph.nodes.get(root.documentId)!;
   const compiled = compileDslDocument(root.normalizedSource, {
     preparsed: rootNode.artifact.parsed,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
-    moduleRuntimeContext: context
+    moduleRuntimeContext: context,
+    stagedRootScalarReferenceRoles
   });
   return { graph, semantics, context, compiled };
 };
@@ -3273,5 +3275,49 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     expect(evaluation.errors).toEqual([]);
     expect(evaluation.computedGeometry.get(local!)).toMatchObject({ kind: "line", end: { x: 4, y: 0 } });
     expect(evaluation.computedGeometry.get(external!)).toMatchObject({ kind: "line", end: { x: 29, y: 0 } });
+  }
+});
+
+it("#2320 resolves authored nested public geometry in the exact saved defining graph", async () => {
+  const root = rootSource("authored-export-root", [
+    "nui 1",
+    'import "./owner.nui" as saved',
+    "module Part() {",
+    "  export line Edge = segment(start: (0, 0), end: (4, 0))",
+    "}",
+    "instance Use = saved::Owner()"
+  ].join("\n"));
+  const library = savedSource("authored-export-owner", "authored-export-owner-r1", [
+    "nui 1",
+    'import "./part.nui" as child',
+    "export module Owner() {",
+    "  instance Nested = child::Part()",
+    "  export const Measured: number = Nested.Edge#length + 1",
+    "}"
+  ].join("\n"));
+  const part = savedSource("authored-export-part", "authored-export-part-r1", [
+    "nui 1",
+    "export module Part() {",
+    "  export line Edge = segment(start: (0, 0), end: (29, 0))",
+    "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+    "}"
+  ].join("\n"));
+  const { graph, compiled, semantics } = await compileImported(root, new Map([
+    [root.documentId + "|./owner.nui", library],
+    [library.documentId + "|./part.nui", part]
+  ]), undefined, undefined, true);
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a complete materialized graph");
+  const use = compiled.moduleSemanticAnalysis!.instances.find(instance => instance.name === "Use")!;
+  const owner = semantics.analysesByDocument.get(library.documentId)!.definitions.find(definition => definition.name === "Owner")!;
+  const measured = owner.localScalars.find(entry => entry.name === "Measured")!;
+  expect(measured.initializer?.geometryProperties).toMatchObject([{
+    target: { kind: "deferredModuleExportProperty", exportName: "Edge", property: "length", exportedIdentity: { documentId: part.documentId } }
+  }]);
+  const binding = moduleScalarBindingIdFor([use.statementId], owner.statementId, measured.statementId);
+  for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 30 } });
   }
 });

@@ -593,7 +593,8 @@ const checkNode = (
       }
       const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
       const first = node.postfix[member ? 1 : 0];
-      if (resolved && "elementId" in resolved && node.receiver.kind === "reference" && first?.kind === "geometry") {
+      if (resolved && ("elementId" in resolved || resolved.kind === "geometryValue") &&
+          node.receiver.kind === "reference" && first?.kind === "geometry" && !first.optional) {
         return checkNode({
           kind: "geometryProperty", span: node.span,
           elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,

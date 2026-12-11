@@ -232,7 +232,8 @@ const isolatedRootTransformCopySourceLocation = (
  * external resolver. Dependencies are analyzed first so imported call
  * parameter slots are supplied by the defining document's semantic result. */
 export const analyzeMultiDocumentModuleSemantics = (
-  graph: MultiDocumentImportGraph
+  graph: MultiDocumentImportGraph,
+  options: { stagedRootScalarReferenceRoles?: true } = {}
 ): MultiDocumentModuleSemanticAnalysis => {
   const analysesByDocument = new Map<DocumentId, ModuleSemanticAnalysis>();
   const recordDefaults = new Map<import("../scalars/bindingCatalog").BindingId, import("../dsl/moduleSemanticTypes").ModuleRecordDefaultSemantic>();
@@ -267,6 +268,7 @@ export const analyzeMultiDocumentModuleSemantics = (
       statements: node.artifact.parsed.statements,
       stableStatementIdByIndex: node.artifact.statementIdByStatementIndex,
       sourceNamespace: node.artifact.sourceLexicalNamespace,
+      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
       spans: {
         sourceMap: node.artifact.parsed.sourceMap,
         logicalStatementByRangeFrom: node.artifact.parsed.logicalStatementByRangeFrom
