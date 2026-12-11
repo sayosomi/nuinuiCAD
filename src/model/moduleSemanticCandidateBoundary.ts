@@ -439,19 +439,25 @@ export const sourceReferenceForAnchor = ({
   return null;
 };
 
+export const sourceReferenceBaseText = (reference: CanonicalGeometrySourceReference) => {
+  const member = reference.authoredMember;
+  const base = member ? `${member.receiver}.${member.name}` : reference.base;
+  return `${base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}`;
+};
+
 export const pointAnchorForSourceReference = (
   sourceReference: CanonicalGeometrySourceReference
 ): PointAnchor => {
-  const sourceToken = `${sourceReference.base}${sourceReference.occurrenceIndex === undefined ? "" : `[${sourceReference.occurrenceIndex}]`}`;
+  const sourceToken = sourceReferenceBaseText(sourceReference);
   return sourceReference.pointKey
     ? derivedAnchor(sourceToken, sourceReference.pointKey)
     : referenceAnchor(sourceToken);
 };
 
 export const sourceReferenceText = (
-  sourceReference: CanonicalGeometrySourceReference | null
-) => sourceReference
-  ? `${sourceReference.base}${sourceReference.occurrenceIndex === undefined ? "" : `[${sourceReference.occurrenceIndex}]`}${sourceReference.pointKey ? `.${sourceReference.pointKey}` : ""}`
+  reference: CanonicalGeometrySourceReference | null
+) => reference
+  ? `${sourceReferenceBaseText(reference)}${reference.pointKey ? `${reference.authoredMember ? "#" : "."}${reference.pointKey}` : ""}`
   : null;
 
 export const sourceReferenceForElement = ({

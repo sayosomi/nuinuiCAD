@@ -8,6 +8,7 @@ import { coordinateComponent } from "../dsl/dslParameterSpanScanner";
 import { quoteDslString } from "../dsl/dslTokens";
 import {
   formatDslSourceReference,
+  parseDslAuthoredGeometryOperandReference,
   parseDslSourceReference
 } from "../dsl/dslReferenceTokens";
 import { getParameterValue } from "../parameters/parameterAccess";
@@ -238,25 +239,29 @@ const safeLiteralFor = (
 /** A semantic Module pick carries this canonical token explicitly. Raw
  * materialized IDs are intentionally rejected here so source adoption cannot
  * persist a private/runtime identity by accident. */
-const moduleReferenceLiteralFor = (kind: ParameterValueKind, value: unknown): string | null => {
+const moduleReferenceLiteralFor = (kind: ParameterValueKind, value: unknown, authored?: true): string | null => {
+  const delimiter = authored ? "#" : ".";
   const qualified = (token: unknown) => {
     if (typeof token !== "string" || token.startsWith("module-runtime:")) return null;
+    const member = authored ? parseDslAuthoredGeometryOperandReference(token) : null;
+    if (member?.postfix?.length === 1 && member.postfix[0]?.kind === "member") return formatDslSourceReference(member);
     const parsed = parseDslSourceReference(token);
-    return parsed.kind === "valid" ? formatDslSourceReference(parsed.reference) : null;
+    return parsed.kind === "valid" && (!authored || !parsed.reference.property)
+      ? formatDslSourceReference(parsed.reference) : null;
   };
   if (kind === "reference" && value && typeof value === "object" && "mode" in value) {
     const anchor = value as { mode?: string; pointId?: unknown; elementId?: unknown; pointKey?: unknown };
     if (anchor.mode === "reference") return qualified(anchor.pointId);
     if (anchor.mode === "derived") {
       const base = qualified(anchor.elementId);
-      return base && typeof anchor.pointKey === "string" ? `${base}.${anchor.pointKey}` : null;
+      return base && typeof anchor.pointKey === "string" ? `${base}${delimiter}${anchor.pointKey}` : null;
     }
     return null;
   }
   if (kind === "lineEndpointReference" && value && typeof value === "object") {
     const endpoint = value as { lineId?: unknown; endpointKey?: unknown };
     const line = qualified(endpoint.lineId);
-    return line && typeof endpoint.endpointKey === "string" ? `${line}.${endpoint.endpointKey}` : null;
+    return line && typeof endpoint.endpointKey === "string" ? `${line}${delimiter}${endpoint.endpointKey}` : null;
   }
   if (kind === "lineReference") return qualified(value);
   if (kind === "lineReferenceList" && Array.isArray(value)) {
@@ -270,7 +275,7 @@ const moduleReferenceLiteralFor = (kind: ParameterValueKind, value: unknown): st
       if (anchor.mode === "reference") return qualified(anchor.pointId);
       if (anchor.mode === "derived") {
         const base = qualified(anchor.elementId);
-        return base && typeof anchor.pointKey === "string" ? `${base}.${anchor.pointKey}` : null;
+        return base && typeof anchor.pointKey === "string" ? `${base}${delimiter}${anchor.pointKey}` : null;
       }
       return null;
     });
@@ -397,7 +402,8 @@ const parameterEditFor = (
   sourceLines: readonly string[],
   source: DslStatement,
   after: CadElement,
-  parameterKey: string
+  parameterKey: string,
+  authored?: true
 ): ParameterEditResult => {
   const argumentName = sourceArgumentName(after, parameterKey);
   if (!argumentName) {
@@ -438,7 +444,7 @@ const parameterEditFor = (
     return { status: "unapplied", reason: `要素 ${after.name || after.id} の ${parameterKey} source parameter定義を解決できません。` };
   }
   const value = getParameterValue(after, parameterKey);
-  const moduleReference = moduleReferenceLiteralFor(definition.kind, value);
+  const moduleReference = moduleReferenceLiteralFor(definition.kind, value, authored);
   if (moduleReference !== null) {
     if (!attribute || !physical || !segment || physical.sourceRevision !== source.sourceRevision) {
       return insertArgumentEdit(sourceLines, source, argumentName, moduleReference);
@@ -511,7 +517,8 @@ export const serializeOwnedElement = (
       edits.push({ from: physical.from, to: physical.to, replacement });
       continue;
     }
-    const result = parameterEditFor(compiled.sourceLines, source, after, parameterKey);
+    const result = parameterEditFor(compiled.sourceLines, source, after, parameterKey,
+      (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles);
     if (result.status === "unapplied") return result;
     edits.push(result.edit);
   }

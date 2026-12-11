@@ -4,7 +4,7 @@ import type { ElementId, PointAnchor } from "../types/geometry";
 import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
-import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
@@ -1236,11 +1236,25 @@ export const buildModuleGeometryArrayRuntime = ({
         anchors.push(coordinate);
         continue;
       }
+      const runtimeSource = sourceForPath(currentPath);
+      const authored = runtimeSource.moduleSemanticAnalysis.stagedRootScalarReferenceRoles;
+      const reference = authored ? parseDslAuthoredGeometryOperandReference(member.text.trim()) : null;
+      const exportedMember = reference?.postfix?.[0];
+      if (reference && exportedMember?.kind === "member") {
+        const instance = resolveSourceLexicalPath(runtimeSource.sourceNamespace, statementIndex, reference.path, {
+          authoredRolePath: true
+        });
+        if (instance.kind !== "resolved" || instance.declaration.kind !== "moduleInstance") return null;
+        const child = childContextFor(currentPath, instance.declaration.statementId);
+        const entry = child ? exportsByPath.get(pathKey(child.path))?.get(exportedMember.name) : undefined;
+        const selected = entry ? aliasWithPointKey(entry.alias, reference.property) : null;
+        if (selected?.kind !== "point") return null;
+        anchors.push(selected.anchor);
+        continue;
+      }
       const path = referencePath(member.text);
       if (!path || path.segments.length === 0) return null;
-      const sourceReference = parsedSourceReference(member.text);
-      const pointKey = sourceReference?.property ?? null;
-      const runtimeSource = sourceForPath(currentPath);
+      const pointKey = parsedSourceReference(member.text)?.property ?? null;
       const ownerIndex = moduleOwnerIndexOf(runtimeSource.statements, statementIndex);
       let alias: GeometryAlias | null = null;
       if (path.segments.length === 1 && !path.absolute && ownerIndex !== null) {
