@@ -116,6 +116,13 @@ export const createOpenDocumentAnalysisRegistry = () => {
     getOrSync,
     peek: (document: vscode.TextDocument) => peekWithSource(document)?.session,
     peekWithSource,
+    // For a synchronous caller that has already captured raw TextDocument
+    // text. Match the same open object, version and registered snapshot.
+    peekWithCapturedSource(document: vscode.TextDocument, rawSource: string) {
+      const entry = entries.get(document);
+      return entry?.state.kind === "current" && entry.snapshot.rawSource === rawSource &&
+        matchesSnapshot(document, entry.snapshot) ? entry.state.session : undefined;
+    },
     clearRuntimeDiagnostics(document: vscode.TextDocument) {
       if (isOpen(document)) clearEntry(entries.get(document));
     },
