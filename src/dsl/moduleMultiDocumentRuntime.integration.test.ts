@@ -3245,7 +3245,7 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     "}",
     "instance Local = Marker()",
     "instance External = saved::Marker()",
-    "point Use = coordinate(x: 0, y: 0)"
+    "point Use = coordinate(x: Local.Edge#length, y: External.Edge#length)"
   ].join("\n"));
   const library = savedSource("reference-role-library", "reference-role-library-r1", [
     "nui 1",
@@ -3254,7 +3254,7 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     "  line Hidden = segment(start: (0, 0), end: (99, 0))",
     "}"
   ].join("\n"));
-  const { compiled } = await compileImported(root, new Map([[root.documentId + "|./library.nui", library]]));
+  const { compiled } = await compileImported(root, new Map([[root.documentId + "|./library.nui", library]]), undefined, undefined, true);
   expect(compiled.diagnostics).toEqual([]);
   const use = compiled.statements.findIndex(statement => statement.name === "Use");
   const runtime = compiled.moduleGeometryRuntime;
@@ -3275,6 +3275,9 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     expect(evaluation.errors).toEqual([]);
     expect(evaluation.computedGeometry.get(local!)).toMatchObject({ kind: "line", end: { x: 4, y: 0 } });
     expect(evaluation.computedGeometry.get(external!)).toMatchObject({ kind: "line", end: { x: 29, y: 0 } });
+    const useId = compiled.sourceElementsByStatementIndex.get(use)?.id;
+    expect(useId).toBeDefined();
+    expect(evaluation.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 4, y: 29 });
   }
 });
 

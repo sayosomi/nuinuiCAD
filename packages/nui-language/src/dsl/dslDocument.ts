@@ -4442,6 +4442,16 @@ export const compileDslDocument = (
         sourceNamespace: sourceLexicalNamespace,
         stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
+        pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          return site?.expression.type ? new Map(site.expression.geometryProperties.flatMap(read =>
+            read.authoredModuleMember && read.type && read.target?.kind === "deferredModuleExportProperty"
+              ? [[read.span.start, { kind: "pendingAuthoredModuleProperty" as const, property: read.property,
+                  type: read.type, targetSourceOrder: read.target.instanceStatementIndex }]]
+              : []
+          )) : undefined;
+        } : undefined,
         guardedInitializerMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;

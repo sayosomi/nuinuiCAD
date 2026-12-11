@@ -373,6 +373,61 @@ it.each(["Child.Hidden#length", "Child::Edge#length", "Child.Missing#length", "C
   }
 );
 
+const compileAuthoredRootModuleMember = (expression: string, drawable: boolean) => {
+  const text = [
+    "nui 1",
+    "group Panel {",
+    "  line Edge = segment(start: (0, 0), end: (7, 0))",
+    "}",
+    "module Part() {",
+    "  export line Edge = segment(start: (2, 0), end: (18, 0))",
+    "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+    "}",
+    "instance Child = Part()",
+    drawable ? `point Use = coordinate(x: ${expression}, y: 0)` : `const measured: number = ${expression}`
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  return compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-root-export-${i}`]))
+  });
+};
+
+it.each([false, true])("#2320 reads a Module export from the root source (drawable=%s)", drawable => {
+  const compiled = compileAuthoredRootModuleMember("Child.Edge#length", drawable);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const id = compiled.sourceElementsByStatementIndex.get(9)?.id;
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "measured");
+  const instance = compiled.moduleSemanticAnalysis!.instances.find(entry => entry.name === "Child")!;
+  const childElement = compiled.moduleGeometryRuntime!.resolveRootAuthoredDrawableMember!(9, parseDslReferenceToken("Child"), "Edge");
+  expect(childElement).toBeTruthy();
+  expect(compiled.moduleMaterialization?.originByRuntimeElementId.get(childElement!)?.instancePath).toEqual([instance.statementId]);
+  expect(childElement).not.toBe(compiled.sourceElementsByStatementIndex.get(2)?.id);
+  const numeric = drawable
+    ? (compiled.materializedNumericBindings?.find(entry => entry.elementId === id && entry.binding.parameterKey === "x")?.binding ??
+        compiled.numericBindings?.get(propertyBindingOccurrenceKey(9, "x")))?.typedExpression
+    : compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding?.id)?.declaration.initializer;
+  expect(numeric && geometryPropertiesIn(numeric)).toMatchObject([{ elementId: childElement, property: "length" }]);
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    if (drawable) expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "point", x: 16, y: 0 });
+    else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 16 } });
+  }
+});
+
+it.each(["Panel.Edge#length", "Child::Edge#length", "Child.Hidden#length", "Child.Edge.length"])(
+  "#2320 refuses the wrong root public-member path %s", expression => {
+    for (const drawable of [false, true]) {
+      const compiled = compileAuthoredRootModuleMember(expression, drawable);
+      expect(compiled.document).toBeNull();
+      expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+    }
+  }
+);
+
 const compileAuthoredModuleOptional = (expression: string, present: boolean, optional = true, outlinePresent = true) => {
   const text = [
     "nui 1",

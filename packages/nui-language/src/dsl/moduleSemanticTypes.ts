@@ -611,6 +611,7 @@ export type ModuleGeometryBuiltinArgumentSemantic = {
 };
 
 export type ModuleGeometryPropertyReference = {
+  authoredModuleMember?: true;
   geometryName: string;
   property: string;
   /** Exact tokens supplied by the scalar tokenizer. `span` includes `@` && the property path. */

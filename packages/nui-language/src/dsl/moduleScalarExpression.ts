@@ -98,6 +98,7 @@ export type ModuleCollectionMatchBinder = {
 };
 
 export type ModuleGeometryPropertyReferenceResolution = {
+  authoredModuleMember?: true;
   target: ModuleGeometryPropertySourceTarget | ModuleRecordFieldSourceTarget | null;
   type: ScalarExpressionType | null;
   resolution: ModuleGeometryPropertyReference["resolution"];
@@ -630,7 +631,8 @@ const resolveAndTypecheck = ({
             span: node.span,
             target: resolution.target,
             type: resolution.type,
-            resolution: resolution.resolution
+            resolution: resolution.resolution,
+            ...(resolution.authoredModuleMember ? { authoredModuleMember: true as const } : {})
           });
           if (resolution.target?.kind === "recordField" || resolution.target?.kind === "constructionInputScalarSlot") {
             const target: ModuleSourceTarget = resolution.target.kind === "constructionInputScalarSlot"

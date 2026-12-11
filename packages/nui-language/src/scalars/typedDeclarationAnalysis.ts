@@ -26,6 +26,7 @@ import type { ScalarProgramPositionMap } from "./scalarProgram";
 import type { ScalarExpressionType, ScalarType } from "./types";
 import type {
   ScalarExpressionResolvedCollectionIndex,
+  ScalarExpressionResolvedGeometryProperty,
   ScalarExpressionResolvedOptionalCollectionMatch,
   ScalarExpressionResolvedOptionalMember,
   ScalarExpressionResolvedReference,
@@ -715,6 +716,7 @@ export const analyzeTypedDeclarations = ({
   additionalRecordFieldCollectionIndexResolver,
   additionalOptionalCollectionMatchResolver,
   guardedInitializerMembers,
+  pendingAuthoredModuleProperties,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection,
   additionalInitializers,
@@ -742,6 +744,7 @@ export const analyzeTypedDeclarations = ({
   additionalRecordFieldCollectionIndexResolver?: RecordFieldCollectionIndexResolver;
   additionalOptionalCollectionMatchResolver?: OptionalCollectionMatchResolver;
   guardedInitializerMembers?: (statementIndex: number) => ReadonlyMap<number, ScalarExpressionResolvedOptionalMember> | undefined;
+  pendingAuthoredModuleProperties?: (statementIndex: number) => ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>> | undefined;
   additionalInitializers?: readonly AdditionalScalarInitializer[];
   /** Synthetic bindings used to typecheck an embedded expression but never
    * emitted as standalone scalar-program declarations. */
@@ -1343,6 +1346,7 @@ export const analyzeTypedDeclarations = ({
       {
         currentElement: { parentGroupId: ownerContainerId ?? undefined },
         nameContext,
+        pendingAuthoredModuleProperties: !additional ? pendingAuthoredModuleProperties?.(sourceStatementIndexFor(binding)) : undefined,
         resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
           ? (receiver, member) => {
               const resolved = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, sourceStatementIndexFor(binding),

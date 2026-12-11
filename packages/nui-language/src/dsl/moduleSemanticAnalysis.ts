@@ -1679,7 +1679,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ),
       resolveBareReference: bareResolver,
       resolveGeometryProperty: geometryPropertyResolver,
-      resolveAuthoredGeometryProperty: input.stagedRootScalarReferenceRoles && ownerIndex !== null
+      resolveAuthoredGeometryProperty: input.stagedRootScalarReferenceRoles
         ? access => {
             const receiver = access.receiver;
             if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
@@ -1696,7 +1696,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               else return null;
             }
             if (publicMember) {
-              const instanceLookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+              const instanceLookup = ownerIndex === null
+                ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
+                : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
               if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance" ||
                   moduleOwnerIndexOf(statements, instanceLookup.declaration.statementIndex) !== ownerIndex) return null;
               const instanceName = path.segments.at(-1)!;
@@ -1720,7 +1722,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
                 },
                 resolution: {
-                  type: { kind: "number" }, resolution: "deferred", target: {
+                  type: { kind: "number" }, resolution: "deferred", authoredModuleMember: true, target: {
                     kind: "deferredModuleExportProperty", instanceStatementId: qualified.instance.statementId,
                     instanceStatementIndex: qualified.instance.statementIndex, instanceName, exportName: qualified.exportName,
                     property, ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
@@ -1729,6 +1731,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 }
               };
             }
+            if (ownerIndex === null) return null; // Ordinary root geometry belongs to the document property resolver.
             // Use the same lexical lookup as the semantic property owner.
             // A qualified source path still has to end at geometry belonging
             // to this definition; it cannot capture a root or a sibling Module.

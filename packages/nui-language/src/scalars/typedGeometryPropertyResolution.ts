@@ -30,6 +30,7 @@ export type TypedGeometryPropertyResolutionContext = {
     receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
     member?: { name: string; nameRange: GeometryPropertyResolutionIssue["span"] }
   ) => ElementId | null;
+  pendingAuthoredModuleProperties?: ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>>;
   nameContext?: ElementNameContext;
   /** Closed frontend hook for geometry values not represented in the current
    * document's CadElement list, such as a document-qualified Module export. */
@@ -121,6 +122,11 @@ export const resolveGeometryPropertyMetadata = (
           reject(part.kind === "index" ? part.range : part.markerRange);
           return;
         }
+      }
+      const pending = member && context?.pendingAuthoredModuleProperties?.get(input.span.start);
+      if (pending) {
+        geometryPropertyReferences.set(input.span.start, pending);
+        return;
       }
       const elementId = context?.resolveAuthoredGeometryReceiver?.(receiver, member);
       authoredElement = elementId == null ? undefined : elementsById.get(elementId);

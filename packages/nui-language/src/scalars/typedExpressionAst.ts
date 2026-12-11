@@ -243,6 +243,14 @@ export type ScalarExpressionResolvedGeometryProperty = {
   readonly property: string;
   readonly pointKey?: string;
   readonly type: ScalarExpressionType;
+} | {
+  /** Source-authorized Module export awaiting the existing materializer. No
+   * model ID is invented for the document's preliminary numeric typecheck. */
+  readonly kind: "pendingAuthoredModuleProperty";
+  readonly property: string;
+  readonly targetSourceOrder: number;
+  readonly type: ScalarExpressionType;
+  readonly stagePath?: never;
 };
 
 /** Compiler-resolved target for a general optional member read. Runtime code
