@@ -843,6 +843,30 @@ describe("host-neutral DSL rename query", () => {
     }
   });
 
+  it("renames the exact bound choice property reference without touching the property label", () => {
+    const source = [
+      "nui 1",
+      "const side: choice(right, left) = @left",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 20, y: 0)",
+      "line AB = segment(start: A, end: B)",
+      "line Off = offset(sources: [AB], distance: 3, side: side)"
+    ].join("\n");
+    const state = snapshot(source);
+    const reference = source.lastIndexOf("side");
+    const plan = planDslRenameEdits(state, reference, "offsetSide");
+    expect(plan).not.toBeNull();
+    expect([...plan!.edits].sort((a, b) => a.from - b.from)).toEqual(
+      [source.indexOf("side"), reference].map(from => ({
+        from, to: from + 4, expectedText: "side", newText: "offsetSide"
+      }))
+    );
+    expect(applyEdits(source, plan!.edits)).toBe(
+      source.replace("const side:", "const offsetSide:").replace("side: side)", "side: offsetSide)")
+    );
+    expect(queryDslRenameTarget(state, 0)).toBeNull();
+  });
+
   it("renames a named broad-path array consumed by Join", () => {
     const source = [
       "nui 1",
