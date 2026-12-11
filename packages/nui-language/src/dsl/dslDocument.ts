@@ -349,6 +349,8 @@ export type CompiledDslDocument = {
 
 export type CompileDslDocumentOptions = {
   assignedIntermediateIds?: ReadonlyMap<number, readonly string[]>;
+  /** Internal slice gate for #2320 root scalar declarations; remove at cutover. */
+  stagedRootScalarReferenceRoles?: true;
   /** 文index(全文配列基準)→ 継承させる実行時要素ID(statementReconciler の出力)。 */
   assignedElementIds?: ReadonlyMap<number, ElementId>;
   /** Superset of assignedElementIds; typed declarations require this opaque identity. */
@@ -3637,6 +3639,7 @@ export const compileDslDocument = (
         spans,
         includeStatement,
         sourceNamespace: sourceLexicalNamespace,
+        stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalGeometryResolver: rootGeometryBuiltinResolver,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
         additionalGeometryPropertyResolver: (input) => {
@@ -4429,6 +4432,7 @@ export const compileDslDocument = (
         spans,
         includeStatement,
         sourceNamespace: sourceLexicalNamespace,
+        stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
         additionalBindings: [
           ...rootValueForBodyBindingSeeds,

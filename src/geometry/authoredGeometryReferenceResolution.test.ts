@@ -3,6 +3,7 @@ import {
   buildSourceLexicalNamespaceIndex,
   compileDslDocument,
   geometryPropertiesIn,
+  parseDsl,
   parseDslReferenceToken,
   parseScalarExpression,
   resolveGeometryPropertyMetadata,
@@ -145,4 +146,60 @@ describe("#2320 numeric access on real authored geometry receivers", () => {
       expect(geometryPropertiesIn(typed.typed)).toEqual([]);
     }
   );
+});
+
+const compileRootAuthoredScalar = (expression: string) => {
+  const text = [
+    "nui 1",
+    "point A = coordinate(x: 2, y: 3)",
+    "point B = coordinate(x: 9, y: 3)",
+    "line L = segment(start: A, end: B)",
+    "group G {",
+    "  point P = coordinate(x: 10, y: 20)",
+    "  point Q = coordinate(x: 40, y: 20)",
+    "  line L = segment(start: P, end: Q)",
+    "}",
+    `const result: number = ${expression}`
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  return { text, compiled: compileDslDocument(text, {
+    preparsed,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-root-${i}`])),
+    stagedRootScalarReferenceRoles: true
+  }) };
+};
+
+describe("#2320 staged canonical root scalar compiler", () => {
+  it("binds authored source through the actual document compiler and evaluator", () => {
+    const { compiled } = compileRootAuthoredScalar("G::L#start#x + L#length");
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a canonical compiled document");
+    const binding = compiled.bindingAnalysis?.catalog.bindings.find(candidate => candidate.name === "result");
+    expect(binding).toBeDefined();
+    const node = compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding?.id);
+    expect(node).toBeDefined();
+    const properties = geometryPropertiesIn(node!.declaration.initializer);
+    expect(properties).toMatchObject([
+      { elementId: compiled.sourceElementsByStatementIndex.get(7)?.id, property: "startPoint.x" },
+      { elementId: compiled.sourceElementsByStatementIndex.get(3)?.id, property: "length" }
+    ]);
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({
+      status: "ok", value: { kind: "number", value: 17 }
+    });
+  });
+
+  it.each([
+    ["G::L.length", "."], ["G.L#length", "L"], ["L#startPoint#x", "startPoint#x"],
+    ["G::P#length", "length"], ["Missing#x", "Missing"]
+  ])("rejects %s with a physical source span", (expression, expectedSpan) => {
+    const { text, compiled } = compileRootAuthoredScalar(expression);
+    expect(compiled.document).toBeNull();
+    const spans = compiled.diagnostics.flatMap(item =>
+      item.physicalSpan?.segments.map(segment => text.slice(segment.from, segment.to)) ?? []);
+    expect(spans).toContain(expectedSpan);
+  });
 });

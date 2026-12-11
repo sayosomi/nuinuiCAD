@@ -40,6 +40,7 @@ import { optionalMatchBinderId } from "./optionalMatchBinder";
 import { scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { tokenizeScalarExpression } from "./expressionTokenizer";
 import {
+  resolveSourceGeneratedPart,
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex,
   type SourceLexicalDeclaration
@@ -651,11 +652,12 @@ const parseInitializerSource = (
   statement: DslStatement,
   bindingId: BindingId,
   raw: string,
-  span: DslSpan
+  span: DslSpan,
+  rolePostfix?: true
 ):
   | { ok: true; value: ParsedInitializer }
   | { ok: false; diagnostics: readonly DslDiagnostic[] } => {
-  const parsed = parseScalarExpression(" ".repeat(span.start) + raw, span);
+  const parsed = parseScalarExpression(" ".repeat(span.start) + raw, span, { rolePostfix });
   if (!parsed.ast) {
     return {
       ok: false,
@@ -670,7 +672,8 @@ const parseInitializerSource = (
 const parseInitializer = (
   spans: DiagnosticSpanContext,
   statement: Extract<DslStatement, { kind: "typedDeclaration" }>,
-  bindingId: BindingId
+  bindingId: BindingId,
+  rolePostfix?: true
 ):
   | { ok: true; value: ParsedInitializer }
   | { ok: false; diagnostics: readonly DslDiagnostic[] } => {
@@ -681,7 +684,7 @@ const parseInitializer = (
       diagnostics: [compileDiagnostic(spans, statement, statement.keywordSpan, "scalar-program-missing-initializer", "初期化式の範囲を取得できません。", { bindingId })]
     };
   }
-  return parseInitializerSource(spans, statement, bindingId, statement.initializer, span);
+  return parseInitializerSource(spans, statement, bindingId, statement.initializer, span, rolePostfix);
 };
 
 const positionMapFor = (
@@ -703,6 +706,7 @@ export const analyzeTypedDeclarations = ({
   spans,
   includeStatement: includeStatementOption,
   sourceNamespace,
+  stagedRootScalarReferenceRoles,
   additionalBindings,
   additionalBindingResolver,
   additionalGeometryResolver,
@@ -723,6 +727,7 @@ export const analyzeTypedDeclarations = ({
   spans: DiagnosticSpanContext;
   includeStatement?: (statement: DslStatement, statementIndex: number) => boolean;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  stagedRootScalarReferenceRoles?: true;
   additionalBindings?: readonly BindingSeed[];
   additionalBindingResolver?: SourceNamespaceBindingResolver;
   additionalGeometryResolver?: (input: {
@@ -1020,7 +1025,7 @@ export const analyzeTypedDeclarations = ({
       : additional
       ? parseInitializerSource(spans, statement, binding.id, additional.raw, additional.span)
       : statement.kind === "typedDeclaration"
-        ? parseInitializer(spans, statement, binding.id)
+        ? parseInitializer(spans, statement, binding.id, stagedRootScalarReferenceRoles)
         : { ok: false as const, diagnostics: [compileDiagnostic(spans, statement, statement.keywordSpan, "scalar-program-missing-initializer", "型付きbindingの初期化式を取得できません。", { bindingId: binding.id })] };
     if (!parsed.ok) diagnostics.push(...parsed.diagnostics);
     else {
@@ -1333,6 +1338,17 @@ export const analyzeTypedDeclarations = ({
       {
         currentElement: { parentGroupId: ownerContainerId ?? undefined },
         nameContext,
+        resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
+          ? (receiver, member) => {
+              const lookup = resolveSourceLexicalPath(sourceNamespace, sourceStatementIndexFor(binding),
+                parseDslReferenceToken(receiver.name), { authoredRolePath: true });
+              if (lookup.kind !== "resolved") return null;
+              const resolved = member ? resolveSourceGeneratedPart(sourceNamespace, lookup.declaration, member.name) : lookup;
+              return resolved.kind === "resolved" && resolved.declaration.kind === "geometry"
+                ? reconciledContainers.elementIdByStatementIndex.get(resolved.declaration.statementIndex) ?? null
+                : null;
+            }
+          : undefined,
         additionalGeometryPropertyResolver: ({ node }) => {
           const collectionMatchBinders = collectionMatchBindersByNodeStartByBindingId.get(binding.id)?.get(node.span.start) ?? [];
           const binder = [...collectionMatchBinders].reverse().find((candidate) => candidate.name === node.elementName);
