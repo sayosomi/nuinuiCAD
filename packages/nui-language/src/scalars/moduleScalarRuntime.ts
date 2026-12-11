@@ -1384,7 +1384,7 @@ export const lowerExpression = (
         kind: "geometryCollectionIndex",
         statementId: collectionValueId,
         statementIndex: targetSourceOrder,
-        geometryType: "path",
+        geometryType: target.elementInterfaceType === "point" ? "point" : "path",
         collectionValueId,
         collectionLength: target.collectionLength,
         targetSourceOrder,

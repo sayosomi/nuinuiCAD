@@ -2042,7 +2042,7 @@ export const compileDslDocument = (
           parseDslReferenceToken(node.elementName)
         );
         if (
-          node.property === "length" &&
+          (node.property === "length" || node.property === "x" || node.property === "y") &&
           node.occurrenceIndex &&
           lookup.kind === "resolved" &&
           lookup.declaration.kind === "typedDeclaration" &&
@@ -2056,7 +2056,10 @@ export const compileDslDocument = (
           if (
             analysis && collection &&
             isDslArrayValueType(valueType) &&
-            isDslGeometryValueType(valueType.elementType)
+            isDslGeometryValueType(valueType.elementType) &&
+            (valueType.elementType.kind === "point"
+              ? node.property !== "length" && !isDslOptionalValueType(lookup.declaration.statement.valueType)
+              : node.property === "length")
           ) {
             const pointPath = /^(start|end)\.(x|y)$/.exec(node.property);
             const property = pointPath ? pointPath[2]! : node.property;
@@ -2071,7 +2074,7 @@ export const compileDslDocument = (
                   kind: "geometryCollectionIndex" as const,
                   statementId: collection.statementId,
                   statementIndex: collection.statementIndex,
-                  geometryType: "path" as const,
+                  geometryType: valueType.elementType.kind === "point" ? "point" as const : "path" as const,
                   collectionValueId: collection.statementId,
                   collectionLength: collectionLengthForValueId(analysis, collection.statementId),
                   targetSourceOrder: lookup.declaration.statementIndex,
@@ -2232,7 +2235,9 @@ export const compileDslDocument = (
           const instanceLookup = path.segments.length === 2
             ? resolveSourceLexicalDeclaration(sourceLexicalNamespace, statementIndex, path.segments[0]!)
             : null;
-          if (node.property === "length" && instanceLookup?.kind === "resolved" && instanceLookup.declaration.kind === "moduleInstance") {
+          if ((node.property === "length" ||
+              (node.occurrenceIndex && (node.property === "x" || node.property === "y"))) &&
+              instanceLookup?.kind === "resolved" && instanceLookup.declaration.kind === "moduleInstance") {
             return {
               kind: "collection" as const,
               collectionValueId: JSON.stringify([instanceLookup.declaration.statementId, path.segments[1]]),

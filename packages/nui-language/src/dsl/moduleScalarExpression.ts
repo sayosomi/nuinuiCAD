@@ -150,7 +150,7 @@ const geometryPropertyMetadataFor = (
         kind: "geometryCollectionIndex",
         statementId: target.collectionValueId,
         statementIndex: target.targetSourceOrder,
-        geometryType: "path",
+        geometryType: target.elementInterfaceType === "point" ? "point" : "path",
         collectionValueId: target.collectionValueId,
         collectionLength: target.collectionLength,
         targetSourceOrder: target.targetSourceOrder,
