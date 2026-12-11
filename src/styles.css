@@ -4230,6 +4230,65 @@ textarea {
   color: var(--canvas-foreground);
 }
 
+/* Copy Reference has a fixed identity heading, disclosure rows and copy leaves.
+   Numeric Pick and the other candidate menus keep their existing presentation. */
+[data-canvas-reference-copy-ui] .canvas-reference-copy-heading {
+  border-block-end: 1px solid color-mix(in srgb, var(--canvas-foreground) 44%, var(--canvas-background));
+  background: color-mix(in srgb, var(--canvas-foreground) 14%, var(--canvas-background));
+  color: color-mix(in srgb, var(--canvas-foreground) 94%, var(--canvas-background));
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"] {
+  --reference-copy-row-surface: var(--canvas-background);
+  position: relative;
+  background: var(--reference-copy-row-surface);
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"][aria-expanded] {
+  --reference-copy-row-surface: color-mix(in srgb, var(--canvas-foreground) 7%, var(--canvas-background));
+  color: color-mix(in srgb, var(--canvas-foreground) 96%, var(--canvas-background));
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"]:hover {
+  background: color-mix(in srgb, var(--canvas-accent) 9%, var(--reference-copy-row-surface));
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"].is-active {
+  background: color-mix(in srgb, var(--canvas-accent) 18%, var(--reference-copy-row-surface));
+  box-shadow: none;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"].is-active:hover {
+  background: color-mix(in srgb, var(--canvas-accent) 24%, var(--reference-copy-row-surface));
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"].is-active::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 3px;
+  background: var(--canvas-accent);
+  pointer-events: none;
+}
+
+/* DOM focus stays on the tree. Show it on its current aria-activedescendant. */
+[data-canvas-reference-copy-ui] [role="tree"]:focus-visible {
+  outline: none;
+}
+
+[data-canvas-reference-copy-ui] [role="tree"]:focus-visible button[role="treeitem"].is-active {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  [data-canvas-reference-copy-ui] button[role="treeitem"].is-active::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
+
 .canvas-hover-identity-candidate-menu {
   pointer-events: none;
   padding: 6px 0;

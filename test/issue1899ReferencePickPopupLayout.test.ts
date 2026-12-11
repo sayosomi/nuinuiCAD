@@ -2351,3 +2351,99 @@ it("#2054 keeps the production Copy Reference headings and leaves accessible in 
     await page.close();
   }
 });
+
+it.each([
+  { locale: "en", bodyLabel: "Body", foreground: "#333333", background: "#ffffff", accent: "#0066cc" },
+  { locale: "ja", bodyLabel: "本体", foreground: "#f8f8f2", background: "#272822", accent: "#66d9ef" }
+])("#2054 distinguishes Copy Reference roles and interaction states in $locale", async ({
+  locale, bodyLabel, foreground, background, accent
+}) => {
+  const { page, pageErrors } = await mountCanvas(260, 250);
+  try {
+    await page.evaluate(({ locale, foreground, background, accent }) => {
+      document.documentElement.lang = locale;
+      const style = document.querySelector<HTMLElement>(".canvas-viewport")!.style;
+      style.setProperty("--canvas-foreground", foreground);
+      style.setProperty("--canvas-background", background);
+      style.setProperty("--canvas-accent", accent);
+      window.issue1899Fixture.setScenario("referenceCopy");
+    }, { locale, foreground, background, accent });
+    const tree = page.getByRole("tree", { name: "Copy Reference" });
+    const heading = tree.getByRole("heading", { name: "Front::VeryLongPatternSeamCandidate" });
+    const branch = tree.getByRole("treeitem", { name: "endPoint", exact: true });
+    const leaf = tree.getByRole("treeitem", { name: "length", exact: true });
+    await heading.waitFor();
+    expect(await tree.getByRole("treeitem", { name: bodyLabel, exact: true }).count()).toBe(1);
+    expect(await heading.evaluate(node => [node.tabIndex, node.matches("button, [role='treeitem']")])).toEqual([-1, false]);
+    expect(await branch.getAttribute("aria-expanded")).toBe("false");
+    expect(await leaf.getAttribute("aria-expanded")).toBeNull();
+    expect(await branch.locator("[aria-hidden='true']").getAttribute("data-glyph")).not.toBe(
+      await leaf.locator("[aria-hidden='true']").getAttribute("data-glyph")
+    );
+    const appearance = (node: import("playwright").Locator) => node.evaluate(row => {
+      const css = getComputedStyle(row);
+      const stripe = getComputedStyle(row, "::after");
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d")!;
+      const luminance = (color: string) => {
+        context.clearRect(0, 0, 1, 1);
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+        const [r, g, b] = [...context.getImageData(0, 0, 1, 1).data].map(channel => {
+          const value = channel / 255;
+          return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const fg = luminance(css.color);
+      const bg = luminance(css.backgroundColor);
+      return {
+        background: css.backgroundColor, foreground: css.color, separator: css.borderBottomStyle,
+        outline: css.outlineStyle, stripe: stripe.inlineSize, stripeInset: stripe.insetInlineStart,
+        stripeBackground: stripe.backgroundColor,
+        contrast: (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+      };
+    });
+    const cleanHeading = await appearance(heading);
+    const cleanBranch = await appearance(branch);
+    const cleanLeaf = await appearance(leaf);
+    expect(cleanHeading.separator).toBe("solid");
+    expect(new Set([cleanHeading.background, cleanBranch.background, cleanLeaf.background]).size).toBe(3);
+    expect(cleanHeading.foreground).not.toBe(cleanLeaf.foreground);
+    expect(cleanBranch.foreground).not.toBe(cleanLeaf.foreground);
+    for (const role of [cleanHeading, cleanBranch, cleanLeaf]) expect(role.contrast).toBeGreaterThanOrEqual(4.5);
+    await leaf.hover();
+    expect((await appearance(leaf)).background).not.toBe(cleanLeaf.background);
+    await branch.click();
+    expect(await branch.getAttribute("aria-expanded")).toBe("true");
+    expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([]);
+    await page.mouse.move(500, 15);
+    const activeBranch = await appearance(branch);
+    expect(activeBranch.background).not.toBe(cleanBranch.background);
+    expect(activeBranch.stripe).toBe("3px");
+    await tree.press("ArrowLeft");
+    expect(await branch.getAttribute("aria-expanded")).toBe("false");
+    expect(await tree.getAttribute("aria-activedescendant")).toBe(await branch.getAttribute("id"));
+    expect((await appearance(branch)).outline).toBe("solid");
+    await branch.hover();
+    const activeHovered = await appearance(branch);
+    expect(activeHovered.background).not.toBe(activeBranch.background);
+    expect(activeHovered.outline).toBe("solid");
+    expect(activeHovered.stripe).toBe("3px");
+    expect(activeHovered.stripeInset).toBe("0px");
+    expect(activeHovered.stripeBackground).not.toBe("rgba(0, 0, 0, 0)");
+    expect(activeHovered.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(await tree.evaluate(node => document.activeElement === node)).toBe(true);
+    await page.emulateMedia({ forcedColors: "active" });
+    expect((await appearance(heading)).separator).toBe("solid");
+    expect((await appearance(branch)).outline).toBe("solid");
+    expect((await appearance(branch)).stripe).toBe("3px");
+    await tree.press("Escape");
+    await tree.waitFor({ state: "detached" });
+    expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([]);
+    expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual(["referenceCopy"]);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
