@@ -44,6 +44,7 @@ export type ExpressionReferenceTokenMatch =
       readonly occurrenceIndex?: string;
       /** True when the property follows the nui1 optional member operator. */
       readonly optional?: true;
+      readonly authoredGeometrySelectors?: readonly (string | number)[];
     };
 
 const isNumericLiteralToken = (token: string) => /^\d+$/.test(token);
@@ -54,7 +55,7 @@ const isReferenceBoundary = (character: string | undefined) =>
 export const expressionReferenceTokenEndingAt = (
   text: string,
   pos: number,
-  options?: { boundaryStart?: number }
+  options?: { boundaryStart?: number; authoredGeometry?: true }
 ): ExpressionReferenceTokenMatch | null => {
   const boundaryStart = options?.boundaryStart ?? 0;
   if (pos < boundaryStart || pos > text.length) return null;
@@ -77,11 +78,30 @@ export const expressionReferenceTokenEndingAt = (
   for (const tokenStart of starts.reverse()) {
     const parsed = parseDslSourceReferenceAt(text, tokenStart, pos, {
       allowIncompleteProperty: true,
-      allowOptionalProperty: true
+      allowOptionalProperty: true,
+      rolePostfix: options?.authoredGeometry
     });
     if (parsed.kind !== "valid" || parsed.end !== pos) continue;
     const reference = parsed.reference;
     if (isNumericLiteralToken(reference.pathText)) return null;
+    if (options?.authoredGeometry && reference.postfix?.length) {
+      const suffix = reference.postfix;
+      const last = suffix.at(-1);
+      if (last?.kind !== "geometry" || last.optional) continue;
+      const selectors: (string | number)[] = [];
+      let supported = true;
+      for (const part of suffix.slice(0, -1)) {
+        if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+        else if (part.kind === "index" && selectors.length > 0 && /^\d+$/.test(part.expression)) selectors.push(Number(part.expression));
+        else { supported = false; break; }
+      }
+      if (!supported) continue;
+      return {
+        kind: "elementProperty", tokenStart, tokenEnd: pos, from: last.nameRange.start, to: last.nameRange.end,
+        sigil: false, elementToken: reference.pathText, elementFrom: reference.pathRange.start, elementTo: reference.pathRange.end,
+        query: last.name, authoredGeometrySelectors: selectors
+      };
+    }
     if (reference.propertyRange) {
       return {
         kind: "elementProperty",

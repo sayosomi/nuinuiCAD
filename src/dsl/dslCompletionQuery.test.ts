@@ -1480,3 +1480,30 @@ it("example Style completion uses document scope on complete and unfinished head
   const unfinished = head + "example [Gu";
   expect(labels(exactQuery(unfinished, "example [Gu"))).toContain("Guide");
 });
+
+it.each([
+  ["G::L#length", "len", "length", "length"],
+  ["G::L#start#x", "", "x", "x"],
+  ["G::L#end#y", "", "y", "y"]
+] as const)("#2320 replaces only the authored geometry selector in %s", (expression, prefix, expected, oldToken) => {
+  const source = ["nui 1", "group G {", " line L = segment(start: (0, 0), end: (20, 4))", "}",
+    `const width: number = ${expression}`].join("\n");
+  const sourceRevision = 7;
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `completion-authored:${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const from = source.lastIndexOf("#") + 1;
+  const result = queryDslCompletion({
+    source: { normalizedSource: source, sourceRevision }, position: from + prefix.length,
+    semantic: { sourceRevision, compiled }, stagedAuthoredReferenceRoles: true
+  });
+  const stale = queryDslCompletion({ source: { normalizedSource: source, sourceRevision: sourceRevision + 1 },
+    position: from + prefix.length, semantic: { sourceRevision, compiled }, stagedAuthoredReferenceRoles: true });
+  expect(stale?.candidates.filter(candidate => candidate.kind === "property") ?? []).toEqual([]);
+  expect(result?.category).toBe("elementParameter");
+  expect(result?.replacementRange).toEqual({ from, to: from + oldToken.length });
+  expect(result?.candidates).toContainEqual(expect.objectContaining({ kind: "property", label: expected }));
+  expect(labels(result)).not.toContain("startPoint.x");
+  expect(labels(result)).not.toContain("endPoint.y");
+});

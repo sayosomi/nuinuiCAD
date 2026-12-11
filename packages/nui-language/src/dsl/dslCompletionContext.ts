@@ -67,6 +67,7 @@ export type DslCompletionContext =
       sigil: boolean;
       expectedScalarType: ScalarType;
       occurrenceIndex?: string;
+      authoredGeometrySelectors?: readonly (string | number)[];
       optional?: true;
       expectedGeometryEndpoint?: true;
       expectedGeometryEndpointStageMembers?: readonly string[];
@@ -632,7 +633,8 @@ const pointOffsetComponentCompletionAt = (code: string, pos: number): DslComplet
 export const dslCompletionContextAt = (
   lineText: string,
   pos: number,
-  startsInBlockComment = false
+  startsInBlockComment = false,
+  authoredGeometry?: true
 ): DslCompletionContext => {
   const lexedLine = scanDslSource(lineText, { startsInBlockComment }).lines[0]!;
   if (lexedLine.comments.some((comment) => (
@@ -722,7 +724,7 @@ export const dslCompletionContextAt = (
 
   const qualified = code.slice(0, pos).match(new RegExp(`[^\\s"'#=()[\\]{},;:.]+::[^\\s"'#=()[\\]{},;:.]*$`));
   if (qualified && !qualified[0].startsWith("@") && code[pos - qualified[0].length - 1] !== "@") {
-    const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos);
+    const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos, authoredGeometry);
     const recordDeclarationContext = recordDeclarationInitializerCompletionContextAt(code, pos);
     const header = dslCallCompletionContextAt(code, pos);
     const targetHeader = header?.kind === "transformationTarget" ? header : null;
@@ -770,7 +772,7 @@ export const dslCompletionContextAt = (
   const geometryArrayContext = geometryArrayDeclarationCompletionContextAt(code, pos);
   if (geometryArrayContext) return { kind: "geometryArrayValue", ...geometryArrayContext };
 
-  const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos);
+  const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos, authoredGeometry);
   const geometryValueContext = geometryValueInitializerCompletionContextAt(code, pos);
   if (geometryValueContext) return { kind: "geometryValueInitializer", ...geometryValueContext };
   if (typedDeclarationContext) {
@@ -781,6 +783,8 @@ export const dslCompletionContextAt = (
         to: typedDeclarationContext.geometryProperty.to,
         elementToken: typedDeclarationContext.geometryProperty.elementToken,
         tokenStart: typedDeclarationContext.geometryProperty.tokenStart,
+        ...(typedDeclarationContext.geometryProperty.authoredGeometrySelectors
+          ? { authoredGeometrySelectors: typedDeclarationContext.geometryProperty.authoredGeometrySelectors } : {}),
         ...(typedDeclarationContext.geometryProperty.optional ? { optional: true as const } : {}),
         sigil: false,
         expectedScalarType: typedDeclarationContext.declaredType,

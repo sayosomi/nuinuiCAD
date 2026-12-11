@@ -81,6 +81,7 @@ import {
 import type { ScalarType } from "../scalars/types";
 import {
   numericGeometryPropertiesForStaticTarget,
+  sourceNumericGeometryPropertySelectors,
   numericGeometryStaticTargetForConstruction,
   numericGeometryStaticTargetForElementInDocument
 } from "../geometry/numericGeometryProperties";
@@ -146,6 +147,7 @@ export type DslCompletionSemanticSnapshot = {
 export type DslCompletionQueryInput = {
   source: SourceSnapshot;
   position: number;
+  stagedAuthoredReferenceRoles?: true;
   semantic?: DslCompletionSemanticSnapshot;
   /** Completion-only proof for a dirty live source. The live document owns
    * syntax/context while the last-good document owns Module semantics. */
@@ -754,7 +756,8 @@ const sourceGeometryPropertyCandidates = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   elementToken: string,
-  expectedType: ScalarType | null
+  expectedType: ScalarType | null,
+  authoredSelectors?: readonly (string | number)[]
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || statementIndex < 0) return [];
@@ -775,11 +778,15 @@ const sourceGeometryPropertyCandidates = (
           lookup.declaration.statement.category,
           lookup.declaration.statement.construction
         );
-    return numericGeometryPropertiesForStaticTarget(target).map((label) => ({
-      kind: "property" as const,
-      label,
-      identity: `${lookup.declaration.statementId}:${label}`
-    }));
+    return numericGeometryPropertiesForStaticTarget(target).flatMap((property) => {
+      const candidate = { kind: "property" as const, label: property, identity: `${lookup.declaration.statementId}:${property}` };
+      if (!authoredSelectors) return [candidate];
+      const selectors = sourceNumericGeometryPropertySelectors(property);
+      if (selectors.length <= authoredSelectors.length ||
+          !authoredSelectors.every((selector, index) => selectors[index] === selector)) return [];
+      return [{ ...candidate, label: selectors.slice(authoredSelectors.length).map((selector, index) =>
+        typeof selector === "number" ? `[${selector}]` : `${index ? "#" : ""}${selector}`).join("") }];
+    });
   }
   if (expectedType?.kind !== "choice") return [];
   const element = compiled.sourceElementsByStatementIndex.get(lookup.declaration.statementIndex);
@@ -1571,6 +1578,9 @@ const queryCandidates = (
   }
   if (context.kind === "elementParameter") {
     if (!compiled || !exact) return [];
+    if (context.authoredGeometrySelectors) {
+      return sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType, context.authoredGeometrySelectors);
+    }
     if (context.expectedGeometryEndpoint) {
       if (!context.expectedGeometryEndpointStageMembers) {
         const qualifiedCandidates = moduleQualifiedGeometryEndpointCandidates(
@@ -1828,7 +1838,7 @@ const attachModuleDocumentation = (
  * If a semantic snapshot is not proven current, syntax candidates
  * remain available while source-semantic candidates are omitted.
  */
-export const queryDslCompletion = ({ source, position, semantic, recovery: requestedRecovery }: DslCompletionQueryInput): DslCompletionQueryResult | null => {
+export const queryDslCompletion = ({ source, position, semantic, recovery: requestedRecovery, stagedAuthoredReferenceRoles }: DslCompletionQueryInput): DslCompletionQueryResult | null => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   const exactLocalContext = semanticIsExact(source, semantic) ? semantic?.compiled
     : recoveryIsExact(source, requestedRecovery) ? requestedRecovery?.liveCompiled : undefined;
@@ -1854,7 +1864,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     ? false
     : strictInput.map.lexicalLines[strictInput.lineNumber - 1]?.startsInBlockComment ?? false;
   const strictContext = strictInput.statement
-    ? dslCompletionContextAt(strictInput.lineText, strictInput.localPosition, strictStartsInBlockComment)
+    ? dslCompletionContextAt(strictInput.lineText, strictInput.localPosition, strictStartsInBlockComment, stagedAuthoredReferenceRoles)
     : null;
   const useAuthoringContext = Boolean(authoring && !strictContext);
   const input: LogicalInput = useAuthoringContext && authoring
@@ -1872,8 +1882,8 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     ? false
     : input.map.lexicalLines[input.lineNumber - 1]?.startsInBlockComment ?? false;
   const classifiedContext = useAuthoringContext && authoring
-    ? dslCompletionContextAt(input.lineText, input.localPosition)
-    : strictContext ?? dslCompletionContextAt(input.lineText, input.localPosition, startsInBlockComment);
+    ? dslCompletionContextAt(input.lineText, input.localPosition, false, stagedAuthoredReferenceRoles)
+    : strictContext ?? dslCompletionContextAt(input.lineText, input.localPosition, startsInBlockComment, stagedAuthoredReferenceRoles);
   let context = classifiedContext?.kind === "argument" && useAuthoringContext && authoring
     ? {
         ...classifiedContext,
@@ -1979,7 +1989,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     // namespace outside it so only the member prefix is ranked/replaced.
     logicalRange.from += "input.".length;
   }
-  if (candidates.some((candidate) => candidate.authoredNumericInput)) {
+  if (candidates.some((candidate) => candidate.authoredNumericInput) || (context.kind === "elementParameter" && context.authoredGeometrySelectors)) {
     // The prefix ends at the caret for candidate selection. Applying the
     // candidate replaces the rest of that identifier, not adjacent syntax.
     const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
