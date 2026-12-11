@@ -58,7 +58,7 @@ export type ModuleOptionalMemberReferenceInput = {
   span: DslSpan;
   receiverSpan: DslSpan;
   memberSpan: DslSpan;
-  authoredOperator?: { role: "geometry" | "member"; span: DslSpan; endpoint?: { name: "start" | "end"; axis: "x" | "y" } };
+  authoredOperator?: Pick<NonNullable<ReturnType<typeof projectAuthoredGuardedScalarAccess>>, "role" | "endpoint" | "recordGeometry"> & { span: DslSpan };
 };
 
 export type ModuleScalarLocalDiagnostic = {
@@ -302,7 +302,7 @@ const resolveAndTypecheck = ({
       case "referenceAccess": {
         const guarded = projectAuthoredGuardedScalarAccess(node);
         if (guarded && resolveOptional(guarded.access, {
-          role: guarded.role, span: guarded.access.operatorSpan, endpoint: guarded.endpoint
+          role: guarded.role, span: guarded.access.operatorSpan, endpoint: guarded.endpoint, recordGeometry: guarded.recordGeometry
         })) return guarded.access;
         const projected = resolveAuthoredGeometryProperty?.(node);
         if (!projected) {

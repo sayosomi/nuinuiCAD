@@ -314,14 +314,14 @@ it.each([
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
 
-const compileAuthoredModuleOptional = (expression: string, present: boolean, optional = true) => {
+const compileAuthoredModuleOptional = (expression: string, present: boolean, optional = true, outlinePresent = true) => {
   const text = [
     "nui 1",
-    "record Shape(width: number)",
+    "record Shape(width: number, outline: path?)",
     "module Marker() {",
     "  line Edge = segment(start: (3, 0), end: (11, 0))",
     `  const Outline: path${optional ? "?" : ""} = ${present ? "Edge" : "none"}`,
-    `  const Info: Shape? = ${present ? "Shape(width: 27)" : "none"}`,
+    `  const Info: Shape? = ${present ? `Shape(width: 27, outline: ${outlinePresent ? "Edge" : "none"})` : "none"}`,
     `  const Items: number[]? = ${present ? "[1, 2, 3]" : "none"}`,
     `  export const Measured: number = ${expression} ?? 17`,
     "}",
@@ -377,10 +377,36 @@ it.each([
 });
 
 it.each([
+  [true, true, 8], [true, false, 17], [false, true, 17]
+] as const)("#2320 lifts guarded record geometry once (record=%s, field=%s)", (present, outlinePresent, expected) => {
+  const { compiled } = compileAuthoredModuleOptional("Info?.outline?#length", present, true, outlinePresent);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const instance = compiled.moduleSemanticAnalysis!.instances[0]!;
+  const definition = compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const member = definition.localScalars.find(entry => entry.name === "Measured")!;
+  const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
+  expect(member.initializer?.optionalMembers).toMatchObject([{ target: { kind: "recordField", fieldName: "outline", property: "length" } }]);
+  const program = compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding);
+  expect(program?.declaration.initializer).toMatchObject({
+    kind: "binary", left: { kind: "optionalMember", target: { kind: "geometryProperty" },
+      type: { kind: "optional", valueType: { kind: "number" } } }
+  });
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+  }
+});
+
+it.each([
   ["Outline?.length", true], ["Info?#width", true], ["Items?#length", true],
   ["Outline#length", true], ["Outline?#length", false], ["Outline?#unknown", true],
   ["Outline?#start#x", true], ["Outline#start?#x", true], ["Outline?#start?.x", true],
-  ["Outline?#startPoint?#x", true], ["Outline?#start?#length", true]
+  ["Outline?#startPoint?#x", true], ["Outline?#start?#length", true],
+  ["Info.outline?#length", true], ["Info?.outline#length", true], ["Info?.outline?.length", true],
+  ["Info?.width?#length", true]
 ])("#2320 refuses a wrong guarded operator or receiver %s (optional=%s)", (expression, optional) => {
   const { text, compiled } = compileAuthoredModuleOptional(expression, true, optional);
   expect(compiled.document).toBeNull();

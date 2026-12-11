@@ -170,7 +170,8 @@ export interface ScalarOptionalMemberExpressionNode {
 export const projectAuthoredGuardedScalarAccess = (
   node: ScalarReferenceAccessNode
 ): { access: ScalarOptionalMemberExpressionNode; role: "member" | "geometry";
-  endpoint?: { name: "start" | "end"; axis: "x" | "y" } } | null => {
+  endpoint?: { name: "start" | "end"; axis: "x" | "y" };
+  recordGeometry?: { field: string; fieldSpan: ScalarSpan; property: string } } | null => {
   const [first, second] = node.postfix;
   if (!first || first.kind === "index" || !first.optional) return null;
   const access: ScalarOptionalMemberExpressionNode = {
@@ -183,6 +184,12 @@ export const projectAuthoredGuardedScalarAccess = (
     return {
       access: { ...access, memberSpan: { start: first.nameRange.start, end: second.nameRange.end }, member: `${first.name}.${second.name}` },
       role: "geometry", endpoint: { name: first.name, axis: second.name }
+    };
+  }
+  if (node.postfix.length === 2 && first.kind === "member" && second?.kind === "geometry" && second.optional) {
+    return {
+      access: { ...access, memberSpan: { start: first.nameRange.start, end: second.nameRange.end }, member: `${first.name}.${second.name}` },
+      role: "geometry", recordGeometry: { field: first.name, fieldSpan: first.nameRange, property: second.name }
     };
   }
   return null;

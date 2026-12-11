@@ -5422,7 +5422,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return null;
     };
 
-    const receiverType = reference.receiver.kind === "geometryProperty"
+    let receiverType = reference.receiver.kind === "geometryProperty"
       ? (() => {
           const base = resolveGeometryProperty(statementIndex, ownerIndex, {
             elementName: reference.receiver.elementName,
@@ -5455,12 +5455,36 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
     if (reference.authoredOperator && receiverType && isDslOptionalValueType(receiverType)) {
       const required = dslRequiredValueTypeOf(receiverType);
-      const endpoint = reference.authoredOperator.endpoint;
-      const admitted = reference.authoredOperator.role === "geometry"
-        ? isDslGeometryValueType(required) && (!endpoint || Boolean(sourceNumericGeometryPropertyForStaticTarget(
-            numericGeometryStaticTargetForModuleInterface(required.kind), [endpoint.name, endpoint.axis]
-          )))
-        : isDslRecordValueType(required) || isDslArrayValueType(required);
+      const { endpoint, recordGeometry } = reference.authoredOperator;
+      let admitted: boolean;
+      if (recordGeometry) {
+        admitted = false;
+        // The first guard must belong to a nominal record. Resolve its
+        // selected field before checking the second guard against its own
+        // geometry type. The record guard also lifts a required field once.
+        if (isDslRecordValueType(required) && reference.receiver.kind === "reference") {
+          const field = resolveGeometryProperty(statementIndex, ownerIndex, {
+            elementName: reference.receiver.name, property: recordGeometry.field,
+            elementNameSpan: reference.receiver.nameSpan, propertySpan: recordGeometry.fieldSpan,
+            span: { start: reference.receiver.span.start, end: recordGeometry.fieldSpan.end },
+            allowOptionalTraversal: true
+          }).target;
+          const fieldValueType = field?.kind === "recordField" ? field.valueType : null;
+          const fieldGeometry = dslRequiredValueTypeOf(fieldValueType);
+          if (isDslGeometryValueType(fieldGeometry) && sourceNumericGeometryPropertyForStaticTarget(
+            numericGeometryStaticTargetForModuleInterface(fieldGeometry.kind), [recordGeometry.property]
+          )) {
+            receiverType = { kind: "optional", valueType: fieldGeometry };
+            admitted = true;
+          }
+        }
+      } else {
+        admitted = reference.authoredOperator.role === "geometry"
+          ? isDslGeometryValueType(required) && (!endpoint || Boolean(sourceNumericGeometryPropertyForStaticTarget(
+              numericGeometryStaticTargetForModuleInterface(required.kind), [endpoint.name, endpoint.axis]
+            )))
+          : isDslRecordValueType(required) || isDslArrayValueType(required);
+      }
       if (!admitted) {
         addLocal(statementIndex, issue(
           "module-optional-member-reference",
