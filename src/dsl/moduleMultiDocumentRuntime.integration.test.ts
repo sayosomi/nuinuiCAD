@@ -3182,3 +3182,54 @@ it("#1760 lowers a generated parameter target at its caller's execution position
     });
   }
 }, 20_000);
+
+it("example Style resolves at the caller without leaking to saved imported Module geometry", async () => {
+  const source = [
+    "nui 1", 'import "./lib.nui" as lib',
+    "style Guide {", "  width: 0.8px,", "}",
+    "example [Guide] {",
+    "  point GuidePoint = coordinate(x: 2, y: 3)",
+    "  instance Sample = lib::Panel()",
+    "}"
+  ].join("\n");
+  const main = rootSource("file:///example-style/main.nui", source);
+  const library = savedSource("file:///example-style/lib.nui", "example-style-v1", [
+    "nui 1", "export module Panel() {",
+    "  line Outline = segment(start: (0, 0), end: (5, 0))", "}",
+    "example [Missing] {",
+    "  point Extra = coordinate(x: 10, y: 10)",
+    "}"
+  ].join("\n"));
+  const { compiled, graph } = await compileImported(main, new Map([[`${main.documentId}|./lib.nui`, library]]));
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("missing exact example Style compilation");
+  const doc = compiled.document;
+  expect(doc.elements.map(element => element.name)).not.toContain("Extra");
+  const helper = doc.elements.find(element => element.name === "GuidePoint")!;
+  const outline = doc.elements.find(element => element.name === "Outline")!;
+  expect(helper.exampleDrawingStyle?.modifierSourceIdentities).toEqual([doc.modifiers!.find(style => style.name === "Guide")!.sourceIdentity]);
+  expect(outline.exampleDrawingStyle).toBeUndefined();
+  const injected = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof injected !== "string") throw new Error("missing production Rust stdio snapshot");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: injected });
+  try {
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: doc.evaluationLimitIndex });
+    const results = [evaluateCompiled(compiled), evaluationPayloadToResult(await rust.evaluate(doc.elements, options))];
+    for (const result of results) {
+      expect(result.errors).toEqual([]);
+      expect(result.effectiveDrawingModifierStrokes?.get(helper.id)).toMatchObject({
+        color: { kind: "themeRole", role: "muted" }, widthPx: 0.8, style: "solid"
+      });
+      expect(result.computedGeometry.get(outline.id)).toMatchObject({ kind: "line", length: 5 });
+      expect(result.effectiveDrawingModifierStrokes?.get(outline.id)).toBeUndefined();
+    }
+  } finally { await rust.dispose(); }
+  const use = source.indexOf("[Guide]") + 1, declaration = source.indexOf("style Guide") + "style ".length;
+  const rename = planDslRenameEditsResult({ source: { normalizedSource: source, sourceRevision: 1 },
+    semantic: { sourceRevision: 1, compiled } }, use, "Trial");
+  expect(rename.status).toBe("ok");
+  if (rename.status === "ok") expect(rename.plan.edits).toEqual([declaration, use].map(from => ({
+    from, to: from + "Guide".length, expectedText: "Guide", newText: "Trial"
+  })));
+}, 120000);

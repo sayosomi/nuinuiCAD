@@ -134,10 +134,22 @@ const parseConditionEvaluationTraces = (value: unknown): Map<ElementId, Conditio
 const parseModifierWinner = (value: unknown, path: string): DrawingModifierPropertyWinner | null => {
   if (value === null) return null;
   if (!isPlainObject(value) ||
-    Object.keys(value).some(key => key !== "ownerElementId" && key !== "modifierName" && key !== "modifierSourceIdentity") ||
+    Object.keys(value).some(key => key !== "ownerElementId" && key !== "ownerExampleSourceIdentity" &&
+      key !== "modifierName" && key !== "modifierSourceIdentity") ||
     ("modifierSourceIdentity" in value && (typeof value.modifierSourceIdentity !== "string" || !value.modifierSourceIdentity)) ||
-    typeof value.ownerElementId !== "string" || !value.ownerElementId ||
     typeof value.modifierName !== "string" || !value.modifierName) {
+    return failModifierInspection(`${path}.winner is malformed`);
+  }
+  if ("ownerExampleSourceIdentity" in value) {
+    if ("ownerElementId" in value ||
+      typeof value.ownerExampleSourceIdentity !== "string" || !value.ownerExampleSourceIdentity ||
+      typeof value.modifierSourceIdentity !== "string" || !value.modifierSourceIdentity) {
+      return failModifierInspection(`${path}.winner is malformed`);
+    }
+    return { ownerExampleSourceIdentity: value.ownerExampleSourceIdentity,
+      modifierName: value.modifierName, modifierSourceIdentity: value.modifierSourceIdentity };
+  }
+  if (typeof value.ownerElementId !== "string" || !value.ownerElementId) {
     return failModifierInspection(`${path}.winner is malformed`);
   }
   return {

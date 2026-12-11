@@ -1,3 +1,4 @@
+import type { ExampleDrawingStyleContext } from "./cadDocumentTypes";
 import type {
   CadElementType,
   DrawingModifierDefinition,
@@ -24,6 +25,7 @@ type ActivityElement = {
   visible?: boolean;
   modifierNames?: readonly string[];
   modifierSourceIdentities?: readonly string[];
+  exampleDrawingStyle?: ExampleDrawingStyleContext;
   parentGroupId?: ElementId;
 };
 
@@ -151,51 +153,64 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
   };
 
   for (const element of elements) {
-    let hasModifier = false;
+    const exampleStyle = element.exampleDrawingStyle;
+    let hasModifier = Boolean(exampleStyle);
     let styleVisible = true;
     let visibleWinner: DrawingModifierPropertyWinner | null = null;
     let widthPx = defaultDrawingModifierProperties.widthPx;
     let widthPxWinner: DrawingModifierPropertyWinner | null = null;
     let style = defaultDrawingModifierProperties.style;
     let styleWinner: DrawingModifierPropertyWinner | null = null;
-    let color = { ...defaultDrawingModifierProperties.color };
+    let color = exampleStyle
+      ? { kind: "themeRole" as const, role: "muted" as const }
+      : { ...defaultDrawingModifierProperties.color };
     let colorWinner: DrawingModifierPropertyWinner | null = null;
     let fill: DrawingModifierFill | null = null;
     let fillWinner: DrawingModifierPropertyWinner | null = null;
     let fillOpacity = 1;
     let fillOpacityWinner: DrawingModifierPropertyWinner | null = null;
 
+    const apply = (modifier: DrawingModifierDefinition, winner: DrawingModifierPropertyWinner) => {
+      hasModifier = true;
+      const contribution = modifierContributionFor(modifier);
+      if (contribution.visible) {
+        styleVisible = contribution.visible.value;
+        visibleWinner = winner;
+      }
+      if (contribution.widthPx) {
+        widthPx = contribution.widthPx.value;
+        widthPxWinner = winner;
+      }
+      if (contribution.lineType) {
+        style = contribution.lineType.value;
+        styleWinner = winner;
+      }
+      if (contribution.color) {
+        color = { ...contribution.color.value };
+        colorWinner = winner;
+      }
+      if (contribution.fill) {
+        fill = contribution.fill.value ? { ...contribution.fill.value } : null;
+        fillWinner = winner;
+      }
+      if (contribution.fillOpacity) {
+        fillOpacity = contribution.fillOpacity.value;
+        fillOpacityWinner = winner;
+      }
+    };
+
+    if (exampleStyle) {
+      for (const identity of exampleStyle.modifierSourceIdentities) {
+        const modifier = modifierById.get(identity);
+        if (modifier) apply(modifier, { ownerExampleSourceIdentity: exampleStyle.sourceIdentity,
+          modifierName: modifier.name, modifierSourceIdentity: identity });
+      }
+    }
     for (const owner of modifierOwnersFor(element, byId)) {
       const bindings = owner.modifierSourceIdentities;
       for (const key of bindings ?? owner.modifierNames ?? []) {
         const modifier = (bindings ? modifierById : modifierByName).get(key);
-        if (!modifier) continue;
-        hasModifier = true;
-        const contribution = modifierContributionFor(modifier);
-        if (contribution.visible) {
-          styleVisible = contribution.visible.value;
-          visibleWinner = winnerFor(owner.id, modifier);
-        }
-        if (contribution.widthPx) {
-          widthPx = contribution.widthPx.value;
-          widthPxWinner = winnerFor(owner.id, modifier);
-        }
-        if (contribution.lineType) {
-          style = contribution.lineType.value;
-          styleWinner = winnerFor(owner.id, modifier);
-        }
-        if (contribution.color) {
-          color = { ...contribution.color.value };
-          colorWinner = winnerFor(owner.id, modifier);
-        }
-        if (contribution.fill) {
-          fill = contribution.fill.value;
-          fillWinner = winnerFor(owner.id, modifier);
-        }
-        if (contribution.fillOpacity) {
-          fillOpacity = contribution.fillOpacity.value;
-          fillOpacityWinner = winnerFor(owner.id, modifier);
-        }
+        if (modifier) apply(modifier, winnerFor(owner.id, modifier));
       }
     }
 
@@ -212,7 +227,7 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
         widthPx: { value: widthPx, winner: widthPxWinner },
         lineType: { value: style, winner: styleWinner },
         color: { value: { ...color }, winner: colorWinner },
-        fill: { value: fill ? { ...fill } : null, winner: fillWinner },
+        fill: { value: fill, winner: fillWinner },
         fillOpacity: { value: fillOpacity, winner: fillOpacityWinner }
       }
     });

@@ -26,6 +26,8 @@ import {
 import {
   CONSTRUCTION_CATEGORY_MISMATCH_CODE,
   parseDslCallStatement,
+  parseNameWithModifiers,
+  type DslCallDiagnostic,
   UNCLOSED_CALL_CODE,
   type DslCallParseResult,
   type DslCallStatement
@@ -905,16 +907,35 @@ const parseLine = (
   }
   const keyword = logicalText.match(leadingIdentifier)?.[0] ?? "";
   if (keyword === dslStatementKeywords.example) {
-    if (!(opensOnNextLine ? /^example\s*$/ : /^example\s*\{\s*$/).test(logicalText)) {
-      return { diagnostics: [diagnostic(line, "example は名前を持たないブロックです。", "invalid-example-header")] };
+    const invalidHeader = () => ({
+      diagnostics: [diagnostic(line, "example は名前を持たないブロックです。", "invalid-example-header")]
+    });
+    const suffix = logicalText.slice(keyword.length);
+    const brace = opensOnNextLine ? null : /\{\s*$/.exec(suffix);
+    if (!opensOnNextLine && !brace) return invalidHeader();
+    const end = brace ? keyword.length + brace.index : logicalText.length;
+    const header = logicalText.slice(keyword.length, end).trim();
+    if (header && !header.startsWith("[")) return invalidHeader();
+    const issues: DslCallDiagnostic[] = [];
+    const selectors = header
+      ? parseNameWithModifiers(logicalText, { start: keyword.length, end }, issues, false, true)
+      : undefined;
+    if (selectors?.name || issues.some(issue =>
+      issue.code === "style-reference-list-unclosed" || issue.code === "style-reference-list-trailing-token")) {
+      return invalidHeader();
     }
     return { statement: {
       ...baseFrom({
         name: "", nameSpan: null, keywordSpan: { start: 0, end: keyword.length },
-        opensBlock: true, payloadSpans: {}, attrs: []
+        opensBlock: true, payloadSpans: {}, attrs: [],
+        modifierNames: selectors?.modifierNames,
+        modifierNameSpans: selectors?.modifierNameSpans
       }, line, endLine),
       kind: "example"
-    }, diagnostics: [] };
+    }, diagnostics: issues.map(issue => ({
+      ...diagnostic(line, issue.message, issue.code, project(issue.span) ?? undefined, issue.presentation),
+      column: issue.span.start + 1
+    })) };
   }
   if (keyword === dslStatementKeywords.import) {
     return fromImport(logicalText, line, endLine, project);
@@ -1277,6 +1298,9 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
     keywordPhysicalSpan: project(statement.keywordSpan),
     payloadPhysicalSpans: Object.fromEntries(Object.entries(statement.payloadSpans).map(([key, span]) => [key, project(span)]))
   });
+  if (statement.kind === "example" && statement.modifierNameSpans) {
+    statement.modifierNamePhysicalSpans = statement.modifierNameSpans.map(span => project(span));
+  }
   if (statement.kind === "element" || statement.kind === "group" || statement.kind === "extract" || statement.kind === "moduleInstance") {
     if (statement.kind === "element") {
       statement.exportPhysicalSpan = statement.exportSpan ? project(statement.exportSpan) : null;

@@ -1,3 +1,6 @@
+import { encodeIdentityTuple } from "../document/identityTuple";
+import type { ExampleDrawingStyleContext } from "../model/cadDocumentTypes";
+import { sourceStyleIdsForStatement, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import { scanDslNesting } from "./dslArgScanner";
 import type { DslStatement, ParseDslResult } from "./dslTypes";
 
@@ -10,6 +13,33 @@ export const enclosingExampleIndex = (statements: readonly DslStatement[], state
     enclosing = parent?.enclosing;
   }
   return example;
+};
+
+/** Resolve an opener's authored Style bindings once per compilation, not
+ * once per runtime occurrence. Callers must admit only root-authored owners. */
+export const createExampleDrawingStyleResolver = (
+  statements: readonly DslStatement[],
+  identities: ReadonlyMap<number, string> | undefined,
+  namespace: SourceLexicalNamespaceIndex | undefined,
+  documentId: string | undefined
+) => {
+  const openers = new Map<number, ExampleDrawingStyleContext>();
+  if (identities) {
+    for (const [index, statement] of statements.entries()) {
+      if (statement.kind !== "example" || statement.enclosing) continue;
+      const identity = identities.get(index);
+      if (!identity) continue;
+      openers.set(index, {
+        sourceIdentity: `source-example:${encodeIdentityTuple([documentId ?? "", identity])}`,
+        modifierSourceIdentities: sourceStyleIdsForStatement(namespace, statement, index, documentId) ?? []
+      });
+    }
+  }
+  return (index: number) => {
+    if (openers.size === 0) return undefined;
+    const opener = enclosingExampleIndex(statements, index);
+    return opener === undefined ? undefined : openers.get(opener);
+  };
 };
 
 export const exampleAllowsTransformationOwner = (

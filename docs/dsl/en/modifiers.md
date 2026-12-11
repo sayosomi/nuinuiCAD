@@ -125,3 +125,12 @@ For `mirrorCopy` previews, paint is inherited from each reflected source
 element. Only paint set by a Style assigned directly to the mirror declaration
 overrides it, including explicit `fill: none` or `width: 0px`. A source-less
 path value falls back to the mirror owner's effective Style. See the [mirrorCopy reference](constructions.md#mirrorcopy).
+
+
+### Example helpers
+
+Use `example [Guide, Accent] { ... }` to apply Styles to geometry authored in
+the example. Start with the muted theme color, then apply the header Styles
+left to right, then the ordinary Group and drawable Styles. Each property
+overrides only that property. Geometry authored inside a Module definition
+does not inherit the example header or muted default.

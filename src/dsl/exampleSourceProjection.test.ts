@@ -108,3 +108,19 @@ describe("example lexical resolution", () => {
     ]);
   });
 });
+
+it("example Style errors are omitted only for a structurally proven formal block", () => {
+  const source = "nui 1\nexample [Missing] {\n  point Trial = coordinate(x: 1, y: 2)\n}\npoint Formal = coordinate(x: 5, y: 6)";
+  const authored = compileFreshCanonicalText(source);
+  const failure = authored.diagnostics.find(diagnostic => diagnostic.code === "undefined-drawing-style");
+  expect(failure?.physicalSpan?.segments.map(range => source.slice(range.from, range.to))).toEqual(["Missing"]);
+  const formal = compileDslDocument(source, {
+    preparsed: parseDsl(source),
+    assignedStatementIds: authored.currentCompiled.statementMap?.statementIdByStatementIndex,
+    sourcePurpose: "formal-output"
+  });
+  expect(formal.diagnostics).toEqual([]);
+  expect(formal.document?.elements.map(element => [element.name, element.exampleDrawingStyle])).toEqual([["Formal", undefined]]);
+  const unclosed = source.replace("[Missing]", "[Missing");
+  expect(compileDslDocument(unclosed, { sourcePurpose: "formal-output" }).document).toBeNull();
+});
