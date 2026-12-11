@@ -1158,6 +1158,21 @@ describe("VS Code native nui completion provider", () => {
     }
   });
 
+  it("#2324 suppresses root bindings when an empty live initializer hides an independent type error", () => {
+    const before = "nui 1\nconst outer: number = 10";
+    const slot = "const inside: number = ";
+    const live = ['nui 1', 'const outer: number = "not numeric"', slot].join("\n");
+    const session = createLanguageAnalysisSession(before);
+    const provider = createNuiCompletionProvider(() => session);
+    session.replaceSource(live);
+    const raw = provider.provideCompletionItems(documentFor(live) as vscode.TextDocument,
+      new vscode.Position(2, slot.length), undefined as never, undefined as never
+    ) as vscode.CompletionItem[] | vscode.CompletionList;
+    const items = Array.isArray(raw) ? raw : raw.items;
+    expect(items.map(item => item.label)).not.toContain("outer");
+    expect(items.map(item => item.label)).toContain("round");
+  });
+
   it("#2322 inserts an exact current forward Module binding from a new empty initializer", () => {
     const before = [
       "nui 1", "const outer: number = 10", "module M(width: number) {",

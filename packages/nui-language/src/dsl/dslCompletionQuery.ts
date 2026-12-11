@@ -60,7 +60,7 @@ import {
   documentationForModuleParameterMetadata,
   type ModuleDocumentation
 } from "./moduleDocumentation";
-import type { CompiledDslDocument } from "./dslDocument";
+import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
@@ -1250,9 +1250,31 @@ const moduleBodyReferenceCandidates = (
   }).map(moduleCandidate);
 };
 
-/** An empty numeric initializer remains a fatal compile error, but its
- * current root scope and the names/types of its declarations can be proven
- * independently from the lexical namespace. */
+const rootInitializerValidityProof = new WeakMap<CompiledDslDocument, { position: number; proven: boolean }>();
+
+/** Validate the rest of the exact current source with the ordinary compiler.
+ * Fatal preflight diagnostics alone cannot rule out later semantic errors. */
+const canCompleteEmptyRootNumericInitializer = (compiled: CompiledDslDocument, position: number): boolean => {
+  const cached = rootInitializerValidityProof.get(compiled);
+  if (cached?.position === position) return cached.proven;
+  // A fatal preflight does not retain an exact import graph. Do not replace
+  // graph-backed validation with a standalone compile.
+  if (compiled.statements.some(statement => statement.kind === "import")) return false;
+  const { source, sourceRevision } = compiled.spans.sourceMap;
+  // This source never leaves the query. It only proves validity; the live
+  // fatal document, scope, binding identities and replacement range stay put.
+  const assignedStatementIds = new Map(compiled.sourceLexicalNamespace?.allDeclarations.map(
+    declaration => [declaration.statementIndex, declaration.statementId] as const
+  ));
+  const probe = compileDslDocument(source.slice(0, position) + " 0" + source.slice(position), {
+    sourceRevision, assignedStatementIds
+  });
+  const proven = probe.document !== null && !probe.diagnostics.some(diagnostic => diagnostic.severity === "error");
+  rootInitializerValidityProof.set(compiled, { position, proven });
+  return proven;
+};
+
+/** Project only the authoritative lexical bindings of the live fatal source. */
 const currentEmptyRootNumericInitializerBindings = (
   compiled: CompiledDslDocument,
   statementIndex: number,
@@ -1266,8 +1288,7 @@ const currentEmptyRootNumericInitializerBindings = (
   const { scopeOfStatement, rootScopeId } = namespace.scopeIndex;
   if (scopeOfStatement.get(statementIndex) !== rootScopeId) return [];
 
-  // Scope and declarations must be independently known on the current
-  // source; this path is not recovery from an arbitrary fatal document.
+  // Reject additional preflight errors before attempting semantic validation.
   const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
   if (!errors.length || errors.some(diagnostic =>
     diagnostic.code !== "empty-declaration-initializer" || diagnostic.line !== site.line
@@ -1289,7 +1310,7 @@ const currentEmptyRootNumericInitializerBindings = (
       });
     }
   }
-  return candidates;
+  return candidates.length && canCompleteEmptyRootNumericInitializer(compiled, position) ? candidates : [];
 };
 
 const completionCategoriesWithReferencePrefix = new Set([

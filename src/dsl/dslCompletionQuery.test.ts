@@ -71,6 +71,24 @@ describe("queryDslCompletion", () => {
     )).toBe(false);
   });
 
+  it.each([
+    ['const outer: number = "not a number"', "scalar-type-mismatch"],
+    ["const broken: boolean = 42", "scalar-type-mismatch"]
+  ])("#2324 rejects empty root recovery with an independent semantic error (%s)", (badLine, code) => {
+    const slot = "const inside: number = ";
+    const source = ["nui 1", "const valid: number = 10", slot, badLine].join("\n");
+    const filled = source.replace(slot, slot + "0");
+    expect(compileWithIds(source).diagnostics.filter(diagnostic => diagnostic.severity === "error")
+      .map(diagnostic => diagnostic.code)).toEqual(["empty-declaration-initializer"]);
+    expect(compileWithIds(filled).diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", line: 4, code
+    }));
+    const result = exactQuery(source, slot);
+    expect(result?.category).toBe("typedInitializer");
+    expect(result?.candidates.filter(candidate => candidate.kind === "binding")).toEqual([]);
+    expect(result?.candidates).toContainEqual(expect.objectContaining({ label: "round", kind: "builtin" }));
+  });
+
   it("#2322 resolves exact current Module binding identities in an empty numeric initializer", () => {
     const source = [
       "nui 1", "const outer: number = 10", "module M(width: number) {",
