@@ -14,6 +14,6 @@ line Base = segment(
   end: B,
 )
 
-extend Base.end (
+extend Base#end (
   to: Target,
 )

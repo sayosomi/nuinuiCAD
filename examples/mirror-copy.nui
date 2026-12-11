@@ -37,4 +37,4 @@ layout Preview {
 }
 
 svg PreviewSvg(layout: Preview, layers: [default], margin: 5)
-print PreviewPaper(layout: Preview, layers: [default], paper: a4)
+print PreviewPaper(layout: Preview, layers: [default], paper: a4, overlap: 0)

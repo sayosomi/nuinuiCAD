@@ -14,6 +14,6 @@ line Base = segment(
 )
 
 point OnLine = onLine(
-  from: Base.start,
+  from: Base#start,
   ratio: ratio,
 )
