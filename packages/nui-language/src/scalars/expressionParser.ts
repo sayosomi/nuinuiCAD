@@ -21,6 +21,8 @@
 // precedence/associativity is never redefined elsewhere.
 
 import {
+  projectAuthoredBuiltinEndpoint,
+  projectAuthoredCollectionIndex,
   type ScalarBinaryOperator,
   type ScalarCallArgumentNode,
   type ScalarExpressionAst,
@@ -629,6 +631,27 @@ class Parser {
     };
   }
 
+  private projectAuthoredBuiltinOperands(name: string, args: ScalarCallArgumentNode[]): ScalarCallArgumentNode[] {
+    if (!this.options.rolePostfix) return args;
+    const signature = getBuiltinFunctionDefinition(name)?.signatures.find(candidate =>
+      candidate.callingStyle === "named" ? args.every(argument => argument.kind === "named")
+        : candidate.parameters.length === args.length && args.every(argument => argument.kind === "positional"));
+    if (!signature) return args;
+    return args.map((argument, index) => {
+      const expected = signature.callingStyle === "named" && argument.kind === "named"
+        ? signature.parameters.find(parameter => parameter.name === argument.name)?.type
+        : signature.parameters[index]?.type;
+      const { expression } = argument;
+      if (expression.kind !== "referenceAccess") return argument;
+      const isEndpoint = typeof expected === "object" && expected?.kind === "geometryEndpoint";
+      const projected = isEndpoint || expected === "point" ? projectAuthoredBuiltinEndpoint(expression) : null;
+      const indexed = expected === "point" || expected === "line" || expected === "path"
+        ? projectAuthoredCollectionIndex(expression) : null;
+      const operand = projected ?? indexed;
+      return operand ? { ...argument, expression: operand } : argument;
+    });
+  }
+
   private parseCall(nameToken: Extract<ScalarExpressionToken, { kind: "literal" }>): ScalarExpressionAst {
     const nameLiteral = nameToken.literal;
     if (nameLiteral.kind !== "choice") return fail("missing-operand", nameLiteral.span, "式が必要です。");
@@ -709,7 +732,7 @@ class Parser {
             span: { start: nameLiteral.span.start, end: trailingClosing.span.end },
             nameSpan: nameLiteral.span,
             name: nameLiteral.raw,
-            args
+            args: this.projectAuthoredBuiltinOperands(nameLiteral.raw, args)
           };
         }
         continue;
@@ -722,7 +745,7 @@ class Parser {
           span: { start: nameLiteral.span.start, end: separator.span.end },
           nameSpan: nameLiteral.span,
           name: nameLiteral.raw,
-          args
+          args: this.projectAuthoredBuiltinOperands(nameLiteral.raw, args)
         };
       }
       if (!separator) return fail("unterminated-group", opening.span, "閉じ括弧 ')' がありません。");

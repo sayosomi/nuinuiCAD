@@ -1181,3 +1181,41 @@ it.each([
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: expected });
   }
 });
+
+it.each([
+  [false, "Horizontal#end", true], [true, "Horizontal#end", true],
+  [false, "Horizontal.end", false], [true, "Endpoint#end", false]
+] as const)("#2320 resolves authored endpoint operands in pathDistance and lineAngle (Module=%s, %s)", (inModule, endpoint, valid) => {
+  const body = [
+    "line Horizontal = segment(start: (0, 0), end: (10, 0))",
+    "line Vertical = segment(start: (10, 0), end: (10, 10))",
+    "point Endpoint = coordinate(x: 0, y: 0)",
+    "const paths: path[] = [Horizontal, Vertical]",
+    "const selected: number = 1",
+    `const angleValue: number = lineAngle(${endpoint}, paths[selected]#start)`,
+    "const distanceValue: number = pathDistance(path: Horizontal, point1: Horizontal#start, point2: Horizontal#end)",
+    "const points: point[] = [Endpoint, (10, 0)]",
+    "const indexedDistance: number = distance(points[0], points[selected])",
+    "point Result = coordinate(x: angleValue, y: distanceValue + indexedDistance)"
+  ];
+  const source = ["nui 1", ...(inModule
+    ? ["module Test() {", ...body.map(line => `  ${line}`), "}", "instance Use = Test()"]
+    : body)].join("\n");
+  const preparsed = parseDsl(source);
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-endpoint-builtin-${index}`])) });
+  if (!valid) {
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.physicalSpan)).toBe(true);
+    return;
+  }
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected compiled endpoint builtin operands");
+  const elements = compiled.document.elements;
+  const point = elements.find(element => element.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 90, y: 20 });
+  }
+});

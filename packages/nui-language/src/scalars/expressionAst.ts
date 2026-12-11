@@ -156,6 +156,22 @@ export const matchesAuthoredIndexedGeometryProperty = (
   authored: ScalarGeometryPropertyReferenceNode, resolved: { property: string; pointKey?: string }
 ): boolean => authored.property === (resolved.pointKey ? `${resolved.pointKey}.${resolved.property}` : resolved.property);
 
+/** Project the syntax of a built-in endpoint operand without deciding its owner.
+ * Endpoint metadata still comes from the shared argument semantic resolver. */
+export const projectAuthoredBuiltinEndpoint = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const [first, second] = node.postfix;
+  const indexed = first?.kind === "index" ? first : null;
+  const endpoint = indexed ? second : first;
+  if (node.postfix.length !== (indexed ? 2 : 1) || endpoint?.kind !== "geometry" || endpoint.optional ||
+      (endpoint.name !== "start" && endpoint.name !== "end")) return null;
+  return {
+    kind: "geometryProperty", span: node.span, elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+    property: endpoint.name, propertySpan: endpoint.nameRange,
+    ...(indexed ? { occurrenceIndex: indexed.index, occurrenceIndexSpan: indexed.index.span, occurrenceRange: indexed.range } : {})
+  };
+};
+
 /** A first-class zero-based lookup into a declared one-dimensional collection. */
 export interface ScalarCollectionIndexNode {
   readonly kind: "collectionIndex";
