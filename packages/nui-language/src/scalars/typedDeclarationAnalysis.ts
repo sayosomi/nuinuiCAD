@@ -17,7 +17,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -153,6 +153,9 @@ type RecordFieldCollectionIndexResolver = (input: {
   node: Extract<ScalarExpressionAst, { kind: "recordFieldCollectionIndex" }>;
 }) => ScalarExpressionResolvedCollectionIndex | null;
 
+type AuthoredOrdinaryMemberProof = Pick<Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
+  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan">;
+
 type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedDeclarationReference[] };
 
 // The root catalog still owns dependencies and lazy branch handling. Give
@@ -160,26 +163,35 @@ type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedD
 const projectAuthoredInitializerAccesses = (
   ast: ScalarExpressionAst,
   members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined,
-  ordinaryMembers: ReadonlyMap<number, DslSpan> | undefined
+  ordinaryMembers: ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined
 ): ScalarExpressionAst => {
   const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
         const collectionIndex = projectAuthoredCollectionIndex(node);
         if (collectionIndex) return visit(collectionIndex);
+        const recordField = projectAuthoredRecordFieldCollectionIndex(node);
+        if (recordField) return visit(recordField);
         const indexed = projectAuthoredIndexedGeometryProperty(node);
         if (indexed) return visit(indexed);
         const reference = members?.get(node.span.start);
         if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
-        if (ordinaryMembers?.get(node.span.start)?.end === node.span.end) {
+        const ordinaryProof = ordinaryMembers?.get(node.span.start);
+        if (ordinaryProof?.span.end === node.span.end) {
           const ordinary = projectAuthoredOrdinaryMember(node);
-          if (ordinary) return ordinary;
+          if (ordinary) return visit({ ...ordinary, ...ordinaryProof });
         }
         return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
           part.kind === "index" ? { ...part, index: visit(part.index) } : part) };
       }
       case "collectionIndex": return { ...node, index: visit(node.index) };
       case "geometryProperty": return node.occurrenceIndex ? { ...node, occurrenceIndex: visit(node.occurrenceIndex) } : node;
+      case "recordFieldCollectionIndex": return {
+        ...node, receiver: node.receiver.occurrenceIndex
+          ? { ...node.receiver, occurrenceIndex: visit(node.receiver.occurrenceIndex) }
+          : node.receiver,
+        index: visit(node.index)
+      };
       case "unary": return { ...node, operand: visit(node.operand) };
       case "binary": return { ...node, left: visit(node.left), right: visit(node.right) };
       case "group": return { ...node, expression: visit(node.expression) };
@@ -785,7 +797,7 @@ export const analyzeTypedDeclarations = ({
   additionalOptionalCollectionMatchResolver?: OptionalCollectionMatchResolver;
   guardedInitializerMembers?: (statementIndex: number) => ReadonlyMap<number, ScalarExpressionResolvedOptionalMember> | undefined;
   authoredScalarMembers?: (statementIndex: number) => ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined;
-  authoredOrdinaryMembers?: (statementIndex: number) => ReadonlyMap<number, DslSpan> | undefined;
+  authoredOrdinaryMembers?: (statementIndex: number) => ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined;
   pendingAuthoredModuleProperties?: (statementIndex: number) => ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>> | undefined;
   additionalInitializers?: readonly AdditionalScalarInitializer[];
   /** Synthetic bindings used to typecheck an embedded expression but never

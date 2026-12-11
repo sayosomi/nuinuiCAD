@@ -1671,6 +1671,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
   };
 
+  const isOrdinaryRecordRead = (target: ModuleRecordFieldSourceTarget) =>
+    !target.property || (target.property === "length" && isDslArrayValueType(dslRequiredValueTypeOf(target.valueType)));
+
   const analyzeExpression = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -1721,10 +1724,26 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
             const ordinary = projectAuthoredOrdinaryMember(access);
             if (ordinary) {
+              const [first, second] = access.postfix;
+              if (first?.kind === "member" && second?.kind === "member") {
+                const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, first);
+                if (qualified) {
+                  const property = ordinary.property.slice(first.name.length + 1);
+                  const base = `${receiver.name}.${first.name}`;
+                  const baseSpan = { start: receiver.nameSpan.start, end: first.nameRange.end };
+                  const record = recordSourceLookup(lookupIndex, ownerIndex, base, baseSpan, qualified);
+                  if (record.kind !== "record" || isDslOptionalValueType(record.valueType)) return null;
+                  const node = { ...ordinary, elementName: base, elementNameSpan: baseSpan,
+                    property, propertySpan: { start: second.nameRange.start, end: ordinary.propertySpan.end } };
+                  const target = recordFieldTargetFor(record, node);
+                  if (!target?.type || !isOrdinaryRecordRead(target)) return null;
+                  return { node, resolution: { target, type: target.type, resolution: "resolved", authoredOrdinaryMember: true } };
+                }
+              }
               const resolution = geometryPropertyResolver?.(ordinary);
               const target = resolution?.target;
               return resolution && target && (
-                (target.kind === "recordField" && !target.property) || target.kind === "collectionValueLength" ||
+                (target.kind === "recordField" && target.record.kind !== "deferredModuleRecordExport" && isOrdinaryRecordRead(target)) || target.kind === "collectionValueLength" ||
                 target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength"
               ) ? { node: ordinary, resolution: { ...resolution, authoredOrdinaryMember: true } } : null;
             }
@@ -2156,7 +2175,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     statementIndex: number,
     ownerIndex: number | null,
     base: string,
-    span: DslSpan
+    span: DslSpan,
+    authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): RecordSourceLookup {
     if (!recordAnalysis) return { kind: "notRecord" };
     const matchBinding = [...activeRecordMatchBindings].reverse().find(binding => binding.name === base);
@@ -2176,9 +2196,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const path = parseDslReferenceToken(base);
-    const qualified = path.segments.length > 1
+    const qualified = authoredExport ?? (path.segments.length > 1
       ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, span)
-      : null;
+      : null);
     if (qualified?.kind === "deferred") {
       const exported = qualifiedRecordExportFor(qualified);
       if (exported?.kind === "record") {

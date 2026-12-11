@@ -99,18 +99,24 @@ export interface ScalarReferenceAccessNode {
 /** Project an ordinary member after its semantic receiver has been checked.
  * The carrier is shared with existing scalar field/collection lowering. */
 export const projectAuthoredOrdinaryMember = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
-  const first = node.postfix[0];
-  const last = node.postfix.at(-1);
-  if (first?.kind !== "member" || last?.kind !== "member" ||
+  const index = node.postfix[0]?.kind === "index" ? node.postfix[0] : undefined;
+  const parts = index ? node.postfix.slice(1) : node.postfix;
+  const first = parts[0];
+  const last = parts.at(-1);
+  if (first?.kind !== "member" || !last ||
       node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
   const members: string[] = [];
-  for (const part of node.postfix) {
-    if (part.kind !== "member" || part.optional) return null;
-    members.push(part.name);
+  for (const part of parts) {
+    if (part.kind === "member" && !part.optional) members.push(part.name);
+    else if (part === last && part.kind === "index" && part.index.kind === "numberLiteral" &&
+        Number.isSafeInteger(part.index.value) && part.index.value >= 0) {
+      members[members.length - 1] += `[${part.index.value}]`;
+    } else return null;
   }
   return { kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
     elementNameSpan: node.receiver.nameSpan, property: members.join("."),
-    propertySpan: { start: first.nameRange.start, end: last.nameRange.end } };
+    propertySpan: { start: first.nameRange.start, end: node.span.end },
+    ...(index ? { occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range } : {}) };
 };
 
 /** Project the authored construction-input shape to the existing

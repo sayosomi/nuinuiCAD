@@ -4500,7 +4500,8 @@ export const compileDslDocument = (
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
           return new Map(site?.expression.geometryProperties.filter(read => read.authoredOrdinaryMember)
-            .map(read => [read.span.start, read.span]) ?? []);
+            .map(read => [read.span.start, { span: read.span, elementName: read.geometryName, elementNameSpan: read.elementNameSpan,
+              property: read.property, propertySpan: read.propertySpan }]) ?? []);
         } : undefined,
         pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);

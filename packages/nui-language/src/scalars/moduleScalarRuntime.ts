@@ -1062,8 +1062,10 @@ const lowerScalarPropertyAst = (
             (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index !== null)) &&
           property.span.start === node.span.start && property.span.end === node.span.end)) return visit(indexed);
         const ordinary = projectAuthoredOrdinaryMember(node);
-        return ordinary && semantic.geometryProperties.some(property => property.authoredOrdinaryMember &&
-          property.span.start === node.span.start && property.span.end === node.span.end) ? visit(ordinary) : node;
+        const proof = semantic.geometryProperties.find(property => property.authoredOrdinaryMember &&
+          property.span.start === node.span.start && property.span.end === node.span.end);
+        return ordinary && proof ? visit({ ...ordinary, elementName: proof.geometryName, elementNameSpan: proof.elementNameSpan,
+          property: proof.property, propertySpan: proof.propertySpan }) : node;
       }
       case "geometryProperty": {
         // Keep the exact source binding chosen by the document compiler

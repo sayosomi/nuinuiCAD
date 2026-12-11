@@ -1288,7 +1288,7 @@ describe("module scalar runtime integration", () => {
       "  const ordinaryLength: number = ordinary.length",
       "}",
       "instance Use = Example(input: Box(xs: [17, 19, 23, 29], ys: [1]))"
-    ].join("\n"), "module-record-field-collection-cardinality");
+    ].join("\n"), "module-record-field-collection-cardinality", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1365,22 +1365,22 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance Short = Read(input: Bundle(xs: [5, 11]))",
       "instance Long = Read(input: Bundle(xs: [2, 17, 31]))",
-      "const shortFirst: number = Short::first",
-      "const shortSecond: number = Short::second",
-      "const shortAliasFirst: number = Short::aliasFirst",
-      "const shortAliasSecond: number = Short::aliasSecond",
-      "const shortLength: number = Short::inputLength",
-      "const shortAliasLength: number = Short::aliasLength",
-      "const shortConstructedSecond: number = Short::constructedSecond",
-      "const longFirst: number = Long::first",
-      "const longSecond: number = Long::second",
-      "const longAliasFirst: number = Long::aliasFirst",
-      "const longAliasSecond: number = Long::aliasSecond",
-      "const longLength: number = Long::inputLength",
-      "const longAliasLength: number = Long::aliasLength",
-      "const longConstructedSecond: number = Long::constructedSecond"
+      "const shortFirst: number = Short.first",
+      "const shortSecond: number = Short.second",
+      "const shortAliasFirst: number = Short.aliasFirst",
+      "const shortAliasSecond: number = Short.aliasSecond",
+      "const shortLength: number = Short.inputLength",
+      "const shortAliasLength: number = Short.aliasLength",
+      "const shortConstructedSecond: number = Short.constructedSecond",
+      "const longFirst: number = Long.first",
+      "const longSecond: number = Long.second",
+      "const longAliasFirst: number = Long.aliasFirst",
+      "const longAliasSecond: number = Long.aliasSecond",
+      "const longLength: number = Long.inputLength",
+      "const longAliasLength: number = Long.aliasLength",
+      "const longConstructedSecond: number = Long.constructedSecond"
     ].join("\n");
-    const compiled = compileWithIds(source, "say422-module-record-field-index");
+    const compiled = compileWithIds(source, "say422-module-record-field-index", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1468,7 +1468,7 @@ describe("module scalar runtime integration", () => {
         ];
       })
       .sort(([left], [right]) => String(left).localeCompare(String(right)));
-    const repeated = compileWithIds(source, "say422-module-record-field-index");
+    const repeated = compileWithIds(source, "say422-module-record-field-index", true);
     expect(metadataFor(repeated)).toEqual(metadataFor(compiled));
   });
 
@@ -1486,11 +1486,11 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance Empty = Read(input: Bundle(xs: []), values: [])",
       "instance Pair = Read(input: Bundle(xs: [5, 11]), values: [5, 11])",
-      "const emptyIndex: number = Empty::first",
-      "const negativeIndex: number = Pair::negativeIndex",
-      "const fractionalIndex: number = Pair::fractionalIndex",
-      "const outOfRange: number = Pair::outOfRange"
-    ].join("\n"), "say422-module-record-field-index-invalid");
+      "const emptyIndex: number = Empty.first",
+      "const negativeIndex: number = Pair.negativeIndex",
+      "const fractionalIndex: number = Pair.fractionalIndex",
+      "const outOfRange: number = Pair.outOfRange"
+    ].join("\n"), "say422-module-record-field-index-invalid", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1653,7 +1653,7 @@ describe("module scalar runtime integration", () => {
       "  const invalid: number = items[0].xs[index]",
       "}",
       'instance Use = Read(items: records, index: "zero")'
-    ].join("\n"), "say425-indexed-record-field-nonnumeric");
+    ].join("\n"), "say425-indexed-record-field-nonnumeric", true);
     expect(invalidType.diagnostics.some((diagnostic) =>
       diagnostic.severity === "error" &&
       diagnostic.expectedType?.kind === "number" &&
@@ -1672,10 +1672,10 @@ describe("module scalar runtime integration", () => {
       "  export const invalidLiteralRecordIndex: number = items[9].xs[0]",
       "}",
       "instance Use = Read(items: records)",
-      "const invalidFieldResult: number = Use::invalidFieldIndex",
-      "const invalidDynamicRecordResult: number = Use::invalidDynamicRecordIndex",
-      "const invalidLiteralRecordResult: number = Use::invalidLiteralRecordIndex"
-    ].join("\n"), "say425-indexed-record-field-out-of-range");
+      "const invalidFieldResult: number = Use.invalidFieldIndex",
+      "const invalidDynamicRecordResult: number = Use.invalidDynamicRecordIndex",
+      "const invalidLiteralRecordResult: number = Use.invalidLiteralRecordIndex"
+    ].join("\n"), "say425-indexed-record-field-out-of-range", true);
     expect(outOfRange.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluated = evaluateCompiled(outOfRange);
     for (const name of ["invalidFieldResult", "invalidDynamicRecordResult", "invalidLiteralRecordResult"]) {
@@ -1698,7 +1698,7 @@ describe("module scalar runtime integration", () => {
       "const records: Bundle[] = [source]",
       "const first: number = records[0].xs[0]",
       "const second: number = records[0].xs[1]"
-    ].join("\n"), "say425-root-record-collection");
+    ].join("\n"), "say425-root-record-collection", true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluated = evaluateCompiled(compiled);
     for (const [name, expected] of [["first", 3], ["second", 5]] as const) {
@@ -1714,7 +1714,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("emits the canonical root record collection-field producer for a Module-forwarded record", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "record Packet(xs: number[], tag: number)",
       "const Input: Packet = Packet(xs: [7, 19], tag: 101)",
@@ -1722,10 +1722,15 @@ describe("module scalar runtime integration", () => {
       "  export const out: Packet = packet",
       "}",
       "instance Use = Forward(packet: Input)",
-      "const Length: number = Use::out.xs.length",
-      "const First: number = Use::out.xs[0]",
-      "const Tag: number = Use::out.tag"
-    ].join("\n"), "issue1376-root-record-forward");
+      "const Length: number = Use.out.xs.length",
+      "const First: number = Use.out.xs[0]",
+      "const Tag: number = Use.out.tag"
+    ].join("\n");
+    const compiled = compileWithIds(source, "issue1376-root-record-forward", true);
+    for (const token of ["Use::out.xs[0]", "Use#out.xs[0]", "Use.out.xs#length"]) {
+      const invalid = compileWithIds(source.replace("Use.out.xs[0]", token), "issue1376-record-role-negative", true);
+      expect(invalid.document, token).toBeNull();
+    }
     expectValid(compiled);
 
     const rootFieldContentsId = rootRecordFieldContentsIdFor(compiled, "Input", "xs");
@@ -1796,22 +1801,22 @@ describe("module scalar runtime integration", () => {
       "instance LocalUse = LocalForward(packet: Short)",
       "instance InlineUse = Forward(packet: Packet(xs: [13, 17], tag: 303))",
       "instance FactoryUse = Factory()",
-      "const shortLength: number = ShortUse::out.xs.length",
-      "const shortFirst: number = ShortUse::out.xs[0]",
-      "const shortTag: number = ShortUse::out.tag",
-      "const longLength: number = LongUse::out.xs.length",
-      "const longFirst: number = LongUse::out.xs[0]",
-      "const longSecond: number = LongUse::out.xs[1]",
-      "const longTag: number = LongUse::out.tag",
-      "const localLength: number = LocalUse::out.xs.length",
-      "const localFirst: number = LocalUse::out.xs[0]",
-      "const localTag: number = LocalUse::out.tag",
-      "const inlineLength: number = InlineUse::out.xs.length",
-      "const inlineFirst: number = InlineUse::out.xs[0]",
-      "const inlineTag: number = InlineUse::out.tag",
-      "const factoryLength: number = FactoryUse::out.xs.length",
-      "const factoryFirst: number = FactoryUse::out.xs[0]",
-      "const factoryTag: number = FactoryUse::out.tag",
+      "const shortLength: number = ShortUse.out.xs.length",
+      "const shortFirst: number = ShortUse.out.xs[0]",
+      "const shortTag: number = ShortUse.out.tag",
+      "const longLength: number = LongUse.out.xs.length",
+      "const longFirst: number = LongUse.out.xs[0]",
+      "const longSecond: number = LongUse.out.xs[1]",
+      "const longTag: number = LongUse.out.tag",
+      "const localLength: number = LocalUse.out.xs.length",
+      "const localFirst: number = LocalUse.out.xs[0]",
+      "const localTag: number = LocalUse.out.tag",
+      "const inlineLength: number = InlineUse.out.xs.length",
+      "const inlineFirst: number = InlineUse.out.xs[0]",
+      "const inlineTag: number = InlineUse.out.tag",
+      "const factoryLength: number = FactoryUse.out.xs.length",
+      "const factoryFirst: number = FactoryUse.out.xs[0]",
+      "const factoryTag: number = FactoryUse.out.tag",
       "record TagOnly(tag: number)",
       "const Scalar: TagOnly = TagOnly(tag: 505)",
       "const ScalarAlias: TagOnly = Scalar",
@@ -1819,12 +1824,12 @@ describe("module scalar runtime integration", () => {
       "  export const out: TagOnly = input",
       "}",
       "instance ScalarUse = ScalarForward(input: ScalarAlias)",
-      "const scalarOnlyTag: number = ScalarUse::out.tag",
+      "const scalarOnlyTag: number = ScalarUse.out.tag",
       "const standalone: number[] = [4, 4, 8]",
       "const standaloneAlias: number[] = standalone",
       "const standaloneLength: number = standaloneAlias.length",
       "const standaloneDuplicate: number = standaloneAlias[1]"
-    ].join("\n"), "issue1376-record-instance-isolation");
+    ].join("\n"), "issue1376-record-instance-isolation", true);
     expectValid(compiled);
 
     const collections = compiled.scalarProgram?.collectionValues ?? [];
@@ -1884,14 +1889,14 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance EmptyUse = Forward(packet: Empty)",
       "instance RepeatedUse = Forward(packet: Repeated)",
-      "const emptyLength: number = EmptyUse::out.xs.length",
-      "const emptyTag: number = EmptyUse::out.tag",
-      "const repeatedLength: number = RepeatedUse::out.xs.length",
-      "const repeatedFirst: number = RepeatedUse::out.xs[0]",
-      "const repeatedThird: number = RepeatedUse::out.xs[2]",
-      "const repeatedLast: number = RepeatedUse::out.xs[3]",
-      "const repeatedTag: number = RepeatedUse::out.tag"
-    ].join("\n"), "issue1376-root-record-collection-edge-cases");
+      "const emptyLength: number = EmptyUse.out.xs.length",
+      "const emptyTag: number = EmptyUse.out.tag",
+      "const repeatedLength: number = RepeatedUse.out.xs.length",
+      "const repeatedFirst: number = RepeatedUse.out.xs[0]",
+      "const repeatedThird: number = RepeatedUse.out.xs[2]",
+      "const repeatedLast: number = RepeatedUse.out.xs[3]",
+      "const repeatedTag: number = RepeatedUse.out.tag"
+    ].join("\n"), "issue1376-root-record-collection-edge-cases", true);
     expectValid(compiled);
 
     const collections = compiled.scalarProgram?.collectionValues ?? [];
