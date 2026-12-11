@@ -148,6 +148,31 @@ describe("native Source Move to Another Group", () => {
     );
   });
 
+  it.each([
+    ["single-line", "line Broken = segment(start: A::Inner::Tip, end: Missing)"],
+    ["multiline", ["line Broken = segment(", "  start: A::Inner::Tip,", "  end: Missing,", ")"].join("\r\n")]
+  ])("does not edit a %s affected consumer with a diagnostic on another operand", async (_name, broken) => {
+    const { invoke, edit, snapshot } = setup(false, true, source => source.replace(
+      "point Use = offset(from: A::Inner::Tip, dx: 1, dy: 0)", broken
+    ));
+    const compiled = snapshot();
+    const diagnostic = compiled?.diagnostics.find(item => item.code === "undefined-geometry-reference");
+    expect(diagnostic?.severity).toBe("warning");
+    const location = diagnostic?.physicalSpan?.segments[0];
+    const source = compiled?.spans.sourceMap.source;
+    if (!location || !source) throw new Error("expected exact warning location");
+    expect(source.slice(location.from, location.to)).toBe("Missing");
+    expect(source.slice(0, location.from).split("\n")).toHaveLength(broken.includes("\r\n") ? 15 : 13);
+    mock.showQuickPick.mockImplementation(pickB);
+    mock.showWarningMessage.mockResolvedValue("Move");
+    await invoke();
+    expect(mock.showQuickPick).toHaveBeenCalledTimes(1);
+    expect(edit).not.toHaveBeenCalled();
+    expect(mock.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+      "nuinuiCAD: An affected Source site has a diagnostic, or an existing diagnostic would change. Nothing was changed."
+    );
+  });
+
   it("keeps a proved explicit Layer without confirmation", async () => {
     const { invoke, apply } = setup(true);
     mock.showQuickPick.mockImplementation(pickB);

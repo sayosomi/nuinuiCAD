@@ -580,8 +580,11 @@ const preservesDiagnostics = (
   const oldText = old.spans.sourceMap.source;
   const newText = projected.candidateSource.normalizedSource;
   const affectedLines = [...affected].flatMap(index => {
-    const range = old.statementMap?.statements[index]?.range;
-    return range ? [range] : [];
+    const info = old.statementMap?.statements[index];
+    if (!info) return [];
+    // A non-block statement's structural range can be its opening line only.
+    // Include its full authored continuation, and keep full container ranges.
+    return [{ startLine: info.range.startLine, endLine: Math.max(info.endLine, info.range.endLine) }];
   });
   const oldStarts = lineOffsets(oldText.split("\n"));
   const touchesAffectedSite = (segment: DslPhysicalSegment) => affectedLines.some(range =>
