@@ -80,12 +80,21 @@ come before it. Names follow the DSL identifier grammar, including non-ASCII
 names. Identifiers are always unquoted; quoted identifiers, including names
 with spaces, are not valid. Operator characters (`+ - * / % ^ < > = ! & | ?`)
 are not part of an authored name. Double-quoted string values and quoted import paths
-remain strings. Ordinary references use bare names: `Front` names a
-declaration, `Front::Hem` selects a module export, `Line[0]` selects an explicit
-generated occurrence, and `Line[0].length` reads a property from that
-occurrence. Choice literals use `@option`; `choice(left, right)` declarations
-keep their option names unprefixed. See [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md) for the
-rules that make a reference available.
+remain strings. Ordinary references use bare names, with role-specific
+selectors after a name:
+
+| Selector | Meaning | Example |
+| --- | --- | --- |
+| `::` | Traverse a lexical namespace such as a Group or an import alias | `Front::Sleeve` |
+| `.` | Select a public Module export, named generated part, record field or collection member | `Front::Sleeve.hem`, `Copy.side`, `paths.length` |
+| `#` | Read a geometry attribute or derived point | `Line[0]#length`, `Line#start#x` |
+| `?.` / `?#` | Perform an ordinary member or geometry read through an optional receiver | `R?.outline?#length` |
+
+`Line[0]` selects a zero-based generated occurrence. A color literal such as
+`#ff00ff` is recognized only in a color value position, not after a geometry
+receiver. Choice literals use `@option`; declarations such as
+`choice(left, right)` leave their option names unprefixed. See
+[Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md) for the rules that make a reference available.
 
 ## Statement spellings
 
