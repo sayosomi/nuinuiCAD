@@ -99,11 +99,18 @@ export interface ScalarReferenceAccessNode {
 /** Project an ordinary member after its semantic receiver has been checked.
  * The carrier is shared with existing scalar field/collection lowering. */
 export const projectAuthoredOrdinaryMember = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
-  const [member] = node.postfix;
-  if (node.postfix.length !== 1 || member?.kind !== "member" || member.optional ||
+  const first = node.postfix[0];
+  const last = node.postfix.at(-1);
+  if (first?.kind !== "member" || last?.kind !== "member" ||
       node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const members: string[] = [];
+  for (const part of node.postfix) {
+    if (part.kind !== "member" || part.optional) return null;
+    members.push(part.name);
+  }
   return { kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
-    elementNameSpan: node.receiver.nameSpan, property: member.name, propertySpan: member.nameRange };
+    elementNameSpan: node.receiver.nameSpan, property: members.join("."),
+    propertySpan: { start: first.nameRange.start, end: last.nameRange.end } };
 };
 
 /** Project the authored construction-input shape to the existing
@@ -134,6 +141,22 @@ export const projectAuthoredCollectionIndex = (node: ScalarReferenceAccessNode):
       node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
   return { kind: "collectionIndex", span: node.span, name: node.receiver.name,
     nameSpan: node.receiver.nameSpan, index: postfix.index };
+};
+
+/** Preserve the two indices and their owning field independently. The
+ * existing record-field resolver still proves the collection and nominal slot. */
+export const projectAuthoredRecordFieldCollectionIndex = (
+  node: ScalarReferenceAccessNode
+): ScalarRecordFieldCollectionIndexNode | null => {
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const [outer, member, inner] = node.postfix;
+  if (node.postfix.length !== 3 || outer?.kind !== "index" || inner?.kind !== "index" ||
+      member?.kind !== "member" || member.optional) return null;
+  return { kind: "recordFieldCollectionIndex", span: node.span, index: inner.index, indexRange: inner.range,
+    receiver: { kind: "geometryProperty", span: { start: node.span.start, end: member.nameRange.end },
+      elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+      property: member.name, propertySpan: member.nameRange, occurrenceIndex: outer.index,
+      occurrenceIndexSpan: outer.index.span, occurrenceRange: outer.range } };
 };
 
 /** Syntactic projection only; callers must prove the indexed geometry receiver. */

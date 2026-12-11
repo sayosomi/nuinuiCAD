@@ -1,4 +1,4 @@
-import { projectAuthoredCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
@@ -1045,6 +1045,11 @@ const lowerScalarPropertyAst = (
       case "referenceAccess": {
         const collectionIndex = projectAuthoredCollectionIndex(node);
         if (collectionIndex) return visit(collectionIndex);
+        const recordIndex = projectAuthoredRecordFieldCollectionIndex(node);
+        if (recordIndex && semantic.references.some(reference => reference.target?.kind === "recordField" &&
+          reference.span.start === recordIndex.receiver.span.start && reference.span.end === recordIndex.receiver.span.end)) {
+          return visit(recordIndex);
+        }
         const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
         if (reference) return { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span };
         const indexed = projectAuthoredIndexedGeometryProperty(node);
@@ -4782,7 +4787,10 @@ export const compileModuleScalarRuntime = ({
           return;
         }
         const requiredFieldType = dslRequiredValueTypeOf(recordCollectionTarget.valueType) ?? recordCollectionTarget.valueType;
-        if (expression.ast.kind === "recordFieldCollectionIndex" && isDslArrayValueType(requiredFieldType)) {
+        const recordFieldIndex = expression.ast.kind === "referenceAccess"
+          ? projectAuthoredRecordFieldCollectionIndex(expression.ast)
+          : expression.ast.kind === "recordFieldCollectionIndex" ? expression.ast : null;
+        if (recordFieldIndex && isDslArrayValueType(requiredFieldType)) {
           const recordCollection = recordCollectionTarget.record;
           const occurrence = recordCollection.index.ast;
           const contextAnalysis = context

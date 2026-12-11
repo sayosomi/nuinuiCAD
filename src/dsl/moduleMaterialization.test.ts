@@ -714,3 +714,35 @@ arc PublicRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction:
     expect(rejected.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code: "geometry-property-invalid" }));
   }
 });
+
+it("#2320 preserves nested nominal members and both indices of a Module-local record collection", () => {
+  const source = `nui 1
+record Metadata(label: string)
+record Piece(metadata: Metadata)
+const piece: Piece = Piece(metadata: Metadata(label: "front"))
+const label: string = piece.metadata.label
+text ReadLabel = label(text: label, anchor: none, size: 3)
+record Bundle(xs: number[])
+const values: Bundle[] = [Bundle(xs: [3, 5]), Bundle(xs: [13, 15])]
+module Read(items: Bundle[]) {
+  const mapped: Bundle[] = for item in items { item }
+  export const first: number = mapped[0].xs[1]
+  export const second: number = mapped[1].xs[0]
+}
+instance Use = Read(items: values)
+point Result = coordinate(x: Use.first, y: Use.second)`;
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elements.find(element => element.name === "ReadLabel")!.id)).toMatchObject({ kind: "text", text: "front" });
+    expect(result.computedGeometry.get(elements.find(element => element.name === "Result")!.id)).toMatchObject({ kind: "point", x: 5, y: 13 });
+  }
+  for (const wrong of [
+    source.replace("piece.metadata.label", "piece.metadata#label"),
+    source.replace("mapped[0].xs[1]", "mapped[0]#xs[1]"),
+    source.replace("mapped[0].xs[1]", "mapped[0].xs[true]")
+  ]) expect(compileWithStableIds(wrong).document).toBeNull();
+});

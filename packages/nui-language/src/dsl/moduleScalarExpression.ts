@@ -1,6 +1,6 @@
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
-import { projectAuthoredCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { getBuiltinFunctionDefinition, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -317,6 +317,8 @@ const resolveAndTypecheck = ({
       case "referenceAccess": {
         const collectionIndex = projectAuthoredCollectionIndex(node);
         if (collectionIndex) return resolve(collectionIndex, boundNames, collectionMatchBinders);
+        const recordFieldIndex = projectAuthoredRecordFieldCollectionIndex(node);
+        if (recordFieldIndex) return resolve(recordFieldIndex, boundNames, collectionMatchBinders);
         const member = node.postfix[0];
         if (node.postfix.length === 1 && member?.kind === "member" && !member.optional &&
             node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan && !boundNames.has(node.receiver.name)) {
