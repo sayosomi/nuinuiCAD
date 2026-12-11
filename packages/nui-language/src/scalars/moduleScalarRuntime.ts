@@ -7230,6 +7230,16 @@ export const compileModuleScalarRuntime = ({
   const statementIndexByIdentity = new Map(
     [...stableStatementIdByIndex].map(([statementIndex, statementId]) => [statementId, statementIndex] as const)
   );
+  const unavailableRootGuardDiagnostics: DslDiagnostic[] = [];
+  const reportUnavailableRootGuards = (statementIndex: number, spans: readonly { start: number; end: number }[]) => {
+    for (const span of spans) {
+      unavailableRootGuardDiagnostics.push({
+        severity: "error", line: statements[statementIndex]?.line ?? 1, column: span.start + 1,
+        logicalSpan: span, statementIndex, code: "module-optional-member-reference",
+        message: "optional member access を実行可能な参照先に解決できません。"
+      });
+    }
+  };
   for (const [statementId, sites] of moduleSemanticAnalysis.rootElementScalarExpressionsByStatementId) {
     const statementIndex = statementIndexByIdentity.get(statementId);
     if (statementIndex === undefined) continue;
@@ -7265,6 +7275,7 @@ export const compileModuleScalarRuntime = ({
         undefined,
         rootInputForStatement(statementIndex)
       );
+      reportUnavailableRootGuards(statementIndex, lowered.unavailableAuthoredGuards ?? []);
       // Preserve ordinary drawable lowering unless the canonical document
       // input proof and the Module property must be composed in one tree.
       if (!existingOverlay && (!lowered.hasRootNumericInputSlot || lowered.expression.type?.kind !== "number")) continue;
@@ -7674,7 +7685,6 @@ export const compileModuleScalarRuntime = ({
         .map((binding) => binding.id)
     ])
   });
-  const unavailableRootGuardDiagnostics: DslDiagnostic[] = [];
   for (const [bindingId, initializer, statementIndex] of documentBindingAnalysis
     ? (documentBindingAnalysis as BindingAnalysis).catalog.bindings
       .filter((binding) => binding.kind === "typed")
@@ -7706,15 +7716,14 @@ export const compileModuleScalarRuntime = ({
           (target) => recordParameterCollectionForTargetContext(target, null),
           rootInputForStatement(statementIndex)
         );
-        for (const span of lowered.unavailableAuthoredGuards ?? []) {
-          unavailableRootGuardDiagnostics.push({
-            severity: "error", line: statements[statementIndex]?.line ?? 1, column: span.start + 1,
-            logicalSpan: span, statementIndex, code: "module-optional-member-reference",
-            message: "optional member access を実行可能な参照先に解決できません。"
-          });
-        }
+        reportUnavailableRootGuards(statementIndex, lowered.unavailableAuthoredGuards ?? []);
         initializers.set(bindingId, lowered.expression);
       } else {
+        // A provisional front-end check must never become an executable
+        // fallback if this route cannot replace it with a canonical target.
+        reportUnavailableRootGuards(statementIndex, semanticSite
+          ? (semanticSite.expression.optionalMembers ?? []).filter(guard => guard.authoredOperator).map(guard => guard.span)
+          : []);
         initializers.set(bindingId, remapTypedExpressionCollectionValueIds(
           remapTypedExpressionSourceOrders(initializer, (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder),
           (valueId) => collectionValueIdFor(valueId, null)

@@ -418,7 +418,7 @@ it.each([
   }
 });
 
-const compileAuthoredRootGuarded = (expression: string) => {
+const compileAuthoredRootGuarded = (expression: string, drawable = false) => {
   const text = [
     "nui 1",
     "line Edge = segment(start: (3, 0), end: (11, 0))",
@@ -426,7 +426,7 @@ const compileAuthoredRootGuarded = (expression: string) => {
     "const Outline: path? = Edge",
     "const Info: Shape? = Shape(outline: Edge)",
     "const Missing: Shape? = none",
-    `const measured: number = ${expression} ?? 17`
+    drawable ? `point Use = coordinate(x: ${expression} ?? 17, y: 0)` : `const measured: number = ${expression} ?? 17`
   ].join("\n");
   const preparsed = parseDsl(text);
   const compiled = compileDslDocument(text, {
@@ -456,11 +456,31 @@ it.each([
   }
 });
 
+it.each([
+  ["Outline?#start?#x", 3], ["Info?.outline?#length", 8], ["Missing?.outline?#length", 17]
+] as const)("#2320 evaluates the guarded drawable field %s through the canonical materialized overlay", (expression, expected) => {
+  const { compiled } = compileAuthoredRootGuarded(expression, true);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const id = compiled.sourceElementsByStatementIndex.get(6)?.id;
+  expect(id).toBeDefined();
+  expect(compiled.materializedNumericBindings?.find(entry => entry.elementId === id && entry.binding.parameterKey === "x")?.binding.typedExpression)
+    .toMatchObject({ kind: "binary", left: { kind: "optionalMember", target: { kind: "geometryProperty" } } });
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "point", x: expected, y: 0 });
+  }
+});
+
 it.each(["Outline?#start.x", "Outline?.length", "Info?.outline#length", "Info?.missing?#length"])(
   "#2320 refuses the malformed root guard %s rather than silently selecting its fallback", expression => {
-    const { compiled } = compileAuthoredRootGuarded(expression);
-    expect(compiled.document).toBeNull();
-    expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+    for (const drawable of [false, true]) {
+      const { compiled } = compileAuthoredRootGuarded(expression, drawable);
+      expect(compiled.document).toBeNull();
+      expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+    }
   }
 );
 
