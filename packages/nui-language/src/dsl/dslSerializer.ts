@@ -13,10 +13,10 @@ import type {
 } from "../types/geometry";
 import type { GeometryInputTarget } from "../model/cadDocumentTypes";
 import { formatNumericValueForDsl } from "./dslExpressionFormat";
-import { formatDslReferencePath, formatDslReferenceToken } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath } from "./dslReferenceTokens";
 import { serializeElementStatementBlock, type SerializedStatement } from "./dslSerializeElement";
 import type { DslStatement } from "./dslTypes";
-import { DSL_INDENT, formatDslName } from "./dslTokens";
+import { DSL_INDENT, formatDslName, isAuthoredDslName } from "./dslTokens";
 import type { TransformationRecipe } from "./transformationRecipes";
 
 /** Formats one source-owned extract declaration. Callers patch that statement;
@@ -94,7 +94,7 @@ const flatAnchor = (value: PointAnchor | null | undefined) => {
   return `(${numericValueExpression(value.x)}, ${numericValueExpression(value.y)})`;
 };
 
-const sourceToken = formatDslReferenceToken;
+const sourceToken = formatDslModelIdToken;
 
 export const flatRefs = (
   geometryInputTargetsByElementId?: GeometryInputTargetsByElementId,
@@ -104,7 +104,10 @@ export const flatRefs = (
   anchor: (value) => flatAnchor(value),
   endpoint: (value) => `${sourceToken(value.lineId)}.${value.endpointKey}`,
   numeric: (value) => numericValueExpression(value),
-  name: (element) => formatDslName(element.name || element.id),
+  name: (element) => {
+    const authored = element.name || element.id;
+    return isAuthoredDslName(authored) ? formatDslName(authored) : "";
+  },
   geometryInputSource: (element, parameterKey) => geometryInputSourceText(geometryInputTargetsByElementId, element, parameterKey),
   layerMembership: (element) => layerMembershipsByElementId?.get(element.id),
   includeRecordIds: true
@@ -125,7 +128,7 @@ export const documentDslRefs = (
   const token = (id: ElementId, source: CadElement) => {
     const canonicalId = id.startsWith("@") ? id.slice(1) : id;
     const target = elementsById.get(canonicalId);
-    if (!target || !target.name.trim()) return formatDslReferenceToken(canonicalId);
+    if (!target || !target.name.trim()) return formatDslModelIdToken(canonicalId);
     const qualifiedParts = elementQualifiedNameParts(target, elements, nameContext);
     const candidates = [
       formatDslName(target.name),
@@ -136,7 +139,7 @@ export const documentDslRefs = (
       const resolution = resolveElementName({ token: candidate, elements, currentElement: source, context: nameContext });
       if (resolution.status === "resolved" && resolution.element.id === canonicalId) return candidate;
     }
-    return formatDslReferenceToken(canonicalId);
+    return formatDslModelIdToken(canonicalId);
   };
   const numeric = (value: NumericValue, source: CadElement) =>
   formatNumericValueForDsl(value, elements, source, nameContext);

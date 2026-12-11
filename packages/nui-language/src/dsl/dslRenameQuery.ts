@@ -37,7 +37,7 @@ import {
 } from "../document/renameAnalysis";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
-import { formatDslName, isBareDslName } from "./dslTokens";
+import { formatDslName, isAuthoredDslName } from "./dslTokens";
 import type { ElementId } from "../types/geometry";
 
 export type DslRenameTarget = {
@@ -551,8 +551,8 @@ const projectSourceRenameEdits = (
   statementId: string,
   newName: string
 ): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: DslRenameRejection } => {
-  if (!newName.trim() || /[\r\n]/.test(newName)) {
-    return { ok: false, rejection: { reason: "invalid-name", message: "名前は空行や改行を含めずに指定してください。" } };
+  if (!isAuthoredDslName(newName.trim())) {
+    return { ok: false, rejection: { reason: "invalid-name", message: "名前には単一の識別子が必要です。" } };
   }
   const declaration = compiled.sourceLexicalNamespace?.allDeclarations.find(
     (candidate) => candidate.statementId === statementId && (
@@ -770,7 +770,7 @@ const projectModifierRenameEdits = (
   newName: string
 ): { ok: true; edits: readonly DslRenameEdit[] } | { ok: false; rejection: DslRenameRejection } => {
   const normalizedName = newName.trim();
-  if (!isBareDslName(normalizedName)) {
+  if (!isAuthoredDslName(normalizedName)) {
     return { ok: false, rejection: { reason: "invalid-name", message: "Style名には単一の識別子が必要です。" } };
   }
   const namespace = compiled.sourceLexicalNamespace;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { parseDslRecordDefinitionStatement } from "@nuinuicad/nui-language";
 
 const spanText = (source: string, span: { start: number; end: number } | null) =>
@@ -76,6 +77,16 @@ describe("record definition parser", () => {
     const member = record.computedFields?.[0];
     expect(member?.name).toBe("notch");
     expect(physicalText(source, member?.payloadPhysicalSpans?.initializer)).toBe("self.wide + 5");
+  });
+
+  it.each(["notch-1", "notch+1"])("#2178 rejects inline computed authored name %s at its physical span", name => {
+    const source = `nui 1\nrecord Seam(wide: number) { const ${name}: number = self.wide + 5 }`;
+    const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 17 });
+    const diagnostic = parsed.diagnostics.find(item => item.code === "operator-in-identifier");
+    expect(diagnostic?.severity).toBe("error");
+    const start = source.indexOf(name);
+    expect(diagnostic?.physicalSpan).toEqual({ sourceRevision: 17, segments: [{ from: start, to: start + name.length }] });
+    expect(compileFreshCanonicalText(source).status).toBe("fatal");
   });
 
   it.each([

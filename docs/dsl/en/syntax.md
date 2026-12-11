@@ -9,7 +9,8 @@ use `/* ... */`. The `#` character does not start a comment.
 The first meaningful statement must be `nui 1`; comments and blank lines may
 come before it. Names follow the DSL identifier grammar, including non-ASCII
 names. Identifiers are always unquoted; quoted identifiers, including names
-with spaces, are not valid. Double-quoted string values and quoted import paths
+with spaces, are not valid. Operator characters (`+ - * / % ^ < > = ! & | ?`)
+are not part of an authored name. Double-quoted string values and quoted import paths
 remain strings. Ordinary references use bare names: `Front` names a
 declaration, `Front::Hem` selects a module export, `Line[0]` selects an explicit
 generated occurrence, and `Line[0].length` reads a property from that

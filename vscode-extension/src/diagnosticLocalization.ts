@@ -72,6 +72,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.undefined-drawing-style": { en: "Style '{name}' is undefined.", ja: "未定義の style です: {name}" },
   "diagnostic.ignored-parent-in-block": { en: "The parent= attribute is ignored inside a block.", ja: "ブロック内の parent= 属性は無視されます。" },
   "diagnostic.missing-sigil": { en: "Ordinary references cannot use '@'.", ja: "通常参照に「@」は使えません。" },
+  "diagnostic.operator-in-identifier": { en: "Declaration names cannot contain operators.", ja: "宣言名に演算子は使えません。" },
   "diagnostic.marked-identifier-not-allowed": { en: "Declaration names cannot contain '@'.", ja: "宣言名に「@」は使えません。" },
   "diagnostic.invalid-choice-literal": { en: "Choice literal '{value}' is not valid for {expected}.", ja: "choice literal「{value}」は{expected}では使用できません。" },
   "diagnostic.invalid-choice-type": { en: "Invalid choice type.", ja: "choice型が不正です。" },

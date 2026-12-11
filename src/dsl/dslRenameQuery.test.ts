@@ -1114,6 +1114,16 @@ describe("host-neutral DSL rename query", () => {
     expect(planDslRenameEdits(baseSnapshot, at(source, "= width") + "= ".length, "result")).toBeNull();
   });
 
+  it.each(["A-B", "A+B", "A*B", "A/B", "A%B", "A^B", "A??B"])("#2178 refuses drawable rename to %s without a plan", name => {
+    const source = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = offset(from: A, dx: 1, dy: 0)"].join("\n");
+    const state = snapshot(source);
+    const atName = source.indexOf("A =");
+    expect(queryDslRenameTarget(state, atName)).not.toBeNull();
+    expect(planDslRenameEditsResult(state, atName, name)).toMatchObject({ status: "rejected", rejection: { reason: "invalid-name" } });
+    expect(planDslRenameEdits(state, atName, name)).toBeNull();
+    expect(planDslRenameEdits(state, atName, "手芸_1")).not.toBeNull();
+  });
+
   it("returns a structured invalid-name rejection from the typed analyzer", () => {
     const source = "nui 1\nconst width: number = 10";
 

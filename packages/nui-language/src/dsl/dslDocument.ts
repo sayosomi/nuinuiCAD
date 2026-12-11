@@ -123,7 +123,7 @@ import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { formatDslReferencePath, formatDslReferenceToken, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -436,7 +436,7 @@ const resolveGroupToken = (
   context: ElementNameContext
 ): string => {
   const target = context.elementsById.get(groupId);
-  if (!target || !target.name.trim()) return formatDslReferenceToken(groupId);
+  if (!target || !target.name.trim()) return formatDslModelIdToken(groupId);
   const resolution = resolveElementName({ token: target.name, elements, context });
   if (resolution.status === "resolved" && resolution.element.id === groupId) {
     return formatDslName(target.name);
@@ -458,7 +458,7 @@ const resolveElementReferenceToken = (
   context: ElementNameContext
 ) => {
   const element = context.elementsById.get(elementId);
-  if (!element) return formatDslReferenceToken(elementId);
+  if (!element) return formatDslModelIdToken(elementId);
   return formatDslReferencePath({
     absolute: false,
     segments: elementQualifiedNameParts(element, elements, context)
