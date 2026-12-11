@@ -4079,13 +4079,15 @@ export const compileDslDocument = (
         property.target?.kind === "geometryValueProperty" ||
         property.target?.kind === "recordField" ||
         property.target?.kind === "deferredModuleExportProperty" ||
-        property.target?.kind === "forGroupOccurrenceProperty"
+        property.target?.kind === "forGroupOccurrenceProperty" ||
+        (options.stagedRootScalarReferenceRoles && property.target?.kind === "geometryCollectionIndexProperty")
       ));
     const hasRootElementModuleGeometryPropertyOccurrences = [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()]
       .some((sites) => sites.some((site) => (options.stagedRootScalarReferenceRoles && usesAuthoredRecordOrCollection(site)) ||
         site.expression.geometryProperties.some((property) =>
         property.authoredOrdinaryMember || property.target?.kind === "deferredModuleExportProperty" ||
-        property.target?.kind === "forGroupOccurrenceProperty"
+        property.target?.kind === "forGroupOccurrenceProperty" ||
+        (options.stagedRootScalarReferenceRoles && property.target?.kind === "geometryCollectionIndexProperty")
       )));
     const hasRootCollectionLengthOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
       .some((site) => site.expression.geometryProperties.some((property) =>

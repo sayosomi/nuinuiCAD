@@ -11,7 +11,7 @@ import { createElementNameContext, resolveElementName } from "../model/elementNa
 import type { ElementNameContext } from "../model/elementNames";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import type { CadElement, ElementId } from "../types/geometry";
-import type { ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredIndexedGeometryProperty, type ScalarExpressionAst } from "./expressionAst";
 import type { DslDiagnosticPresentation } from "../dsl/dslTypes";
 import type { ScalarExpressionResolvedGeometryProperty } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
@@ -100,6 +100,20 @@ export const resolveGeometryPropertyMetadata = (
   const visit = (input: ScalarExpressionAst): void => {
     let node = input;
     let authoredElement: CadElement | undefined;
+    const indexed = input.kind === "referenceAccess" ? projectAuthoredIndexedGeometryProperty(input)
+      : input.kind === "geometryProperty" && input.authoredIndexed ? input : null;
+    if (indexed) {
+      if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
+      const proof = context?.additionalGeometryPropertyResolver?.({ node: indexed });
+      if (proof?.kind === "geometryCollectionIndex" && proof.property === indexed.property && !proof.pointKey) {
+        geometryPropertyReferences.set(input.span.start, proof);
+      } else {
+        geometryPropertyReferences.set(input.span.start, null);
+        issues.push({ span: indexed.propertySpan, message: "数値ジオメトリ属性と受け手が一致しません。" });
+      }
+      if (indexed.occurrenceIndex) visit(indexed.occurrenceIndex);
+      return;
+    }
     if (input.kind === "referenceAccess") {
       if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
       const { receiver, postfix } = input;

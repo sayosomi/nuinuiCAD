@@ -17,7 +17,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredCollectionIndex, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -167,6 +167,8 @@ const projectAuthoredInitializerAccesses = (
       case "referenceAccess": {
         const collectionIndex = projectAuthoredCollectionIndex(node);
         if (collectionIndex) return visit(collectionIndex);
+        const indexed = projectAuthoredIndexedGeometryProperty(node);
+        if (indexed) return visit(indexed);
         const reference = members?.get(node.span.start);
         if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
         if (ordinaryMembers?.get(node.span.start)?.end === node.span.end) {

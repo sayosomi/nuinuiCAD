@@ -136,6 +136,18 @@ export const projectAuthoredCollectionIndex = (node: ScalarReferenceAccessNode):
     nameSpan: node.receiver.nameSpan, index: postfix.index };
 };
 
+/** Syntactic projection only; callers must prove the indexed geometry receiver. */
+export const projectAuthoredIndexedGeometryProperty = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
+  const [index, property] = node.postfix;
+  if (node.postfix.length !== 2 || index?.kind !== "index" || property?.kind !== "geometry" ||
+      property.optional || node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  return {
+    kind: "geometryProperty", span: node.span, elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+    property: property.name, propertySpan: property.nameRange, authoredIndexed: true,
+    occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range
+  };
+};
+
 /** A first-class zero-based lookup into a declared one-dimensional collection. */
 export interface ScalarCollectionIndexNode {
   readonly kind: "collectionIndex";
@@ -149,6 +161,7 @@ export interface ScalarCollectionIndexNode {
  * identity happens with the compiled document, not in the syntax parser. */
 export interface ScalarGeometryPropertyReferenceNode {
   readonly kind: "geometryProperty";
+  readonly authoredIndexed?: true;
   readonly span: ScalarSpan;
   readonly elementNameSpan: ScalarSpan;
   readonly propertySpan: ScalarSpan;

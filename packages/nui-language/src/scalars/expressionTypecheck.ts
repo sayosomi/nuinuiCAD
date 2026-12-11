@@ -14,7 +14,7 @@
 // optional, never the property choice-subset rule used by property binding.
 
 import {
-  projectAuthoredCollectionIndex,
+  projectAuthoredCollectionIndex, projectAuthoredIndexedGeometryProperty,
   projectAuthoredGuardedScalarAccess,
   type ScalarCallArgumentNode,
   type ScalarBinaryExpressionNode,
@@ -577,15 +577,12 @@ const checkNode = (
             (isDslArrayValueType(value) && target?.kind === "collectionLength" && guarded.access.member === "length");
         if (admitted || optional?.pendingRuntimeTarget === true) return checkNode(guarded.access, expectedType, state);
       }
-      const indexed = node.postfix[1];
-      if (node.postfix.length === 2 && leading?.kind === "index" && indexed?.kind === "geometry" && !indexed.optional &&
-          node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan &&
-          resolved?.kind === "geometryCollectionIndex" && resolved.property === indexed.name && !resolved.pointKey) {
-        return checkNode({
-          kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
-          elementNameSpan: node.receiver.nameSpan, property: resolved.property, propertySpan: indexed.nameRange,
-          occurrenceIndex: leading.index, occurrenceIndexSpan: leading.index.span, occurrenceRange: leading.range
-        }, expectedType, state);
+      const indexed = projectAuthoredIndexedGeometryProperty(node);
+      if (indexed) {
+        if (resolved?.kind === "geometryCollectionIndex" && resolved.property === indexed.property && !resolved.pointKey) {
+          return checkNode(indexed, expectedType, state);
+        }
+        if (indexed.occurrenceIndex) checkNode(indexed.occurrenceIndex, NUMBER_TYPE, state);
       }
       const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
       const first = node.postfix[member ? 1 : 0];

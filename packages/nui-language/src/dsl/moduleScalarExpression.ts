@@ -1,6 +1,6 @@
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
-import { projectAuthoredCollectionIndex, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { getBuiltinFunctionDefinition, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -333,9 +333,22 @@ const resolveAndTypecheck = ({
         if (guarded && resolveOptional(guarded.access, {
           role: guarded.role, span: guarded.access.operatorSpan, endpoint: guarded.endpoint, recordGeometry: guarded.recordGeometry
         })) return guarded.access;
+        const indexed = projectAuthoredIndexedGeometryProperty(node);
+        if (indexed && resolveGeometryProperty) {
+          const resolution = resolveGeometryProperty({
+            ...indexed, collectionMatchBinders: [...collectionMatchBinders.values()]
+          });
+          if (resolution.target?.kind === "geometryCollectionIndexProperty") {
+            return resolve(indexed, boundNames, collectionMatchBinders, resolution);
+          }
+        }
         const projected = resolveAuthoredGeometryProperty?.(node);
         if (!projected) {
           diagnostics.push(localIssue("module-geometry-property-reference", node.span, "図形属性と受け手が一致しません。"));
+          if (indexed?.occurrenceIndex) {
+            const index = resolve(indexed.occurrenceIndex, boundNames, collectionMatchBinders);
+            return { ...node, postfix: node.postfix.map((part, i) => i === 0 && part.kind === "index" ? { ...part, index } : part) };
+          }
           return node;
         }
         return resolve(projected.node, boundNames, collectionMatchBinders, projected.resolution);

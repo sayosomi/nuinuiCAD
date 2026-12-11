@@ -1,4 +1,4 @@
-import { projectAuthoredCollectionIndex, projectAuthoredOrdinaryMember } from "./expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
@@ -1047,6 +1047,9 @@ const lowerScalarPropertyAst = (
         if (collectionIndex) return visit(collectionIndex);
         const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
         if (reference) return { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span };
+        const indexed = projectAuthoredIndexedGeometryProperty(node);
+        if (indexed && semantic.geometryProperties.some(property => property.target?.kind === "geometryCollectionIndexProperty" &&
+          property.span.start === node.span.start && property.span.end === node.span.end)) return visit(indexed);
         const ordinary = projectAuthoredOrdinaryMember(node);
         return ordinary && semantic.geometryProperties.some(property => property.authoredOrdinaryMember &&
           property.span.start === node.span.start && property.span.end === node.span.end) ? visit(ordinary) : node;
