@@ -3633,12 +3633,11 @@ const buildInlineSplices = (
 };
 
 /** Plan a safe, host-neutral Module inline mutation with scalar, singular geometry, and geometry-array parameter lowering. */
-export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlanResult => {
-  const { source: snapshot, compiled, policy } = input;
-  const source = snapshot.normalizedSource;
+const inlineSourceSnapshot = (snapshot: SourceSnapshot, compiled: CompiledDslDocument) => {
   const statementMap = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = semanticAnalysisFor(compiled);
+  const source = snapshot.normalizedSource;
   if (
     !statementMap ||
     !namespace ||
@@ -3649,11 +3648,30 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     !cleanCompile(compiled) ||
     !cleanSemanticAnalysis(compiled)
   ) {
+    return null;
+  }
+  return { source, statementMap, analysis };
+};
+
+export const canInlineModuleSourceTargets = (
+  { source, compiled, targets }: Pick<InlineModulePlanInput, "source" | "compiled" | "targets">
+): boolean => targets.length > 0 && inlineSourceSnapshot(source, compiled) !== null &&
+  targets.some(target => {
+    if (target.documentKey !== null) return false;
+    const index = statementIndexForId(compiled, target.statementId);
+    return index !== null && compiled.statements[index]?.kind === "moduleInstance";
+  });
+
+export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlanResult => {
+  const { source: snapshot, compiled, policy } = input;
+  const admission = inlineSourceSnapshot(snapshot, compiled);
+  if (!admission) {
     return reject(
       "stale-semantic-snapshot",
       "Inline Module には error-free な exact-current source/semantic snapshot が必要です。"
     );
   }
+  const { source, statementMap, analysis } = admission;
   if (input.targets.length === 0) {
     return reject("invalid-target", "Inline Module には1件以上の document-qualified target が必要です。");
   }

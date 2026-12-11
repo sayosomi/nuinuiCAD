@@ -3,6 +3,8 @@ import { dslDocument } from "@nuinuicad/nui-language";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
+  canRetargetGeometryReferenceAtSource,
+  setDslReferencePickProbeObserverForTest,
   planDslGeometryReferenceRetargetEditsResult,
   queryDslGeometryReferenceRetargetTarget,
   type DslGeometryReferenceRetargetCandidate,
@@ -59,6 +61,45 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
     expect(queryDslGeometryReferenceRetargetTarget(snapshot, source.indexOf('"@A"') + 2)).toBeNull();
     expect(queryDslGeometryReferenceRetargetTarget(snapshot, source.lastIndexOf("// @A") + 4)).toBeNull();
     expect(queryDslGeometryReferenceRetargetTarget(snapshot, source.indexOf("from: A") + "from: ".length)).not.toBeNull();
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("point A") + "point ".length)).toBe(false);
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf('"@A"') + 2)).toBe(false);
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.lastIndexOf("// @A") + 4)).toBe(false);
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("from: A") + "from: ".length)).toBe(true);
+  });
+
+  it.each([0, 1000])("lists Replace for the selected endpoint with %i characters of line padding", spaces => {
+    const padding = spaces ? " ".repeat(spaces) + "// p" : "";
+    const source = [
+      "nui 1",
+      "point Alpha = coordinate(x: 0, y: 0)",
+      "point Beta = coordinate(x: 20, y: 0)",
+      "point C = coordinate(x: 10, y: 0)",
+      "line Segment = segment(start: Alpha, end: Beta)" + padding
+    ].join("\n");
+    const snapshot = snapshotFor(source);
+    const from = source.indexOf("Alpha,");
+    const beta = source.indexOf("Beta)");
+    const probes = vi.fn();
+    setDslReferencePickProbeObserverForTest(probes);
+    try {
+      const listed = canRetargetGeometryReferenceAtSource(snapshot, from + 1);
+      expect.soft(listed).toBe(true);
+      expect.soft(probes.mock.calls.filter(([kind]) => kind === "broadResolution")).toHaveLength(0);
+      expect.soft(probes.mock.calls.filter(([kind, at]) =>
+        kind === "targetCandidateAt" && at >= beta && at < beta + "Beta".length)).toHaveLength(0);
+      expect.soft(probes.mock.calls.filter(([kind]) => kind === "targetCandidateAt"))
+        .toEqual([["targetCandidateAt", from + 1]]);
+    } finally {
+      setDslReferencePickProbeObserverForTest();
+    }
+    for (const at of [from, from + 2, from + "Alpha".length]) {
+      expect(canRetargetGeometryReferenceAtSource(snapshot, at)).toBe(true);
+    }
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("Beta)"))).toBe(true);
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("start:"))).toBe(false);
+    const target = queryDslGeometryReferenceRetargetTarget(snapshot, from);
+    expect(target?.occurrences).toMatchObject([{ semanticRange: { from, to: from + 5 } }]);
+    expect(target?.candidates.map(candidate => candidate.name)).toContain("C");
   });
 
   it("uses semantic identity, excluding a same-name shadow and the declaration", () => {
@@ -112,6 +153,14 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "line B = segment(start: Q, end: P)",
       "line Use = offset(sources: [A], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
     ].join("\n");
+    const arraySource = pathSource.replace("sources: [A]", "sources: [\n  A,\n  B\n]");
+    const array = snapshotFor(arraySource);
+    for (const name of ["A", "B"]) {
+      const from = arraySource.indexOf("\n  " + name) + 3;
+      expect(canRetargetGeometryReferenceAtSource(array, from)).toBe(true);
+      expect(canRetargetGeometryReferenceAtSource(array, from + 1)).toBe(true);
+    }
+    expect(canRetargetGeometryReferenceAtSource(array, arraySource.indexOf("[\n"))).toBe(false);
     const pathResult = planFor(pathSource, "sources: [A", "B");
     expect(pathResult.status).toBe("ok");
     if (pathResult.status === "ok") expect(pathResult.plan.proposedSource).toContain("sources: [B]");
@@ -124,6 +173,7 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "line B = segment(start: Q, end: P)",
       "point Use = offset(from: P, dx: A.length, dy: 0)"
     ].join("\n");
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(numericSource), numericSource.indexOf("A.length"))).toBe(true);
     const numericResult = planFor(numericSource, "dx: A", "B");
     expect(numericResult.status).toBe("ok");
     if (numericResult.status === "ok") {
@@ -184,6 +234,8 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "instance I = M()",
       "line Use = offset(sources: [I::A], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
     ].join("\n");
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(source), source.indexOf("I::A") + 3)).toBe(true);
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(source), source.indexOf("I::A"))).toBe(false);
     const target = targetAt(source, "I::A");
     expect(target).not.toBeNull();
     const candidate = candidateNamed(target!, "B");
@@ -226,6 +278,7 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "point B = coordinate(x: 20, y: 0)"
     ].join("\n");
     const scopeReference = scopeSource.indexOf("from: a") + "from: ".length;
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(scopeSource), scopeReference)).toBe(true);
     const scopeTarget = queryDslGeometryReferenceRetargetTarget(snapshotFor(scopeSource), scopeReference + 1);
     expect(scopeTarget).not.toBeNull();
     expect(scopeTarget!.candidates.some((candidate) => candidate.name === "B")).toBe(false);
@@ -286,6 +339,7 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "  }",
       "}"
     ].join("\n");
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(source), source.indexOf("sources: [a") + "sources: [".length)).toBe(true);
     const target = targetAt(source, "sources: [a");
     expect(target).not.toBeNull();
     expect(target!.occurrences).toHaveLength(2);

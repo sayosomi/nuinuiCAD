@@ -179,6 +179,13 @@ export const collectInlineModuleSourceTargets = (
   const exact = exactSourceStateFor(editor.document, languageAnalysisSessionFor);
   if (!exact || !exact.compiled.statementMap) return null;
 
+  return { ...exact, editor, ...projectInlineModuleSourceTargets(editor, exact) };
+};
+
+export const projectInlineModuleSourceTargets = (
+  editor: vscode.TextEditor,
+  exact: Pick<ExactSourceState, "rawSource" | "source" | "compiled">
+): Pick<SourceInvocation, "selection" | "targets"> => {
   const selection = selectionFor(editor);
   const start = normalizedOffsetFromRaw(exact.rawSource, editor.document.offsetAt(selection.start));
   const end = normalizedOffsetFromRaw(exact.rawSource, editor.document.offsetAt(selection.end));
@@ -197,7 +204,7 @@ export const collectInlineModuleSourceTargets = (
   const targets = statementIndexes
     .map((statementIndex) => statementTargetFor(exact.compiled, statementIndex))
     .filter((target): target is InlineModuleTargetIdentity => target !== null);
-  return { ...exact, editor, selection, targets };
+  return { selection, targets };
 };
 
 const proofRangeEqual = (
