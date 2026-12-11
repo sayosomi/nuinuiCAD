@@ -208,3 +208,9 @@ export {
   type MoveElementDestination,
   type MoveElementRefusal
 } from "./dsl/dslMoveElementToGroup";
+
+export {
+  planCoordinateOffsetConversion,
+  type CoordinateOffsetConversionPlan,
+  type CoordinateOffsetDirection
+} from "./dsl/dslCoordinateOffsetConversionQuery";

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { coordinateOffsetConversionTitle, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
 import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
 import { canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
@@ -13,7 +14,7 @@ import { projectExtractModuleSourceTargets, VSCODE_EXTRACT_MODULE_COMMAND_ID } f
 import { projectInlineModuleSourceTargets, VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID } from "./inlineModuleCommandFeature";
 import { VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID } from "./geometryReferenceRetargetCommandFeature";
 import {
-  canConvertCoordinateAtSource,
+  sourceCoordinateRefactorsAt,
   VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID,
   VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
 } from "./coordinatePointConversionCommandFeature";
@@ -167,10 +168,13 @@ export const createNuiRefactorCodeActionProvider = ({
           }, position)) actions.push(actionFor(
             titleFor("replace", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID
           ));
-          if (canConvertCoordinateAtSource(exact.compiled, exact.source, position)) actions.push(
-            actionFor(titleFor("xy", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID),
-            actionFor(titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID)
-          );
+          const coordinates = sourceCoordinateRefactorsAt(exact.compiled, exact.source, position);
+          if (coordinates.xy) actions.push(actionFor(
+            titleFor("xy", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
+          ));
+          if (coordinates.absolute) actions.push(actionFor(
+            titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
+          ));
         }
         if (!isCurrent()) actions.length = 0;
       }
@@ -187,6 +191,12 @@ export const createNuiRefactorCodeActionProvider = ({
     if (requested(vscode.CodeActionKind.RefactorRewrite) && context.triggerKind === vscode.CodeActionTriggerKind.Invoke &&
         editor.selections.length === 1) {
       const ticket = conversionTicketFor(editor);
+      actions.push(actionFor(
+        coordinateOffsetConversionTitle(displayLanguageFor()),
+        vscode.CodeActionKind.RefactorRewrite,
+        VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID,
+        [ticket]
+      ));
       for (const direction of ["to-const", "to-drawable"] as const) {
         actions.push(actionFor(
           geometryConstConversionTitle(direction, displayLanguageFor()),

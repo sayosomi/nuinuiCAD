@@ -128,6 +128,7 @@ import {
   type VscodeReferencePickCanvasEndpoint
 } from "./referencePickCommandFeature";
 import { registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
+import { registerVscodeCoordinateOffsetConversionFeature } from "./coordinateOffsetConversionCommandFeature";
 import { registerVscodeReferenceSpellingFeature } from "./referenceSpellingCommandFeature";
 import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import {
@@ -5224,7 +5225,43 @@ export const activate = (
   handleExtractModuleDocumentChange = extractModuleFeature.handleDocumentChange;
   handleExtractModuleDocumentClose = extractModuleFeature.handleDocumentClose;
 
+  const readSourceConversionAuthority = (document: vscode.TextDocument) => {
+    const host = activeVscodeMultiDocumentHost();
+    const session = openDocumentAnalysis.peek(document);
+    const version = document.version;
+    const raw = document.getText();
+    const state = host?.diagnosticsStateFor(document);
+    if (!host || !session || session.getSource() !== raw || state?.status !== "current" ||
+      state.documentVersion !== version || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
+    const sourceRevision = session.getSourceRevision();
+    const graph = state.owner === "multi-document" ? state.snapshot : undefined;
+    const compiled = graph ? graph.compiled : currentCompiledSemanticSnapshotFor(session)?.compiled;
+    if (!compiled || compiled.spans.sourceMap.source !== normalizedSourceFor(raw) ||
+      compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
+      (graph && !compiled.moduleRuntimeContext)) return null;
+    const isCurrent = () => {
+      if (activeVscodeMultiDocumentHost() !== host || openDocumentAnalysis.peek(document) !== session ||
+        document.version !== version || session.getSource() !== raw || session.getSourceRevision() !== sourceRevision ||
+        compilerFailuresByDocument.get(document)?.documentVersion === version) return false;
+      const current = host.diagnosticsStateFor(document);
+      if (current.status !== "current" || current.documentVersion !== version ||
+        current.rootGeneration !== state.rootGeneration || current.owner !== state.owner) return false;
+      return graph ? current.owner === "multi-document" && current.snapshot === graph
+        : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
+    };
+    return {
+      compiled, sourceRevision, isCurrent,
+      savedDependenciesAreCurrent: async () => graph ? host.isSavedGraphSnapshotCurrent(document, graph) : true
+    };
+  };
+  const coordinateOffsetConversionFeature = registerVscodeCoordinateOffsetConversionFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    displayLanguageFor: extensionDisplayLanguage,
+    transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
+    readAuthority: readSourceConversionAuthority
+  });
   const coordinatePointConversionFeature: VscodeCoordinatePointConversionFeature = registerVscodeCoordinatePointConversionFeature({
+    sourceToOffset: coordinateOffsetConversionFeature.sourceToOffset,
     languageAnalysisSessionFor,
     rustProcessOwner,
     ensureCanvas: (document): CoordinatePointConversionCanvasEndpoint | null => {
@@ -5427,35 +5464,7 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
-    readAuthority: document => {
-      const host = activeVscodeMultiDocumentHost();
-      const session = openDocumentAnalysis.peek(document);
-      const version = document.version;
-      const raw = document.getText();
-      const state = host?.diagnosticsStateFor(document);
-      if (!host || !session || session.getSource() !== raw || state?.status !== "current" ||
-        state.documentVersion !== version || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
-      const sourceRevision = session.getSourceRevision();
-      const graph = state.owner === "multi-document" ? state.snapshot : undefined;
-      const compiled = graph ? graph.compiled : currentCompiledSemanticSnapshotFor(session)?.compiled;
-      if (!compiled || compiled.spans.sourceMap.source !== normalizedSourceFor(raw) ||
-        compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
-        (graph && !compiled.moduleRuntimeContext)) return null;
-      const isCurrent = () => {
-        if (activeVscodeMultiDocumentHost() !== host || openDocumentAnalysis.peek(document) !== session ||
-          document.version !== version || session.getSource() !== raw || session.getSourceRevision() !== sourceRevision ||
-          compilerFailuresByDocument.get(document)?.documentVersion === version) return false;
-        const current = host.diagnosticsStateFor(document);
-        if (current.status !== "current" || current.documentVersion !== version ||
-          current.rootGeneration !== state.rootGeneration || current.owner !== state.owner) return false;
-        return graph ? current.owner === "multi-document" && current.snapshot === graph
-          : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
-      };
-      return {
-        compiled, sourceRevision, isCurrent,
-        savedDependenciesAreCurrent: async () => graph ? host.isSavedGraphSnapshotCurrent(document, graph) : true
-      };
-    }
+    readAuthority: readSourceConversionAuthority
   });
   const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
@@ -6005,6 +6014,7 @@ export const activate = (
     command,
     outputPreviewFeature,
     coordinatePointConversionFeature,
+    coordinateOffsetConversionFeature,
     inlineModuleFeature,
     extractModuleFeature,
     copyCanvasReferenceCommand,

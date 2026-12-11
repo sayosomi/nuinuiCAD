@@ -1,0 +1,751 @@
+import type { LastGoodDslDocument } from "../document/canonicalDocument";
+import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
+import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { parseScalarExpression } from "../scalars/expressionParser";
+import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
+import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
+import { parseDslCallStatement } from "./dslCallParser";
+import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
+import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
+import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
+import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import type { DslSpan, DslStatement } from "./dslTypes";
+import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget, ModuleGeometryReferenceSite, ModuleScalarExpressionSite } from "./moduleSemanticTypes";
+
+export type CoordinateOffsetDirection = "to-offset" | "to-coordinate";
+type Axis = "x" | "y";
+type PointStatement = Extract<DslStatement, { kind: "element" }>;
+export type CoordinateOffsetEdit = { from: number; to: number; expectedText: string; newText: string };
+type IndexedPoint = { kind: "collection" | "iteration"; expression: TypedScalarExpression; template?: string; path: readonly string[] };
+type PointBase = { index: number | null; key: string; spelling: string; target: SourceTarget; indexed?: IndexedPoint; runtimeAnchor?: { id: string; path: readonly string[] } };
+type Term = { sign: "+" | "-"; text: string; wrapped: boolean; syntax: ScalarExpressionAst | null; identities: readonly string[] };
+type Argument = { key: DslSpan; value: DslSpan };
+type PointCall = {
+  construction: "coordinate" | "offset"; nameSpan: DslSpan; args: Map<string, Argument>;
+  compiled: LastGoodDslDocument; logical: string; statement: PointStatement; index: number; id: string;
+  moduleDefinitionId: string | null;
+  scalar: readonly ModuleScalarExpressionSite[];
+  geometry: readonly ModuleGeometryReferenceSite[];
+};
+
+export type CoordinateOffsetConversionPlan = {
+  before: LastGoodDslDocument; candidate: LastGoodDslDocument;
+  statementIndex: number; statementId: string; edits: readonly CoordinateOffsetEdit[];
+  affectedStatementIndices: ReadonlySet<number>;
+};
+export type CoordinateOffsetProposal = { status: "planned"; plan: CoordinateOffsetConversionPlan }
+  | { status: "not-relative-coordinate" }
+  | { status: "rejected"; reason: "stale" | "unsupported" | "proof" };
+
+const reject = (reason: Extract<CoordinateOffsetProposal, { status: "rejected" }>["reason"]) =>
+  ({ status: "rejected", reason } as const);
+const inside = (outer: DslSpan, inner: DslSpan) => inner.start >= outer.start && inner.end <= outer.end;
+const equalSpans = (left: DslSpan, right: DslSpan) => left.start === right.start && left.end === right.end;
+const stage = (path?: readonly string[]) => path ?? ["final"];
+const comparable = (value: unknown): string => JSON.stringify(value, (key, item) => {
+  // Expression token positions move; the resolved owners, slot keys, and AST
+  // node roles are retained. Physical splice coverage is proved separately.
+  if (key === "span" || key.endsWith("Span") || key === "occurrenceRange") return undefined;
+  if (typeof item === "number" && Object.is(item, -0)) return { negativeZero: true };
+  if (item instanceof Map) return [...item];
+  return item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item;
+});
+const unwrap = (ast: ScalarExpressionAst): ScalarExpressionAst => ast.kind === "group" ? unwrap(ast.expression) : ast;
+
+const expression = (call: PointCall, key: string) => {
+  const arg = call.args.get(key);
+  if (!arg) return null;
+  const r = parseScalarExpression(call.logical, arg.value, { allowOpaqueNamedCalls: true });
+  return r.ast && !r.diagnostics.length ? r.ast : null;
+};
+
+// Numeric indices already have compiler-owned binding IDs. Grouping
+// and spelling can vary without changing that typed expression's identity.
+const typedIndexKey = (node: TypedScalarExpression): unknown => {
+  switch (node.kind) {
+    case "group": return typedIndexKey(node.expression);
+    case "reference": return ["reference", node.bindingId, node.type];
+    case "numberLiteral": return ["numberLiteral", node.value, node.type];
+    case "unary": return ["unary", node.operator, typedIndexKey(node.operand), node.type];
+    case "binary": return ["binary", node.operator, typedIndexKey(node.left), typedIndexKey(node.right), node.type];
+    default: return node;
+  }
+};
+
+const functionCall = (compiled: LastGoodDslDocument, index: number): PointCall | null => {
+  const statement = compiled.statements[index];
+  const id = compiled.statementMap.statementIdByStatementIndex?.get(index);
+  const logical = statement && compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from)?.logicalText;
+  if (!id || !logical || statement.kind !== "element" || statement.category !== "point" || !statement.name ||
+      statement.extractPart || statement.opensBlock) return null;
+  const begin = statement.keywordSpan.start;
+  const parsed = parseDslCallStatement(logical.slice(begin));
+  const call = parsed.statement;
+  if (!call || parsed.diagnostics.length || !call.constructionSpan ||
+      (call.construction !== "coordinate" && call.construction !== "offset")) return null;
+  const adjust = ({ start, end }: DslSpan) => ({ start: start + begin, end: end + begin });
+  const args = new Map<string, Argument>();
+  for (const arg of call.args) {
+    if (!arg.key || !arg.keySpan || args.has(arg.key)) return null;
+    args.set(arg.key, { key: adjust(arg.keySpan), value: adjust(arg.valueSpan) });
+  }
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const definition = analysis?.definitions.find(owner => owner.bodyStatementIds.includes(id));
+  const body = definition?.bodyStatements.find(member => member.statementId === id);
+  return {
+    construction: call.construction, nameSpan: adjust(call.constructionSpan), args, compiled, logical, statement, index, id,
+    moduleDefinitionId: definition?.statementId ?? null, scalar: body?.scalarExpressions ?? analysis?.rootElementScalarExpressionsByStatementId.get(id) ?? [],
+    geometry: body?.geometryReferences ?? analysis?.rootGeometryReferencesByStatementId.get(id) ?? []
+  };
+};
+
+type SourceTarget = ModuleGeometryPropertySourceTarget | ModuleGeometrySourceTarget;
+const sourcePointKey = (target: SourceTarget): string | null => {
+  if ("pointKey" in target && target.pointKey) return target.pointKey;
+  // Some source geometry queries keep the endpoint together with the
+  // canonical property. The geometry reference resolves it as a point key.
+  if (target.kind === "sourceGeometryProperty" || target.kind === "parameterProperty" ||
+      target.kind === "deferredModuleExportProperty") {
+    return /^(start|end|center)Point\.[xy]$/.exec(target.property)?.[1] ?? null;
+  }
+  return null;
+};
+const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, axis?: Axis): Pick<PointBase, "key" | "index" | "indexed" | "runtimeAnchor"> | null => {
+  const slot = sourcePointKey(target);
+  const path = "stagePath" in target ? stage(target.stagePath) : stage();
+  switch (target.kind) {
+    case "sourceGeometryProperty": case "sourceGeometry": {
+      if (target.category !== "point" && !slot) return null;
+      const id = call.compiled.statementMap.elementIdByStatementIndex.get(target.statementIndex);
+      return { index: target.statementIndex, ...(id ? { runtimeAnchor: { id, path } } : {}),
+        key: comparable(["source", target.identity ?? target.statementId, slot, path]) };
+    }
+    case "parameterProperty": case "parameter": {
+      if ((target.geometryKind !== "point" && !slot) || target.definitionStatementId !== call.moduleDefinitionId) return null;
+      const analysis = call.compiled.moduleSemanticAnalysis ?? call.compiled.sourceSemanticAnalysis;
+      const definition = analysis?.definitionsByStatementId.get(target.definitionStatementId);
+      const parameter = definition?.parameters[target.parameterIndex];
+      if (!definition || !parameter || parameter.parameterIndex !== target.parameterIndex ||
+          (target.definitionIdentity && comparable(definition.identity) !== comparable(target.definitionIdentity))) return null;
+      // Some property sites are emitted unqualified; compare their actual
+      // enclosing definition's canonical document + statement identity.
+      return { index: null, key: comparable(["parameter", definition.identity ?? definition.statementId,
+        parameter.parameterIndex, slot, path]) };
+    }
+    case "geometryValueProperty": case "geometryValue": {
+      if (target.declaredInterfaceType !== "point" || slot) return null;
+      const parsed = parseDslSourceReference(spelling);
+      const namespace = call.compiled.sourceLexicalNamespace;
+      const analysis = call.compiled.moduleSemanticAnalysis ?? call.compiled.sourceSemanticAnalysis;
+      if (parsed.kind !== "valid" || !namespace || !analysis) return null;
+      const lexical = resolveSourceLexicalPath(namespace, call.index, parsed.reference.path);
+      if (lexical.kind !== "resolved") return null;
+      const authored = analysis.geometryValuesByStatementId.get(lexical.declaration.statementId);
+      if (!authored || authored.declaredInterfaceType !== "point") return null;
+      // Scalar lowering may report the backing point. Accept it only by
+      // walking this exact immutable declaration's compiler-proven aliases.
+      let backing = authored;
+      const seen = new Set<string>();
+      while (backing.statementId !== target.statementId) {
+        if (target.kind !== "geometryValueProperty" || seen.has(backing.statementId)) return null;
+        seen.add(backing.statementId);
+        const alias = backing.initializer;
+        if (alias?.resolution !== "resolved" || alias.target?.kind !== "geometryValue") return null;
+        const next = analysis.geometryValuesByStatementId.get(alias.target.statementId);
+        if (!next || next.declaredInterfaceType !== "point") return null;
+        backing = next;
+      }
+      return { index: authored.statementIndex, key: comparable(["value", authored.identity ?? authored.statementId,
+        authored.ownerModuleDefinitionStatementId, path]) };
+    }
+    case "deferredModuleExportProperty": case "deferredModuleExport": {
+      const member = moduleSourceTargetForDeferredGeometry(call.compiled, target);
+      if (!member) return null;
+      const runtime = call.compiled.moduleGeometryRuntime?.resolveBuiltinTarget(
+        { ...target, kind: "deferredModuleExport", expectedGeometryKind: "point",
+          ...(slot ? { pointKey: slot } : {}) }, [], "point");
+      if (runtime?.geometryType !== "point" || (runtime.kind !== "drawable" && runtime.kind !== "geometryValue") ||
+          (runtime.pointKey ?? null) !== slot) return null;
+      const runtimeAnchor = runtime.kind === "drawable" ? { id: runtime.elementId, path: stage(runtime.stagePath) } : undefined;
+      return { index: target.instanceStatementIndex, ...(runtimeAnchor ? { runtimeAnchor } : {}),
+        key: comparable(["export", target.instanceIdentity ?? target.instanceStatementId, member, slot, runtime]) };
+    }
+    case "forGroupOccurrenceProperty": case "forGroupOccurrence":
+    case "geometryCollectionIndexProperty": case "collectionIndex": {
+      if (call.moduleDefinitionId || slot) return null;
+      const id = call.compiled.statementMap.elementIdByStatementIndex.get(call.index);
+      if (!id) return null;
+      const collection = target.kind === "geometryCollectionIndexProperty" || target.kind === "collectionIndex";
+      const owner = collection ? target.collectionValueId : target.statementId;
+      let index: TypedScalarExpression | null | undefined;
+      if (axis) {
+        const typed = call.compiled.numericBindings?.get(`${call.index}:${axis}`)?.typedExpression;
+        if (!typed) return null;
+        const ungroup = (node: TypedScalarExpression): TypedScalarExpression =>
+          node.kind === "group" ? ungroup(node.expression) : node;
+        const top = ungroup(typed);
+        const base = top.kind === "binary" && (top.operator === "+" || top.operator === "-") ? ungroup(top.left) : top;
+        if (base.kind !== "geometryProperty" || base.property !== axis) return null;
+        if (collection) {
+          const property = base.geometryCollectionPropertyArgument?.target;
+          if (property?.kind !== "geometryCollectionIndex" || property.collectionValueId !== owner ||
+              property.geometryType !== "point") return null;
+          index = property.index;
+        } else {
+          if (base.forGroupOccurrenceTemplateElementId !== owner) return null;
+          index = base.forGroupOccurrenceIndex;
+        }
+      } else {
+        const input = call.compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(id)?.get("fromPoint");
+        if (!input || !("kind" in input)) return null;
+        if (collection) {
+          if (input.kind !== "collectionIndex" || input.collectionValueId !== owner) return null;
+        } else if (input.kind !== "forGroupOccurrence" || input.templateElementId !== owner || input.geometryType !== "point") return null;
+        index = input.index;
+      }
+      if (!index || index.type?.kind !== "number") return null;
+      const indexed: IndexedPoint = { kind: collection ? "collection" : "iteration", expression: index, path,
+        ...(collection ? {} : { template: owner }) };
+      return { index: collection ? null : target.statementIndex, indexed,
+        key: comparable([indexed.kind, owner, typedIndexKey(index), path]) };
+    }
+    default: return null;
+  }
+};
+
+const pointBaseOfAxis = (call: PointCall, key: Axis, left: ScalarExpressionAst): PointBase | null => {
+  if (left.kind !== "geometryProperty") return null;
+  const matches = call.scalar.filter(site => site.parameterKey === key).flatMap(site =>
+    site.expression.geometryProperties.filter(property => equalSpans(property.span, left.span)));
+  const property = matches[0];
+  if (matches.length !== 1 || !property?.target || (property.resolution !== "resolved" && property.resolution !== "deferred") ||
+      property.type?.kind !== "number") return null;
+  const written = call.logical.slice(left.span.start, left.span.end);
+  if (!written.endsWith("." + key)) return null;
+  let spelling = written.slice(0, -2);
+  const pointKey = sourcePointKey(property.target);
+  if (pointKey === "start" || pointKey === "end" || pointKey === "center") {
+    if (!spelling.endsWith("." + pointKey + "Point")) return null;
+    spelling = spelling.slice(0, -"Point".length);
+  } else if (pointKey) return null;
+  const target = geometryKey(call, property.target, spelling, key);
+  return target && parseDslSourceReference(spelling).kind === "valid" ? { ...target, spelling, target: property.target } : null;
+};
+
+const termIdentities = (call: PointCall, key: string, span: DslSpan) => {
+  const sites = call.scalar.filter(site => site.parameterKey === key);
+  if (sites.length > 1) return null;
+  const site = sites[0];
+  if (!site) return [];
+  const typed = site.expression;
+  if (typed.type?.kind !== "number" || typed.localArgumentOccurrences?.size) return null;
+  const references = [...typed.references, ...typed.geometryProperties].filter(reference => inside(span, reference.span));
+  if (references.some(reference => !reference.target || !["resolved", "deferred"].includes(reference.resolution))) return null;
+  return references.map(reference => comparable(reference.target)).sort();
+};
+
+const termFor = (call: PointCall, key: string, ast: ScalarExpressionAst, sign: "+" | "-"): Term | null => {
+  const identities = termIdentities(call, key, ast.span);
+  if (!identities) return null;
+  return { sign, text: call.logical.slice(ast.span.start, ast.span.end), wrapped: ast.kind === "group",
+    syntax: unwrap(ast), identities };
+};
+const offsetTerm = (call: PointCall, key: string, ast: ScalarExpressionAst | null): Term | null => {
+  if (!ast) return call.args.has(key) ? null : {
+    sign: "+", text: "0", wrapped: false, syntax: { kind: "numberLiteral", value: 0, span: { start: 0, end: 0 } },
+    identities: []
+  };
+  // A leading, directly attached offset minus becomes the coordinate's
+  // outer subtraction. Never strip a second minus or a group in its operand.
+  return ast.kind === "unary" && ast.operator === "-" &&
+    call.logical.slice(ast.span.start, ast.operand.span.start) === "-"
+    ? termFor(call, key, ast.operand, "-") : termFor(call, key, ast, "+");
+};
+const bareAxisZero: Term = { sign: "+", text: "0", wrapped: false, syntax: null, identities: [] };
+
+// Copying an axis differs from adding +0 at -0. Only admit the bare-axis
+// spelling when the compiler-resolved ordinary root point is a literal
+// coordinate with no transformation route. Runtime agreement today does
+// not prove the sign for a live scalar, parameter, or materialized anchor.
+const bareAxisCanAddZero = (call: PointCall, base: PointBase, axis: Axis): boolean => {
+  const doc = call.compiled;
+  if (base.target.kind !== "sourceGeometryProperty" || base.index === null || sourcePointKey(base.target) ||
+      call.moduleDefinitionId || !base.runtimeAnchor || comparable(base.runtimeAnchor.path) !== comparable(stage())) return false;
+  const context = doc.moduleRuntimeContext;
+  const identity = base.target.identity;
+  if (context && (!context.valid || !context.graph.valid ||
+      context.graph.rootSource.normalizedSource !== doc.spans.sourceMap.source ||
+      context.graph.rootSource.sourceRevision !== doc.spans.sourceMap.sourceRevision)) return false;
+  if (identity && (identity.documentId !== context?.rootDocumentId ||
+      identity.localIdentity !== base.target.statementId)) return false;
+
+  const anchorId = base.runtimeAnchor.id;
+  const selectedOwner = sourceOwnerForRuntimeElementId(doc, anchorId);
+  if (selectedOwner?.kind !== "ordinary" || selectedOwner.sourceStatementIndex !== base.index ||
+      selectedOwner.sourceStatementId !== base.target.statementId ||
+      doc.document.elements.find(element => element.id === anchorId)?.type !== "freePoint") return false;
+  // Inspect the selected owner in authored and materialized recipes, not the
+  // presence of unrelated imports, Module declarations, or transformations.
+  if ([doc.transformationRecipes, doc.runtimeTransformationRecipes, doc.document.transformationRecipes].some(recipes =>
+    recipes?.some(recipe => recipe.targets.some(target => target.ownerId === anchorId)))) return false;
+  const owner = functionCall(doc, base.index);
+  if (!owner || owner.statement.enclosing || owner.construction !== "coordinate") return false;
+  const ast = expression(owner, axis);
+  const literal = ast && unwrap(ast);
+  return literal?.kind === "numberLiteral" && Number.isFinite(literal.value) && !Object.is(literal.value, -0);
+};
+
+const axisOfCoordinate = (call: PointCall, key: Axis) => {
+  const parsed = expression(call, key);
+  if (!parsed) return null;
+  const ast = unwrap(parsed);
+  const hasDelta = ast.kind === "binary" && (ast.operator === "+" || ast.operator === "-");
+  const base = pointBaseOfAxis(call, key, hasDelta ? unwrap(ast.left) : ast);
+  const term = hasDelta ? termFor(call, key, ast.right, ast.operator as "+" | "-") :
+    base && bareAxisCanAddZero(call, base, key) ? bareAxisZero : null;
+  return base && term ? { base, term } : null;
+};
+
+const offsetInputs = (call: PointCall) => {
+  const site = call.geometry.filter(entry => entry.parameterKey === "fromPoint" && !entry.runtimeOnly);
+  const ref = site[0]?.reference;
+  const arg = call.args.get("from");
+  if (site.length !== 1 || !ref?.target || !arg || !["resolved", "deferred"].includes(ref.resolution)) return null;
+  const spelling = call.logical.slice(arg.value.start, arg.value.end);
+  const part = geometryKey(call, ref.target, spelling);
+  if (!part || parseDslSourceReference(spelling).kind !== "valid") return null;
+  const pointKey = "pointKey" in ref.target ? ref.target.pointKey : undefined;
+  const axisSpelling = pointKey && ["start", "end", "center"].includes(pointKey) && spelling.endsWith("." + pointKey)
+    ? spelling + "Point" : pointKey ? null : spelling;
+  const dx = expression(call, "dx");
+  const dy = expression(call, "dy");
+  const x = offsetTerm(call, "dx", dx);
+  const y = offsetTerm(call, "dy", dy);
+  return axisSpelling && x && y ? { base: { ...part, spelling, target: ref.target }, axisSpelling, x, y } : null;
+};
+
+const sameTerm = (a: Term, b: Term): boolean => {
+  const key = (term: Term) => {
+    const node = term.syntax;
+    if (node === null || (node.kind === "numberLiteral" && Object.is(node.value, 0) &&
+        term.sign === "+" && !term.identities.length && term.text === "0")) return null;
+    return term.sign === "+" && node.kind === "unary" && node.operator === "-"
+      ? ["-", comparable(unwrap(node.operand)), term.identities]
+      : [term.sign, comparable(node), term.identities];
+  };
+  return comparable(key(a)) === comparable(key(b));
+};
+
+const needsGroup = (term: Term, operator: "negate" | "axis") => {
+  if (term.wrapped || !term.syntax) return false;
+  const node = term.syntax;
+  if (node.kind === "valueIf" || node.kind === "valueMatch") return true;
+  if (node.kind !== "binary") return operator === "negate" && node.kind === "unary";
+  return operator === "negate" || !["*", "/", "%", "^"].includes(node.operator);
+};
+const formattedTerm = (term: Term, operator: "negate" | "axis") =>
+  needsGroup(term, operator) ? "(" + term.text + ")" : term.text;
+const signed = (term: Term) => term.sign === "+" ? term.text : "-" + formattedTerm(term, "negate");
+const withAxis = (base: string, axis: Axis, term: Term): string => term.syntax === null
+  ? base + "." + axis
+  : base + "." + axis + (term.sign === "+" ? " + " : " - ") + formattedTerm(term, "axis");
+
+const editsFor = (
+  source: SourceSnapshot, compiled: LastGoodDslDocument, call: PointCall,
+  relative: { base: PointBase; x: Term; y: Term }, axisSpelling?: string
+): CoordinateOffsetEdit[] | null => {
+  const text = source.normalizedSource;
+  const edits: CoordinateOffsetEdit[] = [];
+  const add = (span: DslSpan, newText: string | ((from: number) => string)): boolean => {
+    const physical = exactPhysicalSpan(compiled.spans, call.statement, span);
+    const piece = physical?.segments.length === 1 && physical.sourceRevision === source.sourceRevision
+      ? physical.segments[0] : null;
+    const expectedText = call.logical.slice(span.start, span.end);
+    if (!piece || text.slice(piece.from, piece.to) !== expectedText || !expectedText) return false;
+    edits.push({ from: piece.from, to: piece.to, expectedText,
+      newText: typeof newText === "string" ? newText : newText(piece.from) });
+    return true;
+  };
+  const coordinate = call.construction === "coordinate";
+  if (!add(call.nameSpan, coordinate ? "offset" : "coordinate")) return null;
+  if (coordinate) {
+    const x = call.args.get("x"), y = call.args.get("y");
+    if (!x || !y) return null;
+    const firstAxis = x.key.start < y.key.start ? "x" : "y";
+    for (const [axis, arg] of [["x", x], ["y", y]] as const) {
+      if (!add(arg.key, from => {
+        if (axis !== firstAxis) return "d" + axis;
+        const prefix = text.slice(text.lastIndexOf("\n", from - 1) + 1, from);
+        const separator = /^[ \t]+$/.test(prefix) ? "\n" + prefix : " ";
+        return "from: " + relative.base.spelling + "," + separator + "d" + axis;
+      }) || !add(arg.value, signed(relative[axis]))) return null;
+    }
+  } else {
+    const from = call.args.get("from");
+    if (!from || !axisSpelling) return null;
+    const missing: string[] = [];
+    for (const axis of ["x", "y"] as const) {
+      const arg = call.args.get("d" + axis);
+      const value = withAxis(axisSpelling, axis, relative[axis]);
+      if (!arg) missing.push(axis + ": " + value);
+      else if (!add(arg.key, axis) || !add(arg.value, value)) return null;
+    }
+    const full = { start: from.key.start, end: from.value.end };
+    if (missing.length) {
+      if (!add(full, missing.join(", "))) return null;
+    } else {
+      const following = call.logical.slice(full.end).match(/^\s*,/);
+      const before = call.logical.slice(0, full.start).match(/,\s*$/);
+      const separator = following
+        ? full.end + following[0].length - 1 : before ? before.index : undefined;
+      // Remove only the authoritatively adjacent comma. Whitespace and comments
+      // outside the removed slot are not reformatted.
+      if (separator === undefined || !add(full, "") ||
+          !add({ start: separator, end: separator + 1 }, "")) return null;
+    }
+  }
+  edits.sort((a, b) => a.from - b.from);
+  return edits.every((edit, index) => index === 0 || edits[index - 1]!.to <= edit.from) ? edits : null;
+};
+
+const rewrite = (text: string, edits: readonly CoordinateOffsetEdit[]) =>
+  edits.reduceRight((source, edit) => source.slice(0, edit.from) + edit.newText + source.slice(edit.to), text);
+
+const projectRange = (from: number, to: number, edits: readonly CoordinateOffsetEdit[]) => {
+  let delta = 0;
+  for (const edit of edits) {
+    if (edit.from >= to) break;
+    if (edit.to > from) return null;
+    delta += edit.newText.length - edit.expectedText.length;
+  }
+  return { from: from + delta, to: to + delta };
+};
+
+const isLastGood = (compiled: CompiledDslDocument | null): compiled is LastGoodDslDocument =>
+  !!compiled?.document && !!compiled.statementMap?.statementIdByStatementIndex && compiled.majorVersion === 1;
+
+const graphShape = (compiled: LastGoodDslDocument, owner: number, counterpart: number, coordinate: boolean, runtimeAnchor?: { id: string; path: readonly string[] }) => {
+  const graph = compiled.typedDependencyGraph;
+  if (!graph || graph.cycles.length) return null;
+  const removed: TypedDependencyEdge[] = [];
+  const kept: string[] = [];
+  for (const edge of graph.edges) {
+    if (edge.from.kind === "element" && edge.from.statementIndex === owner &&
+        edge.to.kind === "geometry-stage" && (runtimeAnchor ? edge.to.ownerId === runtimeAnchor.id &&
+          comparable(edge.to.stagePath) === comparable(runtimeAnchor.path) :
+          edge.to.statementIndex === counterpart && edge.to.stagePath.join(".") === "final") &&
+        (edge.kind === "geometry-property" || (!coordinate && edge.kind === "geometry")) &&
+        !edge.reason && (edge.requiredness ?? "required") === "required" && !edge.activation) {
+      removed.push(edge);
+    } else {
+      kept.push(comparable({ kind: edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
+        requiredness: edge.requiredness ?? "required", activation: edge.activation }));
+    }
+  }
+  // Scalar property reads of the two axes can canonicalize to one identical
+  // geometry-stage edge. The source semantic proof still requires both axes.
+  // A retained delta can itself read this base. Its independently checked
+  // scalar AST and resolved references prove that exact role even if the
+  // graph deduplicates it with an axis property edge.
+  return removed.some(edge => edge.kind === (coordinate ? "geometry-property" : "geometry"))
+    ? { kept: kept.sort(), removed: [...new Set(removed.map(edge => comparable([edge.from, edge.to])))] } : null;
+};
+
+// Materialized graph endpoints belong to the execution rows, whose indices
+// differ from authored Source indices. Compare instance-specific endpoint
+// pairs, not same-spelled declarations or points at equal coordinates.
+const graphForModulePoint = (document: LastGoodDslDocument, call: PointCall, base: PointBase) => {
+  const graph = document.typedDependencyGraph;
+  if (graph?.cycles.length) return null;
+  if (base.target.kind !== "sourceGeometryProperty" && base.target.kind !== "sourceGeometry" &&
+      base.target.kind !== "parameterProperty" && base.target.kind !== "parameter" &&
+      base.target.kind !== "geometryValueProperty" && base.target.kind !== "geometryValue") return null;
+  const rows = document.moduleMaterialization?.executionStatements ?? [];
+  const targets = rows.filter(row => row.sourceStatementId === call.id && row.instancePath.length > 0);
+  if (targets.length && !graph) return null;
+  const pairs = new Map<string, { id: string; path: readonly string[] }>();
+  if (base.target.kind === "sourceGeometryProperty" || base.target.kind === "sourceGeometry") {
+    const declaredId = base.target.statementId;
+    for (const target of targets) {
+      const anchor = rows.filter(row => row.sourceStatementId === declaredId &&
+        comparable(row.runtimeInstancePath ?? row.instancePath) === comparable(target.runtimeInstancePath ?? target.instancePath));
+      if (anchor.length !== 1) return null;
+      pairs.set(target.runtimeElementId, { id: anchor[0]!.runtimeElementId, path:
+        "stagePath" in base.target ? stage(base.target.stagePath) : stage() });
+    }
+  } else if (base.target.kind === "parameterProperty" || base.target.kind === "parameter") {
+    const slot = sourcePointKey(base.target);
+    for (const target of targets) {
+      // Runtime endpoints prove the graph only; the Source proof remains the
+      // exact parameter slot and is never replaced with the caller's point.
+      const runtime = document.moduleGeometryRuntime?.resolveBuiltinTarget({
+        ...base.target, kind: "parameter", ...(slot ? { pointKey: slot } : {})
+      }, target.runtimeInstancePath ?? target.instancePath, "point");
+      if (runtime?.kind === "drawable") {
+        if ((runtime.pointKey ?? null) !== slot) return null;
+        pairs.set(target.runtimeElementId, { id: runtime.elementId, path: stage(runtime.stagePath) });
+      }
+    }
+  }
+  const seen = new Set<string>();
+  const edges = (graph?.edges ?? []).map(edge => {
+    const exactOwner = pairs.get(edge.from.id);
+    const selectedProperty = exactOwner !== undefined && edge.from.kind === "element" &&
+      edge.to.kind === "geometry-stage" && edge.to.ownerId === exactOwner.id &&
+      comparable(edge.to.stagePath) === comparable(exactOwner.path) &&
+      (edge.kind === "geometry-property" || (call.construction === "offset" && edge.kind === "geometry")) &&
+      !edge.reason && !edge.activation && (edge.requiredness ?? "required") === "required";
+    if (selectedProperty) seen.add(edge.from.id);
+    return comparable({ kind: selectedProperty ? "proved-coordinate-anchor" : edge.kind,
+      from: edge.from, to: edge.to, reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation });
+  }).sort();
+  return seen.size === pairs.size ? { targets: targets.map(row => row.runtimeElementId).sort(), edges } : null;
+};
+
+const indexedGraphShape = (call: PointCall, base: IndexedPoint) => {
+  const graph = call.compiled.typedDependencyGraph;
+  const owner = call.compiled.statementMap.elementIdByStatementIndex.get(call.index);
+  if (!graph || graph.cycles.length || !owner) return null;
+  const bindings = new Set<string>();
+  const visit = (node: TypedScalarExpression): boolean => {
+    switch (node.kind) {
+      case "numberLiteral": return true;
+      case "reference": if (!node.bindingId) return false; bindings.add(node.bindingId); return true;
+      case "group": return visit(node.expression);
+      case "unary": return visit(node.operand);
+      case "binary": return visit(node.left) && visit(node.right);
+      default: return false;
+    }
+  };
+  if (!visit(base.expression)) return null;
+  const seen = new Set<string>();
+  let iterationEdge = false;
+  const retained: string[] = [];
+  for (const edge of graph.edges) {
+    if (edge.from.kind === "element" && edge.from.id === owner &&
+        !edge.activation && !edge.reason && (edge.requiredness ?? "required") === "required") {
+      if (call.construction === "coordinate" && edge.to.kind === "binding" && bindings.has(edge.to.id) &&
+          (edge.kind === "numeric-expression" || (base.kind === "collection" && edge.kind === "initializer"))) {
+        if (edge.kind === "numeric-expression") seen.add(edge.to.id);
+        continue;
+      }
+      if (call.construction === "offset" && base.kind === "iteration" && edge.kind === "geometry" &&
+          edge.to.kind === "geometry-stage" && edge.to.ownerId === base.template &&
+          comparable(edge.to.stagePath) === comparable(base.path)) {
+        iterationEdge = true;
+        continue;
+      }
+    }
+    retained.push(comparable({ kind: edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
+      requiredness: edge.requiredness ?? "required", activation: edge.activation }));
+  }
+  if (call.construction === "coordinate" && seen.size !== bindings.size) return null;
+  if (call.construction === "offset" && base.kind === "iteration" && !iterationEdge) return null;
+  return retained.sort();
+};
+
+const affectedClosure = (document: LastGoodDslDocument, target: number) => {
+  const affected = new Set([target]);
+  const edges = document.typedDependencyGraph?.edges ?? [];
+  for (;;) {
+    const count = affected.size;
+    for (const edge of edges) if (affected.has(edge.to.statementIndex)) affected.add(edge.from.statementIndex);
+    if (affected.size === count) return affected;
+  }
+};
+
+const diagnosticKeys = (document: LastGoodDslDocument, affected: ReadonlySet<number>, edits: readonly CoordinateOffsetEdit[]) => {
+  const keys: string[] = [];
+  for (const item of [...document.diagnostics, ...document.bindingIssueDiagnostics ?? []]) {
+    if (!item.physicalSpan?.segments.length) return null;
+    const segments = item.physicalSpan.segments;
+    const owners = document.statements.flatMap((statement, index) =>
+      segments.every(seg => statement.physicalSpan.segments.some(site => site.from <= seg.from && site.to >= seg.to)) ? [index] : []);
+    if (owners.length !== 1 || affected.has(owners[0]!)) return null;
+    const ranges = segments.map(seg => projectRange(seg.from, seg.to, edits));
+    if (ranges.some(range => range === null)) return null;
+    keys.push(comparable([owners[0], ranges, item.code, item.severity, item.message, item.presentation, item.bindingId, item.elementId]));
+  }
+  return keys.sort();
+};
+
+const outputKeys = (document: LastGoodDslDocument, edits: readonly CoordinateOffsetEdit[]) => {
+  const project = <T extends { layers: { sourceSpan?: { start: number; end: number } }[] }>(rows: readonly T[]) => rows.map(row => ({
+    ...row, layers: row.layers.map(layer => {
+      if (!layer.sourceSpan) return layer;
+      const range = projectRange(layer.sourceSpan.start, layer.sourceSpan.end, edits);
+      return { ...layer, sourceSpan: range && { start: range.from, end: range.to } };
+    })
+  }));
+  return JSON.stringify([document.document.layouts, project(document.document.printOutputs), project(document.document.svgOutputs),
+    [...document.layoutIdsByStatementIndex ?? []], [...document.outputIdsByStatementIndex ?? []]]);
+};
+
+const usesRetiredInputs = (document: LastGoodDslDocument, call: PointCall) => {
+  const names = call.construction === "coordinate" ? ["x", "y"] : ["dx", "dy", "from"];
+  const intervals = names.flatMap(key => {
+    const arg = call.args.get(key);
+    return arg ? exactPhysicalSpan(document.spans, call.statement, arg.key)?.segments ?? [] : [];
+  });
+  return [...document.numericConstructionInputReferences?.values() ?? []].some(ref => intervals.some(range =>
+    range.from === ref.declarationRange.from && range.to === ref.declarationRange.to));
+};
+
+const moduleInterfaceKey = (compiled: LastGoodDslDocument) => {
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  return comparable((analysis?.definitions ?? []).map(def => [
+    def.identity ?? def.statementId, def.name,
+    def.parameters.map(parameter => [
+      parameter.parameterIndex, parameter.name, parameter.type, parameter.valueType,
+      parameter.optional, parameter.required, parameter.defaultValue, parameter.recordTypeIdentity
+    ]),
+    def.exports.map(member => [
+      member.name, member.exportedIdentity ?? member.exportedStatementId, member.kind,
+      member.kind === "geometry" ? [member.category, member.interfaceType] :
+        member.kind === "scalar" ? [member.declaredType, member.bindingKind] :
+          member.kind === "collection" ? [member.valueType, member.declaredValueType] : [member.valueType, member.typeIdentity]
+    ])
+  ]));
+};
+
+const sameGraphInterface = (before: LastGoodDslDocument, after: LastGoodDslDocument): boolean => {
+  const oldGraph = before.moduleRuntimeContext?.graph, newGraph = after.moduleRuntimeContext?.graph;
+  if (!oldGraph || !newGraph) return !oldGraph && !newGraph;
+  if (oldGraph.rootDocumentId !== newGraph.rootDocumentId || oldGraph.nodes.size !== newGraph.nodes.size) return false;
+  const oldRoot = oldGraph.nodes.get(oldGraph.rootDocumentId), newRoot = newGraph.nodes.get(newGraph.rootDocumentId);
+  if (!oldRoot?.publicApi.valid || !newRoot?.publicApi.valid ||
+      [...oldGraph.nodes].some(([id, node]) => id !== oldGraph.rootDocumentId && newGraph.nodes.get(id) !== node)) return false;
+  const exported = (root: typeof oldRoot) => [...root.publicApi.publicEntriesByName.values()].map(member => [
+    member.name, member.family, member.identity, member.reExportPath.map(location => location.source.documentId)
+  ]);
+  return comparable(exported(oldRoot)) === comparable(exported(newRoot));
+};
+
+const matchingPoint = (call: PointCall) => {
+  if (call.construction === "offset") return offsetInputs(call);
+  const x = axisOfCoordinate(call, "x"), y = axisOfCoordinate(call, "y");
+  return x && y && x.base.key === y.base.key ? { base: x.base, x: x.term, y: y.term } : null;
+};
+
+export const planCoordinateOffsetConversion = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number, direction: CoordinateOffsetDirection
+): CoordinateOffsetProposal => {
+  if (!isLastGood(compiled) || compiled.spans.sourceMap.source !== source.normalizedSource ||
+      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision || !Number.isSafeInteger(source.sourceRevision + 1)) return reject("stale");
+  const ownerAt = (at: number) => queryDslAuthoredStatementAtCaret(source, compiled, at, statement =>
+    statement.kind === "element" && statement.category === "point" && !!statement.name);
+  const index = ownerAt(caret);
+  if (index === null || ownerAt(anchor) !== index) return reject("unsupported");
+  const call = functionCall(compiled, index);
+  if (!call || call.construction !== (direction === "to-offset" ? "coordinate" : "offset")) return reject("unsupported");
+  const match = matchingPoint(call);
+  if (!match) {
+    if (direction === "to-offset" && ["x", "y"].every(key => {
+      const ast = expression(call, key);
+      if (!ast) return false;
+      // Only this dependency-free classification delegates to the existing
+      // absolute-constant transformation; its canonical evaluator remains
+      // the final admission authority for that separate operation.
+      const constant = (node: ScalarExpressionAst): boolean => {
+        const value = unwrap(node);
+        switch (value.kind) {
+          case "numberLiteral": return true;
+          case "unary": return constant(value.operand);
+          case "binary": return constant(value.left) && constant(value.right);
+          case "call": return value.args.every(arg => constant(arg.expression));
+          default: return false;
+        }
+      };
+      return constant(ast);
+    })) return { status: "not-relative-coordinate" };
+    return reject("proof");
+  }
+  if (match.base.index === index || usesRetiredInputs(compiled, call)) return reject("proof");
+  const edits = editsFor(source, compiled, call, match, "axisSpelling" in match ? match.axisSpelling : undefined);
+  if (!edits) return reject("proof");
+  const nextSource = rewrite(source.normalizedSource, edits);
+  const ids = compiled.statementMap.statementIdByStatementIndex;
+  const next = compiled.moduleRuntimeContext ? compileSourceSemanticRenameCandidate(nextSource, compiled) :
+    compileDslDocument(nextSource, { sourceRevision: source.sourceRevision + 1, assignedStatementIds: ids });
+  if (!isLastGood(next) || next.statements.length !== compiled.statements.length || !ids ||
+      [...ids].some(([i, id]) => next.statementMap.statementIdByStatementIndex?.get(i) !== id)) return reject("proof");
+  const otherCall = functionCall(next, index);
+  const other = otherCall && matchingPoint(otherCall);
+  if (!otherCall || otherCall.construction === call.construction || !other || match.base.key !== other.base.key ||
+      !sameTerm(match.x, other.x) || !sameTerm(match.y, other.y)) return reject("proof");
+  if (call.moduleDefinitionId !== otherCall.moduleDefinitionId || moduleInterfaceKey(compiled) !== moduleInterfaceKey(next) ||
+      !sameGraphInterface(compiled, next)) return reject("proof");
+  if (call.moduleDefinitionId) {
+    const before = graphForModulePoint(compiled, call, match.base);
+    const after = graphForModulePoint(next, otherCall, other.base);
+    if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
+  } else if (match.base.indexed || other.base.indexed) {
+    if (!match.base.indexed || !other.base.indexed) return reject("proof");
+    const before = indexedGraphShape(call, match.base.indexed), after = indexedGraphShape(otherCall, other.base.indexed);
+    if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
+  } else {
+    if (match.base.index === null || other.base.index === null) return reject("proof");
+    const oldGraph = graphShape(compiled, index, match.base.index, call.construction === "coordinate", match.base.runtimeAnchor);
+    const newGraph = graphShape(next, index, other.base.index, otherCall.construction === "coordinate", other.base.runtimeAnchor);
+    if (!oldGraph || !newGraph) {
+      if (match.base.target.kind === "deferredModuleExportProperty" || match.base.target.kind === "deferredModuleExport") {
+        // Value exports have an exact lowered occurrence, not a drawable
+        // stage edge. No graph edge may change for that carrier.
+        const graphKey = (doc: LastGoodDslDocument) => {
+          const graph = doc.typedDependencyGraph;
+          return graph && !graph.cycles.length ? comparable(graph.edges.map(edge => comparable({
+            kind: edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
+            requiredness: edge.requiredness ?? "required", activation: edge.activation
+          })).sort()) : null;
+        };
+        const before = graphKey(compiled), after = graphKey(next);
+        if (match.base.runtimeAnchor || other.base.runtimeAnchor || before === null || before !== after) return reject("proof");
+      } else {
+        // An immutable point uses the exact same canonical geometry-value edge
+        // on both sides. Verify that edge and all peers instead of treating a
+        // value identity as a drawable final stage.
+        const valueGraph = (document: LastGoodDslDocument) => {
+          const graph = document.typedDependencyGraph;
+          if (!graph || graph.cycles.length) return null;
+          const requiredValueEdge = (edge: TypedDependencyEdge) =>
+            edge.kind === "geometry" && edge.to.kind === "geometry-value" && !edge.reason &&
+            !edge.activation && (edge.requiredness ?? "required") === "required";
+          const targetEdge = (edge: TypedDependencyEdge) =>
+            requiredValueEdge(edge) && edge.from.kind === "element" && edge.from.statementIndex === index;
+          const direct = graph.edges.filter(edge => targetEdge(edge) && edge.to.statementIndex === match.base.index);
+          if (direct.length !== 1) return null;
+          // A materialized offset can also carry an edge to the alias backing.
+          // Only a backing already required transitively by this very alias is
+          // redundant; unrelated value edges and the alias edge remain exact.
+          const backing = new Set<string>();
+          const pending = [direct[0]!.to.id];
+          while (pending.length) {
+            const id = pending.pop()!;
+            for (const edge of graph.edges) {
+              if (edge.from.kind !== "geometry-value" || edge.from.id !== id ||
+                  !requiredValueEdge(edge) || backing.has(edge.to.id)) continue;
+              backing.add(edge.to.id);
+              pending.push(edge.to.id);
+            }
+          }
+          return graph.edges.filter(edge => !(targetEdge(edge) && backing.has(edge.to.id)))
+            .map(edge => comparable({ kind: edge.kind, from: edge.from, to: edge.to,
+              reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation })).sort();
+        };
+        const before = valueGraph(compiled), after = valueGraph(next);
+        if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
+      }
+    } else if (comparable(oldGraph) !== comparable(newGraph)) return reject("proof");
+  }
+  const affected = affectedClosure(compiled, index);
+  const oldDiagnostics = diagnosticKeys(compiled, affected, edits), newDiagnostics = diagnosticKeys(next, affected, []);
+  if (!oldDiagnostics || !newDiagnostics || comparable(oldDiagnostics) !== comparable(newDiagnostics) ||
+      outputKeys(compiled, edits) !== outputKeys(next, [])) return reject("proof");
+  return { status: "planned", plan: { before: compiled, candidate: next, statementIndex: index,
+    statementId: call.id, edits, affectedStatementIndices: affected } };
+};

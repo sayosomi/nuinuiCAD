@@ -16,7 +16,7 @@ import {
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import type { CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
 import { queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
-import type { NuiLanguageAnalysisSession } from "./languageAnalysisSession";
+import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiRuntimeEvaluationService,
   type NuiRuntimeEvaluationService
@@ -54,6 +54,8 @@ export type CoordinatePointConversionCanvasEndpoint = {
 };
 
 export type CoordinatePointConversionFeatureHost = {
+  sourceToOffset?: (editor: vscode.TextEditor, isCurrent: () => boolean) =>
+    Promise<"applied" | "not-relative-coordinate" | "rejected">;
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
   rustProcessOwner: Pick<RustEvaluationProcessOwner, "get">;
   ensureCanvas: (
@@ -321,9 +323,27 @@ const projectSourceCoordinateTarget = (compiled: CompiledDslDocument, source: So
   return targetId ? { targetId, sourceStatementIndex: target.sourceStatementIndex } : null;
 };
 
-export const canConvertCoordinateAtSource = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number): boolean => {
-  const target = projectSourceCoordinateTarget(compiled, source, position);
-  return target !== null && canConvertSourceCoordinatePoint(compiled, target.targetId);
+export const sourceCoordinateRefactorsAt = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
+  const owner = queryDslCanvasSourceTarget({ source, compiled, position });
+  const sourceIndex = owner?.sourceStatementIndex;
+  const statement = sourceIndex === undefined ? undefined : compiled.statements[sourceIndex];
+  const targetId = sourceIndex === undefined ? undefined : compiled.statementMap?.elementIdByStatementIndex.get(sourceIndex);
+  const absolute = targetId !== undefined && canConvertSourceCoordinatePoint(compiled, targetId);
+  if (absolute || sourceIndex === undefined || statement?.kind !== "element" || statement.type !== "freePoint" ||
+      statement.construction !== "coordinate") return { xy: absolute, absolute };
+
+  // Reuse only precomputed, exact-current axis sites. A scalar-only
+  // coordinate is not an XY offer; execution still owns the entire proof.
+  const id = compiled.statementMap?.statementIdByStatementIndex?.get(sourceIndex);
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const sites = id ? analysis?.rootElementScalarExpressionsByStatementId.get(id) ??
+    analysis?.definitions.find(definition => definition.bodyStatementIds.includes(id))
+      ?.bodyStatements.find(member => member.statementId === id)?.scalarExpressions : undefined;
+  const readsPoint = (axis: "x" | "y") => sites?.some(site => site.parameterKey === axis &&
+    site.expression.geometryProperties.some(property => property.type?.kind === "number" &&
+      (property.resolution === "resolved" || property.resolution === "deferred") && property.target &&
+      "property" in property.target && (property.target.property === axis || property.target.property?.endsWith("." + axis))));
+  return { xy: readsPoint("x") === true && readsPoint("y") === true, absolute };
 };
 
 const sourceTargetResolutionFor = async (
@@ -366,6 +386,7 @@ const sourceTargetResolutionFor = async (
 };
 
 export const registerVscodeCoordinatePointConversionFeature = ({
+  sourceToOffset,
   languageAnalysisSessionFor,
   rustProcessOwner,
   ensureCanvas,
@@ -1024,9 +1045,26 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     let current: boolean;
     let resolution: SourceTargetResolution | null;
     try {
+      const session = languageAnalysisSessionFor(document);
+      if (mode === "xy" && sourceToOffset) {
+        // The legacy picker is only valid for a positively identified
+        // absolute coordinate. Do not make that existing route depend on
+        // the extra authority used by dependency-preserving direct edits.
+        const raw = document.getText();
+        if (session.getSource() !== raw) session.replaceSource(raw);
+        const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: session.getSourceRevision() };
+        const snapshot = currentCompiledSemanticSnapshotFor(session, source);
+        const position = normalizedOffsetFromRaw(raw, document.offsetAt(caret));
+        const absolute = !!snapshot && sourceCoordinateRefactorsAt(snapshot.compiled, source, position).absolute;
+        if (!stillCurrent() || document.getText() !== raw) return;
+        if (!absolute) {
+          const direct = await sourceToOffset(editor, stillCurrent);
+          if (direct !== "not-relative-coordinate" || !stillCurrent()) return;
+        }
+      }
       resolution = await sourceTargetResolutionFor(
         editor,
-        languageAnalysisSessionFor(document),
+        session,
         runtimeEvaluation,
         stillCurrent
       );

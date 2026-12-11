@@ -1,0 +1,195 @@
+import { describe, expect, it } from "vitest";
+import { planCoordinateOffsetConversion } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { coordinatePointConversionTargetEligibility } from "../commands/coordinatePointConversion";
+
+const fixture = [
+  "nui 1",
+  "const height: number = 8",
+  "point Base = coordinate(x: 10, y: 20)",
+  "point Target = coordinate(",
+  "  x: Base.x - 10.109516952144695, // x preserved",
+  "  y: Base.y + height / 2,",
+  ")",
+  "point Use = offset(from: Target, dx: 1, dy: 0)",
+  ""
+].join("\n");
+
+const at = (raw: string, direction: "to-offset" | "to-coordinate") => {
+  const result = compileFreshCanonicalText(raw);
+  if (result.status === "fatal") throw Error(JSON.stringify(result.diagnostics));
+  const compiled = result.doc;
+  const source = { normalizedSource: raw, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+  const caret = raw.indexOf("point Target") + "point ".length;
+  return planCoordinateOffsetConversion(source, compiled, caret, caret, direction);
+};
+
+describe("symbolic coordinate / offset conversion", () => {
+  it("characterizes the existing absolute-only path at the exact authored relative point", () => {
+    const result = compileFreshCanonicalText(fixture);
+    if (result.status === "fatal") throw Error(JSON.stringify(result.diagnostics));
+    const target = result.doc.document.elements.find(e => e.name === "Target")!;
+    const evaluation = evaluateElements(result.doc.document.elements, buildEvaluationOptions({ compiledDocument: result.doc, evaluationLimitIndex: undefined }));
+    expect(evaluation.computedGeometry.get(target.id)).toMatchObject({ x: -0.10951695214469481, y: 24 });
+    expect(coordinatePointConversionTargetEligibility({ document: result, evaluation }, target.id).eligible).toBe(false);
+    expect(at(fixture.replace("Base.x - 10.109516952144695", "3").replace("Base.y + height / 2", "4"), "to-offset").status)
+      .toBe("not-relative-coordinate");
+  });
+
+  it("preserves precision, authored comments, and live scalar and point references in both directions", () => {
+    const one = at(fixture, "to-offset");
+    expect(one.status).toBe("planned");
+    if (one.status !== "planned") return;
+    const next = one.plan.candidate.spans.sourceMap.source;
+    expect(next).toContain("  from: Base,\n  dx: -10.109516952144695, // x preserved\n  dy: height / 2,");
+    expect(next).toContain("point Use = offset(from: Target, dx: 1, dy: 0)");
+    const two = at(next, "to-coordinate");
+    expect(two.status).toBe("planned");
+    if (two.status !== "planned") return;
+    expect(two.plan.candidate.spans.sourceMap.source).toContain("x: Base.x - 10.109516952144695, // x preserved");
+    expect(two.plan.candidate.spans.sourceMap.source).toContain("y: Base.y + height / 2,");
+  });
+
+  it("resolves differently spelled axes and preserves a dependent expression's parentheses", () => {
+    const raw = fixture.replace("Base.x - 10.109516952144695", "::Base.x - (height + 2)");
+    const result = at(raw, "to-offset");
+    expect(result.status).toBe("planned");
+    if (result.status === "planned") {
+      expect(result.plan.candidate.spans.sourceMap.source).toContain("from: ::Base,");
+      expect(result.plan.candidate.spans.sourceMap.source).toContain("dx: -(height + 2)");
+    }
+  });
+
+  it("rejects a construction-input consumer rather than changing its meaning", () => {
+    expect(at(fixture + "const Inspect: number = Target.input.x\n", "to-offset").status).toBe("rejected");
+  });
+
+  it("does not delegate a mismatched relative expression to the numeric fallback", () => {
+    const others = fixture.replace("point Target", "point Other = coordinate(x: 10, y: 20)\npoint Target")
+      .replace("Base.y +", "Other.y +");
+    expect(at(others, "to-offset").status).toBe("rejected");
+  });
+});
+
+it.each([
+  [
+    "const Origin: point = coordinate(x: 10, y: 20)\nconst Alias: point = Origin",
+    "Origin.x", "Alias.y"
+  ],
+  ["line Edge = segment(start: (10, 20), end: (30, 40))", "Edge.startPoint.x", "Edge.endPoint.y"]
+])("does not unite distinct canonical point references", (setup, x, y) => {
+  const source = ["nui 1", setup, `point Target = coordinate(x: ${x} + 3, y: ${y} + 4)`].join("\n");
+  expect(at(source, "to-offset").status).toBe("rejected");
+});
+
+it("proves the unused Module definition in both directions without creating an instance", () => {
+  const source = [
+    "nui 1", "export module Marker(Base: point, height: number) {",
+    "  export point Target = coordinate(x: Base.x - 10, y: Base.y + height / 2)", "}"
+  ].join("\n");
+  const forward = at(source, "to-offset");
+  expect(forward.status).toBe("planned");
+  if (forward.status !== "planned") return;
+  const candidate = forward.plan.candidate;
+  expect(candidate.spans.sourceMap.source).toContain("offset(from: Base, dx: -10, dy: height / 2)");
+  expect(candidate.moduleMaterialization?.executionStatements ?? []).toHaveLength(0);
+  expect(at(candidate.spans.sourceMap.source, "to-coordinate").status).toBe("planned");
+});
+
+it.each([
+  ["separate Module instances", [
+    "module M() {", "  export point Base = coordinate(x: 10, y: 20)", "}",
+    "instance First = M()", "instance Second = M()"
+  ], "First::Base.x", "Second::Base.y"],
+  ["equal index values from different bindings", [
+    "point P = coordinate(x: 10, y: 20)", "const Points: point[] = [P]",
+    "const i: number = 0", "const j: number = 0"
+  ], "Points[i].x", "Points[j].y"],
+  ["different occurrences at equal coordinates", [
+    "for each in range(min: 0, max: 1, step: 1) {", "  point Mark = coordinate(x: 10, y: 20)", "}"
+  ], "Mark[0].x", "Mark[1].y"]
+] as const)("rejects %s despite equal evaluated numbers", (_kind, earlier, x, y) => {
+  const source = ["nui 1", ...earlier, `point Target = coordinate(x: ${x} + 3, y: ${y} + 4)`].join("\n");
+  expect(at(source, "to-offset").status).toBe("rejected");
+});
+
+it("moves authored decimal step metadata without rounding or changing adjacent trivia", () => {
+  const source = fixture.replace("Base.x - 10.109516952144695", "Base.x - 10.25(step: 0.125)");
+  const forward = at(source, "to-offset");
+  expect(forward.status).toBe("planned");
+  if (forward.status !== "planned") return;
+  const next = forward.plan.candidate.spans.sourceMap.source;
+  expect(next).toContain("dx: -10.25(step: 0.125), // x preserved");
+  const reverse = at(next, "to-coordinate");
+  expect(reverse.status).toBe("planned");
+  if (reverse.status === "planned") {
+    expect(reverse.plan.candidate.spans.sourceMap.source).toContain("x: Base.x - 10.25(step: 0.125), // x preserved");
+  }
+});
+
+it("retains an authored unary subtree instead of cancelling subtraction", () => {
+  const source = fixture.replace("10.109516952144695", "( -height + -2.5(step: 0.125) )")
+    .replace("height / 2", "(-height)");
+  const f = at(source, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status !== "planned") return;
+  const offset = f.plan.candidate.spans.sourceMap.source;
+  expect(offset).toContain("dx: -( -height + -2.5(step: 0.125) ), // x preserved");
+  expect(offset).toContain("dy: (-height)");
+  const r = at(offset, "to-coordinate");
+  expect(r.status).toBe("planned");
+  if (r.status !== "planned") return;
+  const coordinate = r.plan.candidate.spans.sourceMap.source;
+  expect(coordinate).toContain("x: Base.x - ( -height + -2.5(step: 0.125) ), // x preserved");
+  expect(coordinate).toContain("y: Base.y + (-height)");
+});
+
+it("preserves nested minus as an exact operand and never simplifies it", () => {
+  const source = fixture.replace("10.109516952144695", "(-height)");
+  const f = at(source, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status !== "planned") return;
+  const offset = f.plan.candidate.spans.sourceMap.source;
+  expect(offset).toContain("dx: -(-height)");
+  const r = at(offset, "to-coordinate");
+  expect(r.status).toBe("planned");
+  if (r.status === "planned") expect(r.plan.candidate.spans.sourceMap.source).toContain("x: Base.x - (-height)");
+});
+
+it("admits a bare axis for a plain finite literal point but not an independently changing point", () => {
+  const literal = fixture.replace("Base.x - 10.109516952144695", "Base.x");
+  const f = at(literal, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status === "planned") expect(f.plan.candidate.spans.sourceMap.source).toContain("dx: 0, // x preserved");
+  expect(at(literal.replace("x: 10, y: 20", "x: -1 * height, y: 20"), "to-offset"))
+    .toEqual({ status: "rejected", reason: "proof" });
+  const derived = ["nui 1", "line Edge = segment(start: (10, 20), end: (30, 40))",
+    "reverse Edge()", "point Target = coordinate(x: Edge.startPoint.x, y: Edge.startPoint.y + 4)"].join("\n");
+  expect(at(derived, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+});
+
+it.each([
+  ["Points", ["point P = coordinate(x: 10, y: 20)", "const Points: point[] = [P]"]],
+  ["Mark", ["for each in range(min: 0, max: 1, step: 1) {", "  point Mark = coordinate(x: 10, y: 20)", "}"]]
+] as const)("compares exact compiled %s binding identity, not grouped spelling or equal values", (name, lines) => {
+  const source = ["nui 1", ...lines, "const i: number = 0", "const j: number = 0",
+    `point Target = coordinate(x: ${name}[i].x + 3, y: ${name}[(i)].y + 4)`].join("\n");
+  const f = at(source, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status !== "planned") return;
+  expect(f.plan.candidate.spans.sourceMap.source).toContain(`from: ${name}[i]`);
+  expect(at(f.plan.candidate.spans.sourceMap.source, "to-coordinate").status).toBe("planned");
+  expect(at(source.replace("[(i)].y", "[(j)].y"), "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+});
+
+
+it("does not treat unrelated definitions or recipe owners as changes to the literal anchor", () => {
+  const source = ["nui 1", "module Other() {", "  point Base = coordinate(x: 80,y: 90)", "}",
+    "point Base = coordinate(x: 10, y: 20)", "line Edge = segment(start: (0, 0), end: (20, 5))",
+    "reverse Edge()", "point Target = coordinate(x: Base.x, y: Base.y + 4)"].join("\n");
+  const f = at(source, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status === "planned") expect(f.plan.candidate.spans.sourceMap.source).toContain("offset(from: Base, dx: 0, dy: 4)");
+});
