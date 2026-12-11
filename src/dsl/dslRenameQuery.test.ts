@@ -1504,6 +1504,63 @@ describe("host-neutral DSL rename query", () => {
     expect(plan?.edits.some((edit) => source.slice(edit.from, edit.to).includes("?."))).toBe(false);
   });
 
+  describe("#2329 ordinary typed binding rename", () => {
+    const source = "nui 1\nconst base: number = 1\nconst result: number = base";
+    const declaration = source.indexOf("base");
+    const reference = source.lastIndexOf("base");
+    const renamed = "nui 1\nconst renamedBase: number = 1\nconst result: number = renamedBase";
+
+    it.each([["declaration", declaration], ["reference", reference]] as const)(
+      "succeeds without edits from the same-name %s target", (_origin, from) => {
+        const original = snapshot(source);
+        const target = { sourceRevision: 7, oldName: "base", range: { from, to: from + 4 } };
+        expect(queryDslRenameTarget(original, from)).toEqual(target);
+        const occurrence = createDslSemanticOccurrenceIndex(original.semantic!.compiled!).occurrences.find(item =>
+          item.from === from && item.to === from + 4 && item.identity.kind === "typed"
+        );
+        expect(occurrence?.identity).toEqual({ kind: "typed", bindingId: "binding:rename-test:1" });
+        const expected = { sourceRevision: 7, target, edits: [] };
+        expect(planDslRenameEditsResult(original, from, "base")).toEqual({ status: "ok", plan: expected });
+        expect(planDslRenameEdits(original, from, "base")).toEqual(expected);
+      }
+    );
+
+    it("succeeds without edits for a binding without references", () => {
+      const only = "nui 1\nconst base: number = 1";
+      expect(planDslRenameEditsResult(snapshot(only), only.indexOf("base"), "base"))
+        .toMatchObject({ status: "ok", plan: { sourceRevision: 7, edits: [] } });
+    });
+
+    it("preserves exact edits and resolved reference identity for a different name", () => {
+      const actual = planDslRenameEditsResult(snapshot(source), reference, "renamedBase");
+      if (actual.status !== "ok") throw new Error("expected a rename plan");
+      expect(actual.plan.edits).toEqual([declaration, reference].map(from => ({
+        from, to: from + 4, expectedText: "base", newText: "renamedBase"
+      })));
+      const updated = applyEdits(source, actual.plan.edits);
+      expect(updated).toBe(renamed);
+      const compiled = compile(updated);
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      expect(createDslSemanticOccurrenceIndex(compiled).occurrences).toContainEqual(expect.objectContaining({
+        kind: "reference", from: renamed.lastIndexOf("renamedBase"), to: renamed.length,
+        identity: { kind: "typed", bindingId: "binding:rename-test:1" }
+      }));
+    });
+
+    it("does not use a same-name request to accept stale, mismatched, or invalid Source", () => {
+      const original = snapshot(source);
+      expect(planDslRenameEditsResult({
+        ...original, source: { ...original.source, sourceRevision: 8 }
+      }, declaration, "base")).toMatchObject({ status: "rejected" });
+      expect(planDslRenameEditsResult({
+        ...original, source: { ...original.source, normalizedSource: source + "\n// current change" }
+      }, declaration, "base")).toMatchObject({ status: "rejected" });
+      expect(planDslRenameEditsResult(original, 0, "base")).toMatchObject({ status: "rejected" });
+      const fatal = source + "\npoint Broken = coordinate(";
+      expect(planDslRenameEditsResult(snapshot(fatal), declaration, "base")).toMatchObject({ status: "rejected" });
+    });
+  });
+
   it("fails closed for stale, fatal, unresolved, and module-iteration snapshots", () => {
     const source = ["nui 1", "point A = coordinate(x: 0, y: 0)"].join("\n");
     const stale = snapshot(source, 7);
