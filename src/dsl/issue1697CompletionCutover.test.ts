@@ -127,6 +127,49 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     expect(initializer).toMatchObject({ kind: "choiceLiteral", value: "left", type: { kind: "choice", options: ["left", "right"] } });
   });
 
+  it.each([
+    ["const Read: number = G::Lower.input.dx + 1", "G::Lower.input."],
+    ["point Read = coordinate(x: G::Lower.input.dx, y: 0)", "G::Lower.input.d"]
+  ])("inserts an authored numeric member in the exact %s Source", (consumer, prefix) => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "group G {",
+      "  point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "}",
+      consumer
+    ].join("\n");
+    const input = source.indexOf("G::Lower.input.dx") + "G::Lower.input.".length;
+    const cursor = source.indexOf(prefix) + prefix.length;
+    const result = queryAt(source, cursor);
+    const dy = candidate(result, "property", "dy");
+    expect(result?.candidates.map((item) => item.label)).toEqual(["dx", "dy"]);
+    expect(result?.replacementRange).toEqual({ from: input, to: input + "dx".length });
+    expect(dy).toBeDefined();
+    expect(insert(source, result!, dy!)).toBe(source.replace("G::Lower.input.dx", "G::Lower.input.dy"));
+  });
+
+  it("inserts a bare geometry array member without accepting a choice marker", () => {
+    const header = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 10, y: 0)",
+      "line L = segment(start: A, end: B)"
+    ].join("\n");
+    const source = header + "\nconst paths: path[] = []";
+    const slot = source.length - 1;
+    const result = queryAt(source, slot);
+    const line = candidate(result, "geometry", "L");
+    expect(line).toMatchObject({ identity: "issue-1697-completion:3" });
+    expect(result?.replacementRange).toEqual({ from: slot, to: slot });
+    const completed = insert(source, result!, line!);
+    expect(completed).toBe(header + "\nconst paths: path[] = [L]");
+    expect(compileWithIds(completed).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+
+    const sigilled = header + "\nconst paths: path[] = [@]";
+    expect(candidate(queryAt(sigilled, sigilled.length - 1), "geometry", "L")).toBeUndefined();
+  });
+
   it("#2208 completes the authored numeric input namespace from the exact Source-only fixture", () => {
     const source = [
       "nui 1",
