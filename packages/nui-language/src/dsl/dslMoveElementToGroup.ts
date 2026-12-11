@@ -1,5 +1,5 @@
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
-import { effectiveElementActivityById } from "../model/elementActivity";
+import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { reconcileStatements } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
@@ -12,7 +12,9 @@ import { formatDslReferencePath, readDslReferencePathSegments } from "./dslRefer
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
 import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 import { DSL_INDENT } from "./dslTokens";
-import type { SourceSnapshot } from "./logicalStatementSourceMap";
+import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
+import type { DslDiagnostic } from "./dslTypes";
+import type { OutputLayerReference } from "../model/cadDocumentTypes";
 
 type OrdinaryGroup = { id: string; name: string; statementIndex: number };
 type PhysicalReplacement = { from: number; to: number; text: string };
@@ -38,7 +40,8 @@ const cleanSource = (source: SourceSnapshot, compiled: CompiledDslDocument) =>
   compiled.majorVersion === 1 && compiled.document !== null &&
   compiled.statementMap?.sourceRevision === source.sourceRevision &&
   compiled.spans.sourceMap.source === source.normalizedSource &&
-  compiled.diagnostics.length === 0 && !compiled.bindingIssueDiagnostics?.length;
+  !compiled.diagnostics.some(item => item.severity === "error") &&
+  !compiled.bindingIssueDiagnostics?.some(item => item.severity === "error");
 
 export type MoveElementSource = {
   statementId: string;
@@ -207,7 +210,8 @@ const projectMove = (
   for (const [oldIndex, statement] of compiled.statements.entries()) {
     const line = statement.documentRange.startLine - 1;
     if (oldIndexByLine.has(line) || (!ids.has(oldIndex) &&
-        statement.kind !== "version" && statement.kind !== "blockEnd" && statement.kind !== "blockElse")) return null;
+        statement.kind !== "version" && statement.kind !== "blockEnd" && statement.kind !== "blockElse" &&
+        statement.kind !== "modifierProperty")) return null;
     oldIndexByLine.set(line, oldIndex);
   }
   const assigned = new Map<number, string>();
@@ -450,9 +454,11 @@ const inheritedPresentationMatches = (
       })) return false;
     }
   }
-  const before = effectiveElementActivityById(old.document.elements, old.document.modifiers).get(target.elementId);
-  const after = effectiveElementActivityById(next.document.elements, next.document.modifiers).get(target.elementId);
-  if (!before || !after || JSON.stringify(before) !== JSON.stringify(after)) return false;
+  const before = effectiveDrawingModifierRuntimeById(old.document.elements, old.document.modifiers).get(target.elementId);
+  const after = effectiveDrawingModifierRuntimeById(next.document.elements, next.document.modifiers).get(target.elementId);
+  if (!before || !after ||
+      JSON.stringify(before.activity) !== JSON.stringify(after.activity) ||
+      before.resolution.visible.value !== after.resolution.visible.value) return false;
   const oldScope = old.sourceLexicalNamespace;
   const newScope = next.sourceLexicalNamespace;
   const oldLayer = oldScope?.layerMembershipsByStatementIndex.get(target.statementIndex);
@@ -516,7 +522,112 @@ const occurrencesMatch = (
     actual.every(entry => expected.has(occurrenceSignature(entry, entry.from, entry.to)));
 };
 
-export type MoveElementRefusal = "stale" | "collision" | "source-boundary" | "reference" | "drawing-gate" | "dependent-operation";
+type MoveProjection = NonNullable<ReturnType<typeof projectMove>>;
+
+/** Rebase only proven, byte-identical physical source locations. Semantic
+ * owner identity is compared separately; a coordinate shift is not a
+ * change in the owner. */
+const rebaseUntouchedSpan = (
+  before: string, after: string, mapOffset: MoveProjection["mapOffset"], { from, to }: DslPhysicalSegment
+): DslPhysicalSegment | null => {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || from >= to || to > before.length) return null;
+  const newFrom = mapOffset(from);
+  const newTo = mapOffset(to);
+  return newFrom !== null && newTo !== null && newFrom >= 0 && newTo <= after.length &&
+    newTo - newFrom === to - from && before.slice(from, to) === after.slice(newFrom, newTo)
+    ? { from: newFrom, to: newTo } : null;
+};
+
+const preservesOutputOwners = (before: CompiledDslDocument, projected: MoveProjection): boolean => {
+  const oldData = before.document;
+  const newData = projected.candidate.document;
+  if (!oldData || !newData) return false;
+  const remap = <Output extends { layers: OutputLayerReference[] }>(outputs: readonly Output[]): Output[] | null => {
+    const mapped: Output[] = [];
+    for (const output of outputs) {
+      const layers: OutputLayerReference[] = [];
+      for (const layer of output.layers) {
+        const range = rebaseUntouchedSpan(before.spans.sourceMap.source, projected.candidateSource.normalizedSource,
+          projected.mapOffset, { from: layer.sourceSpan.start, to: layer.sourceSpan.end });
+        if (!range) return null;
+        layers.push({ ...layer, sourceSpan: { start: range.from, end: range.to } });
+      }
+      mapped.push({ ...output, layers });
+    }
+    return mapped;
+  };
+  const prints = remap(oldData.printOutputs);
+  const svgs = remap(oldData.svgOutputs);
+  return prints !== null && svgs !== null &&
+    JSON.stringify([oldData.layouts, prints, svgs]) === JSON.stringify([newData.layouts, newData.printOutputs, newData.svgOutputs]);
+};
+
+const diagnosticsForMove = (compiled: CompiledDslDocument) =>
+  [...compiled.diagnostics, ...(compiled.bindingIssueDiagnostics ?? [])];
+
+const physicalDiagnostic = (compiled: CompiledDslDocument, diagnostic: DslDiagnostic): DslPhysicalSpan | null => {
+  if (diagnostic.physicalSpan) return diagnostic.physicalSpan;
+  if (!diagnostic.logicalSpan || diagnostic.statementIndex === undefined) return null;
+  const statement = compiled.statements[diagnostic.statementIndex];
+  return statement ? exactPhysicalSpan(compiled.spans, statement, diagnostic.logicalSpan) : null;
+};
+
+/** Permit an existing diagnostic only outside the affected authored sites,
+ * and preserve its owner, exact location, meaning, and related locations. */
+const preservesDiagnostics = (
+  old: CompiledDslDocument, projected: MoveProjection, affected: ReadonlySet<number>
+): boolean => {
+  const oldText = old.spans.sourceMap.source;
+  const newText = projected.candidateSource.normalizedSource;
+  const affectedLines = [...affected].flatMap(index => {
+    const range = old.statementMap?.statements[index]?.range;
+    return range ? [range] : [];
+  });
+  const oldStarts = lineOffsets(oldText.split("\n"));
+  const touchesAffectedSite = (segment: DslPhysicalSegment) => affectedLines.some(range =>
+    oldStarts[range.startLine - 1]! < segment.to &&
+    (oldStarts[range.endLine] ?? oldText.length) > segment.from);
+  const keys = (compiled: CompiledDslDocument, rebase: boolean): string[] | null => {
+    const output: string[] = [];
+    const spanKey = (span: DslPhysicalSpan | null | undefined) => {
+      if (!span || span.sourceRevision !== compiled.spans.sourceMap.sourceRevision || !span.segments.length ||
+          (rebase && span.segments.some(touchesAffectedSite))) return null;
+      const ranges = span.segments.map(range => rebase
+        ? rebaseUntouchedSpan(oldText, newText, projected.mapOffset, range)
+        : rebaseUntouchedSpan(newText, newText, offset => offset, range));
+      return ranges.every(Boolean) ? ranges : null;
+    };
+    for (const diagnostic of diagnosticsForMove(compiled)) {
+      const physical = physicalDiagnostic(compiled, diagnostic);
+      const span = spanKey(physical);
+      if (!span) return null;
+      const { statementIndex, relatedInformation, navigationTarget } = diagnostic;
+      const owner = statementIndex === undefined ? null : compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+      if (statementIndex !== undefined && !owner) return null;
+      const related = relatedInformation?.map(info => ({
+        message: info.message, presentation: info.presentation, span: spanKey(info.physicalSpan)
+      }));
+      if (related?.some(info => !info.span)) return null;
+      const navigation = navigationTarget?.kind === "sourceSpan"
+        ? { kind: navigationTarget.kind, span: spanKey(navigationTarget.physicalSpan) }
+        : navigationTarget;
+      if (navigation?.kind === "sourceSpan" && !navigation.span) return null;
+      output.push(JSON.stringify([
+        owner, span, diagnostic.severity, diagnostic.code, diagnostic.message, diagnostic.presentation,
+        diagnostic.expectedType, diagnostic.actualType, diagnostic.bindingId, diagnostic.elementId,
+        diagnostic.propertyKey, diagnostic.origin, diagnostic.exactSpanOnly, diagnostic.isolatedExtractPart,
+        related, navigation
+      ]));
+    }
+    return output.sort();
+  };
+  const before = keys(old, true);
+  const after = keys(projected.candidate, false);
+  return before !== null && after !== null && before.length === after.length &&
+    before.every((key, index) => key === after[index]);
+};
+
+export type MoveElementRefusal = "stale" | "collision" | "source-boundary" | "reference" | "drawing-gate" | "dependent-operation" | "diagnostic";
 
 export const planMoveElementReferenceProof = (
   source: SourceSnapshot,
@@ -533,6 +644,11 @@ export const planMoveElementReferenceProof = (
   // Identical static edges cannot prove the order of an executed root program.
   // The ordinary Source planner deliberately does not simulate ordered execution.
   if (compiled.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
+  const affectedStatements = new Set([target.statementIndex, ...target.groups.map(group => group.statementIndex)]);
+  for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
+    if (edge.from.statementIndex === target.statementIndex) affectedStatements.add(edge.to.statementIndex);
+    if (edge.to.statementIndex === target.statementIndex) affectedStatements.add(edge.from.statementIndex);
+  }
   const affectedOwners = new Set([target.elementId, ...target.groups.flatMap(group => {
     const id = compiled.statementMap?.elementIdByStatementIndex.get(group.statementIndex);
     return id ? [id] : [];
@@ -548,6 +664,7 @@ export const planMoveElementReferenceProof = (
   if (namespaceBefore?.declarationsByScopeAndName.get(destinationScopeId)?.has(name)) return reject("collision");
   if (destinationIndex !== undefined) {
     for (const index of [destinationIndex, ...(ordinaryGroups(compiled, destinationIndex) ?? []).map(group => group.statementIndex)]) {
+      affectedStatements.add(index);
       const id = compiled.statementMap?.elementIdByStatementIndex.get(index);
       if (id) affectedOwners.add(id);
     }
@@ -575,6 +692,8 @@ export const planMoveElementReferenceProof = (
         !["element", "typedDeclaration"].includes(compiled.statements[site.statementIndex]!.kind)) return reject("dependent-operation");
     const text = absolutePathTo(provisional.candidate, targetDeclaration);
     if (!text) return reject("reference");
+    affectedStatements.add(site.statementIndex);
+    affectedStatements.add(site.target.statementIndex);
     rewritten.push(site);
     edits.push({ from: site.from, to: site.end, text });
   }
@@ -586,13 +705,8 @@ export const planMoveElementReferenceProof = (
   const oldGraph = graphProof(compiled);
   const newGraph = graphProof(projected.candidate);
   if (!oldGraph || !newGraph || oldGraph.length !== newGraph.length || oldGraph.some((edge, index) => edge !== newGraph[index])) return reject("dependent-operation");
-  // Compare the canonical emitted output owners and references, not an
-  // evaluated output plan. Group placement may still pick up the intended
-  // change in membership; it must not bind to a different Group or origin.
-  const oldData = compiled.document!;
-  const newData = projected.candidate.document!;
-  const outputOwners = (data: typeof oldData) => [data.layouts, data.printOutputs, data.svgOutputs];
-  if (JSON.stringify(outputOwners(oldData)) !== JSON.stringify(outputOwners(newData))) return reject("dependent-operation");
+  if (!preservesOutputOwners(compiled, projected)) return reject("dependent-operation");
+  if (!preservesDiagnostics(compiled, projected, affectedStatements)) return reject("diagnostic");
   const after = provedMoveOccurrences(projected.candidate);
   return occurrencesMatch(before, after, rewritten, projected) ? projected : reject("reference");
 };

@@ -37,8 +37,8 @@ const fixture = (explicit = false) => [
   "point Use = offset(from: A::Inner::Tip, dx: 1, dy: 0)", ""
 ].join("\r\n");
 
-const setup = (explicit = false, defaultApply = false) => {
-  let raw = fixture(explicit);
+const setup = (explicit = false, defaultApply = false, prepare = (source: string) => source) => {
+  let raw = prepare(fixture(explicit));
   let version = 1;
   const document = {
     fileName: "/source/move.nui",
@@ -119,6 +119,33 @@ describe("native Source Move to Another Group", () => {
     expect(after?.id).toBe(before?.id);
     expect(after?.parentGroupId).not.toBe(before?.parentGroupId);
     expect(snapshot()?.diagnostics).toEqual([]);
+  });
+
+  it("opens the picker and preserves an unrelated warning after a real Source edit", async () => {
+    const { invoke, edit, snapshot } = setup(false, true, source => source + "style Spare {\r\n  visible: false,\r\n}\r\n");
+    expect(snapshot()?.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.severity]))
+      .toEqual([["unused-drawing-style", "warning"]]);
+    mock.showQuickPick.mockImplementation(pickB);
+    mock.showWarningMessage.mockResolvedValue("Move");
+    await invoke();
+    expect(mock.showQuickPick).toHaveBeenCalledTimes(1);
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(snapshot()?.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.severity]))
+      .toEqual([["unused-drawing-style", "warning"]]);
+  });
+
+  it("explains why an existing warning in the destination prevents the edit", async () => {
+    const { invoke, edit, snapshot } = setup(false, true, source => source.replace(
+      "group B in allowance {\r\n  group Inner {\r\n",
+      "group B in allowance {\r\n  group Inner {\r\n    style Spare {\r\n      visible: false,\r\n    }\r\n"
+    ));
+    expect(snapshot()?.diagnostics.map(diagnostic => diagnostic.code)).toEqual(["unused-drawing-style"]);
+    mock.showQuickPick.mockImplementation(pickB);
+    await invoke();
+    expect(edit).not.toHaveBeenCalled();
+    expect(mock.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+      "nuinuiCAD: An affected Source site has a diagnostic, or an existing diagnostic would change. Nothing was changed."
+    );
   });
 
   it("keeps a proved explicit Layer without confirmation", async () => {

@@ -95,7 +95,8 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           "source-boundary": ["The declaration could not be moved as a single Source block.", "宣言をひとつのSourceブロックとして移動できません。"],
           reference: ["A reference could not be kept bound to its original declaration.", "参照先を元の宣言のまま維持できません。"],
           "drawing-gate": ["The move could not preserve visibility, enabled state, or an explicit Style or Layer.", "表示・有効状態、または明示したStyle・Layerを維持できません。"],
-          "dependent-operation": ["A dependent operation could not be preserved.", "依存する処理を移動後も維持できません。"]
+          "dependent-operation": ["A dependent operation could not be preserved.", "依存する処理を移動後も維持できません。"],
+          diagnostic: ["An affected Source site has a diagnostic, or an existing diagnostic would change.", "影響範囲に診断があるか、移動すると既存の診断が変わります。"]
         };
         const [en, jp] = why[refusal ?? "reference"];
         warn(`${en} Nothing was changed.`, `${jp} 変更はありません。`);

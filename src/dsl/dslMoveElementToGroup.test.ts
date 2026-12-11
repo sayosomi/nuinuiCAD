@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   compileDslDocument,
   parseDslSnapshot,
@@ -146,6 +146,52 @@ describe("Source Move to Another Group proof", () => {
     const generated = ["nui 1", "for i in range(min: 1, max: 2, step: 1) {", "  point Generated = coordinate(x: 3, y: 4)", "}", ""].join("\n");
     const frame = before(generated);
     expect(queryMoveElementSource(frame.source, frame.compiled, generated.indexOf("Generated") + 1)).toBeNull();
+  });
+
+  it("refuses to expose a drawable hidden by an inherited Style", () => {
+    const { source, compiled } = before([
+      "nui 1",
+      "style Hide {",
+      "  visible: false,",
+      "}",
+      "group A[Hide] {",
+      "  point Tip = coordinate(x: 3, y: 4)",
+      "}",
+      "group B {",
+      "}",
+      ""
+    ].join("\n"));
+    const target = queryMoveElementSource(source, compiled, source.normalizedSource.indexOf("point Tip") + 7);
+    expect(target).not.toBeNull();
+    const reject = vi.fn();
+    const destination = queryMoveElementDestinations(compiled, target!).find(group => group.path.join(" ") === "B")!;
+    expect(planMoveElementReferenceProof(source, compiled, target!, destination.id, reject)).toBeNull();
+    expect(reject).toHaveBeenCalledWith("drawing-gate");
+  });
+
+  it("preserves compiled Print and SVG Layer identities while remapping physical Source spans", () => {
+    const { source, compiled } = before(original.replace("nui 1\n", "nui 1\nlayer Shared\n") + [
+      "layout L {",
+      "  place Front(at: (0, 0))",
+      "  place Back(at: (100, 0))",
+      "}",
+      "print P(layout: L, layers: [Shared], paper: a4, orientation: portrait, overlap: 0)",
+      "svg S(layout: L, layers: [Shared], margin: 0)",
+      ""
+    ].join("\n"));
+    const target = queryMoveElementSource(source, compiled, source.normalizedSource.indexOf("Shoulder = offset") + 1)!;
+    const destination = queryMoveElementDestinations(compiled, target).find(group => group.path.join(" ") === "Back")!;
+    const planned = planMoveElementReferenceProof(source, compiled, target, destination.id);
+    expect(planned).not.toBeNull();
+    for (const key of ["printOutputs", "svgOutputs"] as const) {
+      const oldLayer = compiled.document?.[key][0]?.layers[0];
+      const newLayer = planned?.candidate.document?.[key][0]?.layers[0];
+      expect(newLayer?.identity).toBe(oldLayer?.identity);
+      expect(newLayer?.name).toBe("Shared");
+      expect(newLayer?.sourceSpan.start).toBeGreaterThan(oldLayer?.sourceSpan.start ?? 0);
+      expect(planned?.candidateSource.normalizedSource.slice(newLayer?.sourceSpan.start, newLayer?.sourceSpan.end)).toBe("Shared");
+    }
+    expect(planned?.candidate.document?.layouts).toEqual(compiled.document?.layouts);
   });
 
   it("rejects an exact-scope collision and an out-of-date text snapshot", () => {
