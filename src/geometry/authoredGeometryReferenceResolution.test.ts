@@ -393,8 +393,11 @@ const compileAuthoredRootModuleMember = (expression: string, drawable: boolean) 
   });
 };
 
-it.each([false, true])("#2320 reads a Module export from the root source (drawable=%s)", drawable => {
-  const compiled = compileAuthoredRootModuleMember("Child.Edge#length", drawable);
+it.each([
+  [false, "Child.Edge#length", 16], [true, "Child.Edge#length", 16],
+  [false, "Child.Edge#length + Panel::Edge#length", 23], [true, "Child.Edge#length + Panel::Edge#length", 23]
+] as const)("#2320 reads a Module export from root source (drawable=%s, %s)", (drawable, expression, expected) => {
+  const compiled = compileAuthoredRootModuleMember(expression, drawable);
   expect(compiled.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
   const id = compiled.sourceElementsByStatementIndex.get(9)?.id;
@@ -408,13 +411,16 @@ it.each([false, true])("#2320 reads a Module export from the root source (drawab
     ? (compiled.materializedNumericBindings?.find(entry => entry.elementId === id && entry.binding.parameterKey === "x")?.binding ??
         compiled.numericBindings?.get(propertyBindingOccurrenceKey(9, "x")))?.typedExpression
     : compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding?.id)?.declaration.initializer;
-  expect(numeric && geometryPropertiesIn(numeric)).toMatchObject([{ elementId: childElement, property: "length" }]);
+  expect(numeric && geometryPropertiesIn(numeric)).toMatchObject([
+    { elementId: childElement, property: "length" },
+    ...(expected === 23 ? [{ elementId: compiled.sourceElementsByStatementIndex.get(2)?.id, property: "length" }] : [])
+  ]);
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
   for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
     expect(result.errors).toEqual([]);
-    if (drawable) expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "point", x: 16, y: 0 });
-    else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 16 } });
+    if (drawable) expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "point", x: expected, y: 0 });
+    else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
   }
 });
 

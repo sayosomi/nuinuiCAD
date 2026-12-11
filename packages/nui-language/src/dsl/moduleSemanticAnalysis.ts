@@ -1731,11 +1731,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 }
               };
             }
-            if (ownerIndex === null) return null; // Ordinary root geometry belongs to the document property resolver.
-            // Use the same lexical lookup as the semantic property owner.
-            // A qualified source path still has to end at geometry belonging
-            // to this definition; it cannot capture a root or a sibling Module.
-            const lookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+            // Compose ordinary lexical geometry and a public export in one
+            // scalar tree without crossing a Module's definition boundary.
+            const lookup = ownerIndex === null
+              ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
+              : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
             if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
                 lookup.declaration.statement.kind !== "element" ||
                 moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
