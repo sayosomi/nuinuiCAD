@@ -3248,6 +3248,7 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     "instance External = saved::Marker()",
     "point Use = coordinate(x: Local.Edge#length, y: External.Edge#length)",
     "point Values = coordinate(x: Local.Width, y: External.Width)",
+    "line Join = segment(start: Local.Edge#end, end: External.Edge#end)",
     "const externalWidth: number = External.Width"
   ].join("\n"));
   const library = savedSource("reference-role-library", "reference-role-library-r1", [
@@ -3284,6 +3285,8 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     expect(evaluation.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 4, y: 29 });
     const valuesId = compiled.document!.elements.find(element => element.name === "Values")?.id;
     expect(evaluation.computedGeometry.get(valuesId!)).toMatchObject({ kind: "point", x: 7, y: 31 });
+    const join = compiled.document!.elements.find(element => element.name === "Join")!;
+    expect(evaluation.computedGeometry.get(join.id)).toMatchObject({ kind: "line", start: { x: 4, y: 0 }, end: { x: 29, y: 0 } });
     const scalar = compiled.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "externalWidth");
     expect(evaluation.computedScalarBindings?.get(scalar!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 31 } });
   }

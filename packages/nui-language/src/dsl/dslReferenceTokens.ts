@@ -336,13 +336,14 @@ export const parseDslSourceReference = (source: string): DslSourceReferenceParse
 
 /** Project a path's authored endpoint selector to the existing point-operand
  * carrier, keeping the lexical path and physical selector ranges separate. */
-export const parseDslAuthoredEndpointReference = (source: string): DslSourceReference | null => {
+export const parseDslAuthoredEndpointReference = (source: string, allowMemberReceiver = false): DslSourceReference | null => {
   const parsed = parseCompleteSourceReference(source, true);
   if (parsed.kind !== "valid") return null;
   const postfix = parsed.reference.postfix;
   const endpoint = postfix?.at(-1);
   const indexed = postfix?.length === 2 && postfix[0]?.kind === "index";
-  if ((postfix?.length !== 1 && !indexed) || endpoint?.kind !== "geometry" || endpoint.optional ||
+  const member = allowMemberReceiver && postfix?.length === 2 && postfix[0]?.kind === "member" && !postfix[0].optional;
+  if ((postfix?.length !== 1 && !indexed && !member) || endpoint?.kind !== "geometry" || endpoint.optional ||
       (endpoint.name !== "start" && endpoint.name !== "end")) return null;
   return { ...parsed.reference, property: endpoint.name, propertyRange: endpoint.nameRange };
 };

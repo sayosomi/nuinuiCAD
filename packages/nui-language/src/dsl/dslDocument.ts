@@ -3825,7 +3825,9 @@ export const compileDslDocument = (
         const stagePath = site.reference.target && "stagePath" in site.reference.target
           ? site.reference.target.stagePath
           : undefined;
-        return Boolean(stagePath?.length && !(stagePath.length === 1 && stagePath[0] === "final"));
+        return (options.stagedRootScalarReferenceRoles &&
+            parseDslAuthoredEndpointReference(site.reference.source, true)?.postfix?.[0]?.kind === "member") ||
+          Boolean(stagePath?.length && !(stagePath.length === 1 && stagePath[0] === "final"));
       })
     )
   );

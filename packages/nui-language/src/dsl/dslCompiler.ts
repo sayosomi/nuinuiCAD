@@ -743,9 +743,10 @@ const stageAwareAnchorResolver = ({
 ) => {
   const resolvedArgument = resolveArgumentAnchor?.(token, statementIndex);
   if (resolvedArgument) return resolvedArgument;
-  const authoredEndpoint = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(token) : null;
+  const authoredEndpoint = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(token, true) : null;
   const parsed = authoredEndpoint ? { kind: "valid" as const, reference: authoredEndpoint } : parseDslSourceReference(token);
-  if (sourceNamespace && parsed.kind === "valid" && parsed.reference.occurrenceIndex === null) {
+  if (sourceNamespace && parsed.kind === "valid" && parsed.reference.occurrenceIndex === null &&
+      authoredEndpoint?.postfix?.[0]?.kind !== "member") {
     const lookup = resolveSourceLexicalPath(sourceNamespace, statementIndex, parsed.reference.path);
     const declaration = lookup.kind === "resolved" ? lookup.declaration : null;
     const statement = declaration?.statement;

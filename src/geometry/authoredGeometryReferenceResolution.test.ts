@@ -984,3 +984,71 @@ it.each([
     });
   }
 });
+
+it.each(["Copy.Edge#end", "Copy.Hidden#end", "Copy::Edge#end", "Root.Edge#end"])(
+  "#2320 checks the member owner of an authored endpoint %s", reference => {
+    const text = [
+      "nui 1",
+      "group Root {",
+      "  line Edge = segment(start: (0, 0), end: (7, 0))",
+      "}",
+      "module Part() {",
+      "  export line Edge = segment(start: (2, 3), end: (18, 9))",
+      "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+      "}",
+      "instance Copy = Part()",
+      `line Join = segment(start: (0, 0), end: ${reference})`
+    ].join("\n");
+    const preparsed = parseDsl(text);
+    const compiled = compileDslDocument(text, {
+      preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-public-operand-${i}`]))
+    });
+    if (reference !== "Copy.Edge#end") {
+      expect(compiled.document).toBeNull();
+      expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+      return;
+    }
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+    const elements = compiled.document.elements;
+    const join = elements.find(element => element.name === "Join")!;
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+    for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(join.id)).toMatchObject({ kind: "line", end: { x: 18, y: 9 } });
+    }
+  }
+);
+
+it.each([
+  "extract E(source: Edge, parts: [piece: start..end])",
+  "transformCopy E(startPoint: (2, 3), parts: [piece: Edge])"
+])("#2320 resolves a generated part's own endpoint (%s)", declaration => {
+  const text = [
+    "nui 1",
+    "line Edge = segment(start: (2, 3), end: (9, 3))",
+    declaration,
+    "line Join = segment(start: (0, 0), end: E.piece#end)"
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  const compiled = compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-part-operand-${i}`]))
+  });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const elements = compiled.document.elements;
+  const edge = elements.find(element => element.name === "Edge")!;
+  const join = elements.find(element => element.name === "Join")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  if (join.type !== "line" || join.endPoint.mode !== "derived") throw new Error("Expected a canonical derived endpoint");
+  expect(join.endPoint.pointKey).toBe("end");
+  const memberId = join.endPoint.elementId;
+  expect(memberId).not.toBe(edge.id);
+  expect(elements.some(element => element.id === memberId)).toBe(true);
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(join.id)).toMatchObject({ kind: "line", end: { x: 9, y: 3 } });
+  }
+});

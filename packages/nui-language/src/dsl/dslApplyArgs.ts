@@ -331,7 +331,7 @@ export const applyArgs = (
       return referenceAnchor(source.trim());
     }
     const resolved = resolveAnchor(source, resolvers.index, resolvers.line, diagnostics, numeric, next, actualSpan,
-      resolvers.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(source) : null);
+      resolvers.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(source, true) : null);
     if (isDeferredGeometryInputTarget(resolved)) {
       resolvers.recordGeometryInputTarget?.(next.id, parameterKey ?? "", resolved);
       return referenceAnchor(source.trim());

@@ -20,7 +20,8 @@ import {
   sourceNamespaceScopeIdForDeclaration,
   type SourceLexicalDeclaration,
   type SourceLexicalLookup,
-  type SourceLexicalNamespaceIndex
+  type SourceLexicalNamespaceIndex,
+  resolveAuthoredSourceGeometryDeclaration,
 } from "./sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticRelatedInformation, DslDiagnosticPresentation, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
 import {
@@ -2502,7 +2503,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return semantic(activeGeometryValueBinder, "resolved");
       }
     }
-    const authoredEndpoint = input.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(trimmed) : null;
+    const authoredEndpoint = input.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(trimmed, true) : null;
     const indexedEndpoint = authoredEndpoint?.occurrenceRange ? authoredEndpoint.property : null;
     const indexedEnd = indexedEndpoint ? authoredEndpoint!.occurrenceRange!.end : null;
     const parsedScalar = logicalSource
@@ -2799,7 +2800,26 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // path already proven to name ordinary source geometry.
     const rootedGeometry = absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
       ? absoluteLookup : null;
-    const qualified = rootedGeometry || authoredEndpoint ? null : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start);
+    const authoredMember = authoredEndpoint?.postfix?.[0];
+    const memberExport = authoredMember?.kind === "member"
+      ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex, { name: base, nameSpan: baseSpan }, {
+          name: authoredMember.name,
+          nameRange: { start: semanticSpan.start + authoredMember.nameRange.start, end: semanticSpan.start + authoredMember.nameRange.end }
+        })
+      : null;
+    const generatedPart = authoredMember?.kind === "member" && !memberExport
+      ? resolveAuthoredSourceGeometryDeclaration(sourceNamespace, lookupIndex, path, authoredMember.name)
+      : null;
+    if (authoredMember?.kind === "member" && !memberExport && !generatedPart) {
+      addLocal(statementIndex, issue("invalid-source-reference", baseSpan,
+        "endpoint の member 参照には公開された instance geometry または名前付き生成部品が必要です。"));
+      return semantic(null, "invalid", null, derivedRole);
+    }
+    if (generatedPart && authoredMember?.kind === "member") {
+      referenceNameSpan = { start: semanticSpan.start + authoredMember.nameRange.start, end: semanticSpan.start + authoredMember.nameRange.end };
+    }
+    const qualified = memberExport ?? (rootedGeometry || authoredEndpoint ? null
+      : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start));
     if (qualified?.kind === "deferred") {
       if (inputMembers[0] === "input") {
         addLocal(statementIndex, issue(
@@ -2900,7 +2920,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, qualified.kind === "forward" ? "forward" : qualified.kind === "undefined" ? "undefined" : qualified.kind === "outerCapture" ? "outerCapture" : "invalid", null, derivedRole);
     }
     const overlayLookup = rootedGeometry ?? resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
-    const lexicalLookup = rootedGeometry ?? (overlayLookup.kind === "iteration"
+    const lexicalLookup = (generatedPart ? { kind: "resolved" as const, declaration: generatedPart } : rootedGeometry) ?? (overlayLookup.kind === "iteration"
       ? overlayLookup
       : ownerIndex === null
         ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, base)
@@ -4608,7 +4628,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     options: Parameters<typeof resolveGeometry>[5] = {}
   ) => {
     const previous = suppressLocalDiagnostics;
-    suppressLocalDiagnostics = previous || !(input.stagedRootScalarReferenceRoles && parseDslAuthoredEndpointReference(rawValue));
+    suppressLocalDiagnostics = previous || !(input.stagedRootScalarReferenceRoles && parseDslAuthoredEndpointReference(rawValue, true));
     try {
       return resolveGeometry(statementIndex, null, rawValue, span, expected, options);
     } finally {
@@ -7429,7 +7449,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : resolveRootGeometry(statementIndex, rawValue, span, referenceExpected, referenceOptions);
       const sitesFor = (reference: ModuleGeometryReferenceSemantic, parameterKey: string | null, span: DslSpan) => sites.push({ parameterKey, span, reference });
       const referenceKind = (value: string): "module" | "ordinary" | "skip" => {
-        if (input.stagedRootScalarReferenceRoles && parseDslAuthoredEndpointReference(value)) return "ordinary";
+        if (input.stagedRootScalarReferenceRoles && parseDslAuthoredEndpointReference(value, true)) return "ordinary";
         const parsedReference = parseDslSourceReference(value);
         if (parsedReference.kind === "valid" && parsedReference.reference.property?.split(".")[0] === "input") return "module";
         const parsedScalar = parseScalarExpression(value, { start: 0, end: value.length });

@@ -401,7 +401,7 @@ export const resolveAnchor = (
   if (coordinate) return coordinate;
   // See resolveId: collection members are lowered only at the consumer
   // boundary once the typed index and collection target are available.
-  if (authoredEndpoint?.occurrenceRange || parseScalarExpression(value, { start: 0, end: value.length }).ast?.kind === "collectionIndex") {
+  if (authoredEndpoint?.occurrenceRange || authoredEndpoint?.postfix?.[0]?.kind === "member" || parseScalarExpression(value, { start: 0, end: value.length }).ast?.kind === "collectionIndex") {
     return referenceAnchor(value.trim());
   }
   if (isPointOffsetPairCandidateSource(value)) {
