@@ -11,6 +11,7 @@ import {
   resolveGeometryPropertyMetadata,
   resolveSourceLexicalPath,
   resolveSourceGeneratedPart,
+  serializeDocumentToDsl,
   typecheckScalarExpression
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -1050,5 +1051,36 @@ it.each([
   for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(join.id)).toMatchObject({ kind: "line", end: { x: 9, y: 3 } });
+  }
+});
+
+it("#2320 emits staged endpoint spelling from canonical anchors and recipe targets", () => {
+  const source = [
+    "nui 1",
+    "line Edge = segment(start: (0, 0), end: (10, 0))",
+    "line Guide = segment(start: (12, 0), end: (20, 0))",
+    "line Join = segment(start: Guide.start, end: Guide.end)",
+    "extend Edge.end(to: Guide.end)"
+  ].join("\n");
+  const compiled = compileDslDocument(source);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a complete source-backed model");
+  const current = serializeDocumentToDsl(compiled.document, 1);
+  expect(current).toContain("extend Edge.end");
+  expect(current).toContain("to: Guide.end");
+  const staged = serializeDocumentToDsl(compiled.document, 1, { stagedAuthoredEndpoints: true });
+  expect(staged).toContain("extend Edge#end");
+  expect(staged).toContain("to: Guide#end");
+  expect(staged).toContain("start: Guide#start");
+  expect(staged).toContain("end: Guide#end");
+  const roundTrip = compileDslDocument(staged, { stagedRootScalarReferenceRoles: true });
+  expect(roundTrip.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(roundTrip)) throw new Error("Expected valid staged output");
+  const elements = roundTrip.document.elements;
+  const edge = elements.find(element => element.name === "Edge")!;
+  const options = buildEvaluationOptions({ compiledDocument: roundTrip, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(edge.id)).toMatchObject({ kind: "line", end: { x: 20, y: 0 } });
   }
 });

@@ -63,6 +63,7 @@ export type DslSerializerRefs = {
   layerMembership?: (element: CadElement) => DslLayerMembershipForSerialization | undefined;
   layerDeclarationsForGroup?: (element: CadElement) => readonly string[];
   includeRecordIds: boolean;
+  stagedAuthoredEndpoints?: true;
 };
 
 export type DslLayerMembershipForSerialization = {
@@ -86,10 +87,13 @@ const geometryInputSourceText = (
   return target && "sourceText" in target ? target.sourceText : undefined;
 };
 
-const flatAnchor = (value: PointAnchor | null | undefined) => {
+const endpointSuffix = (key: string, stagedAuthoredEndpoints?: true) =>
+  `${stagedAuthoredEndpoints && (key === "start" || key === "end") ? "#" : "."}${key}`;
+
+const flatAnchor = (value: PointAnchor | null | undefined, stagedAuthoredEndpoints?: true) => {
   if (!value) return "none";
   if (value.mode === "reference") return sourceToken(value.pointId);
-  if (value.mode === "derived") return `${sourceToken(value.elementId)}.${value.pointKey}`;
+  if (value.mode === "derived") return `${sourceToken(value.elementId)}${endpointSuffix(value.pointKey, stagedAuthoredEndpoints)}`;
   if (value.mode === "geometryValue") return "none";
   return `(${numericValueExpression(value.x)}, ${numericValueExpression(value.y)})`;
 };
@@ -98,11 +102,13 @@ const sourceToken = formatDslModelIdToken;
 
 export const flatRefs = (
   geometryInputTargetsByElementId?: GeometryInputTargetsByElementId,
-  layerMembershipsByElementId?: ReadonlyMap<ElementId, DslLayerMembershipForSerialization>
+  layerMembershipsByElementId?: ReadonlyMap<ElementId, DslLayerMembershipForSerialization>,
+  stagedAuthoredEndpoints?: true
 ): DslSerializerRefs => ({
   token: (id) => sourceToken(id),
-  anchor: (value) => flatAnchor(value),
-  endpoint: (value) => `${sourceToken(value.lineId)}.${value.endpointKey}`,
+  anchor: (value) => flatAnchor(value, stagedAuthoredEndpoints),
+  endpoint: (value) => `${sourceToken(value.lineId)}${endpointSuffix(value.endpointKey, stagedAuthoredEndpoints)}`,
+  stagedAuthoredEndpoints,
   numeric: (value) => numericValueExpression(value),
   name: (element) => {
     const authored = element.name || element.id;
@@ -121,7 +127,8 @@ export const documentDslRefs = (
   elements: CadElement[],
   geometryInputTargetsByElementId?: GeometryInputTargetsByElementId,
   layerMembershipsByElementId?: ReadonlyMap<ElementId, DslLayerMembershipForSerialization>,
-  layerDeclarationsByGroupId?: ReadonlyMap<ElementId, readonly string[]>
+  layerDeclarationsByGroupId?: ReadonlyMap<ElementId, readonly string[]>,
+  stagedAuthoredEndpoints?: true
 ): DslSerializerRefs => {
   const nameContext = createElementNameContext(elements);
   const elementsById = nameContext.elementsById;
@@ -148,11 +155,12 @@ export const documentDslRefs = (
     anchor: (value, source) => {
       if (!value) return "none";
       if (value.mode === "reference") return token(value.pointId, source);
-      if (value.mode === "derived") return `${token(value.elementId, source)}.${value.pointKey}`;
+      if (value.mode === "derived") return `${token(value.elementId, source)}${endpointSuffix(value.pointKey, stagedAuthoredEndpoints)}`;
       if (value.mode === "geometryValue") return "none";
       return `(${numeric(value.x, source)}, ${numeric(value.y, source)})`;
     },
-    endpoint: (value, source) => `${token(value.lineId, source)}.${value.endpointKey}`,
+    endpoint: (value, source) => `${token(value.lineId, source)}${endpointSuffix(value.endpointKey, stagedAuthoredEndpoints)}`,
+    stagedAuthoredEndpoints,
     numeric,
     choiceValue: (value) => `@${formatDslName(value.startsWith("@") ? value.slice(1) : value)}`,
     layerReference: formatDslName,
@@ -214,7 +222,13 @@ export const serializeTransformationRecipeLines = (
   refs: DslSerializerRefs = flatRefs(),
   source?: CadElement
 ): string[] => {
-  const targets = recipe.targets.map((target) => target.canonical);
+  const targets = recipe.targets.map(target => {
+    const key = target.endpointKey;
+    const previous = key && `.${key}`;
+    return refs.stagedAuthoredEndpoints && key && previous && target.canonical.endsWith(previous)
+      ? target.canonical.slice(0, -previous.length) + endpointSuffix(key, true)
+      : target.canonical;
+  });
   const targetText = targets.length > 1 ? `[${targets.join(", ")}]` : (targets[0] ?? "");
   return serializedStatementLines({
     header: `${recipe.construction} ${targetText} (`,

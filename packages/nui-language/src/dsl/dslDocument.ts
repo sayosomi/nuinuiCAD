@@ -172,6 +172,7 @@ export type DslDocumentData = {
 
 export type SerializeDslDocumentOptions = {
   headerComment?: string;
+  stagedAuthoredEndpoints?: true;
   /** Keep the supplied element order && legacy ID references instead of nesting blocks. */
   preserveElementOrder?: boolean;
 };
@@ -780,12 +781,13 @@ export const serializeDocumentToDsl = (
     ]);
   }
   const refs = preserveElementOrder
-    ? flatRefs(data.geometryInputTargetsByElementId, data.sourceLayerMembershipsByElementId)
+    ? flatRefs(data.geometryInputTargetsByElementId, data.sourceLayerMembershipsByElementId, options.stagedAuthoredEndpoints)
     : documentDslRefs(
         data.elements,
         data.geometryInputTargetsByElementId,
         data.sourceLayerMembershipsByElementId,
-        layerDeclarationsByGroupId
+        layerDeclarationsByGroupId,
+        options.stagedAuthoredEndpoints
       );
   const styleById = new Map(data.modifiers?.map(style => [style.sourceIdentity, style]));
   const rootStyles: DrawingModifierDefinition[] = (data.modifiers ?? []).filter(style => !style.sourceIdentity);
