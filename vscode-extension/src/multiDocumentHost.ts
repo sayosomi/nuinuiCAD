@@ -779,7 +779,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * remove stale imported diagnostics while the exact graph is rebuilt.
    */
   diagnosticsStateFor(
-    document: vscode.TextDocument, options?: { exactOpenObject: true }
+    document: vscode.TextDocument, options?: { exactOpenObject: true; capturedSource?: string }
   ): VscodeMultiDocumentDiagnosticsState {
     if (!supportedDocument(document)) {
       return { status: "unavailable", documentVersion: null, rootGeneration: 0 };
@@ -799,7 +799,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       };
     }
     const graph = state.graph;
-    const session = this.openDocumentAnalysis.peek(document);
+    const session = options?.capturedSource === undefined
+      ? this.openDocumentAnalysis.peek(document)
+      : this.openDocumentAnalysis.peekWithCapturedSource(document, options.capturedSource);
     if (!session || document.version !== state.documentVersion || state.sourceText !== session.getSource() ||
         graph?.rootSource.sourceRevision !== session.getSourceRevision()) {
       return { status: "unavailable", documentVersion: null, rootGeneration: state.rootGeneration };

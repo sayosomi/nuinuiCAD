@@ -36,10 +36,11 @@ export const nuiRefactorCodeActionKinds: readonly vscode.CodeActionKind[] = [
 
 type RefactorCodeActionProviderHost = {
   activeModuleSourceEditor: () => vscode.TextEditor | undefined;
-  currentSourceFor?: (document: vscode.TextDocument) => {
+  currentSourceFor?: (document: vscode.TextDocument, includeGraphCoordinates: boolean) => {
     rawSource: string;
     source: SourceSnapshot;
-    compiled: CompiledDslDocument;
+    compiled: CompiledDslDocument | null;
+    graphCoordinateCompiled?: CompiledDslDocument;
   } | null;
   displayLanguageFor?: () => string;
   referenceSpellingFor?: ReturnType<typeof registerVscodeReferenceSpellingFeature>["availableFor"];
@@ -142,37 +143,42 @@ export const createNuiRefactorCodeActionProvider = ({
       const version = document.version;
       const selection = editor.selection;
       const selections = editor.selections;
-      const exact = currentSourceFor(document);
+      const exact = currentSourceFor(document, rewriteRequested);
       const isCurrent = () => !token?.isCancellationRequested && !document.isClosed && document.version === version &&
         activeModuleSourceEditor() === editor && sameSelection(editor.selection, selection) &&
         editor.selections.length === selections.length && editor.selections.every((value, i) => sameSelection(value, selections[i]!));
       if (exact && isCurrent()) {
-        if (extractRequested) {
-          const { targets } = projectExtractModuleSourceTargets(editor, exact);
-          if (canExtractModuleSourceTargets({ ...exact, statementIds: targets })) actions.push(actionFor(
+        const local = exact.compiled ? { ...exact, compiled: exact.compiled } : null;
+        if (extractRequested && local) {
+          const { targets } = projectExtractModuleSourceTargets(editor, local);
+          if (canExtractModuleSourceTargets({ ...local, statementIds: targets })) actions.push(actionFor(
             titleFor("extract", displayLanguageFor()), vscode.CodeActionKind.RefactorExtract, VSCODE_EXTRACT_MODULE_COMMAND_ID
           ));
         }
-        if (inlineRequested) {
-          const { targets } = projectInlineModuleSourceTargets(editor, exact);
-          if (canInlineModuleSourceTargets({ ...exact, targets })) actions.push(actionFor(
+        if (inlineRequested && local) {
+          const { targets } = projectInlineModuleSourceTargets(editor, local);
+          if (canInlineModuleSourceTargets({ ...local, targets })) actions.push(actionFor(
             titleFor("inline", displayLanguageFor()), vscode.CodeActionKind.RefactorInline, VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID
           ));
         }
         moveInsertAt = actions.length;
         if (rewriteRequested) {
           const position = normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.active));
-          if (canRetargetGeometryReferenceAtSource({
-            source: exact.source,
-            semantic: { sourceRevision: exact.source.sourceRevision, compiled: exact.compiled }
+          if (local && canRetargetGeometryReferenceAtSource({
+            source: local.source,
+            semantic: { sourceRevision: local.source.sourceRevision, compiled: local.compiled }
           }, position)) actions.push(actionFor(
             titleFor("replace", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID
           ));
-          const coordinates = sourceCoordinateRefactorsAt(exact.compiled, exact.source, position);
-          if (coordinates.xy) actions.push(actionFor(
+          const coordinates = local && sourceCoordinateRefactorsAt(local.compiled, local.source, position);
+          // Only the new symbolic XY route may use the existing exact graph
+          // artifact. Keep the other #2105 listing rules on their local path.
+          const graphCoordinates = !coordinates?.xy && exact.graphCoordinateCompiled
+            ? sourceCoordinateRefactorsAt(exact.graphCoordinateCompiled, exact.source, position) : null;
+          if (coordinates?.xy || (graphCoordinates?.xy && !graphCoordinates.absolute)) actions.push(actionFor(
             titleFor("xy", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
           ));
-          if (coordinates.absolute) actions.push(actionFor(
+          if (coordinates?.absolute) actions.push(actionFor(
             titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
           ));
         }
