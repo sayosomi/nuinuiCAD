@@ -79,7 +79,7 @@ export const typedDeclarationInitializerCompletionContext = (
         end: parsed.expression.bodySpan.end + valueSpan.start
       };
       if (pos >= bodySpan.start && pos <= bodySpan.end) {
-        const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, bodySpan, arrayElementType);
+        const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, bodySpan, arrayElementType, authoredGeometry);
         if (positionContext) return { declaredType: arrayElementType, positionContext };
       }
     }
@@ -102,7 +102,7 @@ export const typedDeclarationInitializerCompletionContext = (
       }
     };
   }
-  const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, span, declaredType);
+  const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, span, declaredType, authoredGeometry);
   if (!positionContext) return null;
   return { declaredType, positionContext };
 };

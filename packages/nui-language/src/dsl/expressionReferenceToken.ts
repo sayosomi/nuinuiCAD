@@ -89,11 +89,16 @@ export const expressionReferenceTokenEndingAt = (
     if (options?.authoredGeometry && reference.postfix?.length) {
       const suffix = reference.postfix;
       const last = suffix.at(-1);
-      if (suffix.length === 1 && last?.kind === "member" && !last.optional) {
+      const first = suffix[0];
+      if (last?.kind === "member" && (suffix.length === 1 ||
+          (suffix.length === 2 && first?.kind === "member" && first.name && !first.optional))) {
+        const member = suffix.length === 2 && first?.kind === "member" ? first.name : undefined;
         return {
           kind: "elementProperty", tokenStart, tokenEnd: pos, from: last.nameRange.start, to: last.nameRange.end,
           sigil: false, elementToken: reference.pathText, elementFrom: reference.pathRange.start, elementTo: reference.pathRange.end,
-          query: last.name, authoredMemberAccess: true
+          query: last.name, authoredMemberAccess: true,
+          ...(last.optional ? { optional: true as const } : {}),
+          ...(member ? { authoredGeometryMember: member } : {})
         };
       }
       if (last?.kind !== "geometry" || last.optional) continue;

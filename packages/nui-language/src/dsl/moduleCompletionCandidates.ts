@@ -40,7 +40,7 @@ import { isGeometryArrayTypeAssignable, type GeometryArrayType } from "./geometr
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { numericGeometryPropertiesForStaticTarget, type NumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import type { DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
-import { isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 
 export type ModuleCompletionSite = {
@@ -229,7 +229,8 @@ export const moduleRecordFieldCompletions = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   baseName: string,
-  request?: ModuleCompletionRequest
+  request?: ModuleCompletionRequest,
+  optional?: boolean
 ): ModuleCompletionCandidate[] => {
   const resolved = visibleLookup(
     compiled,
@@ -239,6 +240,10 @@ export const moduleRecordFieldCompletions = (
     request?.sourceOrderIndex
   );
   if (!resolved) return [];
+  const declaredType = resolved.lookup.kind === "parameter" ? resolved.lookup.parameter.value.valueType
+    : resolved.lookup.kind === "resolved" && resolved.lookup.declaration.statement.kind === "typedDeclaration"
+      ? resolved.lookup.declaration.statement.valueType : undefined;
+  if (optional !== undefined && (!declaredType || isDslOptionalValueType(declaredType) !== optional)) return [];
   const typeIdentity = resolved.lookup.kind === "parameter"
     ? resolved.lookup.parameter.value.recordTypeIdentity
     : resolved.lookup.kind === "resolved" && resolved.lookup.declaration.kind === "recordValue"
@@ -292,6 +297,26 @@ const moduleDefinitionForAuthoredReceiver = (
   return definition ?? null;
 };
 
+export const moduleAuthoredOrdinaryExportMemberCandidates = (
+  compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string,
+  optional: boolean, expectedType: ScalarType | null
+): ModuleCompletionCandidate[] => {
+  const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
+  const exported = definition?.exports.find(entry => entry.name === member);
+  if (!definition || !exported) return [];
+  if (exported.kind === "record" && isDslOptionalValueType(exported.valueType) === optional) {
+    return readableRecordFields(exported.definition).map(field => ({
+      kind: "property", label: field.name,
+      identity: `${exportIdentityForCandidate(compiled, definition, exported)}:${field.fieldIndex}`
+    }));
+  }
+  if (exported.kind === "collection" && expectedType?.kind === "number" &&
+      isDslOptionalValueType(exported.declaredValueType) === optional) {
+    return [{ kind: "property", label: "length", identity: `${exported.exportedStatementId}:length` }];
+  }
+  return [];
+};
+
 export const moduleAuthoredTerminalMemberCandidates = (
   compiled: CompiledDslDocument, statementIndex: number, receiver: string, expected: ScalarType | null,
   geometryOnly = false,
@@ -306,6 +331,19 @@ export const moduleAuthoredTerminalMemberCandidates = (
     if (geometryOnly || entry.kind !== "scalar" || (expected && !isScalarTypeAssignable(entry.declaredType, expected))) return [];
     return [{ kind: "binding", label: entry.name, identity }];
   });
+};
+
+/** Endpoint operands require a path-compatible public export, not a scalar
+ * axis or an arbitrary member with the same source spelling. */
+export const moduleAuthoredGeometryMemberEndpointCandidates = (
+  compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string
+): ModuleCompletionCandidate[] => {
+  const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
+  const exported = definition?.exports.find(entry => entry.name === member);
+  if (!definition || exported?.kind !== "geometry" ||
+      !isModuleGeometryInterfaceAssignable(exported.interfaceType, "path")) return [];
+  const identity = exportIdentityForCandidate(compiled, definition, exported);
+  return (["start", "end"] as const).map(label => ({ kind: "property", label, identity: `${identity}:${label}` }));
 };
 
 /** Numeric property catalog for one exact authored public geometry member. */
@@ -407,7 +445,8 @@ export const moduleCollectionLengthCandidates = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   baseName: string,
-  request?: ModuleCompletionRequest
+  request?: ModuleCompletionRequest,
+  optional?: boolean
 ): ModuleCompletionCandidate[] => {
   const resolved = visibleLookup(
     compiled,
@@ -418,8 +457,11 @@ export const moduleCollectionLengthCandidates = (
   );
   const lookup = resolved?.lookup;
   if (!lookup) return [];
+  const arrayType = (valueType: Parameters<typeof isDslArrayValueType>[0]) =>
+    optional === undefined ? isDslArrayValueType(valueType)
+      : isDslOptionalValueType(valueType) === optional && isDslArrayValueType(dslRequiredValueTypeOf(valueType));
   if (lookup.kind === "parameter") {
-    if (!isDslArrayValueType(lookup.parameter.value.valueType)) return [];
+    if (!arrayType(lookup.parameter.value.valueType)) return [];
     return [{
       kind: "property",
       label: "length",
@@ -427,7 +469,7 @@ export const moduleCollectionLengthCandidates = (
     }];
   }
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" || lookup.declaration.statement.kind !== "typedDeclaration") return [];
-  if (!isDslArrayValueType(lookup.declaration.statement.valueType)) return [];
+  if (!arrayType(lookup.declaration.statement.valueType)) return [];
   const analysis = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis;
   const value = analysis ? collectionValueSemanticForStatement(analysis, lookup.declaration.statementIndex) : null;
   return value ? [{ kind: "property", label: "length", identity: `${value.statementId}:length` }] : [];

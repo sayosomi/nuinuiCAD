@@ -37,7 +37,7 @@ export const classifyScalarExpressionPosition = (
     if (tokenSpan(token).end > pos) break;
     preceding = token;
   }
-  if (preceding && (preceding.kind === "literal" || preceding.kind === "reference" || preceding.kind === "rightParen")) {
+  if (preceding && (preceding.kind === "literal" || preceding.kind === "reference" || preceding.kind === "rolePostfixProperty" || preceding.kind === "rightParen")) {
     return { kind: "operator", precedingToken: preceding };
   }
   return { kind: "operand", precedingToken: preceding };
@@ -305,13 +305,14 @@ export const scalarExpressionCompletionContextAt = (
   text: string,
   pos: number,
   span: ScalarSpan,
-  rootType: ScalarType | null
+  rootType: ScalarType | null,
+  rolePostfix?: true
 ): ScalarExpressionCompletionContext | null => {
   const wordMatch = scalarOperandWordEndingAt(text, pos, span.start);
   const effectivePos = wordMatch
     ? wordMatch.kind === "choiceLiteral" ? wordMatch.from - 1 : wordMatch.from
     : pos;
-  const { tokens, error } = tokenizeScalarExpression(text, { start: span.start, end: effectivePos });
+  const { tokens, error } = tokenizeScalarExpression(text, { start: span.start, end: effectivePos }, { rolePostfix });
   if (error) return null;
   const classification = classifyScalarExpressionPosition(tokens, effectivePos);
 

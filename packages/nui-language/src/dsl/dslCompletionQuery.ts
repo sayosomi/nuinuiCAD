@@ -43,6 +43,8 @@ import {
   moduleGeometryPropertyCandidates,
   moduleAuthoredGeometryMemberNumericProperties,
   moduleAuthoredTerminalMemberCandidates,
+  moduleAuthoredOrdinaryExportMemberCandidates,
+  moduleAuthoredGeometryMemberEndpointCandidates,
   moduleNumericConstructionInputCompletionOwner,
   moduleCollectionLengthCandidates,
   moduleQualifiedCollectionLengthCandidates,
@@ -992,13 +994,16 @@ const sourceCollectionLengthCandidates = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   elementToken: string,
-  expectedType: ScalarType | null
+  expectedType: ScalarType | null,
+  optional?: boolean
 ) => {
   if (expectedType?.kind !== "number") return [];
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return [];
   const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(elementToken));
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration") return [];
+  if (optional !== undefined && (lookup.declaration.statement.kind !== "typedDeclaration" ||
+      isDslOptionalValueType(lookup.declaration.statement.valueType) !== optional)) return [];
   const value = namespace.geometryArraySemanticAnalysis
     ? collectionValueSemanticForStatement(namespace.geometryArraySemanticAnalysis, lookup.declaration.statementIndex)
     : null;
@@ -1009,7 +1014,8 @@ const sourceRecordPropertyCandidates = (
   compiled: CompiledDslDocument | undefined,
   statementIndex: number,
   elementToken: string,
-  position: number
+  position: number,
+  optional?: boolean
 ) => {
   const namespace = compiled?.sourceLexicalNamespace;
   const records = namespace?.recordSemanticAnalysis;
@@ -1025,6 +1031,7 @@ const sourceRecordPropertyCandidates = (
   const lookup = selfDefinition ? null : resolveSourceLexicalDeclaration(namespace, statementIndex, elementToken);
   const value = lookup?.kind === "resolved" && lookup.declaration.kind === "recordValue"
     ? records.valuesByStatementId.get(lookup.declaration.statementId) : undefined;
+  if (optional !== undefined && (selfDefinition ? optional : !value || isDslOptionalValueType(value.declaredValueType) !== optional)) return [];
   const definition = selfDefinition ?? (value?.typeIdentity ? records.definitionsByStatementId.get(value.typeIdentity) : null);
   return definition ? readableRecordFields(definition).map((field) => ({
     kind: "property" as const,
@@ -1696,9 +1703,14 @@ const queryCandidates = (
     if (context.authoredMemberAccess) {
       const namespace = compiled.sourceLexicalNamespace;
       if (!namespace || statementIndex < 0) return [];
+      const optional = context.optional === true;
+      if (context.authoredGeometryMember) return moduleAuthoredOrdinaryExportMemberCandidates(
+        compiled, statementIndex, context.elementToken, context.authoredGeometryMember, optional, context.expectedScalarType
+      ).map(moduleCandidate);
       const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(context.elementToken), { authoredRolePath: true });
       const followingGeometry = /^[\p{L}\p{N}_]*#/u.test(input.lineText.slice(context.to));
       if (lookup.kind === "resolved" && lookup.declaration.kind === "extract") {
+        if (optional) return [];
         const owner = lookup.declaration;
         const scope = sourceNamespaceScopeIdForDeclaration(owner);
         return (scope ? namespace.declarationsByScope.get(scope) ?? [] : []).flatMap(entry => {
@@ -1708,24 +1720,35 @@ const queryCandidates = (
         });
       }
       if (lookup.kind === "resolved" && lookup.declaration.kind === "moduleInstance") {
+        if (optional) return [];
         return moduleAuthoredTerminalMemberCandidates(
           compiled, statementIndex, context.elementToken, context.expectedScalarType, followingGeometry
         ).map(moduleCandidate);
       }
       if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry") return [];
-      const records = sourceRecordPropertyCandidates(compiled, statementIndex, context.elementToken, position);
+      const records = sourceRecordPropertyCandidates(compiled, statementIndex, context.elementToken, position, optional);
       if (records.length > 0) return records;
       if (isInsideModuleSemanticStatement(compiled, position)) {
-        const moduleRecords = moduleRecordFieldCompletions(compiled, statementIndex, context.elementToken);
+        const moduleRecords = moduleRecordFieldCompletions(compiled, statementIndex, context.elementToken, undefined, optional);
         if (moduleRecords.length > 0) return moduleRecords.map(moduleCandidate);
-        const moduleCollections = moduleCollectionLengthCandidates(compiled, statementIndex, context.elementToken);
+        const moduleCollections = moduleCollectionLengthCandidates(compiled, statementIndex, context.elementToken, undefined, optional);
         if (moduleCollections.length > 0) return moduleCollections.map(moduleCandidate);
       }
-      return sourceCollectionLengthCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType);
+      return sourceCollectionLengthCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType, optional);
     }
     if (context.authoredGeometrySelectors) {
       const prefix = input.lineText.slice(context.from, input.localPosition);
       const selectors = context.authoredGeometrySelectors;
+      if (context.expectedGeometryEndpoint && selectors.length === 0) {
+        if (context.authoredGeometryMember) return moduleAuthoredGeometryMemberEndpointCandidates(
+          compiled, statementIndex, context.elementToken, context.authoredGeometryMember
+        ).map(moduleCandidate);
+        const local = sourceGeometryEndpointCandidates(compiled, statementIndex, context.elementToken, context.occurrenceIndex);
+        if (local.length > 0 || !isInsideModuleSemanticStatement(compiled, position)) return local;
+        return moduleGeometryEndpointCandidates(
+          compiled, statementIndex, context.elementToken, context.occurrenceIndex
+        ).map(moduleCandidate);
+      }
       const hasInputNamespace = selectors.length === 1 && selectors[0] === "input";
       const candidates = !context.authoredGeometryMember && (selectors.length === 0 || hasInputNamespace)
         ? sourceNumericConstructionInputCandidates(compiled, statementIndex, context, hasInputNamespace ? `input.${prefix}` : prefix)

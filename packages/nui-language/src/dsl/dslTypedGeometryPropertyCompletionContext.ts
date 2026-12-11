@@ -33,7 +33,7 @@ export const typedGeometryPropertyCompletionContextAt = (
 
   // The prefix before this `Element.` must be an operand position. This
   // prevents completion from masking a missing operator such as `1 AB.`.
-  const prefix = scalarExpressionCompletionContextAt(text, reference.tokenStart, expressionSpan, expectedType);
+  const prefix = scalarExpressionCompletionContextAt(text, reference.tokenStart, expressionSpan, expectedType, authoredGeometry);
   if (!prefix || prefix.kind !== "operand") return null;
 
   const endpointStageSeparator = prefix.expectedGeometryEndpoint ? reference.query.lastIndexOf(".") : -1;

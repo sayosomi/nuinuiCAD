@@ -8,10 +8,11 @@ import {
 import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { buildMultiDocumentImportGraph, documentIdFromHost } from "@nuinuicad/nui-language/workspace";
 
-const compileWithIds = (source: string, sourceRevision = 7): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = 7, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `completion-test:${index}`]))
   });
 };
@@ -19,17 +20,21 @@ const compileWithIds = (source: string, sourceRevision = 7): CompiledDslDocument
 const exactQuery = (
   source: string,
   marker: string,
-  offset = marker.length
+  offset = marker.length,
+  authored?: true
 ): DslCompletionQueryResult | null => {
   const sourceRevision = 7;
-  const compiled = compileWithIds(source, sourceRevision);
+  const compiled = compileWithIds(source, sourceRevision, authored);
   const position = source.indexOf(marker) + offset;
   return queryDslCompletion({
     source: { normalizedSource: source, sourceRevision },
     position,
+    stagedAuthoredReferenceRoles: authored,
     semantic: { sourceRevision, compiled }
   });
 };
+
+const authoredQuery = (source: string, marker: string, offset = marker.length) => exactQuery(source, marker, offset, true);
 
 const labels = (result: DslCompletionQueryResult | null) => result?.candidates.map((candidate) => candidate.label) ?? [];
 
@@ -268,7 +273,7 @@ describe("queryDslCompletion", () => {
     expect(sharedBindings(queryAt(innerMarker, { sourceRevision: 7, compiled: previous }))).toEqual([]);
   });
 
-  it("#2208 keeps local numeric endpoint candidates across the old path receiver matrix", () => {
+  it("#2208 keeps local numeric endpoint candidates across the authored path receiver matrix", () => {
     const declarations = [
       "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
       "line Horizontal = segment(start: A, end: B)",
@@ -281,13 +286,13 @@ describe("queryDslCompletion", () => {
     for (const receiver of ["Horizontal", "Arc", "Bezier", "Offset", "TypedPath", "Reversed"]) {
       for (const second of [false, true]) {
         const call = second
-          ? `lineAngle(Axis.start, ${receiver}.start)`
-          : `lineAngle(${receiver}.start, Axis.end)`;
+          ? `lineAngle(Axis#start, ${receiver}#start)`
+          : `lineAngle(${receiver}#start, Axis#end)`;
         const source = [...declarations, "line Axis = segment(start: A, end: B)",
           `const value: number = ${call}`].join("\n");
-        const reference = `${receiver}.start`;
-        const marker = second ? `lineAngle(Axis.start, ${reference}` : `lineAngle(${reference}`;
-        const result = exactQuery(source, marker, marker.length - "start".length);
+        const reference = `${receiver}#start`;
+        const marker = second ? `lineAngle(Axis#start, ${reference}` : `lineAngle(${reference}`;
+        const result = authoredQuery(source, marker, marker.length - "start".length);
         expect(labels(result), `${receiver}, operand ${second ? 2 : 1}`).toEqual(expect.arrayContaining(["start", "end"]));
       }
     }
@@ -868,15 +873,15 @@ describe("queryDslCompletion", () => {
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "line AB = segment(start: A, end: A)",
-      "const value: number = AB.length"
+      "const value: number = AB#length"
     ].join("\n");
-    const reference = exactQuery(source, "= AB");
+    const reference = authoredQuery(source, "= AB");
     expect(reference?.category).toBe("typedInitializer");
-    const property = exactQuery(source, "AB.le");
+    const property = authoredQuery(source, "AB#le");
     expect(property?.category).toBe("elementParameter");
     expect(labels(property)).toContain("length");
-    expect(property && source.slice(property.replacementRange.from, property.replacementRange.to)).toBe("le");
-    expect(property?.replacementRange.from).toBe(source.indexOf("AB.le") + "AB.".length);
+    expect(property && source.slice(property.replacementRange.from, property.replacementRange.to)).toBe("length");
+    expect(property?.replacementRange.from).toBe(source.indexOf("AB#le") + "AB#".length);
   });
 
   it("exposes collection length only for resolved collection values", () => {
@@ -906,14 +911,14 @@ describe("queryDslCompletion", () => {
     const source = [
       "nui 1",
       "arc A = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @clockwise)",
-      "const direction: choice(counterclockwise, clockwise) = A."
+      "const direction: choice(counterclockwise, clockwise) = A#"
     ].join("\n");
-    const property = exactQuery(source, "A.");
+    const property = authoredQuery(source, "A#");
     expect(property?.category).toBe("elementParameter");
     expect(labels(property)).toEqual(["direction"]);
 
     const wrongType = source.replace("choice(counterclockwise, clockwise)", "choice(left, right)");
-    expect(labels(exactQuery(wrongType, "A."))).toEqual([]);
+    expect(labels(authoredQuery(wrongType, "A#"))).toEqual([]);
   });
 
   it("uses the same typed choice-property lane for another schema choice", () => {
@@ -922,9 +927,9 @@ describe("queryDslCompletion", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "point D = between(start: A, end: B, ratio: 0.5)",
-      "const mode: choice(distance, ratio) = D."
+      "const mode: choice(distance, ratio) = D#"
     ].join("\n");
-    const result = exactQuery(source, "D.");
+    const result = authoredQuery(source, "D#");
     expect(result?.category).toBe("elementParameter");
     expect(labels(result)).toEqual(["placementMode"]);
   });
@@ -996,11 +1001,11 @@ describe("queryDslCompletion", () => {
     const source = [
       "nui 1",
       "arc Arc = arc(center: (0, 0), radius: 10, start: 0, end: 90)",
-      "const value: number = Arc.ra"
+      "const value: number = Arc#ra"
     ].join("\n");
-    const result = exactQuery(source, "Arc.ra");
+    const result = authoredQuery(source, "Arc#ra");
     expect(result?.category).toBe("elementParameter");
-    expect(labels(result)).toEqual(expect.arrayContaining(["radius", "startPoint.x", "centerPoint.x"]));
+    expect(labels(result)).toEqual(expect.arrayContaining(["radius", "start#x", "centerPoint#x"]));
     expect(result && source.slice(result.replacementRange.from, result.replacementRange.to)).toBe("ra");
   });
 
@@ -1011,14 +1016,16 @@ describe("queryDslCompletion", () => {
       "point B = coordinate(x: 20, y: 0)",
       "point C = coordinate(x: 10, y: 10)",
       "curve Curve = bezier(start: A, end: B, startAngle: 0, startLength: 5, endAngle: 180, endLength: 5, intermediates: [knot(point: C, angle: 45, incoming: 5, outgoing: 5)])",
-      "const value: number = Curve.intermediatePoints[1].incomingHandle"
+      "const value: number = Curve#intermediatePoints[1]#incomingHandle"
     ].join("\n");
-    const result = exactQuery(source, "Curve.intermediatePoints[1].incomingHandle");
+    const result = authoredQuery(source, "Curve#intermediatePoints[1]#incomingHandle");
     expect(labels(result)).toEqual(expect.arrayContaining([
-      "intermediatePoints[1].incomingHandleAngleDeg",
-      "intermediatePoints[1].incomingHandleLength"
+      "incomingHandleAngleDeg",
+      "incomingHandleLength"
     ]));
-    expect(labels(result)).not.toContain("intermediatePoints[2].x");
+    expect(labels(result)).toContain("x");
+    expect(labels(authoredQuery(source.replace("Points[1]", "Points[2]"),
+      "Curve#intermediatePoints[2]#incomingHandle"))).not.toContain("x");
   });
 
   it("returns choice literals for typed value expressions", () => {
@@ -1206,11 +1213,11 @@ describe("queryDslCompletion", () => {
     const source = [
       "nui 1", "module M1() {", "  export const first: number = 1", "}",
       "module M2() {", "  export const second: number = 2", "}",
-      "group A {", "  instance foo = M1()", "  const resultA: number = foo::first", "}",
-      "group B {", "  instance foo = M2()", "  const resultB: number = foo::second", "}"
+      "group A {", "  instance foo = M1()", "  const resultA: number = foo.first", "}",
+      "group B {", "  instance foo = M2()", "  const resultB: number = foo.second", "}"
     ].join("\n");
-    expect(labels(exactQuery(source, "foo::first", "foo::".length))).toEqual(["first"]);
-    expect(labels(exactQuery(source, "foo::second", "foo::".length))).toEqual(["second"]);
+    expect(labels(authoredQuery(source, "foo.first", "foo.".length))).toEqual(["first"]);
+    expect(labels(authoredQuery(source, "foo.second", "foo.".length))).toEqual(["second"]);
   });
 
   it("selects typed Module body parameters without leaking peer scalar types", () => {
@@ -1287,7 +1294,7 @@ describe("queryDslCompletion", () => {
       "const values: number[]? = [1, 2]",
       "const count: number? = values?.le"
     ].join("\n");
-    const property = exactQuery(source, "values?.le");
+    const property = authoredQuery(source, "values?.le");
 
     expect(property?.category).toBe("elementParameter");
     expect(labels(property)).toEqual(["length"]);
@@ -1295,6 +1302,41 @@ describe("queryDslCompletion", () => {
       from: source.indexOf("values?.") + "values?.".length,
       to: source.indexOf("values?.le") + "values?.le".length
     });
+  });
+
+  it("#2320 completes ordinary public members only for the exact export and optional mode", () => {
+    const base = [
+      "nui 1", "record Pair(x: number)", "module M() {",
+      "  export const values: number[] = [1, 2]",
+      "  export const maybe: number[]? = none",
+      "  export const pair: Pair = Pair(x: 3)",
+      "  const privateValues: number[] = [4]", "}", "instance I = M()"
+    ].join("\n");
+    for (const [access, expected] of [
+      ["I.values.le", ["length"]], ["I.maybe?.le", ["length"]], ["I.pair.x", ["x"]],
+      ["I.maybe.le", []], ["I.values?.le", []], ["I.pair?.x", []], ["I.privateValues.le", []]
+    ] as const) {
+      const source = base + `\nconst result: number = ${access}`;
+      const result = authoredQuery(source, access);
+      expect(labels(result), access).toEqual(expected);
+      if (expected.length) expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe(access.split(".").at(-1));
+    }
+  });
+
+  it("#2320 completes only the public path in a builtin endpoint operand", () => {
+    const base = [
+      "nui 1", "module M() {",
+      "  export line Public = segment(start: (0, 0), end: (2, 0))",
+      "  line Private = segment(start: (0, 0), end: (1, 0))",
+      "  export point Origin = coordinate(x: 0, y: 0)", "}", "instance I = M()"
+    ].join("\n");
+    for (const [name, expected] of [["Public", ["start", "end"]], ["Private", []], ["Origin", []]] as const) {
+      const operand = `I.${name}#start`;
+      const source = base + `\nconst value: number = lineAngle(I.Public#end, ${operand})`;
+      const result = authoredQuery(source, operand, operand.length - "start".length);
+      expect(labels(result), name).toEqual(expected);
+      if (expected.length) expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("start");
+    }
   });
 
   it("#1658 keeps defaulted fields available as explicit constructor overrides", () => {
@@ -1324,27 +1366,27 @@ describe("queryDslCompletion", () => {
       '  export const output: Pair = copy',
       "}",
       'instance Use = Inner(input: Pair(x: 5, label: "inline"))',
-      "const exportedField: number = Use::output.x"
+      "const exportedField: number = Use.output.x"
     ].join("\n");
 
-    const bodyValue = exactQuery(source, "const copy: Pair = input", "const copy: Pair = ".length);
+    const bodyValue = authoredQuery(source, "const copy: Pair = input", "const copy: Pair = ".length);
     expect(bodyValue?.category).toBe("recordInitializer");
     expect(labels(bodyValue)).toEqual(expect.arrayContaining(["input", "Pair"]));
 
-    const bodyField = exactQuery(source, "input.x");
+    const bodyField = authoredQuery(source, "input.x");
     expect(bodyField?.category).toBe("elementParameter");
     expect(labels(bodyField)).toEqual(["x", "label"]);
 
-    const optionalValue = exactQuery(source, "const guarded: Pair = optional", "const guarded: Pair = ".length);
+    const optionalValue = authoredQuery(source, "const guarded: Pair = optional", "const guarded: Pair = ".length);
     expect(labels(optionalValue)).toContain("optional");
-    const optionalField = exactQuery(source, "optional?.x");
+    const optionalField = authoredQuery(source, "optional?.x");
     expect(labels(optionalField)).toEqual(["x", "label"]);
 
-    const inlineFields = exactQuery(source, 'input: Pair(x: 5, label: "inline")', "input: Pair(x: 5, ".length);
+    const inlineFields = authoredQuery(source, 'input: Pair(x: 5, label: "inline")', "input: Pair(x: 5, ".length);
     expect(inlineFields?.category).toBe("moduleArgumentValue");
     expect(labels(inlineFields)).toEqual(["label"]);
 
-    const exportedField = exactQuery(source, "Use::output.x");
+    const exportedField = authoredQuery(source, "Use.output.x");
     expect(exportedField?.category).toBe("elementParameter");
     expect(labels(exportedField)).toEqual(["x", "label"]);
   });
@@ -1361,7 +1403,7 @@ describe("queryDslCompletion", () => {
       "}",
       "const rootField: number = root.x",
       "instance Use = Inner(required: root)",
-      "const qualifiedField: number = Use::output.x"
+      "const qualifiedField: number = Use.output.x"
     ].join("\n");
 
     const unguardedSource = [
@@ -1372,20 +1414,20 @@ describe("queryDslCompletion", () => {
       "}",
       "instance Use = Inner()"
     ].join("\n");
-    const unguarded = exactQuery(unguardedSource, "const unguarded: number = optional?.x", "const unguarded: number = optional?.".length);
+    const unguarded = authoredQuery(unguardedSource, "const unguarded: number = optional?.x", "const unguarded: number = optional?.".length);
     expect(unguarded?.category).toBe("elementParameter");
     expect(labels(unguarded)).toEqual(["x", "label"]);
 
-    const guarded = exactQuery(source, "const guarded: number = optional?.x", "const guarded: number = optional?.".length);
+    const guarded = authoredQuery(source, "const guarded: number = optional?.x", "const guarded: number = optional?.".length);
     expect(labels(guarded)).toEqual(["x", "label"]);
 
-    const required = exactQuery(source, "const requiredField: number = required.x", "const requiredField: number = required.".length);
+    const required = authoredQuery(source, "const requiredField: number = required.x", "const requiredField: number = required.".length);
     expect(labels(required)).toEqual(["x", "label"]);
 
-    const root = exactQuery(source, "const rootField: number = root.x", "const rootField: number = root.".length);
+    const root = authoredQuery(source, "const rootField: number = root.x", "const rootField: number = root.".length);
     expect(labels(root)).toEqual(["x", "label"]);
 
-    const qualified = exactQuery(source, "Use::output.x");
+    const qualified = authoredQuery(source, "Use.output.x");
     expect(labels(qualified)).toEqual(["x", "label"]);
   });
 
