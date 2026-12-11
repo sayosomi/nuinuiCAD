@@ -188,6 +188,7 @@ const constantNumericAst = (ast: ScalarExpressionAst): boolean => {
     case "booleanLiteral":
     case "unresolvedChoiceLiteral":
     case "reference":
+    case "referenceAccess":
     case "geometryProperty":
     case "collectionIndex":
     case "recordFieldCollectionIndex":

@@ -82,6 +82,20 @@ export interface ScalarReferenceNode {
   readonly localArgumentDotSpan?: ScalarSpan;
 }
 
+/** An authored access chain. Semantic analysis, not the syntax parser,
+ * determines whether a member, property, or index belongs to its receiver. */
+export type ScalarReferenceAccessPostfix =
+  | { readonly kind: "member" | "geometry"; readonly optional: boolean; readonly name: string;
+      readonly markerRange: ScalarSpan; readonly nameRange: ScalarSpan }
+  | { readonly kind: "index"; readonly range: ScalarSpan; readonly index: ScalarExpressionAst };
+
+export interface ScalarReferenceAccessNode {
+  readonly kind: "referenceAccess";
+  readonly span: ScalarSpan;
+  readonly receiver: ScalarExpressionAst;
+  readonly postfix: readonly ScalarReferenceAccessPostfix[];
+}
+
 /** A first-class zero-based lookup into a declared one-dimensional collection. */
 export interface ScalarCollectionIndexNode {
   readonly kind: "collectionIndex";
@@ -223,6 +237,7 @@ export type ScalarExpressionAst =
   | ScalarNoneLiteralNode
   | ScalarUnresolvedChoiceLiteralNode
   | ScalarReferenceNode
+  | ScalarReferenceAccessNode
   | ScalarCollectionIndexNode
   | ScalarGeometryPropertyReferenceNode
   | ScalarRecordFieldCollectionIndexNode

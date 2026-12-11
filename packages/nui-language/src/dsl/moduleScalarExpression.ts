@@ -270,6 +270,7 @@ const resolveAndTypecheck = ({
     collectionMatchBinders: ReadonlyMap<string, ModuleCollectionMatchBinder> = new Map()
   ): ScalarExpressionAst => {
     switch (node.kind) {
+      case "referenceAccess": // Staged syntax is rejected until semantic lowering consumes it.
       case "pointOffset": // Geometry-only parser output is rejected by scalar type checking.
       case "numberLiteral":
       case "stringLiteral":

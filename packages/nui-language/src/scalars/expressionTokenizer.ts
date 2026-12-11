@@ -269,7 +269,7 @@ export const tokenizeScalarExpression = (
         continue;
       }
     }
-    if (!options.rolePostfix && char === "." && index + 1 < end && !/[0-9]/.test(source[index + 1]!)) {
+    if (char === "." && index + 1 < end && !/[0-9]/.test(source[index + 1]!)) {
       let propertyEnd = index + 1;
       while (propertyEnd < end && !isDslReferencePropertyBoundary(source[propertyEnd]!)) propertyEnd += 1;
       if (propertyEnd > index + 1) {

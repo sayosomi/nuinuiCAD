@@ -30,6 +30,12 @@ export const collectScalarExpressionReferences = (
         }
         return;
       }
+      case "referenceAccess":
+        visit(node.receiver, boundNames);
+        for (const part of node.postfix) {
+          if (part.kind === "index") visit(part.index, boundNames);
+        }
+        return;
       case "collectionIndex":
         references.push({ name: node.name, span: { start: node.span.start, end: node.nameSpan.end + 1 } });
         visit(node.index, boundNames);

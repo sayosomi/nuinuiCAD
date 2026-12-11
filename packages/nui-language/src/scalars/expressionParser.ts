@@ -28,6 +28,7 @@ import {
   type ScalarExpressionIssueCode,
   type ScalarExpressionParseResult,
   type ScalarSpan,
+  type ScalarReferenceAccessPostfix,
   type ScalarUnaryOperator,
   type ScalarValueMatchArmNode
 } from "./expressionAst";
@@ -91,6 +92,9 @@ export const containsScalarNamedCall = (
       return containsScalarNamedCall(ast.left, matches) || containsScalarNamedCall(ast.right, matches);
     case "group":
       return containsScalarNamedCall(ast.expression, matches);
+    case "referenceAccess":
+      return containsScalarNamedCall(ast.receiver, matches) ||
+        ast.postfix.some(part => part.kind === "index" && containsScalarNamedCall(part.index, matches));
     case "collectionIndex":
       return containsScalarNamedCall(ast.index, matches);
     case "geometryProperty":
@@ -165,6 +169,7 @@ export type ScalarExpressionParserOptions = {
   readonly allowOpaqueNamedCalls?: boolean;
   readonly allowPointOffsetPair?: boolean;
   readonly allowLocalArgumentReference?: boolean;
+  readonly rolePostfix?: boolean;
 };
 
 class Parser {
@@ -300,7 +305,40 @@ class Parser {
     }
   }
 
+  private parseRolePostfix(receiver: ScalarExpressionAst): ScalarExpressionAst {
+    const postfix: ScalarReferenceAccessPostfix[] = [];
+    let end = receiver.span.end;
+    for (;;) {
+      const token = this.peek();
+      if (token?.kind === "rolePostfixProperty") {
+        this.consume();
+        postfix.push({ kind: token.role, optional: token.optional, name: token.property,
+          markerRange: token.operatorSpan, nameRange: token.propertySpan });
+        end = token.span.end;
+      } else if (token?.kind === "leftBracket") {
+        this.enterNesting(token.span);
+        this.consume();
+        try {
+          if (this.peek()?.kind === "rightBracket") return fail("empty-index", token.span, "collection index の式が必要です。");
+          const index = this.parseTier(0);
+          const closing = this.peek();
+          if (closing?.kind !== "rightBracket") return fail("unterminated-index", token.span, "閉じ括弧 ']' がありません。");
+          this.consume();
+          end = closing.span.end;
+          postfix.push({ kind: "index", range: { start: token.span.start, end }, index });
+        } finally {
+          this.depth -= 1;
+        }
+      } else {
+        return postfix.length === 0
+          ? receiver
+          : { kind: "referenceAccess", receiver, postfix, span: { start: receiver.span.start, end } };
+      }
+    }
+  }
+
   private parsePostfix(base: ScalarExpressionAst): ScalarExpressionAst {
+    if (this.options.rolePostfix) return this.parseRolePostfix(base);
     let expression = base;
     for (;;) {
       const postfix = this.peek();
@@ -373,7 +411,7 @@ class Parser {
 
     if (token.kind === "reference") {
       this.consume();
-      if (this.peek()?.kind === "leftBracket") return this.parseCollectionIndex(token);
+      if (!this.options.rolePostfix && this.peek()?.kind === "leftBracket") return this.parseCollectionIndex(token);
       return { kind: "reference", span: token.span, nameSpan: token.nameSpan, name: token.name };
     }
 
@@ -733,7 +771,7 @@ export const parseScalarExpression = (
   span: ScalarSpan,
   options: ScalarExpressionParserOptions = {}
 ): ScalarExpressionParseResult => {
-  const tokenized = tokenizeScalarExpression(source, span);
+  const tokenized = tokenizeScalarExpression(source, span, { rolePostfix: options.rolePostfix });
   if (tokenized.error) {
     const { code, span: errorSpan, message } = tokenized.error;
     return { ast: null, diagnostics: [{ code, span: errorSpan, message }] };

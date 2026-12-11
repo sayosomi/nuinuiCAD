@@ -554,6 +554,12 @@ const checkNode = (
       return { kind: "reference", span: node.span, nameSpan: node.nameSpan, name: node.name, bindingId: binding.id, type };
     }
 
+    // The role-aware parser is not admitted by production until the
+    // canonical semantic lowering of these operations is available.
+    case "referenceAccess":
+      addDiagnostic(state, { code: "scalar-type-mismatch", span: node.span, message: "参照のアクセス形式を解決できません。" });
+      return { kind: "noneLiteral", span: node.span, type: null };
+
     case "collectionIndex": {
       const resolution = nextReferenceResolution(state, node.name, node.span.start);
       const index = checkNode(node.index, NUMBER_TYPE, state);
