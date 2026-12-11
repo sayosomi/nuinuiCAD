@@ -40,6 +40,28 @@ it("rejects stale menu and premature confirmation, then consumes the exact leaf 
   expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
 });
 
+it("writes staged geometry syntax from the confirmed reference, not the presented copy text", async () => {
+  const { referencePickReferenceKey } = await import("../../src/vscode/referencePickProtocol");
+  const reference = { base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" } };
+  const property = "endPoint.x" as const;
+  const leafKey = JSON.stringify([referencePickReferenceKey(reference), property]);
+  const feature = createCanvasReferenceCopyFeature({
+    current: () => true, checkGraph: async () => true, post: async () => true,
+    availabilityChanged: vi.fn(), stagedAuthoredGeometry: true
+  });
+  feature.publish(1, identity, [{
+    key: leafKey, optionKey: "numeric", kind: "numericProperty", reference, property,
+    presentation: { kind: "numericProperty", label: "not the reference", reference, properties: [property], subgeometry: { kind: "body" } },
+    sourceText: "not clipboard authority"
+  }]);
+  await feature.open();
+  const action = { generation: 1, requestId: 1, leafKey };
+  await feature.receive({ ...action, type: "canvasReferenceCopyLeaf" });
+  expect(write).not.toHaveBeenCalled();
+  await feature.receive({ ...action, type: "canvasReferenceCopyConfirmed" });
+  expect(write).toHaveBeenCalledExactlyOnceWith("G::I.Out#end#x");
+});
+
 it("does not request final confirmation if selection changes during saved dependency validation", async () => {
   let finishGraphCheck!: (value: boolean) => void;
   const checkGraph = vi.fn(async () => true).mockImplementationOnce(async () => true)
@@ -180,10 +202,10 @@ it("#2053 retains a refusal independently of clipboard availability and retires 
   expect(feature.privateRefusalGeneration()).toBeUndefined();
 });
 
-it("copies verified body references once in selection order, never point leaves or presentation text", async () => {
+it.each([undefined, true] as const)("copies verified body references in selection order (staged: %s)", async stagedAuthoredGeometry => {
   const { CANVAS_REFERENCE_COPY_ARRAY_KEY } = await import("../../src/vscode/canvasReferenceCopyProtocol");
   const { referencePickReferenceKey } = await import("../../src/vscode/referencePickProtocol");
-  const makeLeaf = (reference: { base: string; pointKey?: string }, kind: "point" | "geometry") => ({
+  const makeLeaf = (reference: { base: string; pointKey?: string; authoredMember?: { receiver: string; name: string } }, kind: "point" | "geometry") => ({
     key: JSON.stringify([referencePickReferenceKey(reference), null]),
     optionKey: "test", kind, reference,
     presentation: { kind: "geometry" as const, label: "not a source reference", reference },
@@ -195,10 +217,10 @@ it("copies verified body references once in selection order, never point leaves 
   const batchIdentity = { ...identity, batchSelectionGeneration: 1 };
   const post = vi.fn<(message: unknown) => Promise<boolean>>().mockResolvedValue(true);
   const feature = createCanvasReferenceCopyFeature({
-    current: () => false, currentBatch, currentBatchStamp, post, checkGraph: vi.fn(async () => true), availabilityChanged: vi.fn()
+    current: () => false, currentBatch, currentBatchStamp, post, checkGraph: vi.fn(async () => true), availabilityChanged: vi.fn(), stagedAuthoredGeometry
   });
   const members = [
-    { identity: batchIdentity, leaves: [makeLeaf({ base: "G::Straight", pointKey: "start" }, "point"), makeLeaf({ base: "G::Straight" }, "geometry")] },
+    { identity: batchIdentity, leaves: [makeLeaf({ base: "G::Straight", pointKey: "start" }, "point"), makeLeaf({ base: "G::I::Straight", authoredMember: { receiver: "G::I", name: "Straight" } }, "geometry")] },
     { identity: { ...batchIdentity, runtimeElementId: "point1" }, leaves: [makeLeaf({ base: "Point" }, "point")] }
   ];
   const selected = { requestId: 1, generation: 1, leafKey: CANVAS_REFERENCE_COPY_ARRAY_KEY } as const;
@@ -212,7 +234,7 @@ it("copies verified body references once in selection order, never point leaves 
   expect(write).not.toHaveBeenCalled();
   const ack = { ...selected, type: "canvasReferenceCopyConfirmed" } as const;
   await Promise.all([feature.receive(ack), feature.receive(ack)]);
-  expect(write).toHaveBeenCalledExactlyOnceWith("[G::Straight, Point]");
+  expect(write).toHaveBeenCalledExactlyOnceWith(stagedAuthoredGeometry ? "[G::I.Straight, Point]" : "[G::I::Straight, Point]");
 
   // A native write error consumes its request too. Only a fresh user
   // invocation may retry; a delayed duplicate acknowledgement may not.

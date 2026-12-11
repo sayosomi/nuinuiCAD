@@ -3,6 +3,7 @@ import { compileDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import {
+  isCanonicalReferencePickReference,
   referencePickReplacementText,
   referencePickAuthoredText,
   referencePickNumericPropertyDraftFor,
@@ -42,6 +43,15 @@ describe("reference pick VS Code protocol proof", () => {
     expect(referencePickAuthoredText({ ...body, pointKey: "end" }, undefined, true)).toBe("Pattern::Guide[2]#end");
     expect(referencePickAuthoredText(body, undefined, true)).toBe("Pattern::Guide[2]");
     expect(referencePickAuthoredText(body, "startPoint.x")).toBe("Pattern::Guide[2].startPoint.x");
+  });
+
+  it("admits only member proof spelling consistent with the existing canonical path", () => {
+    const base = "::G::I::Out";
+    expect(isCanonicalReferencePickReference({ base })).toBe(true);
+    expect(isCanonicalReferencePickReference({ base, authoredMember: { receiver: "::G::I", name: "Out" } })).toBe(true);
+    expect(isCanonicalReferencePickReference({ base, authoredMember: { receiver: "G::I", name: "Out" } })).toBe(false);
+    expect(isCanonicalReferencePickReference({ base, authoredMember: { receiver: "::G", name: "I::Out" } })).toBe(false);
+    expect(isCanonicalReferencePickReference({ base, authoredMember: { receiver: "::G::I", name: "Other" } })).toBe(false);
   });
 
   it("keeps a qualified bare Source seed and its short lexical alias syntactically distinct", () => {

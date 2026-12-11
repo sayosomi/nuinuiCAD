@@ -46,7 +46,8 @@ export const createCanvasReferenceCopyFeature = ({
   active = () => true,
   checkGraph,
   post,
-  availabilityChanged
+  availabilityChanged,
+  stagedAuthoredGeometry
 }: {
   current: (identity: CanvasReferenceCopyIdentity) => boolean;
   currentBatch?: (identities: readonly CanvasReferenceCopyIdentity[]) => boolean;
@@ -56,6 +57,8 @@ export const createCanvasReferenceCopyFeature = ({
   checkGraph: (identity: CanvasReferenceCopyIdentity) => Promise<boolean>;
   post: (message: CanvasReferenceCopyToWebview) => Thenable<boolean>;
   availabilityChanged: () => void;
+  /** Draft cutover: caller must supply member metadata from its current semantic proof. */
+  stagedAuthoredGeometry?: true;
 }) => {
   let proof: Proof | null = null;
   let privateRefusal: CanvasReferenceCopyIdentity | null = null;
@@ -265,9 +268,9 @@ export const createCanvasReferenceCopyFeature = ({
     try {
       if (batch) {
         if (batch.rejections.length) rejectBatch(batch.rejections);
-        else await writeCanonicalReferenceArrayToClipboard(batch.references);
+        else await writeCanonicalReferenceArrayToClipboard(batch.references, stagedAuthoredGeometry);
       } else if (leaf) {
-        await writeCanonicalReferenceToClipboard(leaf.reference, leaf.kind === "numericProperty" ? leaf.property : undefined);
+        await writeCanonicalReferenceToClipboard(leaf.reference, leaf.kind === "numericProperty" ? leaf.property : undefined, stagedAuthoredGeometry);
       }
     } catch (error) {
       // The operation was already issued. Its failure belongs to the live

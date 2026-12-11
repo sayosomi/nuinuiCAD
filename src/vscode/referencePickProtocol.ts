@@ -265,6 +265,12 @@ export const isCanonicalReferencePickReference = (
   }
   const parsed = parseDslSourceReference(referencePickSourceForReference(reference));
   if (parsed.kind !== "valid") return false;
+  if (reference.authoredMember !== undefined) {
+    const member = reference.authoredMember;
+    const { segments, absolute } = parsed.reference.path;
+    if (!member || segments.length < 2 || member.name !== segments.at(-1) ||
+      member.receiver !== formatDslReferencePath({ absolute, segments: segments.slice(0, -1) })) return false;
+  }
   return (
     formatDslReferencePath(parsed.reference.path) === reference.base &&
     (parsed.reference.occurrenceIndex ?? undefined) === (reference.occurrenceIndex === undefined ? undefined : String(reference.occurrenceIndex)) &&

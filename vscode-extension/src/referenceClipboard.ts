@@ -6,14 +6,16 @@ import { referencePickAuthoredText } from "../../src/vscode/referencePickProtoco
 /** Call only after the originating command proves current structured membership. */
 export const writeCanonicalReferenceToClipboard = (
   reference: CanonicalGeometrySourceReference,
-  property?: NumericComputedGeometryProperty
+  property?: NumericComputedGeometryProperty,
+  stagedAuthoredGeometry?: true
 ): Thenable<void> => vscode.env.clipboard.writeText(
-  referencePickAuthoredText(reference, property)
+  referencePickAuthoredText(reference, property, stagedAuthoredGeometry)
 );
 
 /** Ordered, body-only references from a single current selection proof. */
 export const writeCanonicalReferenceArrayToClipboard = (
-  references: readonly CanonicalGeometrySourceReference[]
+  references: readonly CanonicalGeometrySourceReference[],
+  stagedAuthoredGeometry?: true
 ): Thenable<void> => vscode.env.clipboard.writeText(
-  `[${references.map(reference => referencePickAuthoredText(reference)).join(", ")}]`
+  `[${references.map(reference => referencePickAuthoredText(reference, undefined, stagedAuthoredGeometry)).join(", ")}]`
 );
