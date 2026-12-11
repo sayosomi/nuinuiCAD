@@ -19,10 +19,10 @@ extract E in finished(
     upper: Cut..end,
   ],
 )
-move E::upper(from: (0, 0), to: (0, 20))
+move E.upper(from: (0, 0), to: (0, 20))
 ```
 
-Use `E::lower` and `E::upper` to reference the parts. `E` itself has no
+Use `E.lower` and `E.upper` to reference the parts. `E` itself has no
 drawable geometry, and the original `L` remains independently visible and
 exportable. Use Canvas layer toggles to hide drafting geometry while editing;
 choose explicit output layers in SVG/Print separately.

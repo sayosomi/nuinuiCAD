@@ -78,7 +78,7 @@ const broadEdge: path = segment(start: originPoint, end: (10, 0))
 const polarPoint: point = polar(from: originPoint, angle: 90, distance: 20)
 const middlePoint: point = between(start: originPoint, end: (10, 0), ratio: 0.5)
 const polarLine: line = polar(start: polarPoint, angle: 30, length: 100)
-const fromEnd: point = onLine(from: polarLine.end, distance: 25)
+const fromEnd: point = onLine(from: polarLine#end, distance: 25)
 const polarPath: path = polarLine
 const roundedEdge: path = arc(center: originPoint, radius: 10, start: 0, end: 90)
 const throughEdge: path = through(point1: originPoint, point2: (10, 10), point3: (20, 0))
@@ -179,7 +179,7 @@ branch does not evaluate an invalid dependency.
 
 Geometry members in `line[]` and `path[]` capture their initializer's preceding
 recipe prefix, retaining their source interface and occurrence identity.
-Endpoint references such as `L.start` are derived points and belong in
+Endpoint references such as `L#start` are derived points and belong in
 `point[]`. Obsolete stage paths and other geometry properties are rejected.
 
 ```text

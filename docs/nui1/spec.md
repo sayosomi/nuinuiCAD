@@ -1425,7 +1425,7 @@ Within an editing session, uniquely provable knots retain internal identity
 across field edits and structural edits. Ambiguous correspondence fails closed;
 array position alone cannot redirect a pending operation. No public ID field or
 persisted sidecar is part of knot syntax. After save/reopen, public
-`Curve.intermediatePoints[n]#*` references still use 1-based evaluated traversal
+`Curve#intermediatePoints[n]#*` references still use 1-based evaluated traversal
 order; reordering intentionally changes that public index. Internal ID strings
 need not survive application restart.
 

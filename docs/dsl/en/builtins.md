@@ -148,7 +148,7 @@ The measurement builtins use the geometry interfaces described in
   infinite extension of a strict line, not the finite segment. A line whose
   length is at most `1e-9` mm is invalid.
 - `lineAngle(first, second)` requires two explicit geometry endpoints such as
-  `lineAngle(CurveA.end, CurveB.start)`. It returns the directionless
+  `lineAngle(CurveA#end, CurveB#start)`. It returns the directionless
   smaller angle between their endpoint tangents, in the inclusive range
   `0..90` degrees. Line and path geometry are supported. Reversing either
   tangent or swapping the arguments does not change the result. An endpoint
