@@ -6,6 +6,7 @@ import {
   parseDsl,
   parseDslReferenceToken,
   parseScalarExpression,
+  propertyBindingOccurrenceKey,
   resolveGeometryPropertyMetadata,
   resolveSourceLexicalPath,
   resolveSourceGeneratedPart,
@@ -202,4 +203,45 @@ describe("#2320 staged canonical root scalar compiler", () => {
       item.physicalSpan?.segments.map(segment => text.slice(segment.from, segment.to)) ?? []);
     expect(spans).toContain(expectedSpan);
   });
+});
+
+const compileAuthoredDrawable = (expression: string) => {
+  const text = [
+    "nui 1",
+    "line Edge = segment(start: (2, 3), end: (9, 3))",
+    `point Use = coordinate(x: ${expression}, y: 0)`
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  const compiled = compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-drawable-${i}`]))
+  });
+  return { text, compiled };
+};
+
+it("#2320 sends a direct authored numeric drawable field through the typed binding owner", () => {
+  const { compiled } = compileAuthoredDrawable("Edge#length");
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const target = compiled.sourceElementsByStatementIndex.get(1)?.id;
+  const use = compiled.sourceElementsByStatementIndex.get(2)?.id;
+  expect(target).toBeDefined();
+  expect(use).toBeDefined();
+  const numeric = compiled.numericBindings?.get(propertyBindingOccurrenceKey(2, "x"));
+  expect(numeric?.typedExpression).toMatchObject({ kind: "geometryProperty", elementId: target, property: "length" });
+  const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: undefined
+  }));
+  expect(result.errors).toEqual([]);
+  expect(result.computedGeometry.get(use!)).toMatchObject({ kind: "point", x: 7, y: 0 });
+});
+
+it.each([
+  ["Edge.length", "."], ["Edge#startPoint#x", "startPoint#x"], ["Unknown#length", "Unknown"]
+])("#2320 rejects the authored drawable numeric field %s at its physical span", (expression, expectedSpan) => {
+  const { text, compiled } = compileAuthoredDrawable(expression);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.flatMap(diagnostic =>
+    diagnostic.physicalSpan?.segments.map(span => text.slice(span.from, span.to)) ?? []
+  )).toContain(expectedSpan);
 });

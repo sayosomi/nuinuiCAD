@@ -868,6 +868,20 @@ export function resolveSourceLexicalPath(
   );
 }
 
+/** Canonical source identity for an authored ordinary geometry receiver.
+ * A named member is resolved only from a proven generated-part owner. */
+export const resolveAuthoredSourceGeometryDeclaration = (
+  index: SourceLexicalNamespaceIndex,
+  statementIndex: number,
+  path: DslReferencePath,
+  member?: string
+): SourceLexicalDeclaration | null => {
+  const receiver = resolveSourceLexicalPath(index, statementIndex, path, { authoredRolePath: true });
+  if (receiver.kind !== "resolved") return null;
+  const selected = member === undefined ? receiver : resolveSourceGeneratedPart(index, receiver.declaration, member);
+  return selected.kind === "resolved" && selected.declaration.kind === "geometry" ? selected.declaration : null;
+};
+
 /**
  * Returns the same lookup as resolveSourceLexicalPath together with the
  * resolved declaration for every source-owned path segment. External members

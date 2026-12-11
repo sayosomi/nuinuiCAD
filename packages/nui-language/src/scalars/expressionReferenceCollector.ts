@@ -13,7 +13,7 @@ export type ScalarExpressionReference = {
 /** Collects scalar `@name` references without binding || runtime knowledge. */
 export const collectScalarExpressionReferences = (
   ast: ScalarExpressionAst,
-  options: { includeLocalBindings?: boolean; includeCallLocalArguments?: boolean } = {}
+  options: { includeLocalBindings?: boolean; includeCallLocalArguments?: boolean; authoredReceiversAreBoundSeparately?: boolean } = {}
 ): readonly ScalarExpressionReference[] => {
   const references: ScalarExpressionReference[] = [];
   let insideCall = false;
@@ -31,7 +31,9 @@ export const collectScalarExpressionReferences = (
         return;
       }
       case "referenceAccess":
-        visit(node.receiver, boundNames);
+        if (!options.authoredReceiversAreBoundSeparately) {
+          visit(node.receiver, boundNames);
+        }
         for (const part of node.postfix) {
           if (part.kind === "index") visit(part.index, boundNames);
         }

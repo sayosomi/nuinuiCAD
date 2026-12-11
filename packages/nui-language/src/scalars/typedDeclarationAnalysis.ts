@@ -40,7 +40,7 @@ import { optionalMatchBinderId } from "./optionalMatchBinder";
 import { scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { tokenizeScalarExpression } from "./expressionTokenizer";
 import {
-  resolveSourceGeneratedPart,
+  resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex,
   type SourceLexicalDeclaration
@@ -1340,13 +1340,9 @@ export const analyzeTypedDeclarations = ({
         nameContext,
         resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
           ? (receiver, member) => {
-              const lookup = resolveSourceLexicalPath(sourceNamespace, sourceStatementIndexFor(binding),
-                parseDslReferenceToken(receiver.name), { authoredRolePath: true });
-              if (lookup.kind !== "resolved") return null;
-              const resolved = member ? resolveSourceGeneratedPart(sourceNamespace, lookup.declaration, member.name) : lookup;
-              return resolved.kind === "resolved" && resolved.declaration.kind === "geometry"
-                ? reconciledContainers.elementIdByStatementIndex.get(resolved.declaration.statementIndex) ?? null
-                : null;
+              const resolved = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, sourceStatementIndexFor(binding),
+                parseDslReferenceToken(receiver.name), member?.name);
+              return resolved ? reconciledContainers.elementIdByStatementIndex.get(resolved.statementIndex) ?? null : null;
             }
           : undefined,
         additionalGeometryPropertyResolver: ({ node }) => {

@@ -44,7 +44,7 @@ import { prepareRecordScalarExpressionFromCatalog, type RecordScalarPropertyIssu
 import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
 import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput } from "./builtinGeometryArgumentResolution";
-import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
+import { resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import { isGeometryDeclarationCategory } from "../dsl/dslConstructions";
 
@@ -192,7 +192,7 @@ const diagnosticAt = (
 // occurrence receives its canonical resolution exactly once.
 const referencesIn = (ast: ScalarExpressionAst | null, source: string, outer: DslSpan): CandidateReference[] => {
   if (!ast) return [];
-  return collectScalarExpressionReferences(ast, { includeLocalBindings: true })
+  return collectScalarExpressionReferences(ast, { includeLocalBindings: true, authoredReceiversAreBoundSeparately: true })
     .filter((reference) => reference.localBindingName === undefined)
     .map((reference) => {
       // The shared collector's legacy collection-index span included the `@`
@@ -363,13 +363,15 @@ const attributeValueSpan = (statement: DslStatement, attrKey: string): DslSpan |
 export const compileNumericBindings = ({
   statements, elementIdByStatementIndex, elements, bindingAnalysis, spans,
   layouts, layoutIdsByStatementIndex, includeStatement, additionalGeometryPropertyResolver, additionalPropertyIssue,
-  resolveGeometryStageSelection, transformationRecipes, materializedNumericBindings, sourceNamespace, additionalGeometryResolver
+  resolveGeometryStageSelection, transformationRecipes, materializedNumericBindings, sourceNamespace, additionalGeometryResolver,
+  stagedRootScalarReferenceRoles
 }: {
   statements: readonly DslStatement[];
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
   elements: readonly CadElement[];
   bindingAnalysis: BindingAnalysis;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  stagedRootScalarReferenceRoles?: true;
   additionalGeometryResolver?: (input: Parameters<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>[0] & {
     statementIndex: number;
   }) => ReturnType<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>;
@@ -422,7 +424,7 @@ export const compileNumericBindings = ({
     const source = logicalText.slice(valueSpan.start, valueSpan.end);
     const scalarParseResult = localArgumentSources
       ? parseCallLocalArgumentExpression(source)
-      : parseScalarExpression(source, { start: 0, end: source.length });
+      : parseScalarExpression(source, { start: 0, end: source.length }, { rolePostfix: stagedRootScalarReferenceRoles });
     const refs = referencesIn(scalarParseResult.ast, source, valueSpan);
     candidates.push({
       key,
@@ -797,6 +799,13 @@ export const compileNumericBindings = ({
             currentElement: candidate.elementId ? byId.get(candidate.elementId) : undefined,
             nameContext,
             currentSourceOrder: candidate.statementIndex,
+            resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
+              ? (receiver, member) => {
+                  const declaration = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, candidate.statementIndex,
+                    parseDslReferenceToken(receiver.name), member?.name);
+                  return declaration ? elementIdByStatementIndex.get(declaration.statementIndex) ?? null : null;
+                }
+              : undefined,
             skipPropertySpanStarts: new Set([
               ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
               ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
@@ -807,6 +816,14 @@ export const compileNumericBindings = ({
             resolveStageSelection: resolveGeometryStageSelection
           }
         );
+        if (stagedRootScalarReferenceRoles && geometryPropertyResolution.issues.length) {
+          diagnostics.push(...geometryPropertyResolution.issues.map(issue => diagnosticAt(
+            spans, candidate.statement,
+            { start: candidate.valueSpan.start + issue.span.start, end: candidate.valueSpan.start + issue.span.end },
+            NUMERIC_BINDING_UNRESOLVED_CODE, issue.message, issue.presentation
+          )));
+          continue;
+        }
         const hasGeometryProperty = geometryPropertyResolution.geometryPropertyReferences.size > 0;
         // Preserve the established source-splice route for mixed scalar
         // expressions: adding a canonical iteration occurrence must not move

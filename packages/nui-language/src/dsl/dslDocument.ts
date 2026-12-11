@@ -5150,6 +5150,7 @@ export const compileDslDocument = (
         elements: compiled.elements,
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
         sourceNamespace: sourceLexicalNamespace,
+        stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalGeometryResolver: rootGeometryBuiltinResolver,
         spans,
         includeStatement,
