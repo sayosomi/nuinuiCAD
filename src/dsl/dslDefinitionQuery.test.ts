@@ -831,3 +831,36 @@ it("#2320 separates a Module member, its receiver, and its computed selector in 
     });
   }
 });
+
+
+it("#2320 gives writable member targets separate exact receiver and member definitions", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "instance M = Maker()", "group G {",
+    "  line Edge = segment(start: (0, 0), end: (18, 0))",
+    "  extract Cut(source: Edge, parts: [Part: start..end])", "}",
+    "extend M.Edge#end(to: (15, 0))", "reverse G::Cut.Part()"
+  ].join("\n");
+  const sourceRevision = 19;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `writable-definition-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const find = (at: number) => queryDslDefinition({ source: { normalizedSource: source, sourceRevision },
+    semantic: { sourceRevision, compiled }, position: at });
+  for (const [token, offset, name, authoredDeclaration] of [
+    ["M.Edge#end", 0, "M", "M = Maker"],
+    ["M.Edge#end", 2, "Edge", "Edge = segment"],
+    ["G::Cut.Part", 0, "G", "G {"],
+    ["G::Cut.Part", 3, "Cut", "Cut(source:"],
+    ["G::Cut.Part", 7, "Part", "Part: start"]
+  ] as const) {
+    const from = source.indexOf(token) + offset;
+    const declaration = source.indexOf(authoredDeclaration);
+    expect(find(from + (name.length > 1 ? 1 : 0))).toEqual({
+      referenceRange: { from, to: from + name.length },
+      declarationRange: { from: declaration, to: declaration + name.length }
+    });
+  }
+  expect(find(source.indexOf("M.Edge#end") + 8)).toBeNull();
+});

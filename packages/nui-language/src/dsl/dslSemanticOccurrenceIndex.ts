@@ -17,12 +17,14 @@ import {
   type ModuleSemanticTarget
 } from "./moduleSemanticEditor";
 import {
+  parseDslAuthoredTransformationTarget,
   parseDslReferenceToken,
   parseDslSourceReference,
   readDslReferencePathSegments
 } from "./dslReferenceTokens";
 import { parseGeometryArrayDeferredModuleExportId } from "./geometryArraySemanticAnalysis";
 import {
+  resolveSourceLexicalPath,
   resolveSourceLexicalPathSegments,
   resolveSourceLexicalDeclaration,
   type SourceLexicalDeclaration
@@ -479,7 +481,8 @@ const addQualifiedPathOccurrences = (
   add: AddOccurrence,
   statementIndex: number,
   nameSpan: { start: number; end: number },
-  finalTarget: DslSemanticIdentity | null
+  finalTarget: DslSemanticIdentity | null,
+  authoredRolePath?: true
 ) => {
   const physical = physicalRange(compiled, statementIndex, nameSpan);
   const namespace = compiled.sourceLexicalNamespace;
@@ -488,7 +491,7 @@ const addQualifiedPathOccurrences = (
   const pathText = source.slice(physical.from, physical.to);
   const path = parseDslReferenceToken(pathText);
   const lookupIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
-  const resolved = resolveSourceLexicalPathSegments(namespace, lookupIndex, path);
+  const resolved = resolveSourceLexicalPathSegments(namespace, lookupIndex, path, { authoredRolePath });
   if (resolved.segments.length !== path.segments.length) return;
   // A caller prefix can end immediately before another :: in the full
   // source. Read the exact proved slice so that separator is not consumed.
@@ -2096,6 +2099,46 @@ const addTransformationOccurrences = (compiled: CompiledDslDocument, add: AddOcc
         kind: "moduleSource",
         statementId: target.ownerId
       });
+      const authored = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles
+        ? parseDslAuthoredTransformationTarget(targetSyntax.source) : null;
+      if (authored) {
+        const relative = (span: { start: number; end: number }) =>
+          ({ start: targetSyntax.span.start + span.start, end: targetSyntax.span.start + span.end });
+        const selector = authored.postfix?.[0];
+        const namespace = compiled.sourceLexicalNamespace;
+        const lookup = selector?.kind === "member" && namespace
+          ? resolveSourceLexicalPath(namespace, statementIndex, authored.path, { authoredRolePath: true }) : null;
+        if (selector?.kind === "member" && lookup?.kind === "resolved" && lookup.declaration.kind === "moduleInstance") {
+          const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+          const instance = analysis?.instancesByStatementId.get(lookup.declaration.statementId);
+          const definition = instance?.callee
+            ? compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
+              ?? analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId)
+            : undefined;
+          const exported = definition?.exports.find((candidate) => candidate.kind === "geometry" && candidate.name === selector.name);
+          const path = readDslReferencePathSegments(targetSyntax.source, authored.pathRange.start, authored.pathRange.end);
+          const receiverSpan = path.kind === "valid" ? path.segments.at(-1) : undefined;
+          if (!instance || !exported || !receiverSpan) continue;
+          if (path.kind === "valid" && path.segments.length > 1) {
+            addQualifiedPathOccurrences(compiled, add, statementIndex, relative({
+              start: authored.pathRange.start, end: path.segments.at(-2)!.end
+            }), null, true);
+          }
+          addPhysicalOccurrence(add, compiled, statementIndex, relative(receiverSpan), {
+            kind: "module", target: { kind: "moduleInstance", statementId: instance.statementId }
+          }, "reference");
+          addPhysicalOccurrence(add, compiled, statementIndex, relative(selector.nameRange),
+            semanticIdentityForModuleTarget(compiled, { kind: "moduleSource",
+              statementId: exported.exportedStatementId, documentId: definition?.documentId }), "reference");
+        } else {
+          addQualifiedPathOccurrences(compiled, add, statementIndex, relative(authored.pathRange),
+            selector?.kind === "member" ? null : ownerIdentity, true);
+          if (selector?.kind === "member") addPhysicalOccurrence(add, compiled, statementIndex,
+            relative(selector.nameRange), ownerIdentity, "reference");
+        }
+        continue;
+      }
+
       const parsed = parseDslSourceReference(targetSyntax.source);
       if (parsed.kind === "valid") {
         const moduleInstanceLookup = parsed.reference.path.segments.length === 2 && compiled.sourceLexicalNamespace
