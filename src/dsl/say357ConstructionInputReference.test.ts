@@ -772,3 +772,44 @@ describe("#1648 deleted numeric construction-input member with a remaining opera
     }
   });
 });
+
+it("#2320 completes authored construction-input operands in their original lexical scope", () => {
+  const source = `nui 1
+point Origin = coordinate(x: 0, y: 0)
+group G {
+  point Holder = offset(from: Origin, dx: 5, dy: 0)
+}
+const Read: number = G::Holder#input#dx
+point ReadPoint = offset(from: G::Holder#input#from, dx: 2, dy: 0)
+for i in range(min: 0, max: 1, step: 1) {
+  point Mark = offset(from: Origin, dx: 10, dy: 1)
+}
+const Indexed: number = Mark[0]#input#dx`;
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 7 }, true);
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-input-completion:${index}`])) });
+  expect(errorCodes(compiled)).toEqual([]);
+  const query = (position: number) => queryDslCompletion({ source: { normalizedSource: source, sourceRevision: 7 }, position,
+    semantic: { sourceRevision: 7, compiled } });
+  const token = "G::Holder#input#dx";
+  const nameStart = source.indexOf(token) + "G::Holder#input#".length;
+  const numeric = query(nameStart + 1)!;
+  expect(numeric.replacementRange).toEqual({ from: nameStart, to: nameStart + 2 });
+  expect(numeric.candidates.map(candidate => candidate.label)).toEqual(["dx", "dy"]);
+  expect(applyCompletion(source, numeric, "dy")).toBe(source.replace(token, "G::Holder#input#dy"));
+  const declaration = source.indexOf("dx: 5");
+  expect(queryDslDefinition({ source: { normalizedSource: source, sourceRevision: 7 }, position: nameStart + 1,
+    semantic: { sourceRevision: 7, compiled } })).toEqual({
+    referenceRange: { from: nameStart, to: nameStart + 2 },
+    declarationRange: { from: declaration, to: declaration + 2 }
+  });
+  const generated = "Mark[0]#input#dx";
+  const indexed = query(source.indexOf(generated) + generated.length - 1)!;
+  expect(indexed.candidates.map(candidate => candidate.label)).toEqual(["dx", "dy"]);
+  expect(applyCompletion(source, indexed, "dy")).toBe(source.replace(generated, "Mark[0]#input#dy"));
+
+  const geometryToken = "G::Holder#input#from";
+  const geometry = query(source.indexOf(geometryToken) + geometryToken.length)!;
+  expect(geometry.candidates.map(candidate => candidate.label)).toEqual(["from"]);
+  expect(applyCompletion(source, geometry, "from")).toBe(source);
+});

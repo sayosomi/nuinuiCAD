@@ -545,12 +545,14 @@ const sourceGeometryCandidatesForDeclaration = (
 const sourceConstructionInputCandidates = (
   compiled: CompiledDslDocument,
   statementIndex: number,
-  token: string
+  token: string,
+  authoredRoles?: true
 ): DslCompletionCandidate[] => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || statementIndex < 0) return [];
-  const inputMatch = token.match(/^(.+)\.input(?:\.([A-Za-z_][A-Za-z0-9_]*)?)?$/);
-  const dotMatch = token.match(/^(.+)\.$/);
+  const delimiter = authoredRoles ? "#" : ".";
+  const inputMatch = token.match(authoredRoles ? /^(.+)#input(?:#([A-Za-z_][A-Za-z0-9_]*)?)?$/ : /^(.+)\.input(?:\.([A-Za-z_][A-Za-z0-9_]*)?)?$/);
+  const dotMatch = token.match(authoredRoles ? /^(.+)#$/ : /^(.+)\.$/);
   if (!inputMatch && !dotMatch) return [];
   const ownerToken = (inputMatch?.[1] ?? dotMatch?.[1])!;
   const member = inputMatch ? "input" : undefined;
@@ -558,7 +560,7 @@ const sourceConstructionInputCandidates = (
   const ownerPathText = ownerToken.replace(/\[[^\]]*\]$/, "");
   const indexedOwner = ownerToken !== ownerPathText;
   const ownerPath = parseDslReferenceToken(ownerPathText);
-  const lookup = resolveSourceLexicalPath(namespace, statementIndex, ownerPath);
+  const lookup = resolveSourceLexicalPath(namespace, statementIndex, ownerPath, { authoredRolePath: authoredRoles });
   const declarations = lookup.kind === "resolved" && lookup.declaration.kind === "geometry"
     ? [lookup.declaration]
       : ownerPath.segments.length === 1 && indexedOwner
@@ -573,6 +575,8 @@ const sourceConstructionInputCandidates = (
   if (indexedOwner && declarations.length !== 1) return [];
   const declaration = declarations.length === 1 ? declarations[0] : null;
   if (!declaration || declaration.statement.kind !== "element" || !isGeometryDeclarationCategory(declaration.statement.category)) return [];
+  if (authoredRoles && moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !==
+      moduleOwnerIndexOf(compiled.statements, statementIndex)) return [];
   if (indexedOwner && (
     !isMaterializedForGroupTemplate(compiled.statements, declaration.statementIndex) ||
     moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !== moduleOwnerIndexOf(compiled.statements, statementIndex)
@@ -628,17 +632,17 @@ const sourceConstructionInputCandidates = (
           kind: "geometry",
           label: "input",
           identity: `${declaration.statementId}:input`,
-          sourceText: `${ownerToken}.input`
+          sourceText: `${ownerToken}${delimiter}input`
         }]
       : [];
   }
-  if (!token.endsWith(".") && inputMatch?.[2] === undefined) {
+  if (!token.endsWith(delimiter) && inputMatch?.[2] === undefined) {
     return supported.length > 0
       ? [{
           kind: "geometry",
           label: "input",
           identity: `${declaration.statementId}:input`,
-          sourceText: `${ownerToken}.input`
+          sourceText: `${ownerToken}${delimiter}input`
         }]
       : [];
   }
@@ -648,7 +652,7 @@ const sourceConstructionInputCandidates = (
       kind: "geometry" as const,
       label: candidate.label,
       identity: candidate.identity,
-      sourceText: `${ownerToken}.input.${candidate.label}`
+      sourceText: `${ownerToken}${delimiter}input${delimiter}${candidate.label}`
     }));
 };
 
@@ -668,7 +672,7 @@ const sourceNumericConstructionInputCandidates = (
   if (context.optional) return memberPrefix.startsWith("input.") ? [] : null;
   const moduleOwner = moduleOwnerIndexOf(compiled.statements, statementIndex);
   const declaration = moduleOwner === null
-    ? createOrdinaryConstructionInputOwnerResolver(compiled.statements, namespace)(
+    ? createOrdinaryConstructionInputOwnerResolver(compiled.statements, namespace, context.authoredGeometrySelectors ? true : undefined)(
         context.elementToken, context.occurrenceIndex !== undefined, statementIndex
       )?.declaration
     : moduleNumericConstructionInputCompletionOwner(
@@ -1679,7 +1683,15 @@ const queryCandidates = (
       return sourceCollectionLengthCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType);
     }
     if (context.authoredGeometrySelectors) {
-      return sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType, context.authoredGeometrySelectors, context.authoredGeometryMember);
+      const prefix = input.lineText.slice(context.from, input.localPosition);
+      const selectors = context.authoredGeometrySelectors;
+      const hasInputNamespace = selectors.length === 1 && selectors[0] === "input";
+      const candidates = !context.authoredGeometryMember && (selectors.length === 0 || hasInputNamespace)
+        ? sourceNumericConstructionInputCandidates(compiled, statementIndex, context, hasInputNamespace ? `input.${prefix}` : prefix)
+        : null;
+      if (hasInputNamespace || context.occurrenceIndex !== undefined) return candidates ?? [];
+      return [...sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType,
+        selectors, context.authoredGeometryMember), ...(candidates ?? [])];
     }
     if (context.expectedGeometryEndpoint) {
       if (!context.expectedGeometryEndpointStageMembers) {
@@ -1761,8 +1773,9 @@ const queryCandidates = (
   if (context.kind === "parameter") {
     const referenceText = input.lineText.slice(context.from, input.localPosition).trimStart();
     if (compiled && exact) {
-      const inputCandidates = sourceConstructionInputCandidates(compiled, statementIndex, referenceText);
-      if (/^.+\.input(?:\.|$)/.test(referenceText)) return inputCandidates;
+      const authored = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+      const inputCandidates = sourceConstructionInputCandidates(compiled, statementIndex, referenceText, authored);
+      if ((authored ? /^.+#input(?:#|$)/ : /^.+\.input(?:\.|$)/).test(referenceText)) return inputCandidates;
       if (inputCandidates.length > 0) {
         return uniqueCandidates([
           ...statementElementReferenceCandidates(context, compiled, statementIndex),
