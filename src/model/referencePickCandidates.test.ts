@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { EvaluationResult } from "../types/geometry";
 import * as pointAnchors from "./pointAnchors";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
@@ -312,6 +315,48 @@ describe("referencePickCandidates", () => {
       .toContain("Local");
     expect(referenceBases(referencePickCandidates({ compiled, evaluation, target: rootTarget })))
       .not.toContain("Local");
+  });
+
+  it("spells only proven Module exports and generated parts as members", () => {
+    const source = [
+      "nui 1",
+      "group G {",
+      "  line Part = segment(start: (0, 0), end: (7, 0))",
+      "}",
+      "module Maker() {",
+      "  export line Part = segment(start: (0, 0), end: (11, 0))",
+      "  line Private = segment(start: (0, 0), end: (13, 0))",
+      "}",
+      "instance M = Maker()",
+      "line Edge = segment(start: (0, 0), end: (17, 0))",
+      "extract E(source: Edge, parts: [Part: start..end])",
+      "transformCopy C(startPoint: (2, 3), parts: [Part: Edge])",
+      "line Use = offset(sources: [M::Part], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a compiled document");
+    const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const target = targetAt(source, compiled, "sources: [M::Part]", "sources: [");
+    const selected = (at: typeof target | null) => referencePickCandidates({
+      compiled, evaluation, target: at, stagedAuthoredMembers: true
+    }).flatMap(candidate => candidate.options.flatMap(option => {
+      if (at && option.kind === "geometry") return [referencePickAuthoredText(option.reference, undefined, true)];
+      if (!at && option.kind === "numericProperty" && option.properties.includes("length")) {
+        return [referencePickAuthoredText(option.reference, "length", true)];
+      }
+      return [];
+    }));
+    const browse = selected(null);
+    const targetValues = selected(target);
+    expect(browse).toEqual(expect.arrayContaining([
+      "G::Part#length", "M.Part#length", "E.Part#length", "C.Part#length"
+    ]));
+    expect(targetValues).toEqual(expect.arrayContaining(["G::Part", "M.Part", "E.Part", "C.Part"]));
+    expect([...browse, ...targetValues].some(text => /Private|[MEC]::Part/.test(text))).toBe(false);
   });
 
   it("uses lexical declaration identity to distinguish shadowed candidate references", () => {

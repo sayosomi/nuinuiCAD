@@ -1,4 +1,4 @@
-import type { StatementInfo } from "@nuinuicad/nui-language";
+import type { DslReferencePath, StatementInfo } from "@nuinuicad/nui-language";
 import { formatDslReferencePath, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
@@ -10,6 +10,8 @@ import type { CadElement, ElementId, PointAnchor } from "../types/geometry";
 export type CanonicalGeometrySourceReference = {
   /** Canonical authored reference without a derived-point accessor. */
   base: string;
+  /** Receiver and member proven independently by the current Source resolver. */
+  authoredMember?: { receiver: string; name: string };
   /** Zero-based occurrence ordinal for an explicitly selected statement-for
    * drawable. This is evaluator-owned provenance, never parsed from a
    * generated runtime element id. */
@@ -18,9 +20,17 @@ export type CanonicalGeometrySourceReference = {
   pointKey?: string;
 };
 
+export const sourceReferenceBaseForProvenMember = (
+  receiver: DslReferencePath, name: string, stagedAuthoredMembers?: true
+): Pick<CanonicalGeometrySourceReference, "base" | "authoredMember"> => ({
+  base: formatDslReferencePath({ absolute: receiver.absolute, segments: [...receiver.segments, name] }),
+  ...(stagedAuthoredMembers ? { authoredMember: { receiver: formatDslReferencePath(receiver), name } } : {})
+});
+
 /** Provenance required at the semantic-reference boundary. Runtime element
  * type/name is deliberately not used to infer Module visibility. */
 export type ModuleSemanticCandidateContext = {
+  stagedAuthoredMembers?: true;
   moduleMaterialization?: ModuleMaterialization;
   moduleSemanticAnalysis?: ModuleSemanticAnalysis;
   /** Exact graph-owned definitions for imported Module origins. */
@@ -348,9 +358,8 @@ export const sourceReferenceForRuntimeElement = ({
       if (!instanceSegments) return null;
       const resolved = resolveSourceLexicalPath(namespace, 0, { absolute: false, segments: instanceSegments });
       if (resolved?.kind !== "resolved" || resolved.declaration.statementId !== instanceStatementId) return null;
-      const base = formatDslReferencePath({ segments: [...instanceSegments, exported.name], absolute: false });
       return {
-        base,
+        ...sourceReferenceBaseForProvenMember({ segments: instanceSegments, absolute: false }, exported.name, context.stagedAuthoredMembers),
         ...(occurrenceIndex === undefined ? {} : { occurrenceIndex }),
         ...(pointKey ? { pointKey } : {})
       };
@@ -360,11 +369,8 @@ export const sourceReferenceForRuntimeElement = ({
       ? rootInstanceReferenceAtTarget(origin.instancePath, targetPosition, context)
       : null;
     if (origin.instancePath.length === 1 && targetPosition && !rootPath) return null;
-    const base = formatDslReferencePath(rootPath
-      ? { segments: [...rootPath.segments, exported.name], absolute: rootPath.absolute }
-      : { segments: [instanceName, exported.name], absolute: false });
     return {
-      base,
+      ...sourceReferenceBaseForProvenMember(rootPath ?? { segments: [instanceName], absolute: false }, exported.name, context.stagedAuthoredMembers),
       ...(occurrenceIndex === undefined ? {} : { occurrenceIndex }),
       ...(pointKey ? { pointKey } : {})
     };

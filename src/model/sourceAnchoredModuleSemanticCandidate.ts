@@ -5,6 +5,7 @@ import type { ElementId } from "../types/geometry";
 import {
   isSemanticGeometryCandidateAllowed,
   sourceReferenceForRuntimeElement,
+  sourceReferenceBaseForProvenMember,
   type CanonicalGeometrySourceReference,
   type ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
@@ -183,6 +184,6 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
   const path = instanceId && lexicalDeclarationPath(namespace, target.statementIndex, instanceId);
   return path && exported ? {
     ...reference,
-    base: formatDslReferencePath({ absolute: path.absolute, segments: [...path.segments, exported.name] })
+    ...sourceReferenceBaseForProvenMember(path, exported.name, context.stagedAuthoredMembers)
   } : null;
 };

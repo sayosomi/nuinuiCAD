@@ -238,7 +238,8 @@ export const referencePickAuthoredText = (
   if (!stagedAuthoredGeometry) {
     return referencePickSourceForReference(reference) + (property === undefined ? "" : `.${property}`);
   }
-  const body = `${reference.base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}`;
+  const base = reference.authoredMember ? `${reference.authoredMember.receiver}.${reference.authoredMember.name}` : reference.base;
+  const body = `${base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}`;
   if (reference.pointKey !== undefined) {
     const endpoint = reference.pointKey === "start" || reference.pointKey === "end";
     return endpoint ? `${body}#${reference.pointKey}` : referencePickSourceForReference(reference);

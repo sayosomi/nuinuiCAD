@@ -25,6 +25,8 @@ import {
 } from "@nuinuicad/nui-language";
 import {
   resolveSourceLexicalPath,
+  resolveSourceGeneratedPart,
+  type DslReferencePath,
   type SourceLexicalNamespaceIndex
 } from "@nuinuicad/nui-language";
 import type { MaterializedExecutionStatement } from "@nuinuicad/nui-language";
@@ -48,7 +50,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { sourceReferenceBaseForProvenMember, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -176,6 +178,7 @@ type ReferencePickExecutionEntry = Pick<
 >;
 
 type CandidateContext = {
+  stagedAuthoredMembers?: true;
   target: DslReferencePickTarget | null;
   compiled: CompiledDslDocument;
   namespace: SourceLexicalNamespaceIndex;
@@ -319,6 +322,22 @@ const ordinarySourceReference = (
   const declaration = declarationByStatementId(context.namespace, entry.sourceStatementId);
   if (!declaration || declaration.kind !== "geometry") return null;
 
+  const useIndex = context.target?.sourceAnchor.statementIndex ?? 0;
+  const referenceForResolvedPath = (path: DslReferencePath): CanonicalGeometrySourceReference => {
+    const part = declaration.statement.kind === "element" ? declaration.statement.extractPart : undefined;
+    if (context.stagedAuthoredMembers && part && path.segments.length > 1) {
+      const receiver = { absolute: path.absolute, segments: path.segments.slice(0, -1) };
+      const head = resolveSourceLexicalPath(context.namespace, useIndex, receiver);
+      if (head.kind === "resolved" && head.declaration.statementIndex === part.declarationIndex) {
+        const found = resolveSourceGeneratedPart(context.namespace, head.declaration, declaration.name);
+        if (found.kind === "resolved" && found.declaration.statementId === declaration.statementId) {
+          return sourceReferenceBaseForProvenMember(receiver, declaration.name, true);
+        }
+      }
+    }
+    return { base: formatDslReferencePath(path) };
+  };
+
   const candidates = [
     [declaration.name],
     elementQualifiedNameParts(element, context.pathElements ?? [...context.elements])
@@ -346,7 +365,7 @@ const ordinarySourceReference = (
       resolution.kind === "resolved" &&
       resolution.declaration.statementId === declaration.statementId
     ) {
-      return { base: formatDslReferencePath({ absolute: false, segments }) };
+      return referenceForResolvedPath({ absolute: false, segments });
     }
   }
   // Browse keeps its root-context spelling. For a specific Source target,
@@ -355,7 +374,7 @@ const ordinarySourceReference = (
   const absolutePath = { absolute: true, segments: lexicalPath };
   const resolved = resolveSourceLexicalPath(context.namespace, context.target.sourceAnchor.statementIndex, absolutePath);
   return resolved.kind === "resolved" && resolved.declaration.statementId === declaration.statementId
-    ? { base: formatDslReferencePath(absolutePath) }
+    ? referenceForResolvedPath(absolutePath)
     : null;
 };
 
@@ -818,13 +837,15 @@ export const referencePickCandidates = ({
   compiled,
   evaluation,
   target,
-  includeHidden = false
+  includeHidden = false,
+  stagedAuthoredMembers
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   target: DslReferencePickTarget | null;
   /** Semantic consumers may reference hidden geometry; visual pickers retain the default filter. */
   includeHidden?: boolean;
+  stagedAuthoredMembers?: true;
 }): ReferencePickCandidate[] => {
   const document = compiled.document;
   const namespace = compiled.sourceLexicalNamespace;
@@ -849,6 +870,7 @@ export const referencePickCandidates = ({
   const isVisible = candidateVisibility(elements, evaluation, includeHidden);
   const moduleSemanticContext: ModuleSemanticCandidateContext | null = materialization
     ? {
+        stagedAuthoredMembers,
         moduleMaterialization: materialization,
         moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
         moduleRuntimeContext: compiled.moduleRuntimeContext,
@@ -857,6 +879,7 @@ export const referencePickCandidates = ({
       }
     : null;
   const context: CandidateContext = {
+    stagedAuthoredMembers,
     target,
     compiled,
     namespace,
