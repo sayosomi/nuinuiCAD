@@ -27,7 +27,7 @@ import {
   type NameIndex,
 } from "./dslReferences";
 import type { RuntimeGeometryInputTarget } from "./moduleGeometryRuntimeLowering";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { unquoteDslString } from "./dslTokens";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
@@ -330,7 +330,8 @@ export const applyArgs = (
       }
       return referenceAnchor(source.trim());
     }
-    const resolved = resolveAnchor(source, resolvers.index, resolvers.line, diagnostics, numeric, next, actualSpan);
+    const resolved = resolveAnchor(source, resolvers.index, resolvers.line, diagnostics, numeric, next, actualSpan,
+      resolvers.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(source) : null);
     if (isDeferredGeometryInputTarget(resolved)) {
       resolvers.recordGeometryInputTarget?.(next.id, parameterKey ?? "", resolved);
       return referenceAnchor(source.trim());
@@ -702,14 +703,14 @@ export const applyArgs = (
           );
           if (lowered) {
             if (rejectImmutableMutationTarget(lowered, parameterKey, scanned.valueSpan)) {
-              next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan));
+              next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan, resolvers.stagedRootScalarReferenceRoles));
               break;
             }
             if (lineConsumerPolicy(parameterKey) === "readOnly") {
               resolvers.recordGeometryInputTarget?.(next.id, parameterKey, lowered);
             }
           }
-          next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan));
+          next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan, resolvers.stagedRootScalarReferenceRoles));
         }
         break;
       case "lineReference":

@@ -315,7 +315,7 @@ export const readDslReferenceRolePostfix = (
 };
 
 /** Parses one complete `qualifiedName[.property]` source token. */
-export const parseDslSourceReference = (source: string): DslSourceReferenceParseResult => {
+const parseCompleteSourceReference = (source: string, rolePostfix = false): DslSourceReferenceParseResult => {
   let start = 0;
   while (start < source.length && /\s/.test(source[start])) start += 1;
   let end = source.length;
@@ -324,12 +324,26 @@ export const parseDslSourceReference = (source: string): DslSourceReferenceParse
   if (source[start] === "@") {
     return sourceReferenceError("missing-sigil", { start, end: Math.min(start + 1, end) }, "通常参照に「@」は使えません。");
   }
-  const parsed = parseDslSourceReferenceAt(source, start, end);
+  const parsed = parseDslSourceReferenceAt(source, start, end, { rolePostfix });
   if (parsed.kind === "valid" && parsed.end === end) {
     return { kind: "valid", reference: parsed.reference };
   }
   if (parsed.kind === "invalid") return parsed.error;
   return sourceReferenceError("trailing-junk", { start: parsed.end, end }, "参照の末尾に余分な文字があります。");
+};
+
+export const parseDslSourceReference = (source: string): DslSourceReferenceParseResult => parseCompleteSourceReference(source);
+
+/** Project a path's authored endpoint selector to the existing point-operand
+ * carrier, keeping the lexical path and physical selector ranges separate. */
+export const parseDslAuthoredEndpointReference = (source: string): DslSourceReference | null => {
+  const parsed = parseCompleteSourceReference(source, true);
+  if (parsed.kind !== "valid") return null;
+  const postfix = parsed.reference.postfix;
+  const endpoint = postfix?.[0];
+  if (postfix?.length !== 1 || endpoint?.kind !== "geometry" || endpoint.optional ||
+      (endpoint.name !== "start" && endpoint.name !== "end")) return null;
+  return { ...parsed.reference, property: endpoint.name, propertyRange: endpoint.nameRange };
 };
 
 /** Reads a source reference at an absolute source position, stopping at the

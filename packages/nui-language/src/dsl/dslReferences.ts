@@ -1,4 +1,4 @@
-import { derivedAnchor, isKnownDerivedPointKey, referenceAnchor } from "../model/pointAnchors";
+import { derivedAnchor, isKnownDerivedPointKey, isLineLikeElement, referenceAnchor } from "../model/pointAnchors";
 import { createElementNameContext, resolveElementNamePath, type ElementNameContext } from "../model/elementNames";
 import type {
   CadElement,
@@ -11,6 +11,7 @@ import type { GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
 import {
   formatDslSourceReference,
+  parseDslAuthoredEndpointReference,
   parseDslSourceReference,
   readDslReferencePath,
   type DslSourceReference
@@ -371,6 +372,21 @@ const coordinateAnchor = (value: string, numeric: (source: string) => NumericVal
   return x && y ? { mode: "coordinate", x: numeric(source.slice(x.start, x.end)), y: numeric(source.slice(y.start, y.end)) } : null;
 };
 
+const checkAuthoredEndpointOwner = (
+  reference: DslSourceReference,
+  index: NameIndex,
+  elementId: ElementId,
+  line: number,
+  diagnostics: DslDiagnostic[],
+  sourceSpan?: DslSpan
+): boolean => {
+  const element = index.elementsById.get(elementId);
+  if (!element || isLineLikeElement(element)) return true;
+  diagnostics.push(invalidReferenceDiagnostic(line, reference.source,
+    "始点・終点を参照できるのは line または path です。", sourceSpan, reference.propertyRange ?? reference.pathRange));
+  return false;
+};
+
 export const resolveAnchor = (
   value: string,
   index: NameIndex,
@@ -378,7 +394,8 @@ export const resolveAnchor = (
   diagnostics: DslDiagnostic[],
   numeric: (source: string) => NumericValue,
   currentElement?: CadElement,
-  sourceSpan?: DslSpan
+  sourceSpan?: DslSpan,
+  authoredEndpoint?: DslSourceReference | null
 ): PointAnchor => {
   const coordinate = coordinateAnchor(value, numeric);
   if (coordinate) return coordinate;
@@ -393,12 +410,12 @@ export const resolveAnchor = (
     // The geometry semantic pass owns the checked anonymous point value.
     if (expression?.kind === "pointOffset") return referenceAnchor(value.trim());
   }
-  const existing = operatorIdAnchor(value);
+  const existing = authoredEndpoint ? null : operatorIdAnchor(value);
   if (existing) {
     const id = exactGeometryId(value, existing.id, index, line, diagnostics, sourceSpan);
     return existing.key ? derivedAnchor(id, existing.key) : referenceAnchor(id);
   }
-  const reference = sourceReference(value, line, diagnostics, sourceSpan);
+  const reference = authoredEndpoint ?? sourceReference(value, line, diagnostics, sourceSpan);
   if (!reference) return referenceAnchor(value.trim());
   const sourceResolution = index.sourceLexicalResolution && currentElement
     ? (() => {
@@ -451,6 +468,9 @@ export const resolveAnchor = (
     property: null
   });
   const elementId = resolveId(pathToken, index, line, diagnostics, currentElement, sourceSpan);
+  if (authoredEndpoint && !checkAuthoredEndpointOwner(authoredEndpoint, index, elementId, line, diagnostics, sourceSpan)) {
+    return referenceAnchor(value.trim());
+  }
   return reference.property
     ? derivedAnchor(elementId, reference.property)
     : referenceAnchor(elementId);
@@ -462,13 +482,15 @@ export const resolveEndpoint = (
   line: number,
   diagnostics: DslDiagnostic[],
   currentElement?: CadElement,
-  sourceSpan?: DslSpan
+  sourceSpan?: DslSpan,
+  stagedAuthoredEndpoint?: true
 ): LineEndpointReference => {
-  const existing = operatorIdAnchor(value);
+  const authoredEndpoint = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(value) : null;
+  const existing = authoredEndpoint ? null : operatorIdAnchor(value);
   if (existing && (existing.key === null || existing.key === "start" || existing.key === "end")) {
     return { lineId: exactGeometryId(value, existing.id, index, line, diagnostics, sourceSpan), endpointKey: existing.key ?? "start" };
   }
-  const reference = sourceReference(value, line, diagnostics, sourceSpan);
+  const reference = authoredEndpoint ?? sourceReference(value, line, diagnostics, sourceSpan);
   if (!reference) return { lineId: value.trim(), endpointKey: "start" };
   const lineName = formatDslSourceReference({
     path: reference.path,
@@ -476,8 +498,9 @@ export const resolveEndpoint = (
     property: null
   });
   const endpointKey = reference.property === "end" ? "end" : "start";
-  return {
-    lineId: resolveId(lineName, index, line, diagnostics, currentElement, sourceSpan),
-    endpointKey
-  };
+  const lineId = resolveId(lineName, index, line, diagnostics, currentElement, sourceSpan);
+  if (authoredEndpoint && !checkAuthoredEndpointOwner(authoredEndpoint, index, lineId, line, diagnostics, sourceSpan)) {
+    return { lineId: value.trim(), endpointKey };
+  }
+  return { lineId, endpointKey };
 };

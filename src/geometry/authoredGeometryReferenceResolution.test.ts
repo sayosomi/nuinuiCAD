@@ -673,7 +673,7 @@ const compileAuthoredInputs = (suffix: string) => {
     "nui 1",
     "point Seed = coordinate(x: 5, y: 0)",
     "line Guide = segment(start: (0, 0), end: (100, 0))",
-    "point Ratio = onLine(from: Guide.end, ratio: 0.5)",
+    "point Ratio = onLine(from: Guide#end, ratio: 0.5)",
     suffix
   ].join("\n");
   const preparsed = parseDsl(text);
@@ -852,4 +852,48 @@ it.each([false, "scalar", "drawable"] as const)("#2320 uses the declared collect
     if (site === "drawable") expect(result.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 19, y: 0 });
     else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 19 } });
   }
+});
+
+it.each([false, true])("#2320 materializes authored path endpoints as ordinary point operands (Module=%s)", inModule => {
+  const body = [
+    "line Edge = segment(start: (3, 5), end: (11, 7))",
+    "line Join = segment(start: Edge#end, end: Edge#start)"
+  ];
+  const text = [
+    "nui 1",
+    ...(inModule ? ["module Test() {", ...body.map(line => `  ${line}`), "}", "instance Use = Test()"] : body)
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  const compiled = compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-operand-${i}`]))
+  });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const elements = compiled.document.elements;
+  const join = elements.find(element => element.name === "Join");
+  expect(join).toBeDefined();
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(join!.id)).toMatchObject({ kind: "line", start: { x: 11, y: 7 }, end: { x: 3, y: 5 } });
+  }
+});
+
+it.each([false, true])("#2320 does not accept an endpoint operand on a point (Module=%s)", inModule => {
+  const body = [
+    "point Edge = coordinate(x: 3, y: 5)",
+    "line Join = segment(start: Edge#end, end: (11, 7))"
+  ];
+  const text = [
+    "nui 1",
+    ...(inModule ? ["module Test() {", ...body.map(line => `  ${line}`), "}", "instance Use = Test()"] : body)
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  const compiled = compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-operand-negative-${i}`]))
+  });
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });

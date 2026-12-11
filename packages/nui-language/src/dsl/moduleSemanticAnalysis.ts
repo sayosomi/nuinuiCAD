@@ -36,7 +36,7 @@ import {
 } from "./moduleScalarExpression";
 import { moduleCallEdges, moduleRecursionCycles } from "./moduleCallGraph";
 import { analyzeModuleBody } from "./moduleBodySemantic";
-import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslReferenceToken, parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "../scalars/expressionAst";
@@ -2700,7 +2700,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ));
       return semantic(null, "invalid");
     }
-    const parsedReference = parseDslSourceReference(trimmed);
+    const authoredEndpoint = input.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(trimmed) : null;
+    const parsedReference = authoredEndpoint ? { kind: "valid" as const, reference: authoredEndpoint } : parseDslSourceReference(trimmed);
     if (parsedReference.kind !== "valid") {
       const relativeSpan = parsedReference.range;
       const invalidSpan = {
@@ -2734,7 +2735,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           end: semanticSpan.start + reference.propertyRange.end
         }
       : inputMemberSpan;
-    const record = recordSourceLookup(lookupIndex, ownerIndex, base, baseSpan);
+    const record = authoredEndpoint ? { kind: "notRecord" as const } : recordSourceLookup(lookupIndex, ownerIndex, base, baseSpan);
     if (record.kind === "record") {
       const member = recordMemberFor(record, reference.property ?? "");
       const memberRequiredValueType = member ? dslRequiredValueTypeOf(member.valueType) : null;
@@ -2793,7 +2794,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // path already proven to name ordinary source geometry.
     const rootedGeometry = absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
       ? absoluteLookup : null;
-    const qualified = rootedGeometry ? null : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start);
+    const qualified = rootedGeometry || authoredEndpoint ? null : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start);
     if (qualified?.kind === "deferred") {
       if (inputMembers[0] === "input") {
         addLocal(statementIndex, issue(
