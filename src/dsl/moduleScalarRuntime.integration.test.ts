@@ -2575,8 +2575,8 @@ describe("module scalar runtime integration", () => {
       "  const label: string = copy.metadata.label",
       "}",
       "instance Source = Provider()",
-      "instance Use = Consumer(input: Source::output)"
-    ].join("\n"), "record-module-nested");
+      "instance Use = Consumer(input: Source.output)"
+    ].join("\n"), "record-module-nested", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -3650,7 +3650,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("keeps optional record slots absent and lowers nested/exported record fields to scalars", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "record Pair(x: number)",
       "module Source() {",
@@ -3666,16 +3666,19 @@ describe("module scalar runtime integration", () => {
       "}",
       "module Parent(input: Pair) {",
       "  instance child = Inner(input: input)",
-      "  const x: number = child::output.x",
+      "  const x: number = child.output.x",
       "  point NestedResult = coordinate(x: x, y: 0)",
       "}",
       "instance SourceInstance = Source()",
       "instance Absent = Consumer()",
       "instance Present = Consumer(settings: Pair(x: 8))",
-      "instance Nested = Parent(input: SourceInstance::output)",
-      "const exported: number = SourceInstance::output.x",
+      "instance Nested = Parent(input: SourceInstance.output)",
+      "const exported: number = SourceInstance.output.x",
       "point RootResult = coordinate(x: exported, y: 0)"
-    ].join("\n"));
+    ].join("\n");
+    const compiled = compileWithIds(source, "task6", true);
+    const old = compileWithIds(source.replace("input: SourceInstance.output", "input: SourceInstance::output"), "record-export-legacy", true);
+    expect(old.document).toBeNull();
     expectValid(compiled);
 
     const settingsFields = compiled.bindingAnalysis!.catalog.bindings.filter((binding) =>

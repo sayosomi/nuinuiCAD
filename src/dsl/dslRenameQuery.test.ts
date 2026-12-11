@@ -22,17 +22,18 @@ import {
 import type { DependencySavedSourceSnapshot } from "@nuinuicad/nui-language/workspace";
 import { moduleSemanticStableFingerprint, validateRenameReferenceStability } from "@nuinuicad/nui-language/document";
 
-const compile = (source: string, sourceRevision = 7): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compile = (source: string, sourceRevision = 7, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `rename-test:${index}`]))
   });
 };
 
-const snapshot = (source: string, sourceRevision = 7): DslRenameSnapshot => ({
+const snapshot = (source: string, sourceRevision = 7, authored?: true): DslRenameSnapshot => ({
   source: { normalizedSource: source, sourceRevision },
-  semantic: { sourceRevision, compiled: compile(source, sourceRevision) }
+  semantic: { sourceRevision, compiled: compile(source, sourceRevision, authored) }
 });
 
 const at = (source: string, token: string, offset = 0) => source.indexOf(token) + offset;
@@ -1524,9 +1525,9 @@ describe("host-neutral DSL rename query", () => {
       "  export const output: Pair = copy",
       "}",
       "instance Use = Inner(input)",
-      "const exported: number = Use::output.x"
+      "const exported: number = Use.output.x"
     ].join("\n");
-    const current = snapshot(source);
+    const current = snapshot(source, 7, true);
 
     const typePlan = planDslRenameEdits(current, at(source, "record Pair") + "record ".length, "Duo");
     expect(typePlan).not.toBeNull();
@@ -1545,6 +1546,9 @@ describe("host-neutral DSL rename query", () => {
     expect(fieldPlan).not.toBeNull();
     expect(fieldPlan?.edits.every((edit) => source.slice(edit.from, edit.to) === "x")).toBe(true);
     expect(fieldPlan?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["x", "x", "x", "x"]);
+    const afterField = applyEdits(source, fieldPlan!.edits);
+    expect(afterField).toContain("Use.output.amount");
+    expect(compile(afterField, 8, true).diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
 
     const parameterOffset = source.indexOf("input", source.indexOf("module Inner"));
     const parameterPlan = planDslRenameEdits(current, parameterOffset + 1, "source");

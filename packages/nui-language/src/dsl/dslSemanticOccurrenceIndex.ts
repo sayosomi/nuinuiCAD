@@ -799,10 +799,12 @@ const addModuleRecordTarget = (
     kind: "module",
     target: { kind: "moduleInstance", statementId: target.instanceStatementId }
   }, "reference");
-  addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan, {
-    kind: "module",
-    target: { kind: "moduleSource", statementId: target.exportedStatementId }
-  }, "reference");
+  const localRecord = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles &&
+    (!target.exportedIdentity || target.exportedIdentity.documentId === compiled.moduleRuntimeContext?.rootDocumentId) &&
+    compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.has(target.exportedStatementId);
+  addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan, localRecord
+    ? recordValueIdentityOccurrence(target.exportedStatementId)
+    : { kind: "module", target: { kind: "moduleSource", statementId: target.exportedStatementId } }, "reference");
 };
 
 type QualifiedModuleRecordExportOccurrence = {
@@ -1484,7 +1486,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     const physical = physicalRange(compiled, statementIndex, reference.nameSpan);
     if (!physical) return;
     const source = compiled.spans.sourceMap.source;
-    const firstDot = source.indexOf(".", physical.from);
+    const record = reference.target.record;
+    const exportMember = record.kind === "deferredModuleRecordExport"
+      ? physicalRange(compiled, statementIndex, record.memberSpan) : null;
+    if (record.kind === "deferredModuleRecordExport" && (!exportMember || exportMember.to >= physical.to)) return;
+    const firstDot = source.indexOf(".", exportMember?.to ?? physical.from);
     if (firstDot < physical.from || firstDot >= physical.to) return;
     const baseRange = { start: physical.from, end: firstDot };
     addModuleRecordTarget(compiled, add, statementIndex, reference.target.record, baseRange);

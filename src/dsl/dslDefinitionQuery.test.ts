@@ -7,10 +7,11 @@ import {
   type DslDefinitionQueryResult
 } from "@nuinuicad/nui-language";
 
-const compileWithIds = (source: string, sourceRevision = 7): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = 7, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `definition-test:${index}`]))
   });
 };
@@ -19,9 +20,10 @@ const exactQuery = (
   source: string,
   token: string,
   sourceRevision = 7,
-  offset = token.length
+  offset = token.length,
+  authored?: true
 ): DslDefinitionQueryResult | null => {
-  const compiled = compileWithIds(source, sourceRevision);
+  const compiled = compileWithIds(source, sourceRevision, authored);
   const position = source.indexOf(token) + offset;
   return queryDslDefinition({
     source: { normalizedSource: source, sourceRevision },
@@ -468,9 +470,9 @@ describe("queryDslDefinition", () => {
       "  export const output: Pair = copy",
       "}",
       "instance Use = Inner(input: input)",
-      "const exported: number = Use::output.x"
+      "const exported: number = Use.output.x"
     ].join("\n");
-    const query = (needle: string, offset = needle.length) => exactQuery(source, needle, 7, offset);
+    const query = (needle: string, offset = needle.length) => exactQuery(source, needle, 7, offset, true);
 
     const type = query("Pair(x: 1", "Pair".length);
     expect(type && sourceSlice(source, type.declarationRange)).toBe("Pair");
@@ -485,9 +487,14 @@ describe("queryDslDefinition", () => {
     expect(parameter && sourceSlice(source, parameter.declarationRange)).toBe("input");
     expect(parameter?.declarationRange.from).toBe(source.indexOf("input: Pair", source.indexOf("module Inner")));
 
-    const qualifiedField = query("const exported: number = Use::output.x");
+    const qualifiedField = query("const exported: number = Use.output.x");
     expect(qualifiedField && sourceSlice(source, qualifiedField.declarationRange)).toBe("x");
     expect(qualifiedField?.declarationRange.from).toBe(source.indexOf("x: number"));
+    expect(qualifiedField && sourceSlice(source, qualifiedField.referenceRange)).toBe("x");
+    const instance = query("Use.output.x", "Use".length - 1);
+    const member = query("Use.output.x", "Use.output".length - 1);
+    expect(instance?.declarationRange.from).toBe(source.indexOf("instance Use") + "instance ".length);
+    expect(member?.declarationRange.from).toBe(source.indexOf("const output") + "const ".length);
   });
 
   it("resolves optional record receivers and members through their existing identities", () => {

@@ -6088,13 +6088,25 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         resolution: "resolved"
       };
     }
-    const parsed = parseDslSourceReference(trimmed);
+    const authored = input.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(trimmed) : null;
+    const member = authored?.postfix?.[0];
+    const authoredMember = authored && authored.postfix?.length === 1 && member?.kind === "member" ? member : null;
+    const parsed = authoredMember && authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(trimmed);
     if (parsed.kind === "valid" && parsed.reference.property === null) {
       const baseSpan = {
         start: span.start + parsed.reference.pathRange.start,
         end: span.start + parsed.reference.pathRange.end
       };
-      const resolved = recordSourceLookup(statementIndex, ownerIndex, parsed.reference.pathText, baseSpan);
+      const qualified = authoredMember ? resolveAuthoredInstanceExport(statementIndex, ownerIndex,
+        { name: parsed.reference.pathText, nameSpan: baseSpan },
+        { name: authoredMember.name, nameRange: { start: span.start + authoredMember.nameRange.start, end: span.start + authoredMember.nameRange.end } }) : null;
+      if (authoredMember && !qualified) return invalid("invalid", "Record の公開メンバーを解決できません。");
+      const base = authoredMember ? `${parsed.reference.pathText}.${authoredMember.name}` : parsed.reference.pathText;
+      const resolved = recordSourceLookup(statementIndex, ownerIndex, base, baseSpan, qualified ?? undefined);
+      if (input.stagedRootScalarReferenceRoles && !authoredMember &&
+          resolved.kind === "record" && resolved.target.kind === "deferredModuleRecordExport") {
+        return invalid("invalid", "Module instance の公開 Record には . を使用してください。");
+      }
       if (resolved.kind === "record") {
         if (resolved.typeIdentity !== expectedTypeIdentity) {
           return invalid(
@@ -6106,6 +6118,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               : [],
             { key: "diagnostic.module-record-invalid-reference", parameters: { name: parsed.reference.pathText } }
             );
+        }
+        if (authoredMember && !allowOptionalReference && isDslOptionalValueType(resolved.valueType)) {
+          return invalid("invalid", "optional Record は明示的に解決してから参照してください。");
         }
         const resolvedRecordParameter = resolved.target.kind === "recordParameter" ? resolved.target : null;
         if (
