@@ -8844,6 +8844,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const geometryValues = [...geometryValuesByStatementIndex.values(), ...inlinePointOffsetValues.values()].sort((left, right) => left.statementIndex - right.statementIndex);
   const geometryValuesByStatementId = new Map(geometryValues.map((value) => [value.statementId, value] as const));
   const result: ModuleSemanticAnalysis = {
+    ...(input.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true } : {}),
     ...(input.documentId ? { documentId: input.documentId } : {}),
     ...(input.source ? { source: input.source } : {}),
     definitions: semanticDefinitions,

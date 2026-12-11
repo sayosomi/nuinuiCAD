@@ -1205,6 +1205,7 @@ export type ModuleCallEdge = {
 };
 
 export type ModuleSemanticAnalysis = {
+  stagedRootScalarReferenceRoles?: true;
   documentId?: DocumentId;
   source?: DocumentSourceIdentity;
   definitions: readonly ModuleDefinitionSemantic[];

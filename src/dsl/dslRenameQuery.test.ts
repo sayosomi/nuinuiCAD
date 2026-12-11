@@ -1938,3 +1938,34 @@ describe("#1678 same-call references follow declaration-wide Rename", () => {
     expect(compile(after).diagnostics).toEqual([]);
   });
 });
+
+it("#2320 renames an authored public geometry member without touching same-named lexical geometry", () => {
+  const source = [
+    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
+    "line Q = segment(start: (0, 0), end: M.Edge#end)"
+  ].join("\n");
+  const sourceRevision = 7;
+  const compileAuthored = (text: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource: text, sourceRevision });
+    return compileDslDocument(text, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-rename-${index}`])) });
+  };
+  const compiled = compileAuthored(source);
+  expect(compiled.diagnostics).toEqual([]);
+  const caret = at(source, "M.Edge#length", 4);
+  const before = { source: { normalizedSource: source, sourceRevision }, semantic: { sourceRevision, compiled } };
+  expect(planDslRenameEditsResult(before, caret, "Edge")).toMatchObject({ status: "ok", plan: { edits: [] } });
+  expect(planDslRenameEditsResult({ ...before, source: { ...before.source, sourceRevision: sourceRevision + 1 } },
+    caret, "Boundary").status).toBe("rejected");
+  const plan = planDslRenameEditsResult(before, caret, "Boundary");
+  expect(plan.status).toBe("ok");
+  if (plan.status !== "ok") throw new Error("Expected a complete authored rename plan");
+  expect(plan.plan.edits).toHaveLength(3);
+  const next = applyEdits(source, plan.plan.edits);
+  expect(next).toBe(source.replace("export line Edge", "export line Boundary").replaceAll("M.Edge#", "M.Boundary#"));
+  const after = compileAuthored(next);
+  expect(after.diagnostics).toEqual([]);
+  expect(moduleSemanticStableFingerprint(after)).toBe(moduleSemanticStableFingerprint(compiled));
+});

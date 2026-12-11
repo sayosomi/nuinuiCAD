@@ -11,7 +11,8 @@ import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
 export const compileSourceSemanticRenameCandidate = (source: string, before: CompiledDslDocument): CompiledDslDocument | null => {
   const ids = before.statementMap?.statementIdByStatementIndex;
   const context = before.moduleRuntimeContext;
-  if (!context) return compileDslDocument(source, { assignedStatementIds: ids });
+  const stagedRootScalarReferenceRoles = (before.moduleSemanticAnalysis ?? before.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  if (!context) return compileDslDocument(source, { assignedStatementIds: ids, stagedRootScalarReferenceRoles });
   const graph = context.graph;
   const root = graph.nodes.get(graph.rootDocumentId);
   const revision = before.spans.sourceMap.sourceRevision;
@@ -19,7 +20,10 @@ export const compileSourceSemanticRenameCandidate = (source: string, before: Com
       root.artifact.source.normalizedSource !== before.spans.sourceMap.source ||
       root.artifact.source.sourceRevision !== revision || !Number.isSafeInteger(revision + 1)) return null;
   const snapshot = { ...graph.rootSource, normalizedSource: source, sourceRevision: revision + 1 };
-  const artifact = analyzeMultiDocumentSource(snapshot, { statementIdByStatementIndex: ids, declarationContributors: [moduleDeclarationContributor] });
+  const artifact = analyzeMultiDocumentSource(snapshot, {
+    statementIdByStatementIndex: ids, declarationContributors: [moduleDeclarationContributor],
+    stagedAuthoredEndpoint: stagedRootScalarReferenceRoles
+  });
   if (!artifact.syntaxValid || artifact.parsed.statements.length !== before.statements.length ||
       artifact.statementIdByStatementIndex.size !== ids.size ||
       [...ids].some(([index, identity]) => artifact.statementIdByStatementIndex.get(index) !== identity) ||
@@ -47,9 +51,9 @@ export const compileSourceSemanticRenameCandidate = (source: string, before: Com
   const nextGraph = { ...graph, rootSource: snapshot, nodes: new Map(graph.nodes).set(snapshot.documentId, nextRoot),
     edges: graph.edges.map(edge => edge.importerDocumentId === snapshot.documentId
       ? imports.find(candidate => candidate.importIdentity.localIdentity === edge.importIdentity.localIdentity)! : edge) };
-  const analysis = analyzeMultiDocumentModuleSemantics(nextGraph);
+  const analysis = analyzeMultiDocumentModuleSemantics(nextGraph, { stagedRootScalarReferenceRoles });
   const nextContext = createModuleRuntimeContext(nextGraph, analysis);
   if (!nextContext.valid) return null;
   return compileDslDocument(source, { preparsed: artifact.parsed, sourceRevision: snapshot.sourceRevision,
-    assignedStatementIds: ids, moduleRuntimeContext: nextContext });
+    assignedStatementIds: ids, moduleRuntimeContext: nextContext, stagedRootScalarReferenceRoles });
 };

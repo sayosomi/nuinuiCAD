@@ -384,6 +384,10 @@ export const analyzeModuleSemanticRename = (
     ? canonicalModuleOccurrences(compiled, target)
     : null;
   const parameterOccurrences = target.kind === "moduleParameter" ? canonicalModuleOccurrences(compiled, target) : null;
+  const authoredGeometryOccurrences = target.kind === "moduleSource" && compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles &&
+    compiled.moduleSemanticAnalysis.definitions.some(definition => definition.exports.some(member =>
+      member.kind === "geometry" && member.exportedStatementId === target.statementId))
+    ? canonicalModuleOccurrences(compiled, target) : null;
   const geometryArrayOnly = geometryArrayOccurrences !== null && !compiled.moduleSemanticAnalysis;
   if (!compiled.moduleSemanticAnalysis && !geometryArrayOnly) return { verdict: "rejected", reason: "stale" };
   const declaration = moduleSemanticDeclarationRange(index, target) ?? geometryArrayOccurrences?.declaration;
@@ -403,7 +407,7 @@ export const analyzeModuleSemanticRename = (
   const targetKey = moduleSemanticTargetKey(target);
   const entries: SourceSemanticRenameSpliceEntry[] = [];
   const seen = new Set<string>();
-  const tokens = parameterOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ?? index.tokens;
+  const tokens = parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ?? index.tokens;
   for (const token of tokens) {
     if (moduleSemanticTargetKey(token.target) !== targetKey) continue;
     const statementIndex = statementIndexForOffset(compiled, token.from);
