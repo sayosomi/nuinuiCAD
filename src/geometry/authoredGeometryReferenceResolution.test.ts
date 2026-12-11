@@ -1219,3 +1219,38 @@ it.each([
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 90, y: 20 });
   }
 });
+
+it.each([
+  ["Axis#length", "Copy.Part#length", true],
+  ["Axis.length", "Copy.Part#length", false],
+  ["Axis#length", "Copy::Part#length", false],
+  ["Axis#length", "Copy.Missing#length", false]
+] as const)("#2320 resolves independent Module parameter and generated part owners (%s, %s)", (parameter, member, valid) => {
+  const source = [
+    "nui 1", "line Input = segment(start: (0, 0), end: (13, 0))",
+    "module Make(Axis: path) {",
+    "  line Local = segment(start: (0, 0), end: (7, 0))",
+    "  transformCopy Copy(startPoint: (0, 0), parts: [Part: Local])",
+    `  const parameterLength: number = ${parameter}`,
+    `  const partLength: number = ${member}`,
+    "  export point Result = coordinate(x: parameterLength, y: partLength)",
+    "}", "instance Use = Make(Axis: Input)"
+  ].join("\n");
+  const preparsed = parseDsl(source);
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-param-part-${index}`])) });
+  if (!valid) {
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.physicalSpan)).toBe(true);
+    return;
+  }
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const elements = compiled.document.elements;
+  const point = elements.find(element => element.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 13, y: 7 });
+  }
+});

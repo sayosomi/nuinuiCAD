@@ -16,6 +16,7 @@ import {
 import {
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
+  resolveSourceGeneratedPart,
   resolveSourceLexicalPathFromDeclaration,
   sourceNamespaceScopeIdForDeclaration,
   type SourceLexicalDeclaration,
@@ -1739,6 +1740,31 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
               else return null;
             }
+            const lookup = ownerIndex === null
+              ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
+              : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+            if (publicMember && lookup.kind === "resolved" && lookup.declaration.kind === "extract") {
+              const selected = resolveSourceGeneratedPart(sourceNamespace, lookup.declaration, publicMember.name);
+              if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry" ||
+                  selected.declaration.statement.kind !== "element" || selected.declaration.statementIndex >= lookupIndex ||
+                  moduleOwnerIndexOf(statements, selected.declaration.statementIndex) !== ownerIndex) return null;
+              const declaration = selected.declaration;
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryTargetForSourceStatement(declaration.statementIndex, ownerIndex, selected.declaration.statement), selectors);
+              const target = property ? declarationGeometryPropertyTarget(declaration, stableStatementIdByIndex, property) : null;
+              if (!property || !target) return null;
+              const stagePath = input.resolveGeometryStageSelection?.({
+                useStatementIndex: statementIndex, statementId: declaration.statementId, members: []
+              }).stagePath ?? ["final"];
+              return {
+                node: {
+                  kind: "geometryProperty", span: access.span, elementName: `${receiver.name}.${publicMember.name}`,
+                  elementNameSpan: { start: receiver.nameSpan.start, end: publicMember.nameRange.end }, property,
+                  propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+                },
+                resolution: { target: { ...target, stagePath }, type: { kind: "number" }, resolution: "resolved" }
+              };
+            }
             if (publicMember) {
               const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, publicMember);
               if (!qualified) return null;
@@ -1766,13 +1792,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 }
               };
             }
-            // Compose ordinary lexical geometry and a public export in one
-            // scalar tree without crossing a Module's definition boundary.
-            const lookup = ownerIndex === null
-              ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
-              : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+            if (lookup.kind === "parameter") {
+              const interfaceType = moduleGeometryInterfaceTypeOf(lookup.parameter.parameter.type);
+              if (!interfaceType) return null;
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(interfaceType), selectors);
+              if (!property) return null;
+              const node = {
+                kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+              };
+              const resolution = geometryPropertyResolver?.(node);
+              return resolution?.target?.kind === "parameterProperty" ? { node, resolution } : null;
+            }
             if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
-                lookup.declaration.statement.kind !== "element" ||
+                lookup.declaration.statement.kind !== "element" || lookup.declaration.statement.extractPart ||
                 moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
             const sourceGeometry = lookup.declaration.statement;
             if (!isGeometryDeclarationCategory(sourceGeometry.category)) return null;
