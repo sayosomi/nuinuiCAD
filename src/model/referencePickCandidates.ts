@@ -934,7 +934,16 @@ export const referencePickCandidates = ({
       // Header selectors are mutable drawable owners, available before this
       // recipe. Stage geometry and occurrence order come from canonical
       // compiler/evaluator metadata, never from reparsing names or IDs.
-      if (actualGeometryInterface === "point" || entry.sourceStatementIndex >= target.sourceAnchor.statementIndex ||
+      const member = stagedAuthoredMembers ? reference.authoredMember : undefined;
+      const receiver = member ? resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex,
+        parseDslReferenceToken(member.receiver), { authoredRolePath: true }) : undefined;
+      if (receiver && receiver.kind !== "resolved") continue;
+      const instance = receiver?.kind === "resolved" && receiver.declaration.kind === "moduleInstance" ? receiver.declaration : undefined;
+      if (member && (reference.occurrenceIndex !== undefined || candidateGeometry.generatedOccurrenceIndex !== undefined)) continue;
+      if (instance && (targetDefinition !== null || entry.instancePath.length !== 1 ||
+          entry.instancePath[0] !== instance.statementId)) continue;
+      const authoredOwnerIndex = instance?.statementIndex ?? entry.sourceStatementIndex;
+      if (actualGeometryInterface === "point" || authoredOwnerIndex >= target.sourceAnchor.statementIndex ||
           !transformationOwnerAllowedAtPickAnchor(
             compiled, target.sourceAnchor, entry.sourceStatementIndex, entry.instancePath[0]
           )) continue;
@@ -945,11 +954,12 @@ export const referencePickCandidates = ({
         const selectedOccurrence = selectedReference.occurrenceIndex === undefined ? undefined : String(selectedReference.occurrenceIndex);
         {
           const selectedGeometry = geometry;
-          const label = `${selectedReference.base}${selectedOccurrence === undefined ? "" : `[${selectedOccurrence}]`}`;
+          const base = member ? `${member.receiver}.${member.name}` : selectedReference.base;
+          const label = `${base}${selectedOccurrence === undefined ? "" : `[${selectedOccurrence}]`}`;
           if (target.role === "endpoint") {
             for (const point of selectablePointsForGeometry(selectedGeometry, elementsById)) {
               if (point.anchor.mode !== "derived" || !isLineEndpointPointKey(point.anchor.pointKey)) continue;
-              options.push({ kind: "point", label: `${label}.${point.anchor.pointKey}`, anchor: point.anchor, point: point.point,
+              options.push({ kind: "point", label: `${label}${stagedAuthoredMembers ? "#" : "."}${point.anchor.pointKey}`, anchor: point.anchor, point: point.point,
                 reference: { ...selectedReference, pointKey: point.anchor.pointKey } });
             }
           } else {

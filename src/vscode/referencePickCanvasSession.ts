@@ -575,7 +575,9 @@ export const startVscodeReferencePickCanvasSession = ({
     ? candidateCompiledForReferencePickTarget(candidateSnapshot.compiled, candidateTarget)
     : compiled;
   const candidateEvaluation = candidateSnapshot?.evaluation ?? evaluation;
-  const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: candidateTarget })
+  const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
+    target: candidateTarget, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true);
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   const candidateReferenceKeys = new Set(authorizedCandidateReferences.map(referencePickReferenceKey));
@@ -587,7 +589,7 @@ export const startVscodeReferencePickCanvasSession = ({
   if (candidateTarget.role === "numericPropertyBase" && !candidateTarget.numericProperty) {
     return { session: null, result: rejected("rejected") };
   }
-  const authoredSeeds = referencePickSeedReferences(request.targetProof);
+  const authoredSeeds = referencePickSeedReferences(request.targetProof, authoredRoles);
   const canonicalizeSeeds = (seeds: readonly CanonicalGeometrySourceReference[]) =>
     seeds.map((seed) => candidateReferenceForSeed(seed, authorizedCandidateReferences, candidateCompiled, candidateTarget));
   const canonicalAuthoredSeeds = authoredSeeds ? canonicalizeSeeds(authoredSeeds) : null;

@@ -1,6 +1,7 @@
 import {
   compileDslDocument,
   parseDslSnapshot,
+  parseDslAuthoredTransformationTarget,
   parseDslSourceReference,
   queryDslReferencePickTarget,
   type CompiledDslDocument,
@@ -28,6 +29,7 @@ export const projectIncompleteReferencePickCandidate = ({
     compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
     compiled.statementMap.sourceRevision !== source.sourceRevision
   ) return null;
+  const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   const target = queryDslReferencePickTarget({
     source, position: request.normalizedSourceOffset,
     semantic: { sourceRevision: source.sourceRevision, sourceText: source.normalizedSource, compiled }
@@ -41,7 +43,7 @@ export const projectIncompleteReferencePickCandidate = ({
   const unfinishedTargetList = statement.kind === "transformation" && statement.targets.length === 0 &&
     targetText.startsWith("[") && targetText.endsWith(",") &&
     source.normalizedSource.slice(target.range.to, statement.documentRange.to).trim() === "" &&
-    (referencePickSeedReferences(request.targetProof)?.length ?? 0) > 0;
+    (referencePickSeedReferences(request.targetProof, authoredRoles)?.length ?? 0) > 0;
   const targetDiagnostic = (diagnostic: CompiledDslDocument["diagnostics"][number]) => {
     if (statement.kind === "extract") {
       if (diagnostic.code !== "extract-point-boundary-required") return false;
@@ -72,7 +74,8 @@ export const projectIncompleteReferencePickCandidate = ({
   // recoverable hole. Malformed legacy/quoted paths must not be projected as
   // if their existing selection were empty.
   if (statement.kind === "transformation" &&
-    statement.targets.some(item => parseDslSourceReference(item.source).kind !== "valid")) return null;
+    statement.targets.some(item => !(authoredRoles && parseDslAuthoredTransformationTarget(item.source)) &&
+      parseDslSourceReference(item.source).kind !== "valid")) return null;
   const incomplete = statement.kind === "extract"
     ? target.range.from === target.range.to || parseDslSourceReference(source.normalizedSource.slice(target.range.from, target.range.to)).kind !== "valid"
     : statement.targets.length < (target.selectionCount?.min ?? 1) ||
@@ -86,7 +89,7 @@ export const projectIncompleteReferencePickCandidate = ({
     ? source.normalizedSource.slice(0, target.range.from) + "end" + source.normalizedSource.slice(target.range.to)
     : source.normalizedSource.slice(0, from) + source.normalizedSource.slice(to);
   const candidateSource = { normalizedSource: candidateText, sourceRevision: source.sourceRevision + 1 };
-  const parsed = parseDslSnapshot(candidateSource);
+  const parsed = parseDslSnapshot(candidateSource, authoredRoles);
   const reconciled = reconcileStatements({
     oldStatements: compiled.statements,
     oldLines: compiled.sourceLines,
@@ -97,6 +100,7 @@ export const projectIncompleteReferencePickCandidate = ({
   });
   const candidate = compileDslDocument(candidateText, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authoredRoles,
     sourceRevision: candidateSource.sourceRevision,
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds

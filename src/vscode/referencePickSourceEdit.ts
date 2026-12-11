@@ -243,7 +243,8 @@ export const planVscodeReferencePickSourceEdit = ({
   const isMultilineList = target.multiplicity === "multiple" && target.syntax !== "transformationTarget" &&
     targetProof.oldText.startsWith("[") && targetProof.oldText.endsWith("]") && targetProof.oldText.includes("\n");
   if (authoredRoles && target.syntax === "transformationTarget" && selected.some(reference =>
-    reference.authoredMember || (reference.pointKey && reference.pointKey !== "start" && reference.pointKey !== "end"))) return null;
+    (reference.authoredMember && reference.occurrenceIndex !== undefined) ||
+    (reference.pointKey && reference.pointKey !== "start" && reference.pointKey !== "end"))) return null;
   const selectedText = referencePickReplacementText(target.multiplicity, selected, authoredRoles);
   if (selectedText === null) return null;
   const replacement = isMultilineList ? multilineReplacement(targetProof, selected, authoredRoles) :

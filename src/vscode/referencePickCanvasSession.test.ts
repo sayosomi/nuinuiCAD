@@ -76,8 +76,7 @@ const evaluate = (compiled: CompiledDslDocument): EvaluationResult => {
   }));
 };
 
-const setup = (source: string, fragment: string) => {
-  const compiled = compile(source);
+const setup = (source: string, fragment: string, compiled = compile(source)) => {
   if (!compiled.document || !compiled.statementMap) throw new Error("fixture did not compile");
   const start = source.indexOf(fragment);
   const labelSeparator = fragment.indexOf(": ");
@@ -1967,4 +1966,43 @@ group Face {
     const absoluteSeed = startSession({ ...setupPoint(manualText, fragment.replace(": A", ": ::Ear::Notch")), source: manualText });
     expect(absoluteSeed.session?.draft.draftReferences).toEqual([{ base: "::Ear::Notch" }]);
   });
+});
+
+it("#2320 preserves an authored transformation seed and writes the published public member", () => {
+  const source = [
+    "nui 1", "module Maker() {",
+    "  export line Edge = segment(start: (0, 5), end: (10, 5))",
+    "  line Private = segment(start: (0, 10), end: (10, 10))", "}",
+    "instance Use = Maker()", "line A = segment(start: (0, 0), end: (20, 0))",
+    "extend A#end(to: (25, 0))"
+  ].join("\n");
+  const compileAuthored = (normalizedSource: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource, sourceRevision: HOST_REVISION }, true);
+    return compileDslDocument(normalizedSource, {
+      preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `writable-pick:${index}`]))
+    });
+  };
+  const fixture = setup(source, "A#end", compileAuthored(source));
+  const started = startSession({ source, ...fixture });
+  expect(started.result.status).toBe("started");
+  if (started.result.status !== "started") throw new Error("expected a live Pick session");
+  expect(started.session?.draft.draftReferences).toContainEqual({ base: "A", pointKey: "end" });
+  const member = { base: "Use::Edge", authoredMember: { receiver: "Use", name: "Edge" }, pointKey: "end" };
+  expect(started.result.candidateReferences).toContainEqual(member);
+  expect(started.result.candidateReferences.some(reference => reference.base.includes("Private"))).toBe(false);
+  const plan = planVscodeReferencePickSourceEdit({
+    source: { normalizedSource: source, sourceRevision: HOST_REVISION }, compiled: fixture.compiled,
+    targetProof: fixture.request.targetProof, normalizedSourceOffset: fixture.request.normalizedSourceOffset,
+    allowedCandidateReferences: started.result.candidateReferences, references: [{ base: member.base, pointKey: "end" }]
+  });
+  expect(plan?.replacement).toBe("Use.Edge#end");
+  const patched = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);
+  const resolved = compileAuthored(patched);
+  expect(resolved.diagnostics).toEqual([]);
+  expect(resolved.runtimeTransformationRecipes?.[0]?.targets[0]?.ownerId)
+    .toBe(resolved.document?.elements.find(element => element.name === "Edge")?.id);
+  const reopened = startSession({ source: patched, ...setup(patched, "Use.Edge#end", resolved) });
+  expect(reopened.result.status).toBe("started");
+  expect(reopened.session?.draft.draftReferences).toEqual([member]);
 });
