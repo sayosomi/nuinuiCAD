@@ -19,7 +19,7 @@ export const nuiCompletionSelector: vscode.DocumentSelector = {
   scheme: "file"
 };
 
-export const nuiCompletionTriggerCharacters = ["@", ".", ":", "=", "(", ",", "[", "{"] as const;
+export const nuiCompletionTriggerCharacters = ["@", ".", ":", "=", "(", ",", "[", "{", "#"] as const;
 
 const completionItemKindFor: Record<DslCompletionCandidateKind, vscode.CompletionItemKind> = {
   keyword: vscode.CompletionItemKind.Keyword,
@@ -125,7 +125,7 @@ export const createNuiCompletionProvider = (
   sessionFor: NuiCompletionSessionFor,
   displayLanguageFor: () => string = () => vscode.env?.language ?? "en"
 ): vscode.CompletionItemProvider => ({
-  provideCompletionItems: (document, position) => {
+  provideCompletionItems: (document, position, _token, context) => {
     if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return [];
 
     const rawSource = document.getText();
@@ -139,7 +139,8 @@ export const createNuiCompletionProvider = (
       sourceRevision: session.getSourceRevision()
     };
     const projectResult = (querySource: SourceSnapshot, result: DslCompletionQueryResult | null) => {
-      if (!result) return [];
+      if (!result || (context?.triggerCharacter === "#" &&
+          (result.context.kind !== "elementParameter" || !result.context.authoredGeometrySelectors))) return [];
       const items = projectDslCompletionItems(querySource.normalizedSource, result, displayLanguageFor(),
         normalizedOffsetAt(querySource.normalizedSource, position));
       // Prefix-filtered results must be re-queried as the native prefix changes.

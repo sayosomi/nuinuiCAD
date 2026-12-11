@@ -752,7 +752,7 @@ describe("VS Code native nui completion provider", () => {
 
   it("uses the file-scoped selector and all requested trigger characters", () => {
     expect(nuiCompletionSelector).toEqual({ language: "nui", scheme: "file" });
-    expect(nuiCompletionTriggerCharacters).toEqual(["@", ".", ":", "=", "(", ",", "[", "{"]);
+    expect(nuiCompletionTriggerCharacters).toEqual(["@", ".", ":", "=", "(", ",", "[", "{", "#"]);
   });
 
   it("projects query candidates, kinds, details, and absolute replacement ranges", () => {
@@ -1370,4 +1370,38 @@ it("#2268 completes only the earlier parent slot in a direct knot", () => {
     } });
     else expect(candidate).toBeUndefined();
   }
+});
+
+it("#2320 projects authored # completion from the native provider without touching its receiver or CRLF suffix", async () => {
+  const raw = [
+    "nui 1", "line L = segment(start: (0, 0), end: (20, 4))",
+    "const value: number = L#start#x"
+  ].join("\r\n");
+  const normalized = raw.replaceAll("\r\n", "\n");
+  const document = documentFor(raw);
+  const session = createLanguageAnalysisSession(raw);
+  const sourceRevision = session.getSourceRevision();
+  const compiled = compileDslDocument(normalized, { sourceRevision, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(normalized.split("\n").map((_, index) => [index, `native-authored-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceText: normalized, sourceRevision, compiled })) };
+  const provider = createNuiCompletionProvider(() => session);
+  const start = raw.split("\r\n")[2]!.lastIndexOf("#") + 1;
+  const position = new vscode.Position(2, start);
+  const result = await provider.provideCompletionItems(document as vscode.TextDocument, position, undefined as never,
+    { triggerCharacter: "#" } as vscode.CompletionContext);
+  expect(nuiCompletionTriggerCharacters).toContain("#");
+  const items = Array.isArray(result) ? result : result?.items ?? [];
+  expect(items).toContainEqual(expect.objectContaining({ label: "x", insertText: "x",
+    range: new vscode.Range(position, new vscode.Position(2, start + 1)) }));
+  expect(items.map(item => item.label)).not.toContain("startPoint.x");
+});
+
+it("#2320 does not offer an automatic geometry completion for # inside a color literal", async () => {
+  const raw = 'nui 1\nconst shade: string = "#8abc"';
+  const document = documentFor(raw);
+  const provider = createNuiCompletionProvider(() => createLanguageAnalysisSession(raw));
+  const result = await provider.provideCompletionItems(document as vscode.TextDocument, new vscode.Position(1, 'const shade: string = "#'.length),
+    undefined as never, { triggerCharacter: "#" } as vscode.CompletionContext);
+  expect(result).toEqual([]);
 });

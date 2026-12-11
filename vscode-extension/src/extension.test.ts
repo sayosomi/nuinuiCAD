@@ -18187,7 +18187,7 @@ describe("VS Code native completion lifecycle", () => {
     const registration = mocks.completionRegistrations[0]!;
 
     expect(registration.selector).toEqual({ language: "nui", scheme: "file" });
-    expect(registration.triggerCharacters).toEqual(["@", ".", ":", "=", "(", ",", "[", "{"]);
+    expect(registration.triggerCharacters).toEqual(["@", ".", ":", "=", "(", ",", "[", "{", "#"]);
     expect(context.subscriptions).toContain(registration.disposable);
   });
 
