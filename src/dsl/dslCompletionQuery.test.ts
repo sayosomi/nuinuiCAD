@@ -215,6 +215,59 @@ describe("queryDslCompletion", () => {
     ]);
   });
 
+  it("#2208 resolves newly authored completion sites to the deepest current binding", () => {
+    const before = [
+      "nui 1",
+      "const shared: number = 10",
+      "if (true) {",
+      "  const shared: number = 20",
+      "  for i in range(min: 0, max: 1, step: 1) {",
+      "    const shared: number = 30",
+      "    const innerControl: number = shared",
+      "  }",
+      "  const thenControl: number = shared",
+      "} else {",
+      "  const shared: number = 40",
+      "  const elseControl: number = shared",
+      "}",
+      "const rootControl: number = shared"
+    ].join("\n");
+    const innerMarker = "const insertedInner: number = ";
+    const thenMarker = "const insertedThen: number = ";
+    const live = before
+      .replace("    const innerControl", `    ${innerMarker}shared\n    const innerControl`)
+      .replace("  const thenControl", `  ${thenMarker}shared\n  const thenControl`);
+    const previous = compileWithIds(before, 7);
+    const current = compileWithIds(live, 8);
+    expect(previous.diagnostics).toEqual([]);
+    expect(current.diagnostics).toEqual([]);
+    const queryAt = (marker: string, semantic = { sourceRevision: 8, compiled: current }) => {
+      const position = live.indexOf(marker) + marker.length;
+      return queryDslCompletion({
+        source: { normalizedSource: live, sourceRevision: 8 },
+        position,
+        semantic
+      });
+    };
+    const sharedBindings = (result: DslCompletionQueryResult | null) =>
+      (result?.candidates ?? []).filter(candidate => candidate.kind === "binding" && candidate.label === "shared");
+
+    // The assigned statement IDs intentionally differ by lexical owner. An
+    // owner incorrectly inherited from the containing branch will return :3
+    // instead of :5; a root fallback will return :1.
+    for (const [marker, index] of [
+      [innerMarker, 5],
+      [thenMarker, 3],
+      ["const elseControl: number = ", 12],
+      ["const rootControl: number = ", 1]
+    ] as const) {
+      expect(sharedBindings(queryAt(marker)), marker).toEqual([
+        expect.objectContaining({ identity: `binding:completion-test:${index}` })
+      ]);
+    }
+    expect(sharedBindings(queryAt(innerMarker, { sourceRevision: 7, compiled: previous }))).toEqual([]);
+  });
+
   it("#2208 keeps local numeric endpoint candidates across the old path receiver matrix", () => {
     const declarations = [
       "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
