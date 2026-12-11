@@ -65,6 +65,35 @@ it("preserves an incomplete arithmetic field for evaluation", () => {
   expect(result.element).toMatchObject({ angleDeg: { kind: "expression", expression: "90 +" } });
 });
 
+describe("#2178 drawable exponent literals", () => {
+  const applyX = (source: string) =>
+    applyArgs(sample("freePoint"), constructionFor("point", "coordinate")!,
+      [arg("x", source), arg("y", "0")], resolvers);
+
+  it.each([
+    ["5e-08", 0.00000005], ["2e-08", 0.00000002], ["2e+1", 20],
+    ["1.25E-1", 0.125], [".5E+2", 50], ["2e1", 20],
+    ["5e-08(step: 1e-2, min: 0, max: 1)", 0.00000005],
+  ] as const)("preserves existing numeric lowering for %s", (source, expected) => {
+    const result = applyX(source);
+    expect(result.diagnostics).toEqual([]);
+    expect(getParameterValue(result.element, "x")).toBe(expected);
+  });
+
+  it.each(["5e-", "5e-08+1", "2e+999", "5e-08xyz", "-5e-08", "+2e1",
+    "5e-08(min: -1)", "5e-08(step: +1)"])("does not admit %s as a drawable exponent literal", source => {
+    const result = applyX(source);
+    expect(result.diagnostics.map(diagnostic => diagnostic.code)).toContain("trailing-token");
+    expect(getParameterValue(result.element, "x")).toBe(getParameterValue(sample("freePoint"), "x"));
+  });
+
+  it("preserves the invalid numeric metadata diagnostic without lowering its prefix", () => {
+    const result = applyX("5e-08(step=1)");
+    expect(result.diagnostics.map(diagnostic => diagnostic.code)).toEqual(["invalid-number-literal-options"]);
+    expect(getParameterValue(result.element, "x")).toBe(getParameterValue(sample("freePoint"), "x"));
+  });
+});
+
 const populatedArgs = (spec: DslConstructionSpec, element: CadElement) =>
   spec.args.flatMap((definition) => {
     if (definition.special === "intermediates") return [arg(definition.arg, "[knot(point: C, angle: 45, incoming: 20, outgoing: 25)]")];

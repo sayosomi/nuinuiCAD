@@ -89,6 +89,19 @@ describe("DSL Source Value Step query", () => {
     expect(query(source, "2.00")).toMatchObject({ edit: { newText: "2.5" } });
   });
 
+  it("steps a Unicode choice and keeps the complete marked token selected", () => {
+    const source = "nui 1\n// 日本語の行はそのまま\nconst direction: choice(右, 左, 中心) = @右";
+    const from = source.indexOf("@右");
+    const plan = query(source, "@右", 1, "exact");
+    expect(plan).toMatchObject({
+      edit: { from, to: from + 2, expectedText: "@右", newText: "@左" },
+      selection: { start: from, end: from + 2 }
+    });
+    const edit = plan!.edit;
+    expect(source.slice(0, edit.from) + edit.newText + source.slice(edit.to))
+      .toBe("nui 1\n// 日本語の行はそのまま\nconst direction: choice(右, 左, 中心) = @左");
+  });
+
   it("does not treat an ordinary bare reference matching a choice option as a literal", () => {
     const source = [
       "nui 1",

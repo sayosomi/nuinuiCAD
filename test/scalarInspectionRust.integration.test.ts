@@ -1382,6 +1382,42 @@ describe("#2178 interpolation and explicit geometry IDs", () => {
     }
   });
 
+  it("keeps drawable exponents numeric through the actual compiler, wire and both engines", async () => {
+    const source = ["nui 1",
+      "point A = coordinate(x: 5e-08, y: 2e-08)",
+      "point B = coordinate(x: .5E+2, y: 2e+1)",
+      "line L = segment(start: A, end: B)"
+    ].join("\n");
+    const compiled = compileFreshCanonicalText(source);
+    expect(compiled.diagnostics).toEqual([]);
+    if (compiled.status === "fatal") throw new Error("expected drawable exponents to compile");
+    const d = compiled.doc;
+    const { elements } = d.document;
+    expect(elements.find(e => e.name === "A")).toMatchObject({ x: 0.00000005, y: 0.00000002 });
+    expect(elements.find(e => e.name === "B")).toMatchObject({ x: 50, y: 20 });
+    const options = buildEvaluationOptions({ compiledDocument: d, evaluationLimitIndex: d.document.evaluationLimitIndex });
+    const path = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof path !== "string" || !isAbsolute(path)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: path });
+    try {
+      const input = buildRustEvaluationInput(elements, options);
+      expect(input.elements).toContainEqual(expect.objectContaining({ name: "A", x: 0.00000005, y: 0.00000002 }));
+      expect(input.elements).toContainEqual(expect.objectContaining({ name: "B", x: 50, y: 20 }));
+      for (const result of [evaluateElementsReferencePayload(elements, options), await rust.evaluateInput(input)]) {
+        expect(result.errors).toEqual([]);
+        expect(result.computedGeometry).toContainEqual(expect.objectContaining({
+          name: "L", start: expect.objectContaining({ x: 0.00000005, y: 0.00000002 }),
+          end: expect.objectContaining({ x: 50, y: 20 })
+        }));
+      }
+    } finally {
+      await rust.dispose();
+    }
+    const scalar = compileFreshCanonicalText("nui 1\nconst N: number = 5e-08\n");
+    expect(scalar.diagnostics.map(diagnostic => diagnostic.code)).toContain("trailing-token");
+    expect(scalar.status).toBe("fatal");
+  });
+
   it("retains a hyphenated explicit ID only in the geometry role", async () => {
     const source = ["nui 1", "point A = coordinate(x: 0, y: 1, id: pinned-b)", "point B = coordinate(x: 3, y: 4)",
       "line L = segment(start: pinned-b, end: B)"].join("\n");

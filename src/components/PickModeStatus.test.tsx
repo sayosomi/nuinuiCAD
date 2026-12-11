@@ -227,7 +227,7 @@ describe("PickModeStatus", () => {
 
   it("shows a virtual ordered point-list session from the shared draft", () => {
     const target = {
-      elementId: "__command-line__",
+      elementId: "__virtual-anchor-target__",
       parameterKey: "points",
       selectionCardinality: "ordered-multiple" as const
     };
@@ -243,12 +243,12 @@ describe("PickModeStatus", () => {
     render(<PickModeStatus />);
 
     expect(screen.getByLabelText("選択済み 1 件")).toBeInTheDocument();
-    expect(screen.getByText("__command-line__ / points")).toBeInTheDocument();
+    expect(screen.getByText("__virtual-anchor-target__ / points")).toBeInTheDocument();
   });
 
   it("shows a virtual ordered line-list session from the shared draft", () => {
     const target = {
-      elementId: "__command-line__",
+      elementId: "__virtual-anchor-target__",
       parameterKey: "baseLineIds",
       selectionCardinality: "ordered-multiple" as const
     };
@@ -264,12 +264,12 @@ describe("PickModeStatus", () => {
     render(<PickModeStatus />);
 
     expect(screen.getByLabelText("選択済み 1 件")).toBeInTheDocument();
-    expect(screen.getByText("__command-line__ / baseLineIds")).toBeInTheDocument();
+    expect(screen.getByText("__virtual-anchor-target__ / baseLineIds")).toBeInTheDocument();
   });
 
   it("shows the current single point draft using its source identity", () => {
     const target = {
-      elementId: "__command-line__",
+      elementId: "__virtual-anchor-target__",
       parameterKey: "point"
     };
     useCadUiStore.setState({
@@ -289,7 +289,7 @@ describe("PickModeStatus", () => {
 
   it("shows the current single line draft using its source identity", () => {
     const target = {
-      elementId: "__command-line__",
+      elementId: "__virtual-anchor-target__",
       parameterKey: "line"
     };
     useCadUiStore.setState({
@@ -309,7 +309,7 @@ describe("PickModeStatus", () => {
 
   it("shows the complete current numeric-reference expression", () => {
     const target = {
-      elementId: "__command-line__",
+      elementId: "__virtual-anchor-target__",
       parameterKey: "length",
       mode: "replace" as const,
       property: "length" as const

@@ -8,8 +8,6 @@ import type {
   EvaluationResult
 } from "../types/geometry";
 import { pickCandidates } from "./pickCandidates";
-import { startSession } from "../commands/commandLineSession";
-import { creationRecipeForType } from "../commands/creationRecipes";
 import { evaluateElements } from "../geometry/evaluate";
 import { makeNumericExpression } from "../geometry/numericExpressions";
 
@@ -114,20 +112,6 @@ const evaluation: EvaluationResult = {
   errors: [],
   warnings: []
 };
-
-const group = (id: string): CadElement => ({
-  id,
-  name: id,
-  type: "group",
-  activity: "visible"
-});
-
-const virtualCommandLineSession = (type: "line" | "lineDivisionPoint", insertionIndex: number) =>
-  startSession(creationRecipeForType(type)!, {
-    insertionIndex,
-    revision: 1,
-    elements: []
-  });
 
 describe("pickCandidates", () => {
   it("does not expose a moduleInstance without computed geometry as a pick candidate", () => {
@@ -365,7 +349,7 @@ describe("pickCandidates", () => {
     }, target).map((candidate) => candidate.elementId)).toEqual(["a"]);
   });
 
-  it("includes unnamed sources for command-line and existing virtual pick targets", () => {
+  it("includes unnamed sources for existing virtual pick targets", () => {
     const unnamedLine: CadElement = {
       id: "unnamed-line",
       name: "",
@@ -382,24 +366,6 @@ describe("pickCandidates", () => {
         ["unnamed-line", { ...line, elementId: "unnamed-line", name: "" }]
       ])
     };
-    const session = startSession(creationRecipeForType("freePoint")!, {
-      insertionIndex: withUnnamed.length,
-      revision: 1,
-      elements: withUnnamed
-    });
-
-    const commandLineCandidates = pickCandidates(withUnnamed, withUnnamedEvaluation, {
-      activePointPickTarget: null,
-      activeLinePickTarget: null,
-      activeNumericReferencePickTarget: {
-        elementId: "__command-line__",
-        parameterKey: "x",
-        insertionIndex: withUnnamed.length,
-        mode: "replace",
-        property: "length"
-      },
-      commandLineSession: session
-    });
     const virtualCandidates = pickCandidates(withUnnamed, withUnnamedEvaluation, {
       activePointPickTarget: null,
       activeLinePickTarget: null,
@@ -412,7 +378,6 @@ describe("pickCandidates", () => {
       }
     });
 
-    expect(commandLineCandidates.map((candidate) => candidate.elementId)).toContain("unnamed-line");
     expect(virtualCandidates.map((candidate) => candidate.elementId)).toContain("unnamed-line");
   });
 
@@ -568,78 +533,6 @@ describe("pickCandidates", () => {
       activeLinePickTarget: { elementId: offsetTarget.id, parameterKey: "baseLineIds" },
       activeNumericReferencePickTarget: null
     }).map((candidate) => candidate.elementId)).toEqual(["line", "curve"]);
-  });
-
-  it("keeps the first direct child of a normal planned group in command-line point candidates", () => {
-    const groupedElements: CadElement[] = [
-      group("parent"),
-      {
-        id: "first-point", name: "先頭点", type: "freePoint", activity: "visible",
-        parentGroupId: "parent", x: 0, y: 0
-      }
-    ];
-    const groupedEvaluation: EvaluationResult = {
-      ...evaluation,
-      computedGeometry: new Map([["first-point", point("first-point", 0, 0)]])
-    };
-    const candidates = pickCandidates(groupedElements, groupedEvaluation, {
-      activePointPickTarget: {
-        elementId: "__command-line__",
-        parameterKey: "startPoint",
-        insertionIndex: groupedElements.length
-      },
-      activeLinePickTarget: null,
-      activeNumericReferencePickTarget: null,
-      commandLineSession: virtualCommandLineSession("line", groupedElements.length),
-      commandLinePickParentGroupId: "parent"
-    });
-
-    expect(candidates).toContainEqual(expect.objectContaining({ elementId: "first-point" }));
-  });
-
-  it("keeps the first direct child of a normal planned group in endpoint candidates", () => {
-    const groupedElements: CadElement[] = [
-      group("parent"),
-      {
-        id: "first-line", name: "先頭線", type: "line", activity: "visible",
-        parentGroupId: "parent",
-        startPoint: { mode: "coordinate", x: 0, y: 0 },
-        endPoint: { mode: "coordinate", x: 10, y: 0 }
-      }
-    ];
-    const groupedEvaluation: EvaluationResult = {
-      ...evaluation,
-      computedGeometry: new Map([[
-        "first-line",
-        {
-          kind: "line",
-          elementId: "first-line",
-          name: "先頭線",
-          startPointId: null,
-          endPointId: null,
-          start: point("first-line:start", 0, 0),
-          end: point("first-line:end", 10, 0),
-          length: 10,
-          startAngleDeg: 0,
-          endAngleDeg: 180,
-          startTangentAngleDeg: 0,
-          endTangentAngleDeg: 180
-        }
-      ]])
-    };
-    const candidates = pickCandidates(groupedElements, groupedEvaluation, {
-      activePointPickTarget: {
-        elementId: "__command-line__",
-        parameterKey: "endpoint",
-        insertionIndex: groupedElements.length
-      },
-      activeLinePickTarget: null,
-      activeNumericReferencePickTarget: null,
-      commandLineSession: virtualCommandLineSession("lineDivisionPoint", groupedElements.length),
-      commandLinePickParentGroupId: "parent"
-    });
-
-    expect(candidates).toContainEqual(expect.objectContaining({ elementId: "first-line" }));
   });
 
   it("offers Bezier handle numeric references only for Bezier geometry", () => {

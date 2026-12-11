@@ -7,7 +7,7 @@ import { mergeStatementComments } from "@nuinuicad/nui-language/document";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import { matchingDslDelimiter } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
-import type { StatementInfo } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, StatementInfo } from "@nuinuicad/nui-language";
 import { parseDslCallStatement } from "@nuinuicad/nui-language";
 import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { referencePickCandidates, type ReferencePickPointOption } from "../model/referencePickCandidates";
@@ -124,12 +124,12 @@ const exactCurrentDocument = (snapshot: CoordinatePointConversionSnapshot): Last
 };
 
 const sourceElementFor = (
-  compiled: LastGoodDslDocument,
+  compiled: CompiledDslDocument,
   targetId: ElementId,
   statement: StatementInfo
 ) => {
   const sourceElement = compiled.sourceElementsByStatementIndex.get(statement.statementIndex);
-  const documentElement = compiled.document.elements.find((element) => element.id === targetId);
+  const documentElement = compiled.document?.elements.find((element) => element.id === targetId);
   if (!sourceElement || !documentElement || sourceElement.id !== targetId || documentElement.id !== targetId) return null;
   if (sourceElement !== documentElement && (sourceElement.name !== documentElement.name || sourceElement.type !== documentElement.type)) return null;
   return documentElement;
@@ -146,11 +146,11 @@ const evaluatedPointFor = (
   return geometry;
 };
 
-const logicalSourceFor = (compiled: LastGoodDslDocument, statement: StatementInfo) => {
+const logicalSourceFor = (compiled: CompiledDslDocument, statement: StatementInfo) => {
   const sourceStatement = compiled.statements[statement.statementIndex];
   if (!sourceStatement) return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(sourceStatement.documentRange.from);
-  if (!logical || logical.range.sourceRevision !== compiled.statementMap.sourceRevision) return null;
+  if (!logical || logical.range.sourceRevision !== compiled.statementMap?.sourceRevision) return null;
   if (logical.range.from !== sourceStatement.documentRange.from || logical.range.to !== sourceStatement.documentRange.to) return null;
   return logical;
 };
@@ -220,40 +220,74 @@ const evaluateConstantNumber = (
     : { ok: false };
 };
 
-const targetEligibility = (
-  snapshot: CoordinatePointConversionSnapshot,
-  targetId: ElementId
-): CoordinatePointConversionTargetEligibility => {
-  const compiled = exactCurrentDocument(snapshot);
-  if (!compiled) return { eligible: false, targetId, reason: staleReason() };
-
-  const statement = compiled.statementMap.byElementId.get(targetId);
+const sourceCoordinateTargetFor = (compiled: CompiledDslDocument, targetId: ElementId) => {
+  const statementMap = compiled.statementMap;
+  const statement = statementMap?.byElementId.get(targetId);
   const statementIndex = statement?.statementIndex;
   const sourceStatementId = statementIndex === undefined
     ? undefined
-    : compiled.statementMap.statementIdByStatementIndex?.get(statementIndex) ?? targetId;
-  const owner = sourceOwnerForRuntimeElementId(compiled, targetId);
+    : statementMap?.statementIdByStatementIndex?.get(statementIndex) ?? targetId;
+  const owner = statementMap && sourceOwnerForRuntimeElementId({ ...compiled, statementMap }, targetId);
   if (!statement || statementIndex === undefined || !sourceStatementId || !owner ||
       owner.kind !== "ordinary" || owner.sourceStatementIndex !== statementIndex || owner.sourceStatementId !== sourceStatementId) {
     return {
-      eligible: false,
+      eligible: false as const,
       targetId,
-      reason: { code: "target-not-found", message: "変換対象が現在の通常のソース要素として解決できません。" }
+      reason: { code: "target-not-found" as const, message: "変換対象が現在の通常のソース要素として解決できません。" }
     };
   }
 
   const compiledStatement = compiled.statements[statementIndex];
   const sourceElement = sourceElementFor(compiled, targetId, statement);
   const logical = logicalSourceFor(compiled, statement);
-  const point = evaluatedPointFor(snapshot.evaluation, targetId);
   if (!compiledStatement || compiledStatement.kind !== "element" || compiledStatement.type !== "freePoint" ||
       compiledStatement.construction !== "coordinate" || !sourceElement || sourceElement.type !== "freePoint" || !logical) {
     return {
-      eligible: false,
+      eligible: false as const,
       targetId,
-      reason: { code: "target-not-eligible", message: "座標変換できる独立した coordinate point ではありません。" }
+      reason: { code: "target-not-eligible" as const, message: "座標変換できる独立した coordinate point ではありません。" }
     };
   }
+  return { eligible: true as const, sourceStatementId, statementIndex, statement, sourceElement, logical };
+};
+
+const constantCoordinateArgumentsFor = (logicalText: string, targetId: ElementId) => {
+  const parsedCall = parseDslCallStatement(logicalText);
+  const xSpan = parsedCall.statement?.payloadSpans.x;
+  const ySpan = parsedCall.statement?.payloadSpans.y;
+  if (!parsedCall.statement || parsedCall.diagnostics.length > 0 || parsedCall.statement.construction !== "coordinate" || !xSpan || !ySpan) {
+    return {
+      eligible: false as const,
+      targetId,
+      reason: { code: "target-not-eligible" as const, message: "coordinate の x / y 引数を正確に解析できません。" }
+    };
+  }
+  const x = evaluateConstantNumber(logicalText, xSpan);
+  const y = evaluateConstantNumber(logicalText, ySpan);
+  if (!x.ok || !y.ok) {
+    return {
+      eligible: false as const,
+      targetId,
+      reason: { code: "target-not-eligible" as const, message: "x / y はリテラルまたは依存関係のない定数式である必要があります。" }
+    };
+  }
+  return { eligible: true as const, x: x.value, y: y.value };
+};
+
+export const canConvertSourceCoordinatePoint = (compiled: CompiledDslDocument, targetId: ElementId): boolean => {
+  const target = sourceCoordinateTargetFor(compiled, targetId);
+  return target.eligible && constantCoordinateArgumentsFor(target.logical.logicalText, targetId).eligible;
+};
+
+const targetEligibility = (
+  snapshot: CoordinatePointConversionSnapshot,
+  targetId: ElementId
+): CoordinatePointConversionTargetEligibility => {
+  const compiled = exactCurrentDocument(snapshot);
+  if (!compiled) return { eligible: false, targetId, reason: staleReason() };
+  const target = sourceCoordinateTargetFor(compiled, targetId);
+  if (!target.eligible) return target;
+  const point = evaluatedPointFor(snapshot.evaluation, targetId);
   if (!point) {
     return {
       eligible: false,
@@ -261,26 +295,9 @@ const targetEligibility = (
       reason: { code: "target-not-evaluated", message: "変換対象の現在の評価座標がありません。" }
     };
   }
-
-  const parsedCall = parseDslCallStatement(logical.logicalText);
-  const xSpan = parsedCall.statement?.payloadSpans.x;
-  const ySpan = parsedCall.statement?.payloadSpans.y;
-  if (!parsedCall.statement || parsedCall.diagnostics.length > 0 || parsedCall.statement.construction !== "coordinate" || !xSpan || !ySpan) {
-    return {
-      eligible: false,
-      targetId,
-      reason: { code: "target-not-eligible", message: "coordinate の x / y 引数を正確に解析できません。" }
-    };
-  }
-  const x = evaluateConstantNumber(logical.logicalText, xSpan);
-  const y = evaluateConstantNumber(logical.logicalText, ySpan);
-  if (!x.ok || !y.ok) {
-    return {
-      eligible: false,
-      targetId,
-      reason: { code: "target-not-eligible", message: "x / y はリテラルまたは依存関係のない定数式である必要があります。" }
-    };
-  }
+  const args = constantCoordinateArgumentsFor(target.logical.logicalText, targetId);
+  if (!args.eligible) return args;
+  const { sourceStatementId, statementIndex, statement, sourceElement } = target;
 
   return {
     eligible: true,
@@ -291,8 +308,8 @@ const targetEligibility = (
       statement,
       sourceElement,
       currentPoint: point,
-      x: x.value,
-      y: y.value
+      x: args.x,
+      y: args.y
     }
   };
 };

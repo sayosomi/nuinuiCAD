@@ -9,7 +9,6 @@ import { parseDsl } from "@nuinuicad/nui-language";
 import { documentDslRefs, serializeElementsToDsl } from "@nuinuicad/nui-language";
 import { serializeElementStatementLogical } from "@nuinuicad/nui-language";
 import { elementTypeLabels, type CadElementType } from "../types/geometry";
-import { creationCommandDefinitions } from "./creationCommandDefinitions";
 import {
   blankCreationRecipeStepKeys,
   creationRecipeExcludedTypes,
@@ -21,11 +20,6 @@ import {
   type CreationArgs,
   type CreationRecipe
 } from "./creationRecipes";
-import {
-  creationRecipeForLegacyCommand,
-  legacyCreationCatalogExclusions,
-  legacyCreationCommandRecipeMap
-} from "./legacyCreationRecipes";
 
 const sourceElements = () => {
   const result = compileDslToElements(
@@ -81,21 +75,49 @@ const stepKindForParameterKind = {
   number: "number"
 } as const;
 
-const legacyCreationRecipes = () =>
-  Object.entries(legacyCreationCommandRecipeMap).map(([commandId, entry]) => {
-    const recipe = creationRecipeForLegacyCommand(commandId);
-    if (!recipe) throw new Error(`旧作成commandにレシピがありません: ${commandId}`);
-    if (recipe.type !== entry.type) throw new Error(`旧作成commandの型が不一致です: ${commandId}`);
-    return recipe;
-  });
+// These explicit type/DSL pairs are independent of the retired launcher registry.
+const creationRecipeDslGoldens = {
+    freePoint: "point 作成freePoint = coordinate(x: 12, y: 12)",
+    text: "text 作成text = label(text: \"テキスト\", anchor: A, size: 12)",
+    offsetPoint: "point 作成offsetPoint = offset(from: A, dx: 12, dy: 12)",
+    polarOffsetPoint: "point 作成polarOffsetPoint = polar(from: A, angle: 12, distance: 12)",
+    divisionPoint: "point 作成divisionPoint = between(start: A, end: A, ratio: 12)",
+    lineDivisionPoint: "point 作成lineDivisionPoint = onLine(from: AB.start, ratio: 12)",
+    intersectionPoint: "point 作成intersectionPoint = intersection(line1: AB, line2: AB, index: 12, extensions: true)",
+    lineTangentOffsetPoint: "point 作成lineTangentOffsetPoint = tangentOffset(line: AB, base: A, angle: 12, distance: 12)",
+    bezierBulgePoint: "point 作成bezierBulgePoint = bezierBulgePoint(source: AB, segmentIndex: 12)",
+    bezierExtremePoint: "point 作成bezierExtremePoint = bezierExtremePoint(source: AB, segmentIndex: 12, direction: 12)",
+    line: "line 作成line = segment(start: A, end: A)",
+    polyline: "line 作成polyline = polyline(points: [A], closed: false)",
+    joinedPath: "line 作成joinedPath = join(paths: [AB], closed: false)",
+    angleLengthLine: "line 作成angleLengthLine = polar(start: A, angle: 12, length: 12)",
+    commonTangentLine: "line 作成commonTangentLine = commonTangent(first: AB, second: AB, kind: @external, side: @left)",
+    arcLine: "arc 作成arcLine = arc(center: A, radius: 12, start: 12, end: 12, direction: @counterclockwise)",
+    threePointArcLine: "arc 作成threePointArcLine = through(point1: A, point2: A, point3: A, start: 12, end: 12)",
+    cornerRadiusArcLine: "arc 作成cornerRadiusArcLine = corner(end1: AB.start, end2: AB.start, radius: 12, index: 12)",
+    edge: "edge [AB.start, AB.start](index: 12)",
+    extendTrim: "extend AB.start(to: A)",
+    bezierCurve: "curve 作成bezierCurve = bezier(start: A, end: A, startAngle: 12, startLength: 12, endAngle: 12, endLength: 12)",
+    offsetLine: "line 作成offsetLine = offset(sources: [AB], distance: 12, side: @right, closed: false, suppressTrimWarnings: false)",
+    copyLine: "transformCopy 作成copyLine(startPoint: A, endPoint: A, scale: 12, angleDeg: 12, mirrorX: false, parts: [part: AB])",
+    symmetricCopyLine: "line 作成symmetricCopyLine = mirrorCopy(axis1: A, axis2: A, baseLines: [AB])",
+    move: "move [AB](from: A, to: A, scale: 12, angleDeg: 12, mirrorX: false)",
+    symmetricMove: "mirrorMove [AB](axis1: A, axis2: A)",
+    splitLine: "line 作成splitLine = split(source: AB, at: A)",
+    materializedPoint: "point 作成materializedPoint = from(source: A)",
+    materializedLine: "line 作成materializedLine = from(source: AB)",
+    materializedPath: "path 作成materializedPath = from(source: AB)"
+  } satisfies Partial<Record<CadElementType, string>>;
+const catalogRecipeTypes = Object.keys(creationRecipeDslGoldens) as Array<keyof typeof creationRecipeDslGoldens>;
 
-const nonElementCreationCommandIds = new Set([
-  "addBezierIntermediatePoint",
-  "deleteBezierIntermediatePoint"
-]);
+const independentCreationRecipes = () => catalogRecipeTypes.map((type) => {
+  const recipe = creationRecipeForType(type);
+  if (!recipe) throw new Error(`Missing shared recipe for ${type}`);
+  return recipe;
+});
 
 describe("creationRecipes", () => {
-  it("registers every specialized recipe required by the legacy creation commands", () => {
+  it("registers every specialized recipe used by shared creation", () => {
     expect(creationRecipes.map((recipe) => recipe.type)).toEqual([
       "freePoint",
       "line",
@@ -114,8 +136,8 @@ describe("creationRecipes", () => {
     ]);
   });
 
-  it("keeps every legacy creation recipe step aligned with its parameter definition", () => {
-    for (const recipe of legacyCreationRecipes()) {
+  it("keeps every shared catalog recipe step aligned with its parameter definition", () => {
+    for (const recipe of independentCreationRecipes()) {
       const { element } = emittedFor(recipe);
       const definitions = getParameterDefinitions(element);
       const nameSteps = recipe.steps.filter((step) => step.kind === "name");
@@ -142,52 +164,21 @@ describe("creationRecipes", () => {
     }
   });
 
-  it("covers every step kind through the legacy creation recipes", () => {
-    const kinds = new Set(legacyCreationRecipes().flatMap((recipe) => recipe.steps.map((step) => step.kind)));
+  it("covers every step kind through the shared catalog recipes", () => {
+    const kinds = new Set(independentCreationRecipes().flatMap((recipe) => recipe.steps.map((step) => step.kind)));
     expect(kinds).toEqual(new Set(["point", "endpoint", "line", "lineList", "pointList", "number", "name"]));
   });
 
-  it("serializes every legacy creation recipe to the golden DSL statement", () => {
-    const statements = Object.fromEntries(legacyCreationRecipes().map((recipe) => {
+  it("serializes every shared catalog recipe to the golden DSL statement", () => {
+    const statements = Object.fromEntries(independentCreationRecipes().map((recipe) => {
       const { context, element } = emittedFor(recipe);
       return [recipe.type, serializeElementStatementLogical(element, documentDslRefs([...context.elements, element]))];
     }));
 
-    expect(statements).toEqual({
-      freePoint: "point 作成freePoint = coordinate(x: 12, y: 12)",
-      text: "text 作成text = label(text: \"テキスト\", anchor: A, size: 12)",
-      offsetPoint: "point 作成offsetPoint = offset(from: A, dx: 12, dy: 12)",
-      polarOffsetPoint: "point 作成polarOffsetPoint = polar(from: A, angle: 12, distance: 12)",
-      divisionPoint: "point 作成divisionPoint = between(start: A, end: A, ratio: 12)",
-      lineDivisionPoint: "point 作成lineDivisionPoint = onLine(from: AB.start, ratio: 12)",
-      intersectionPoint: "point 作成intersectionPoint = intersection(line1: AB, line2: AB, index: 12, extensions: true)",
-      lineTangentOffsetPoint: "point 作成lineTangentOffsetPoint = tangentOffset(line: AB, base: A, angle: 12, distance: 12)",
-      bezierBulgePoint: "point 作成bezierBulgePoint = bezierBulgePoint(source: AB, segmentIndex: 12)",
-      bezierExtremePoint: "point 作成bezierExtremePoint = bezierExtremePoint(source: AB, segmentIndex: 12, direction: 12)",
-      line: "line 作成line = segment(start: A, end: A)",
-      polyline: "line 作成polyline = polyline(points: [A], closed: false)",
-      joinedPath: "line 作成joinedPath = join(paths: [AB], closed: false)",
-      angleLengthLine: "line 作成angleLengthLine = polar(start: A, angle: 12, length: 12)",
-      commonTangentLine: "line 作成commonTangentLine = commonTangent(first: AB, second: AB, kind: @external, side: @left)",
-      arcLine: "arc 作成arcLine = arc(center: A, radius: 12, start: 12, end: 12, direction: @counterclockwise)",
-      threePointArcLine: "arc 作成threePointArcLine = through(point1: A, point2: A, point3: A, start: 12, end: 12)",
-      cornerRadiusArcLine: "arc 作成cornerRadiusArcLine = corner(end1: AB.start, end2: AB.start, radius: 12, index: 12)",
-      edge: "edge [AB.start, AB.start](index: 12)",
-      extendTrim: "extend AB.start(to: A)",
-      bezierCurve: "curve 作成bezierCurve = bezier(start: A, end: A, startAngle: 12, startLength: 12, endAngle: 12, endLength: 12)",
-      offsetLine: "line 作成offsetLine = offset(sources: [AB], distance: 12, side: @right, closed: false, suppressTrimWarnings: false)",
-      copyLine: "transformCopy 作成copyLine(startPoint: A, endPoint: A, scale: 12, angleDeg: 12, mirrorX: false, parts: [part: AB])",
-      symmetricCopyLine: "line 作成symmetricCopyLine = mirrorCopy(axis1: A, axis2: A, baseLines: [AB])",
-      move: "move [AB](from: A, to: A, scale: 12, angleDeg: 12, mirrorX: false)",
-      symmetricMove: "mirrorMove [AB](axis1: A, axis2: A)",
-      splitLine: "line 作成splitLine = split(source: AB, at: A)",
-      materializedPoint: "point 作成materializedPoint = from(source: A)",
-      materializedLine: "line 作成materializedLine = from(source: AB)",
-      materializedPath: "path 作成materializedPath = from(source: AB)"
-    });
+    expect(statements).toEqual(creationRecipeDslGoldens);
   });
 
-  it("round-trips named and unnamed legacy creation recipes through the parser and compiler", () => {
+  it("round-trips named and unnamed shared creation recipes through the parser and compiler", () => {
     // Declarative transformation clauses are no longer drawable elements, so
     // the legacy CadElement creation flow is intentionally outside this
     // parser/compiler round-trip.  Its semantic coverage lives in
@@ -200,7 +191,7 @@ describe("creationRecipes", () => {
       "materializedLine",
       "materializedPath"
     ]);
-    for (const recipe of legacyCreationRecipes()) {
+    for (const recipe of independentCreationRecipes()) {
       if (transformationTypes.has(recipe.type) || compilerOwnedSourceTypes.has(recipe.type)) continue;
       for (const includeName of [true, false]) {
         const { context, element } = emittedFor(recipe, includeName);
@@ -235,8 +226,8 @@ describe("creationRecipes", () => {
     const context = contextFor();
     const line = emitCreationRecipe(creationRecipeForType("line")!, {}, context);
     const offset = emitCreationRecipe(creationRecipeForType("offsetLine")!, {}, context);
-    const endpoint = emitCreationRecipe(creationRecipeForLegacyCommand("addLineDivisionPoint")!, {}, context);
-    const angleLength = emitCreationRecipe(creationRecipeForLegacyCommand("addAngleLengthLine")!, {}, context);
+    const endpoint = emitCreationRecipe(creationRecipeForType("lineDivisionPoint")!, {}, context);
+    const angleLength = emitCreationRecipe(creationRecipeForType("angleLengthLine")!, {}, context);
 
     expect(line).toMatchObject({
       id: "recipe-created-id",
@@ -250,7 +241,7 @@ describe("creationRecipes", () => {
   });
 
   it("keeps angleLengthLine to one start-point prompt and leaves incomplete empty-document previews to Phase 4f", () => {
-    const recipe = creationRecipeForLegacyCommand("addAngleLengthLine")!;
+    const recipe = creationRecipeForType("angleLengthLine")!;
     expect(recipe.steps.map((step) => step.kind === "name" ? "name" : step.key)).toEqual([
       "name",
       "startPoint",
@@ -266,49 +257,32 @@ describe("creationRecipes", () => {
     expect(element).toMatchObject({ startPoint: { mode: "coordinate", x: 0, y: 0 } });
   });
 
-  it("maps every element-creation command to a resolvable recipe without manual cutover mapping", () => {
-    const commandIds = Object.keys(creationCommandDefinitions)
-      .filter((commandId) => !nonElementCreationCommandIds.has(commandId));
-    expect(Object.keys(legacyCreationCommandRecipeMap)).toEqual(commandIds);
-
-    for (const [commandId, entry] of Object.entries(legacyCreationCommandRecipeMap)) {
-      const recipe = creationRecipeForLegacyCommand(commandId);
-      expect(recipe, commandId).not.toBeNull();
-      expect(recipe!.type, commandId).toBe(entry.type);
-      expect(entry.recipeKind, commandId).toBe(
-        creationRecipes.some((specialized) => specialized.type === entry.type) ? "specialized" : "fallback"
-      );
-      if (entry.recipeKind === "fallback") {
-        expect(recipe, commandId).toEqual(fallbackCreationRecipe(entry.type));
-      }
-    }
-    expect(creationRecipeForLegacyCommand("addGroup")).toBeNull();
-    expect(creationRecipeForLegacyCommand("addConditionalGroup")).toBeNull();
-    expect(creationRecipeForLegacyCommand("addForGroup")).toBeNull();
-  });
-
-  it("maps all materialization declarations into the Create Geometry catalog", () => {
-    expect(Object.fromEntries([
-      "addMaterializedPoint",
-      "addMaterializedLine",
-      "addMaterializedPath"
-    ].map((commandId) => [commandId, legacyCreationCommandRecipeMap[commandId as keyof typeof legacyCreationCommandRecipeMap]]))).toEqual({
-      addMaterializedPoint: { type: "materializedPoint", recipeKind: "fallback" },
-      addMaterializedLine: { type: "materializedLine", recipeKind: "fallback" },
-      addMaterializedPath: { type: "materializedPath", recipeKind: "fallback" }
+  it("#2212 emits and recompiles an unnamed 45 degree, 120 mm line with its original point reference", () => {
+    const context = contextFor();
+    const recipe = creationRecipeForType("angleLengthLine")!;
+    const element = emitCreationRecipe(recipe, {
+      startPoint: referenceAnchor("point-a"), angleDeg: 45, length: 120
+    }, context);
+    const statement = serializeElementStatementLogical(element, documentDslRefs([...context.elements, element]));
+    expect(statement).toBe("line = polar(start: A, angle: 45, length: 120)");
+    const source = [
+      "nui 1", "point A = coordinate(x: 0, y: 0, id: point-a)", statement
+    ].join("\n");
+    expect(parseDsl(source).diagnostics).toEqual([]);
+    const compiled = compileDslToElements(source, { elements: [] });
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.elements.at(-1)).toMatchObject({
+      type: "angleLengthLine", name: "", startPoint: referenceAnchor("point-a"), angleDeg: 45, length: 120
     });
-    expect(legacyCreationCatalogExclusions.map(({ type }) => type)).toEqual(["pathReverse"]);
   });
 
   it("classifies every current element type exactly once for the creation catalog", () => {
     const allElementTypes = new Set(Object.keys(elementTypeLabels) as CadElementType[]);
-    const mappedRecipeTypes = new Set(
-      Object.values(legacyCreationCommandRecipeMap).map(({ type }) => type)
-    );
-    const recipeExcludedTypes = new Set<CadElementType>(creationRecipeExcludedTypes);
-    const explicitCatalogExclusionTypes = new Set<CadElementType>(
-      legacyCreationCatalogExclusions.map(({ type }) => type)
-    );
+    const mappedRecipeTypes = new Set<CadElementType>(catalogRecipeTypes);
+    expect(catalogRecipeTypes).toHaveLength(30);
+    const recipeExcludedTypes = new Set<CadElementType>(["image", "group", "conditionalGroup", "forGroup", "moduleInstance"]);
+    expect(new Set(creationRecipeExcludedTypes)).toEqual(recipeExcludedTypes);
+    const explicitCatalogExclusionTypes = new Set<CadElementType>(["pathReverse"]);
     const classifications: ReadonlyArray<readonly [string, ReadonlySet<CadElementType>]> = [
       ["mapped recipe", mappedRecipeTypes],
       ["recipe-excluded", recipeExcludedTypes],
@@ -333,10 +307,7 @@ describe("creationRecipes", () => {
       [...allElementTypes].sort()
     );
 
-    for (const { type, rationale } of legacyCreationCatalogExclusions) {
-      expect(rationale.trim(), `${type} catalog exclusion rationale`).not.toBe("");
-      expect(creationRecipeForType(type), `${type} must remain recipe-generatable`).not.toBeNull();
-    }
+    expect(creationRecipeForType("pathReverse")).toMatchObject({ type: "pathReverse" });
   });
 
   it("tracks blank recipe steps without inventing a value for them", () => {

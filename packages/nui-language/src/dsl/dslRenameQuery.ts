@@ -894,13 +894,17 @@ export const planDslRenameEditsResult = (
       if (!analysis.declarationSpan) return { status: "rejected", rejection: unavailableRenameRejection() };
       const target = exact.compiled.bindingAnalysis?.catalog.bindingsById.get(identity.bindingId);
       if (!target) return { status: "rejected", rejection: unavailableRenameRejection() };
-      const entries: TypedRenameSpliceEntry[] = [
-        { statementIndex: target.statementIndex, span: analysis.declarationSpan, oldName: target.name, newName: analysis.newName },
-        ...analysis.occurrences
-      ];
-      const projection = projectTypedRenameEdits(exact.source.normalizedSource, exact.compiled, entries);
-      if (!projection.ok) return { status: "rejected", rejection: unavailableRenameRejection() };
-      edits = projection.edits.map((edit) => ({ ...edit }));
+      if (analysis.newName === target.name) {
+        edits = [];
+      } else {
+        const entries: TypedRenameSpliceEntry[] = [
+          { statementIndex: target.statementIndex, span: analysis.declarationSpan, oldName: target.name, newName: analysis.newName },
+          ...analysis.occurrences
+        ];
+        const projection = projectTypedRenameEdits(exact.source.normalizedSource, exact.compiled, entries);
+        if (!projection.ok) return { status: "rejected", rejection: unavailableRenameRejection() };
+        edits = projection.edits.map((edit) => ({ ...edit }));
+      }
     }
   } else if (identity.kind === "module") {
     const analysis = analyzeModuleSemanticRename(exact.source.normalizedSource, exact.compiled, identity.target, newName);

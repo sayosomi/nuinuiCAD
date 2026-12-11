@@ -1,5 +1,6 @@
 import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { parseBezierKnots } from "./dslBezierKnots";
+import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
 import {
@@ -525,6 +526,16 @@ export const applyArgs = (
     // the normal source-editing path; only reference-free ASTs are safe to
     // classify at this point.
     if (source.includes("@") || !isScalarExpressionCandidateSource(source)) return false;
+    // A complete drawable decimal can contain an exponent sign without
+    // becoming scalar arithmetic. Preserve the old unsigned mantissa/option
+    // admission here; a leading sign still belongs to the scalar route.
+    if (source.includes("e") || source.includes("E")) {
+      const literal = authoredNumericLiteralParts(source);
+      const startsWithSign = (at: number) => source[at] === "+" || source[at] === "-";
+      if (literal && (literal.raw.includes("e") || literal.raw.includes("E")) &&
+          !startsWithSign(0) && !literal.metadata?.optionSpans.some(({ valueSpan }) => startsWithSign(valueSpan.start)) &&
+          Number.isFinite(Number(literal.raw))) return false;
+    }
     // Named calls remain owned by the legacy numeric expression path until
     // the follow-up task supplies call resolution and typing. This also
     // preserves legacy call arguments that are not scalar-expression syntax,

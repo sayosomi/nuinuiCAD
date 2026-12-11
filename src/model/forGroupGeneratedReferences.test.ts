@@ -90,7 +90,7 @@ describe("forGroupGeneratedReferences", () => {
     expect(
       isValidPickedPointAnchorForTarget({
         elements,
-        targetElementId: "__command-line__",
+        targetElementId: "__virtual-anchor-target__",
         normalizationTargetElementId: "point-template",
         anchor: { mode: "reference", pointId: "point-template" },
         allowLineEndpoint: false
@@ -99,7 +99,7 @@ describe("forGroupGeneratedReferences", () => {
     expect(
       isValidPickedPointAnchorForTarget({
         elements,
-        targetElementId: "__command-line__",
+        targetElementId: "__virtual-anchor-target__",
         normalizationTargetElementId: "point-template",
         anchor: { mode: "reference", pointId: "point-template@loop:1" },
         allowLineEndpoint: false
