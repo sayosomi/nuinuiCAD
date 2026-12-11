@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
-import type { CommandRibbonSettings } from "../commandRibbons/commandRibbonSettings";
 import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
 import type { ShortcutSettings } from "../keyboard/shortcutTypes";
 import type { ParameterKey } from "@nuinuicad/nui-language";
@@ -373,7 +372,6 @@ export type CadUiState = CadElementSelection & {
   canvasReadOnlyElementIds: ReadonlySet<ElementId> | null;
   showShortcutHelp: boolean;
   showShortcutSettings: boolean;
-  showCommandRibbonSettings: boolean;
   renameElementPromptTargetId: ElementId | null;
   renameTypedBindingPromptTargetId: BindingId | null;
   renameModuleSemanticPromptTarget: ModuleSemanticTarget | null;
@@ -382,9 +380,6 @@ export type CadUiState = CadElementSelection & {
   shortcutSettings: ShortcutSettings;
   shortcutSettingsLoading: boolean;
   shortcutSettingsError: string | null;
-  commandRibbonSettings: CommandRibbonSettings | null;
-  commandRibbonSettingsLoading: boolean;
-  commandRibbonSettingsError: string | null;
   showCommandPalette: boolean;
   canvasViewport: CanvasViewport;
   setActivePointPickTarget: (activePointPickTarget: ActivePointPickTarget | null) => void;
@@ -424,7 +419,6 @@ export type CadUiState = CadElementSelection & {
   ) => void;
   setShowShortcutHelp: (showShortcutHelp: boolean) => void;
   setShowShortcutSettings: (showShortcutSettings: boolean) => void;
-  setShowCommandRibbonSettings: (showCommandRibbonSettings: boolean) => void;
   setRenameElementPromptTargetId: (renameElementPromptTargetId: ElementId | null) => void;
   setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId: BindingId | null) => void;
   setRenameModuleSemanticPromptTarget: (target: ModuleSemanticTarget | null) => void;
@@ -435,9 +429,6 @@ export type CadUiState = CadElementSelection & {
   setShortcutSettings: (shortcutSettings: ShortcutSettings) => void;
   setShortcutSettingsLoading: (shortcutSettingsLoading: boolean) => void;
   setShortcutSettingsError: (shortcutSettingsError: string | null) => void;
-  setCommandRibbonSettings: (commandRibbonSettings: CommandRibbonSettings | null) => void;
-  setCommandRibbonSettingsLoading: (commandRibbonSettingsLoading: boolean) => void;
-  setCommandRibbonSettingsError: (commandRibbonSettingsError: string | null) => void;
   setShowCommandPalette: (showCommandPalette: boolean) => void;
   setCanvasViewport: (canvasViewport: CanvasViewport) => void;
   panCanvasViewport: (dx: number, dy: number) => void;
@@ -501,7 +492,6 @@ export const initialCadUiState = (): Omit<
   | "setGeneratedCanvasSelectionEligibility"
   | "setShowShortcutHelp"
   | "setShowShortcutSettings"
-  | "setShowCommandRibbonSettings"
   | "setRenameElementPromptTargetId"
   | "setRenameTypedBindingPromptTargetId"
   | "setRenameModuleSemanticPromptTarget"
@@ -509,9 +499,6 @@ export const initialCadUiState = (): Omit<
   | "setShortcutSettings"
   | "setShortcutSettingsLoading"
   | "setShortcutSettingsError"
-  | "setCommandRibbonSettings"
-  | "setCommandRibbonSettingsLoading"
-  | "setCommandRibbonSettingsError"
   | "setShowCommandPalette"
   | "setCanvasViewport"
   | "panCanvasViewport"
@@ -559,7 +546,6 @@ export const initialCadUiState = (): Omit<
   canvasReadOnlyElementIds: null,
   showShortcutHelp: false,
   showShortcutSettings: false,
-  showCommandRibbonSettings: false,
   renameElementPromptTargetId: null,
   renameTypedBindingPromptTargetId: null,
   renameModuleSemanticPromptTarget: null,
@@ -568,9 +554,6 @@ export const initialCadUiState = (): Omit<
   shortcutSettings: { version: 1, overrides: [] },
   shortcutSettingsLoading: false,
   shortcutSettingsError: null,
-  commandRibbonSettings: null,
-  commandRibbonSettingsLoading: false,
-  commandRibbonSettingsError: null,
   showCommandPalette: false,
   canvasViewport: DEFAULT_CANVAS_VIEWPORT,
 });
@@ -733,8 +716,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
     }),
   setShowShortcutHelp: (showShortcutHelp) => set({ showShortcutHelp }),
   setShowShortcutSettings: (showShortcutSettings) => set({ showShortcutSettings }),
-  setShowCommandRibbonSettings: (showCommandRibbonSettings) =>
-    set({ showCommandRibbonSettings }),
   setRenameElementPromptTargetId: (renameElementPromptTargetId) => set({ renameElementPromptTargetId }),
   setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId) => set({ renameTypedBindingPromptTargetId }),
   setRenameModuleSemanticPromptTarget: (renameModuleSemanticPromptTarget) => set({ renameModuleSemanticPromptTarget }),
@@ -751,11 +732,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
   setShortcutSettings: (shortcutSettings) => set({ shortcutSettings }),
   setShortcutSettingsLoading: (shortcutSettingsLoading) => set({ shortcutSettingsLoading }),
   setShortcutSettingsError: (shortcutSettingsError) => set({ shortcutSettingsError }),
-  setCommandRibbonSettings: (commandRibbonSettings) => set({ commandRibbonSettings }),
-  setCommandRibbonSettingsLoading: (commandRibbonSettingsLoading) =>
-    set({ commandRibbonSettingsLoading }),
-  setCommandRibbonSettingsError: (commandRibbonSettingsError) =>
-    set({ commandRibbonSettingsError }),
   setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
   setCanvasViewport: (canvasViewport) =>
     set(() => {

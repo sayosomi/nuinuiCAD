@@ -48,13 +48,13 @@ describe("#2161 shared command classification", () => {
     "Pick/measurement": "applyNumericExpressionReference insertNumericExpressionSnippet setMeasurementInsertMode startMeasurementFunctionInsert startMeasurementPointPick startMeasurementLinePick insertSelectedMeasurement startNumericReferencePick startNumericReferenceInsertPick setNumericReferencePickProperty applyPickedNumericReference finishPickMode applySelectedPickCandidate startPointPick startLineEndpointPairPick startEndpointPairPick startEndpointAndPointPick applyPickedPoint startLinePick startLineAndPointPick applyPickedLine finishLinePick finishPointPick cancelNumericReferencePick cancelPickMode selectNextPickCandidate selectPreviousPickCandidate selectNextPickOption selectPreviousPickOption cancelPointPick cancelLinePick",
     "Command line": "cancelCommandLineSession confirmCommandLineSession",
     "Source": "stepSourceValueForward stepSourceValueBackward startCanvasPickFromSourceSelection goToSourceDefinition",
-    "View/history": "undo redo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasElementNames toggleCanvasPoints toggleCanvasDirectionArrows openCommandPalette closeCommandPalette openShortcutSettings closeShortcutSettings openCommandRibbonSettings closeCommandRibbonSettings focusCanvas focusSourceEditor focusElementSearch toggleShortcutHelp",
+    "View/history": "undo redo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasElementNames toggleCanvasPoints toggleCanvasDirectionArrows openCommandPalette closeCommandPalette openShortcutSettings closeShortcutSettings focusCanvas focusSourceEditor focusElementSearch toggleShortcutHelp",
     "Snapshot": "duplicateAsSnapshot",
   };
   it("classifies every registered shared command exactly once", () => {
     const classified = Object.values(inventory).flatMap(ids => ids.split(" "));
-    expect(classified).toHaveLength(130);
-    expect(new Set(classified).size).toBe(130);
+    expect(classified).toHaveLength(128);
+    expect(new Set(classified).size).toBe(128);
     expect(Object.keys(commands).sort()).toEqual(classified.sort());
   });
 });

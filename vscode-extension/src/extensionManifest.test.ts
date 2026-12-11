@@ -1437,6 +1437,12 @@ describe("VS Code Canvas fixed Ribbon contract", () => {
   });
 });
 
+it("#2206 never registers the retired configurable Ribbon commands in VS Code", async () => {
+  const manifest = await readManifest();
+  const contributions = JSON.stringify(manifest.contributes);
+  expect(contributions).not.toMatch(/(?:open|close)CommandRibbonSettings/);
+});
+
 describe("VS Code Canvas grid configuration contribution", () => {
   it("declares localized settings with safe defaults and numeric validation", async () => {
     const manifest = await readManifest();
