@@ -43,7 +43,9 @@ import {
   type ModuleGeometryPropertyRuntimeTarget
 } from "./moduleGeometryRuntimeLowering";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
-import type { SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import type { DslReferencePath } from "./dslReferenceTokens";
+import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 
 export type { ModuleGeometryPropertyRuntimeTarget };
 
@@ -88,6 +90,8 @@ export type ModuleGeometryRuntimeCompilation = {
   parameterBindingsByDrawableId?: ReadonlyMap<ElementId, readonly ModuleDrawableParameterBinding[]>;
   parameterOccurrenceSources?: readonly ModuleParameterOccurrence<ForGroupOccurrenceInputTargetSource>[];
   parameterOccurrenceRequests?: readonly ModuleParameterOccurrenceRequest[];
+  /** Exact root authored member lookup for ordinary drawable exports. */
+  resolveRootAuthoredDrawableMember?: (statementIndex: number, receiver: DslReferencePath, memberName: string) => ElementId | null;
   resolvePropertyTarget: (
     target: ModuleGeometryPropertySourceTarget,
     instancePath: readonly string[],
@@ -261,6 +265,34 @@ export const buildModuleGeometryRuntime = ({
   for (const instance of moduleSemanticAnalysis.instances) {
     if (instance.callerModuleDefinitionStatementId === null) register(instance, []);
   }
+
+  const resolveRootAuthoredDrawableMember = (
+    statementIndex: number,
+    receiver: DslReferencePath,
+    memberName: string
+  ): ElementId | null => {
+    if (!sourceNamespace || !statements[statementIndex] || moduleOwnerIndexOf(statements, statementIndex) !== null ||
+        (moduleRuntimeContext && !moduleRuntimeContext.valid)) return null;
+    const source = resolveSourceLexicalPath(sourceNamespace, statementIndex, receiver, { authoredRolePath: true });
+    if (source.kind !== "resolved" || source.declaration.kind !== "moduleInstance" ||
+        source.declaration.statementIndex >= statementIndex) return null;
+    const instance = moduleSemanticAnalysis.instancesByStatementId.get(source.declaration.statementId);
+    if (!instance?.callee || instance.statementIndex !== source.declaration.statementIndex ||
+        instance.callerModuleDefinitionStatementId !== null) return null;
+    const path = moduleRuntimeContext ? moduleRuntimeContext.runtimePathForInstance([], instance) : [instance.statementId];
+    const context = contextsByPath.get(pathKey(path));
+    const entry = exportsByPath.get(pathKey(path))?.get(memberName);
+    // The regular export table is already scoped and public-only. Do not
+    // silently turn an abstract/forwarded value or an indexed export into a
+    // concrete drawable just because a model element has the same name.
+    if (context?.instance !== instance || !entry?.exported.category || entry.exported.backingTarget) return null;
+    const row = runtimeEntryForBody(moduleMaterialization, path, entry.exported.exportedStatementId);
+    const id = entry.alias.kind === "line" ? entry.alias.elementId :
+      entry.alias.kind === "point" && entry.alias.anchor.mode === "reference" ? entry.alias.anchor.pointId : null;
+    if (!row || row.runtimeElementId !== id) return null;
+    const identity = entry.exported.exportedIdentity;
+    return !identity || row.origin?.sourceDocumentId === identity.documentId ? id : null;
+  };
 
   const geometryArrayRuntime = geometryArrays = buildModuleGeometryArrayRuntime({
     statements,
@@ -788,6 +820,7 @@ export const buildModuleGeometryRuntime = ({
     geometryInputTargetSourcesByRuntimeElementId,
     parameterBindingsByDrawableId,
     ...(parameterOccurrenceSources.length ? { parameterOccurrenceSources } : {}),
+    resolveRootAuthoredDrawableMember,
     resolvePropertyTarget,
     resolveBuiltinTarget,
     resolveInputTarget: (target, instancePath) => {

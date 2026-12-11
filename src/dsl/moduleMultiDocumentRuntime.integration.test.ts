@@ -46,7 +46,7 @@ import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import { queryDslCanvasSourceDefinitionQualified } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { formatDslSourceReference } from "@nuinuicad/nui-language";
-import { parseDslSourceReference } from "@nuinuicad/nui-language";
+import { parseDslReferenceToken, parseDslSourceReference } from "@nuinuicad/nui-language";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import {
   canvasLayerVisibleElementIds,
@@ -3233,3 +3233,45 @@ it("example Style resolves at the caller without leaking to saved imported Modul
     from, to: from + "Guide".length, expectedText: "Guide", newText: "Trial"
   })));
 }, 120000);
+
+it("#2320 keeps authored members tied to the saved Module definition and caller instance", async () => {
+  const root = rootSource("reference-role-root", [
+    "nui 1",
+    'import "./library.nui" as saved',
+    "module Marker() {",
+    "  export line Edge = segment(start: (0, 0), end: (4, 0))",
+    "}",
+    "instance Local = Marker()",
+    "instance External = saved::Marker()",
+    "point Use = coordinate(x: 0, y: 0)"
+  ].join("\n"));
+  const library = savedSource("reference-role-library", "reference-role-library-r1", [
+    "nui 1",
+    "export module Marker() {",
+    "  export line Edge = segment(start: (0, 0), end: (29, 0))",
+    "  line Hidden = segment(start: (0, 0), end: (99, 0))",
+    "}"
+  ].join("\n"));
+  const { compiled } = await compileImported(root, new Map([[root.documentId + "|./library.nui", library]]));
+  expect(compiled.diagnostics).toEqual([]);
+  const use = compiled.statements.findIndex(statement => statement.name === "Use");
+  const runtime = compiled.moduleGeometryRuntime;
+  if (!runtime?.resolveRootAuthoredDrawableMember) throw new Error("Missing compiled authored member lookup");
+  const resolve = (path: string, member: string) =>
+    runtime.resolveRootAuthoredDrawableMember!(use, parseDslReferenceToken(path), member);
+  const local = resolve("Local", "Edge");
+  const external = resolve("External", "Edge");
+  expect(local).not.toBeNull();
+  expect(external).not.toBeNull();
+  expect(external).not.toBe(local);
+  const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
+  expect(origins?.get(local!)?.sourceDocumentId).toBe(root.documentId);
+  expect(origins?.get(external!)?.sourceDocumentId).toBe(library.documentId);
+  expect(resolve("External", "Hidden")).toBeNull();
+  expect(resolve("External::Edge", "anything")).toBeNull();
+  for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(local!)).toMatchObject({ kind: "line", end: { x: 4, y: 0 } });
+    expect(evaluation.computedGeometry.get(external!)).toMatchObject({ kind: "line", end: { x: 29, y: 0 } });
+  }
+});

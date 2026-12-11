@@ -28,6 +28,17 @@ const fixture = [
   "}",
   "extract E(source: L, parts: [whole: start..end])",
   "transformCopy C(startPoint: (2, 3), parts: [copy: L])",
+  "module Marker() {",
+  "  export line Edge = segment(start: (0, 0), end: (11, 0))",
+  "  line Hidden = segment(start: (0, 0), end: (13, 0))",
+  "}",
+  "module Other() {",
+  "  export line Edge = segment(start: (0, 0), end: (17, 0))",
+  "}",
+  "instance Item = Marker()",
+  "group Holder {",
+  "  instance Item = Other()",
+  "}",
   "point Use = coordinate(x: 0, y: 0)"
 ].join("\n");
 
@@ -38,6 +49,9 @@ const compileAccess = (access: string) => {
   const index = buildSourceLexicalNamespaceIndex(compiled.statements, new Map(compiled.statements.map((_, i) => [i, `test-${i}`])));
   const use = compiled.statements.findIndex(item => item.name === "Use");
   const byOrder = new Map([...compiled.sourceElementsByStatementIndex].map(([i, element]) => [element.id, i]));
+  for (const row of compiled.moduleMaterialization?.executionStatements ?? []) {
+    if (row.origin?.kind === "moduleBody") byOrder.set(row.runtimeElementId, row.executionUnitStatementIndex);
+  }
   const parsed = parseScalarExpression(access, { start: 0, end: access.length }, { rolePostfix: true });
   expect(parsed.diagnostics).toEqual([]);
   if (!parsed.ast) throw new Error("Access must parse");
@@ -45,6 +59,11 @@ const compileAccess = (access: string) => {
     currentSourceOrder: use,
     resolveAuthoredGeometryReceiver: (receiver, member) => {
       const resolved = resolveSourceLexicalPath(index, use, parseDslReferenceToken(receiver.name), { authoredRolePath: true });
+      if (member && resolved.kind === "resolved" && resolved.declaration.kind === "moduleInstance") {
+        return compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(
+          use, parseDslReferenceToken(receiver.name), member.name
+        ) ?? null;
+      }
       const selected = member && resolved.kind === "resolved"
         ? resolveSourceGeneratedPart(index, resolved.declaration, member.name)
         : resolved;
@@ -93,7 +112,8 @@ describe("#2320 numeric access on real authored geometry receivers", () => {
 
   it.each([
     ["G::L#length", 30], ["L#length", 7], ["G::L#start#x + L#length", 17],
-    ["E.whole#length", 7], ["C.copy#length", 7]
+    ["E.whole#length", 7], ["C.copy#length", 7],
+    ["Item.Edge#length", 11], ["::Item.Edge#length", 11], ["Holder::Item.Edge#length", 17]
   ])("evaluates %s to %s through the existing geometry runtime", (expression, expected) => {
     const { result, typed, compiled, use } = compileAccess(expression);
     expect(result.issues).toEqual([]);
@@ -116,7 +136,8 @@ describe("#2320 numeric access on real authored geometry receivers", () => {
   });
 
   it.each(["G.L#length", "G::L.length", "G::L#startPoint#x", "G::P#length", "G::L?#length", "Missing#x",
-    "E::whole#length", "C::copy#length", "E.copy#length", "C.whole#length", "E?.whole#length", "E#length"])(
+    "E::whole#length", "C::copy#length", "E.copy#length", "C.whole#length", "E?.whole#length", "E#length", "Item.Hidden#length", "Item::Edge#length",
+    "Holder.Item#length", "Marker.Edge#length", "Item?.Edge#length"])(
     "refuses %s rather than reinterpreting its marker or receiver", access => {
       const { result, typed } = compileAccess(access);
       expect(result.issues).toHaveLength(1);
