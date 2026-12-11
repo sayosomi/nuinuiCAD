@@ -29,7 +29,7 @@ import type {
   SourceNamespaceBindingResolver
 } from "./bindingCatalog";
 import type { BindingResolution } from "./bindingResolution";
-import type { ScalarExpressionAst, ScalarValueMatchArmNode } from "./expressionAst";
+import { projectAuthoredConstructionInput, type ScalarExpressionAst, type ScalarValueMatchArmNode } from "./expressionAst";
 import { parseScalarExpression } from "./expressionParser";
 import type { ScalarExpressionResolvedReference } from "./typedExpressionAst";
 import type { ScalarExpressionType } from "./types";
@@ -1092,6 +1092,11 @@ export const resolveRecordScalarProperties = ({
 
   const visit = (node: ScalarExpressionAst): void => {
     switch (node.kind) {
+      case "referenceAccess": {
+        const projected = projectAuthoredConstructionInput(node);
+        if (projected) visit(projected);
+        return;
+      }
       case "geometryProperty":
         resolveProperty(node);
         return;
@@ -1242,6 +1247,11 @@ export const prepareRecordScalarExpressionFromCatalog = ({
 
   const classify = (node: ScalarExpressionAst): void => {
     switch (node.kind) {
+      case "referenceAccess": {
+        const projected = projectAuthoredConstructionInput(node);
+        if (projected) classify(projected);
+        return;
+      }
       case "geometryProperty":
         visitProperty(node);
         if (node.occurrenceIndex) classify(node.occurrenceIndex);
@@ -1277,6 +1287,10 @@ export const prepareRecordScalarExpressionFromCatalog = ({
         referenceCursor += 1;
         references.push(resolution);
         return node;
+      }
+      case "referenceAccess": {
+        const projected = projectAuthoredConstructionInput(node);
+        return projected ? rewrite(projected, boundNames) : node;
       }
       case "geometryProperty": {
         const resolution = referencesBySpanStart.get(node.span.start);
@@ -1443,6 +1457,10 @@ export const prepareRecordScalarExpression = ({
         referenceCursor += 1;
         references.push(resolution);
         return node;
+      }
+      case "referenceAccess": {
+        const projected = projectAuthoredConstructionInput(node);
+        return projected ? rewrite(projected, boundNames) : node;
       }
       case "geometryProperty": {
         const additional = resolveAdditionalProperty(node);

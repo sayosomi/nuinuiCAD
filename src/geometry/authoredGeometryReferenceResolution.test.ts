@@ -300,3 +300,48 @@ it.each(["Edge.length", "Edge#startPoint#x"])("#2320 rejects a wrong Module body
   expect(compiled.document).toBeNull();
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
+
+const compileAuthoredInputs = (suffix: string) => {
+  const text = [
+    "nui 1",
+    "point Seed = coordinate(x: 5, y: 0)",
+    "line Guide = segment(start: (0, 0), end: (100, 0))",
+    "point Ratio = onLine(from: Guide.end, ratio: 0.5)",
+    suffix
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  return compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-slots-${i}`]))
+  });
+};
+
+it("#2320 binds authored construction input reads to the original constructor's scalar slot", () => {
+  const compiled = compileAuthoredInputs([
+    "const Chosen: number = Seed#input#x",
+    "point Use = coordinate(x: Seed#input#x + 1, y: Chosen)"
+  ].join("\n"));
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid construction input read");
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(candidate => candidate.name === "Chosen");
+  const node = compiled.scalarProgram?.statements.find(item => item.bindingId === binding?.id)?.declaration.initializer;
+  expect(node).toMatchObject({ kind: "reference", bindingId: expect.stringContaining("binding:numeric-construction-input:") });
+  const use = compiled.sourceElementsByStatementIndex.get(5)?.id;
+  const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: undefined
+  }));
+  expect(result.errors).toEqual([]);
+  expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 5 } });
+  expect(result.computedGeometry.get(use!)).toMatchObject({ kind: "point", x: 6, y: 5 });
+});
+
+it.each([
+  ["Seed#input#absent", "construction-input-unknown"],
+  ["Ratio#input#distance", "construction-input-omitted"],
+  ["Seed.input.x", null],
+  ["Seed#input", null]
+])("#2320 refuses unsupported, omitted or incorrectly authored input %s", (reference, code) => {
+  const compiled = compileAuthoredInputs(`const Chosen: number = ${reference}`);
+  expect(compiled.document).toBeNull();
+  if (code) expect(compiled.diagnostics.map(item => item.code)).toContain(code);
+});

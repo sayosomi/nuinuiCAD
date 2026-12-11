@@ -96,6 +96,22 @@ export interface ScalarReferenceAccessNode {
   readonly postfix: readonly ScalarReferenceAccessPostfix[];
 }
 
+/** Project the authored unindexed construction-input shape to the existing
+ * compiler slot carrier. This changes neither the receiver nor its spans;
+ * the slot owner still decides whether the input exists and is accessible. */
+export const projectAuthoredConstructionInput = (
+  node: Extract<ScalarExpressionAst, { kind: "referenceAccess" }>
+): ScalarGeometryPropertyReferenceNode | null => {
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan || node.postfix.length !== 2) return null;
+  const [input, argument] = node.postfix;
+  if (input?.kind !== "geometry" || input.optional || input.name !== "input" ||
+      argument?.kind !== "geometry" || argument.optional) return null;
+  return {
+    kind: "geometryProperty", span: node.span, elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+    property: `input.${argument.name}`, propertySpan: { start: input.nameRange.start, end: argument.nameRange.end }
+  };
+};
+
 /** A first-class zero-based lookup into a declared one-dimensional collection. */
 export interface ScalarCollectionIndexNode {
   readonly kind: "collectionIndex";

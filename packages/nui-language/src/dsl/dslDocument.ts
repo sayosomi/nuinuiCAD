@@ -3628,6 +3628,7 @@ export const compileDslDocument = (
       const id = compiled.elementIdsByStatementIndex?.get(statementIndex);
       return id ? compiled.elements.find(element => element.id === id) : undefined;
     },
+    stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
     include: includeStatement
   }) : undefined;
   let scalarAnalysisCompilation = stableStatementIdByIndex
