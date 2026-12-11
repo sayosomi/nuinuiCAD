@@ -1,7 +1,7 @@
 import { BENCHMARK_PROTOCOL } from "./benchmarkContract";
 import type { BenchmarkMachine, BenchmarkRenderSurface } from "./benchmarkResultSchema";
 import { calculateBenchmarkStatistics, type BenchmarkStatistics } from "./benchmarkStatistics";
-import type { NativeReleaseTiming } from "./nativeCanvasReleaseTrace";
+import type { NativeReleaseDiagnosticSnapshot, NativeReleaseTiming } from "./nativeCanvasReleaseTrace";
 
 export const NATIVE_RELEASE_SCENARIOS = ["coordinate", "offset", "bezier"] as const;
 export type NativeReleaseScenario = (typeof NATIVE_RELEASE_SCENARIOS)[number];
@@ -15,7 +15,7 @@ export const nativeReleaseTrialCounts = (mode: NativeReleaseCaptureMode) => mode
 type TrialPosition = { scenario: NativeReleaseScenario; phase: "warmup" | "measured"; trial: number };
 export type NativeReleaseTrial = TrialPosition & (
   | { status: "complete"; timing: NativeReleaseTiming }
-  | { status: "failed" | "timeout"; reason: string }
+  | { status: "failed" | "timeout"; reason: string; diagnostics?: NativeReleaseDiagnosticSnapshot }
 );
 
 export type NativeReleaseCaptureInput = {

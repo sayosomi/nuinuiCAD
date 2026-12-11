@@ -11,7 +11,7 @@ const source1 = source0.replace("x: 0", "x: 3");
 
 const trial = () => {
   let time = 200;
-  const trace = new NativeCanvasReleaseTrace(before, source0, () => time);
+  const trace = new NativeCanvasReleaseTrace(before, source0, () => time, true);
   const step = (fn: () => void) => { time += 5; fn(); };
   return { trace, step };
 };
@@ -75,6 +75,39 @@ describe("native release benchmark correlation", () => {
     expect(late.trace.complete()).toBeNull();
     late.step(() => late.trace.observeAck(2, 8, true));
     expect(late.trace.complete()?.webview).toMatchObject({ releaseToHostAckMs: 35, releaseToFrameMs: 30 });
+  });
+
+  it("snapshots partial evidence and distinguishes absent, rejected, and mismatched stages", () => {
+    const { trace } = trial();
+    const beforeRelease = trace.diagnosticSnapshot();
+    expect(beforeRelease.commitPost.status).toBe("not-observed");
+    expect(beforeRelease.nativeSource.status).toBe("not-observed");
+    expect(beforeRelease.rustResult.status).toBe("not-observed");
+
+    trace.observeCommitPost(17, source1, before);
+    trace.observeAck(17, 6, false);
+    const snapshot = trace.diagnosticSnapshot();
+    expect(snapshot.commitPost).toMatchObject({ status: "observed" });
+    expect(snapshot.hostAcknowledgement).toMatchObject({
+      status: "rejected", condition: "host-rejected-release",
+      observations: [{ identity: { operationId: 17, documentVersion: 6, accepted: false } }]
+    });
+    expect(snapshot.nativeSource.status).toBe("not-observed");
+    expect(snapshot.terminalFailure).toBe("Host rejected release");
+  });
+
+  it("records a mismatched formal identity without treating it as a formal frame", () => {
+    const { trace } = trial();
+    trace.observeCommitPost(17, source1, before);
+    trace.observeSource(after, source1);
+    trace.observeAck(17, 8, true);
+    trace.observeGraph(after, source1);
+    trace.observeRustReady(evaluation);
+    expect(trace.observeDraw({ ...formal, graphRevision: formal.graphRevision + 1 })).toBe(false);
+    expect(trace.diagnosticSnapshot().formalDraw).toMatchObject({
+      status: "mismatched", condition: "formal-draw-identity-not-current-for-release"
+    });
+    expect(trace.diagnosticSnapshot().animationFrame.status).toBe("not-observed");
   });
 
   it.each([

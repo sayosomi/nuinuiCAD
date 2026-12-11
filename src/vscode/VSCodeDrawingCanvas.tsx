@@ -1,4 +1,5 @@
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
+import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
 import type { CanvasDragReleaseReceipt } from "../components/canvasHostAdapter";
 import { isPrivateModuleReferenceOrigin } from "../model/moduleSemanticCandidateBoundary";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
@@ -139,6 +140,7 @@ type VSCodeDrawingCanvasProps = {
   evaluationState?: EvaluationEngineState;
   onNativeProjectedReleaseDraw?: () => void;
   onNativeReleaseFormalDraw?: (identity: VscodeCanvasFrameIdentity, evaluation: EvaluationResult) => void;
+  onNativeReleasePointerObservation?: (observation: NativeReleaseCanvasPointerObservation) => void;
   onProductionDrawCompleted?: (draw: {
     drawablePrimitiveCount: number;
     isCurrentDraw: boolean;
@@ -244,6 +246,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     onProductionDrawCompleted,
     onNativeReleaseFormalDraw,
     onNativeProjectedReleaseDraw,
+    onNativeReleasePointerObservation,
     canvasUpdateProgress = null,
     surfaceFeedbackIncarnationId = VSCODE_SURFACE_FEEDBACK_INCARNATION_ID,
     canvasUpdateTerminal = null,
@@ -2763,6 +2766,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           onProductionDrawCompleted={onProductionDrawCompleted}
           onCanvasFrameDrawn={frameIdentity ? onCanvasFrameDrawn : undefined}
           onProjectedReleaseDraw={onNativeProjectedReleaseDraw}
+          onNativeReleasePointerObservation={onNativeReleasePointerObservation}
           canvasFocusRef={canvasFocusRef}
           hostAdapter={hostAdapter}
           retainedImageSourceUrl={graphFramePinned ? canvasPresentation.resolveImageSourceUrl : undefined}
