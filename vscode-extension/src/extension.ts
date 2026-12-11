@@ -1,3 +1,4 @@
+import { registerVscodeMoveElementToGroupCommandFeature } from "./moveElementToGroupCommandFeature";
 import { NativeCanvasReleaseHostTimeline } from "../../src/performance/nativeCanvasReleaseHostTimeline";
 import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
@@ -5456,6 +5457,11 @@ export const activate = (
       };
     }
   });
+  const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    languageAnalysisSessionFor,
+    displayLanguageFor: extensionDisplayLanguage
+  });
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
@@ -5997,6 +6003,7 @@ export const activate = (
     geometryReferenceRetargetFeature,
     referenceSpellingFeature,
     geometryConstConversionFeature,
+    moveElementToGroupFeature,
     refactorCodeActionProvider,
     sourceValueStepFeature,
     showEvaluationResultFeature,

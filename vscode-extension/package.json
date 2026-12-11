@@ -284,6 +284,10 @@
           "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.canvas'"
         },
         {
+          "command": "nuinuiCAD.moveElementToGroup",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+        },
+        {
           "command": "nuinuiCAD.extractModule",
           "when": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.canvas'"
         },
@@ -728,6 +732,12 @@
         "shortTitle": "%command.inlineModuleInstance.shortTitle%",
         "category": "nuinuiCAD",
         "enablement": "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.inlineModuleCanvasTarget)"
+      },
+      {
+        "command": "nuinuiCAD.moveElementToGroup",
+        "title": "%command.moveElementToGroup.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
       },
       {
         "command": "nuinuiCAD.extractModule",

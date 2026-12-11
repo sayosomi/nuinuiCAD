@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import {
   referenceSpellingCommandId,
   referenceSpellingTitle,
@@ -18,9 +19,13 @@ export const nuiRefactorCodeActionSelector: vscode.DocumentSelector = {
   scheme: "file"
 };
 
+// Older supported hosts can manufacture the same native child kind.
+const moveKind = vscode.CodeActionKind.RefactorMove ?? vscode.CodeActionKind.Refactor?.append?.("move");
+
 export const nuiRefactorCodeActionKinds: readonly vscode.CodeActionKind[] = [
   vscode.CodeActionKind.RefactorExtract,
   vscode.CodeActionKind.RefactorInline,
+  ...(moveKind ? [moveKind] : []),
   vscode.CodeActionKind.RefactorRewrite
 ];
 
@@ -125,6 +130,14 @@ export const createNuiRefactorCodeActionProvider = ({
           VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID
         ));
       }
+    }
+
+    if (moveKind && requested(moveKind) && activeModuleSourceEditor() === editor) {
+      actions.push(actionFor(
+        moveElementToGroupTitle(displayLanguageFor()),
+        moveKind,
+        VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID
+      ));
     }
 
     if (requested(vscode.CodeActionKind.RefactorRewrite)) {

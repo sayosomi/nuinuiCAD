@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import {
+  compileDslDocument,
+  parseDslSnapshot,
+  planMoveElementReferenceProof,
+  queryMoveElementDestinations,
+  queryMoveElementSource
+} from "@nuinuicad/nui-language";
+import { applyLineSplices, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+
+const original = [
+  "nui 1",
+  "point Shoulder = coordinate(x: 40, y: 50)",
+  "group Front {",
+  "  point Origin = coordinate(x: 3, y: 4)",
+  "  point Shoulder = offset(from: Origin, dx: 0, dy: 0) // keep body",
+  "}",
+  "group Back {",
+  "  point Origin = coordinate(x: 103, y: 104)",
+  "  point Check = offset(from: Shoulder, dx: 0, dy: 0)",
+  "}",
+  "line Use = segment(start: Front::Shoulder, end: Shoulder)",
+  "const Measure: number = Front::Shoulder.x",
+  ""
+].join("\n");
+
+const before = (normalizedSource: string) => {
+  const source = { normalizedSource, sourceRevision: 31 };
+  const preparsed = parseDslSnapshot(source);
+  const compiled = compileDslDocument(normalizedSource, {
+    preparsed, sourceRevision: source.sourceRevision,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `move-proof:${index}`]))
+  });
+  expect(compiled.diagnostics).toEqual([]);
+  return { source, compiled };
+};
+
+describe("Source Move to Another Group proof", () => {
+  it("holds the moved declaration, both reference directions and previously shadow-free destination", () => {
+    const { source, compiled } = before(original);
+    const target = queryMoveElementSource(source, compiled, original.indexOf("Shoulder = offset") + 2)!;
+    expect(target.statementId).toBe("move-proof:4");
+    expect(queryMoveElementDestinations(compiled, target)).toEqual([
+      { id: null, path: [] }, { id: "move-proof:6", path: ["Back"] }
+    ]);
+
+    const plan = planMoveElementReferenceProof(source, compiled, target, "move-proof:6")!;
+    expect(plan).not.toBeNull();
+    const expected = [
+      "nui 1",
+      "point Shoulder = coordinate(x: 40, y: 50)",
+      "group Front {",
+      "  point Origin = coordinate(x: 3, y: 4)",
+      "}",
+      "group Back {",
+      "  point Origin = coordinate(x: 103, y: 104)",
+      "  point Check = offset(from: ::Shoulder, dx: 0, dy: 0)",
+      "  point Shoulder = offset(from: ::Front::Origin, dx: 0, dy: 0) // keep body",
+      "}",
+      "line Use = segment(start: ::Back::Shoulder, end: Shoulder)",
+      "const Measure: number = ::Back::Shoulder.x",
+      ""
+    ].join("\n");
+    expect(plan.candidateSource.normalizedSource).toBe(expected);
+    expect(applyLineSplices(original.replaceAll("\n", "\r\n"), plan.splices)).toBe(expected.replaceAll("\n", "\r\n"));
+    expect(plan.candidate.statementMap?.elementIdByStatementIndex.get(8)).toBe(target.elementId);
+    for (const document of [compiled, plan.candidate]) {
+      expect(document.document).not.toBeNull();
+      const evaluated = evaluateElements(document.document!.elements, buildEvaluationOptions({ compiledDocument: document as LastGoodDslDocument, evaluationLimitIndex: undefined }));
+      const map = document.statementMap;
+      if (!map?.statementIndexByStatementId) throw new Error("expected exact statement provenance");
+      const find = (index: number) => map.elementIdByStatementIndex.get(
+        map.statementIndexByStatementId!.get(`move-proof:${index}`)!
+      )!;
+      expect(evaluated.computedGeometry.get(find(4))).toMatchObject({ kind: "point", x: 3, y: 4 });
+      expect(evaluated.computedGeometry.get(find(8))).toMatchObject({ kind: "point", x: 40, y: 50 });
+    }
+  });
+
+  it("moves a multiline nested declaration to root and keeps numeric input, template and anchor consumers", () => {
+    const input = [
+      "nui 1",
+      "group A {",
+      "  group Inner {",
+      "    point Origin = coordinate(x: 3, y: 4)",
+      "    point Tip = offset(",
+      "      from: Origin, // authored origin",
+      "      dx: 2,",
+      "      dy: 3,",
+      "    )",
+      "  }",
+      "}",
+      "const X: number = A::Inner::Tip.x",
+      "const DX: number = A::Inner::Tip.input.dx",
+      'text Readout = label(text: "x=${A::Inner::Tip.x}", anchor: A::Inner::Tip)',
+      ""
+    ].join("\n");
+    const { source, compiled } = before(input);
+    const target = queryMoveElementSource(source, compiled, input.indexOf("point Tip") + 8)!;
+    const plan = planMoveElementReferenceProof(source, compiled, target, null);
+    expect(plan?.candidateSource.normalizedSource).toBe([
+      "nui 1",
+      "group A {",
+      "  group Inner {",
+      "    point Origin = coordinate(x: 3, y: 4)",
+      "  }",
+      "}",
+      "point Tip = offset(",
+      "  from: ::A::Inner::Origin, // authored origin",
+      "  dx: 2,",
+      "  dy: 3,",
+      ")",
+      "const X: number = ::Tip.x",
+      "const DX: number = ::Tip.input.dx",
+      'text Readout = label(text: "x=${::Tip.x}", anchor: ::Tip)',
+      ""
+    ].join("\n"));
+  });
+
+  it("rewrites a line endpoint without removing the endpoint role", () => {
+    const input = [
+      "nui 1",
+      "group A {",
+      "  line L = segment(start: (3, 4), end: (7, 9))",
+      "}",
+      "group B {",
+      "}",
+      "point Read = offset(from: A::L.end, dx: 0, dy: 0)",
+      ""
+    ].join("\n");
+    const { source, compiled } = before(input);
+    const target = queryMoveElementSource(source, compiled, input.indexOf("line L") + 5)!;
+    const plan = planMoveElementReferenceProof(source, compiled, target, "move-proof:4");
+    expect(plan?.candidateSource.normalizedSource).toContain("point Read = offset(from: ::B::L.end, dx: 0, dy: 0)");
+  });
+
+  it("refuses a move from a hidden group into a visible one and a generated declaration", () => {
+    const hidden = original.replace("group Front {", "group Front (visible: false) {");
+    const { source, compiled } = before(hidden);
+    const target = queryMoveElementSource(source, compiled, hidden.indexOf("Shoulder = offset") + 1);
+    expect(target).not.toBeNull();
+    expect(planMoveElementReferenceProof(source, compiled, target!, "move-proof:6")).toBeNull();
+
+    const generated = ["nui 1", "for i in range(min: 1, max: 2, step: 1) {", "  point Generated = coordinate(x: 3, y: 4)", "}", ""].join("\n");
+    const frame = before(generated);
+    expect(queryMoveElementSource(frame.source, frame.compiled, generated.indexOf("Generated") + 1)).toBeNull();
+  });
+
+  it("rejects an exact-scope collision and an out-of-date text snapshot", () => {
+    const collision = original.replace("  point Check", "  point Shoulder = coordinate(x: 12, y: 13)\n  point Check");
+    const { source, compiled } = before(collision);
+    const target = queryMoveElementSource(source, compiled, collision.indexOf("Shoulder = offset") + 1)!;
+    expect(target).not.toBeNull();
+    expect(planMoveElementReferenceProof(source, compiled, target, "move-proof:6")).toBeNull();
+    expect(queryMoveElementSource({ ...source, sourceRevision: 32 }, compiled, collision.indexOf("Shoulder = offset"))).toBeNull();
+  });
+});
