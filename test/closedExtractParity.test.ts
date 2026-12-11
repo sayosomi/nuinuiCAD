@@ -117,3 +117,46 @@ extract Sections(source: Ring, parts: [Quarter: start..Q, Rest: Q..end, Same: st
     await rust.dispose();
   }
 }, 120000);
+
+it("#2266 treats an authored full-circle endpoint point and the sentinel as one station", async () => {
+  const polar = (angle: number) => {
+    const radians = angle * Math.PI / 180;
+    return `x: ${10 * Math.cos(radians)}, y: ${10 * Math.sin(radians)}`;
+  };
+  const fixture = fixtureFromSource(`nui 1
+arc Ring = arc(center: (0, 0), radius: 10, start: 10000000045, end: 10000000405)
+point E = from(source: Ring.end)
+point Q = coordinate(${polar(55)})
+point Near = coordinate(${polar(325.002)})
+extract Sections(source: Ring, parts: [A: E..Q, B: Q..E, C: end..Q, D: Q..end, NearPart: Near..Q, Same: E..end])`);
+  expect(fixture.compiled!.doc.diagnostics).toEqual([]);
+  const options = optionsFor(fixture);
+  const rust = createRustStdioParityClient(process.cwd());
+  try {
+    const results = [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluate(fixture.elements, options)
+    ];
+    for (const [index, payload] of results.entries()) {
+      const evaluated = evaluationPayloadToResult(payload);
+      const geometry = (name: string) => [...evaluated.computedGeometry.values()].find(item => item.name === name);
+      const arc = geometry("Ring");
+      const endpoint = geometry("E");
+      if (arc?.kind !== "arcLine" || endpoint?.kind !== "point") throw new Error("missing source arc or endpoint");
+      expect(arc.sweepAngleDeg).toBe(360);
+      expect(Math.hypot(arc.start.x - endpoint.x, arc.start.y - endpoint.y)).toBeGreaterThan(1e-9);
+      expect(endpoint).toMatchObject({ x: arc.end.x, y: arc.end.y });
+      const engine = index === 0 ? "TypeScript" : "Rust";
+      expect.soft(evaluated.geometryValueErrors?.map(error => error.extract?.code), engine).toEqual(["zero-interval"]);
+      for (const [name, sweep] of [["A", 90], ["B", 270], ["C", 90], ["D", 270], ["NearPart", 89.998]] as const) {
+        expect.soft(geometry(name), `${engine} ${name}`).toMatchObject({
+          kind: "joinedPath", closed: false, length: expect.closeTo(10 * sweep * Math.PI / 180, 5),
+          segments: [{ kind: "arc", radius: 10, sweepAngleDeg: expect.closeTo(sweep, 5) }]
+        });
+      }
+      expect(geometry("Same")).toBeUndefined();
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 120000);

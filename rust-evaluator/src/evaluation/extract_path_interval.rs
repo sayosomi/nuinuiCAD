@@ -419,6 +419,16 @@ pub(crate) fn extract_path_interval(
             ExtractBoundary::Start => stations.push(0.0),
             ExtractBoundary::End => stations.push(if closed { 0.0 } else { segments.len() as f64 }),
             ExtractBoundary::Point(p) => {
+                // Match the evaluated seam before the angle solver can round
+                // a duplicate. A proven single turn has no other endpoint visit.
+                if full_circle
+                    && ["start", "end"].into_iter().any(|key| {
+                        point_field(only, key).is_some_and(|end| distance(end, *p) <= EPS)
+                    })
+                {
+                    stations.push(0.0);
+                    continue;
+                }
                 let hits = stations_for(&segments, *p, closed)?;
                 if hits.len() != 1 {
                     return Err(ExtractError {

@@ -161,6 +161,12 @@ export const extractPathInterval = (
   for (const [boundary, bound] of [["left", left], ["right", right]] as const) {
     if (bound === "start") { stations.push(0); continue; }
     if (bound === "end") { stations.push(closed ? 0 : segments.length); continue; }
+    // On a proven single turn, neither evaluated endpoint has a second
+    // distinct station. Resolve it before the angle solver can round a duplicate.
+    if (fullCircle && (distance(only.start, bound) <= EPS || distance(only.end, bound) <= EPS)) {
+      stations.push(0);
+      continue;
+    }
     const hits = stationsFor(segments, bound, closed);
     if (hits.length !== 1) return { ok: false, code: hits.length ? "ambiguous-station" : "off-source", boundary };
     stations.push(hits[0]);
