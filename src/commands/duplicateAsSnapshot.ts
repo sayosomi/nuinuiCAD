@@ -533,11 +533,6 @@ export const duplicateAsSnapshotCommandDefinitions: Record<"duplicateAsSnapshot"
   duplicateAsSnapshot: {
     id: "duplicateAsSnapshot",
     label: "Duplicate as Snapshot",
-    palette: {
-      order: 42,
-      keywords: ["duplicate", "snapshot", "複製", "スナップショット"],
-      isAvailable: () => getSelectedElementIds().length > 0
-    },
     run: runDuplicateAsSnapshot
   }
 };
