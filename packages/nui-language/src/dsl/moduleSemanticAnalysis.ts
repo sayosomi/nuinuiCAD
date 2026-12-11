@@ -1684,6 +1684,51 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             const receiver = access.receiver;
             if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
             const path = parseDslReferenceToken(receiver.name);
+            const head = access.postfix[0];
+            const publicMember = head?.kind === "member" && !head.optional ? head : undefined;
+            const propertyParts = publicMember ? access.postfix.slice(1) : access.postfix;
+            const propertyStart = propertyParts[0];
+            if (propertyStart?.kind !== "geometry") return null;
+            const selectors: Array<string | number> = [];
+            for (const part of propertyParts) {
+              if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+              else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
+              else return null;
+            }
+            if (publicMember) {
+              const instanceLookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+              if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance" ||
+                  moduleOwnerIndexOf(statements, instanceLookup.declaration.statementIndex) !== ownerIndex) return null;
+              const instanceName = path.segments.at(-1)!;
+              const instanceSpan = { start: receiver.nameSpan.end - instanceName.length, end: receiver.nameSpan.end };
+              const qualified = {
+                kind: "deferred" as const, instance: instanceLookup.declaration, instanceName, instanceSpan,
+                exportName: publicMember.name, memberSpan: publicMember.nameRange
+              };
+              const exported = qualifiedScalarExportFor(qualified);
+              if (exported?.kind !== "geometry") return null;
+              const foreign = exported.exportedIdentity && exported.exportedIdentity.documentId !== input.documentId;
+              const numericTarget = exported.category && !foreign
+                ? numericGeometryTargetForExport(exported.category, statements[exported.exportedStatementIndex])
+                : numericGeometryStaticTargetForModuleInterface(exported.interfaceType);
+              const property = sourceNumericGeometryPropertyForStaticTarget(numericTarget, selectors);
+              if (!property) return null;
+              return {
+                node: {
+                  kind: "geometryProperty", span: access.span, elementName: `${receiver.name}.${publicMember.name}`,
+                  elementNameSpan: { start: receiver.nameSpan.start, end: publicMember.nameRange.end },
+                  property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+                },
+                resolution: {
+                  type: { kind: "number" }, resolution: "deferred", target: {
+                    kind: "deferredModuleExportProperty", instanceStatementId: qualified.instance.statementId,
+                    instanceStatementIndex: qualified.instance.statementIndex, instanceName, exportName: qualified.exportName,
+                    property, ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
+                    referenceSpan: access.span, instanceSpan, memberSpan: publicMember.nameRange
+                  }
+                }
+              };
+            }
             // Use the same lexical lookup as the semantic property owner.
             // A qualified source path still has to end at geometry belonging
             // to this definition; it cannot capture a root or a sibling Module.
@@ -1693,14 +1738,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
             const sourceGeometry = lookup.declaration.statement;
             if (!isGeometryDeclarationCategory(sourceGeometry.category)) return null;
-            const first = access.postfix[0];
-            if (!first || first.kind !== "geometry") return null;
-            const selectors: Array<string | number> = [];
-            for (const part of access.postfix) {
-              if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
-              else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
-              else return null;
-            }
             const property = sourceNumericGeometryPropertyForStaticTarget(
               numericGeometryTargetForExport(sourceGeometry.category, sourceGeometry), selectors
             );
@@ -1708,7 +1745,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             const node = {
               kind: "geometryProperty" as const, span: access.span,
               elementName: receiver.name, elementNameSpan: receiver.nameSpan,
-              property, propertySpan: { start: first.nameRange.start, end: access.span.end }
+              property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
             };
             const resolution = geometryPropertyResolver?.(node);
             const target = resolution?.target;

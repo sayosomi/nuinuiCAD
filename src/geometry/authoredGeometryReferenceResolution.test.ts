@@ -314,6 +314,53 @@ it.each([
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
 
+const compileAuthoredModuleMember = (expression: string) => {
+  const text = [
+    "nui 1",
+    "module Part() {",
+    "  export line Edge = segment(start: (2, 0), end: (18, 0))",
+    "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+    "}",
+    "module Owner() {",
+    "  instance Child = Part()",
+    `  export const Measured: number = ${expression}`,
+    "}",
+    "instance Use = Owner()"
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  return compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-export-${i}`]))
+  });
+};
+
+it("#2320 reads the public geometry of a lexically selected child instance", () => {
+  const compiled = compileAuthoredModuleMember("Child.Edge#length + 1");
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const instance = compiled.moduleSemanticAnalysis!.instances.find(entry => entry.name === "Use")!;
+  const definition = compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const member = definition.localScalars.find(entry => entry.name === "Measured")!;
+  expect(member.initializer?.geometryProperties).toMatchObject([{
+    target: { kind: "deferredModuleExportProperty", instanceStatementId: "authored-export-6", exportName: "Edge", property: "length" }
+  }]);
+  const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 17 } });
+  }
+});
+
+it.each(["Child.Hidden#length", "Child::Edge#length", "Child.Missing#length", "Child.Edge.length"])(
+  "#2320 rejects a wrong child-instance member %s", reference => {
+    const compiled = compileAuthoredModuleMember(reference);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+  }
+);
+
 const compileAuthoredModuleOptional = (expression: string, present: boolean, optional = true, outlinePresent = true) => {
   const text = [
     "nui 1",
