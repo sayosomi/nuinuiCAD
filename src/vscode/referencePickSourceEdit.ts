@@ -10,6 +10,7 @@ import { isNumericComputedGeometryProperty } from "../geometry/numericExpression
 import {
   isCanonicalReferencePickReference,
   multilineReferencePickList,
+  referencePickAuthoredText,
   referencePickReferenceKey,
   referencePickReplacementText,
   referencePickSeedReferences,
@@ -192,6 +193,7 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   });
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
+  const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
     if (
       !target.numericProperty ||
@@ -205,7 +207,9 @@ export const planVscodeReferencePickSourceEdit = ({
       referencePickReferenceKey(candidate.reference) === referencePickReferenceKey(numericProperty.reference)
     );
     if (!allowedCandidate || !allowedCandidate.properties.includes(numericProperty.property)) return null;
-    const replacement = `${referencePickSourceForReference(numericProperty.reference)}.${numericProperty.property}`;
+    // Confirmation identifies a published candidate; it cannot supply its
+    // own spelling metadata, even when the canonical key is identical.
+    const replacement = referencePickAuthoredText(allowedCandidate.reference, numericProperty.property, authoredRoles);
     return {
       range: { ...target.range },
       replacement,
@@ -224,17 +228,27 @@ export const planVscodeReferencePickSourceEdit = ({
   if (target.syntax === "transformationTarget" && (!authoredSeeds || authoredSeeds.some(reference =>
     !candidateKeys.has(referencePickReferenceKey(reference))
   ))) return null;
-  const allowedKeys = new Set([
-    ...allowedCandidateReferences,
-    ...(target.syntax !== "transformationTarget" && target.multiplicity === "multiple" ? authoredSeeds ?? [] : [])
-  ].map(referencePickReferenceKey));
-  if (references.some((reference) => !allowedKeys.has(referencePickReferenceKey(reference)))) return null;
-
-  const selectedText = referencePickReplacementText(target.multiplicity, references);
-  if (selectedText === null) return null;
+  const allowed = new Map<string, CanonicalGeometrySourceReference>();
+  if (target.syntax !== "transformationTarget" && target.multiplicity === "multiple") {
+    for (const seed of authoredSeeds ?? []) allowed.set(referencePickReferenceKey(seed), seed);
+  }
+  for (const candidate of allowedCandidateReferences) allowed.set(referencePickReferenceKey(candidate), candidate);
+  const selected: CanonicalGeometrySourceReference[] = [];
+  for (const reference of references) {
+    const authorized = allowed.get(referencePickReferenceKey(reference));
+    if (!authorized || !referenceMatchesTargetShape(targetProof, authorized)) return null;
+    selected.push(authorized);
+  }
   const isMultilineList = target.multiplicity === "multiple" && target.syntax !== "transformationTarget" &&
     targetProof.oldText.startsWith("[") && targetProof.oldText.endsWith("]") && targetProof.oldText.includes("\n");
-  const replacement = isMultilineList ? multilineReplacement(targetProof, references) :
+  // The staged seed parser for physical multiline lists and transformation
+  // headers is not switched here. Do not write legacy spelling through it.
+  const specialSyntax = isMultilineList || target.syntax === "transformationTarget";
+  if (authoredRoles && specialSyntax && selected.some(reference =>
+    referencePickAuthoredText(reference, undefined, true) !== referencePickSourceForReference(reference))) return null;
+  const selectedText = referencePickReplacementText(target.multiplicity, selected, authoredRoles && !specialSyntax ? true : undefined);
+  if (selectedText === null) return null;
+  const replacement = isMultilineList ? multilineReplacement(targetProof, selected) :
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;

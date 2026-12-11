@@ -4,7 +4,7 @@ import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor
 } from "./languageAnalysisSession";
-import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { referencePickTargetProofFor } from "../../src/vscode/referencePickProtocol";
 import { referencePickHoverForCanvasOption, startVscodeReferencePickCanvasSession, selectVscodeReferencePickCanvasDraft, confirmVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
@@ -921,6 +921,60 @@ it("uses the published author's reference for staged Browse copy and a single co
   expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
   expect(editor.undo()).toBe(true);
   expect(document.getText()).toBe(source);
+  bridge.dispose();
+});
+
+it("#2320 writes the exact published numeric candidate into the authored target", async () => {
+  const normalized = [
+    "nui 1",
+    "module Make() {",
+    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "}",
+    "instance Use = Make()",
+    "line Base = segment(start: (0, 0), end: (4, 0))",
+    "point Result = coordinate(x: Base#length + 2, y: 0)"
+  ].join("\n");
+  const source = normalized.replace(/\n/g, "\r\n");
+  const document = createDocument(source);
+  const editor = createEditor(document);
+  mocks.textDocuments = [document];
+  const session = createLanguageAnalysisSession(source);
+  const sourceRevision = session.getSourceRevision();
+  const compile = (text: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource: text, sourceRevision });
+    return compileDslDocument(text, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-native-pick:${index}`])) });
+  };
+  const compiled = compile(normalized);
+  expect(compiled.diagnostics).toEqual([]);
+  const documentUri = document.uri.toString();
+  const bridge = createVscodeReferencePickSourceBridge({ editor: editor as never,
+    languageAnalysisSession: session, requestId: 1842, normalizedSourceOffset: normalized.indexOf("#length") + 2,
+    semanticSnapshot: { sourceDocumentUri: documentUri, rootDocumentId: documentUri, graphRevision: 1,
+      documentVersion: document.version, sourceText: normalized, sourceRevision, compiled },
+    validateSemanticSnapshot: async () => true, postMessage: vi.fn() });
+  const request = bridge.start();
+  expect(request?.targetProof?.oldText).toBe("Base#length");
+  if (!request) throw new Error("Expected an exact authored pick request");
+  const base = { type: "referencePickResult" as const, requestId: request.requestId, documentUri: request.documentUri,
+    documentVersion: request.documentVersion, targetProof: request.targetProof };
+  const reference = { base: "Use::Edge", authoredMember: { receiver: "Use", name: "Edge" } };
+  expect(await bridge.handleResult({ ...base, status: "started", candidateReferences: [reference],
+    numericCandidates: [{ reference, properties: ["endPoint.x"] }] })).toBe("started");
+  expect(await bridge.handleResult({ ...base, status: "confirmed", resultKind: "numericProperty",
+    reference: { base: "Use::Edge" }, property: "endPoint.x" })).toBe("applied");
+  const expected = source.replace("Base#length", "Use.Edge#end#x");
+  expect(document.getText()).toBe(expected);
+  expect(mocks.executeCommand).toHaveBeenCalledExactlyOnceWith("editor.action.insertSnippet",
+    expect.objectContaining({ snippet: "Use.Edge#end#x" }));
+  const after = compile(expected.replace(/\r\n/g, "\n"));
+  expect(after.diagnostics).toEqual([]);
+  const evaluated = evaluateElementsReference(after.document!.elements, buildEvaluationOptions({
+    compiledDocument: after as LastGoodDslDocument, evaluationLimitIndex: undefined
+  }));
+  const result = after.document!.elements.find(element => element.name === "Result")!;
+  expect(evaluated.errors).toEqual([]);
+  expect(evaluated.computedGeometry.get(result.id)).toMatchObject({ kind: "point", x: 14, y: 0 });
   bridge.dispose();
 });
 

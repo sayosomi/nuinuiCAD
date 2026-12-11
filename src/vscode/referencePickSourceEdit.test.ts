@@ -370,3 +370,38 @@ it.each(["valid", "version", "uri", "negative", "reversed", "outside", "fraction
   if (kind === "valid") expect(plan).toMatchObject({ range: proof.range, replacement: "A.y" });
   else expect(plan).toBeNull();
 });
+
+it.each([
+  ["line Result = segment(start: Base#start, end: (30, 0))", "Base#start", "start", "Use.Edge#start"],
+  ["path Result = from(source: Base)", "source: Base", undefined, "Use.Edge"],
+  ["line Result = offset(sources: [Base], distance: 1, side: @right, closed: false)", "[Base]", undefined, "[Use.Edge]"]
+] as const)("#2320 retains published authored geometry identity when editing %s", (statement, sourceSlot, pointKey, replacement) => {
+  const text = [
+    "nui 1",
+    "module Make() {",
+    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "}",
+    "instance Use = Make()",
+    "line Base = segment(start: (0, 0), end: (4, 0))",
+    statement
+  ].join("\n");
+  const source = { normalizedSource: text, sourceRevision: REVISION };
+  const compileAuthored = (normalizedSource: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource, sourceRevision: REVISION });
+    return compileDslDocument(normalizedSource, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-geometry-edit:${index}`])) });
+  };
+  const compiled = compileAuthored(text);
+  expect(compiled.diagnostics).toEqual([]);
+  const offset = text.indexOf(sourceSlot) + (sourceSlot.startsWith("source: ") ? "source: ".length : 2);
+  const target = queryDslReferencePickTarget({ source, position: offset, semantic: { sourceRevision: REVISION, compiled } });
+  if (!target) throw new Error("Expected an authored Pick target");
+  const proof = referencePickTargetProofFor(text, target);
+  const confirmed = { base: "Use::Edge", ...(pointKey ? { pointKey } : {}) };
+  const published = { ...confirmed, authoredMember: { receiver: "Use", name: "Edge" } };
+  const plan = planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
+    normalizedSourceOffset: offset, references: [confirmed], allowedCandidateReferences: [published] });
+  expect(plan?.replacement).toBe(replacement);
+  const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
+  expect(compileAuthored(patched).diagnostics).toEqual([]);
+});

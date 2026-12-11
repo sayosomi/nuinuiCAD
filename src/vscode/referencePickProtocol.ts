@@ -392,13 +392,14 @@ export const referencePickNumericPropertyDraftFor = (
 
 export const referencePickReplacementText = (
   multiplicity: DslReferencePickTarget["multiplicity"],
-  references: readonly CanonicalGeometrySourceReference[]
+  references: readonly CanonicalGeometrySourceReference[],
+  authoredRoles?: true
 ): string | null => {
   if (!references.every(isCanonicalReferencePickReference)) return null;
   if (multiplicity === "single") {
-    return references.length === 1 ? referencePickSourceForReference(references[0]!) : null;
+    return references.length === 1 ? referencePickAuthoredText(references[0]!, undefined, authoredRoles) : null;
   }
-  return `[${references.map((reference) => referencePickSourceForReference(reference)).join(", ")}]`;
+  return `[${references.map((reference) => referencePickAuthoredText(reference, undefined, authoredRoles)).join(", ")}]`;
 };
 
 export const sameReferencePickTargetProof = (
