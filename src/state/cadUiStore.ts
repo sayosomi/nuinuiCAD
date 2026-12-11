@@ -1,7 +1,6 @@
 import { create } from "zustand";
 import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
-import type { ShortcutSettings } from "../keyboard/shortcutTypes";
 import type { ParameterKey } from "@nuinuicad/nui-language";
 import { useCadDocumentStore } from "./cadDocumentStore";
 import { sourceEditSession } from "../editor/sourceEditSession";
@@ -356,9 +355,6 @@ export type CadUiState = CadElementSelection & {
   activeMeasurementInsertTarget: ActiveMeasurementInsertTarget | null;
   commandLineSession: CommandLineSession | null;
   activePickCursor: ActivePickCursor | null;
-  elementSearchQuery: string;
-  elementSearchCursorId: ElementId | null;
-  elementSearchPickableOnly: boolean;
   /** Canonical identity-label visibility flags. */
   showCanvasPointNames: boolean;
   showCanvasGeometryNames: boolean;
@@ -370,17 +366,11 @@ export type CadUiState = CadElementSelection & {
   canvasSelectionEligibleElementIds: CanvasSelectionEligibility | null;
   generatedCanvasSelectionEligibility: GeneratedCanvasSelectionIndex | null;
   canvasReadOnlyElementIds: ReadonlySet<ElementId> | null;
-  showShortcutHelp: boolean;
-  showShortcutSettings: boolean;
   renameElementPromptTargetId: ElementId | null;
   renameTypedBindingPromptTargetId: BindingId | null;
   renameModuleSemanticPromptTarget: ModuleSemanticTarget | null;
   commandErrorMessage: string | null;
   commandErrorEvent: { id: number; message: string; alreadyReportedByHost: boolean } | null;
-  shortcutSettings: ShortcutSettings;
-  shortcutSettingsLoading: boolean;
-  shortcutSettingsError: string | null;
-  showCommandPalette: boolean;
   canvasViewport: CanvasViewport;
   setActivePointPickTarget: (activePointPickTarget: ActivePointPickTarget | null) => void;
   setActiveNumericReferencePickTarget: (
@@ -400,9 +390,6 @@ export type CadUiState = CadElementSelection & {
   startCommandLineSession: (commandLineSession: CommandLineSession) => void;
   setActivePickCursor: (activePickCursor: ActivePickCursor | null) => void;
   clearPickMode: () => void;
-  setElementSearchQuery: (elementSearchQuery: string) => void;
-  setElementSearchCursorId: (elementSearchCursorId: ElementId | null) => void;
-  setElementSearchPickableOnly: (elementSearchPickableOnly: boolean) => void;
   setShowCanvasPointNames: (showCanvasPointNames: boolean) => void;
   setShowCanvasGeometryNames: (showCanvasGeometryNames: boolean) => void;
   setShowCanvasPoints: (showCanvasPoints: boolean) => void;
@@ -417,8 +404,6 @@ export type CadUiState = CadElementSelection & {
     canvasSelectionEligibleElementIds: CanvasSelectionEligibility,
     canvasReadOnlyElementIds?: ReadonlySet<ElementId>
   ) => void;
-  setShowShortcutHelp: (showShortcutHelp: boolean) => void;
-  setShowShortcutSettings: (showShortcutSettings: boolean) => void;
   setRenameElementPromptTargetId: (renameElementPromptTargetId: ElementId | null) => void;
   setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId: BindingId | null) => void;
   setRenameModuleSemanticPromptTarget: (target: ModuleSemanticTarget | null) => void;
@@ -426,10 +411,6 @@ export type CadUiState = CadElementSelection & {
     commandErrorMessage: string | null,
     options?: { alreadyReportedByHost?: boolean }
   ) => void;
-  setShortcutSettings: (shortcutSettings: ShortcutSettings) => void;
-  setShortcutSettingsLoading: (shortcutSettingsLoading: boolean) => void;
-  setShortcutSettingsError: (shortcutSettingsError: string | null) => void;
-  setShowCommandPalette: (showCommandPalette: boolean) => void;
   setCanvasViewport: (canvasViewport: CanvasViewport) => void;
   panCanvasViewport: (dx: number, dy: number) => void;
   zoomCanvasViewportAt: (
@@ -478,9 +459,6 @@ export const initialCadUiState = (): Omit<
   | "startCommandLineSession"
   | "setActivePickCursor"
   | "clearPickMode"
-  | "setElementSearchQuery"
-  | "setElementSearchCursorId"
-  | "setElementSearchPickableOnly"
   | "setShowCanvasPointNames"
   | "setShowCanvasGeometryNames"
   | "setShowCanvasPoints"
@@ -490,16 +468,10 @@ export const initialCadUiState = (): Omit<
   | "invalidateCanvasSelectionEligibility"
   | "setCanvasSelectionEligibility"
   | "setGeneratedCanvasSelectionEligibility"
-  | "setShowShortcutHelp"
-  | "setShowShortcutSettings"
   | "setRenameElementPromptTargetId"
   | "setRenameTypedBindingPromptTargetId"
   | "setRenameModuleSemanticPromptTarget"
   | "setCommandErrorMessage"
-  | "setShortcutSettings"
-  | "setShortcutSettingsLoading"
-  | "setShortcutSettingsError"
-  | "setShowCommandPalette"
   | "setCanvasViewport"
   | "panCanvasViewport"
   | "zoomCanvasViewportAt"
@@ -533,9 +505,6 @@ export const initialCadUiState = (): Omit<
   activeMeasurementInsertTarget: null,
   commandLineSession: null,
   activePickCursor: null,
-  elementSearchQuery: "",
-  elementSearchCursorId: null,
-  elementSearchPickableOnly: false,
   showCanvasPointNames: true,
   showCanvasGeometryNames: false,
   showCanvasPoints: true,
@@ -544,17 +513,11 @@ export const initialCadUiState = (): Omit<
   canvasSelectionEligibleElementIds: null,
   generatedCanvasSelectionEligibility: null,
   canvasReadOnlyElementIds: null,
-  showShortcutHelp: false,
-  showShortcutSettings: false,
   renameElementPromptTargetId: null,
   renameTypedBindingPromptTargetId: null,
   renameModuleSemanticPromptTarget: null,
   commandErrorMessage: null,
   commandErrorEvent: null,
-  shortcutSettings: { version: 1, overrides: [] },
-  shortcutSettingsLoading: false,
-  shortcutSettingsError: null,
-  showCommandPalette: false,
   canvasViewport: DEFAULT_CANVAS_VIEWPORT,
 });
 
@@ -640,11 +603,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
       commandLineSession: null
     });
   },
-  setElementSearchQuery: (elementSearchQuery) =>
-    set({ elementSearchQuery, elementSearchCursorId: null }),
-  setElementSearchCursorId: (elementSearchCursorId) => set({ elementSearchCursorId }),
-  setElementSearchPickableOnly: (elementSearchPickableOnly) =>
-    set({ elementSearchPickableOnly, elementSearchCursorId: null }),
   setShowCanvasPointNames: (showCanvasPointNames) => set({ showCanvasPointNames }),
   setShowCanvasGeometryNames: (showCanvasGeometryNames) => set({ showCanvasGeometryNames }),
   setShowCanvasPoints: (showCanvasPoints) =>
@@ -714,8 +672,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
         })
       };
     }),
-  setShowShortcutHelp: (showShortcutHelp) => set({ showShortcutHelp }),
-  setShowShortcutSettings: (showShortcutSettings) => set({ showShortcutSettings }),
   setRenameElementPromptTargetId: (renameElementPromptTargetId) => set({ renameElementPromptTargetId }),
   setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId) => set({ renameTypedBindingPromptTargetId }),
   setRenameModuleSemanticPromptTarget: (renameModuleSemanticPromptTarget) => set({ renameModuleSemanticPromptTarget }),
@@ -729,10 +685,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
           alreadyReportedByHost: options?.alreadyReportedByHost === true
         }
   }),
-  setShortcutSettings: (shortcutSettings) => set({ shortcutSettings }),
-  setShortcutSettingsLoading: (shortcutSettingsLoading) => set({ shortcutSettingsLoading }),
-  setShortcutSettingsError: (shortcutSettingsError) => set({ shortcutSettingsError }),
-  setShowCommandPalette: (showCommandPalette) => set({ showCommandPalette }),
   setCanvasViewport: (canvasViewport) =>
     set(() => {
       if (!isFinitePositive(canvasViewport.zoom) || !Number.isFinite(canvasViewport.panX) || !Number.isFinite(canvasViewport.panY)) {

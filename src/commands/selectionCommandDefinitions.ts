@@ -1,4 +1,3 @@
-import { isConditionalGroupElement } from "@nuinuicad/nui-language";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
 import { useCadUiStore } from "../state/cadUiStore";
 import { moveBezierHandleByDelta, movePointElementByDelta } from "./geometryEditCommands";
@@ -140,7 +139,6 @@ const openRenameElementPrompt = () => {
   useCadUiStore.setState({
     renameElementPromptTargetId: targetId,
     commandErrorMessage: null,
-    showCommandPalette: false
   });
   return true;
 };
@@ -164,14 +162,14 @@ const openRenameSelectedElementPrompt = (context?: CommandContext) => {
   const resolvedModuleTarget = moduleResolution?.kind === "target" ? moduleResolution.target : null;
   if (resolvedModuleTarget) {
     if (resolvedModuleTarget.kind === "documentBinding") {
-      useCadUiStore.setState({ renameTypedBindingPromptTargetId: resolvedModuleTarget.bindingId, commandErrorMessage: null, showCommandPalette: false });
+      useCadUiStore.setState({ renameTypedBindingPromptTargetId: resolvedModuleTarget.bindingId, commandErrorMessage: null });
       return true;
     }
     if (resolvedModuleTarget.kind === "moduleElementLocalVariable" || resolvedModuleTarget.kind === "moduleIteration") {
       useCadUiStore.getState().setCommandErrorMessage("このModuleのlocal/iteration symbolは安全なリネーム対象として確定できません。");
       return true;
     }
-    useCadUiStore.setState({ renameModuleSemanticPromptTarget: resolvedModuleTarget, commandErrorMessage: null, showCommandPalette: false });
+    useCadUiStore.setState({ renameModuleSemanticPromptTarget: resolvedModuleTarget, commandErrorMessage: null });
     return true;
   }
   const moduleTarget = context?.currentCursorModuleSemanticTarget?.();
@@ -180,7 +178,6 @@ const openRenameSelectedElementPrompt = (context?: CommandContext) => {
       useCadUiStore.setState({
         renameTypedBindingPromptTargetId: moduleTarget.bindingId,
         commandErrorMessage: null,
-        showCommandPalette: false
       });
       return true;
     }
@@ -191,7 +188,6 @@ const openRenameSelectedElementPrompt = (context?: CommandContext) => {
     useCadUiStore.setState({
       renameModuleSemanticPromptTarget: moduleTarget,
       commandErrorMessage: null,
-      showCommandPalette: false
     });
     return true;
   }
@@ -200,27 +196,16 @@ const openRenameSelectedElementPrompt = (context?: CommandContext) => {
     useCadUiStore.setState({
       renameTypedBindingPromptTargetId: typedBindingId,
       commandErrorMessage: null,
-      showCommandPalette: false
     });
     return true;
   }
   return openRenameElementPrompt();
 };
 
-const selectedConditionalGroupHasElseBranch = () => {
-  const selectedElement = getSelectedElement();
-  if (!selectedElement || !isConditionalGroupElement(selectedElement)) return false;
-  const { elements } = useCadDocumentStore.getState();
-  return elements.some(
-    (element) => element.parentGroupId === selectedElement.id && element.conditionalBranch === "else"
-  );
-};
-
 export const selectionCommandDefinitions = {
   reverseSelectedPath: {
     id: "reverseSelectedPath",
     label: "選択中の線を反転",
-    palette: { order: 39, keywords: ["reverse", "flip", "反転", "線", "曲線"], isAvailable: () => Boolean(reverseEligible()) },
     run: insertReverseAfterSelectedPath
   },
   selectElement: {
@@ -239,53 +224,41 @@ export const selectionCommandDefinitions = {
   clearCanvasSelection: {
     id: "clearCanvasSelection",
     label: "キャンバス選択を解除",
-    palette: { order: 25.25, keywords: ["clear", "selection", "canvas", "選択解除", "キャンバス"] },
     run: (context?) => clearCanvasSelection(context?.recordSelectionHistory)
   },
   selectAllElements: {
     id: "selectAllElements",
     label: "すべての要素を選択",
-    palette: { order: 25.5, keywords: ["select", "select all", "all", "全選択", "すべて", "要素"] },
     run: (context?) => selectAllElements(context?.recordSelectionHistory)
   },
   selectNextElement: {
     id: "selectNextElement",
     label: "次の要素を選択",
-    palette: { order: 26, keywords: ["select", "next", "次", "要素"] },
-    shortcuts: [{ keys: "ArrowDown" }, { keys: "Shift+ArrowDown" }],
     run: (context?) => selectElementByOffset(1, context?.recordSelectionHistory)
   },
   selectPreviousElement: {
     id: "selectPreviousElement",
     label: "前の要素を選択",
-    palette: { order: 27, keywords: ["select", "previous", "前", "要素"] },
-    shortcuts: [{ keys: "ArrowUp" }, { keys: "Shift+ArrowUp" }],
     run: (context?) => selectElementByOffset(-1, context?.recordSelectionHistory)
   },
   extendSelectionToNextElement: {
     id: "extendSelectionToNextElement",
     label: "次の要素まで選択",
-    shortcuts: [{ keys: "Shift+ArrowDown" }],
     run: (context?) => extendSelectionByOffset(1, context?.recordSelectionHistory)
   },
   extendSelectionToPreviousElement: {
     id: "extendSelectionToPreviousElement",
     label: "前の要素まで選択",
-    shortcuts: [{ keys: "Shift+ArrowUp" }],
     run: (context?) => extendSelectionByOffset(-1, context?.recordSelectionHistory)
   },
   moveSelectedElementUp: {
     id: "moveSelectedElementUp",
     label: "選択要素を上へ",
-    palette: { order: 28, keywords: ["move", "up", "上", "並べ替え"] },
-    shortcuts: [{ keys: "Mod+ArrowUp / Alt+ArrowUp", label: "選択要素を上へ移動" }],
     run: (context) => moveSelectedElementsByOffset(-1, context)
   },
   moveSelectedElementDown: {
     id: "moveSelectedElementDown",
     label: "選択要素を下へ",
-    palette: { order: 29, keywords: ["move", "down", "下", "並べ替え"] },
-    shortcuts: [{ keys: "Mod+ArrowDown / Alt+ArrowDown", label: "選択要素を下へ移動" }],
     run: (context) => moveSelectedElementsByOffset(1, context)
   },
   moveElementToInsertionIndex: {
@@ -311,136 +284,97 @@ export const selectionCommandDefinitions = {
   renameSelectedElement: {
     id: "renameSelectedElement",
     label: "選択要素の名前を変更",
-    palette: {
-      order: 26.5,
-      keywords: ["rename", "name", "リネーム", "名前", "変更", "選択要素"],
-      isAvailable: () => Boolean(selectedRenameTargetId())
-    },
-    shortcuts: [{ keys: "F2" }],
     flushPolicy: "editor-owned",
     run: (context) => openRenameSelectedElementPrompt(context)
   },
   moveEvaluationDividerUp: {
     id: "moveEvaluationDividerUp",
     label: "評価区切り線を上へ",
-    palette: { order: 30, keywords: ["evaluation", "divider", "評価", "区切り", "上"] },
-    shortcuts: [{ keys: "Shift+Alt+ArrowUp" }],
     run: () => moveEvaluationDividerByOffset(-1)
   },
   moveEvaluationDividerDown: {
     id: "moveEvaluationDividerDown",
     label: "評価区切り線を下へ",
-    palette: { order: 31, keywords: ["evaluation", "divider", "評価", "区切り", "下"] },
-    shortcuts: [{ keys: "Shift+Alt+ArrowDown" }],
     run: () => moveEvaluationDividerByOffset(1)
   },
   moveEvaluationDividerToSelectedElement: {
     id: "moveEvaluationDividerToSelectedElement",
     label: "評価区切り線を選択要素の下へ",
-    palette: { order: 32, keywords: ["evaluation", "divider", "selected", "評価", "区切り", "選択"] },
     run: () => moveEvaluationDividerToSelectedElement()
   },
   moveEvaluationDividerToEnd: {
     id: "moveEvaluationDividerToEnd",
     label: "評価区切り線を末尾へ",
-    palette: { order: 33, keywords: ["evaluation", "divider", "end", "評価", "区切り", "末尾", "全件"] },
     run: () => moveEvaluationDividerToEnd()
   },
   groupSelectedElements: {
     id: "groupSelectedElements",
     label: "選択要素をグループ化",
-    palette: { order: 34, keywords: ["group", "folder", "グループ", "まとめる"] },
-    shortcuts: [{ keys: "Mod+G" }],
     run: (context) => groupSelectedElements(context)
   },
   addGroup: {
     id: "addGroup",
     label: "グループを追加",
-    palette: { order: 34.1, keywords: ["group", "folder", "empty", "グループ", "フォルダ", "追加", "空"] },
     run: (context) => addContainer("group", context)
   },
   addConditionalGroup: {
     id: "addConditionalGroup",
     label: "ifブロックを追加",
-    palette: { order: 34.2, keywords: ["if", "condition", "conditional", "条件", "分岐", "追加"] },
-    shortcuts: [{ keys: "Alt+I" }],
     run: (context) => addConditionalGroup(context)
   },
   wrapSelectedElementsInConditionalGroup: {
     id: "wrapSelectedElementsInConditionalGroup",
     label: "選択範囲をifで囲む",
-    palette: { order: 34.4, keywords: ["if", "wrap", "condition", "条件", "分岐", "囲む"] },
-    shortcuts: [{ keys: "Shift+Alt+I" }],
     run: (context) => wrapSelectedElementsInConditionalGroup(context)
   },
   addElseBranchToSelectedConditionalGroup: {
     id: "addElseBranchToSelectedConditionalGroup",
     label: "else枝を追加",
-    palette: { order: 34.6, keywords: ["else", "if", "branch", "条件", "分岐", "追加"] },
     run: () => addElseBranchToSelectedConditionalGroup()
   },
   deleteElseBranchFromSelectedConditionalGroup: {
     id: "deleteElseBranchFromSelectedConditionalGroup",
     label: "else枝を削除",
-    palette: {
-      order: 34.8,
-      keywords: ["else", "if", "branch", "条件", "分岐", "削除"],
-      isAvailable: selectedConditionalGroupHasElseBranch
-    },
     run: () => deleteElseBranchFromSelectedConditionalGroup()
   },
   addForGroup: {
     id: "addForGroup",
     label: "forブロックを追加",
-    palette: { order: 34.9, keywords: ["for", "loop", "repeat", "繰り返し", "追加"] },
-    shortcuts: [{ keys: "Alt+F" }],
     run: (context) => addForGroup(context)
   },
   wrapSelectedElementsInForGroup: {
     id: "wrapSelectedElementsInForGroup",
     label: "選択範囲をforで囲む",
-    palette: { order: 34.95, keywords: ["for", "loop", "wrap", "繰り返し", "囲む"] },
-    shortcuts: [{ keys: "Shift+Alt+F" }],
     run: (context) => wrapSelectedElementsInForGroup(context)
   },
   toggleSelectedForGroupGenerated: {
     id: "toggleSelectedForGroupGenerated",
     label: "for生成結果を表示/非表示",
-    palette: { order: 34.98, keywords: ["for", "generated", "preview", "生成", "表示"] },
     run: () => toggleSelectedForGroupGenerated()
   },
   ungroupSelectedGroup: {
     id: "ungroupSelectedGroup",
     label: "選択グループを解除",
-    palette: { order: 35, keywords: ["ungroup", "group", "解除", "グループ"] },
-    shortcuts: [{ keys: "Mod+Shift+G" }],
     run: () => ungroupSelectedGroup()
   },
   toggleGroupExpanded: {
     id: "toggleGroupExpanded",
     label: "グループを開閉",
-    palette: { order: 36, keywords: ["group", "expand", "collapse", "開閉", "折り畳み"] },
-    shortcuts: [{ keys: "ArrowRight" }],
     run: (context) => toggleGroupExpanded(context?.elementId)
   },
   indentSelectedElements: {
     id: "indentSelectedElements",
     label: "選択要素をインデント",
-    palette: { order: 37, keywords: ["indent", "group", "入れ子", "インデント"] },
-    shortcuts: [{ keys: "]" }],
     run: () => indentSelectedElements()
   },
   outdentSelectedElements: {
     id: "outdentSelectedElements",
     label: "選択要素をアウトデント",
-    palette: { order: 38, keywords: ["outdent", "group", "解除", "アウトデント"] },
-    shortcuts: [{ keys: "[" }],
     run: () => outdentSelectedElements()
   },
   selectParentGroup: {
     id: "selectParentGroup",
     label: "親グループを選択",
-    palette: { order: 39, keywords: ["parent", "group", "親", "グループ"] },
     run: () => selectParentGroup()
   },
   movePointElementByDelta: {
@@ -475,19 +409,16 @@ export const selectionCommandDefinitions = {
   setSelectedElementsVisible: {
     id: "setSelectedElementsVisible",
     label: "選択要素を表示にする",
-    palette: { order: 40, keywords: ["visibility", "visible", "show", "表示"] },
     run: () => setElementsActivity("visible")
   },
   setSelectedElementsHidden: {
     id: "setSelectedElementsHidden",
     label: "選択要素を非表示にする",
-    palette: { order: 40.5, keywords: ["visibility", "hidden", "hide", "非表示"] },
     run: () => setElementsActivity("hidden")
   },
   setSelectedElementsDisabled: {
     id: "setSelectedElementsDisabled",
     label: "選択要素を評価しないにする",
-    palette: { order: 41, keywords: ["enabled", "disabled", "evaluate", "評価", "無効"] },
     run: () => setElementsActivity("disabled")
   }
 } satisfies Partial<Record<CommandId, Command>>;

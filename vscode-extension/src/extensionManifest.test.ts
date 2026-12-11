@@ -1443,6 +1443,22 @@ it("#2206 never registers the retired configurable Ribbon commands in VS Code", 
   expect(contributions).not.toMatch(/(?:open|close)CommandRibbonSettings/);
 });
 
+it("#2208 keeps native Source actions and does not expose legacy shared commands", async () => {
+  const manifest = await readManifest();
+  const commands = (manifest.contributes?.commands ?? []).map(entry => entry.command);
+  expect(commands).toEqual(expect.arrayContaining([
+    "nuinuiCAD.stepSourceValueForward", "nuinuiCAD.stepSourceValueBackward",
+    "nuinuiCAD.goToSourceDefinition", "nuinuiCAD.pickReferenceFromCanvas"
+  ]));
+  for (const id of [
+    "startCanvasPickFromSourceSelection", "openCommandPalette", "closeCommandPalette",
+    "openShortcutSettings", "closeShortcutSettings", "toggleShortcutHelp", "focusElementSearch"
+  ]) {
+    expect(commands).not.toContain(id);
+    expect(commands).not.toContain(`nuinuiCAD.${id}`);
+  }
+});
+
 describe("VS Code Canvas grid configuration contribution", () => {
   it("declares localized settings with safe defaults and numeric validation", async () => {
     const manifest = await readManifest();

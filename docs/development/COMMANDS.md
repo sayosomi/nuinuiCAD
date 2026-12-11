@@ -96,5 +96,7 @@ Do not restore the retired Inspector or form-style parameter editing.
 Parameter editing and other editing workflows must remain available through
 keyboard-accessible production surfaces such as the Source Editor and commands.
 
-Do not maintain a hand-written shortcut list in repository policy. Shortcut help should
-come from command and shortcut metadata in the application.
+Do not maintain a hand-written shortcut list in repository policy. Use the VS Code
+Keyboard Shortcuts editor as the authority for effective bindings: defaults come
+from VS Code and the extension manifest, and users can override them in their
+VS Code keybindings.

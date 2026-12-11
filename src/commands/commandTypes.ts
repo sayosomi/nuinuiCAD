@@ -149,19 +149,9 @@ export type CommandId =
   /** @deprecated Compatibility alias for toggleCanvasPointNames. */
   | "toggleCanvasElementNames"
   | "toggleCanvasPoints"
-  | "openCommandPalette"
-  | "closeCommandPalette"
-  | "openShortcutSettings"
-  | "closeShortcutSettings"
   | "renameSelectedElement"
-  | "goToSourceDefinition"
   | "focusCanvas"
   | "focusSourceEditor"
-  | "focusElementSearch"
-  | "toggleShortcutHelp"
-  | "stepSourceValueForward"
-  | "stepSourceValueBackward"
-  | "startCanvasPickFromSourceSelection"
   | "cancelCommandLineSession"
   | "confirmCommandLineSession";
 
@@ -174,7 +164,6 @@ export type CommandContext = {
   canvasHistory?: (direction: "undo" | "redo") => void;
   focusCanvas?: () => void;
   focusSourceEditor?: () => void;
-  focusElementSearch?: () => void;
   /** Current element statement under the Source Editor cursor, without exposing CodeMirror state. */
   currentCursorElementId?: () => ElementId | null;
   /** Current physical Source Editor cursor for statement-preserving creation insertion. */
@@ -187,7 +176,6 @@ export type CommandContext = {
   currentCursorModuleSemanticResolution?: () => ModuleSemanticCursorResolution;
   /** Optional host-owned runtime selection boundary for imported Canvas elements. */
   selectInstance?: () => boolean;
-  goToSourceDefinitionAtCursor?: () => boolean;
   /** Focuses the Source Editor at the end of a newly generated element statement. */
   focusSourceEditorAtElementEnd?: (elementId: ElementId) => void;
   /** Focuses the Source Editor at the end of a physical line, without touching
@@ -325,15 +313,6 @@ export type DuplicateSnapshotRuntimeSourceOwnership = {
 export type Command = {
   id: CommandId;
   label: string;
-  palette?: {
-    order?: number;
-    keywords?: string[];
-    isAvailable?: (context?: CommandContext) => boolean;
-  };
-  shortcuts?: {
-    keys: string;
-    label?: string;
-  }[];
   /** Most commands flush pending editor text before running. Editor-native text commands own that boundary. */
   flushPolicy?: "before-run" | "editor-owned";
   run: (context?: CommandContext) =>
