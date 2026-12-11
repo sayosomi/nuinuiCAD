@@ -1683,8 +1683,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             const receiver = access.receiver;
             if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
             const path = parseDslReferenceToken(receiver.name);
-            if (path.absolute || path.segments.length !== 1) return null;
-            const lookup = resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, receiver.name);
+            // Use the same lexical lookup as the semantic property owner.
+            // A qualified source path still has to end at geometry belonging
+            // to this definition; it cannot capture a root or a sibling Module.
+            const lookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
             if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
                 lookup.declaration.statement.kind !== "element" ||
                 moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;

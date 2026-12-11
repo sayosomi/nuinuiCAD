@@ -254,12 +254,17 @@ it.each([
   )).toContain(expectedSpan);
 });
 
-const compileAuthoredModuleScalar = (expression: string) => {
+const compileAuthoredModuleScalar = (expression: string, qualified = false) => {
   const text = [
     "nui 1",
     "line Edge = segment(start: (0, 0), end: (90, 0))",
     "module Marker() {",
     "  line Edge = segment(start: (0, 0), end: (13, 0))",
+    ...(qualified ? [
+      "  group Panel {",
+      "    line Edge = segment(start: (0, 0), end: (29, 0))",
+      "  }"
+    ] : []),
     `  export const Measured: number = ${expression}`,
     "}",
     "instance Use = Marker()"
@@ -271,8 +276,11 @@ const compileAuthoredModuleScalar = (expression: string) => {
   }) };
 };
 
-it("#2320 binds an authored Module body geometry read to that exact instance", () => {
-  const { compiled } = compileAuthoredModuleScalar("Edge#length + 2");
+it.each([
+  ["Edge#length + 2", false, 15, 3],
+  ["(Panel::Edge#length) + 2", true, 31, 5]
+] as const)("#2320 binds the Module body geometry read %s to its exact lexical declaration and instance", (expression, qualified, expected, ownerIndex) => {
+  const { compiled } = compileAuthoredModuleScalar(expression, qualified);
   expect(compiled.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
   const instance = compiled.moduleSemanticAnalysis!.instances[0]!;
@@ -287,16 +295,21 @@ it("#2320 binds an authored Module body geometry read to that exact instance", (
   expect(owner).toBeTruthy();
   expect(compiled.moduleMaterialization?.originByRuntimeElementId.get(owner!)?.instancePath).toEqual([instance.statementId]);
   expect(owner).not.toBe(compiled.sourceElementsByStatementIndex.get(1)?.id);
+  expect(member.initializer?.geometryProperties).toMatchObject([
+    { target: { statementId: `authored-module-${ownerIndex}`, statementIndex: ownerIndex, property: "length" } }
+  ]);
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
   for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
     expect(result.errors).toEqual([]);
-    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 15 } });
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
   }
 });
 
-it.each(["Edge.length", "Edge#startPoint#x"])("#2320 rejects a wrong Module body property spelling %s", expression => {
-  const { compiled } = compileAuthoredModuleScalar(expression);
+it.each([
+  "Edge.length", "Edge#startPoint#x", "Panel.Edge#length", "Panel::Missing#length", "::Edge#length"
+])("#2320 rejects a wrong Module body property spelling or owner %s", expression => {
+  const { compiled } = compileAuthoredModuleScalar(expression, true);
   expect(compiled.document).toBeNull();
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
