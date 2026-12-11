@@ -163,6 +163,29 @@ it.each([
     "const i: number = 0",
     "point Target = coordinate(x: Mark[i + 1].x + 3, y: Mark[i + 1].y + 4)"
   ], [[33, 44]]],
+  ["Module line parameter start", [
+    "module M(Edge: line) {",
+    "  export point Target = coordinate(x: Edge.startPoint.x + 3, y: Edge.startPoint.y + 4)",
+    "}",
+    "line First = segment(start: (10, 20), end: (0, 0))",
+    "line Second = segment(start: (30, 40), end: (1, 1))",
+    "instance One = M(Edge: First)",
+    "instance Two = M(Edge: Second)"
+  ], [[13, 24], [33, 44]]],
+  ["Module exported line start", [
+    "module M(Base: point) {",
+    "  export line Edge = segment(start: Base, end: (1, 1))",
+    "}",
+    "instance One = M(Base: (30, 40))",
+    "point Target = coordinate(x: One::Edge.startPoint.x + 3, y: One::Edge.startPoint.y + 4)"
+  ], [[33, 44]]],
+  ["Module exported immutable point", [
+    "module M() {",
+    "  export const Anchor: point = coordinate(x: 10, y: 20)",
+    "}",
+    "instance One = M()",
+    "point Target = coordinate(x: One::Anchor.x + 3, y: One::Anchor.y + 4)"
+  ], [[13, 24]]],
   ["local export", [
     "module M(Base: point) {",
     "  export point Anchor = coordinate(x: Base.x, y: Base.y)",
@@ -242,6 +265,7 @@ it("retains the exact point exported by a saved imported Module through both dir
     expect(next).toMatch(direction === "to-offset" ? /offset\(\s*from: Second::Anchor/ : /coordinate\(\s*x: Second::Anchor\.x/);
     expect(next.slice(0, next.indexOf("point Target"))).toBe(raw.slice(0, raw.indexOf("point Target")));
     expect(candidate.moduleRuntimeContext?.rootDocumentId).toBe(rootId);
+    expect(candidate.moduleRuntimeContext?.graph.nodes.get(libraryId)).toBe(graph.nodes.get(libraryId));
     const prepared = prepareRustEvaluation(candidate.document.elements,
       buildEvaluationOptions({ compiledDocument: candidate, evaluationLimitIndex: undefined }));
     expect(prepared.rustEligible).toBe(true);
@@ -269,5 +293,43 @@ it("does not authorize a selected collection occurrence outside the runtime rang
     expect(await proveCoordinateOffsetConversion(proposal.plan, input => rust.evaluateInput(input), () => true)).toBe("runtime-mismatch");
   } else {
     expect(proposal).toEqual({ status: "rejected", reason: "proof" });
+  }
+});
+
+it.each([
+  ["immutable backing", [
+    "const Origin: point = coordinate(x: 10, y: 20)", "const Base: point = Origin",
+    "point Target = coordinate(x: Base.x + 3, y: Base.y - 4)"
+  ], "x: 10, y: 20", "x: 30, y: 40", [[13, 16], [33, 36]]],
+  ["typed collection index", [
+    "point P = coordinate(x: 10, y: 20)", "point Q = coordinate(x: 30, y: 40)",
+    "const Points: point[] = [P, Q]", "const i: number = 0",
+    "point Target = coordinate(x: Points[i].x + 3, y: Points[i].y + 4)"
+  ], "const i: number = 0", "const i: number = 1", [[13, 24], [33, 44]]],
+  ["typed generated index", [
+    "for each in range(min: 0, max: 1, step: 1) {",
+    "  point Mark = coordinate(x: 10 + each * 20, y: 20 + each * 20)", "}",
+    "const i: number = 0", "point Target = coordinate(x: Mark[i].x + 3, y: Mark[i].y + 4)"
+  ], "const i: number = 0", "const i: number = 1", [[13, 24], [33, 44]]]
+] as const)("retains live %s changes, not just the value at conversion time", async (_label, rows, from, to, expected) => {
+  const source = ["nui 1", ...rows].join("\n");
+  const forward = plan(source, "to-offset");
+  const reverse = plan(forward.candidate.spans.sourceMap.source, "to-coordinate");
+  for (const form of [forward.candidate, reverse.candidate]) {
+    for (const [input, answer] of [[form.spans.sourceMap.source, expected[0]],
+      [form.spans.sourceMap.source.replace(from, to), expected[1]]] as const) {
+      const compiled = compileFreshCanonicalText(input);
+      if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+      const options = buildEvaluationOptions({ compiledDocument: compiled.doc, evaluationLimitIndex: undefined });
+      const prepared = prepareRustEvaluation(compiled.doc.document.elements, options);
+      expect(prepared.rustEligible).toBe(true);
+      const actual = await evaluatePreparedRust(prepared, frame => rust.evaluateInput(frame));
+      const reference = evaluateElements(compiled.doc.document.elements, options);
+      const id = compiled.doc.document.elements.find(element => element.name === "Target")!.id;
+      for (const evaluation of [actual!, reference]) {
+        expect(evaluation.errors).toEqual([]);
+        expect(evaluation.computedGeometry.get(id)).toMatchObject({ x: answer[0], y: answer[1] });
+      }
+    }
   }
 });

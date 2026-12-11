@@ -114,3 +114,17 @@ it.each([
   const source = ["nui 1", ...earlier, `point Target = coordinate(x: ${x} + 3, y: ${y} + 4)`].join("\n");
   expect(at(source, "to-offset").status).toBe("rejected");
 });
+
+it("moves authored decimal step metadata without rounding or changing adjacent trivia", () => {
+  const source = fixture.replace("Base.x - 10.109516952144695", "Base.x - 10.25(step: 0.125)");
+  const forward = at(source, "to-offset");
+  expect(forward.status).toBe("planned");
+  if (forward.status !== "planned") return;
+  const next = forward.plan.candidate.spans.sourceMap.source;
+  expect(next).toContain("dx: -10.25(step: 0.125), // x preserved");
+  const reverse = at(next, "to-coordinate");
+  expect(reverse.status).toBe("planned");
+  if (reverse.status === "planned") {
+    expect(reverse.plan.candidate.spans.sourceMap.source).toContain("x: Base.x - 10.25(step: 0.125), // x preserved");
+  }
+});

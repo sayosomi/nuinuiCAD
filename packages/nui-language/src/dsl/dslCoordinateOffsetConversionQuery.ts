@@ -95,7 +95,8 @@ const sourcePointKey = (target: SourceTarget): string | null => {
   if ("pointKey" in target && target.pointKey) return target.pointKey;
   // Some source geometry queries keep the endpoint together with the
   // canonical property. The geometry reference resolves it as a point key.
-  if (target.kind === "sourceGeometryProperty") {
+  if (target.kind === "sourceGeometryProperty" || target.kind === "parameterProperty" ||
+      target.kind === "deferredModuleExportProperty") {
     return /^(start|end|center)Point\.[xy]$/.exec(target.property)?.[1] ?? null;
   }
   return null;
@@ -143,11 +144,13 @@ const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, ax
       const member = moduleSourceTargetForDeferredGeometry(call.compiled, target);
       if (!member) return null;
       const runtime = call.compiled.moduleGeometryRuntime?.resolveBuiltinTarget(
-        { ...target, kind: "deferredModuleExport", expectedGeometryKind: "point" }, [], "point");
-      if (runtime?.kind !== "drawable" || runtime.geometryType !== "point") return null;
-      const runtimeAnchor = { id: runtime.elementId, path: stage(runtime.stagePath) };
-      return { index: target.instanceStatementIndex, runtimeAnchor, key: comparable(["export",
-        target.instanceIdentity ?? target.instanceStatementId, member, slot, runtimeAnchor]) };
+        { ...target, kind: "deferredModuleExport", expectedGeometryKind: "point",
+          ...(slot ? { pointKey: slot } : {}) }, [], "point");
+      if (runtime?.geometryType !== "point" || (runtime.kind !== "drawable" && runtime.kind !== "geometryValue") ||
+          (runtime.pointKey ?? null) !== slot) return null;
+      const runtimeAnchor = runtime.kind === "drawable" ? { id: runtime.elementId, path: stage(runtime.stagePath) } : undefined;
+      return { index: target.instanceStatementIndex, ...(runtimeAnchor ? { runtimeAnchor } : {}),
+        key: comparable(["export", target.instanceIdentity ?? target.instanceStatementId, member, slot, runtime]) };
     }
     case "forGroupOccurrenceProperty": case "forGroupOccurrence":
     case "geometryCollectionIndexProperty": case "collectionIndex": {
@@ -399,22 +402,36 @@ const graphForModulePoint = (document: LastGoodDslDocument, call: PointCall, bas
   const rows = document.moduleMaterialization?.executionStatements ?? [];
   const targets = rows.filter(row => row.sourceStatementId === call.id && row.instancePath.length > 0);
   if (targets.length && !graph) return null;
-  const pairs = new Map<string, string>();
+  const pairs = new Map<string, { id: string; path: readonly string[] }>();
   if (base.target.kind === "sourceGeometryProperty" || base.target.kind === "sourceGeometry") {
     const declaredId = base.target.statementId;
     for (const target of targets) {
       const anchor = rows.filter(row => row.sourceStatementId === declaredId &&
         comparable(row.runtimeInstancePath ?? row.instancePath) === comparable(target.runtimeInstancePath ?? target.instancePath));
       if (anchor.length !== 1) return null;
-      pairs.set(target.runtimeElementId, anchor[0]!.runtimeElementId);
+      pairs.set(target.runtimeElementId, { id: anchor[0]!.runtimeElementId, path:
+        "stagePath" in base.target ? stage(base.target.stagePath) : stage() });
+    }
+  } else if (base.target.kind === "parameterProperty" || base.target.kind === "parameter") {
+    const slot = sourcePointKey(base.target);
+    for (const target of targets) {
+      // Runtime endpoints prove the graph only; the Source proof remains the
+      // exact parameter slot and is never replaced with the caller's point.
+      const runtime = document.moduleGeometryRuntime?.resolveBuiltinTarget({
+        ...base.target, kind: "parameter", ...(slot ? { pointKey: slot } : {})
+      }, target.runtimeInstancePath ?? target.instancePath, "point");
+      if (runtime?.kind === "drawable") {
+        if ((runtime.pointKey ?? null) !== slot) return null;
+        pairs.set(target.runtimeElementId, { id: runtime.elementId, path: stage(runtime.stagePath) });
+      }
     }
   }
   const seen = new Set<string>();
   const edges = (graph?.edges ?? []).map(edge => {
     const exactOwner = pairs.get(edge.from.id);
     const selectedProperty = exactOwner !== undefined && edge.from.kind === "element" &&
-      edge.to.kind === "geometry-stage" && edge.to.ownerId === exactOwner &&
-      comparable(edge.to.stagePath) === comparable("stagePath" in base.target ? stage(base.target.stagePath) : stage()) &&
+      edge.to.kind === "geometry-stage" && edge.to.ownerId === exactOwner.id &&
+      comparable(edge.to.stagePath) === comparable(exactOwner.path) &&
       (edge.kind === "geometry-property" || (call.construction === "offset" && edge.kind === "geometry")) &&
       !edge.reason && !edge.activation && (edge.requiredness ?? "required") === "required";
     if (selectedProperty) seen.add(edge.from.id);
@@ -513,6 +530,36 @@ const usesRetiredInputs = (document: LastGoodDslDocument, call: PointCall) => {
     range.from === ref.declarationRange.from && range.to === ref.declarationRange.to));
 };
 
+const moduleInterfaceKey = (compiled: LastGoodDslDocument) => {
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  return comparable((analysis?.definitions ?? []).map(def => [
+    def.identity ?? def.statementId, def.name,
+    def.parameters.map(parameter => [
+      parameter.parameterIndex, parameter.name, parameter.type, parameter.valueType,
+      parameter.optional, parameter.required, parameter.defaultValue, parameter.recordTypeIdentity
+    ]),
+    def.exports.map(member => [
+      member.name, member.exportedIdentity ?? member.exportedStatementId, member.kind,
+      member.kind === "geometry" ? [member.category, member.interfaceType] :
+        member.kind === "scalar" ? [member.declaredType, member.bindingKind] :
+          member.kind === "collection" ? [member.valueType, member.declaredValueType] : [member.valueType, member.typeIdentity]
+    ])
+  ]));
+};
+
+const sameGraphInterface = (before: LastGoodDslDocument, after: LastGoodDslDocument): boolean => {
+  const oldGraph = before.moduleRuntimeContext?.graph, newGraph = after.moduleRuntimeContext?.graph;
+  if (!oldGraph || !newGraph) return !oldGraph && !newGraph;
+  if (oldGraph.rootDocumentId !== newGraph.rootDocumentId || oldGraph.nodes.size !== newGraph.nodes.size) return false;
+  const oldRoot = oldGraph.nodes.get(oldGraph.rootDocumentId), newRoot = newGraph.nodes.get(newGraph.rootDocumentId);
+  if (!oldRoot?.publicApi.valid || !newRoot?.publicApi.valid ||
+      [...oldGraph.nodes].some(([id, node]) => id !== oldGraph.rootDocumentId && newGraph.nodes.get(id) !== node)) return false;
+  const exported = (root: typeof oldRoot) => [...root.publicApi.publicEntriesByName.values()].map(member => [
+    member.name, member.family, member.identity, member.reExportPath.map(location => location.source.documentId)
+  ]);
+  return comparable(exported(oldRoot)) === comparable(exported(newRoot));
+};
+
 const matchingPoint = (call: PointCall) => {
   if (call.construction === "offset") return offsetInputs(call);
   const x = axisOfCoordinate(call, "x"), y = axisOfCoordinate(call, "y");
@@ -565,7 +612,8 @@ export const planCoordinateOffsetConversion = (
   const other = otherCall && matchingPoint(otherCall);
   if (!otherCall || otherCall.construction === call.construction || !other || match.base.key !== other.base.key ||
       !sameTerm(match.x, other.x) || !sameTerm(match.y, other.y)) return reject("proof");
-  if (call.moduleDefinitionId !== otherCall.moduleDefinitionId) return reject("proof");
+  if (call.moduleDefinitionId !== otherCall.moduleDefinitionId || moduleInterfaceKey(compiled) !== moduleInterfaceKey(next) ||
+      !sameGraphInterface(compiled, next)) return reject("proof");
   if (call.moduleDefinitionId) {
     const before = graphForModulePoint(compiled, call, match.base);
     const after = graphForModulePoint(next, otherCall, other.base);
@@ -579,39 +627,53 @@ export const planCoordinateOffsetConversion = (
     const oldGraph = graphShape(compiled, index, match.base.index, call.construction === "coordinate", match.base.runtimeAnchor);
     const newGraph = graphShape(next, index, other.base.index, otherCall.construction === "coordinate", other.base.runtimeAnchor);
     if (!oldGraph || !newGraph) {
-      // An immutable point uses the exact same canonical geometry-value edge
-      // on both sides. Verify that edge and all peers instead of treating a
-      // value identity as a drawable final stage.
-      const valueGraph = (document: LastGoodDslDocument) => {
-        const graph = document.typedDependencyGraph;
-        if (!graph || graph.cycles.length) return null;
-        const requiredValueEdge = (edge: TypedDependencyEdge) =>
-          edge.kind === "geometry" && edge.to.kind === "geometry-value" && !edge.reason &&
-          !edge.activation && (edge.requiredness ?? "required") === "required";
-        const targetEdge = (edge: TypedDependencyEdge) =>
-          requiredValueEdge(edge) && edge.from.kind === "element" && edge.from.statementIndex === index;
-        const direct = graph.edges.filter(edge => targetEdge(edge) && edge.to.statementIndex === match.base.index);
-        if (direct.length !== 1) return null;
-        // A materialized offset can also carry an edge to the alias backing.
-        // Only a backing already required transitively by this very alias is
-        // redundant; unrelated value edges and the alias edge remain exact.
-        const backing = new Set<string>();
-        const pending = [direct[0]!.to.id];
-        while (pending.length) {
-          const id = pending.pop()!;
-          for (const edge of graph.edges) {
-            if (edge.from.kind !== "geometry-value" || edge.from.id !== id ||
-                !requiredValueEdge(edge) || backing.has(edge.to.id)) continue;
-            backing.add(edge.to.id);
-            pending.push(edge.to.id);
+      if (match.base.target.kind === "deferredModuleExportProperty" || match.base.target.kind === "deferredModuleExport") {
+        // Value exports have an exact lowered occurrence, not a drawable
+        // stage edge. No graph edge may change for that carrier.
+        const graphKey = (doc: LastGoodDslDocument) => {
+          const graph = doc.typedDependencyGraph;
+          return graph && !graph.cycles.length ? comparable(graph.edges.map(edge => comparable({
+            kind: edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
+            requiredness: edge.requiredness ?? "required", activation: edge.activation
+          })).sort()) : null;
+        };
+        const before = graphKey(compiled), after = graphKey(next);
+        if (match.base.runtimeAnchor || other.base.runtimeAnchor || before === null || before !== after) return reject("proof");
+      } else {
+        // An immutable point uses the exact same canonical geometry-value edge
+        // on both sides. Verify that edge and all peers instead of treating a
+        // value identity as a drawable final stage.
+        const valueGraph = (document: LastGoodDslDocument) => {
+          const graph = document.typedDependencyGraph;
+          if (!graph || graph.cycles.length) return null;
+          const requiredValueEdge = (edge: TypedDependencyEdge) =>
+            edge.kind === "geometry" && edge.to.kind === "geometry-value" && !edge.reason &&
+            !edge.activation && (edge.requiredness ?? "required") === "required";
+          const targetEdge = (edge: TypedDependencyEdge) =>
+            requiredValueEdge(edge) && edge.from.kind === "element" && edge.from.statementIndex === index;
+          const direct = graph.edges.filter(edge => targetEdge(edge) && edge.to.statementIndex === match.base.index);
+          if (direct.length !== 1) return null;
+          // A materialized offset can also carry an edge to the alias backing.
+          // Only a backing already required transitively by this very alias is
+          // redundant; unrelated value edges and the alias edge remain exact.
+          const backing = new Set<string>();
+          const pending = [direct[0]!.to.id];
+          while (pending.length) {
+            const id = pending.pop()!;
+            for (const edge of graph.edges) {
+              if (edge.from.kind !== "geometry-value" || edge.from.id !== id ||
+                  !requiredValueEdge(edge) || backing.has(edge.to.id)) continue;
+              backing.add(edge.to.id);
+              pending.push(edge.to.id);
+            }
           }
-        }
-        return graph.edges.filter(edge => !(targetEdge(edge) && backing.has(edge.to.id)))
-          .map(edge => comparable({ kind: edge.kind, from: edge.from, to: edge.to,
-            reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation })).sort();
-      };
-      const before = valueGraph(compiled), after = valueGraph(next);
-      if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
+          return graph.edges.filter(edge => !(targetEdge(edge) && backing.has(edge.to.id)))
+            .map(edge => comparable({ kind: edge.kind, from: edge.from, to: edge.to,
+              reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation })).sort();
+        };
+        const before = valueGraph(compiled), after = valueGraph(next);
+        if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
+      }
     } else if (comparable(oldGraph) !== comparable(newGraph)) return reject("proof");
   }
   const affected = affectedClosure(compiled, index);
