@@ -580,6 +580,16 @@ const checkNode = (
           }, expectedType, state);
         }
       }
+      const indexed = node.postfix[1];
+      if (node.postfix.length === 2 && leading?.kind === "index" && indexed?.kind === "geometry" && !indexed.optional &&
+          node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan &&
+          resolved?.kind === "geometryCollectionIndex" && resolved.property === indexed.name && !resolved.pointKey) {
+        return checkNode({
+          kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
+          elementNameSpan: node.receiver.nameSpan, property: resolved.property, propertySpan: indexed.nameRange,
+          occurrenceIndex: leading.index, occurrenceIndexSpan: leading.index.span, occurrenceRange: leading.range
+        }, expectedType, state);
+      }
       const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
       const first = node.postfix[member ? 1 : 0];
       if (resolved && "elementId" in resolved && node.receiver.kind === "reference" && first?.kind === "geometry") {

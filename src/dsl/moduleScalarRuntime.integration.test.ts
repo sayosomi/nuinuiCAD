@@ -6095,3 +6095,55 @@ it("#2320 keeps a scalar collection's zero-based index and exact typed binding",
     status: "ok", value: { kind: "number", value: 8 }
   });
 });
+
+it("#2320 keeps a geometry collection read tied to the exact typed occurrence", () => {
+  const compiled = compileWithIds([
+    "nui 1",
+    "point A = coordinate(x: 4, y: 5)",
+    "point B = coordinate(x: 12, y: 15)",
+    "const points: point[] = [A, B]",
+    "const i: number = 1",
+    "const pickedX: number = points[i].x"
+  ].join("\n"), "issue-2320-geometry-occurrence");
+  expectValid(compiled);
+  const program = compiled.scalarProgram!;
+  const bindingId = (name: string) => compiled.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === name)!.id;
+  const original = program.statements.find(statement => statement.bindingId === bindingId("pickedX"))!;
+  const existing = original.declaration.initializer;
+  const target = existing.kind === "geometryProperty" ? existing.geometryCollectionPropertyArgument?.target : undefined;
+  if (existing.kind !== "geometryProperty" || target?.kind !== "geometryCollectionIndex" ||
+      existing.targetSourceOrder === null || !existing.geometryCollectionDeclaredMemberType) {
+    throw new Error("Expected the real compiler's geometry collection authority");
+  }
+  expect(target.index).toMatchObject({ kind: "reference", bindingId: bindingId("i") });
+  const start = existing.span.start;
+  const check = (access: string, validRoles: boolean) => {
+    const text = " ".repeat(start) + access;
+    const parsed = parseScalarExpression(text, { start, end: text.length }, { rolePostfix: true });
+    if (!parsed.ast) throw new Error("Expected authored geometry index syntax");
+    return typecheckScalarExpression(parsed.ast, {
+      expectedType: { kind: "number" },
+      references: validRoles ? [{ kind: "resolvedType", bindingId: bindingId("i"), type: { kind: "number" } }] : [],
+      geometryPropertyReferences: new Map([[start, {
+        kind: "geometryCollectionIndex", target: { ...target, index: null },
+        declaredMemberGeometryType: existing.geometryCollectionDeclaredMemberType!,
+        targetSourceOrder: existing.targetSourceOrder!, property: "x", type: { kind: "number" }
+      }]])
+    });
+  };
+  const checked = check("points[i]#x", true);
+  expect(checked.diagnostics).toEqual([]);
+  expect(checked.typed).toEqual(existing);
+  expect(check("points[i].x", false).type).toBeNull();
+  expect(check("points[i]?#x", false).type).toBeNull();
+  const evaluated = evaluateCompiled({ ...compiled, scalarProgram: {
+    ...program,
+    statements: program.statements.map(statement => statement === original
+      ? { ...statement, declaration: { ...statement.declaration, initializer: checked.typed } }
+      : statement)
+  } });
+  expect(evaluated.errors).toEqual([]);
+  expect(evaluated.computedScalarBindings?.get(original.bindingId)).toMatchObject({
+    status: "ok", value: { kind: "number", value: 12 }
+  });
+});
