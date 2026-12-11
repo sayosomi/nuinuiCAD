@@ -102,6 +102,7 @@ const compileImported = async (
 ) => {
   const graph = await buildMultiDocumentImportGraph({
     root,
+    stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
     ...(cache ? { cache } : {}),
     ...(rootStatementIdByStatementIndex ? { rootStatementIdByStatementIndex } : {}),
     loader: loaderFrom(dependencies),
@@ -3334,4 +3335,43 @@ it("#2320 resolves authored nested public geometry in the exact saved defining g
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 30 } });
   }
+});
+
+it("#2320 carries authored endpoint recipes through a saved Module graph without reusing an old parse", async () => {
+  const root = rootSource("authored-recipe-root", [
+    "nui 1",
+    'import "./library.nui" as saved',
+    "instance M = saved::Maker()",
+    "line Use = segment(start: (0, 0), end: M.Edge#end)"
+  ].join("\n"));
+  const library = savedSource("authored-recipe-library", "authored-recipe-library-r1", [
+    "nui 1",
+    "export module Maker() {",
+    "  export line Edge = segment(start: (0, 0), end: (10, 0))",
+    "  line Guide = segment(start: (12, 0), end: (21, 0))",
+    "  extend Edge#end(to: Guide#end)",
+    "}"
+  ].join("\n"));
+  const dependencies = new Map([[root.documentId + "|./library.nui", library]]);
+  const cache = new SavedDocumentArtifactCache();
+  const previous = await compileImported(root, dependencies, cache);
+  expect(previous.graph.diagnostics.map(diagnostic => diagnostic.code)).toContain("import-invalid-source");
+  expect(cache.get(library.documentId, library.savedSourceFingerprint)!.parsed.diagnostics.map(diagnostic => diagnostic.code))
+    .toContain("malformed-transformation-target");
+  const { graph, compiled } = await compileImported(root, dependencies, cache, undefined, true);
+  expect(graph.nodes.get(library.documentId)!.artifact.parsed.diagnostics).toEqual([]);
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics).toEqual([]);
+  const edge = compiled.document!.elements.find(element => element.name === "Edge")!;
+  const use = compiled.document!.elements.find(element => element.name === "Use")!;
+  expect(compiled.moduleMaterialization?.originByRuntimeElementId.get(edge.id)?.sourceDocumentId).toBe(library.documentId);
+  expect(compiled.runtimeTransformationRecipes?.some(recipe =>
+    recipe.targets.some(target => target.ownerId === edge.id && target.endpointKey === "end"))).toBe(true);
+  for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(edge.id)).toMatchObject({ kind: "line", end: { x: 21, y: 0 } });
+    expect(evaluation.computedGeometry.get(use.id)).toMatchObject({ kind: "line", end: { x: 21, y: 0 } });
+  }
+  const legacyAgain = await compileImported(root, dependencies, cache);
+  expect(legacyAgain.graph.diagnostics.map(diagnostic => diagnostic.code)).toContain("import-invalid-source");
 });
