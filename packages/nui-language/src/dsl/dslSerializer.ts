@@ -149,7 +149,7 @@ export const documentDslRefs = (
     return formatDslModelIdToken(canonicalId);
   };
   const numeric = (value: NumericValue, source: CadElement) =>
-  formatNumericValueForDsl(value, elements, source, nameContext);
+      formatNumericValueForDsl(value, elements, source, nameContext, stagedAuthoredEndpoints);
   return {
     token,
     anchor: (value, source) => {

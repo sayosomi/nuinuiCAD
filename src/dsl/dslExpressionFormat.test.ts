@@ -83,6 +83,17 @@ describe("formatNumericValueForDsl", () => {
     expect(formatNumericValueForDsl({ kind: "expression", expression: "missing-id.length" }, elements)).toBe("missing-id.length");
   });
 
+  it.each([
+    ["l1.length + l1.endPoint.x", "AB#length + AB#end#x"],
+    ["distance(l1:start, p1)", "distance(AB#start, A)"],
+    ["distance(p1:start, p1)", "distance(p1:start, A)"],
+    ["p1.length + missing-id.x + l1.unknown", "p1.length + missing-id.x + l1.unknown"],
+    ['text("l1.length") + l1.length', 'text("l1.length") + AB#length'],
+    ["AB#length", "AB#length"]
+  ])("formats only proven authored geometry in %s", (expression, expected) => {
+    expect(formatNumericValueForDsl({ kind: "expression", expression }, elements, undefined, undefined, true)).toBe(expected);
+  });
+
   it("keeps formatting equivalent with and without a prebuilt name context", () => {
     const context = createElementNameContext(elements);
 

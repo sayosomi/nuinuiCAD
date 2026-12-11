@@ -1071,6 +1071,29 @@ it.each([
   }
 });
 
+it("#2320 emits model-owned numeric geometry selectors and round-trips their values", () => {
+  const compiled = compileDslDocument([
+    "nui 1",
+    "line Guide = segment(start: (2, 3), end: (12, 3))",
+    "point Result = coordinate(x: Guide.length + 3, y: Guide.endPoint.x)"
+  ].join("\n"));
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a compiled source-backed model");
+  const staged = serializeDocumentToDsl(compiled.document, 1, { stagedAuthoredEndpoints: true });
+  expect(staged).toContain("x: Guide#length + 3");
+  expect(staged).toContain("y: Guide#end#x");
+  const roundTrip = compileDslDocument(staged, { stagedRootScalarReferenceRoles: true });
+  expect(roundTrip.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(roundTrip)) throw new Error("Expected a compiled authored round trip");
+  const elements = roundTrip.document.elements;
+  const point = elements.find(element => element.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: roundTrip, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 13, y: 12 });
+  }
+});
+
 it("#2320 emits staged endpoint spelling from canonical anchors and recipe targets", () => {
   const source = [
     "nui 1",
