@@ -10,7 +10,7 @@ import {
   isCanonicalReferencePickReference,
   isValidNumericReferencePickCandidate,
   referencePickReferenceKey,
-  referencePickSourceForReference
+  referencePickAuthoredText
 } from "./referencePickProtocol";
 
 export type CanvasReferenceCopyLeaf = {
@@ -27,7 +27,8 @@ export type CanvasReferenceCopyLeaf = {
 
 /** Convert one proven drawable's existing Pick options to actual copyable leaves. */
 export const canvasReferenceCopyLeavesForCandidate = (
-  candidate: ReferencePickSelectedCandidate | null
+  candidate: ReferencePickSelectedCandidate | null,
+  stagedAuthoredGeometry?: true
 ): readonly CanvasReferenceCopyLeaf[] => {
   if (!candidate || candidate.elementId !== candidate.identity.runtimeElementId ||
       candidate.authority?.status === "unidentifiable" ||
@@ -49,7 +50,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
         if (!leaves.has(key)) leaves.set(key, {
           key, optionKey, kind: option.kind, reference, property,
           presentation: { ...option, properties: [property] },
-          sourceText: `${referencePickSourceForReference(reference)}.${property}`
+          sourceText: referencePickAuthoredText(reference, property, stagedAuthoredGeometry)
         });
       }
     } else {
@@ -57,7 +58,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
       const key = JSON.stringify([referenceKey, null]);
       if (!leaves.has(key)) leaves.set(key, {
         key, optionKey, kind: option.kind, reference, presentation: option,
-        sourceText: referencePickSourceForReference(reference)
+        sourceText: referencePickAuthoredText(reference, undefined, stagedAuthoredGeometry)
       });
     }
   }

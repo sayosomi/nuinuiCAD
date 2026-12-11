@@ -681,7 +681,9 @@ export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
 
 /** Compiler-only canonical identity of one direct authored drawable.
  * This does not establish an evaluation, Canvas eligibility or edit authority. */
-const resolveSelectedEntry = (compiled: CompiledDslDocument, selectedElementId: ElementId) => {
+const resolveSelectedEntry = (
+  compiled: CompiledDslDocument, selectedElementId: ElementId, stagedAuthoredMembers?: true
+) => {
   const { document, sourceLexicalNamespace: namespace, statementMap, moduleMaterialization: materialization } = compiled;
   if (!document || !namespace || !statementMap) return null;
   const element = document.elements.find(candidate => candidate.id === selectedElementId);
@@ -708,9 +710,10 @@ const resolveSelectedEntry = (compiled: CompiledDslDocument, selectedElementId: 
   const actualGeometryInterface = moduleGeometryInterfaceTypeOfElement(entry.statement);
   if (!actualGeometryInterface) return null;
   const context: CandidateContext = {
-    target: null, compiled, namespace, elements: document.elements,
+    target: null, compiled, namespace, elements: document.elements, stagedAuthoredMembers,
     pathElements: origin?.kind === "moduleBody" ? undefined : pathElementsForSelectedElement(element, document.elements),
     moduleSemanticContext: materialization ? {
+      stagedAuthoredMembers,
       moduleMaterialization: materialization,
       moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
       moduleRuntimeContext: compiled.moduleRuntimeContext,
@@ -727,8 +730,10 @@ const resolveSelectedEntry = (compiled: CompiledDslDocument, selectedElementId: 
   return { element, entry, actualGeometryInterface, context, identity };
 };
 
-const resolveSelectedReference = (compiled: CompiledDslDocument, selectedElementId: ElementId) => {
-  const resolved = resolveSelectedEntry(compiled, selectedElementId);
+const resolveSelectedReference = (
+  compiled: CompiledDslDocument, selectedElementId: ElementId, stagedAuthoredMembers?: true
+) => {
+  const resolved = resolveSelectedEntry(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const reference = canonicalReferenceForEntry(resolved.entry, resolved.element, resolved.context);
   return reference ? { ...resolved, reference } : null;
@@ -754,12 +759,14 @@ export const referencePickCandidateForSelectedElement = ({
   compiled,
   evaluation,
   selectedElementId,
-  canvasEligibleElementIds
+  canvasEligibleElementIds,
+  stagedAuthoredMembers
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   selectedElementId: ElementId;
   canvasEligibleElementIds: ReadonlySet<ElementId>;
+  stagedAuthoredMembers?: true;
 }): ReferencePickSelectedCandidate | null => {
   if (!canvasEligibleElementIds.has(selectedElementId)) return null;
   if (
@@ -770,7 +777,7 @@ export const referencePickCandidateForSelectedElement = ({
   ) return null;
   const geometry = evaluation.computedGeometry.get(selectedElementId);
   if (!geometry || geometry.elementId !== selectedElementId) return null;
-  const resolved = resolveSelectedReference(compiled, selectedElementId);
+  const resolved = resolveSelectedReference(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const { element, entry, actualGeometryInterface, reference, context, identity } = resolved;
   // Point anchors need only the selected drawable's metadata (for example its
@@ -785,18 +792,19 @@ export const referencePickCandidateForSelectedElement = ({
 
 /** Query only the proved occurrence, with the same option builder as Browse. */
 export const referencePickCandidateForSelectedGeneratedOccurrence = ({
-  compiled, evaluation, selectedElementId, eligibleOccurrences
+  compiled, evaluation, selectedElementId, eligibleOccurrences, stagedAuthoredMembers
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   selectedElementId: ElementId;
   /** The caller projects this map from the exact current evaluation. */
   eligibleOccurrences: GeneratedCanvasSelectionIndex;
+  stagedAuthoredMembers?: true;
 }): ReferencePickSelectedCandidate | null => {
   const proof = eligibleOccurrences.get(selectedElementId);
   if (!proof || proof.generatedElementId !== selectedElementId ||
       !Number.isSafeInteger(proof.ordinal) || proof.ordinal < 0) return null;
-  const resolved = resolveSelectedEntry(compiled, proof.templateElementId);
+  const resolved = resolveSelectedEntry(compiled, proof.templateElementId, stagedAuthoredMembers);
   const geometry = evaluation.computedGeometry.get(selectedElementId);
   if (!resolved || !geometry || geometry.elementId !== selectedElementId) return null;
   const { element, entry, actualGeometryInterface, context, identity } = resolved;

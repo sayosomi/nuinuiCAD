@@ -38,8 +38,8 @@ const setup = (compiled: CompiledDslDocument) => {
   const eligible = canvasPresentationEligibleElementIds({
     elements, evaluation, showCanvasPoints: true
   });
-  const select = (id: string) => referencePickCandidateForSelectedElement({
-    compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: eligible
+  const select = (id: string, stagedAuthoredMembers?: true) => referencePickCandidateForSelectedElement({
+    compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: eligible, stagedAuthoredMembers
   });
   return { elements, evaluation, eligible, select };
 };
@@ -175,10 +175,10 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       expect(rows, `physical line at Y=${y}`).toHaveLength(1);
       return rows[0]!.elementId;
     };
-    for (const [path, y, declaration] of [
-      ["Root::Out", 0, "instance Root = lib::M(y: 0)"],
-      ["G1::I::Out", 20, "instance I = lib::M(y: 20)"],
-      ["G2::I::Out", 40, "instance I = lib::M(y: 40)"]
+    for (const [path, memberPath, y, declaration] of [
+      ["Root::Out", "Root.Out", 0, "instance Root = lib::M(y: 0)"],
+      ["G1::I::Out", "G1::I.Out", 20, "instance I = lib::M(y: 20)"],
+      ["G2::I::Out", "G2::I.Out", 40, "instance I = lib::M(y: 40)"]
     ] as const) {
       const id = lineAt(y);
       const instanceId = compilerStatementId(rootArtifact, root.normalizedSource, declaration);
@@ -195,12 +195,20 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
         path, `${path}.start`, `${path}.end`, `${path}.length`, `${path}.startPoint.x`
       ]));
       expect(leaves.every(ref => ref === path || ref.startsWith(`${path}.`))).toBe(true);
+      const staged = select(id, true);
+      const stagedLeaves = canvasReferenceCopyLeavesForCandidate(staged, true);
+      expect(staged?.identity).toEqual(candidate?.identity);
+      expect(stagedLeaves.map(leaf => leaf.key)).toEqual(canvasReferenceCopyLeavesForCandidate(candidate).map(leaf => leaf.key));
+      expect(stagedLeaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
+        memberPath, `${memberPath}#start`, `${memberPath}#end`, `${memberPath}#length`, `${memberPath}#start#x`
+      ]));
     }
     for (const y of [5, 25, 45]) {
       const id = lineAt(y);
       expect(origins.get(id)?.sourceStatementId).toBe(privateId);
       expect(eligible.has(id)).toBe(true);
       expect(select(id)).toBeNull();
+      expect(select(id, true)).toBeNull();
     }
     for (const [declaration, mode] of [
       ["instance Hidden(visible: false)", "hidden"],
@@ -217,6 +225,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
         expect(evaluation.effectiveVisibleElementIds?.has(id)).toBe(false);
       } else expect(evaluation.effectiveEnabledElementIds?.has(id)).toBe(false);
       expect(select(id), mode).toBeNull();
+      expect(select(id, true), mode).toBeNull();
       expect(referencePickCandidateForSelectedElement({
         compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: new Set([id])
       }), mode).toBeNull();
@@ -249,6 +258,16 @@ describe("#1797 generated Canvas reference leaves", () => {
     const leaves = canvasReferenceCopyLeavesForCandidate(candidate);
     expect(leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
       "Mark[1]", "Mark[1].start", "Mark[1].length", "Mark[1].startPoint.x"
+    ]));
+    const stagedCandidate = referencePickCandidateForSelectedGeneratedOccurrence({
+      compiled, evaluation, selectedElementId: id, eligibleOccurrences, stagedAuthoredMembers: true
+    });
+    expect(stagedCandidate?.identity).toEqual(candidate?.identity);
+    expect(stagedCandidate?.identity.generated?.ordinal).toBe(1);
+    const stagedLeaves = canvasReferenceCopyLeavesForCandidate(stagedCandidate, true);
+    expect(stagedLeaves.map(leaf => leaf.key)).toEqual(leaves.map(leaf => leaf.key));
+    expect(stagedLeaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
+      "Mark[1]", "Mark[1]#start", "Mark[1]#length", "Mark[1]#start#x"
     ]));
   });
   it("copies generated points and curves without guessing geometry names or reindexing nested rows", () => {
