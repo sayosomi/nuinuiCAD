@@ -9,7 +9,9 @@ import {
   numericGeometryPropertyUnitFor,
   numericGeometryStaticTargetForConstruction,
   numericGeometryStaticTargetForElementInDocument,
-  numericGeometryStaticTargetForModuleInterface
+  numericGeometryStaticTargetForModuleInterface,
+  sourceNumericGeometryPropertyForStaticTarget,
+  sourceNumericGeometryPropertySelectors
 } from "./numericGeometryProperties";
 
 const commonPath = [
@@ -233,5 +235,37 @@ describe("numeric geometry property contract", () => {
       "intermediatePoints[1].outgoingHandleAngleDeg",
       "intermediatePoints[1].outgoingHandleLength"
     ]);
+  });
+});
+
+describe("#2320 authored numeric geometry access", () => {
+  it("lowers the approved endpoint spelling without changing any internal property key", () => {
+    const line = numericGeometryStaticTargetForConstruction("line", "segment");
+    const point = numericGeometryStaticTargetForModuleInterface("point");
+    expect(sourceNumericGeometryPropertyForStaticTarget(line, ["start", "x"])).toBe("startPoint.x");
+    expect(sourceNumericGeometryPropertyForStaticTarget(line, ["end", "y"])).toBe("endPoint.y");
+    expect(sourceNumericGeometryPropertyForStaticTarget(line, ["length"])).toBe("length");
+    expect(sourceNumericGeometryPropertyForStaticTarget(point, ["x"])).toBe("x");
+    expect(sourceNumericGeometryPropertyForStaticTarget(point, ["length"])).toBeNull();
+    for (const path of [["startPoint", "x"], ["endPoint", "y"], ["start.x"], ["start"], ["start", "x", "y"]]) {
+      expect(sourceNumericGeometryPropertyForStaticTarget(line, path)).toBeNull();
+    }
+    expect(sourceNumericGeometryPropertySelectors("startPoint.y")).toEqual(["start", "y"]);
+    expect(sourceNumericGeometryPropertySelectors("endPoint.x")).toEqual(["end", "x"]);
+  });
+
+  it("preserves the concrete catalog and its one-based, bounded Bezier indices", () => {
+    const arc = numericGeometryStaticTargetForConstruction("arc", "center");
+    const bezier = numericGeometryStaticTargetForConstruction("curve", "bezier", { intermediatePointCount: 2 });
+    const abstractPath = numericGeometryStaticTargetForModuleInterface("path");
+    expect(sourceNumericGeometryPropertyForStaticTarget(arc, ["centerPoint", "x"])).toBe("centerPoint.x");
+    expect(sourceNumericGeometryPropertyForStaticTarget(abstractPath, ["centerPoint", "x"])).toBeNull();
+    expect(sourceNumericGeometryPropertyForStaticTarget(bezier, ["intermediatePoints", 1, "x"])).toBe("intermediatePoints[1].x");
+    expect(sourceNumericGeometryPropertyForStaticTarget(bezier, ["intermediatePoints", 2, "incomingHandleLength"])).toBe("intermediatePoints[2].incomingHandleLength");
+    for (const index of [0, -1, 3, 1.5, "1", NaN]) {
+      expect(sourceNumericGeometryPropertyForStaticTarget(bezier, ["intermediatePoints", index, "x"])).toBeNull();
+    }
+    expect(sourceNumericGeometryPropertySelectors("intermediatePoints[2].y")).toEqual(["intermediatePoints", 2, "y"]);
+    expect(sourceNumericGeometryPropertyForStaticTarget(null, ["length"])).toBeNull();
   });
 });

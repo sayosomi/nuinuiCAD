@@ -238,6 +238,31 @@ export const numericGeometryPropertySupportedByStaticTarget = (
   property: string
 ): boolean => numericGeometryPropertiesForStaticTarget(target).includes(property as NumericComputedGeometryProperty);
 
+type NumericGeometrySourceSelector = string | number;
+
+/** Authored selectors for a canonical numeric property, not a runtime rename.
+ * Each string follows a geometry marker; a number is an attribute index. */
+export const sourceNumericGeometryPropertySelectors = (
+  property: NumericComputedGeometryProperty
+): readonly NumericGeometrySourceSelector[] => {
+  const endpoint = /^(start|end)Point\.([xy])$/.exec(property);
+  if (endpoint) return [endpoint[1]!, endpoint[2]!];
+  const indexed = /^intermediatePoints\[(\d+)\]\.(.+)$/.exec(property);
+  if (indexed) return ["intermediatePoints", Number(indexed[1]), indexed[2]!];
+  return property.split(".");
+};
+
+/** Call after resolving an actual geometry receiver and checking the authored
+ * marker/lift roles. Match against its existing public computed catalog,
+ * never against untyped names or legacy source spellings. */
+export const sourceNumericGeometryPropertyForStaticTarget = (
+  target: NumericGeometryStaticTarget | null | undefined,
+  selectors: readonly NumericGeometrySourceSelector[]
+): NumericComputedGeometryProperty | null => numericGeometryPropertiesForStaticTarget(target).find(property => {
+  const authored = sourceNumericGeometryPropertySelectors(property);
+  return authored.length === selectors.length && authored.every((selector, index) => selector === selectors[index]);
+}) ?? null;
+
 const targetForFamily = (
   family: NumericGeometryPropertyFamily,
   options: { intermediatePointCount?: number; intermediatePointsProven?: boolean } = {}
