@@ -32,7 +32,7 @@ import { constructionFor, type DslConstructionSpec } from "./dslConstructions";
 import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
-import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredEndpointReference, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredGeometryOperandReference, parseDslAuthoredEndpointReference, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
 import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
@@ -743,10 +743,10 @@ const stageAwareAnchorResolver = ({
 ) => {
   const resolvedArgument = resolveArgumentAnchor?.(token, statementIndex);
   if (resolvedArgument) return resolvedArgument;
-  const authoredEndpoint = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(token, true) : null;
-  const parsed = authoredEndpoint ? { kind: "valid" as const, reference: authoredEndpoint } : parseDslSourceReference(token);
+  const authoredOperand = stagedAuthoredEndpoint ? parseDslAuthoredGeometryOperandReference(token) : null;
+  const parsed = authoredOperand ? { kind: "valid" as const, reference: authoredOperand } : parseDslSourceReference(token);
   if (sourceNamespace && parsed.kind === "valid" && parsed.reference.occurrenceIndex === null &&
-      authoredEndpoint?.postfix?.[0]?.kind !== "member") {
+      authoredOperand?.postfix?.[0]?.kind !== "member") {
     const lookup = resolveSourceLexicalPath(sourceNamespace, statementIndex, parsed.reference.path);
     const declaration = lookup.kind === "resolved" ? lookup.declaration : null;
     const statement = declaration?.statement;
@@ -757,7 +757,7 @@ const stageAwareAnchorResolver = ({
       }
     }
   }
-  const anchor = resolveAnchorFromDsl(token, index, line, diagnostics, numeric, currentElement, sourceSpan, authoredEndpoint);
+  const anchor = resolveAnchorFromDsl(token, index, line, diagnostics, numeric, currentElement, sourceSpan, authoredOperand);
   if (parsed.kind !== "valid" || (anchor.mode !== "derived" && anchor.mode !== "reference")) return anchor;
   const ownerId = anchor.mode === "derived" ? anchor.elementId : anchor.pointId;
   if (![...stageDeclarations].some(key => key.startsWith(`${ownerId}\u0000`))) return anchor;

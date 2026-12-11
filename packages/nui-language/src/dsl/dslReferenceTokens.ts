@@ -336,16 +336,30 @@ export const parseDslSourceReference = (source: string): DslSourceReferenceParse
 
 /** Project a path's authored endpoint selector to the existing point-operand
  * carrier, keeping the lexical path and physical selector ranges separate. */
-export const parseDslAuthoredEndpointReference = (source: string, allowMemberReceiver = false): DslSourceReference | null => {
-  const parsed = parseCompleteSourceReference(source, true);
-  if (parsed.kind !== "valid") return null;
-  const postfix = parsed.reference.postfix;
+const authoredEndpointReference = (reference: DslSourceReference, allowMemberReceiver: boolean): DslSourceReference | null => {
+  const postfix = reference.postfix;
   const endpoint = postfix?.at(-1);
   const indexed = postfix?.length === 2 && postfix[0]?.kind === "index";
   const member = allowMemberReceiver && postfix?.length === 2 && postfix[0]?.kind === "member" && !postfix[0].optional;
   if ((postfix?.length !== 1 && !indexed && !member) || endpoint?.kind !== "geometry" || endpoint.optional ||
       (endpoint.name !== "start" && endpoint.name !== "end")) return null;
-  return { ...parsed.reference, property: endpoint.name, propertyRange: endpoint.nameRange };
+  return { ...reference, property: endpoint.name, propertyRange: endpoint.nameRange };
+};
+
+export const parseDslAuthoredEndpointReference = (source: string, allowMemberReceiver = false): DslSourceReference | null => {
+  const parsed = parseCompleteSourceReference(source, true);
+  return parsed.kind === "valid" ? authoredEndpointReference(parsed.reference, allowMemberReceiver) : null;
+};
+
+/** Preserve an explicit member receiver independently of endpoint projection.
+ * Geometry and nominal record authority are decided by the consumer. */
+export const parseDslAuthoredGeometryOperandReference = (source: string): DslSourceReference | null => {
+  const parsed = parseCompleteSourceReference(source, true);
+  if (parsed.kind !== "valid") return null;
+  const postfix = parsed.reference.postfix;
+  const member = postfix?.[0];
+  return postfix?.length === 1 && member?.kind === "member" && !member.optional
+    ? parsed.reference : authoredEndpointReference(parsed.reference, true);
 };
 
 /** Reads a source reference at an absolute source position, stopping at the

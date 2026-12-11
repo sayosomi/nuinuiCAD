@@ -123,7 +123,7 @@ import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredGeometryOperandReference, parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -3829,7 +3829,7 @@ export const compileDslDocument = (
           ? site.reference.target.stagePath
           : undefined;
         return (options.stagedRootScalarReferenceRoles &&
-            parseDslAuthoredEndpointReference(site.reference.source, true)?.postfix?.[0]?.kind === "member") ||
+            parseDslAuthoredGeometryOperandReference(site.reference.source)?.postfix?.[0]?.kind === "member") ||
           Boolean(stagePath?.length && !(stagePath.length === 1 && stagePath[0] === "final"));
       })
     )

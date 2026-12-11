@@ -1254,3 +1254,71 @@ it.each([
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 13, y: 7 });
   }
 });
+
+it.each([
+  ["Use.Edge", "Copy.Part", true],
+  ["Use.Private", "Copy.Part", false],
+  ["Use.Edge", "Copy.Missing", false]
+] as const)("#2320 resolves bare public and generated geometry operands (%s, %s)", (exported, generated, valid) => {
+  const source = [
+    "nui 1",
+    "module Maker() {",
+    "  export line Edge = segment(start: (0, 0), end: (13, 0))",
+    "  export point Start = coordinate(x: 30, y: 40)",
+    "  line Private = segment(start: (0, 0), end: (17, 0))",
+    "}",
+    "instance Use = Maker()",
+    "line Local = segment(start: (0, 0), end: (7, 0))",
+    "transformCopy Copy(startPoint: (0, 0), parts: [Part: Local])",
+    `path Imported = from(source: ${exported})`,
+    `path Generated = from(source: ${generated})`,
+    "line Shifted = offset(sources: [Copy.Part], distance: 2, side: @right, closed: false)",
+    "line Connected = segment(start: Use.Start, end: Imported#end)",
+    "point Result = coordinate(x: Imported#length, y: Generated#length)"
+  ].join("\n");
+  const preparsed = parseDsl(source);
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-bare-geometry-${index}`])) });
+  if (!valid) {
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.physicalSpan)).toBe(true);
+    return;
+  }
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const elements = compiled.document.elements;
+  const point = elements.find(element => element.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 13, y: 7 });
+    expect(result.computedGeometry.get(elements.find(element => element.name === "Connected")!.id))
+      .toMatchObject({ kind: "line", start: { x: 30, y: 40 }, end: { x: 13, y: 0 } });
+    expect(result.computedGeometry.get(elements.find(element => element.name === "Shifted")!.id)).toBeDefined();
+  }
+});
+
+it("#2320 materializes the named part of a Module-local generated path", () => {
+  const source = [
+    "nui 1",
+    "module Maker() {",
+    "  line Local = segment(start: (0, 0), end: (17, 0))",
+    "  transformCopy Copy(startPoint: (0, 0), parts: [Piece: Local])",
+    "  path Outline = from(source: Copy.Piece)",
+    "  export point Result = coordinate(x: Outline#length, y: 0)",
+    "}",
+    "instance Use = Maker()"
+  ].join("\n");
+  const preparsed = parseDsl(source);
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-local-copy-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const elements = compiled.document.elements;
+  const point = elements.find(element => element.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 17, y: 0 });
+  }
+});
