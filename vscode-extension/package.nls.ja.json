@@ -23,6 +23,7 @@
   "command.revealInCanvas.title": "Canvasで表示",
   "command.revealInOutputPreview.title": "Output Previewで表示",
   "command.pickReferenceFromCanvas.title": "Canvasから選択",
+  "command.convertPointToCoordinate.title": "座標点に変換",
   "command.convertPointToXYOffset.title": "XYオフセット…",
   "command.convertPointToXYOffset.shortTitle": "XYオフセット…",
   "command.convertPointToAngleDistanceOffset.title": "角度と距離のオフセット…",

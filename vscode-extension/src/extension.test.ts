@@ -21108,7 +21108,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Canvas mutation": "inlineModuleInstance extractModule convertPointToXYOffset convertPointToAngleDistanceOffset duplicateAsSnapshot",
     "Single proof": "copyCanvasReference goToSourceDefinition",
     "Selection": "clearCanvasSelection selectParentGroup selectInstance",
-    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber",
+    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup convertPointToCoordinate shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber",
     "Open/find": "openCanvas findUnusedItems",
     "Output": "openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
     "Canvas history/view/create": "canvasUndo canvasRedo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
@@ -21120,8 +21120,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
   };
-  expect(manifestIds).toHaveLength(60);
-  expect(new Set(manifestIds).size).toBe(60);
+  expect(manifestIds).toHaveLength(61);
+  expect(new Set(manifestIds).size).toBe(61);
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));

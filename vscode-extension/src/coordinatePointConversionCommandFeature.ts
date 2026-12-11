@@ -53,6 +53,8 @@ export type CoordinatePointConversionCanvasEndpoint = {
 };
 
 export type CoordinatePointConversionFeatureHost = {
+  sourceToOffset?: (editor: vscode.TextEditor, isCurrent: () => boolean) =>
+    Promise<"applied" | "not-relative-coordinate" | "rejected">;
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
   rustProcessOwner: Pick<RustEvaluationProcessOwner, "get">;
   ensureCanvas: (
@@ -359,6 +361,7 @@ const sourceTargetResolutionFor = async (
 };
 
 export const registerVscodeCoordinatePointConversionFeature = ({
+  sourceToOffset,
   languageAnalysisSessionFor,
   rustProcessOwner,
   ensureCanvas,
@@ -1017,6 +1020,10 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     let current: boolean;
     let resolution: SourceTargetResolution | null;
     try {
+      if (mode === "xy" && sourceToOffset) {
+        const direct = await sourceToOffset(editor, stillCurrent);
+        if (direct !== "not-relative-coordinate" || !stillCurrent()) return;
+      }
       resolution = await sourceTargetResolutionFor(
         editor,
         languageAnalysisSessionFor(document),

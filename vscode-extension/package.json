@@ -312,6 +312,10 @@
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
         {
+          "command": "nuinuiCAD.convertPointToCoordinate",
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
+        },
+        {
           "command": "nuinuiCAD.convertGeometryToConst",
           "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
@@ -805,6 +809,12 @@
       {
         "command": "nuinuiCAD.expandReference",
         "title": "%command.expandReference.title%",
+        "category": "nuinuiCAD",
+        "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+      },
+      {
+        "command": "nuinuiCAD.convertPointToCoordinate",
+        "title": "%command.convertPointToCoordinate.title%",
         "category": "nuinuiCAD",
         "enablement": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
       },

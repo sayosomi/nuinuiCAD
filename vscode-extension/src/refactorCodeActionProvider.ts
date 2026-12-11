@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { coordinateOffsetConversionTitle, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
 import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import {
   referenceSpellingCommandId,
@@ -165,6 +166,12 @@ export const createNuiRefactorCodeActionProvider = ({
     if (requested(vscode.CodeActionKind.RefactorRewrite) && context.triggerKind === vscode.CodeActionTriggerKind.Invoke &&
         editor.selections.length === 1) {
       const ticket = conversionTicketFor(editor);
+      actions.push(actionFor(
+        coordinateOffsetConversionTitle(displayLanguageFor()),
+        vscode.CodeActionKind.RefactorRewrite,
+        VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID,
+        [ticket]
+      ));
       for (const direction of ["to-const", "to-drawable"] as const) {
         actions.push(actionFor(
           geometryConstConversionTitle(direction, displayLanguageFor()),

@@ -23,6 +23,7 @@
   "command.revealInCanvas.title": "Reveal in Canvas",
   "command.revealInOutputPreview.title": "Reveal in Output Preview",
   "command.pickReferenceFromCanvas.title": "Pick from Canvas",
+  "command.convertPointToCoordinate.title": "Convert Point to Coordinate",
   "command.convertPointToXYOffset.title": "XY Offset…",
   "command.convertPointToXYOffset.shortTitle": "XY Offset…",
   "command.convertPointToAngleDistanceOffset.title": "Angle-Distance Offset…",

@@ -177,6 +177,7 @@ describe("VS Code Refactor Code Action provider", () => {
       ["Replace Geometry References", "ジオメトリ参照を置換", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
       ["XY Offset…", "XYオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
       ["Angle-Distance Offset…", "角度と距離のオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
+      ["Convert Point to Coordinate", "座標点に変換", "refactor.rewrite", "nuinuiCAD.convertPointToCoordinate", conversion],
       ["Convert Geometry to Const", "constに変換", "refactor.rewrite", "nuinuiCAD.convertGeometryToConst", conversion],
       ["Convert Const to Drawable Geometry", "描画ジオメトリに変換", "refactor.rewrite", "nuinuiCAD.convertConstToDrawableGeometry", conversion],
       ["Shorten Reference", "参照を短縮形に変換", "refactor.rewrite", "nuinuiCAD.shortenReference", shorten],
@@ -187,7 +188,7 @@ describe("VS Code Refactor Code Action provider", () => {
       for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite", "quickfix"]) {
         const explicit = trigger === vscode.CodeActionTriggerKind.Invoke;
         const includeSpelling = explicit && (only === "refactor" || only === "refactor.rewrite");
-        const rows = expected.filter((_, index) => index < 6 || (index < 8 ? explicit : includeSpelling))
+        const rows = expected.filter((_, index) => index < 6 || (index < 9 ? explicit : includeSpelling))
           .filter(([, , kind]) => !only || kind === only || kind.startsWith(`${only}.`));
         const callsBefore = spelling.mock.calls.length;
         const actions = await actionsFor(provider, document, only, trigger);
@@ -241,7 +242,7 @@ describe("VS Code Refactor Code Action provider", () => {
                 "nuinuiCAD.convertPointToXYOffset",
                 "nuinuiCAD.convertPointToAngleDistanceOffset",
                 ...(triggerKind === vscode.CodeActionTriggerKind.Invoke
-                  ? ["nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"] : [])
+                  ? ["nuinuiCAD.convertPointToCoordinate", "nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"] : [])
               ]);
           }
         }
@@ -269,6 +270,7 @@ describe("VS Code Refactor Code Action provider", () => {
       "refactor.rewrite",
       "refactor.rewrite",
       "refactor.rewrite",
+      "refactor.rewrite",
       "refactor.rewrite"
     ]);
     expect((await actionsFor(provider, document, "refactor.extract")).map((action) => action.command?.command))
@@ -282,6 +284,7 @@ describe("VS Code Refactor Code Action provider", () => {
         "nuinuiCAD.replaceGeometryReferences",
         "nuinuiCAD.convertPointToXYOffset",
         "nuinuiCAD.convertPointToAngleDistanceOffset",
+        "nuinuiCAD.convertPointToCoordinate",
         "nuinuiCAD.convertGeometryToConst",
         "nuinuiCAD.convertConstToDrawableGeometry"
       ]);
