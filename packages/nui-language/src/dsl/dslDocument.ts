@@ -1147,6 +1147,7 @@ export const compileDslDocument = (
     elements: [],
     mode: "document",
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
     assignedIntermediateIds: options.assignedIntermediateIds,
     assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds,
     majorVersion: versionValidation.majorVersion ?? NEW_DOCUMENT_DSL_MAJOR_VERSION
@@ -1510,6 +1511,7 @@ export const compileDslDocument = (
       elements: [],
       mode: "document",
       preparsed: parsed,
+      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
       assignedIntermediateIds: options.assignedIntermediateIds,
       assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds ?? compiled.elementIdsByStatementIndex,
       stableStatementIdByIndex,
@@ -4858,6 +4860,7 @@ export const compileDslDocument = (
       elements: [],
       mode: "document",
       preparsed: parsed,
+      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
       assignedIntermediateIds: options.assignedIntermediateIds,
       assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds ?? compiled.elementIdsByStatementIndex,
       stableStatementIdByIndex,

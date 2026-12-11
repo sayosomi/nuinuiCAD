@@ -219,8 +219,10 @@ const compileAuthoredDrawable = (expression: string) => {
   return { text, compiled };
 };
 
-it("#2320 sends a direct authored numeric drawable field through the typed binding owner", () => {
-  const { compiled } = compileAuthoredDrawable("Edge#length");
+it.each([
+  ["Edge#length", 7], ["Edge#length + 1", 8], ["1 + Edge#length", 8], ["(1 + Edge#length) * 2", 16]
+])("#2320 evaluates a drawable numeric field %s through the typed owner", (expression, expected) => {
+  const { compiled } = compileAuthoredDrawable(expression);
   expect(compiled.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
   const target = compiled.sourceElementsByStatementIndex.get(1)?.id;
@@ -228,12 +230,15 @@ it("#2320 sends a direct authored numeric drawable field through the typed bindi
   expect(target).toBeDefined();
   expect(use).toBeDefined();
   const numeric = compiled.numericBindings?.get(propertyBindingOccurrenceKey(2, "x"));
-  expect(numeric?.typedExpression).toMatchObject({ kind: "geometryProperty", elementId: target, property: "length" });
+  expect(numeric?.typedExpression).toBeDefined();
+  expect(geometryPropertiesIn(numeric!.typedExpression!)).toMatchObject([
+    { kind: "geometryProperty", elementId: target, property: "length" }
+  ]);
   const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
     compiledDocument: compiled, evaluationLimitIndex: undefined
   }));
   expect(result.errors).toEqual([]);
-  expect(result.computedGeometry.get(use!)).toMatchObject({ kind: "point", x: 7, y: 0 });
+  expect(result.computedGeometry.get(use!)).toMatchObject({ kind: "point", x: expected, y: 0 });
 });
 
 it.each([

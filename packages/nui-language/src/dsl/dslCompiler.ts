@@ -2155,7 +2155,11 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
         elementsForExpressions,
         index.nameContext,
         context.majorVersion,
-        { resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex: statementIndexOf.get(statement)! }), assignedIntermediateIds: context.assignedIntermediateIds?.get(statementIndexOf.get(statement)!) },
+        {
+          resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex: statementIndexOf.get(statement)! }),
+          assignedIntermediateIds: context.assignedIntermediateIds?.get(statementIndexOf.get(statement)!),
+          stagedRootScalarReferenceRoles: context.stagedRootScalarReferenceRoles
+        },
         statementIndexOf.get(statement)
       ),
       statement

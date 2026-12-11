@@ -130,6 +130,7 @@ export type DslPointReferenceListResolver = (
 ) => readonly NonNullable<ReturnType<typeof resolveAnchorFromDsl>>[] | RuntimeGeometryInputTarget | null;
 
 export type DslGeometryResolverOverrides = {
+  stagedRootScalarReferenceRoles?: true;
   assignedIntermediateIds?: readonly string[];
   resolveId?: DslIdResolver;
   resolveAnchor?: DslAnchorResolver;
@@ -525,7 +526,8 @@ export const applyArgs = (
     // compiler. Keep incomplete && unresolved reference text available to
     // the normal source-editing path; only reference-free ASTs are safe to
     // classify at this point.
-    if (source.includes("@") || !isScalarExpressionCandidateSource(source)) return false;
+    const stagedRoleCandidate = resolvers.stagedRootScalarReferenceRoles && source.includes("#");
+    if (source.includes("@") || (!stagedRoleCandidate && !isScalarExpressionCandidateSource(source))) return false;
     // A complete drawable decimal can contain an exponent sign without
     // becoming scalar arithmetic. Preserve the old unsigned mantissa/option
     // admission here; a leading sign still belongs to the scalar route.
@@ -542,7 +544,7 @@ export const applyArgs = (
     // such as `line:start` endpoint spellings.
     if (isScalarNamedCallCandidateSource(source)) return false;
     const span = { start: 0, end: source.length };
-    const parsed = parseScalarExpression(source, span);
+    const parsed = parseScalarExpression(source, span, { rolePostfix: stagedRoleCandidate });
     if (!parsed.ast) {
       const issue = parsed.diagnostics[0];
       // An unfinished arithmetic field stays in the model so both
