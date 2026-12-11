@@ -40,6 +40,8 @@ export type CanonicalDocumentValue = {
   bindingIssueDiagnostics: readonly DslDiagnostic[];
   /** Current-source analysis; it must not fall back with last-good geometry. */
   typedDependencyGraph?: TypedDependencyGraph;
+  /** Draft cutover mode must survive empty or fatal current Source. */
+  stagedRootScalarReferenceRoles?: true;
 };
 
 export type TextCompileResult = CanonicalDocumentValue & {
@@ -92,9 +94,11 @@ const hasErrorDiagnostics = (compiled: CompiledDslDocument): boolean =>
 export const compileCanonicalText = (
   current: CanonicalDocumentValue,
   nextText: string,
-  options: { createdElementIds?: readonly ElementId[]; restoreKnotHistory?: boolean } = {}
+  options: { createdElementIds?: readonly ElementId[]; restoreKnotHistory?: boolean; stagedRootScalarReferenceRoles?: true } = {}
 ): TextCompileResult => {
   const sourceText = normalizedText(nextText);
+  const stagedRootScalarReferenceRoles = options.stagedRootScalarReferenceRoles ?? current.stagedRootScalarReferenceRoles ??
+    (current.doc.moduleSemanticAnalysis ?? current.doc.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   // A fatal attempt retains the last-good document, whose revision no longer
   // describes current.sourceText. Reuse the existing exact-current compiler
   // product (AutomationDocument) or its host projection (CadDocumentStore).
@@ -104,7 +108,7 @@ export const compileCanonicalText = (
       : current.doc.statementMap.sourceRevision);
   const revision = currentRevision + (current.sourceText === sourceText ? 0 : 1);
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: revision });
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: revision }, stagedRootScalarReferenceRoles);
   const createdElementIds = [...(options.createdElementIds ?? [])];
   const reconciliationBase = errorRecoveryReconciliationBase.get(current.doc) ?? current.doc;
   const reconciled = reconcileStatements({
@@ -147,7 +151,8 @@ export const compileCanonicalText = (
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds,
     preparsed: parsed,
-    sourceRevision: revision
+    sourceRevision: revision,
+    stagedRootScalarReferenceRoles
   });
 
   knots.retain(compiled);
@@ -157,6 +162,7 @@ export const compileCanonicalText = (
       doc: current.doc,
       docText: current.docText,
       currentCompiled: compiled,
+      ...(stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles } : {}),
       diagnostics: compiled.diagnostics,
       bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? [],
       typedDependencyGraph: compiled.typedDependencyGraph,
@@ -173,6 +179,7 @@ export const compileCanonicalText = (
     doc: compiled,
     docText: sourceText,
     currentCompiled: compiled,
+    ...(stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles } : {}),
     diagnostics: compiled.diagnostics,
     bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? [],
     typedDependencyGraph: compiled.typedDependencyGraph,
@@ -447,6 +454,7 @@ export const compileFormalOutputFor = (current: CompiledDslDocument): CompiledDs
   const result = compileDslDocument(source, {
     sourceRevision,
     sourcePurpose: "formal-output",
+    stagedRootScalarReferenceRoles: (current.moduleSemanticAnalysis ?? current.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
     assignedStatementIds: current.statementMap?.statementIdByStatementIndex,
     assignedIntermediateIds: new Map([...current.sourceElementsByStatementIndex].flatMap(([index, element]) =>
       element.type === "bezierCurve" ? [[index, element.intermediatePoints.map((point) => point.id)] as const] : []

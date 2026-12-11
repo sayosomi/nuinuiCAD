@@ -5,8 +5,8 @@ import type { EvaluationResult } from "../types/geometry";
 import { buildNumericBindingRuntimeEntries } from "./numericBindingRuntime";
 import { evaluateElements, type EvaluateElementsOptions } from "./evaluate";
 
-const compile = (source: string): LastGoodDslDocument => {
-  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+const compile = (source: string, stagedAuthoredRoles?: true): LastGoodDslDocument => {
+  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source, { stagedRootScalarReferenceRoles: stagedAuthoredRoles });
   if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
   return result.doc;
 };
@@ -34,8 +34,8 @@ const pointCoordinates = (compiled: LastGoodDslDocument, evaluation: EvaluationR
 };
 
 describe("geometry measurement builtins through the production TS scalar path", () => {
-  it("evaluates distance, angle, lineDistance, and lineAngle before downstream point construction", () => {
-    const compiled = compile([
+  it.each([undefined, true] as const)("evaluates distance, angle, lineDistance, and lineAngle before downstream point construction (authored=%s)", stagedAuthoredRoles => {
+    const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 3, y: 4)",
@@ -47,12 +47,13 @@ describe("geometry measurement builtins through the production TS scalar path", 
       "const distanceValue: number = distance(A, B)",
       "const angleValue: number = angle(A, U)",
       "const lineDistanceValue: number = lineDistance(P, L)",
-      "const lineAngleValue: number = lineAngle(L.start, V.end)",
+      `const lineAngleValue: number = lineAngle(L${stagedAuthoredRoles ? "#" : "."}start, V${stagedAuthoredRoles ? "#" : "."}end)`,
       "point DistanceResult = coordinate(x: distanceValue, y: 0)",
       "point AngleResult = coordinate(x: angleValue, y: 0)",
       "point LineDistanceResult = coordinate(x: lineDistanceValue, y: 0)",
       "point LineAngleResult = coordinate(x: lineAngleValue, y: 0)"
-    ].join("\n"));
+    ].join("\n");
+    const compiled = compile(source, stagedAuthoredRoles);
 
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
 
@@ -61,6 +62,31 @@ describe("geometry measurement builtins through the production TS scalar path", 
     expect(pointCoordinates(compiled, result, "AngleResult")).toEqual({ x: 90, y: 0 });
     expect(pointCoordinates(compiled, result, "LineDistanceResult")).toEqual({ x: 3, y: 0 });
     expect(pointCoordinates(compiled, result, "LineAngleResult")).toEqual({ x: 90, y: 0 });
+    if (stagedAuthoredRoles) {
+      const refreshed = compileCanonicalText({
+        sourceText: source, docText: source, doc: compiled, diagnostics: [], bindingIssueDiagnostics: []
+      }, source + "\n// after");
+      expect(refreshed.status).toBe("valid");
+      expect(point(refreshed.doc, "LineAngleResult").id).toBe(point(compiled, "LineAngleResult").id);
+      const evaluation = evaluateElements(refreshed.doc.document.elements, optionsFor(refreshed.doc));
+      expect(pointCoordinates(refreshed.doc, evaluation, "LineAngleResult")).toEqual({ x: 90, y: 0 });
+    }
+  });
+
+  it("retains the staged grammar across an empty document and a failed edit", () => {
+    const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+    const empty = compileCanonicalText(baseline, "nui 1\n// empty", { stagedRootScalarReferenceRoles: true });
+    expect(empty.status).toBe("valid");
+    const failed = compileCanonicalText(empty, "nui 1\nconst broken: number = )");
+    expect(failed.status).toBe("fatal");
+    const text = [
+      "nui 1", "line L = segment(start: (0, 0), end: (7, 0))",
+      "point P = coordinate(x: L#length, y: 0)"
+    ].join("\n");
+    const repaired = compileCanonicalText(failed, text);
+    expect(repaired.status).toBe("valid");
+    const evaluation = evaluateElements(repaired.doc.document.elements, optionsFor(repaired.doc));
+    expect(pointCoordinates(repaired.doc, evaluation, "P")).toEqual({ x: 7, y: 0 });
   });
 
   it("keeps geometry builtin declarations working alongside ordinary immutable bindings", () => {
