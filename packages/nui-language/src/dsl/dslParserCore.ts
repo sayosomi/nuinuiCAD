@@ -865,6 +865,7 @@ const parseLine = (
   endLine: number,
   opensOnNextLine: boolean,
   project: (span: DslSpan) => DslPhysicalSpan | null,
+  stagedAuthoredEndpoint?: true,
 ): ParsedLine => {
   if (/^stop(?:\s|$)/.test(logicalText)) {
     return fromSettings(parseDslSettingsStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
@@ -1025,7 +1026,7 @@ const parseLine = (
     )] };
   }
   if (callCategoryKeywords.has(keyword) || mutationKeywords.has(keyword)) {
-    return fromCall(parseDslCallStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
+    return fromCall(parseDslCallStatement(logicalText, { opensBlock: opensOnNextLine, stagedAuthoredEndpoint }), line, endLine, project);
   }
   if (settingsKeywords.has(keyword)) {
     return fromSettings(parseDslSettingsStatement(logicalText, { opensBlock: opensOnNextLine }), line, endLine, project);
@@ -1391,7 +1392,7 @@ const decorateDiagnostic = (
   return { ...item, sourceRevision: sourceMap.sourceRevision, ...(logical ? { physicalSpan: physicalSpanForStatement(logical) } : {}) };
 };
 
-export const parseDslSnapshot = (snapshot: SourceSnapshot): ParseDslResult => {
+export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoint?: true): ParseDslResult => {
   const statements: DslStatement[] = [];
   const diagnostics: DslDiagnostic[] = [];
   const sourceMap = createLogicalStatementSourceMap(snapshot);
@@ -1451,7 +1452,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot): ParseDslResult => {
     const next = sourceMap.statements[index + 1];
     const opensOnNextLine = next?.structural === "open";
     const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
-    const parsed = parseLine(logical.logicalText, logical.range.startLine, logical.range.endLine, opensOnNextLine, project);
+    const parsed = parseLine(logical.logicalText, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
       if (opensOnNextLine) statement.openBraceLine = next!.range.startLine;

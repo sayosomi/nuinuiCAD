@@ -262,7 +262,8 @@ export const analyzeMultiDocumentModuleSemantics = (
     const prefixes = collectTransformationPrefixDeclarationsForSource({
       statements: node.artifact.parsed.statements,
       stableStatementIdByIndex: node.artifact.statementIdByStatementIndex,
-      sourceNamespace: node.artifact.sourceLexicalNamespace
+      sourceNamespace: node.artifact.sourceLexicalNamespace,
+      stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
     });
     const analysis = analyzeModuleSemantics({
       statements: node.artifact.parsed.statements,

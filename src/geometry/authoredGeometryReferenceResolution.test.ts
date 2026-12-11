@@ -897,3 +897,46 @@ it.each([false, true])("#2320 does not accept an endpoint operand on a point (Mo
   expect(compiled.document).toBeNull();
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
+
+it.each([false, true])("#2320 uses authored endpoints on both sides of a transformation recipe (Module=%s)", inModule => {
+  const body = [
+    "line Edge = segment(start: (0, 0), end: (10, 0))",
+    "line Guide = segment(start: (12, 0), end: (20, 0))",
+    `${inModule ? "export " : ""}const initial: number = Edge#length`,
+    "extend Edge#end(to: Guide#end)",
+    `${inModule ? "export " : ""}const extended: number = Edge#length`
+  ];
+  const text = [
+    "nui 1",
+    ...(inModule ? ["module Test() {", ...body.map(line => `  ${line}`), "}", "instance Use = Test()"] : body)
+  ].join("\n");
+  const defaultParse = parseDsl(text);
+  expect(defaultParse.diagnostics.some(item => item.code === "malformed-transformation-target")).toBe(true);
+  const sourceStatements = defaultParse.statements;
+  const compiled = compileDslDocument(text, {
+    stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(sourceStatements.map((_, i) => [i, `authored-recipe-operand-${i}`]))
+  });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const elements = compiled.document.elements;
+  const edge = elements.find(element => element.name === "Edge");
+  expect(edge).toBeDefined();
+  const recipe = compiled.runtimeTransformationRecipes?.find(candidate => candidate.targets.some(target => target.ownerId === edge?.id));
+  expect(recipe?.targets).toMatchObject([{ ownerId: edge!.id, endpointKey: "end", stagePath: [] }]);
+  const instance = inModule ? compiled.moduleSemanticAnalysis!.instances.find(entry => entry.name === "Use")! : null;
+  const definition = instance && compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const bindings = ["initial", "extended"].map(name => {
+    const member = definition ? definition.localScalars.find(entry => entry.name === name) : null;
+    const id = instance && definition && member ? moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId) : null;
+    return compiled.bindingAnalysis?.catalog.bindings.find(entry => id ? entry.id === id : entry.name === name);
+  });
+  expect(bindings.every(Boolean)).toBe(true);
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(edge!.id)).toMatchObject({ kind: "line", start: { x: 0, y: 0 }, end: { x: 20, y: 0 } });
+    expect(result.computedScalarBindings?.get(bindings[0]!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
+    expect(result.computedScalarBindings?.get(bindings[1]!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 20 } });
+  }
+});

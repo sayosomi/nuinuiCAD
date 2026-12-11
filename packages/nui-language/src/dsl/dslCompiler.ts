@@ -30,7 +30,7 @@ import { MISSING_ATTRIBUTE_VALUE_CODE, scanDslNesting, type ScannedArg } from ".
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { constructionFor, type DslConstructionSpec } from "./dslConstructions";
 import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
-import { isElementDslStatement, parseDsl, isTransformationAuthoringDiagnostic } from "./dslParser";
+import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredEndpointReference, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
 import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -501,9 +501,11 @@ const parseTransformationTargetSelector = (
   sourceElementIds: ReadonlyMap<number, ElementId> | undefined,
   resolveModuleOwner: ((target: DslSourceReference, statementIndex: number) => ResolvedModuleTransformationOwner | undefined) | undefined,
   stageDeclarations: ReadonlySet<string>,
-  diagnostics: DslDiagnostic[]
+  diagnostics: DslDiagnostic[],
+  stagedAuthoredEndpoint?: true
 ): TransformationTargetSelector | null => {
-  const parsed = parseDslSourceReference(source);
+  const authoredEndpoint = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(source) : null;
+  const parsed = authoredEndpoint ? { kind: "valid" as const, reference: authoredEndpoint } : parseDslSourceReference(source);
   if (parsed.kind !== "valid") {
     diagnostics.push(transformationDiagnostic(
       statement,
@@ -573,7 +575,7 @@ const parseTransformationTargetSelector = (
   if (occurrenceIndex !== undefined && owner && !hasForGroupAncestor(owner, index.elementsById)) {
     diagnostics.push(transformationDiagnostic(statement, `明示された generated occurrence「${source}」は利用できません。`, "generated-occurrence-unavailable", span, statementIndex, { target: source }));
   }
-  const canonical = `${formatDslReferencePath(reference.path)}${occurrenceIndex === undefined ? "" : `[${occurrenceIndex}]`}${reference.property ? `.${reference.property}` : ""}`;
+  const canonical = `${formatDslReferencePath(reference.path)}${occurrenceIndex === undefined ? "" : `[${occurrenceIndex}]`}${reference.property ? `${authoredEndpoint ? "#" : "."}${reference.property}` : ""}`;
   const stageKey = `${ownerId}\u0000${occurrenceIndex ?? "*"}\u0000${stagePath.join(".")}`;
   const stageDeclared = stageDeclarations.has(stageKey) ||
     (occurrenceIndex !== undefined && stageDeclarations.has(`${ownerId}\u0000*\u0000${stagePath.join(".")}`));
@@ -600,7 +602,8 @@ const compileTransformationOperation = ({
   diagnostics,
   stageDeclarations,
   sourceNamespace,
-  resolveArgumentAnchor
+  resolveArgumentAnchor,
+  stagedAuthoredEndpoint
 }: {
   statement: TransformationStatement;
   statementIndex: number;
@@ -610,6 +613,7 @@ const compileTransformationOperation = ({
   diagnostics: DslDiagnostic[];
   stageDeclarations: ReadonlySet<string>;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  stagedAuthoredEndpoint?: true;
   resolveArgumentAnchor?: (token: string, statementIndex: number) => PointAnchor | undefined;
 }): TransformationOperation | null => {
   const mutationSpec = constructionFor("mutation", statement.construction);
@@ -633,8 +637,9 @@ const compileTransformationOperation = ({
       nameContext: index.nameContext,
       createIntermediateId: createDefaultIntermediateId,
       majorVersion: undefined,
+      stagedRootScalarReferenceRoles: stagedAuthoredEndpoint,
       normalizeNumeric: (source) => normalizedTransformationNumeric(source, elements, index.nameContext, stageDeclarations, statementIndex),
-      resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex, sourceNamespace, resolveArgumentAnchor })
+      resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint })
     }
   );
   diagnostics.push(...result.diagnostics.map((item) => ({ ...item, statementIndex })));
@@ -663,7 +668,8 @@ const collectTransformationStageDeclarations = ({
   sourceNamespace,
   sourceElementIds,
   resolveModuleOwner,
-  includeStatement
+  includeStatement,
+  stagedAuthoredEndpoint
 }: {
   statements: readonly DslStatement[];
   candidateStatementIndexes?: readonly number[];
@@ -672,6 +678,7 @@ const collectTransformationStageDeclarations = ({
   sourceElementIds?: ReadonlyMap<number, ElementId>;
   resolveModuleOwner?: (target: DslSourceReference, statementIndex: number) => ResolvedModuleTransformationOwner | undefined;
   includeStatement: DslStatementInclusion;
+  stagedAuthoredEndpoint?: true;
 }): Set<string> => {
   const stageDeclarations = new Set<string>();
   const statementIndexes = candidateStatementIndexes ?? statements.map((_, statementIndex) => statementIndex);
@@ -691,7 +698,8 @@ const collectTransformationStageDeclarations = ({
       sourceElementIds,
       resolveModuleOwner,
       new Set(),
-      []
+      [],
+      stagedAuthoredEndpoint
     ));
     if (enclosingExampleIndex(statements, statementIndex) !== undefined && targets.some((target) => !target)) continue;
     for (const target of targets) {
@@ -769,7 +777,8 @@ const compileTransformationRecipes = ({
   resolveArgumentAnchor,
   stableStatementIdByIndex,
   includeStatement,
-  diagnostics
+  diagnostics,
+  stagedAuthoredEndpoint
 }: {
   statements: readonly DslStatement[];
   elements: CadElement[];
@@ -781,6 +790,7 @@ const compileTransformationRecipes = ({
   resolveArgumentAnchor?: (token: string, statementIndex: number) => PointAnchor | undefined;
   includeStatement: DslStatementInclusion;
   diagnostics: DslDiagnostic[];
+  stagedAuthoredEndpoint?: true;
 }): TransformationRecipe[] => {
   const recipes: TransformationRecipe[] = [];
   const stageDeclarations = collectTransformationStageDeclarations({
@@ -789,7 +799,8 @@ const compileTransformationRecipes = ({
     sourceNamespace,
     sourceElementIds,
     resolveModuleOwner,
-    includeStatement
+    includeStatement,
+    stagedAuthoredEndpoint
   });
   const declaredStageSiblings = new Set<string>();
   const geometryPropertyNames = new Set<string>([
@@ -814,7 +825,8 @@ const compileTransformationRecipes = ({
         sourceElementIds,
         resolveModuleOwner,
         stageDeclarations,
-        diagnostics
+        diagnostics,
+        stagedAuthoredEndpoint
       );
       return parsed ? [parsed] : [];
     });
@@ -845,7 +857,7 @@ const compileTransformationRecipes = ({
       // path above is what later target selectors resolve against.
       stageDeclarations.add(siblingKey);
     }
-    const operation = compileTransformationOperation({ statement, statementIndex, targets, elements, index, diagnostics, stageDeclarations, sourceNamespace, resolveArgumentAnchor });
+    const operation = compileTransformationOperation({ statement, statementIndex, targets, elements, index, diagnostics, stageDeclarations, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint });
     if (!operation) continue;
     const enabledToken = attr(statement.attrs, "enabled");
     const enabled = enabledToken === undefined ? true : booleanValue(unquoteDslString(enabledToken));
@@ -1014,11 +1026,13 @@ const sourceScopeForModuleDefinition = ({
 export const collectTransformationPrefixDeclarationsForSource = ({
   statements,
   stableStatementIdByIndex,
-  sourceNamespace
+  sourceNamespace,
+  stagedAuthoredEndpoint
 }: {
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, string>;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  stagedAuthoredEndpoint?: true;
 }): ReadonlyMap<ElementId, readonly TransformationStageDeclaration[]> => {
   const declarationsByOwner = new Map<ElementId, TransformationStageDeclaration[]>();
   const statementIndexesByModuleDefinition = new Map<number, number[]>();
@@ -1045,7 +1059,8 @@ export const collectTransformationPrefixDeclarationsForSource = ({
       index: createNameIndex(scope.elements),
       sourceNamespace,
       sourceElementIds: scope.sourceElementIds,
-      includeStatement: (candidate) => candidate.kind === "transformation"
+      includeStatement: (candidate) => candidate.kind === "transformation",
+      stagedAuthoredEndpoint
     });
     for (const key of stageKeys) {
       const [ownerId, occurrenceKey, path] = key.split("\u0000");
@@ -1084,7 +1099,7 @@ const moduleQualifiedOwnerFor = ({
   runtime: boolean;
 }): ResolvedModuleTransformationOwner | undefined => {
   const segments = target.path.segments;
-  if (!sourceNamespace || segments.length < 2) return undefined;
+  if (!sourceNamespace || segments.length < 2 || target.postfix) return undefined;
   const instanceLookup = resolveSourceLexicalPath(
     sourceNamespace,
     statementIndex,
@@ -1156,7 +1171,8 @@ const compileModuleTransformationRecipes = ({
   sourceNamespace,
   moduleRuntimeContext,
   moduleGeometryRuntime,
-  diagnostics
+  diagnostics,
+  stagedAuthoredEndpoint
 }: {
   statements: readonly DslStatement[];
   materialization: import("./moduleMaterialization").ModuleMaterialization;
@@ -1167,6 +1183,7 @@ const compileModuleTransformationRecipes = ({
   moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"];
   moduleGeometryRuntime: ReturnType<typeof buildModuleGeometryRuntime>;
   diagnostics: DslDiagnostic[];
+  stagedAuthoredEndpoint?: true;
 }): ModuleTransformationCompilation => {
   const sourceRecipes: TransformationRecipe[] = [];
   const runtimeRecipes: TransformationRecipe[] = [];
@@ -1201,7 +1218,8 @@ const compileModuleTransformationRecipes = ({
     for (const [statementIndex, candidate] of statements.entries()) {
       if (!includeDefinitionTransformation(candidate, statementIndex) || candidate.kind !== "transformation") continue;
       for (const target of candidate.targets) {
-        const parsedTarget = parseDslSourceReference(target.source);
+        const authored = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(target.source) : null;
+        const parsedTarget = authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(target.source);
         const parameterName = parsedTarget.kind === "valid" ? parsedTarget.reference.path.segments[0] : undefined;
         if (parsedTarget.kind !== "valid" || parsedTarget.reference.path.segments.length !== 1 || !parameterName || !geometryParameterNames.has(parameterName)) continue;
         diagnostics.push(transformationDiagnostic(
@@ -1214,6 +1232,7 @@ const compileModuleTransformationRecipes = ({
       }
     }
     const definitionSourceRecipes = compileTransformationRecipes({
+      stagedAuthoredEndpoint,
       statements,
       elements: scope.elements,
       index: createNameIndex(scope.elements),
@@ -1257,6 +1276,7 @@ const compileModuleTransformationRecipes = ({
       candidate.kind === "transformation" && moduleDefinitionIndexFor(statements, statementIndex) === definition.statementIndex;
     const runtimeDiagnostics: DslDiagnostic[] = [];
     const lowered = compileTransformationRecipes({
+      stagedAuthoredEndpoint,
       statements,
       elements: runtimeElements,
       index: createNameIndex(runtimeElements),
@@ -1841,7 +1861,9 @@ export const buildSourceOutputModel = ({
 };
 
 export const compileDslToElements = (source: string, context: CompileDslContext): CompileDslResult => {
-  const parsed = context.preparsed ?? parseDsl(source);
+  const parsed = context.preparsed ?? (context.stagedRootScalarReferenceRoles
+    ? parseDslSnapshot({ normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: 0 }, true)
+    : parseDsl(source));
   const diagnostics: DslDiagnostic[] = [...parsed.diagnostics];
   const independentDiagnostics = (context as IndependentDiagnosticContext)[independentCompilerDiagnostics];
   const buildTrackedSourceOutputModel: typeof buildSourceOutputModel = independentDiagnostics
@@ -1961,6 +1983,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
       rootElementIdsByStatementIndex: moduleMaterialization.elementIdBySourceStatementIndex
     });
     const rootTransformationRecipes = compileTransformationRecipes({
+      stagedAuthoredEndpoint: context.stagedRootScalarReferenceRoles,
       statements: parsed.statements,
       elements: sourceTransformationElements.elements,
       resolveArgumentAnchor: transformationArgumentAnchorResolver(moduleGeometryRuntime,
@@ -1985,6 +2008,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     });
     const runtimeRootDiagnostics: DslDiagnostic[] = [];
     const runtimeRootTransformationRecipes = compileTransformationRecipes({
+      stagedAuthoredEndpoint: context.stagedRootScalarReferenceRoles,
       statements: parsed.statements,
       elements: materialized.elements,
       resolveArgumentAnchor: transformationArgumentAnchorResolver(moduleGeometryRuntime,
@@ -2008,6 +2032,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
     });
     diagnostics.push(...runtimeRootDiagnostics);
     const moduleTransformationCompilation = compileModuleTransformationRecipes({
+      stagedAuthoredEndpoint: context.stagedRootScalarReferenceRoles,
       statements: parsed.statements,
       materialization: moduleMaterialization,
       moduleGeometryRuntime,
@@ -2220,6 +2245,7 @@ export const compileDslToElements = (source: string, context: CompileDslContext)
   }
 
   const transformationRecipes = compileTransformationRecipes({
+    stagedAuthoredEndpoint: context.stagedRootScalarReferenceRoles,
     statements: parsed.statements,
     elements,
     index: createNameIndex(elements, context.sourceLexicalResolution),

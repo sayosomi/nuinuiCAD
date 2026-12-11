@@ -1115,7 +1115,9 @@ export const compileDslDocument = (
 ): CompiledDslDocument => {
   const normalized = source.replace(/\r\n/g, "\n");
   const sourceLines = normalized.split("\n");
-  const authored = options.preparsed ?? parseDslSnapshot({ normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 });
+  const authored = options.preparsed ?? parseDslSnapshot(
+    { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
+  );
   const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
     ? projectSourceWithoutExample(authored)
     : null;
@@ -1371,7 +1373,8 @@ export const compileDslDocument = (
     ? collectTransformationPrefixDeclarationsForSource({
         statements: parsed.statements,
         stableStatementIdByIndex,
-        sourceNamespace: initialBaseSourceLexicalNamespace
+        sourceNamespace: initialBaseSourceLexicalNamespace,
+        stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
       })
     : new Map<ElementId, readonly import("./transformationRecipes").TransformationStageDeclaration[]>();
   const resolveGeometryArrayStageSelection = initialBaseSourceLexicalNamespace
