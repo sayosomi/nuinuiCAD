@@ -47,6 +47,83 @@ afterEach(() => {
 });
 
 describe("open document analysis registry", () => {
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])(
+    "#2309 tracks ordinary Source move plus rename on one open registry session (%s)",
+    (_lineEnding, eol) => {
+      const before = [
+        "nui 1",
+        "layer outline",
+        "layer allowance",
+        "point Tip = coordinate(x: 40, y: 50)",
+        "group A in outline {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 3, y: 4)",
+        "    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment",
+        "  }",
+        "}",
+        "group B in allowance {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 103, y: 104)",
+        "    point Tip = coordinate(x: 75, y: 3)",
+        "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)",
+        "  }",
+        "}",
+        "line Trace = segment(start: A::Inner::Tip, end: Tip)",
+        "const MeasuredX: number = A::Inner::Tip.x",
+        "const AuthoredDx: number = A::Inner::Tip.input.dx",
+        'text Readout = label(text: "x=${A::Inner::Tip.x}", anchor: A::Inner::Tip)',
+        "line ExistingTrace = segment(start: B::Inner::Tip, end: Tip)"
+      ].join(eol);
+      const after = before
+        .replace("    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment" + eol, "")
+        .replace(
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol,
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol +
+            "    point Tip_moved = offset(from: ::A::Inner::Origin, dx: 2, dy: 3) // keep this comment" + eol
+        )
+        .replaceAll("A::Inner::Tip", "::B::Inner::Tip_moved");
+      const doc = documentFor("file:///work/move-rename.nui", before);
+      workspace.textDocuments = [doc.document];
+      const registry = registryForTest();
+      const live = registry.getOrSync(doc.document);
+      const read = (rawSource: string, version: number, moved: boolean) => {
+        const normalizedSource = rawSource.replaceAll("\r\n", "\n");
+        expect(doc.document.getText()).toBe(rawSource);
+        expect(doc.document.version).toBe(version);
+        expect(registry.getOrSync(doc.document)).toBe(live);
+        expect(live.getSource()).toBe(rawSource);
+        expect(live.getDiagnostics()).toEqual([]);
+        const revision = live.getSourceRevision();
+        const compiled = analysis.currentCompiledSemanticSnapshotFor(live, { normalizedSource, sourceRevision: revision })?.compiled;
+        expect(compiled?.diagnostics).toEqual([]);
+        const elements = compiled?.document?.elements;
+        expect(elements).toBeDefined();
+        const tips = elements!.filter(element => element.name === "Tip").map(element => element.id);
+        expect(tips).toHaveLength(moved ? 2 : 3);
+        const target = moved ? elements!.find(element => element.name === "Tip_moved")?.id : tips[1];
+        const others = [
+          tips[0], tips.at(-1),
+          ...["Existing", "Trace", "Readout", "ExistingTrace"].map(name => elements!.find(element => element.name === name)?.id)
+        ];
+        expect(target).toEqual(expect.any(String));
+        expect(others).toEqual(Array.from({ length: 6 }, () => expect.any(String)));
+        return { revision, target, others };
+      };
+      // Ordinary registry synchronizations, not native editor history events.
+      const original = read(before, 1, false);
+      doc.change(after);
+      const forward = read(after, 2, true);
+      doc.change(before);
+      const inverse = read(before, 3, false);
+      doc.change(after);
+      const reapplied = read(after, 4, true);
+      expect([forward.revision, inverse.revision, reapplied.revision])
+        .toEqual([original.revision + 1, original.revision + 2, original.revision + 3]);
+      for (const state of [forward, inverse, reapplied]) expect(state.others).toEqual(original.others);
+      expect(new Set([original.target, forward.target, inverse.target, reapplied.target]).size).toBe(4);
+    }
+  );
+
   it("shares one session, advances only for real edits, and never compiles in a passive lookup", () => {
     const doc = documentFor("file:///work/pattern.nui");
     workspace.textDocuments = [doc.document];

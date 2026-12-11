@@ -200,6 +200,7 @@ vi.mock("vscode", () => {
     return item;
   };
   return {
+    TextDocumentChangeReason: { Undo: 1, Redo: 2 },
     window: { createStatusBarItem },
     workspace: {
       getConfiguration: (section: string) => ({
@@ -599,6 +600,131 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
     canvas.productionFrames = [];
     drawingSurface.productionRenderer = null;
   });
+
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])(
+    "#2309 forwards a root graph to the Canvas during move-and-rename history (%s)",
+    async (_lineEnding, eol) => {
+      const before = [
+        "nui 1",
+        "layer outline",
+        "layer allowance",
+        "point Tip = coordinate(x: 40, y: 50)",
+        "group A in outline {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 3, y: 4)",
+        "    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment",
+        "  }",
+        "}",
+        "group B in allowance {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 103, y: 104)",
+        "    point Tip = coordinate(x: 75, y: 3)",
+        "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)",
+        "  }",
+        "}",
+        "line Trace = segment(start: A::Inner::Tip, end: Tip)",
+        "const MeasuredX: number = A::Inner::Tip.x",
+        "const AuthoredDx: number = A::Inner::Tip.input.dx",
+        'text Readout = label(text: "x=${A::Inner::Tip.x}", anchor: A::Inner::Tip)',
+        "line ExistingTrace = segment(start: B::Inner::Tip, end: Tip)"
+      ].join(eol);
+      const after = before
+        .replace("    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment" + eol, "")
+        .replace(
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol,
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol +
+            "    point Tip_moved = offset(from: ::A::Inner::Origin, dx: 2, dy: 3) // keep this comment" + eol
+        )
+        .replaceAll("A::Inner::Tip", "::B::Inner::Tip_moved");
+      vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      canvas.evaluation = null;
+      const rootPath = "/tmp/issue-2309/root.nui";
+      const uri = vscode.Uri.file(rootPath) as unknown as HostTestUri;
+      const documentUri = uri.toString();
+      let sourceText = before;
+      const document: HostTestDocument = {
+        uri, fileName: rootPath, version: 1, isDirty: false, getText: () => sourceText,
+        offsetAt: ({ line, character }) => sourceText.split(eol).slice(0, line)
+          .reduce((total, value) => total + value.length + eol.length, 0) + character,
+        positionAt: offset => {
+          const prefix = sourceText.slice(0, offset).split(eol);
+          return { line: prefix.length - 1, character: prefix.at(-1)!.length };
+        }
+      };
+      vscodeHost.documents = [document];
+      const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }));
+      const api = { postMessage: (message: VscodeToExtensionMessage) => {
+        if (message.type === "rustEvaluationRequest") {
+          void rust.evaluateInput(message.input).then(
+            payload => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload })),
+            error => act(() => send({ type: "rustEvaluationError", id: message.id, error: String(error) }))
+          );
+        }
+      } };
+      setVscodeWebviewApi(api);
+      const registry = new VscodeWebviewSessionRegistry();
+      const publications: VscodeMultiDocumentGraphPublication[] = [];
+      registry.set({ documentUri, surfaceKind: "canvas", receiveMultiDocumentGraphPublication: publication => {
+        publications.push(publication);
+        act(() => send(publication));
+      } });
+      const host = createVscodeModuleMultiDocumentHost();
+      const app = render(<VSCodeApp api={api} />);
+      try {
+        await act(async () => { send({ type: "replaceTextDocument", sourceText, documentVersion: 1, hostDocumentUri: documentUri }); });
+        host.start();
+        const read = (version: number, moved: boolean) => waitFor(() => {
+          const latest = publications.at(-1);
+          expect(latest).toMatchObject({ status: "current", documentVersion: version,
+            graph: { valid: true, rootSource: { normalizedSource: sourceText.replaceAll("\r\n", "\n") } } });
+          const state = useCadDocumentStore.getState();
+          expect(state.sourceText.replaceAll("\r\n", "\n")).toBe(sourceText.replaceAll("\r\n", "\n"));
+          const tips = state.elements.filter(element => element.name === "Tip");
+          expect(tips).toHaveLength(moved ? 2 : 3);
+          const target = moved ? state.elements.find(element => element.name === "Tip_moved") : tips[1];
+          const control = (name: string) => state.elements.find(element => element.name === name);
+          expect(target?.id).toEqual(expect.any(String));
+          expect(canvas.evaluation?.errors).toEqual([]);
+          expect(canvas.evaluation?.computedGeometry.get(target!.id)).toMatchObject({ kind: "point", x: 5, y: 7 });
+          expect(canvas.evaluation?.computedGeometry.get(control("Trace")!.id))
+            .toMatchObject({ start: { x: 5, y: 7 }, end: { x: 40, y: 50 } });
+          expect(canvas.evaluation?.computedGeometry.get(control("ExistingTrace")!.id))
+            .toMatchObject({ start: { x: 75, y: 3 }, end: { x: 40, y: 50 } });
+          return { target: target!.id, controls: [tips[0]!.id, tips.at(-1)!.id, control("Existing")!.id,
+            control("Trace")!.id, control("ExistingTrace")!.id, control("Readout")!.id] };
+        });
+        const change = async (raw: string, version: number, reason: "edit" | "undo" | "redo") => {
+          sourceText = raw;
+          document.version = version;
+          document.isDirty = true;
+          const event = { document, contentChanges: [{ text: raw }],
+            reason: reason === "undo" ? vscode.TextDocumentChangeReason.Undo
+              : reason === "redo" ? vscode.TextDocumentChangeReason.Redo : undefined };
+          await act(async () => {
+            for (const listener of vscodeHost.changeListeners) listener(event);
+            // The harness forwards the source message; the real Host forwards
+            // the graph via its registered session, and VSCodeApp applies both.
+            send({ type: "commitText", sourceText, documentVersion: version, reason, hostDocumentUri: documentUri });
+          });
+        };
+        const original = await read(1, false);
+        await change(after, 2, "edit");
+        const forward = await read(2, true);
+        await change(before, 3, "undo");
+        const inverse = await read(3, false);
+        await change(after, 4, "redo");
+        const replay = await read(4, true);
+        for (const state of [forward, inverse, replay]) expect(state.controls).toEqual(original.controls);
+        expect(new Set([original.target, forward.target, inverse.target, replay.target]).size).toBe(4);
+      } finally {
+        app.unmount();
+        registry.delete(documentUri, "canvas");
+        host.dispose();
+      }
+    }
+  );
 
   it.each([
     ["root-only fresh session", false, false],

@@ -78,6 +78,90 @@ const reconcileElements = (
 ) => reconcileSources(dslTextForElements(oldElements), dslTextForElements(newElements));
 
 describe("statementReconciler 仕様表", () => {
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])(
+    "#2309 characterizes ordinary Source reconciliation after a move and rename (%s)",
+    (_lineEnding, eol) => {
+      const before = [
+        "nui 1",
+        "layer outline",
+        "layer allowance",
+        "point Tip = coordinate(x: 40, y: 50)",
+        "group A in outline {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 3, y: 4)",
+        "    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment",
+        "  }",
+        "}",
+        "group B in allowance {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 103, y: 104)",
+        "    point Tip = coordinate(x: 75, y: 3)",
+        "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)",
+        "  }",
+        "}",
+        "line Trace = segment(start: A::Inner::Tip, end: Tip)",
+        "const MeasuredX: number = A::Inner::Tip.x",
+        "const AuthoredDx: number = A::Inner::Tip.input.dx",
+        'text Readout = label(text: "x=${A::Inner::Tip.x}", anchor: A::Inner::Tip)',
+        "line ExistingTrace = segment(start: B::Inner::Tip, end: Tip)"
+      ].join(eol);
+      const after = before
+        .replace("    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment" + eol, "")
+        .replace(
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol,
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol +
+            "    point Tip_moved = offset(from: ::A::Inner::Origin, dx: 2, dy: 3) // keep this comment" + eol
+        )
+        .replaceAll("A::Inner::Tip", "::B::Inner::Tip_moved");
+      const { old, next, result } = reconcileSources(before.replaceAll("\r\n", "\n"), after);
+      expect(old.diagnostics).toEqual([]);
+      expect(next.diagnostics).toEqual([]);
+      const rows = (compiled: CompiledDslDocument, name: string) => compiled.statements.flatMap((statement, index) =>
+        isElementDslStatement(statement) && statement.name === name
+          ? [{ index, id: compiled.statementMap!.elementIdByStatementIndex.get(index) }]
+          : []);
+      const oldTips = rows(old, "Tip");
+      const nextTips = rows(next, "Tip");
+      const moved = rows(next, "Tip_moved");
+      expect(oldTips).toHaveLength(3); // Root, A::Inner, B::Inner, in authored order.
+      expect(nextTips).toHaveLength(2); // Root, B::Inner.
+      expect(moved).toHaveLength(1);
+      expect(oldTips.map(({ id }) => id)).toEqual([expect.any(String), expect.any(String), expect.any(String)]);
+      expect(nextTips.map(({ id }) => id)).toEqual([oldTips[0]!.id, oldTips[2]!.id]);
+      expect(moved[0]!.id).toEqual(expect.any(String));
+      expect(moved[0]!.id).not.toBe(oldTips[1]!.id);
+      expect(result.stageByNewStatementIndex.get(moved[0]!.index)).toBe(6);
+      for (const name of ["Existing", "Trace", "Readout", "ExistingTrace"]) {
+        expect(rows(next, name)[0]?.id, name).toEqual(expect.any(String));
+        expect(rows(next, name)[0]?.id, name).toBe(rows(old, name)[0]?.id);
+      }
+    }
+  );
+
+  it("#2309 never transfers a deleted ID to identical geometry newly added in another scope", () => {
+    const before = [
+      "nui 1",
+      "point TwinA = coordinate(x: 5, y: 7)",
+      "point TwinB = coordinate(x: 5, y: 7)",
+      "group OldGroup {",
+      "  point Old = coordinate(x: 5, y: 7)",
+      "}",
+      "group NewGroup {",
+      "  point Distinct = coordinate(x: 9, y: 9)",
+      "}"
+    ].join("\n");
+    const after = before.replace("  point Old = coordinate(x: 5, y: 7)\n", "")
+      .replace("group NewGroup {", "group NewGroup {\n  point New = coordinate(x: 5, y: 7)");
+    const { old, next } = reconcileSources(before, after);
+    expect(old.diagnostics).toEqual([]);
+    expect(next.diagnostics).toEqual([]);
+    const removed = idByName(old, "Old");
+    const added = idByName(next, "New");
+    expect(next.document!.elements.some(element => element.id === removed)).toBe(false);
+    expect(old.document!.elements.some(element => element.id === added)).toBe(false);
+    for (const name of ["TwinA", "TwinB", "Distinct"]) expect(idByName(next, name)).toBe(idByName(old, name));
+  });
+
   it("inherits opaque identities for renamed module definitions and instances across insertion", () => {
     const oldSource = [
       "nui 1",

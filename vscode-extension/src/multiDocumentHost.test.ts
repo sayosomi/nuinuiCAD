@@ -91,6 +91,7 @@ vi.mock("vscode", () => {
     Disposable: { from: (...items: Array<{ dispose(): void }>) => ({
       dispose: () => items.forEach(item => item.dispose())
     }) },
+    TextDocumentChangeReason: { Undo: 1, Redo: 2 },
     commands: { registerCommand: mocks.registerCommand, executeCommand: vi.fn() },
     window: {
       get activeTextEditor() { return mocks.activeEditor; },
@@ -211,6 +212,7 @@ import {
 import { geometryConstConversionCommands, registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
+import { projectEffectiveDrawableLayers } from "../../src/model/effectiveDrawableLayer";
 import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
 import { verifyGeometryConstConversionSemantics } from "@nuinuicad/nui-language";
@@ -2336,6 +2338,148 @@ instance One = Shape()`;
 });
 
 describe("VS Code multi-document host lifecycle", () => {
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])(
+    "#2309 characterizes the root graph across native change-event reasons (%s)",
+    async (_lineEnding, eol) => {
+      const before = [
+        "nui 1",
+        "layer outline",
+        "layer allowance",
+        "point Tip = coordinate(x: 40, y: 50)",
+        "group A in outline {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 3, y: 4)",
+        "    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment",
+        "  }",
+        "}",
+        "group B in allowance {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 103, y: 104)",
+        "    point Tip = coordinate(x: 75, y: 3)",
+        "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)",
+        "  }",
+        "}",
+        "line Trace = segment(start: A::Inner::Tip, end: Tip)",
+        "const MeasuredX: number = A::Inner::Tip.x",
+        "const AuthoredDx: number = A::Inner::Tip.input.dx",
+        'text Readout = label(text: "x=${A::Inner::Tip.x}", anchor: A::Inner::Tip)',
+        "line ExistingTrace = segment(start: B::Inner::Tip, end: Tip)"
+      ].join(eol);
+      const after = before
+        .replace("    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment" + eol, "")
+        .replace(
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol,
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol +
+            "    point Tip_moved = offset(from: ::A::Inner::Origin, dx: 2, dy: 3) // keep this comment" + eol
+        )
+        .replaceAll("A::Inner::Tip", "::B::Inner::Tip_moved");
+      const rootPath = "/workspace/2309-graph/main.nui";
+      const root = documentFor(rootPath, before);
+      mocks.textDocuments = [root];
+      const native = asTextDocument(root);
+      const host = createVscodeModuleMultiDocumentHost();
+      host.start();
+      try {
+        const readGraph = async (raw: string, version: number, moved: boolean) => vi.waitFor(async () => {
+          const publication = latestCurrentPublicationFor(root.uri.toString());
+          expect(publication?.documentVersion).toBe(version);
+          expect(publication?.graph.valid).toBe(true);
+          expect(publication?.graph.rootSource.normalizedSource).toBe(raw.replaceAll("\r\n", "\n"));
+          expect(root.getText()).toBe(raw);
+          const state = host.diagnosticsStateFor(native);
+          expect(state).toMatchObject({ status: "current", owner: "local", documentVersion: version });
+          const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Expected the current Host semantic snapshot");
+          expect(compiled.diagnostics).toEqual([]);
+          expect(compiled.spans.sourceMap.source).toBe(publication!.graph.rootSource.normalizedSource);
+          const elements = compiled.document.elements;
+          const points = elements.filter(element => element.name === "Tip");
+          expect(points).toHaveLength(moved ? 2 : 3);
+          const target = moved ? elements.find(el => el.name === "Tip_moved") : points[1];
+          const byName = (name: string) => elements.find(el => el.name === name);
+          expect(target?.id).toEqual(expect.any(String));
+          const controls = [points[0], points.at(-1), ...["Existing", "Trace", "Readout", "ExistingTrace"].map(byName)];
+          expect(controls.map(el => el?.id)).toEqual(Array.from({ length: 6 }, () => expect.any(String)));
+          const evaluated = evaluateElements(elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+          const geometry = (id: string) => evaluated.computedGeometry.get(id);
+          expect(geometry(target!.id)).toMatchObject({ kind: "point", x: 5, y: 7 });
+          expect(geometry(points[0]!.id)).toMatchObject({ kind: "point", x: 40, y: 50 });
+          expect(geometry(points.at(-1)!.id)).toMatchObject({ kind: "point", x: 75, y: 3 });
+          expect(geometry(byName("Existing")!.id)).toMatchObject({ kind: "point", x: 40, y: 50 });
+          expect(geometry(byName("Trace")!.id)).toMatchObject({ start: { x: 5, y: 7 }, end: { x: 40, y: 50 } });
+          expect(geometry(byName("ExistingTrace")!.id)).toMatchObject({ start: { x: 75, y: 3 }, end: { x: 40, y: 50 } });
+          expect(geometry(byName("Readout")!.id)).toMatchObject({ text: "x=5" });
+          for (const [name, value] of [["MeasuredX", 5], ["AuthoredDx", 2]] as const) {
+            const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === name);
+            expect(binding?.id, name).toEqual(expect.any(String));
+            expect(evaluated.computedScalarBindings?.get(binding!.id), name)
+              .toMatchObject({ status: "ok", value: { kind: "number", value } });
+          }
+          const layers = projectEffectiveDrawableLayers({
+            elements, assignmentByElementId: new Map(compiled.document.sourceLayerMembershipsByElementId)
+          });
+          expect(layers.get(target!.id)?.layerName).toBe(moved ? "allowance" : "outline");
+          expect(controls.map(el => layers.get(el!.id)?.layerName))
+            .toEqual(["default", "allowance", "allowance", "default", "default", "default"]);
+          const normalized = publication!.graph.rootSource.normalizedSource;
+          const spelling = moved ? "::B::Inner::Tip_moved" : "A::Inner::Tip";
+          const references = [...normalized.matchAll(new RegExp(spelling, "g"))];
+          expect(references).toHaveLength(5);
+          const index = createDslSemanticOccurrenceIndex(compiled);
+          const nameOffset = spelling.lastIndexOf("::") + 2;
+          for (const ref of references) {
+            const from = ref.index + nameOffset;
+            const to = ref.index + spelling.length;
+            if (normalized.startsWith(".input.dx", to)) {
+              // The compiler lowers construction inputs to scalar slots rather
+              // than adding a final-geometry reference to the occurrence index.
+              const authored = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "AuthoredDx");
+              const initializer = compiled.scalarProgram?.statements.find(entry => entry.bindingId === authored?.id)?.declaration.initializer;
+              expect(initializer).toMatchObject({
+                kind: "reference", name: `${spelling}.input.dx`,
+                bindingId: `binding:numeric-construction-input:${JSON.stringify([target!.id, "dx"])}`
+              });
+              continue;
+            }
+            expect(index.occurrences.some(occurrence => occurrence.kind === "reference" &&
+              occurrence.identity.kind === "element" && occurrence.identity.elementId === target!.id &&
+              occurrence.from <= from && occurrence.to >= to), normalized.slice(from, to)).toBe(true);
+          }
+          const targetIndex = [...compiled.statementMap.elementIdByStatementIndex].find(([, id]) => id === target!.id)?.[0];
+          expect(targetIndex).toEqual(expect.any(Number));
+          const statementIds = compiled.statementMap.statementIdByStatementIndex;
+          if (!statementIds) throw new Error("Expected current statement identities");
+          const otherStatementIds = [...statementIds]
+            .sort(([left], [right]) => left - right)
+            .filter(([statementIndex]) => statementIndex !== targetIndex)
+            .map(([, id]) => id);
+          expect(otherStatementIds.length).toBeGreaterThan(10);
+          expect(new Set(otherStatementIds).size).toBe(otherStatementIds.length);
+          return { target: target!.id, controls: controls.map(el => el!.id), otherStatementIds };
+        });
+        const change = (raw: string, version: number, reason?: vscode.TextDocumentChangeReason) => {
+          Object.assign(root, documentFor(rootPath, raw, { version, dirty: true }));
+          const event = { document: root, contentChanges: [{ text: raw }], reason };
+          for (const listener of mocks.changeListeners) listener(event);
+        };
+        const original = await readGraph(before, 1, false);
+        change(after, 2);
+        const forward = await readGraph(after, 2, true);
+        change(before, 3, vscode.TextDocumentChangeReason.Undo);
+        const inverse = await readGraph(before, 3, false);
+        change(after, 4, vscode.TextDocumentChangeReason.Redo);
+        const replay = await readGraph(after, 4, true);
+        for (const state of [forward, inverse, replay]) {
+          expect(state.controls).toEqual(original.controls);
+          expect(state.otherStatementIds).toEqual(original.otherStatementIds);
+        }
+        expect(new Set([original.target, forward.target, inverse.target, replay.target]).size).toBe(4);
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+
   it.each(["point", "line"] as const)("#1890 original %s fixture through native providers", async kind => {
     const point = kind === "point";
     const mainPath = "/workspace/1890-provider/main.nui";

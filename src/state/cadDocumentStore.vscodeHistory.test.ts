@@ -45,6 +45,71 @@ const ids = () => useCadDocumentStore.getState().elements.map((element) => eleme
 describe("VS Code Canvas selection history", () => {
   beforeEach(reset);
 
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])(
+    "#2309 characterizes Canvas store identity across an edit and authoritative history (%s)",
+    (_lineEnding, eol) => {
+      const before = [
+        "nui 1",
+        "layer outline",
+        "layer allowance",
+        "point Tip = coordinate(x: 40, y: 50)",
+        "group A in outline {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 3, y: 4)",
+        "    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment",
+        "  }",
+        "}",
+        "group B in allowance {",
+        "  group Inner {",
+        "    point Origin = coordinate(x: 103, y: 104)",
+        "    point Tip = coordinate(x: 75, y: 3)",
+        "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)",
+        "  }",
+        "}",
+        "line Trace = segment(start: A::Inner::Tip, end: Tip)",
+        "const MeasuredX: number = A::Inner::Tip.x",
+        "const AuthoredDx: number = A::Inner::Tip.input.dx",
+        'text Readout = label(text: "x=${A::Inner::Tip.x}", anchor: A::Inner::Tip)',
+        "line ExistingTrace = segment(start: B::Inner::Tip, end: Tip)"
+      ].join(eol);
+      const after = before
+        .replace("    point Tip = offset(from: Origin, dx: 2, dy: 3) // keep this comment" + eol, "")
+        .replace(
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol,
+          "    point Existing = offset(from: ::Tip, dx: 0, dy: 0)" + eol +
+            "    point Tip_moved = offset(from: ::A::Inner::Origin, dx: 2, dy: 3) // keep this comment" + eol
+        )
+        .replaceAll("A::Inner::Tip", "::B::Inner::Tip_moved");
+      useCadDocumentStore.getState().replaceTextDocument(before, {
+        currentFilePath: "/tmp/move-rename.nui", dirtySinceSave: false
+      });
+      const capture = (raw: string, moved: boolean) => {
+        const state = useCadDocumentStore.getState();
+        expect(state.sourceText.replaceAll("\r\n", "\n")).toBe(raw.replaceAll("\r\n", "\n"));
+        const tips = state.elements.filter(element => element.name === "Tip");
+        expect(tips).toHaveLength(moved ? 2 : 3);
+        const target = moved ? state.elements.find(element => element.name === "Tip_moved") : tips[1];
+        expect(target?.id).toEqual(expect.any(String));
+        const controls = [tips[0], tips.at(-1), ...["Existing", "Trace", "Readout", "ExistingTrace"].map(name =>
+          state.elements.find(element => element.name === name))].map(element => element?.id);
+        expect(controls).toEqual(Array.from({ length: 6 }, () => expect.any(String)));
+        return { target: target!.id, controls };
+      };
+      const original = capture(before, false);
+      useCadDocumentStore.getState().commitText(after, "editor");
+      const forward = capture(after, true);
+      expect(useCadDocumentStore.getState().reconcileAuthoritativeHistory(before, "undo")).toBe("reconciled");
+      const inverse = capture(before, false);
+      expect(useCadDocumentStore.getState().reconcileAuthoritativeHistory(after, "redo")).toBe("reconciled");
+      const replay = capture(after, true);
+      for (const state of [forward, inverse, replay]) expect(state.controls).toEqual(original.controls);
+      expect(forward.target).not.toBe(original.target);
+      // For a simultaneous move and rename the current store creates a fresh ID
+      // on both authoritative history directions, even though the text matches.
+      expect(new Set([original.target, forward.target, inverse.target, replay.target]).size).toBe(4);
+    }
+  );
+
   it("preserves knot identity through Source and Canvas edits and authoritative Undo/Redo (#1537)", () => {
     const source = `nui 1
 point A = coordinate(x: 0, y: 0)
