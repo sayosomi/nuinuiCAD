@@ -4,6 +4,7 @@ import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-lan
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
   canRetargetGeometryReferenceAtSource,
+  setDslReferencePickProbeObserverForTest,
   planDslGeometryReferenceRetargetEditsResult,
   queryDslGeometryReferenceRetargetTarget,
   type DslGeometryReferenceRetargetCandidate,
@@ -67,7 +68,7 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
   });
 
   it.each([0, 1000])("lists Replace for the selected endpoint with %i characters of line padding", spaces => {
-    const padding = spaces ? " ".repeat(spaces) + "// padding" : "";
+    const padding = spaces ? " ".repeat(spaces) + "// p" : "";
     const source = [
       "nui 1",
       "point Alpha = coordinate(x: 0, y: 0)",
@@ -77,6 +78,20 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
     ].join("\n");
     const snapshot = snapshotFor(source);
     const from = source.indexOf("Alpha,");
+    const beta = source.indexOf("Beta)");
+    const probes = vi.fn();
+    setDslReferencePickProbeObserverForTest(probes);
+    try {
+      const listed = canRetargetGeometryReferenceAtSource(snapshot, from + 1);
+      expect.soft(listed).toBe(true);
+      expect.soft(probes.mock.calls.filter(([kind]) => kind === "broadResolution")).toHaveLength(0);
+      expect.soft(probes.mock.calls.filter(([kind, at]) =>
+        kind === "targetCandidateAt" && at >= beta && at < beta + "Beta".length)).toHaveLength(0);
+      expect.soft(probes.mock.calls.filter(([kind]) => kind === "targetCandidateAt"))
+        .toEqual([["targetCandidateAt", from + 1]]);
+    } finally {
+      setDslReferencePickProbeObserverForTest();
+    }
     for (const at of [from, from + 2, from + "Alpha".length]) {
       expect(canRetargetGeometryReferenceAtSource(snapshot, at)).toBe(true);
     }

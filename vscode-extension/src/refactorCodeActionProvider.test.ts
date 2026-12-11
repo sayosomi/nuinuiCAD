@@ -227,6 +227,53 @@ describe("VS Code Refactor Code Action provider", () => {
     }
   });
 
+  it("projects the selected element of a CRLF multiline array without probing its neighbor", async () => {
+    const lines = [
+      "nui 1",
+      "point P = coordinate(x: 0, y: 0)",
+      "point Q = coordinate(x: 20, y: 0)",
+      "line Alpha = segment(start: P, end: Q)",
+      "line Beta = segment(start: Q, end: P)",
+      "line Use = offset(sources: [",
+      "  Alpha,",
+      "  Beta",
+      "], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+    ];
+    const rawSource = lines.join("\r\n");
+    const normalizedSource = lines.join("\n");
+    const document = documentFor();
+    document.getText = () => rawSource;
+    document.offsetAt = ({ line, character }) =>
+      lines.slice(0, line).reduce((sum, text) => sum + text.length + 2, 0) + character;
+    const editor = editorFor(document);
+    mocks.activeTextEditor = editor;
+    const compiled = nuiLanguage.compileDslDocument(normalizedSource);
+    const source = { normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+    const provider = createNuiRefactorCodeActionProvider({
+      activeModuleSourceEditor: () => editor as unknown as vscode.TextEditor,
+      currentSourceFor: () => ({ rawSource, source, compiled })
+    });
+
+    const betaStart = normalizedSource.indexOf("\n  Beta") + "\n  ".length;
+    const probes = vi.fn();
+    nuiLanguage.setDslReferencePickProbeObserverForTest(probes);
+    try {
+      editor.selection = selectionAt(7, 6); // Exact terminal of Beta.
+      editor.selections = [editor.selection];
+      const inArray = await actionsFor(provider, document, "refactor.rewrite");
+      expect(inArray.map(action => action.command?.command)).toContain("nuinuiCAD.replaceGeometryReferences");
+      expect(probes.mock.calls).toEqual([["targetCandidateAt", betaStart + 1]]);
+      probes.mockClear();
+      editor.selection = selectionAt(7, 1); // Indentation, outside either reference.
+      editor.selections = [editor.selection];
+      const outside = await actionsFor(provider, document, "refactor.rewrite");
+      expect(outside.map(action => action.command?.command)).not.toContain("nuinuiCAD.replaceGeometryReferences");
+      expect(probes).not.toHaveBeenCalled();
+    } finally {
+      nuiLanguage.setDslReferencePickProbeObserverForTest();
+    }
+  });
+
   it("keeps automatic cold and does not fall back to work when the exact Invoke snapshot is unavailable", async () => {
     const source = [
       "nui 1",
