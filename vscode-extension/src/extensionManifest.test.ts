@@ -1552,3 +1552,28 @@ describe("VS Code native Canvas copy keybinding admission", () => {
     }
   });
 });
+
+
+it("#2212 never exposes retired creation wizard IDs and keeps active native creation and Pick", async () => {
+  const manifest = await readManifest();
+  const contributions = JSON.stringify(manifest.contributes);
+  const retired = [
+    "addFreePoint", "addText", "addOffsetPoint", "addPolarOffsetPoint",
+    "addDivisionPoint", "addLineDivisionPoint", "addIntersectionPoint", "addLineTangentOffsetPoint",
+    "addBezierBulgePoint", "addBezierExtremePoint", "addLine", "addPolyline",
+    "addJoinedPath", "addAngleLengthLine", "addCommonTangentLine", "addArcLine",
+    "addThreePointArcLine", "addCornerRadiusArcLine", "addEdge", "addExtendTrim",
+    "addBezierCurve", "addOffsetLine", "addCopyLine", "addSymmetricCopyLine",
+    "addMove", "addSymmetricMove", "addSplitLine", "addMaterializedPoint",
+    "addMaterializedLine", "addMaterializedPath", "cancelCommandLineSession", "confirmCommandLineSession",
+  ];
+  expect(retired).toHaveLength(32);
+  for (const id of retired) {
+    expect(contributions).not.toContain(`"${id}"`);
+    expect(contributions).not.toContain(`"nuinuiCAD.${id}"`);
+  }
+  expect((manifest.contributes?.commands ?? []).map(value => value.command)).toEqual(expect.arrayContaining([
+    "nuinuiCAD.createFreePointAtPointer", "nuinuiCAD.convertPointToXYOffset",
+    "nuinuiCAD.convertPointToAngleDistanceOffset", "nuinuiCAD.pickReferenceFromCanvas"
+  ]));
+});

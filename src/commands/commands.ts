@@ -1,5 +1,4 @@
 import { creationCommandDefinitions } from "./creationCommandDefinitions";
-import { commandLineCommandDefinitions } from "./commandLineCommandDefinitions";
 import { pickCommandDefinitions } from "./pickCommandDefinitions";
 import { selectionCommandDefinitions } from "./selectionCommandDefinitions";
 import { viewModeCommandDefinitions } from "./viewModeCommandDefinitions";
@@ -16,7 +15,6 @@ export const commands = {
   ...selectionCommandDefinitions,
   ...pickCommandDefinitions,
   ...creationCommandDefinitions,
-  ...commandLineCommandDefinitions,
   ...duplicateAsSnapshotCommandDefinitions
 } as Record<CommandId, Command>;
 

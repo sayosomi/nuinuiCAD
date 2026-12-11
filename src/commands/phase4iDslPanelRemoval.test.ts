@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { commands, dispatchCommand, type CommandId } from "./commands";
 import { useCadUiStore } from "../state/cadUiStore";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
@@ -133,6 +133,49 @@ describe("#2209 retired rename dialogs", () => {
       "setRenameElementPromptTargetId", "setRenameTypedBindingPromptTargetId", "setRenameModuleSemanticPromptTarget"
     ]) {
       expect(useCadUiStore.getState()).not.toHaveProperty(key);
+    }
+  });
+});
+
+const retiredCreationWizardIds = [
+  "addFreePoint", "addText", "addOffsetPoint", "addPolarOffsetPoint",
+  "addDivisionPoint", "addLineDivisionPoint", "addIntersectionPoint", "addLineTangentOffsetPoint",
+  "addBezierBulgePoint", "addBezierExtremePoint", "addLine", "addPolyline",
+  "addJoinedPath", "addAngleLengthLine", "addCommonTangentLine", "addArcLine",
+  "addThreePointArcLine", "addCornerRadiusArcLine", "addEdge", "addExtendTrim",
+  "addBezierCurve", "addOffsetLine", "addCopyLine", "addSymmetricCopyLine",
+  "addMove", "addSymmetricMove", "addSplitLine", "addMaterializedPoint",
+  "addMaterializedLine", "addMaterializedPath", "cancelCommandLineSession", "confirmCommandLineSession",
+] as const;
+type RetiredCreationWizardId = (typeof retiredCreationWizardIds)[number];
+const retiredCreationWizardIsAbsent: Extract<CommandId, RetiredCreationWizardId> extends never ? true : false = true;
+
+describe("#2212 retired creation wizard", () => {
+  it("rejects all 32 historical IDs without any Source, selection, preview, history or clipboard change", () => {
+    expect(retiredCreationWizardIsAbsent).toBe(true);
+    expect(new Set(retiredCreationWizardIds).size).toBe(32);
+    const uiBefore = useCadUiStore.getState();
+    const documentBefore = useCadDocumentStore.getState();
+    const writeText = vi.fn();
+    const readText = vi.fn();
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText, writeText } });
+    try {
+      for (const id of retiredCreationWizardIds) {
+        expect(commands, id).not.toHaveProperty(id);
+        expect(dispatchCommand(id as never), id).toBe(false);
+        expect(useCadDocumentStore.getState(), id).toBe(documentBefore);
+        expect(useCadUiStore.getState(), id).toBe(uiBefore);
+      }
+      expect(readText).not.toHaveBeenCalled();
+      expect(writeText).not.toHaveBeenCalled();
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+    for (const id of ["addBezierIntermediatePoint", "deleteBezierIntermediatePoint", "startPointPick",
+      "startLinePick", "startNumericReferencePick", "startMeasurementFunctionInsert"]) {
+      expect(commands).toHaveProperty(id);
     }
   });
 });

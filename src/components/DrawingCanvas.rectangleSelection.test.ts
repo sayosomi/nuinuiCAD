@@ -1,8 +1,6 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { createElement, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { creationRecipeForType } from "../commands/creationRecipes";
-import { startSession } from "../commands/commandLineSession";
 import { canvasRectangleSelectionForMembers } from "../commands/canvasRectangleSelectionCommands";
 import { evaluateElements } from "../geometry/evaluate";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
@@ -110,7 +108,6 @@ const createHostAdapter = (
     activeNumericReferencePickTarget: null,
     activeLinePickTarget: null,
     activePickModeSession: defaultPickModeSession,
-    commandLineSession: null,
     flushSourceEditorOnCanvasPointerDown: vi.fn<CanvasHostAdapter["flushSourceEditorOnCanvasPointerDown"]>(() => "clean"),
     setCommandErrorMessage: vi.fn(),
     focusSourceEditor: vi.fn(),
@@ -477,35 +474,6 @@ describe("DrawingCanvas rectangle selection", () => {
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, ...pointer(50, 50), pointerId: 13 });
     fireEvent.pointerMove(viewport, { buttons: 1, ...pointer(240, 240), pointerId: 13 });
     fireEvent.pointerUp(viewport, { buttons: 0, ...pointer(240, 240), pointerId: 13 });
-
-    expect(commitCanvasRectangleSelection).not.toHaveBeenCalled();
-  });
-
-  it("suppresses rectangle selection during command-line ghost interaction", () => {
-    const ghost: CadElement = {
-      id: "command-line-ghost",
-      name: "",
-      type: "freePoint",
-      activity: "visible",
-      x: 100,
-      y: 0
-    };
-    const commandLineSession = startSession(creationRecipeForType("freePoint")!, {
-      insertionIndex: rectangleElements.length,
-      revision: 0,
-      elements: rectangleElements
-    });
-    const commitCanvasRectangleSelection = vi.fn();
-    const { viewport } = renderCanvas({
-      elements: [...rectangleElements, ghost],
-      canonicalElements: rectangleElements,
-      commandLineSession,
-      commitCanvasRectangleSelection
-    });
-
-    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, ...pointer(50, 50), pointerId: 14 });
-    fireEvent.pointerMove(viewport, { buttons: 1, ...pointer(240, 240), pointerId: 14 });
-    fireEvent.pointerUp(viewport, { buttons: 0, ...pointer(240, 240), pointerId: 14 });
 
     expect(commitCanvasRectangleSelection).not.toHaveBeenCalled();
   });

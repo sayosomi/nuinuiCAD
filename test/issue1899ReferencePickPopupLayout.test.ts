@@ -241,7 +241,6 @@ const hostAdapter = {
   activeNumericReferencePickTarget: null,
   activeLinePickTarget: null,
   activePickModeSession: null,
-  commandLineSession: null,
   flushSourceEditorOnCanvasPointerDown: () => "clean",
   setCommandErrorMessage: noop,
   focusSourceEditor: noop,

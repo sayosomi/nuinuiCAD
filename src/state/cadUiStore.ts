@@ -4,7 +4,6 @@ import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
 import type { ParameterKey } from "@nuinuicad/nui-language";
 import { useCadDocumentStore } from "./cadDocumentStore";
 import { sourceEditSession } from "../editor/sourceEditSession";
-import type { CommandLineSession } from "../commands/commandLineSession";
 import type {
   CadElement,
   ElementId,
@@ -352,7 +351,6 @@ export type CadUiState = CadElementSelection & {
   activeLinePickTarget: ActiveLinePickTarget | null;
   activePickModeSession: PickModeSession | null;
   activeMeasurementInsertTarget: ActiveMeasurementInsertTarget | null;
-  commandLineSession: CommandLineSession | null;
   activePickCursor: ActivePickCursor | null;
   /** Canonical identity-label visibility flags. */
   showCanvasPointNames: boolean;
@@ -377,13 +375,11 @@ export type CadUiState = CadElementSelection & {
   setActiveMeasurementInsertTarget: (
     activeMeasurementInsertTarget: ActiveMeasurementInsertTarget | null
   ) => void;
-  setCommandLineSession: (commandLineSession: CommandLineSession | null) => void;
   /**
    * Replaces a creation session && all in-store pick state atomically. The 4c
    * command layer must first clear pending Canvas pointer intent && pending
    * Source Editor focus reservations, which live outside this store.
    */
-  startCommandLineSession: (commandLineSession: CommandLineSession) => void;
   setActivePickCursor: (activePickCursor: ActivePickCursor | null) => void;
   clearPickMode: () => void;
   setShowCanvasPointNames: (showCanvasPointNames: boolean) => void;
@@ -448,8 +444,6 @@ export const initialCadUiState = (): Omit<
   | "setActiveLinePickTarget"
   | "setActivePickModeSession"
   | "setActiveMeasurementInsertTarget"
-  | "setCommandLineSession"
-  | "startCommandLineSession"
   | "setActivePickCursor"
   | "clearPickMode"
   | "setShowCanvasPointNames"
@@ -493,7 +487,6 @@ export const initialCadUiState = (): Omit<
   activeLinePickTarget: null,
   activePickModeSession: null,
   activeMeasurementInsertTarget: null,
-  commandLineSession: null,
   activePickCursor: null,
   showCanvasPointNames: true,
   showCanvasGeometryNames: false,
@@ -513,7 +506,7 @@ const isFinitePositive = (value: number): boolean => Number.isFinite(value) && v
 const normalizeCanvasZoom = (zoom: number): number | null =>
   isFinitePositive(zoom) ? zoom : null;
 
-export const useCadUiStore = create<CadUiState>((set, get) => ({
+export const useCadUiStore = create<CadUiState>((set) => ({
   ...initialCadUiState(),
   setActivePointPickTarget: (activePointPickTarget) =>
     set((state) => ({
@@ -555,39 +548,18 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
     })),
   setActiveMeasurementInsertTarget: (activeMeasurementInsertTarget) =>
     set({ activeMeasurementInsertTarget }),
-  setCommandLineSession: (commandLineSession) => {
-    if (commandLineSession === null && get().commandLineSession) {
-      useCadDocumentStore.getState().clearPreviewDocumentChange();
-    }
-    set({ commandLineSession });
-  },
-  startCommandLineSession: (commandLineSession) => {
-    if (get().commandLineSession) useCadDocumentStore.getState().clearPreviewDocumentChange();
-    set({
-      activePointPickTarget: null,
-      activeNumericReferencePickTarget: null,
-      activeLinePickTarget: null,
-      activePickModeSession: null,
-      activeMeasurementInsertTarget: null,
-      activePickCursor: null,
-      commandLineSession
-    });
-  },
   setActivePickCursor: (activePickCursor) => set({ activePickCursor }),
   // activeMeasurementInsertTarget is deliberately NOT cleared ,here: it is the
   // Source Editor's accumulated measurement-insert state, && selection changes
   // (clearTransientSelectionUi) && rejected commits route through this without
-  // meaning to abandon a measurement in progress. Only an explicit creation-
-  // session replacement (startCommandLineSession above) resets it.
+  // meaning to abandon a measurement in progress.
   clearPickMode: () => {
-    if (get().commandLineSession) useCadDocumentStore.getState().clearPreviewDocumentChange();
     set({
       activePointPickTarget: null,
       activeNumericReferencePickTarget: null,
       activeLinePickTarget: null,
       activePickModeSession: null,
-      activePickCursor: null,
-      commandLineSession: null
+      activePickCursor: null
     });
   },
   setShowCanvasPointNames: (showCanvasPointNames) => set({ showCanvasPointNames }),

@@ -643,63 +643,6 @@ textarea {
   box-shadow: inset 3px 0 0 #0f766e;
 }
 
-.numeric-variable-suggest-popover {
-  display: grid;
-  gap: 2px;
-  position: absolute;
-  z-index: 30;
-  left: 0;
-  right: 0;
-  top: calc(100% - 2px);
-  padding: 4px;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  background: #ffffff;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
-}
-
-.numeric-variable-suggest-popover--viewport {
-  position: fixed;
-  right: auto;
-  z-index: 40;
-  overflow-y: auto;
-}
-
-.parameter-field > .numeric-variable-suggest-popover {
-  top: calc(100% + 2px);
-}
-
-.numeric-variable-suggest-popover button {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 6px 7px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: #1f2937;
-  text-align: left;
-}
-
-.numeric-variable-suggest-popover button:hover,
-.numeric-variable-suggest-popover button.active-suggestion {
-  background: #ecfdf5;
-}
-
-.numeric-variable-suggest-popover strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.numeric-variable-suggest-popover small {
-  flex: 0 0 auto;
-  color: #64748b;
-}
-
 .numeric-parameter-header,
 .numeric-parameter-footer {
   display: flex;
@@ -1276,8 +1219,7 @@ textarea {
   padding: 8px 10px;
 }
 
-.command-line-bar-title,
-.command-line-bar-step {
+.command-line-bar-title {
   border: 1px solid rgb(255 255 255 / 30%);
   border-radius: 4px;
   padding: 2px 5px;
@@ -1315,21 +1257,6 @@ textarea {
 .command-line-bar-entry label {
   font-size: 13px;
   font-weight: 800;
-}
-
-.command-line-bar-help,
-.command-line-bar-complete,
-.command-line-bar-current-value {
-  margin: 0;
-  color: #d6e9ef;
-  font-size: 12px;
-}
-
-.command-line-bar-adopt {
-  margin: 0;
-  color: #ffe9a8;
-  font-size: 12px;
-  font-weight: 700;
 }
 
 .command-line-bar-input-wrap {
@@ -1405,64 +1332,6 @@ textarea {
   font-weight: 800;
 }
 
-.command-line-bar-progress {
-  min-width: 0;
-  color: #f7fbfc;
-  font-size: 12px;
-}
-
-.command-line-bar-progress summary {
-  cursor: pointer;
-  font-weight: 700;
-}
-
-.command-line-bar-progress ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin: 6px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.command-line-bar-progress li {
-  max-width: 100%;
-  overflow: hidden;
-  border: 1px solid rgb(255 255 255 / 30%);
-  border-radius: 4px;
-}
-
-.command-line-bar-progress li button {
-  display: flex;
-  width: 100%;
-  max-width: 100%;
-  overflow: hidden;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  text-align: left;
-}
-
-.command-line-bar-progress li span {
-  overflow: hidden;
-  padding: 2px 5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.command-line-bar-progress li span:first-child {
-  border-right: 1px solid rgb(255 255 255 / 22%);
-  font-weight: 700;
-}
-
-.command-line-bar-progress li:hover,
-.command-line-bar-progress li:has(button:focus-visible),
-.command-line-bar-progress li.is-editing {
-  border-color: #f3d370;
-  background: rgb(255 241 189 / 14%);
-}
-
 .command-line-bar-error {
   margin: 0;
   border: 1px solid #ffd2cc;
@@ -1488,9 +1357,6 @@ textarea {
     width: 100%;
   }
 
-  .command-line-bar-progress ul {
-    flex-direction: column;
-  }
 }
 
 .canvas-viewport {

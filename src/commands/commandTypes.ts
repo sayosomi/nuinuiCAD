@@ -102,36 +102,6 @@ export type CommandId =
   | "setSelectedElementsVisible"
   | "setSelectedElementsHidden"
   | "setSelectedElementsDisabled"
-  | "addFreePoint"
-  | "addText"
-  | "addOffsetPoint"
-  | "addPolarOffsetPoint"
-  | "addDivisionPoint"
-  | "addLineDivisionPoint"
-  | "addIntersectionPoint"
-  | "addLineTangentOffsetPoint"
-  | "addBezierBulgePoint"
-  | "addBezierExtremePoint"
-  | "addLine"
-  | "addPolyline"
-  | "addJoinedPath"
-  | "addAngleLengthLine"
-  | "addCommonTangentLine"
-  | "addArcLine"
-  | "addThreePointArcLine"
-  | "addCornerRadiusArcLine"
-  | "addEdge"
-  | "addExtendTrim"
-  | "addBezierCurve"
-  | "addOffsetLine"
-  | "addSplitLine"
-  | "addMaterializedPoint"
-  | "addMaterializedLine"
-  | "addMaterializedPath"
-  | "addCopyLine"
-  | "addSymmetricCopyLine"
-  | "addMove"
-  | "addSymmetricMove"
   | "reverseSelectedPath"
   | "duplicateAsSnapshot"
   | "addBezierIntermediatePoint"
@@ -148,8 +118,6 @@ export type CommandId =
   | "toggleCanvasPoints"
   | "focusCanvas"
   | "focusSourceEditor"
-  | "cancelCommandLineSession"
-  | "confirmCommandLineSession";
 
 export type CommandContext = {
   /** Host Canvas may opt into local element-selection history when it owns that state. */
@@ -178,7 +146,6 @@ export type CommandContext = {
   /** Notifies a host after the canonical document has been committed. */
   postCanonicalSourceText?: (sourceText: string) => void;
   /** Allows interactive command-line hosts to commit as soon as the final step is supplied. */
-  completeCommandLineSession?: boolean;
   /** Canvas-only ephemeral state cleared before a creation-session replacement. */
   clearPendingCanvasPointerIntent?: () => void;
   /** Cancels the deferred Canvas-to-Source-Editor focus handoff before replacement. */
