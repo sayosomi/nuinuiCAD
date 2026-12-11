@@ -4,7 +4,8 @@ import { normalizeNumericExpressionInput } from "../geometry/numericExpressions"
 import { tokenize } from "../geometry/numericExpressionParser";
 import {
   numericGeometryPropertySupportedByStaticTarget,
-  numericGeometryStaticTargetForElementInDocument
+  numericGeometryStaticTargetForElementInDocument,
+  sourceNumericGeometryPropertyForStaticTarget
 } from "../geometry/numericGeometryProperties";
 import { createElementNameContext, resolveElementName } from "../model/elementNames";
 import type { ElementNameContext } from "../model/elementNames";
@@ -23,6 +24,9 @@ export type GeometryPropertyResolutionIssue = {
 
 export type TypedGeometryPropertyResolutionContext = {
   currentElement?: Pick<CadElement, "parentGroupId">;
+  /** Canonical owner lookup for a plain authored receiver, never a search by
+   * model id or a reinterpretation of member separators. */
+  resolveAuthoredGeometryReceiver?: (receiver: Extract<ScalarExpressionAst, { kind: "reference" }>) => ElementId | null;
   nameContext?: ElementNameContext;
   /** Closed frontend hook for geometry values not represented in the current
    * document's CadElement list, such as a document-qualified Module export. */
@@ -89,19 +93,61 @@ export const resolveGeometryPropertyMetadata = (
   const geometryPropertyReferences = new Map<number, ScalarExpressionResolvedGeometryProperty | null>();
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   const nameContext = context?.nameContext ?? createElementNameContext([...elements]);
-  const visit = (node: ScalarExpressionAst): void => {
+  const visit = (input: ScalarExpressionAst): void => {
+    let node = input;
+    let authoredElement: CadElement | undefined;
+    if (input.kind === "referenceAccess") {
+      const { receiver, postfix } = input;
+      const first = postfix[0];
+      const reject = (span: GeometryPropertyResolutionIssue["span"]): void => {
+        geometryPropertyReferences.set(input.span.start, null);
+        issues.push({ span, message: "数値ジオメトリ属性と受け手が一致しません。" });
+      };
+      if (receiver.kind !== "reference" || receiver.localArgumentDotSpan || first?.kind !== "geometry") {
+        reject(first && first.kind !== "index" ? first.markerRange : receiver.span);
+        return;
+      }
+      const selectors: Array<string | number> = [];
+      for (const part of postfix) {
+        if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+        else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
+        else {
+          reject(part.kind === "index" ? part.range : part.markerRange);
+          return;
+        }
+      }
+      const elementId = context?.resolveAuthoredGeometryReceiver?.(receiver);
+      authoredElement = elementId == null ? undefined : elementsById.get(elementId);
+      const useOrder = context?.currentSourceOrder;
+      const targetOrder = authoredElement && sourceOrderByElementId.get(authoredElement.id);
+      if (!authoredElement || useOrder === undefined || targetOrder === undefined || targetOrder >= useOrder) {
+        reject(receiver.nameSpan);
+        return;
+      }
+      const propertySpan = { start: first.nameRange.start, end: input.span.end };
+      const property = sourceNumericGeometryPropertyForStaticTarget(
+        numericGeometryStaticTargetForElementInDocument(authoredElement, elements), selectors
+      );
+      if (!property) {
+        reject(propertySpan);
+        return;
+      }
+      node = { kind: "geometryProperty", span: input.span, elementName: receiver.name,
+        elementNameSpan: receiver.nameSpan, property, propertySpan };
+    }
+
     if (node.kind === "geometryProperty") {
       if (context?.skipPropertySpanStarts?.has(node.span.start)) return;
-      const additional = context?.additionalGeometryPropertyResolver?.({ node });
+      const additional = authoredElement ? null : context?.additionalGeometryPropertyResolver?.({ node });
       if (additional) {
         geometryPropertyReferences.set(node.span.start, additional);
         return;
       }
-      if (context?.additionalScalarPropertyResolver?.({ node })) {
+      if (!authoredElement && context?.additionalScalarPropertyResolver?.({ node })) {
         geometryPropertyReferences.set(node.span.start, null);
         return;
       }
-      const reference = normalizedReference(
+      const reference = authoredElement ? { elementId: authoredElement.id } : normalizedReference(
         node.elementName,
         node.property,
         elements,

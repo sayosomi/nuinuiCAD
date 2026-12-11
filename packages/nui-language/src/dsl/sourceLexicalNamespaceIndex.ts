@@ -236,6 +236,8 @@ export type BuildSourceLexicalNamespaceOptions = {
 
 export type ResolveSourceLexicalPathOptions = {
   externalNamespaceResolver?: SourceLexicalExternalNamespaceResolver;
+  /** During the coordinated cutover, an authored lexical path cannot cross generated-member namespaces. */
+  authoredRolePath?: true;
 };
 
 const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKind | null => {
@@ -777,7 +779,9 @@ export const resolveSourceLexicalPathFromDeclaration = (
   let current = declaration;
   for (const [remainingIndex, segment] of remainingSegments.entries()) {
     const segmentIndex = remainingIndex + 1;
-    const scopeIds = sourceNamespaceScopeIdsForDeclaration(index, current);
+    const scopeIds = options.authoredRolePath && current.kind === "extract"
+      ? []
+      : sourceNamespaceScopeIdsForDeclaration(index, current);
     if (scopeIds.length === 0) {
       return { kind: "invalidTraversal", declaration: current, segment, segmentIndex };
     }

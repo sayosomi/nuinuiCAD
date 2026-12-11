@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildSourceLexicalNamespaceIndex,
+  compileDslDocument,
+  geometryPropertiesIn,
+  parseDslReferenceToken,
+  parseScalarExpression,
+  resolveGeometryPropertyMetadata,
+  resolveSourceLexicalPath,
+  typecheckScalarExpression
+} from "@nuinuicad/nui-language";
+import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
+import { evaluateElements } from "./evaluate";
+import { resolveDocumentGeometryProperty } from "./scalarProgramEvaluation";
+
+const fixture = [
+  "nui 1",
+  "point A = coordinate(x: 2, y: 3)",
+  "point B = coordinate(x: 9, y: 3)",
+  "line L = segment(start: A, end: B)",
+  "group G {",
+  "  point P = coordinate(x: 10, y: 20)",
+  "  point Q = coordinate(x: 40, y: 20)",
+  "  line L = segment(start: P, end: Q)",
+  "}",
+  "point Use = coordinate(x: 0, y: 0)"
+].join("\n");
+
+const compileAccess = (access: string) => {
+  const compiled = compileDslDocument(fixture);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw new Error("Fixture must compile");
+  const index = buildSourceLexicalNamespaceIndex(compiled.statements, new Map(compiled.statements.map((_, i) => [i, `test-${i}`])));
+  const use = compiled.statements.findIndex(item => item.name === "Use");
+  const byOrder = new Map([...compiled.sourceElementsByStatementIndex].map(([i, element]) => [element.id, i]));
+  const parsed = parseScalarExpression(access, { start: 0, end: access.length }, { rolePostfix: true });
+  expect(parsed.diagnostics).toEqual([]);
+  if (!parsed.ast) throw new Error("Access must parse");
+  const result = resolveGeometryPropertyMetadata(parsed.ast, compiled.document.elements, byOrder, {
+    currentSourceOrder: use,
+    resolveAuthoredGeometryReceiver: receiver => {
+      const resolved = resolveSourceLexicalPath(index, use, parseDslReferenceToken(receiver.name), { authoredRolePath: true });
+      return resolved.kind === "resolved" && resolved.declaration.kind === "geometry"
+        ? compiled.sourceElementsByStatementIndex.get(resolved.declaration.statementIndex)?.id ?? null
+        : null;
+    }
+  });
+  const typed = typecheckScalarExpression(parsed.ast, {
+    expectedType: null,
+    references: [],
+    geometryPropertyReferences: result.geometryPropertyReferences
+  });
+  return { result, typed, compiled };
+};
+
+describe("#2320 numeric access on real authored geometry receivers", () => {
+  it("retains exact lexical identity, endpoint key, and authored span", () => {
+    const { result, typed, compiled } = compileAccess("G::L#start#x + L#length");
+    expect(result.issues).toEqual([]);
+    expect(typed.diagnostics).toEqual([]);
+    const grouped = compiled.sourceElementsByStatementIndex.get(7)?.id;
+    const root = compiled.sourceElementsByStatementIndex.get(3)?.id;
+    expect(grouped).toBeDefined();
+    expect(root).toBeDefined();
+    expect(grouped).not.toBe(root);
+    expect(geometryPropertiesIn(typed.typed)).toMatchObject([
+      { elementId: grouped, property: "startPoint.x", targetSourceOrder: 7, stagePath: ["final"],
+        elementNameSpan: { start: 0, end: 4 }, propertySpan: { start: 5, end: 12 } },
+      { elementId: root, property: "length", targetSourceOrder: 3, stagePath: ["final"] }
+    ]);
+  });
+
+  it.each([
+    ["G::L#length", 30], ["L#length", 7], ["G::L#start#x + L#length", 17]
+  ])("evaluates %s to %s through the existing geometry runtime", (expression, expected) => {
+    const { result, typed, compiled } = compileAccess(expression);
+    expect(result.issues).toEqual([]);
+    expect(typed.diagnostics).toEqual([]);
+    const elements = compiled.document!.elements;
+    const evaluated = evaluateElements(elements);
+    expect(evaluated.errors).toEqual([]);
+    const geometry = {
+      computedGeometry: evaluated.computedGeometry,
+      elementsById: new Map(elements.map(element => [element.id, element])),
+      activities: new Map()
+    };
+    expect(evaluateTypedExpression(typed.typed, {
+      lookupBinding: () => { throw new Error("Fixture must not look up a scalar binding"); },
+      lookupGeometryProperty: reference => resolveDocumentGeometryProperty(geometry, reference, 8)
+    })).toEqual({ status: "ok", type: { kind: "number" }, value: { kind: "number", value: expected } });
+  });
+
+  it.each(["G.L#length", "G::L.length", "G::L#startPoint#x", "G::P#length", "G::L?#length", "Missing#x"])(
+    "refuses %s rather than reinterpreting its marker or receiver", access => {
+      const { result, typed } = compileAccess(access);
+      expect(result.issues).toHaveLength(1);
+      expect(typed.type).toBeNull();
+      expect(geometryPropertiesIn(typed.typed)).toEqual([]);
+    }
+  );
+});

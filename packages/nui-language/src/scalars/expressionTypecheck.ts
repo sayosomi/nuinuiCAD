@@ -554,11 +554,19 @@ const checkNode = (
       return { kind: "reference", span: node.span, nameSpan: node.nameSpan, name: node.name, bindingId: binding.id, type };
     }
 
-    // The role-aware parser is not admitted by production until the
-    // canonical semantic lowering of these operations is available.
-    case "referenceAccess":
+    case "referenceAccess": {
+      const resolved = state.geometryPropertyReferences?.get(node.span.start);
+      const first = node.postfix[0];
+      if (resolved && "elementId" in resolved && node.receiver.kind === "reference" && first?.kind === "geometry") {
+        return checkNode({
+          kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
+          elementNameSpan: node.receiver.nameSpan, property: resolved.property,
+          propertySpan: { start: first.nameRange.start, end: node.span.end }
+        }, expectedType, state);
+      }
       addDiagnostic(state, { code: "scalar-type-mismatch", span: node.span, message: "参照のアクセス形式を解決できません。" });
       return { kind: "noneLiteral", span: node.span, type: null };
+    }
 
     case "collectionIndex": {
       const resolution = nextReferenceResolution(state, node.name, node.span.start);
