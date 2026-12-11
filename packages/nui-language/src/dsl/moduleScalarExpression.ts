@@ -1023,7 +1023,7 @@ export const parseAndCheckModuleScalarExpression = ({
   diagnostics: ModuleScalarLocalDiagnostic[];
 }): ModuleScalarExpressionSemantic | null => {
   const sourceText = `${" ".repeat(span.start)}${raw}`;
-  const parsed = earlierCallArguments ? parseCallLocalArgumentExpression(sourceText, span)
+  const parsed = earlierCallArguments ? parseCallLocalArgumentExpression(sourceText, span, rolePostfix)
     : parseScalarExpression(sourceText, span, { rolePostfix });
   if (!parsed.ast) {
     diagnostics.push(...parsed.diagnostics.map((item) => localIssue(item.code === "local-argument-nested-call" ? item.code : `module-${item.code}`, item.span, item.message)));

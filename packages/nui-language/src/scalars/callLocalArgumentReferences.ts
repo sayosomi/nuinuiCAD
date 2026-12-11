@@ -31,8 +31,8 @@ export const bezierPriorParentSlots = <T extends { readonly key?: string | null 
 ): T[] => args.filter(arg => arg.key && bezierParentNumberKeys.has(arg.key) &&
   valueStart(arg) < intermediatesStart && args.filter(other => other.key === arg.key).length === 1);
 
-export const parseCallLocalArgumentExpression = (source: string, span = { start: 0, end: source.length }) =>
-  parseScalarExpression(source, span, { allowLocalArgumentReference: true });
+export const parseCallLocalArgumentExpression = (source: string, span = { start: 0, end: source.length }, rolePostfix?: true) =>
+  parseScalarExpression(source, span, { allowLocalArgumentReference: true, rolePostfix });
 
 export const containsCallLocalArgument = (parsed: ReturnType<typeof parseScalarExpression>): boolean =>
   parsed.ast !== null

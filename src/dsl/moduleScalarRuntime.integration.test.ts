@@ -717,9 +717,9 @@ describe("module scalar runtime integration", () => {
       "  }",
       "}",
       "instance A = ChoiceModule(flag: true)",
-      "const selected: number = A::amount",
-      "const selectedSide: choice(left, right) = A::side"
-    ].join("\n"));
+      "const selected: number = A.amount",
+      "const selectedSide: choice(left, right) = A.side"
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -758,9 +758,9 @@ describe("module scalar runtime integration", () => {
       "    }",
       "}",
       "instance A = MatchModule(size: @small)",
-      "const selected: number = A::amount",
-      "const selectedSide: choice(left, right) = A::side"
-    ].join("\n"));
+      "const selected: number = A.amount",
+      "const selectedSide: choice(left, right) = A.side"
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -3895,12 +3895,12 @@ describe("module scalar runtime integration", () => {
       "}",
       "module Consumer(seed: number) {",
       "  instance child = Child(input: seed)",
-      "  const exported: number = child::value",
+      "  const exported: number = child.value",
       "  point Result = coordinate(x: exported, y: 0)",
       "}",
       "instance A = Consumer(seed: 10)",
       "instance B = Consumer(seed: 20)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -3915,7 +3915,7 @@ describe("module scalar runtime integration", () => {
     const exported = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "Consumer")!.localScalars
       .find((local) => local.name === "exported");
     expect(exported?.initializer?.references[0]).toMatchObject({
-      name: "child::value",
+      name: "child.value",
       resolution: "resolved",
       target: {
         kind: "deferredModuleScalarExport",
@@ -3932,12 +3932,12 @@ describe("module scalar runtime integration", () => {
       "  export const value: number = 2",
       "}",
       "instance I = M()",
-      "point Use = coordinate(x: I::value, y: 0)",
-      "const alias: number = I::value",
+      "point Use = coordinate(x: I.value, y: 0)",
+      "const alias: number = I.value",
       "point ViaAlias = coordinate(x: alias, y: 0)",
       "const ordinary: number = 7",
       "point Ordinary = coordinate(x: ordinary, y: 0)"
-    ].join("\n"), "say430-direct-qualified-numeric-input");
+    ].join("\n"), "say430-direct-qualified-numeric-input", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -3956,10 +3956,10 @@ describe("module scalar runtime integration", () => {
       "instance I = M(amount: 2)",
       "instance J = M(amount: 5)",
       "point Origin = coordinate(x: 0, y: 0)",
-      "point FromI = coordinate(x: I::value, y: 0)",
-      "point FromJ = coordinate(x: J::value, y: 0)",
-      "point Shifted = offset(from: Origin, dx: I::value, dy: J::value)"
-    ].join("\n"), "say430-instance-isolation-numeric-inputs");
+      "point FromI = coordinate(x: I.value, y: 0)",
+      "point FromJ = coordinate(x: J.value, y: 0)",
+      "point Shifted = offset(from: Origin, dx: I.value, dy: J.value)"
+    ].join("\n"), "say430-instance-isolation-numeric-inputs", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -3976,11 +3976,16 @@ describe("module scalar runtime integration", () => {
       if (!definition || !exported) throw new Error(`missing canonical scalar export for ${instanceName}`);
       return moduleScalarBindingIdFor([instance.statementId], definition.statementId, exported.statementId);
     };
-    const numericReferences = [...(compiled.numericBindings?.values() ?? [])].flatMap((binding) => binding.references);
-    expect(numericReferences.filter((reference) => reference.name === "I::value").map((reference) => reference.bindingId))
-      .toEqual([exportBindingIdFor("I"), exportBindingIdFor("I")]);
-    expect(numericReferences.filter((reference) => reference.name === "J::value").map((reference) => reference.bindingId))
-      .toEqual([exportBindingIdFor("J"), exportBindingIdFor("J")]);
+    const bindings = compiled.materializedNumericBindings ?? [];
+    for (const [consumer, parameterKey, instance] of [
+      ["FromI", "x", "I"], ["FromJ", "x", "J"], ["Shifted", "dx", "I"], ["Shifted", "dy", "J"]
+    ] as const) {
+      const element = elementNamed(compiled, consumer);
+      const binding = bindings.find(entry => entry.elementId === element.id && entry.binding.parameterKey === parameterKey)?.binding;
+      const expectedId = exportBindingIdFor(instance);
+      expect(binding?.references.map(reference => reference.bindingId), `${consumer}.${parameterKey}`).toEqual([expectedId]);
+      expect(binding?.typedExpression).toMatchObject({ kind: "reference", bindingId: expectedId });
+    }
   });
 
   it("reports invalid qualified numeric geometry references through source namespace diagnostics", () => {
@@ -4010,11 +4015,11 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance A = M(input: 10)",
       "instance B = M(input: 20)",
-      "const valueA: number = A::result",
-      "const valueB: number = B::result",
+      "const valueA: number = A.result",
+      "const valueB: number = B.result",
       "point ResultA = coordinate(x: valueA, y: 0)",
       "point ResultB = coordinate(x: valueB, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -4030,12 +4035,12 @@ describe("module scalar runtime integration", () => {
       "  export const Value: number = 20",
       "}",
       "module Outer() {",
-      "  export const Forwarded: number = Nested::Value",
+      "  export const Forwarded: number = Nested.Value",
       "  instance Nested = Inner()",
       "}",
       "instance Root = Outer()",
-      "const Got: number = Root::Forwarded"
-    ].join("\n"), "say465-scalar-forward-nested-export");
+      "const Got: number = Root.Forwarded"
+    ].join("\n"), "say465-scalar-forward-nested-export", true);
     expectValid(compiled);
 
     const gotBinding = compiled.bindingAnalysis!.catalog.bindings.find((binding) => binding.name === "Got")!;
@@ -4078,15 +4083,32 @@ describe("module scalar runtime integration", () => {
       "  export const result: number = input + 1",
       "}",
       "instance A = Producer(input: 10)",
-      "instance B = Consumer(input: A::value)",
-      "const result: number = B::result",
+      "instance B = Consumer(input: A.value)",
+      "const result: number = B.result",
       "point Result = coordinate(x: result, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(elementNamed(compiled, "Result").id)).toMatchObject({ kind: "point", x: 21, y: 0 });
+  });
+
+  it("keeps a prior local argument distinct from a public sibling member", () => {
+    const compiled = compileWithIds(`nui 1
+module Producer() {
+  export const value: number = 20
+}
+module Consumer(base: number, input: number) {
+  export const result: number = input + 1
+}
+instance A = Producer()
+instance B = Consumer(base: 4, input: A.value + .base)
+point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argument", true);
+    expectValid(compiled);
+    const result = evaluateCompiled(compiled);
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elementNamed(compiled, "Read").id)).toMatchObject({ kind: "point", x: 25, y: 0 });
   });
 
   it("keeps visible and hidden scalar exports usable but disables later references from disabled instances", () => {
@@ -4099,13 +4121,13 @@ describe("module scalar runtime integration", () => {
       "instance Default = M(input: 3)",
       "instance Hidden(visible: false) = M(input: 4)",
       "instance Disabled(enabled: false) = M(input: 5)",
-      "const defaultValue: number = Default::value",
-      "const hiddenValue: number = Hidden::value",
-      "const disabledValue: number = Disabled::value",
+      "const defaultValue: number = Default.value",
+      "const hiddenValue: number = Hidden.value",
+      "const disabledValue: number = Disabled.value",
       "point DefaultResult = coordinate(x: defaultValue, y: 0)",
       "point HiddenResult = coordinate(x: hiddenValue, y: 0)",
       "point DisabledResult = coordinate(x: disabledValue, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -4133,16 +4155,16 @@ describe("module scalar runtime integration", () => {
       "}",
       "module Parent(seed: number) {",
       "  instance a = Producer(input: seed)",
-      "  instance b = Consumer(input: a::value)",
-      "  export const result: number = b::result",
+      "  instance b = Consumer(input: a.value)",
+      "  export const result: number = b.result",
       "}",
       "instance A = Parent(seed: 10)",
       "instance B = Parent(seed: 20)",
-      "const resultA: number = A::result",
-      "const resultB: number = B::result",
+      "const resultA: number = A.result",
+      "const resultB: number = B.result",
       "point ResultA = coordinate(x: resultA, y: 0)",
       "point ResultB = coordinate(x: resultB, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -4159,15 +4181,15 @@ describe("module scalar runtime integration", () => {
       "}",
       "group Left {",
       "  instance foo = Producer(input: 10)",
-      "  const value: number = foo::value",
+      "  const value: number = foo.value",
       "  point ResultLeft = coordinate(x: value, y: 0)",
       "}",
       "group Right {",
       "  instance foo = Producer(input: 20)",
-      "  const value: number = foo::value",
+      "  const value: number = foo.value",
       "  point ResultRight = coordinate(x: value, y: 0)",
       "}"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
