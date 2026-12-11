@@ -736,14 +736,17 @@ pub(crate) fn decode_geometry_property<'a>(
             || geometry_value_point_key.is_some()
             || for_group_template_element_id.is_some()
             || scalar_type != ScalarType::Number
-            || !matches!(
-                collection_declared_member_type,
-                Some(GeometryInterfaceType::Line | GeometryInterfaceType::Path)
-            ))
+            || match collection_declared_member_type {
+                Some(GeometryInterfaceType::Point) => {
+                    !matches!(property.as_str(), "x" | "y") || collection_point_key.is_some()
+                }
+                Some(GeometryInterfaceType::Line | GeometryInterfaceType::Path) => false,
+                _ => true,
+            })
     {
         return Err(issue(
             Code::LiteralTypeMismatch,
-            "geometry collection property nodes must carry only a typed line/path member target and number type",
+            "geometry collection property nodes must carry only a typed geometry member target and number type",
         ));
     }
     if for_group_template_element_id.is_some() && element_id.is_empty() {

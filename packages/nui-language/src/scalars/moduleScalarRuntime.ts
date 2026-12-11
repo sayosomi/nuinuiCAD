@@ -1384,7 +1384,7 @@ export const lowerExpression = (
         kind: "geometryCollectionIndex",
         statementId: collectionValueId,
         statementIndex: targetSourceOrder,
-        geometryType: "path",
+        geometryType: target.elementInterfaceType === "point" ? "point" : "path",
         collectionValueId,
         collectionLength: target.collectionLength,
         targetSourceOrder,
@@ -7238,7 +7238,12 @@ export const compileModuleScalarRuntime = ({
         site.expression.geometryBuiltinArguments.length > 0;
       const mixedModuleProperty = site.expression.geometryProperties.some(property =>
         property.target?.kind === "deferredModuleExportProperty");
-      const existingOverlay = constructionMeasurement || site.expression.optionalMembers?.length ||
+      // Qualified point collection identities are materialized here, not by
+      // the preliminary root scalar pass or a synthetic drawable identity.
+      const indexedExportedPoint = site.expression.geometryProperties.some(({ target }) =>
+        target?.kind === "geometryCollectionIndexProperty" &&
+        target.elementInterfaceType === "point" && parseGeometryArrayDeferredModuleExportId(target.collectionValueId) !== null);
+      const existingOverlay = indexedExportedPoint || constructionMeasurement || site.expression.optionalMembers?.length ||
         site.expression.references.some(reference => reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
         site.expression.geometryProperties.some(property => property.target?.kind === "recordField");
       if (!site.parameterKey || (!mixedModuleProperty && !existingOverlay)) continue;

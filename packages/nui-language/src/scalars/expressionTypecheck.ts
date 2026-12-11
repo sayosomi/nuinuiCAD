@@ -633,7 +633,7 @@ const checkNode = (
         ...(resolved?.kind === "geometryCollectionIndex" ? {
           geometryCollectionPropertyArgument: {
             kind: "geometryReference" as const,
-            expectedGeometryType: "path" as const,
+            expectedGeometryType: resolved.target.geometryType,
             target: { ...resolved.target, index: occurrenceIndex }
           },
           targetSourceOrder: resolved.targetSourceOrder,

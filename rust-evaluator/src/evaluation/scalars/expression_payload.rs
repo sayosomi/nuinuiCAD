@@ -51,8 +51,8 @@ use super::expression_shape_payload::{
 use super::issue::{ScalarPayloadIssue, ScalarPayloadIssueCode as Code};
 use super::json_helpers::{as_object, issue, require_field};
 use super::types::{
-    ScalarBinaryOperator, ScalarSpan, ScalarType, ScalarUnaryOperator, TypedBuiltinArgument,
-    TypedScalarCallTarget, TypedScalarExpression,
+    GeometryInterfaceType, ScalarBinaryOperator, ScalarSpan, ScalarType, ScalarUnaryOperator,
+    TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
 };
 
 /// Bounds `unary`/`group`/`call` nesting specifically - **not** overall tree
@@ -568,6 +568,7 @@ pub(crate) fn validate_typed_expression_payload(
                 let index = output.pop().expect("geometry collection property index must already be decoded (post-order build invariant)");
                 let TypedScalarExpression::GeometryProperty {
                     geometry_collection_property_argument,
+                    geometry_collection_declared_member_type,
                     ..
                 } = &mut expression
                 else {
@@ -575,6 +576,21 @@ pub(crate) fn validate_typed_expression_payload(
                         "geometry collection property builder must own a geometryProperty node"
                     )
                 };
+                let member_matches = match geometry_collection_declared_member_type {
+                    Some(GeometryInterfaceType::Point) => {
+                        expected_geometry_type == GeometryInterfaceType::Point
+                    }
+                    Some(GeometryInterfaceType::Line | GeometryInterfaceType::Path) => {
+                        expected_geometry_type == GeometryInterfaceType::Path
+                    }
+                    _ => false,
+                };
+                if !member_matches {
+                    return Err(issue(
+                        Code::LiteralTypeMismatch,
+                        "geometry collection property member type disagrees with the indexed target",
+                    ));
+                }
                 *geometry_collection_property_argument =
                     Some(Box::new(TypedBuiltinArgument::GeometryCollectionArgument {
                         endpoint_key,

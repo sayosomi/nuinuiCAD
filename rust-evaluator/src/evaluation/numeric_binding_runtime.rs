@@ -181,8 +181,19 @@ fn validate_typed_expression_runtime_targets(
                 geometry_value_occurrence,
                 for_group_template_element_id,
                 for_group_index,
+                geometry_collection_property_argument,
                 ..
             } => {
+                if let Some(argument) = geometry_collection_property_argument.as_deref() {
+                    let TypedBuiltinArgument::GeometryCollectionArgument { index, .. } = argument
+                    else {
+                        return Err(payload_error(
+                            "numeric binding typedExpression geometry collection property requires an indexed member",
+                        ));
+                    };
+                    pending.push((index, local_binding_ids));
+                    continue;
+                }
                 let target_element_id = for_group_template_element_id
                     .as_deref()
                     .unwrap_or(element_id.as_str());
@@ -1153,6 +1164,125 @@ mod tests {
         );
 
         assert!(decoded.is_ok());
+    }
+
+    fn indexed_point_property(property: &str, index: Value) -> Value {
+        json!({
+            "kind": "geometryProperty",
+            "span": {"start": 0, "end": 20},
+            "elementNameSpan": {"start": 0, "end": 6},
+            "propertySpan": {"start": 19, "end": 20},
+            "elementName": "Points",
+            "elementId": null,
+            "property": property,
+            "targetSourceOrder": 1,
+            "type": number_type(),
+            "geometryCollectionDeclaredMemberType": "point",
+            "geometryCollectionPropertyArgument": {
+                "kind": "geometryReference",
+                "expectedGeometryType": "point",
+                "target": {
+                    "kind": "geometryCollectionIndex", "statementId": "points",
+                    "statementIndex": 1, "geometryType": "point", "collectionValueId": "points",
+                    "collectionLength": 2, "targetSourceOrder": 1, "index": index
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn validates_indexed_point_properties_and_walks_nested_index_in_match_scope() {
+        let literal = indexed_point_property("x", number_literal(1.0));
+        let nested_index = |binding_id: &str| {
+            json!({
+                "kind": "binary", "span": {"start": 0, "end": 4}, "operator": "+",
+                "left": typed_reference("value", binding_id, number_type()),
+                "right": number_literal(1.0), "type": number_type()
+            })
+        };
+        let element = point_with_expression("Points[i].x");
+        let elements = HashMap::from([("p", &element)]);
+        let ids = HashSet::from(["binding:i"]);
+        let check = |expression| {
+            validate_numeric_bindings_payload(
+                &json!([numeric_entry("Points[i].x", Some(expression), json!([]))]),
+                &elements,
+                &ids,
+            )
+        };
+        assert!(check(literal.clone()).is_ok());
+        assert!(check(indexed_point_property("y", nested_index("binding:i"))).is_ok());
+        assert!(matches!(
+            check(indexed_point_property("x", nested_index("binding:missing"))),
+            Err(error) if error.contains("does not exist in the scalar program")
+        ));
+
+        let binder = "optional-match-binder:local";
+        let body = indexed_point_property("y", nested_index(binder));
+        let matching = typed_value_match(binder, "value", body.clone());
+        let element = point_with_expression("match maybe { none => 0 some value => value }");
+        let elements = HashMap::from([("p", &element)]);
+        let check = |expression| {
+            validate_numeric_bindings_payload(
+                &json!([numeric_match_entry(expression)]),
+                &elements,
+                &HashSet::from(["binding:maybe"]),
+            )
+        };
+        assert!(check(matching.clone()).is_ok());
+        let out_of_scope = json!({
+            "kind": "binary", "span": {"start": 0, "end": 80}, "operator": "+",
+            "left": matching, "right": body, "type": number_type()
+        });
+        assert!(matches!(
+            check(out_of_scope),
+            Err(error) if error.contains("does not exist in the scalar program")
+        ));
+    }
+
+    #[test]
+    fn rejects_wrong_or_mixed_indexed_point_property_shapes() {
+        let element = point_with_expression("Points[1].x");
+        let elements = HashMap::from([("p", &element)]);
+        let canonical = indexed_point_property("x", number_literal(1.0));
+        for (pointer, invalid) in [
+            ("/property", json!("length")),
+            ("/type/kind", json!("boolean")),
+            ("/elementId", json!("p")),
+            ("/geometryCollectionDeclaredMemberType", json!("path")),
+            (
+                "/geometryCollectionPropertyArgument/expectedGeometryType",
+                json!("path"),
+            ),
+            (
+                "/geometryCollectionPropertyArgument/target/geometryType",
+                json!("path"),
+            ),
+        ] {
+            let mut expression = canonical.clone();
+            *expression.pointer_mut(pointer).unwrap() = invalid;
+            assert!(
+                validate_numeric_bindings_payload(
+                    &json!([numeric_entry("Points[1].x", Some(expression), json!([]))]),
+                    &elements,
+                    &HashSet::new(),
+                )
+                .is_err(),
+                "{pointer}"
+            );
+        }
+        let mut with_point_key = canonical;
+        with_point_key["geometryCollectionPointKey"] = json!("start");
+        assert!(validate_numeric_bindings_payload(
+            &json!([numeric_entry(
+                "Points[1].x",
+                Some(with_point_key),
+                json!([])
+            )]),
+            &elements,
+            &HashSet::new(),
+        )
+        .is_err());
     }
 
     #[test]
