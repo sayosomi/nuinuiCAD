@@ -21455,9 +21455,11 @@ it("#2171 shows only the selected public scalar or authored argument through nat
   }
 }, 30_000);
 
-it("#2232 offers native XY conversion for an exact saved imported point without listing work", async () => {
+it.each(["round trip", "pending dependency"] as const)(
+  "#2232 native XY conversion for an exact saved imported point (%s)", async scenario => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2232-list-"));
   const path = join(folder, "root.nui");
+  const libraryPath = join(folder, "library.nui");
   const source = [
     "nui 1", 'import "./library.nui" as lib',
     "instance First = lib::Marker(Base: (20, 20))",
@@ -21484,10 +21486,15 @@ it("#2232 offers native XY conversion for an exact saved imported point without 
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   let context: ReturnType<typeof setup> | undefined;
   let compileCount = 0;
+  let graphBuilds = 0;
+  const graphPhases = observeVscodeMultiDocumentGraphPhases(event => {
+    if (event.name === "graphBuildStarted") graphBuilds += 1;
+  });
+  const readSavedFile = vi.spyOn(vscode.workspace.fs, "readFile");
   setDslCompilerEntryObserverForTest(() => { compileCount += 1; });
   try {
     await writeFile(path, source);
-    await writeFile(join(folder, "library.nui"), [
+    await writeFile(libraryPath, [
       "nui 1", "export module Marker(Base: point) {",
       "  export point Anchor = coordinate(x: Base.x, y: Base.y)", "}"
     ].join("\n"));
@@ -21507,7 +21514,8 @@ it("#2232 offers native XY conversion for an exact saved imported point without 
     let reads = 0;
     document.onGetText = () => { reads += 1; };
     const work = () => ({
-      compileCount, sessions: observationInstrumentation.languageSessions.length,
+      compileCount, graphBuilds, savedReads: readSavedFile.mock.calls.length,
+      sessions: observationInstrumentation.languageSessions.length,
       rust: mocks.rustProcesses.reduce((sum, process) => sum + process.request.mock.calls.length, 0)
     });
     const before = work();
@@ -21520,6 +21528,44 @@ it("#2232 offers native XY conversion for an exact saved imported point without 
     expect(offer(vscode.CodeActionTriggerKind.Invoke, vscode.CodeActionKind.RefactorRewrite)).toContain(xy);
     expect(work()).toEqual(before);
     expect(editor.edit).not.toHaveBeenCalled();
+    if (scenario === "pending dependency") {
+      const current = host.diagnosticsStateFor(native);
+      if (current.status !== "current" || current.owner !== "multi-document") throw new Error("Expected settled graph");
+      const savedFileChanged = vi.spyOn(
+        host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> },
+        "savedFileChanged"
+      );
+      await writeFile(libraryPath, "nui 1\nexport module Marker(Base: point) {\n  export point Other = coordinate(x: Base.x, y: Base.y)\n}\n");
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      readSavedFile.mockImplementationOnce(async uri => {
+        expect(uri.fsPath).toBe(libraryPath);
+        await gate;
+        return readFile(uri.fsPath);
+      });
+      try {
+        const watcher = mocks.savedFileWatchers[0]?.change;
+        if (!watcher) throw new Error("Expected the registered saved dependency watcher");
+        watcher(vscode.Uri.file(libraryPath));
+        expect(savedFileChanged).toHaveBeenCalledOnce();
+        expect(host.hasPendingSavedPickGraphObservation(current.snapshot)).toBe(true);
+        expect(host.diagnosticsStateFor(native)).toEqual(current);
+        const pendingWork = work();
+        const readsBeforePending = reads;
+        expect(offer(vscode.CodeActionTriggerKind.Invoke)).not.toContain(xy);
+        expect(reads - readsBeforePending).toBe(1);
+        expect(work()).toEqual(pendingWork);
+        expect(editor.edit).not.toHaveBeenCalled();
+      } finally {
+        release();
+        await savedFileChanged.mock.results[0]?.value;
+        savedFileChanged.mockRestore();
+      }
+      expect(offer(vscode.CodeActionTriggerKind.Invoke)).not.toContain(xy);
+      expect(document.version).toBe(1);
+      expect(document.getText()).toBe(source);
+      return;
+    }
     await commandHandlerFor(xy)!();
     expect(mocks.showInformationMessage.mock.calls).toEqual([]);
     expect(mocks.showErrorMessage.mock.calls).toEqual([]);
@@ -21550,6 +21596,8 @@ it("#2232 offers native XY conversion for an exact saved imported point without 
       typeof replacement === "string" && replacement.includes("Second::Anchor.x - 10"))).toBe(true);
   } finally {
     setDslCompilerEntryObserverForTest();
+    readSavedFile.mockRestore();
+    graphPhases.dispose();
     try { for (const sub of context?.subscriptions ?? []) sub.dispose(); }
     finally { rust.dispose(); await rm(folder, { recursive: true, force: true }); }
   }

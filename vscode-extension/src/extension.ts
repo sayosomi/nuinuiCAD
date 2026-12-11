@@ -5489,10 +5489,11 @@ export const activate = (
         const snapshot = currentCompiledSemanticSnapshotFor(session);
         const compiled = snapshot?.sourceText === source.normalizedSource && snapshot.sourceRevision === source.sourceRevision &&
           exactSource(snapshot.compiled) ? snapshot.compiled : null;
-        const state = includeGraphCoordinates
-          ? activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document, { exactOpenObject: true, capturedSource: rawSource }) : undefined;
-        const graph = state?.status === "current" && state.owner === "multi-document" && state.documentVersion === version
-          ? state.snapshot : undefined;
+        const host = includeGraphCoordinates ? activeVscodeMultiDocumentHost() : undefined;
+        const state = host?.diagnosticsStateFor(document, { exactOpenObject: true, capturedSource: rawSource });
+        // An observed saved dependency can supersede an otherwise current root before its rebuild starts.
+        const graph = host && state?.status === "current" && state.owner === "multi-document" && state.documentVersion === version &&
+          !host.hasPendingSavedPickGraphObservation(state.snapshot) ? state.snapshot : undefined;
         const root = graph?.graph.rootSource;
         const graphCompiled = graph?.compiled;
         const graphCoordinateCompiled = graph?.graph.valid && root?.normalizedSource === source.normalizedSource &&
