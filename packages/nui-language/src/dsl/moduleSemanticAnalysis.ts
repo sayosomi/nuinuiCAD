@@ -1740,6 +1740,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
               else return null;
             }
+            const choiceProperty = selectors.length === 1 && typeof selectors[0] === "string" ? selectors[0] : undefined;
             if (!publicMember && activeGeometryValueBinder && !path.absolute && path.segments.length === 1 &&
                 path.segments[0] === activeGeometryValueBinder.name) {
               const property = sourceNumericGeometryPropertyForStaticTarget(
@@ -1788,8 +1789,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               const numericTarget = exported.category && !foreign
                 ? numericGeometryTargetForExport(exported.category, statements[exported.exportedStatementIndex])
                 : numericGeometryStaticTargetForModuleInterface(exported.interfaceType);
-              const property = sourceNumericGeometryPropertyForStaticTarget(numericTarget, selectors);
-              if (!property) return null;
+              const numeric = sourceNumericGeometryPropertyForStaticTarget(numericTarget, selectors);
+              const choice = !foreign && choiceProperty
+                ? choiceGeometryPropertyTypeForStatement(statements[exported.exportedStatementIndex], choiceProperty)
+                : null;
+              const property = numeric ?? (choice ? choiceProperty : undefined);
+              const type: ScalarType | null = numeric ? { kind: "number" } : choice;
+              if (!property || !type) return null;
               return {
                 node: {
                   kind: "geometryProperty", span: access.span, elementName: `${receiver.name}.${publicMember.name}`,
@@ -1797,7 +1803,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
                 },
                 resolution: {
-                  type: { kind: "number" }, resolution: "deferred", authoredModuleMember: true, target: {
+                  type, resolution: "deferred", authoredModuleMember: true, target: {
                     kind: "deferredModuleExportProperty", instanceStatementId: qualified.instance.statementId,
                     instanceStatementIndex: qualified.instance.statementIndex, instanceName: qualified.instanceName, exportName: qualified.exportName,
                     property, ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
@@ -1826,7 +1832,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             if (!isGeometryDeclarationCategory(sourceGeometry.category)) return null;
             const property = sourceNumericGeometryPropertyForStaticTarget(
               numericGeometryTargetForExport(sourceGeometry.category, sourceGeometry), selectors
-            );
+            ) ?? (choiceProperty && choiceGeometryPropertyTypeForStatement(sourceGeometry, choiceProperty) ? choiceProperty : undefined);
             if (!property) return null;
             const node = {
               kind: "geometryProperty" as const, span: access.span,

@@ -674,3 +674,37 @@ point Read = offset(from: B[0]#input#from, dx: 3, dy: 0)`, { kind: "point", x: 7
     expect(result.computedGeometry.get(output.id)).toMatchObject(expected);
   }
 });
+
+it("#2320 reads the concrete arc choice through #, without widening the drawable schema", () => {
+  const source = `nui 1
+arc Arc = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)
+const RootDirection: choice(counterclockwise, clockwise) = Arc#direction
+const IsClockwise: boolean = Arc#direction == @clockwise
+text ChoiceLabel = label(text: "clockwise=\${IsClockwise}", anchor: none, size: 3)
+arc RootRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: RootDirection)
+module Maker() {
+  export arc Exported = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @counterclockwise)
+  const LocalDirection: choice(counterclockwise, clockwise) = Exported#direction
+  export arc LocalRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: LocalDirection)
+}
+instance Use = Maker()
+const PublicDirection: choice(counterclockwise, clockwise) = Use.Exported#direction
+arc PublicRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: PublicDirection)`;
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elements.find(element => element.name === "ChoiceLabel")!.id))
+      .toMatchObject({ kind: "text", text: "clockwise=true" });
+    for (const [name, sweepAngleDeg] of [["RootRead", -220], ["LocalRead", 140], ["PublicRead", 140]] as const) {
+      expect(result.computedGeometry.get(elements.find(element => element.name === name)!.id)).toMatchObject({ sweepAngleDeg });
+    }
+  }
+  for (const selector of ["Arc#hidden", "Arc#direction#extra", "Use.LocalDirection#direction"]) {
+    const rejected = compileWithStableIds(source.replace("Arc#direction", selector));
+    expect(rejected.document).toBeNull();
+    expect(rejected.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code: "geometry-property-invalid" }));
+  }
+});

@@ -122,7 +122,7 @@ export const resolveGeometryPropertyMetadata = (
       const first = postfix[member ? 1 : 0];
       const reject = (span: GeometryPropertyResolutionIssue["span"]): void => {
         geometryPropertyReferences.set(input.span.start, null);
-        issues.push({ span, message: "数値ジオメトリ属性と受け手が一致しません。" });
+        issues.push({ span, message: "ジオメトリ属性と受け手が一致しません。" });
       };
       if (receiver.kind !== "reference" || receiver.localArgumentDotSpan || first?.kind !== "geometry") {
         reject(leading && leading.kind !== "index" ? leading.markerRange : receiver.span);
@@ -151,9 +151,10 @@ export const resolveGeometryPropertyMetadata = (
         return;
       }
       const propertySpan = { start: first.nameRange.start, end: input.span.end };
+      const candidate = selectors.length === 1 && typeof selectors[0] === "string" ? selectors[0] : undefined;
       const property = sourceNumericGeometryPropertyForStaticTarget(
         numericGeometryStaticTargetForElementInDocument(authoredElement, elements), selectors
-      );
+      ) ?? (candidate && choiceGeometryPropertyTypeFor(authoredElement, candidate) ? candidate : undefined);
       if (!property) {
         reject(propertySpan);
         return;
