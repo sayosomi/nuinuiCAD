@@ -680,7 +680,10 @@ it("#2320 reads the concrete arc choice through #, without widening the drawable
 arc Arc = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)
 const RootDirection: choice(counterclockwise, clockwise) = Arc#direction
 const IsClockwise: boolean = Arc#direction == @clockwise
-text ChoiceLabel = label(text: "clockwise=\${IsClockwise}", anchor: none, size: 3)
+group G {
+  arc Arc = arc(center: (30, 0), radius: 10, start: 15, end: 155, direction: @counterclockwise)
+}
+text ChoiceLabel = label(text: "clockwise=\${IsClockwise}, direct=\${Arc#direction == @clockwise}, radius=\${Arc#length > 0}, group=\${G::Arc#direction == @clockwise}", anchor: none, size: 3)
 arc RootRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: RootDirection)
 module Maker() {
   export arc Exported = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @counterclockwise)
@@ -697,11 +700,14 @@ arc PublicRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction:
   for (const result of [evaluateCompiled(compiled), rust]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(elements.find(element => element.name === "ChoiceLabel")!.id))
-      .toMatchObject({ kind: "text", text: "clockwise=true" });
+      .toMatchObject({ kind: "text", text: "clockwise=true, direct=true, radius=true, group=false" });
     for (const [name, sweepAngleDeg] of [["RootRead", -220], ["LocalRead", 140], ["PublicRead", 140]] as const) {
       expect(result.computedGeometry.get(elements.find(element => element.name === name)!.id)).toMatchObject({ sweepAngleDeg });
     }
   }
+  const wrongHole = compileWithStableIds(source.replace("G::Arc#direction == @clockwise", "G::Arc#missing == @clockwise"));
+  expect(wrongHole.document).toBeNull();
+  expect(wrongHole.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code: "text-template-hole-invalid" }));
   for (const selector of ["Arc#hidden", "Arc#direction#extra", "Use.LocalDirection#direction"]) {
     const rejected = compileWithStableIds(source.replace("Arc#direction", selector));
     expect(rejected.document).toBeNull();

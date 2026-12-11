@@ -69,6 +69,7 @@ import {
   buildSourceLexicalNamespaceIndex,
   isSourceStyleSelectorDiagnostic,
   sourceStyleIdentity,
+  resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex
@@ -5289,6 +5290,14 @@ export const compileDslDocument = (
         bindingAnalysis: scalarAnalysis?.bindingAnalysis,
         spans,
         includeStatement,
+        authoredGeometryForStatement: options.stagedRootScalarReferenceRoles
+          ? statementIndex => ({
+              resolveReceiver: (receiver, member) => {
+                const declaration = sourceLexicalNamespace && resolveAuthoredSourceGeometryDeclaration(
+                  sourceLexicalNamespace, statementIndex, parseDslReferenceToken(receiver.name), member?.name);
+                return declaration ? compiled.elementIdsByStatementIndex?.get(declaration.statementIndex) ?? null : null;
+              }
+            }) : undefined,
         resolveGeometryStageSelection
       })
     : undefined;

@@ -35,6 +35,7 @@ import {
   containsNonNumericScalarSyntax,
   unresolvedReferenceMessage
 } from "./typedDeclarationAnalysis";
+import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import type { ScalarExpressionAst } from "./expressionAst";
 import type { TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
@@ -42,7 +43,7 @@ import { IDENTIFIER_PATTERN, scanScalarLiteral, type ScalarSpan } from "./litera
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
 import { scanLabelTextTemplate, type TextTemplateRawHoleSegment, type TextTemplateRawLiteralSegment } from "./textTemplateScan";
 import { prepareRecordScalarExpressionFromCatalog } from "./recordScalarLowering";
-import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
+import { resolveGeometryPropertyMetadata, type TypedGeometryPropertyResolutionContext } from "./typedGeometryPropertyResolution";
 
 export type TextTemplateLiteralSegment = TextTemplateRawLiteralSegment;
 
@@ -183,6 +184,8 @@ const recordPropertySpanStartsFor = (
  * binding reference; geometry-property metadata is resolved from the document
  * element list and source order before deciding whether a hole is numeric.
  */
+type AuthoredTextTemplateGeometry = { resolveReceiver: TypedGeometryPropertyResolutionContext["resolveAuthoredGeometryReceiver"] };
+
 export const analyzeTextTemplate = (
   source: string,
   valueSpan: ScalarSpan,
@@ -192,7 +195,8 @@ export const analyzeTextTemplate = (
   elementId: ElementId | undefined,
   elements: readonly CadElement[] = [],
   sourceOrderByElementId: ReadonlyMap<ElementId, number> = new Map(),
-  resolveGeometryStageSelection?: (input: { elementId: ElementId; useStatementIndex: number; members: readonly string[] }) => TransformationStageSelection
+  resolveGeometryStageSelection?: (input: { elementId: ElementId; useStatementIndex: number; members: readonly string[] }) => TransformationStageSelection,
+  authoredGeometry?: AuthoredTextTemplateGeometry
 ): { template: TextTemplateAst | null; diagnostics: readonly OccurrenceDiagnostic[] } => {
   const scanned = scanLabelTextTemplate(source, valueSpan);
   if (!scanned) return { template: null, diagnostics: [] };
@@ -203,8 +207,11 @@ export const analyzeTextTemplate = (
   const parsedHoles: ParsedHole[] = scanned.segments
     .filter((segment): segment is TextTemplateRawHoleSegment => segment.kind === "hole")
     .map((raw) => {
-      const parsed = parseScalarExpression(source, raw.contentSpan);
-      return { raw, ast: parsed.ast, parseDiagnostic: parsed.diagnostics[0], references: parsed.ast ? collectReferences(parsed.ast) : [] };
+      const parsed = parseScalarExpression(source, raw.contentSpan, { rolePostfix: authoredGeometry ? true : undefined });
+      const references = parsed.ast ? authoredGeometry
+        ? collectScalarExpressionReferences(parsed.ast, { authoredReceiversAreBoundSeparately: true })
+        : collectReferences(parsed.ast) : [];
+      return { raw, ast: parsed.ast, parseDiagnostic: parsed.diagnostics[0], references };
     });
 
   const requestKey = (holeIndex: number, referenceIndex: number) => `${holeIndex}:${referenceIndex}`;
@@ -319,6 +326,7 @@ export const analyzeTextTemplate = (
       currentElement,
       currentSourceOrder: statementIndex,
       skipPropertySpanStarts: recordPropertySpanStarts,
+      resolveAuthoredGeometryReceiver: authoredGeometry?.resolveReceiver,
       resolveStageSelection: resolveGeometryStageSelection
     });
     if (geometryResolution.issues.length > 0) {
@@ -483,6 +491,7 @@ export type CompileTextTemplatesInput = {
   bindingAnalysis: BindingAnalysis | undefined;
   spans: DiagnosticSpanContext;
   includeStatement?: DslStatementInclusion;
+  authoredGeometryForStatement?: (statementIndex: number) => AuthoredTextTemplateGeometry;
   resolveGeometryStageSelection?: (input: { elementId: ElementId; useStatementIndex: number; members: readonly string[] }) => TransformationStageSelection;
 };
 
@@ -532,6 +541,7 @@ export const compileTextTemplates = ({
   bindingAnalysis,
   spans,
   includeStatement,
+  authoredGeometryForStatement,
   resolveGeometryStageSelection
 }: CompileTextTemplatesInput): TextTemplateCompilation => {
   const elementsById = new Map(elements.map((element) => [element.id, element]));
@@ -565,7 +575,8 @@ export const compileTextTemplates = ({
       elementId,
       elements,
       sourceOrderByElementId,
-      resolveGeometryStageSelection
+      resolveGeometryStageSelection,
+      authoredGeometryForStatement?.(statementIndex)
     );
     if (occurrenceDiagnostics.length > 0) {
       diagnostics.push(...occurrenceDiagnostics.map((diagnostic) => diagnosticAt(spans, statement, diagnostic.span, diagnostic.code, diagnostic.message, diagnostic.presentation)));
