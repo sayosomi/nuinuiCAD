@@ -1582,3 +1582,31 @@ it.each([
   }
   for (const label of excluded) expect(labels(access)).not.toContain(label);
 });
+
+it("#2320 completes only writable owners and authored endpoint selectors in mutation headers", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  export line Edge = segment(start: (0, 0), end: (10, 0))",
+    "  export point Origin = coordinate(x: 0, y: 0)",
+    "  line Private = segment(start: (0, 1), end: (5, 1))", "}",
+    "instance M = Maker()", "line A = segment(start: (0, 0), end: (20, 0))",
+    "extract Cut(source: A, parts: [Part: start..end])",
+    "extend A#end(to: (25, 0))", "extend M.Edge#end(to: (15, 0))", "reverse Cut.Part()"
+  ].join("\n");
+  const sourceRevision = 21;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `writable-completion-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const query = (prefix: string) => queryDslCompletion({ source: { normalizedSource: source, sourceRevision },
+    semantic: { sourceRevision, compiled }, position: source.indexOf(prefix) + prefix.length });
+  for (const [prefix, expected] of [
+    ["extend A#", ["A#end", "A#start"]],
+    ["extend M.", ["M.Edge#end", "M.Edge#start"]],
+    ["reverse Cut.", ["Cut.Part"]]
+  ] as const) {
+    const result = query(prefix);
+    expect(result?.replacementRange).toEqual({ from: source.indexOf(prefix) + prefix.indexOf(" ") + 1,
+      to: source.indexOf(prefix) + prefix.length });
+    expect(result?.candidates.filter(candidate => candidate.kind === "geometry").map(candidate => candidate.label).sort()).toEqual(expected);
+  }
+});

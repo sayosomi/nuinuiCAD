@@ -1,3 +1,4 @@
+import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { readableRecordFields } from "./recordSemanticAnalysis";
@@ -737,6 +738,53 @@ const transformationRecipesFor = (
   compiled: CompiledDslDocument
 ): readonly TransformationRecipe[] => compiled.transformationRecipes ?? compiled.document?.transformationRecipes ?? [];
 
+const authoredTransformationTargetCandidates = (
+  compiled: CompiledDslDocument, statementIndex: number, endpoint: boolean, typedSelector: string
+): DslCompletionCandidate[] => {
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!namespace || typedSelector.startsWith("@")) return [];
+  const example = enclosingExampleIndex(compiled.statements, statementIndex);
+  const allowed = (owner: number) => exampleAllowsTransformationOwner(compiled.statements, example, owner);
+  const options = (label: string, identity: string): DslCompletionCandidate[] => (endpoint ? ["start", "end"] : [undefined])
+    .map<DslCompletionCandidate>(key => ({ kind: "geometry", label: key ? `${label}#${key}` : label, identity: key ? `${identity}:${key}` : identity }))
+    .filter(candidate => candidate.label.startsWith(typedSelector));
+  const parsed = parseDslSourceReferenceAt(typedSelector, 0, typedSelector.length,
+    { rolePostfix: true, allowIncompleteProperty: true });
+  const reference = parsed.kind === "valid" && parsed.end === typedSelector.length ? parsed.reference : null;
+  const firstPostfix = reference?.postfix?.[0];
+  if (reference && firstPostfix?.kind === "member" && !firstPostfix.optional) {
+    const prefix = reference.pathText;
+    const lookup = resolveSourceLexicalPath(namespace, statementIndex, reference.path, { authoredRolePath: true });
+    if (lookup.kind !== "resolved" || !allowed(lookup.declaration.statementIndex)) return [];
+    const receiver = lookup.declaration;
+    if (receiver.kind === "moduleInstance" && moduleOwnerIndexOf(compiled.statements, statementIndex) === null) {
+      return moduleAuthoredTerminalMemberCandidates(compiled, statementIndex, prefix, null, true, true)
+        .flatMap(member => member.identity ? options(`${prefix}.${member.label}`, member.identity) : []);
+    }
+    if (receiver.kind !== "extract") return [];
+    const scope = sourceNamespaceScopeIdForDeclaration(receiver);
+    return (scope ? namespace.declarationsByScope.get(scope) ?? [] : []).flatMap(entry => {
+      const selected = resolveSourceGeneratedPart(namespace, receiver, entry.name);
+      return selected.kind === "resolved" && selected.declaration.statementId === entry.statementId &&
+        sourceGeometryCandidatesForDeclaration(entry.name, entry.statementId, entry.statement, "lineReference").length
+        ? options(`${prefix}.${entry.name}`, entry.statementId) : [];
+    });
+  }
+  const indexed = reference?.occurrenceIndex ?? null;
+  const path = reference && (indexed !== null || reference.pathText.includes("::")) ? reference.path : null;
+  const lookup = path ? resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true }) : null;
+  const geometry = path && lookup?.kind === "resolved" && lookup.declaration.kind === "geometry" &&
+    allowed(lookup.declaration.statementIndex) &&
+    (indexed === null || isMaterializedForGroupTemplate(compiled.statements, lookup.declaration.statementIndex))
+    ? sourceGeometryCandidatesForDeclaration(formatDslReferencePath(path), lookup.declaration.statementId, lookup.declaration.statement, "lineReference")
+    : path ? [] : sourceGeometryDeclarations(compiled, statementIndex, "lineReference").filter(candidate => {
+      const owner = resolveSourceLexicalDeclaration(namespace, statementIndex, candidate.label);
+      return owner.kind === "resolved" && allowed(owner.declaration.statementIndex);
+    });
+  return geometry.flatMap(candidate => candidate.identity ? options(indexed === null
+    ? candidate.label : `${candidate.label}[${indexed}]`, candidate.identity) : []);
+};
+
 const transformationTargetCandidates = (
   compiled: CompiledDslDocument,
   statementIndex: number,
@@ -744,6 +792,9 @@ const transformationTargetCandidates = (
   typedSelector: string
 ): DslCompletionCandidate[] => {
   const endpoint = operation === "edge" || operation === "extend";
+  if ((compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles) {
+    return uniqueCandidates(authoredTransformationTargetCandidates(compiled, statementIndex, endpoint, typedSelector));
+  }
   const kind: DslGeometryReferenceKind = endpoint ? "lineEndpointReference" : "lineReference";
   const geometry = sourceGeometryDeclarations(compiled, statementIndex, kind);
   if (typedSelector.startsWith("@")) return [];
