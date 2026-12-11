@@ -6,6 +6,7 @@ import {
   type DslCompletionQueryResult
 } from "@nuinuicad/nui-language";
 import { createNuiLanguageSession } from "@nuinuicad/nui-language";
+import { buildMultiDocumentImportGraph, documentIdFromHost } from "@nuinuicad/nui-language/workspace";
 
 const compileWithIds = (source: string, sourceRevision = 7): CompiledDslDocument => {
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
@@ -83,6 +84,29 @@ describe("queryDslCompletion", () => {
     expect(compileWithIds(filled).diagnostics).toContainEqual(expect.objectContaining({
       severity: "error", line: 4, code
     }));
+    const result = exactQuery(source, slot);
+    expect(result?.category).toBe("typedInitializer");
+    expect(result?.candidates.filter(candidate => candidate.kind === "binding")).toEqual([]);
+    expect(result?.candidates).toContainEqual(expect.objectContaining({ label: "round", kind: "builtin" }));
+  });
+
+  it("#2324 refuses standalone recovery when an independent file re-export is invalid", async () => {
+    const slot = "const inside: number = ";
+    const source = ["nui 1", "const outer: number = 10", "export missing::Pocket", slot].join("\n");
+    const filled = source.replace(slot, slot + "0");
+    const documentId = documentIdFromHost("file:///workspace/reexport-completion.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", normalizedSource: filled, sourceRevision: 7, documentId },
+      loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) }
+    });
+    expect(graph.edges).toEqual([]);
+    expect(graph.valid).toBe(false);
+    expect(graph.nodes.get(documentId)?.publicApiDiagnostics).toContainEqual(expect.objectContaining({
+      code: "invalid-reexport-target"
+    }));
+    expect(compileWithIds(filled).document).not.toBeNull();
+    expect(compileWithIds(source).diagnostics.filter(diagnostic => diagnostic.severity === "error")
+      .map(diagnostic => diagnostic.code)).toEqual(["empty-declaration-initializer"]);
     const result = exactQuery(source, slot);
     expect(result?.category).toBe("typedInitializer");
     expect(result?.candidates.filter(candidate => candidate.kind === "binding")).toEqual([]);

@@ -1257,9 +1257,9 @@ const rootInitializerValidityProof = new WeakMap<CompiledDslDocument, { position
 const canCompleteEmptyRootNumericInitializer = (compiled: CompiledDslDocument, position: number): boolean => {
   const cached = rootInitializerValidityProof.get(compiled);
   if (cached?.position === position) return cached.proven;
-  // A fatal preflight does not retain an exact import graph. Do not replace
-  // graph-backed validation with a standalone compile.
-  if (compiled.statements.some(statement => statement.kind === "import")) return false;
+  // Fatal preflight does not retain the exact graph/public-API catalog.
+  // A file re-export needs that catalog even without a matching import.
+  if (compiled.statements.some(statement => statement.kind === "import" || statement.kind === "fileReExport")) return false;
   const { source, sourceRevision } = compiled.spans.sourceMap;
   // This source never leaves the query. It only proves validity; the live
   // fatal document, scope, binding identities and replacement range stay put.
