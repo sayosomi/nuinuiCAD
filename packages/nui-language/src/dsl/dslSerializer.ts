@@ -88,7 +88,7 @@ const geometryInputSourceText = (
 };
 
 const endpointSuffix = (key: string, stagedAuthoredEndpoints?: true) =>
-  `${stagedAuthoredEndpoints && (key === "start" || key === "end") ? "#" : "."}${key}`;
+  `${stagedAuthoredEndpoints && (key === "start" || key === "end" || key === "center") ? "#" : "."}${key}`;
 
 const flatAnchor = (value: PointAnchor | null | undefined, stagedAuthoredEndpoints?: true) => {
   if (!value) return "none";

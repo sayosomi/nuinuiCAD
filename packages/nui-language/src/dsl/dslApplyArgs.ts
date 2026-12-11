@@ -27,7 +27,7 @@ import {
   type NameIndex,
 } from "./dslReferences";
 import type { RuntimeGeometryInputTarget } from "./moduleGeometryRuntimeLowering";
-import { parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { unquoteDslString } from "./dslTokens";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
@@ -331,7 +331,7 @@ export const applyArgs = (
       return referenceAnchor(source.trim());
     }
     const resolved = resolveAnchor(source, resolvers.index, resolvers.line, diagnostics, numeric, next, actualSpan,
-      resolvers.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(source, true) : null);
+      resolvers.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(source) : null);
     if (isDeferredGeometryInputTarget(resolved)) {
       resolvers.recordGeometryInputTarget?.(next.id, parameterKey ?? "", resolved);
       return referenceAnchor(source.trim());

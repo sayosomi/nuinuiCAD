@@ -381,9 +381,12 @@ const checkAuthoredEndpointOwner = (
   sourceSpan?: DslSpan
 ): boolean => {
   const element = index.elementsById.get(elementId);
-  if (!element || isLineLikeElement(element)) return true;
+  const center = reference.property === "center";
+  if (!element || (center
+    ? element.type === "arcLine" || element.type === "threePointArcLine" || element.type === "cornerRadiusArcLine"
+    : isLineLikeElement(element))) return true;
   diagnostics.push(invalidReferenceDiagnostic(line, reference.source,
-    "始点・終点を参照できるのは line または path です。", sourceSpan, reference.propertyRange ?? reference.pathRange));
+    center ? "中心点を参照できるのは arc です。" : "始点・終点を参照できるのは line または path です。", sourceSpan, reference.propertyRange ?? reference.pathRange));
   return false;
 };
 

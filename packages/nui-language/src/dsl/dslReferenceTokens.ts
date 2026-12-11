@@ -336,13 +336,15 @@ export const parseDslSourceReference = (source: string): DslSourceReferenceParse
 
 /** Project a path's authored endpoint selector to the existing point-operand
  * carrier, keeping the lexical path and physical selector ranges separate. */
-const authoredEndpointReference = (reference: DslSourceReference, allowMemberReceiver: boolean): DslSourceReference | null => {
+const authoredEndpointReference = (
+  reference: DslSourceReference, allowMemberReceiver: boolean, allowCenter = false
+): DslSourceReference | null => {
   const postfix = reference.postfix;
   const endpoint = postfix?.at(-1);
   const indexed = postfix?.length === 2 && postfix[0]?.kind === "index";
   const member = allowMemberReceiver && postfix?.length === 2 && postfix[0]?.kind === "member" && !postfix[0].optional;
   if ((postfix?.length !== 1 && !indexed && !member) || endpoint?.kind !== "geometry" || endpoint.optional ||
-      (endpoint.name !== "start" && endpoint.name !== "end")) return null;
+      (endpoint.name !== "start" && endpoint.name !== "end" && !(allowCenter && !indexed && endpoint.name === "center"))) return null;
   return { ...reference, property: endpoint.name, propertyRange: endpoint.nameRange };
 };
 
@@ -359,7 +361,7 @@ export const parseDslAuthoredGeometryOperandReference = (source: string): DslSou
   const postfix = parsed.reference.postfix;
   const member = postfix?.[0];
   return postfix?.length === 1 && member?.kind === "member" && !member.optional
-    ? parsed.reference : authoredEndpointReference(parsed.reference, true);
+    ? parsed.reference : authoredEndpointReference(parsed.reference, true, true);
 };
 
 /** Reads a source reference at an absolute source position, stopping at the

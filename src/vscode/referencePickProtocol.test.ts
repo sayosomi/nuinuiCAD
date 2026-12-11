@@ -41,6 +41,7 @@ describe("reference pick VS Code protocol proof", () => {
     expect(referencePickAuthoredText(body, "endPoint.y", true)).toBe("Pattern::Guide[2]#end#y");
     expect(referencePickAuthoredText(body, "intermediatePoints[1].x", true)).toBe("Pattern::Guide[2]#intermediatePoints[1]#x");
     expect(referencePickAuthoredText({ ...body, pointKey: "end" }, undefined, true)).toBe("Pattern::Guide[2]#end");
+    expect(referencePickAuthoredText({ base: "Sector", pointKey: "center" }, undefined, true)).toBe("Sector#center");
     expect(referencePickAuthoredText(body, undefined, true)).toBe("Pattern::Guide[2]");
     expect(referencePickAuthoredText(body, "startPoint.x")).toBe("Pattern::Guide[2].startPoint.x");
   });

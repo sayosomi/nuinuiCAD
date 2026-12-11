@@ -1411,3 +1411,48 @@ it("#2320 emits and evaluates authored layout, placement, print and SVG values",
     }
   }
 });
+
+it.each([
+  ["Curve#center", 9],
+  ["Use.Edge#center", 19],
+  ["Line#center", null],
+  ["Point#center", null]
+] as const)("#2320 selects the checked arc center through %s", (reference, expectedX) => {
+  const source = [
+    "nui 1",
+    "point Point = coordinate(x: 7, y: 9)",
+    "line Line = segment(start: (0, 0), end: (4, 0))",
+    "arc Curve = arc(center: Point, radius: 5, start: 0, end: 120, direction: @counterclockwise)",
+    "module Make() {",
+    "  export arc Edge = arc(center: (17, 9), radius: 5, start: 0, end: 120, direction: @counterclockwise)",
+    "}",
+    "instance Use = Make()",
+    `point Result = offset(from: ${reference}, dx: 2, dy: 3)`
+  ].join("\n");
+  const preparsed = parseDsl(source);
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-centers-${index}`])) });
+  if (expectedX === null) {
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.physicalSpan)).toBe(true);
+    return;
+  }
+  expect(compiled.diagnostics).toEqual([]);
+  if (reference === "Curve#center") {
+    const mutation = compileDslDocument(source + "\nextend Curve#center(to: Point)", { stagedRootScalarReferenceRoles: true });
+    expect(mutation.document).toBeNull();
+    const ordinary = source.split("\n").filter(line => !line.startsWith("module ") &&
+      !line.startsWith("  export ") && line !== "}" && !line.startsWith("instance ")).join("\n");
+    const legacy = compileDslDocument(ordinary.replace("Curve#center", "Curve.center"));
+    expect(legacy.diagnostics).toEqual([]);
+    expect(serializeDocumentToDsl(legacy.document!, 1, { stagedAuthoredEndpoints: true })).toContain("from: Curve#center");
+  }
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected an authored arc-center operand");
+  const elements = compiled.document.elements;
+  const point = elements.find(element => element.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expectedX, y: 12 });
+  }
+});

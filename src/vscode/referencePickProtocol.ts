@@ -242,7 +242,7 @@ export const referencePickAuthoredText = (
   const base = reference.authoredMember ? `${reference.authoredMember.receiver}.${reference.authoredMember.name}` : reference.base;
   const body = `${base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}`;
   if (reference.pointKey !== undefined) {
-    const endpoint = reference.pointKey === "start" || reference.pointKey === "end";
+    const endpoint = reference.pointKey === "start" || reference.pointKey === "end" || reference.pointKey === "center";
     return endpoint ? `${body}#${reference.pointKey}` : referencePickSourceForReference(reference);
   }
   return property === undefined ? body : body + sourceNumericGeometryPropertySelectors(property)
@@ -309,7 +309,7 @@ const referenceForAuthoredSeed = (reference: DslSourceReference): CanonicalGeome
   if (split.selectors.length === 0) return split.body;
   const endpoint = split.selectors[0];
   return split.selectors.length === 1 && endpoint?.kind === "geometry" && !endpoint.optional &&
-    (endpoint.name === "start" || endpoint.name === "end")
+    (endpoint.name === "start" || endpoint.name === "end" || endpoint.name === "center")
     ? { ...split.body, pointKey: endpoint.name } : null;
 };
 
