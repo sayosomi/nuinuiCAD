@@ -961,6 +961,16 @@ export const planDslRenameEditsResult = (
       );
       if (!projected.ok) return { status: "rejected", rejection: projected.rejection };
       edits = projected.edits;
+    } else if (exact.compiled.sourceSemanticAnalysis?.stagedRootScalarReferenceRoles ||
+        exact.compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles) {
+      // Authored property expressions retain their spelling in the model.
+      // Only exact source occurrences can produce the rename candidate; a
+      // legacy serializer snapshot cannot rewrite or verify those tokens.
+      const projected = projectElementSemanticRenameEdits(
+        exact.source.normalizedSource, exact.compiled, identity.elementId, newName
+      );
+      if (!projected.ok) return { status: "rejected", rejection: projected.rejection };
+      edits = projected.edits;
     } else {
       const analysis = analyzeRename({ sourceText: exact.source.normalizedSource, compiled: exact.compiled, targetElementId: identity.elementId, newName });
       const semanticProjection = projectElementSemanticRenameEdits(
