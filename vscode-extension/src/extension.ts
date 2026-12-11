@@ -47,7 +47,7 @@ import {
 } from "../../src/vscode/outputPreviewDiagnostics";
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
 import { analyzeDslLintDiagnostics, sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
-import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, NormalizedSourceRange } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
 import { RustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
@@ -5475,19 +5475,30 @@ export const activate = (
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: activeNuiTextEditorForCommand,
-      currentSourceFor: document => {
+      currentSourceFor: (document, includeGraphCoordinates) => {
         const version = document.version;
         const captured = openDocumentAnalysis.peekWithSource(document);
         if (!captured || document.isClosed || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
         const { rawSource, session } = captured;
         if (rawSource !== session.getSource()) return null;
         const source = { normalizedSource: normalizedSourceFor(rawSource), sourceRevision: session.getSourceRevision() };
+        const exactSource = (value: CompiledDslDocument | null | undefined): value is CompiledDslDocument =>
+          !!value && value.spans.sourceMap.source === source.normalizedSource &&
+          value.spans.sourceMap.sourceRevision === source.sourceRevision &&
+          value.statementMap?.sourceRevision === source.sourceRevision;
         const snapshot = currentCompiledSemanticSnapshotFor(session);
-        const compiled = snapshot?.compiled;
-        if (!compiled || snapshot.sourceText !== source.normalizedSource || snapshot.sourceRevision !== source.sourceRevision ||
-            compiled.spans.sourceMap.source !== source.normalizedSource || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
-            compiled.statementMap?.sourceRevision !== source.sourceRevision) return null;
-        return { rawSource, source, compiled };
+        const compiled = snapshot?.sourceText === source.normalizedSource && snapshot.sourceRevision === source.sourceRevision &&
+          exactSource(snapshot.compiled) ? snapshot.compiled : null;
+        const state = includeGraphCoordinates
+          ? activeVscodeMultiDocumentHost()?.diagnosticsStateFor(document, { exactOpenObject: true, capturedSource: rawSource }) : undefined;
+        const graph = state?.status === "current" && state.owner === "multi-document" && state.documentVersion === version
+          ? state.snapshot : undefined;
+        const root = graph?.graph.rootSource;
+        const graphCompiled = graph?.compiled;
+        const graphCoordinateCompiled = graph?.graph.valid && root?.normalizedSource === source.normalizedSource &&
+          root.sourceRevision === source.sourceRevision && exactSource(graphCompiled) && graphCompiled.moduleRuntimeContext?.valid
+          ? graphCompiled : undefined;
+        return compiled || graphCoordinateCompiled ? { rawSource, source, compiled, graphCoordinateCompiled } : null;
       },
       referenceSpellingFor: referenceSpellingFeature.availableFor,
       displayLanguageFor: extensionDisplayLanguage
