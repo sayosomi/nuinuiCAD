@@ -46,7 +46,7 @@ import type {
   ModuleScalarReferenceResolution
 } from "./moduleScalarExpression";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { geometryValueConstructionControlFlowUnsupported } from "./geometryValueConstructionScope";
 
@@ -278,7 +278,8 @@ export const analyzeModuleBody = ({
   ) => {
     if (!argumentSpan) return;
     const raw = source.slice(argumentSpan.start, argumentSpan.end);
-    if (parseDslSourceReference(raw).kind === "valid") {
+    if ((input.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(raw)) ||
+        parseDslSourceReference(raw).kind === "valid") {
       const reference = resolveGeometry(statementIndex, definition.statementIndex, raw, argumentSpan, "point", {
         expectedInterfaceType: "point", role: "pointReference"
       });

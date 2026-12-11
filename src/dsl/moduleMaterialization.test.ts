@@ -3,14 +3,18 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { describe, expect, it } from "vitest";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
+
+const parseDsl = (normalizedSource: string) => parseDslSnapshot({ normalizedSource, sourceRevision: 0 }, true);
 
 const stableIdsFor = (source: string, prefix = "statement") =>
   new Map(parseDsl(source).statements.map((_, index) => [index, `${prefix}:${index}`] as const));
 
 const compileWithStableIds = (source: string, prefix = "statement") =>
-  compileDslDocument(source, { assignedStatementIds: stableIdsFor(source, prefix) });
+  compileDslDocument(source, { assignedStatementIds: stableIdsFor(source, prefix), stagedRootScalarReferenceRoles: true });
 
 const runtimeNames = (source: string) => {
   const compiled = compileWithStableIds(source);
@@ -240,7 +244,7 @@ describe("module materialization", () => {
     const compiled = runtimeNames([
       "nui 1",
       "module M() {",
-      "  line Later = segment(start: First.start, end: (20, 0))",
+      "  line Later = segment(start: First#start, end: (20, 0))",
       "  line First = segment(start: (0, 0), end: (10, 0))",
       "  line Disabled = segment(start: (0, 0), end: (5, 0), enabled: false)",
       "}",
@@ -300,12 +304,12 @@ describe("module materialization", () => {
       ...(padded ? ["  // unrelated local source padding", "  const Padding: number = 17", ""] : []),
       ...(anchorAfterMove
         ? [
-            `  move ${targetName} (from: ${anchorName}.start, to: ${anchorName}.end)`,
+            `  move ${targetName} (from: ${anchorName}#start, to: ${anchorName}#end)`,
             `  line ${anchorName} = segment(start: (-31, 47), end: (-26, 59))`
           ]
         : [
             `  line ${anchorName} = segment(start: (-31, 47), end: (-26, 59))`,
-            `  move ${targetName} (from: ${anchorName}.start, to: ${anchorName}.end)`
+            `  move ${targetName} (from: ${anchorName}#start, to: ${anchorName}#end)`
           ]),
       "}",
       "instance I = M()"
@@ -380,7 +384,7 @@ describe("module materialization", () => {
       "  line L = segment(start: (11, 23), end: (20, 35))",
       "  move P(from: (0, 0), to: (3, 4))",
       "const P_shifted: line = P",
-      "  move L (from: P_base.start, to: P_shifted.start)",
+      "  move L (from: P_base#start, to: P_shifted#start)",
       "}",
       "instance I = M()"
     ].join("\n");
@@ -413,13 +417,16 @@ describe("module materialization", () => {
       startPoint: { mode: "derived", elementId: anchor.id, pointKey: "start", stagePath: ["base"] },
       endPoint: { mode: "derived", elementId: anchor.id, pointKey: "start", stagePath: [anchorPrefix] }
     });
-    const result = evaluateCompiled(compiled);
-    expect(result.errors).toEqual([]);
-    expect(result.computedGeometry.get(target.id)).toMatchObject({
-      kind: "line",
-      start: { x: 14, y: 27 },
-      end: { x: 23, y: 39 }
-    });
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements,
+      buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+    for (const result of [evaluateCompiled(compiled), rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(target.id)).toMatchObject({
+        kind: "line",
+        start: { x: 14, y: 27 },
+        end: { x: 23, y: 39 }
+      });
+    }
   });
 
   it("lowers extend and mirrorMove point anchors without changing other recipe fields", () => {
@@ -428,9 +435,9 @@ describe("module materialization", () => {
       "module M() {",
       "  line P = segment(start: (-31, 47), end: (-26, 59))",
       "  line L = segment(start: (11, 23), end: (20, 35))",
-      "  extend L.end(to: P.end)",
+      "  extend L#end(to: P#end)",
       "line L_extended = from(source: L)",
-      "  mirrorMove [L] (axis1: P.start, axis2: P.end)",
+      "  mirrorMove [L] (axis1: P#start, axis2: P#end)",
       "}",
       "instance I = M()"
     ].join("\n");
@@ -528,14 +535,17 @@ describe("module materialization", () => {
       "nui 1",
       "module M() {",
       "  line L = segment(start: (11, 23), end: (20, 35))",
-      "  move L (from: Missing.start, to: Missing.end)",
+      "  move L (from: Missing#start, to: Missing#end)",
       "}",
       "instance I = M()"
     ].join("\n"));
 
+    expect(compiled.document).toBeNull();
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({
         code: "module-undefined-geometry-reference",
+        severity: "error",
+        physicalSpan: expect.objectContaining({ segments: expect.any(Array) }),
         message: expect.stringContaining("Missing")
       })
     ]));
