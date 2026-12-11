@@ -53,6 +53,11 @@ export type DrawingModifierDefinition = {
   sourceIdentity?: string;
 } & DrawingModifierProperties;
 
+export type ExampleDrawingStyleContext = {
+  sourceIdentity: string;
+  modifierSourceIdentities: readonly string[];
+};
+
 export type CadElementBase = {
   id: ElementId;
   name: string;
@@ -68,6 +73,8 @@ export type CadElementBase = {
   modifierNames?: string[];
   /** Compiler-resolved identities in cascade order. Present empty means no valid binding. */
   modifierSourceIdentities?: string[];
+  /** Compiler-owned prefix for directly authored example drawables, never inherited. */
+  exampleDrawingStyle?: ExampleDrawingStyleContext;
   parentGroupId?: ElementId;
   conditionalBranch?: ConditionalBranch;
 };

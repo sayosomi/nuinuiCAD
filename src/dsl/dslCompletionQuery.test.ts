@@ -998,3 +998,12 @@ describe("queryDslCompletion", () => {
     })).toBeNull();
   });
 });
+
+it("example Style completion uses document scope on complete and unfinished headers", () => {
+  const head = "nui 1\nstyle Guide {\n  width: 0.8px,\n}\n";
+  const completed = head + "example [Gu] {\n  group Child {\n    style PrivateGuide {\n      width: 2px,\n    }\n  }\n}";
+  expect(labels(exactQuery(completed, "example [Gu"))).toContain("Guide");
+  expect(labels(exactQuery(completed, "example [Gu"))).not.toContain("PrivateGuide");
+  const unfinished = head + "example [Gu";
+  expect(labels(exactQuery(unfinished, "example [Gu"))).toContain("Guide");
+});

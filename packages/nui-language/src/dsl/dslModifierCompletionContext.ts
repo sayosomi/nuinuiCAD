@@ -64,6 +64,8 @@ const authoredProperties = (compiled: CompiledDslDocument | undefined, modifierL
 };
 
 const selectorOpening = (code: string): number | null => {
+  const example = /^\s*example\s*\[/.exec(code);
+  if (example) return example[0].length - 1;
   const header = /^\s*(?:export\s+)?(point|line|arc|curve|path|group|text|instance|extract|transformCopy)\s+([^=()[\]]*?)\[/.exec(code);
   if (!header || (header[1] === "instance" && !header[2]?.trim())) return null;
   return header[0].length - 1;

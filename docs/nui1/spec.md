@@ -455,6 +455,17 @@ by its runtime occurrences; an instance does not create a new layer identity.
 ### Example blocks
 
 A document may contain one anonymous top-level `example { ... }` block.
+Its header may select Styles declared in the enclosing document scope:
+`example [Guide, Other] { ... }`. Apply those Styles in list order, one
+property at a time, before ordinary enclosing and drawable Styles.
+
+Drawables authored directly in the example, including inside its ordinary
+groups and control blocks, use the `muted` theme color by default instead of
+`foreground`. The default width (1 px) and solid line type are unchanged.
+An explicit color, including `foreground`, overrides the default. Neither
+the example's default color nor its header Styles apply to geometry authored
+inside a Module definition, even when an instance is placed in the example.
+Ordinary Group and instance Styles still cascade as usual.
 Its body may contain ordinary values, drawables, groups, layers, instances,
 control flow, and transformation recipes. Keep the version, imports, Module
 definitions, exports, record type and style definitions, output declarations,

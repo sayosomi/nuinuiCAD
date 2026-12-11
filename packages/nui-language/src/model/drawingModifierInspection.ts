@@ -9,8 +9,14 @@ import type {
  * Authored display name is not a source identity. */
 export type DrawingModifierPropertyWinner = {
   ownerElementId: ElementId;
+  ownerExampleSourceIdentity?: never;
   modifierName: string;
   modifierSourceIdentity?: string;
+} | {
+  ownerExampleSourceIdentity: string;
+  ownerElementId?: never;
+  modifierName: string;
+  modifierSourceIdentity: string;
 };
 
 export type DrawingModifierPropertyResolution<T> = {
