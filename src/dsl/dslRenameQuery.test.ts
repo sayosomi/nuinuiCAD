@@ -802,6 +802,46 @@ describe("host-neutral DSL rename query", () => {
     expect(plan?.edits.every((edit) => edit.newText === "横幅")).toBe(true);
   });
 
+  it.each([
+    {
+      source: "nui 1\n\nconst zoom_ratio: number = 2\nconst SA: number = 7 * zoom_ratio",
+      before: "zoom_ratio",
+      after: "ZOOM_RATIO",
+      expected: "nui 1\n\nconst ZOOM_RATIO: number = 2\nconst SA: number = 7 * ZOOM_RATIO"
+    },
+    {
+      source: "nui 1\nconst length: number = 12\npoint B = coordinate(x: length + 5, y: 0)",
+      before: "length",
+      after: "width",
+      expected: "nui 1\nconst width: number = 12\npoint B = coordinate(x: width + 5, y: 0)"
+    },
+    {
+      source: "nui 1\nconst printScale: number = 120\nlayout Main (scale: printScale) {\n}",
+      before: "printScale",
+      after: "outputScale",
+      expected: "nui 1\nconst outputScale: number = 120\nlayout Main (scale: outputScale) {\n}"
+    },
+    {
+      source: "nui 1\nconst length: number = 12\n\npoint P = coordinate(\n  x: length,\n  y: 0\n)",
+      before: "length",
+      after: "width",
+      expected: "nui 1\nconst width: number = 12\n\npoint P = coordinate(\n  x: width,\n  y: 0\n)"
+    }
+  ])("preserves exact Source when renaming $before in its authored context", ({ source, before, after, expected }) => {
+    const state = snapshot(source);
+    const declarationStart = source.indexOf(before);
+    const referenceStart = source.lastIndexOf(before);
+    expect(referenceStart).toBeGreaterThan(declarationStart);
+    const expectedEdits = [declarationStart, referenceStart].map(from => ({
+      from, to: from + before.length, expectedText: before, newText: after
+    }));
+    for (const cursor of [declarationStart, referenceStart, referenceStart + 3, referenceStart + before.length - 1]) {
+      const plan = planDslRenameEdits(state, cursor, after);
+      expect(plan?.edits.toSorted((left, right) => left.from - right.from)).toEqual(expectedEdits);
+      expect(applyEdits(source, plan!.edits)).toBe(expected);
+    }
+  });
+
   it("renames a named broad-path array consumed by Join", () => {
     const source = [
       "nui 1",
