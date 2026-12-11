@@ -58,6 +58,7 @@ export type ModuleOptionalMemberReferenceInput = {
   span: DslSpan;
   receiverSpan: DslSpan;
   memberSpan: DslSpan;
+  authoredOperator?: { role: "geometry" | "member"; span: DslSpan };
 };
 
 export type ModuleScalarLocalDiagnostic = {
@@ -273,6 +274,24 @@ const resolveAndTypecheck = ({
     return resolution.target ? scalarTypeFromTarget(resolution.target, resolution) : null;
   };
 
+  const resolveOptional = (
+    node: Extract<ScalarExpressionAst, { kind: "optionalMember" }>,
+    authoredOperator?: ModuleOptionalMemberReferenceInput["authoredOperator"]
+  ): boolean => {
+    const resolution = resolveOptionalMember?.({
+      member: node.member, receiver: node.receiver, span: node.span,
+      receiverSpan: node.receiver.span, memberSpan: node.memberSpan, authoredOperator
+    });
+    if (!resolution) return false;
+    optionalMembers.push(resolution);
+    optionalMemberReferences.set(node.span.start, {
+      receiverType: resolution.receiverType,
+      memberType: resolution.memberType,
+      target: null
+    });
+    return true;
+  };
+
   const resolve = (
     node: ScalarExpressionAst,
     boundNames: ReadonlySet<string> = new Set(),
@@ -281,6 +300,16 @@ const resolveAndTypecheck = ({
   ): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
+        const access = node.postfix[0];
+        if (node.postfix.length === 1 && access && access.kind !== "index" && access.optional) {
+          const optional: Extract<ScalarExpressionAst, { kind: "optionalMember" }> = {
+            kind: "optionalMember", span: node.span, receiver: node.receiver,
+            operatorSpan: access.markerRange, memberSpan: access.nameRange, member: access.name
+          };
+          // Keep the authored marker through semantic validation; the scalar
+          // interpreter can then consume the same canonical guarded target.
+          if (resolveOptional(optional, { role: access.kind, span: access.markerRange })) return optional;
+        }
         const projected = resolveAuthoredGeometryProperty?.(node);
         if (!projected) {
           diagnostics.push(localIssue("module-geometry-property-reference", node.span, "図形属性と受け手が一致しません。"));
@@ -568,24 +597,9 @@ const resolveAndTypecheck = ({
           })
         };
       }
-      case "optionalMember": {
-        const resolution = resolveOptionalMember?.({
-          member: node.member,
-          receiver: node.receiver,
-          span: node.span,
-          receiverSpan: node.receiver.span,
-          memberSpan: node.memberSpan
-        });
-        if (resolution) {
-          optionalMembers.push(resolution);
-          optionalMemberReferences.set(node.span.start, {
-            receiverType: resolution.receiverType,
-            memberType: resolution.memberType,
-            target: null
-          });
-        }
+      case "optionalMember":
+        resolveOptional(node);
         return node;
-      }
       case "geometryProperty":
         if (!resolveGeometryProperty && !authoredResolution) {
           diagnostics.push(localIssue("module-geometry-property-reference", node.span, "module の scalar expression では geometry property を解決できません。"));

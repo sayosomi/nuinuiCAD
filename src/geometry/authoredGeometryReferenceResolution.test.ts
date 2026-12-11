@@ -314,6 +314,69 @@ it.each([
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
 
+const compileAuthoredModuleOptional = (expression: string, present: boolean, optional = true) => {
+  const text = [
+    "nui 1",
+    "record Shape(width: number)",
+    "module Marker() {",
+    "  line Edge = segment(start: (3, 0), end: (11, 0))",
+    `  const Outline: path${optional ? "?" : ""} = ${present ? "Edge" : "none"}`,
+    `  const Info: Shape? = ${present ? "Shape(width: 27)" : "none"}`,
+    `  const Items: number[]? = ${present ? "[1, 2, 3]" : "none"}`,
+    `  export const Measured: number = ${expression} ?? 17`,
+    "}",
+    "instance Use = Marker()"
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  return { text, compiled: compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-optional-${i}`]))
+  }) };
+};
+
+it.each([
+  ["Outline?#length", true, 8, "geometryProperty"],
+  ["Outline?#length", false, 17, "geometryProperty"],
+  ["Info?.width", true, 27, "recordField"],
+  ["Info?.width", false, 17, "recordField"],
+  ["Items?.length", true, 3, "collectionLength"],
+  ["Items?.length", false, 17, "collectionLength"]
+] as const)("#2320 evaluates authored guarded access %s (present=%s) through a real Module", (expression, present, expected, kind) => {
+  const { compiled } = compileAuthoredModuleOptional(expression, present);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const instance = compiled.moduleSemanticAnalysis!.instances[0]!;
+  const definition = compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const member = definition.localScalars.find(entry => entry.name === "Measured")!;
+  const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
+  const initializer = compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding)?.declaration.initializer;
+  expect(initializer).toMatchObject({ kind: "binary", left: { kind: "optionalMember", target: { kind } } });
+  if (initializer?.kind !== "binary" || initializer.left.kind !== "optionalMember") throw new Error("Expected typed guarded operand");
+  const { start, end } = initializer.left.operatorSpan;
+  const expressionStart = initializer.left.span.start;
+  expect(expression.slice(start - expressionStart, end - expressionStart)).toBe(expression.includes("?#") ? "?#" : "?.");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+  }
+});
+
+it.each([
+  ["Outline?.length", true], ["Info?#width", true], ["Items?#length", true],
+  ["Outline#length", true], ["Outline?#length", false], ["Outline?#unknown", true]
+])("#2320 refuses a wrong guarded operator or receiver %s (optional=%s)", (expression, optional) => {
+  const { text, compiled } = compileAuthoredModuleOptional(expression, true, optional);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+  if (expression === "Outline?.length" || expression === "Info?#width" || expression === "Items?#length") {
+    const diagnostic = compiled.diagnostics.find(item => item.code === "module-optional-member-reference");
+    expect(diagnostic?.physicalSpan?.segments.map(segment => text.slice(segment.from, segment.to)))
+      .toEqual([expression.includes("?#") ? "?#" : "?."]);
+  }
+});
+
 const compileAuthoredInputs = (suffix: string) => {
   const text = [
     "nui 1",

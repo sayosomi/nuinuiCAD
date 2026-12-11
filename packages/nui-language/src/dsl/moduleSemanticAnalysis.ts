@@ -5453,6 +5453,26 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ));
     }
 
+    if (reference.authoredOperator && receiverType && isDslOptionalValueType(receiverType)) {
+      const required = dslRequiredValueTypeOf(receiverType);
+      const admitted = reference.authoredOperator.role === "geometry"
+        ? isDslGeometryValueType(required)
+        : isDslRecordValueType(required) || isDslArrayValueType(required);
+      if (!admitted) {
+        addLocal(statementIndex, issue(
+          "module-optional-member-reference",
+          reference.authoredOperator.span,
+          "optional member access の区切りと receiver の型が一致しません。",
+          { presentation: { key: "diagnostic.module-optional-member-reference" } }
+        ));
+        return {
+          span: reference.span, receiverSpan: reference.receiverSpan,
+          member: reference.member, memberSpan: reference.memberSpan,
+          receiverType, memberType: null, target: null, resolution: "invalid"
+        };
+      }
+    }
+
     const memberInput = reference.receiver.kind === "reference"
       ? {
           elementName: reference.receiver.name,
