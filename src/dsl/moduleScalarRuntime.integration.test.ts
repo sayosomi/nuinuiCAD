@@ -8,7 +8,7 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
 import { buildConditionalMutationOwners, conditionalOwnerIdByElementId } from "../scalars/conditionalMutationControl";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "../scalars/forGroupMutationControl";
-import { compileDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseScalarExpression, typecheckScalarExpression } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
 import {
   moduleCarryBindingIdFor,
@@ -5987,4 +5987,111 @@ describe("module scalar runtime integration", () => {
     expect(valueFor("second")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
   });
 
+});
+
+it("#2320 admits optional geometry, record and collection roles through the existing lazy runtime", () => {
+  const cases = [
+    { name: "presentPathResult", receiver: "presentPath", member: "length", marker: "?#", value: 10 },
+    { name: "absentPathResult", receiver: "absentPath", member: "length", marker: "?#", value: 17 },
+    { name: "presentListResult", receiver: "presentList", member: "length", marker: "?.", value: 3 },
+    { name: "absentListResult", receiver: "absentList", member: "length", marker: "?.", value: 17 },
+    { name: "presentRecordResult", receiver: "presentRecord", member: "width", marker: "?.", value: 21 },
+    { name: "absentRecordResult", receiver: "absentRecord", member: "width", marker: "?.", value: 17 }
+  ] as const;
+  const compiled = compileWithIds([
+    "nui 1",
+    "line Base = segment(start: (0, 0), end: (10, 0))",
+    "const presentPath: path? = Base",
+    "const absentPath: path? = none",
+    "const presentList: number[]? = [1, 2, 3]",
+    "const absentList: number[]? = none",
+    "record Size(width: number)",
+    "const presentRecord: Size? = Size(width: 21)",
+    "const absentRecord: Size? = none",
+    ...cases.map(({ name, receiver, member }) => `const ${name}: number = ${receiver}?.${member} ?? 17`)
+  ].join("\n"), "issue-2320-optional-roles");
+  expectValid(compiled);
+  const catalog = compiled.bindingAnalysis!.catalog;
+  const program = compiled.scalarProgram!;
+  const rewrittenById = new Map<string, typeof program.statements[number]>();
+  for (const { name, receiver, member, marker } of cases) {
+    const binding = catalog.bindings.find(c => c.name === name);
+    const source = program.statements.find(c => c.bindingId === binding?.id);
+    const initializer = source?.declaration.initializer;
+    const receiverDeclaration = compiled.statements.find(statement => statement.name === receiver);
+    if (receiverDeclaration?.kind !== "typedDeclaration") throw new Error("Expected a typed optional receiver");
+    const receiverType = receiverDeclaration.valueType;
+    if (!source || initializer?.kind !== "binary" || initializer.left.kind !== "optionalMember" || !initializer.left.target) {
+      throw new Error("Expected the exact compiled optional target");
+    }
+    const left = initializer.left;
+    const start = left.span.start;
+    const check = (operator: string) => {
+      const text = " ".repeat(start) + `${receiver}${operator}${member} ?? 17`;
+      const parsed = parseScalarExpression(text, { start, end: text.length }, { rolePostfix: true });
+      expect(parsed.diagnostics).toEqual([]);
+      if (!parsed.ast) throw new Error("Expected a staged authored chain");
+      return typecheckScalarExpression(parsed.ast, {
+        expectedType: { kind: "number" },
+        references: [],
+        optionalMemberReferences: new Map([[start, { receiverType, memberType: { kind: "number" }, target: left.target }]])
+      });
+    };
+    const accepted = check(marker);
+    expect(accepted.diagnostics).toEqual([]);
+    expect(accepted.typed).toEqual(initializer);
+    expect(check(marker === "?#" ? "?." : "?#").type).toBeNull();
+    expect(check(marker === "?#" ? "#" : ".").type).toBeNull();
+    rewrittenById.set(source.bindingId, { ...source, declaration: { ...source.declaration, initializer: accepted.typed } });
+  }
+  const evaluated = evaluateCompiled({ ...compiled, scalarProgram: {
+    ...program, statements: program.statements.map(statement => rewrittenById.get(statement.bindingId) ?? statement)
+  } });
+  expect(evaluated.errors).toEqual([]);
+  for (const { name, value } of cases) {
+    const id = catalog.bindings.find(candidate => candidate.name === name)?.id;
+    expect(evaluated.computedScalarBindings?.get(id!)).toMatchObject({ status: "ok", value: { kind: "number", value } });
+  }
+});
+
+it("#2320 keeps a scalar collection's zero-based index and exact typed binding", () => {
+  const compiled = compileWithIds([
+    "nui 1",
+    "const items: number[] = [4, 8, 15]",
+    "const i: number = 1",
+    "const selected: number = items[i]"
+  ].join("\n"), "issue-2320-authored-index");
+  expectValid(compiled);
+  const program = compiled.scalarProgram!;
+  const bindingId = (name: string) => compiled.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === name)!.id;
+  const original = program.statements.find(statement => statement.bindingId === bindingId("selected"))!;
+  const existing = original.declaration.initializer;
+  if (existing.kind !== "collectionIndex" || existing.collectionValueId === null || existing.targetSourceOrder === null) {
+    throw new Error("Expected actual compiler-owned collection authority");
+  }
+  expect(existing.index).toMatchObject({ kind: "reference", bindingId: bindingId("i") });
+  const start = existing.span.start;
+  const text = " ".repeat(start) + "items[i]";
+  const parsed = parseScalarExpression(text, { start, end: text.length }, { rolePostfix: true });
+  if (!parsed.ast) throw new Error("Expected authored index syntax");
+  const result = typecheckScalarExpression(parsed.ast, {
+    expectedType: { kind: "number" },
+    references: [
+      { kind: "resolvedCollectionIndex", collectionValueId: existing.collectionValueId,
+        collectionLength: existing.collectionLength, targetSourceOrder: existing.targetSourceOrder, type: { kind: "number" } },
+      { kind: "resolvedType", bindingId: bindingId("i"), type: { kind: "number" } }
+    ]
+  });
+  expect(result.diagnostics).toEqual([]);
+  expect(result.typed).toEqual(existing);
+  const evaluated = evaluateCompiled({ ...compiled, scalarProgram: {
+    ...program,
+    statements: program.statements.map(statement => statement === original
+      ? { ...statement, declaration: { ...statement.declaration, initializer: result.typed } }
+      : statement)
+  } });
+  expect(evaluated.errors).toEqual([]);
+  expect(evaluated.computedScalarBindings?.get(original.bindingId)).toMatchObject({
+    status: "ok", value: { kind: "number", value: 8 }
+  });
 });

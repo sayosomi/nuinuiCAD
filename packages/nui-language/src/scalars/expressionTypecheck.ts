@@ -41,7 +41,7 @@ import type {
   TypedScalarExpression
 } from "./typedExpressionAst";
 import { isChoiceOptionMember, isScalarExpressionTypeAssignable } from "./scalarAssignability";
-import { dslCoalesceResultType, dslRequiredValueTypeOf, dslValueTypeName, isDslOptionalValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
+import { dslCoalesceResultType, dslRequiredValueTypeOf, dslValueTypeName, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { isChoiceScalarType, type ChoiceScalarType, type ScalarExpressionType, type ScalarType } from "./types";
 import { isModuleGeometryInterfaceAssignable } from "../dsl/moduleGeometryInterfaces";
 import { optionalMatchBinderId } from "./optionalMatchBinder";
@@ -557,6 +557,29 @@ const checkNode = (
     case "referenceAccess": {
       const resolved = state.geometryPropertyReferences?.get(node.span.start);
       const leading = node.postfix[0];
+      if (node.postfix.length === 1 && leading?.kind === "index" &&
+          node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan) {
+        return checkNode({
+          kind: "collectionIndex", span: node.span, name: node.receiver.name,
+          nameSpan: node.receiver.nameSpan, index: leading.index
+        }, expectedType, state);
+      }
+      if (node.postfix.length === 1 && leading && leading.kind !== "index" && leading.optional) {
+        const optional = state.optionalMemberReferences?.get(node.span.start);
+        const receiver = optional?.receiverType;
+        const value = isDslOptionalValueType(receiver) ? dslRequiredValueTypeOf(receiver) : null;
+        const target = optional?.target;
+        const admitted = leading.kind === "geometry"
+          ? isDslGeometryValueType(value) && target?.kind === "geometryProperty"
+          : (isDslRecordValueType(value) && target?.kind === "recordField") ||
+            (isDslArrayValueType(value) && target?.kind === "collectionLength" && leading.name === "length");
+        if (admitted) {
+          return checkNode({
+            kind: "optionalMember", span: node.span, receiver: node.receiver,
+            operatorSpan: leading.markerRange, memberSpan: leading.nameRange, member: leading.name
+          }, expectedType, state);
+        }
+      }
       const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
       const first = node.postfix[member ? 1 : 0];
       if (resolved && "elementId" in resolved && node.receiver.kind === "reference" && first?.kind === "geometry") {
