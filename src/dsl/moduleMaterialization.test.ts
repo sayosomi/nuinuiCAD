@@ -611,3 +611,66 @@ extend Second.Edge#end(to: (-4, 2))`;
     expect(compiled.moduleMaterialization).toBeUndefined();
   });
 });
+
+it("#2320 reads geometry-valued construction inputs in the exact original owner scope", () => {
+  const source = `nui 1
+point Root = coordinate(x: 4, y: 7)
+point Holder = offset(from: Root, dx: 20, dy: 0)
+point Read = offset(from: Holder#input#from, dx: 2, dy: 3)
+module M(Base: point) {
+  point Holder = offset(from: Base, dx: 50, dy: 0)
+  export point Read = offset(from: Holder#input#from, dx: 1, dy: 2)
+}
+instance Use = M(Base: Root)`;
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const references = [...(compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)!.rootGeometryReferencesByStatementId.values()].flat();
+  const read = references.find(site => site.reference.source === "Holder#input#from");
+  expect(read?.reference.target).toMatchObject({ kind: "constructionInput",
+    ownerStatementId: stableIdsFor(source).get(2), argument: "from", interfaceType: "point" });
+  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    const instanceId = elements.find(element => element.name === "Use")?.id;
+    const local = elements.find(element => element.name === "Read" && element.parentGroupId === instanceId);
+    const root = elements.find(element => element.name === "Read" && !element.parentGroupId);
+    expect(result.computedGeometry.get(root!.id)).toMatchObject({ kind: "point", x: 6, y: 10 });
+    expect(result.computedGeometry.get(local!.id)).toMatchObject({ kind: "point", x: 5, y: 9 });
+  }
+  for (const [selector, code] of [
+    ["Holder#input#missing", "module-unknown-construction-input"],
+    ["Holder#input#dx", "module-unsupported-construction-input"],
+    ["Holder#input", "module-incomplete-construction-input"],
+    ["Holder.input.from", "invalid-source-reference"]
+  ] as const) {
+    const query = compileWithStableIds(source.replace("Holder#input#from", selector));
+    expect(query.document).toBeNull();
+    expect(query.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code }));
+  }
+});
+
+it.each([
+  [`nui 1
+line A = segment(start: (1, 3), end: (8, 4))
+line C = from(source: A)
+reverse C()
+line Read = from(source: C#input#source)`,
+    { kind: "line", start: { x: 1, y: 3 }, end: { x: 8, y: 4 } }],
+  [`nui 1
+point A = coordinate(x: 4, y: 7)
+for i in range(min: 0, max: 1, step: 1) {
+  point B = offset(from: A, dx: 10, dy: 0)
+}
+point Read = offset(from: B[0]#input#from, dx: 3, dy: 0)`, { kind: "point", x: 7, y: 7 }]
+] as const)("#2320 preserves the source value of a line or indexed drawable construction input", (source, expected) => {
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const output = elements.find(element => element.name === "Read")!;
+  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(output.id)).toMatchObject(expected);
+  }
+});

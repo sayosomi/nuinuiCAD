@@ -32,7 +32,7 @@ import { constructionFor, type DslConstructionSpec } from "./dslConstructions";
 import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
-import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
 import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
@@ -756,7 +756,8 @@ const stageAwareAnchorResolver = ({
 ) => {
   const resolvedArgument = resolveArgumentAnchor?.(token, statementIndex);
   if (resolvedArgument) return resolvedArgument;
-  const authoredOperand = stagedAuthoredEndpoint ? parseDslAuthoredGeometryOperandReference(token) : null;
+  const authoredOperand = stagedAuthoredEndpoint
+    ? parseDslAuthoredConstructionInputReference(token) ?? parseDslAuthoredGeometryOperandReference(token) : null;
   const parsed = authoredOperand ? { kind: "valid" as const, reference: authoredOperand } : parseDslSourceReference(token);
   if (sourceNamespace && parsed.kind === "valid" && parsed.reference.occurrenceIndex === null &&
       authoredOperand?.postfix?.[0]?.kind !== "member") {

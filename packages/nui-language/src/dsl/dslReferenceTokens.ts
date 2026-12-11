@@ -364,6 +364,22 @@ export const parseDslAuthoredGeometryOperandReference = (source: string): DslSou
     ? parsed.reference : authoredEndpointReference(parsed.reference, true, true);
 };
 
+/** Project only a lexical drawable's construction-input member onto the existing carrier.
+ * Member and optional receivers do not expose private construction inputs. */
+export const parseDslAuthoredConstructionInputReference = (source: string): DslSourceReference | null => {
+  const parsed = parseCompleteSourceReference(source, true);
+  if (parsed.kind !== "valid") return null;
+  const reference = parsed.reference;
+  const selectors = reference.postfix ?? [];
+  const parts = selectors[0]?.kind === "index" ? selectors.slice(1) : selectors;
+  const input = parts[0];
+  const argument = parts[1];
+  if (input?.kind !== "geometry" || input.optional || input.name !== "input" || parts.length > 2 ||
+      (argument && (argument.kind !== "geometry" || argument.optional))) return null;
+  return { ...reference, property: argument ? `input.${argument.name}` : "input",
+    propertyRange: { start: input.nameRange.start, end: argument?.nameRange.end ?? input.nameRange.end } };
+};
+
 /** A writable selector can name a member or its start/end, never a read-only geometry property. */
 export const parseDslAuthoredTransformationTarget = (source: string): DslSourceReference | null => {
   const reference = parseDslAuthoredGeometryOperandReference(source);

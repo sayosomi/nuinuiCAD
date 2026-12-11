@@ -123,7 +123,7 @@ import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredGeometryOperandReference, parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -3839,7 +3839,8 @@ export const compileDslDocument = (
     [...sourceSemanticCompilation.rootGeometryReferencesByStatementId.values()].some((sites) =>
       sites.some((site) => {
         const parsed = parseDslSourceReference(site.reference.source);
-        return parsed.kind === "valid" && parsed.reference.property?.split(".")[0] === "input";
+        return Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredConstructionInputReference(site.reference.source)) ||
+          (parsed.kind === "valid" && parsed.reference.property?.split(".")[0] === "input");
       })
     )
   );
