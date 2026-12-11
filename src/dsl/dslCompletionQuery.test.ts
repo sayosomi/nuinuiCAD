@@ -516,6 +516,26 @@ describe("queryDslCompletion", () => {
     expect(list?.replacementRange.from).toBe(listSource.indexOf("[A") + 1);
   });
 
+  it("preserves exact scalar builtin overload details from the authored initializer", () => {
+    const source = "nui 1\nconst value: number = round(1)";
+    const result = exactQuery(source, "round", 0);
+    const candidates = result?.candidates ?? [];
+    expect(candidates.find(candidate => candidate.label === "pi")?.kind).toBe("literal");
+    const expectedDetails = [
+      ["round", "round(number) -> number | round(number, number) -> number"],
+      ["sin", "sin(number) -> number"],
+      ["atan2", "atan2(number, number) -> number"],
+      ["spreadAngle", "spreadAngle(length: number, spread: number) -> number"],
+      ["distance", "distance(point, point) -> number"],
+      ["angle", "angle(point, point) -> number"],
+      ["lineDistance", "lineDistance(point, line) -> number"],
+      ["lineAngle", "lineAngle(endpoint, endpoint) -> number"]
+    ];
+    for (const [label, detail] of expectedDetails) {
+      expect(candidates.find(candidate => candidate.label === label)).toMatchObject({ label, kind: "builtin", detail });
+    }
+  });
+
   it("uses source geometry semantics for bare references and member properties without runtime evaluation", () => {
     const source = [
       "nui 1",

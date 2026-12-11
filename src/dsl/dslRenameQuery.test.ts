@@ -837,7 +837,8 @@ describe("host-neutral DSL rename query", () => {
     }));
     for (const cursor of [declarationStart, referenceStart, referenceStart + 3, referenceStart + before.length - 1]) {
       const plan = planDslRenameEdits(state, cursor, after);
-      expect(plan?.edits.toSorted((left, right) => left.from - right.from)).toEqual(expectedEdits);
+      expect(plan).not.toBeNull();
+      expect([...plan!.edits].sort((left, right) => left.from - right.from)).toEqual(expectedEdits);
       expect(applyEdits(source, plan!.edits)).toBe(expected);
     }
   });
