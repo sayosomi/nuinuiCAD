@@ -80,3 +80,40 @@ it("#2266 preserves a closed authored Bezier's complementary directed intervals 
     await rust.dispose();
   }
 }, 120000);
+
+it.each([
+  { radius: 10_000_000, start: 0 },
+  { radius: 10, start: 36_000_000_000 },
+])("#2266 extracts an authored full circle with rounded endpoints ($radius, $start)", async ({ radius, start }) => {
+  const fixture = fixtureFromSource(`nui 1
+arc Ring = arc(center: (0, 0), radius: ${radius}, start: ${start}, end: ${start + 360})
+point Q = coordinate(x: 0, y: ${radius})
+extract Sections(source: Ring, parts: [Quarter: start..Q, Rest: Q..end, Same: start..end])`);
+  expect(fixture.compiled!.doc.diagnostics).toEqual([]);
+  const options = optionsFor(fixture);
+  const rust = createRustStdioParityClient(process.cwd());
+  try {
+    const results = [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluate(fixture.elements, options)
+    ].map(payload => evaluationPayloadToResult(payload));
+    for (const [index, evaluated] of results.entries()) {
+      const geometry = (name: string) => [...evaluated.computedGeometry.values()].find(item => item.name === name);
+      const circle = geometry("Ring");
+      if (circle?.kind !== "arcLine") throw new Error("expected the source full arc");
+      expect(circle.sweepAngleDeg).toBe(360);
+      expect(Math.hypot(circle.end.x - circle.start.x, circle.end.y - circle.start.y)).toBeGreaterThan(1e-9);
+      const errors = evaluated.geometryValueErrors?.map(error => error.extract?.code);
+      expect.soft(errors, index === 0 ? "TypeScript errors" : "Rust errors").toEqual(["zero-interval"]);
+      for (const [name, sweep] of [["Quarter", 90], ["Rest", 270]] as const) {
+        expect.soft(geometry(name), name).toMatchObject({
+          kind: "joinedPath", closed: false, length: expect.closeTo(radius * sweep * Math.PI / 180, 6),
+          segments: [{ kind: "arc", radius, sweepAngleDeg: sweep }],
+        });
+      }
+      expect(geometry("Same")).toBeUndefined();
+    }
+  } finally {
+    await rust.dispose();
+  }
+}, 120000);

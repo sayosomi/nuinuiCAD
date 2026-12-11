@@ -169,6 +169,25 @@ describe("#2266 closed source traversal", () => {
     expect(extractPathInterval(repeated, "start", b, "p", "p")).toMatchObject({ ok: false, code: "ambiguous-station", boundary: "right" });
     expect(extractPathInterval(square, "start", p(1, 1), "p", "p")).toMatchObject({ ok: false, code: "off-source", boundary: "right" });
   });
+  it.each([360, -360])("uses the seam of a single full arc despite rounded endpoints (%s)", sweep => {
+    const radius = 10_000_000;
+    const end = p(radius, radius * Math.sin(sweep * Math.PI / 180));
+    expect(Math.abs(end.y)).toBeGreaterThan(1e-9);
+    const circle = { ...arc, start: p(radius, 0), end, radius, endAngleDeg: sweep,
+      sweepAngleDeg: sweep, length: 2 * Math.PI * radius };
+    const quarter = p(0, Math.sign(sweep) * radius);
+    expect(result(circle, "start", quarter).geometry.segments[0]).toMatchObject({ kind: "arc", sweepAngleDeg: sweep / 4 });
+    expect(result(circle, quarter, "end").geometry.segments[0]).toMatchObject({ kind: "arc", sweepAngleDeg: sweep * 3 / 4 });
+    for (const seam of ["start", circle.start, circle.end] as const) {
+      expect(extractPathInterval(circle, seam, "end", "p", "p")).toMatchObject({ ok: false, code: "zero-interval" });
+    }
+    const malformed = { ...circle, end: p(radius, 1) };
+    expect(extractPathInterval(malformed, "start", quarter, "p", "p")).toMatchObject({ ok: false, code: "closed-source" });
+    const nearSweep = sweep * (1 - 1e-13);
+    const nearCircle = { ...circle, sweepAngleDeg: nearSweep, endAngleDeg: nearSweep,
+      end: p(radius, radius * Math.sin(nearSweep * Math.PI / 180)) };
+    expect(extractPathInterval(nearCircle, "start", "end", "p", "p")).toMatchObject({ ok: false, code: "closed-source" });
+  });
   it.each([360, -360])("preserves signed sweeps and complementary lengths of a full arc (%s)", sweep => {
     const src = { ...arc, center: p(0, 0), start: p(10, 0), end: p(10, 0), radius: 10, endAngleDeg: sweep,
       sweepAngleDeg: sweep, length: 20 * Math.PI };

@@ -429,3 +429,44 @@ fn extract_closed_arc_retains_both_signed_complementary_sweeps() {
         }
     }
 }
+
+#[test]
+fn extract_single_full_turn_accepts_rounded_but_not_corrupt_endpoints() {
+    let radius = 10_000_000.0;
+    for sweep in [360.0_f64, -360.0] {
+        let rounded_y = radius * sweep.to_radians().sin();
+        assert!(rounded_y.abs() > 1e-9);
+        let mut source = json!({"kind":"arcLine","start":p(radius,0.0),"end":p(radius,rounded_y),
+            "center":p(0.0,0.0),"radius":radius,"startAngleDeg":0.0,"sweepAngleDeg":sweep});
+        let at_quarter = || bound(0.0, radius * sweep.signum());
+        let quarter = extract(&source, ExtractBoundary::Start, at_quarter());
+        let remainder = extract(&source, at_quarter(), ExtractBoundary::End);
+        assert_eq!(
+            quarter.geometry["segments"][0]["sweepAngleDeg"],
+            json!(sweep / 4.0)
+        );
+        assert_eq!(
+            remainder.geometry["segments"][0]["sweepAngleDeg"],
+            json!(sweep * 0.75)
+        );
+        for seam in [
+            ExtractBoundary::Start,
+            bound(radius, 0.0),
+            bound(radius, rounded_y),
+        ] {
+            assert_eq!(
+                extract_path_interval(&source, &seam, &ExtractBoundary::End, "p", "p")
+                    .unwrap_err()
+                    .code,
+                "zero-interval"
+            );
+        }
+        source["end"] = p(radius, 1.0);
+        assert_eq!(
+            extract_path_interval(&source, &ExtractBoundary::Start, &at_quarter(), "p", "p")
+                .unwrap_err()
+                .code,
+            "closed-source"
+        );
+    }
+}

@@ -392,7 +392,18 @@ pub(crate) fn extract_path_interval(
     if explicitly_closed && seam_gap > TOLERANCE_MM {
         return Err(invalid());
     }
-    let closed = explicitly_closed || seam_gap <= EPS;
+    // An exact single turn closes by its sweep; separately evaluated
+    // endpoints may round apart. Check both against the arc parameterization.
+    let only = &segments[0];
+    let full_circle = segments.len() == 1
+        && only["kind"] == "arc"
+        && field(only, "sweepAngleDeg").is_some_and(|sweep| sweep.abs() == 360.0)
+        && [(0.0, "start"), (1.0, "end")].into_iter().all(|(t, key)| {
+            point_at(only, t)
+                .zip(point_field(only, key))
+                .is_some_and(|(expected, actual)| distance(expected, actual) <= TOLERANCE_MM)
+        });
+    let closed = explicitly_closed || seam_gap <= EPS || full_circle;
     // Keep the original rejection for a full turn inside a source that is
     // itself open.
     if !closed
