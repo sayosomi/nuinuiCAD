@@ -31,6 +31,7 @@ import {
 import { parseDslReferenceToken, parseDslSourceReferenceAt, formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
 import {
   resolveSourceLexicalPath,
+  resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalDeclaration,
   sourceNamespaceScopeIdForDeclaration
 } from "./sourceLexicalNamespaceIndex";
@@ -38,6 +39,7 @@ import {
   moduleCompletionCandidates,
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
+  moduleAuthoredGeometryMemberNumericProperties,
   moduleNumericConstructionInputCompletionOwner,
   moduleCollectionLengthCandidates,
   moduleQualifiedCollectionLengthCandidates,
@@ -82,6 +84,7 @@ import type { ScalarType } from "../scalars/types";
 import {
   numericGeometryPropertiesForStaticTarget,
   sourceNumericGeometryPropertySelectors,
+  type NumericComputedGeometryProperty,
   numericGeometryStaticTargetForConstruction,
   numericGeometryStaticTargetForElementInDocument
 } from "../geometry/numericGeometryProperties";
@@ -752,44 +755,58 @@ const transformationTargetCandidates = (
   });
 };
 
+const authoredGeometryPropertyCandidate = (
+  property: NumericComputedGeometryProperty, identity: string, selected: readonly (string | number)[]
+): DslCompletionCandidate[] => {
+  const selectors = sourceNumericGeometryPropertySelectors(property);
+  if (selectors.length <= selected.length || !selected.every((selector, index) => selectors[index] === selector)) return [];
+  return [{ kind: "property", identity, label: selectors.slice(selected.length).map((selector, index) =>
+    typeof selector === "number" ? `[${selector}]` : `${index ? "#" : ""}${selector}`).join("") }];
+};
+
 const sourceGeometryPropertyCandidates = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   elementToken: string,
   expectedType: ScalarType | null,
-  authoredSelectors?: readonly (string | number)[]
+  authoredSelectors?: readonly (string | number)[],
+  authoredMember?: string
 ) => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || statementIndex < 0) return [];
-  const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(elementToken));
-  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry") return [];
-  if (lookup.declaration.statement.kind !== "element") return [];
-  if (lookup.declaration.statement.construction === "mirrorCopy") return [];
-  const elementType = dslStatementElementType(lookup.declaration.statement);
+  const path = parseDslReferenceToken(elementToken);
+  const declaration = authoredSelectors
+    ? resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, path, authoredMember)
+    : (() => {
+        const lookup = resolveSourceLexicalPath(namespace, statementIndex, path);
+        return lookup.kind === "resolved" && lookup.declaration.kind === "geometry" ? lookup.declaration : null;
+      })();
+  if (!declaration && authoredMember && authoredSelectors && expectedType?.kind === "number") {
+    return moduleAuthoredGeometryMemberNumericProperties(compiled, statementIndex, elementToken, authoredMember)
+      .flatMap(({ property, identity }) => authoredGeometryPropertyCandidate(property, identity, authoredSelectors));
+  }
+  if (!declaration || declaration.statement.kind !== "element" || declaration.statement.construction === "mirrorCopy") return [];
+  const elementType = dslStatementElementType(declaration.statement);
   if (!elementType) return [];
   if (expectedType?.kind === "number") {
-    const element = compiled.sourceElementsByStatementIndex.get(lookup.declaration.statementIndex);
+    const element = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex);
     const target = element
       ? numericGeometryStaticTargetForElementInDocument(
           element,
           [...compiled.sourceElementsByStatementIndex.values()]
         )
       : numericGeometryStaticTargetForConstruction(
-          lookup.declaration.statement.category,
-          lookup.declaration.statement.construction
+          declaration.statement.category,
+          declaration.statement.construction
         );
-    return numericGeometryPropertiesForStaticTarget(target).flatMap((property) => {
-      const candidate = { kind: "property" as const, label: property, identity: `${lookup.declaration.statementId}:${property}` };
-      if (!authoredSelectors) return [candidate];
-      const selectors = sourceNumericGeometryPropertySelectors(property);
-      if (selectors.length <= authoredSelectors.length ||
-          !authoredSelectors.every((selector, index) => selectors[index] === selector)) return [];
-      return [{ ...candidate, label: selectors.slice(authoredSelectors.length).map((selector, index) =>
-        typeof selector === "number" ? `[${selector}]` : `${index ? "#" : ""}${selector}`).join("") }];
+    return numericGeometryPropertiesForStaticTarget(target).flatMap(property => {
+      const identity = `${declaration.statementId}:${property}`;
+      return authoredSelectors ? authoredGeometryPropertyCandidate(property, identity, authoredSelectors)
+        : [{ kind: "property" as const, label: property, identity }];
     });
   }
   if (expectedType?.kind !== "choice") return [];
-  const element = compiled.sourceElementsByStatementIndex.get(lookup.declaration.statementIndex);
+  const element = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex);
   if (!element) return [];
   return getParameterDefinitions(element)
     .filter((definition) => definition.kind === "choice")
@@ -800,7 +817,7 @@ const sourceGeometryPropertyCandidates = (
     .map((definition) => ({
       kind: "property" as const,
       label: definition.key,
-      identity: `${lookup.declaration.statementId}:${definition.key}`
+      identity: `${declaration.statementId}:${definition.key}`
     }));
 };
 
@@ -1579,7 +1596,7 @@ const queryCandidates = (
   if (context.kind === "elementParameter") {
     if (!compiled || !exact) return [];
     if (context.authoredGeometrySelectors) {
-      return sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType, context.authoredGeometrySelectors);
+      return sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType, context.authoredGeometrySelectors, context.authoredGeometryMember);
     }
     if (context.expectedGeometryEndpoint) {
       if (!context.expectedGeometryEndpointStageMembers) {

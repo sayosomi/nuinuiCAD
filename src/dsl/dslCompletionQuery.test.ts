@@ -1507,3 +1507,48 @@ it.each([
   expect(labels(result)).not.toContain("startPoint.x");
   expect(labels(result)).not.toContain("endPoint.y");
 });
+
+it.each([
+  ["const width: number = M.Edge#length", "M.Edge#len", "length"],
+  ["point P = coordinate(x: M.Edge#length, y: 0)", "M.Edge#len", "length"],
+  ["const width: number = E.Part#end#x", "E.Part#end#", "x"],
+  ["point P = coordinate(x: E.Part#end#x, y: 0)", "E.Part#end#", "x"]
+] as const)("#2320 completes only the selected public or generated geometry in %s", (line, prefix, expected) => {
+  const source = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (7, 0))",
+    "extract E(source: Edge, parts: [Part: start..end])",
+    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))",
+    " line Private = segment(start: (0, 0), end: (11, 0))", "}",
+    "instance M = Maker()", line
+  ].join("\n");
+  const sourceRevision = 7;
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `completion-member:${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const position = source.indexOf(prefix) + prefix.length;
+  const from = source.lastIndexOf("#", position - 1) + 1;
+  const access = queryDslCompletion({ source: { normalizedSource: source, sourceRevision }, position,
+    semantic: { sourceRevision, compiled }, stagedAuthoredReferenceRoles: true });
+  expect(access?.replacementRange).toEqual({ from, to: from + expected.length });
+  expect(access?.candidates).toContainEqual(expect.objectContaining({ label: expected, kind: "property" }));
+  expect(labels(access)).not.toContain("startPoint.x");
+});
+
+it.each(["M.Private#length", "G.Edge#length"] as const)("#2320 offers no geometry properties through an unproved member %s", reference => {
+  const source = [
+    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))",
+    " line Private = segment(start: (0, 0), end: (11, 0))", "}", "instance M = Maker()",
+    `const value: number = ${reference}`
+  ].join("\n");
+  const sourceRevision = 7;
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `completion-refusal:${index}`])) });
+  expect(compiled.sourceLexicalNamespace).toBeDefined();
+  const access = queryDslCompletion({ source: { normalizedSource: source, sourceRevision }, position: source.length,
+    semantic: { sourceRevision, compiled }, stagedAuthoredReferenceRoles: true });
+  expect(access?.category).toBe("elementParameter");
+  expect(access?.candidates).toEqual([]);
+});

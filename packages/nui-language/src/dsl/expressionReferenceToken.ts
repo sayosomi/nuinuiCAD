@@ -45,6 +45,7 @@ export type ExpressionReferenceTokenMatch =
       /** True when the property follows the nui1 optional member operator. */
       readonly optional?: true;
       readonly authoredGeometrySelectors?: readonly (string | number)[];
+      readonly authoredGeometryMember?: string;
     };
 
 const isNumericLiteralToken = (token: string) => /^\d+$/.test(token);
@@ -90,7 +91,10 @@ export const expressionReferenceTokenEndingAt = (
       if (last?.kind !== "geometry" || last.optional) continue;
       const selectors: (string | number)[] = [];
       let supported = true;
-      for (const part of suffix.slice(0, -1)) {
+      const receiverMember = suffix[0];
+      const member = receiverMember?.kind === "member" && !receiverMember.optional && receiverMember.name
+        ? receiverMember.name : undefined;
+      for (const part of suffix.slice(member ? 1 : 0, -1)) {
         if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
         else if (part.kind === "index" && selectors.length > 0 && /^\d+$/.test(part.expression)) selectors.push(Number(part.expression));
         else { supported = false; break; }
@@ -99,7 +103,7 @@ export const expressionReferenceTokenEndingAt = (
       return {
         kind: "elementProperty", tokenStart, tokenEnd: pos, from: last.nameRange.start, to: last.nameRange.end,
         sigil: false, elementToken: reference.pathText, elementFrom: reference.pathRange.start, elementTo: reference.pathRange.end,
-        query: last.name, authoredGeometrySelectors: selectors
+        query: last.name, authoredGeometrySelectors: selectors, ...(member ? { authoredGeometryMember: member } : {})
       };
     }
     if (reference.propertyRange) {

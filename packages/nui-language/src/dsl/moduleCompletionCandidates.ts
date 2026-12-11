@@ -37,7 +37,8 @@ import {
   type GeometryArrayCompletionContext
 } from "./dslGeometryArrayCompletionContext";
 import { isGeometryArrayTypeAssignable, type GeometryArrayType } from "./geometryArrayTypes";
-import { numericGeometryPropertiesForStaticTarget } from "../geometry/numericGeometryProperties";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { numericGeometryPropertiesForStaticTarget, type NumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import type { DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
 import { isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
@@ -276,6 +277,24 @@ export const moduleGeometryPropertyCandidates = (
     label,
     identity: `module-parameter:${lookup.parameter.value.definitionStatementId}:${lookup.parameter.value.parameterIndex}:${label}`
   }));
+};
+
+/** Numeric property catalog for one exact authored public geometry member. */
+export const moduleAuthoredGeometryMemberNumericProperties = (
+  compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string
+): { property: NumericComputedGeometryProperty; identity: string }[] => {
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!namespace) return [];
+  const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(receiver), { authoredRolePath: true });
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance") return [];
+  const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(lookup.declaration.statementId);
+  if (!instance || instance.calleeResolution !== "resolved") return [];
+  const definition = definitionForInstance(compiled, instance);
+  const exported = definition?.exports.find(entry => entry.kind === "geometry" && entry.name === member);
+  if (!definition || exported?.kind !== "geometry") return [];
+  const identity = exportIdentityForCandidate(compiled, definition, exported);
+  return numericGeometryPropertiesForStaticTarget({ kind: "module", interfaceType: exported.interfaceType })
+    .map(property => ({ property, identity: `${identity}:${property}` }));
 };
 
 /** Completes the endpoint member names accepted by lineAngle for a Module
