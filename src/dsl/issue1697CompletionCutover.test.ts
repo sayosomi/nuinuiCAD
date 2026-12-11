@@ -89,6 +89,26 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     expect(compileWithIds(completedChoiceSource).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
+  it("#2208 completes the authored numeric input namespace from the exact Source-only fixture", () => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "const Read: number = Lower.input.dx"
+    ].join("\n");
+    const start = source.lastIndexOf("Lower.input.dx") + "Lower.".length;
+    const compiled = compileWithIds(source);
+    const result = queryAt(source, start + "in".length, compiled);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(result?.candidates.filter(item => item.authoredNumericInput)).toMatchObject([
+      { kind: "property", label: "input", identity: "issue-1697-completion:2:input", authoredNumericInput: "namespace" }
+    ]);
+    expect(result?.replacementRange).toEqual({ from: start, to: start + "input".length });
+    const input = candidate(result, "property", "input");
+    expect(dslCompletionInsertionTextFor(input!, result!.category, result!.replacementRange, source)).toBe("input");
+    expect(insert(source, result!, input!)).toBe(source);
+  });
+
   it("keeps geometry property replacement member-only across qualified and occurrence paths", () => {
     const paths = [
       { text: "AB.le", element: "AB", occurrence: undefined },
@@ -294,7 +314,17 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     const leftOption = candidate(choiceQuery, "literal", "left");
     expect(leftOption).toMatchObject({ sourceText: "@left", identity: "left" });
     expect(choiceQuery?.candidates.some((item) => item.kind === "binding" && item.label === "left")).toBe(false);
-    expect(insert(choiceSource, choiceQuery!, leftOption!)).toBe(choiceSource.replace("@le)", "@left)"));
+    const completedChoice = insert(choiceSource, choiceQuery!, leftOption!);
+    expect(completedChoice).toBe(choiceSource.replace("@le)", "@left)"));
+    const parsedChoice = compileWithIds(completedChoice);
+    expect(parsedChoice.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const suppliedSide = parsedChoice.moduleSemanticAnalysis?.instances
+      .find(instance => instance.name === "Use")?.parameterBindings
+      .find(binding => binding.parameterName === "side");
+    expect(suppliedSide).toMatchObject({
+      parameterIndex: 0, parameterName: "side", argumentIndex: 0, argumentLabel: "side", state: "supplied",
+      value: { kind: "scalar" }
+    });
 
     const qualifiedSource = [
       "nui 1",
