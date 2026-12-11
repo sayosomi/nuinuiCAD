@@ -895,3 +895,47 @@ describe("queryDslReferencePickTarget", () => {
     });
   });
 });
+
+it.each([
+  ["Guide#length", "path"],
+  ["Guide#end#x", "path"],
+  ["paths[0]#end#x", "path"],
+  ["Use.Edge#length", "path"],
+  ["P#x", "point"],
+  ["Guide.length", null],
+  ["Guide#startPoint#x", null],
+  ["R.width", null]
+] as const)("#2320 targets the entire authored numeric operand %s", (operand, expected) => {
+  const source = [
+    "nui 1",
+    "line Guide = segment(start: (0, 0), end: (5, 0))",
+    "point P = coordinate(x: 2, y: 3)",
+    "const paths: path[] = [Guide]",
+    "module Make() {",
+    "  export line Edge = segment(start: (0, 0), end: (6, 0))",
+    "}",
+    "instance Use = Make()",
+    `const selected: number = 1 + ${operand} + 2`,
+    `point Result = coordinate(x: ${operand}, y: 0)`
+  ].join("\n");
+  const sourceRevision = 31;
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-pick:${index}`])) });
+  if (expected) expectNoCompilerErrors(compiled);
+  for (const from of [source.indexOf(operand, source.indexOf("const selected")), source.lastIndexOf(operand)]) {
+    for (const caret of [from, from + operand.search(/[.#]/) + 1, from + operand.length]) {
+      const result = queryAt(source, compiled, caret, sourceRevision);
+      if (!expected) expect(result, `caret ${caret - from}, operand at ${from}, authored=${compiled.sourceSemanticAnalysis?.stagedRootScalarReferenceRoles}`).toBeNull();
+      else {
+        expect(result).toMatchObject({
+          role: "numericPropertyBase", expectedGeometryInterface: expected,
+          range: { from, to: from + operand.length }
+        });
+        expect(result?.activationRange?.from).toBeLessThanOrEqual(from);
+        expect(result?.activationRange?.to).toBeGreaterThanOrEqual(from + operand.length);
+      }
+    }
+    expect(queryAt(source, compiled, from, sourceRevision, sourceRevision - 1)).toBeNull();
+  }
+});

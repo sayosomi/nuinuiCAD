@@ -30,8 +30,10 @@ import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import type { DslSpan, DslModuleParameterType } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 import {
-  isNumericComputedGeometryProperty
+  isNumericComputedGeometryProperty,
+  NUMERIC_COMPUTED_GEOMETRY_PROPERTIES
 } from "../geometry/numericExpressions";
+import { sourceNumericGeometryPropertySelectors } from "../geometry/numericGeometryProperties";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
@@ -125,6 +127,8 @@ type ExactPosition = {
   statement: LogicalStatement;
   statementIndex: number;
   logicalPosition: number;
+  authoredRoles?: true;
+  noteUnsupportedAuthoredOperand?: () => void;
 };
 
 type StatementReference = { statement: LogicalStatement; statementIndex: number };
@@ -398,10 +402,15 @@ const targetFromExpectation = (
 const scalarTokenSpan = (token: ScalarExpressionToken): DslSpan =>
   token.kind === "literal" ? token.literal.span : token.span;
 
+const authoredNumericPropertyKeys = new Set(NUMERIC_COMPUTED_GEOMETRY_PROPERTIES.map(property =>
+  sourceNumericGeometryPropertySelectors(property).join("#")));
+
 const numericOperandTarget = (
   source: string,
   logicalPosition: number,
-  expressionSpan: DslSpan
+  expressionSpan: DslSpan,
+  authoredRoles?: true,
+  noteUnsupportedAuthoredOperand?: () => void
 ): NumericOperandTarget | null => {
   if (logicalPosition < expressionSpan.start || logicalPosition > expressionSpan.end) return null;
   const expectation: PickExpectation = {
@@ -409,10 +418,47 @@ const numericOperandTarget = (
     role: "numericPropertyBase",
     multiplicity: "single"
   };
-  const tokenized = tokenizeScalarExpression(source, expressionSpan);
+  const tokenized = tokenizeScalarExpression(source, expressionSpan, { rolePostfix: authoredRoles });
   if (tokenized.error) return null;
+  if (authoredRoles) {
+    // Consume an entire postfix chain or none of it. A member or selector
+    // must never fall through as a separate replaceable bare reference.
+    const chains = tokenized.tokens.flatMap(token => {
+      if (token.kind !== "reference") return [];
+      const parsed = parseDslSourceReferenceAt(source, token.span.start, expressionSpan.end, { rolePostfix: true });
+      if (parsed.kind !== "valid" || !parsed.reference.postfix?.length) return [];
+      const range = parsed.reference.fullRange;
+      return [{ range, postfix: parsed.reference.postfix }];
+    });
+    const preferred = preferredDslCaretHits(chains, ({ range }) => ({ from: range.start, to: range.end }), logicalPosition, source.length);
+    const hit = preferred.length > 0 ? preferred : chains.filter(({ range }) => range.end === logicalPosition);
+    const unsupported = () => { noteUnsupportedAuthoredOperand?.(); return null; };
+    if (hit.length > 1) return unsupported();
+    const matched = hit[0];
+    if (matched) {
+      const first = matched.postfix[0];
+      const selectors = first?.kind === "index" || (first?.kind === "member" && !first.optional)
+        ? matched.postfix.slice(1) : matched.postfix;
+      const names = selectors.flatMap<string | number>(part => part.kind === "geometry" && !part.optional
+        ? [part.name]
+        : part.kind === "index" && /^[1-9]\d*$/.test(part.expression) ? [Number(part.expression)] : []);
+      if (!names.length || names.length !== selectors.length) return unsupported();
+      const indexedProperty = names[0] === "intermediatePoints" && typeof names[1] === "number" &&
+        typeof names[2] === "string" && names.length === 3
+        ? `intermediatePoints[${names[1]}].${names[2]}`
+        : null;
+      if (!(indexedProperty ? isNumericComputedGeometryProperty(indexedProperty)
+        : authoredNumericPropertyKeys.has(names.join("#")))) return unsupported();
+      return {
+        expectation: names.length === 1 && (names[0] === "x" || names[0] === "y")
+          ? { ...expectation, expectedGeometryInterface: "point" } : expectation,
+        range: matched.range,
+        numericProperty: { kind: "propertySelectionRequired" }
+      };
+    }
+  }
   const indexedReference = tokenized.tokens.find((candidate) => candidate.kind === "reference");
-  if (indexedReference?.kind === "reference") {
+  if (!authoredRoles && indexedReference?.kind === "reference") {
     const parsed = parseDslSourceReferenceAt(source, indexedReference.span.start, expressionSpan.end);
     if (parsed.kind === "valid" && parsed.reference.occurrenceIndex !== null &&
         classifyDslCaretHit({ from: parsed.reference.fullRange.start, to: parsed.reference.fullRange.end },
@@ -584,7 +630,7 @@ const numericTargetInSpan = (
   anchor: DslReferencePickSourceAnchor,
   span: DslSpan
 ): DslReferencePickTarget | null => {
-  const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, span);
+  const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, span, exact.authoredRoles, exact.noteUnsupportedAuthoredOperand);
   if (!numeric) return null;
   const range = physicalRangeForLogical(exact, numeric.range, position);
   if (!range) return null;
@@ -728,7 +774,7 @@ const typedDeclarationTarget = (
         return equals < 0 ? null : { start: equals + 1, end: exact.statement.logicalText.length };
       })();
   if (!expressionSpan) return null;
-  const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, expressionSpan);
+  const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, expressionSpan, exact.authoredRoles, exact.noteUnsupportedAuthoredOperand);
   if (!numeric) return null;
   const emptyInitializer = !existing && numeric.range.start === numeric.range.end;
   const numericRange = emptyInitializer
@@ -800,11 +846,14 @@ const targetCandidateAt = (
   compiled: CompiledDslDocument,
   map: LogicalStatementSourceMap,
   queryCache?: ReferencePickQueryCache,
-  statementCandidates?: readonly StatementReference[]
+  statementCandidates?: readonly StatementReference[],
+  noteUnsupportedAuthoredOperand?: () => void
 ): ReferencePickTargetCandidate | null => {
   observeReferencePickProbe?.("targetCandidateAt", position);
   const exact = exactPositionAt(source, position, map, statementCandidates);
   if (!exact) return null;
+  exact.authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  exact.noteUnsupportedAuthoredOperand = noteUnsupportedAuthoredOperand;
   const anchor = queryCache ? cachedSourceAnchorFor(compiled, exact, queryCache) : sourceAnchorFor(compiled, exact);
   if (!anchor) return null;
 
@@ -1119,7 +1168,17 @@ export const queryDslReferencePickTargetResolution = ({
     statementsOnLine,
     anchors: new WeakMap()
   };
-  let exactCandidate = targetCandidateAt(source, position, compiled, map, queryCache);
+  let unsupportedOperand = false;
+  const noteUnsupportedOperand = () => { unsupportedOperand = true; };
+  let exactCandidate = targetCandidateAt(source, position, compiled, map, queryCache, undefined, noteUnsupportedOperand);
+  if (!exactCandidate && !unsupportedOperand && position > 0 &&
+      (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles &&
+      /^[,)]$/.test(source.normalizedSource[position] ?? "") && /[^\s]/.test(source.normalizedSource[position - 1]!)) {
+    // At the comma or close-paren the call scanner may no longer assign the
+    // preceding operand. An occupied unsupported postfix still owns this edge.
+    targetCandidateAt(source, position - 1, compiled, map, queryCache, undefined, noteUnsupportedOperand);
+  }
+  if (!exactCandidate && unsupportedOperand) return { kind: "none" };
   // Blank continuation lines have no logical offset. Reuse the next real
   // fragment only inside an explicitly proven list span.
   if (!exactCandidate) {
