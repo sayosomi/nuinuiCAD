@@ -342,7 +342,7 @@ export const sourceCoordinateRefactorsAt = (compiled: CompiledDslDocument, sourc
   const readsPoint = (axis: "x" | "y") => sites?.some(site => site.parameterKey === axis &&
     site.expression.geometryProperties.some(property => property.type?.kind === "number" &&
       (property.resolution === "resolved" || property.resolution === "deferred") && property.target &&
-      "property" in property.target && (property.target.property === axis || property.target.property.endsWith("." + axis))));
+      "property" in property.target && (property.target.property === axis || property.target.property?.endsWith("." + axis))));
   return { xy: readsPoint("x") === true && readsPoint("y") === true, absolute };
 };
 
