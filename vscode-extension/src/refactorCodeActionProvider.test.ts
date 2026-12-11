@@ -38,6 +38,7 @@ vi.mock("vscode", () => {
       Refactor: "refactor",
       RefactorExtract: "refactor.extract",
       RefactorInline: "refactor.inline",
+      RefactorMove: "refactor.move",
       RefactorRewrite: "refactor.rewrite",
       QuickFix: "quickfix"
     },
@@ -122,11 +123,12 @@ afterEach(() => {
 });
 
 describe("VS Code Refactor Code Action provider", () => {
-  it("uses the file-backed selector and the three concrete provided child kinds", () => {
+  it("uses the file-backed selector and the four concrete provided child kinds", () => {
     expect(nuiRefactorCodeActionSelector).toEqual({ language: "nui", scheme: "file" });
     expect(nuiRefactorCodeActionKinds).toEqual([
       "refactor.extract",
       "refactor.inline",
+      "refactor.move",
       "refactor.rewrite"
     ]);
   });
@@ -156,7 +158,7 @@ describe("VS Code Refactor Code Action provider", () => {
     expect(owners).toEqual(["actionFor"]);
   });
 
-  it.each(["en", "ja"] as const)("projects all nine Refactor actions consistently in %s", async (locale) => {
+  it.each(["en", "ja"] as const)("projects all ten Refactor actions consistently in %s", async (locale) => {
     const document = documentFor();
     mocks.activeTextEditor = editorFor(document);
     const conversion = { uri: document.uri.toString(), version: 1, caret: 0 };
@@ -171,6 +173,7 @@ describe("VS Code Refactor Code Action provider", () => {
     const expected = [
       ["Extract Module", "Moduleを抽出", "refactor.extract", "nuinuiCAD.extractModule"],
       ["Inline Module Instance", "Module instanceをインライン化", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
+      ["Move to Another Group…", "別グループへ移動…", "refactor.move", "nuinuiCAD.moveElementToGroup"],
       ["Replace Geometry References", "ジオメトリ参照を置換", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
       ["XY Offset…", "XYオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
       ["Angle-Distance Offset…", "角度と距離のオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
@@ -181,10 +184,10 @@ describe("VS Code Refactor Code Action provider", () => {
     ] as const;
 
     for (const trigger of [vscode.CodeActionTriggerKind.Automatic, vscode.CodeActionTriggerKind.Invoke]) {
-      for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "quickfix"]) {
+      for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite", "quickfix"]) {
         const explicit = trigger === vscode.CodeActionTriggerKind.Invoke;
         const includeSpelling = explicit && (only === "refactor" || only === "refactor.rewrite");
-        const rows = expected.filter((_, index) => index < 5 || (index < 7 ? explicit : includeSpelling))
+        const rows = expected.filter((_, index) => index < 6 || (index < 8 ? explicit : includeSpelling))
           .filter(([, , kind]) => !only || kind === only || kind.startsWith(`${only}.`));
         const callsBefore = spelling.mock.calls.length;
         const actions = await actionsFor(provider, document, only, trigger);
@@ -261,6 +264,7 @@ describe("VS Code Refactor Code Action provider", () => {
     expect((await actionsFor(provider, document, "refactor")).map((action) => action.kind)).toEqual([
       "refactor.extract",
       "refactor.inline",
+      "refactor.move",
       "refactor.rewrite",
       "refactor.rewrite",
       "refactor.rewrite",
@@ -271,6 +275,8 @@ describe("VS Code Refactor Code Action provider", () => {
       .toEqual(["nuinuiCAD.extractModule"]);
     expect((await actionsFor(provider, document, "refactor.inline")).map((action) => action.command?.command))
       .toEqual(["nuinuiCAD.inlineModuleInstance"]);
+    expect((await actionsFor(provider, document, "refactor.move")).map((action) => action.command?.command))
+      .toEqual(["nuinuiCAD.moveElementToGroup"]);
     expect((await actionsFor(provider, document, "refactor.rewrite")).map((action) => action.command?.command))
       .toEqual([
         "nuinuiCAD.replaceGeometryReferences",
