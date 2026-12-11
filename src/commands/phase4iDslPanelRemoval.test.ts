@@ -63,6 +63,22 @@ describe("#2210 retired browser-only GUI", () => {
   });
 });
 
+describe("#2206 retired configurable Ribbon", () => {
+  it("rejects both old command IDs without exposing or dispatching them", () => {
+    const uiBefore = useCadUiStore.getState();
+    const documentBefore = useCadDocumentStore.getState();
+    for (const id of ["openCommandRibbonSettings", "closeCommandRibbonSettings"]) {
+      expect(commands).not.toHaveProperty(id);
+      expect(paletteCommandIds).not.toContain(id);
+      expect(shortcutBindings.map(binding => binding.commandId)).not.toContain(id);
+      expect(configurableShortcutBindings.map(binding => binding.commandId)).not.toContain(id);
+      expect(dispatchCommand(id as never)).toBe(false);
+    }
+    expect(useCadUiStore.getState()).toBe(uiBefore);
+    expect(useCadDocumentStore.getState()).toBe(documentBefore);
+  });
+});
+
 describe("retired command enforcement", () => {
   it("removes retired commands from the registry, palette, and shortcut bindings", () => {
     expect(retiredIdsAreNotCommandIds).toBe(true);

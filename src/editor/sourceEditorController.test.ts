@@ -631,6 +631,81 @@ describe("SourceEditorController commit and history boundaries", () => {
     controller.destroy();
   });
 
+  it("#2206 preserves the exact two-point source when applying an external activity patch", () => {
+    const before = "nui 1\npoint A = coordinate(x: 0, y: 0)\npoint B = coordinate(x: 1, y: 1)";
+    const after = "nui 1\npoint A = coordinate(\n  x: 0,\n  y: 0,\n  enabled: false,\n)\npoint B = coordinate(x: 1, y: 1)";
+    useCadDocumentStore.getState().commitText(before, "test");
+    const controller = new SourceEditorController(document.createElement("div"));
+    try {
+      const { elements, commitDocumentChange } = useCadDocumentStore.getState();
+      const changed = elements.map(element => element.name === "A"
+        ? { ...element, activity: "disabled" as const, enabled: false, visible: true } : element);
+      expect(commitDocumentChange({ elements: changed })).toEqual({ status: "applied" });
+      expect(controller.getText()).toBe(after);
+      expect(useCadDocumentStore.getState().sourceText).toBe(after);
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("#2206 rejects the real external activity patch during IME without queuing it", () => {
+    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+    useCadDocumentStore.getState().commitText(source, "test");
+    const parent = document.createElement("div");
+    const controller = new SourceEditorController(parent);
+    try {
+      const content = parent.querySelector(".cm-content");
+      if (!content) throw new Error("missing real CodeMirror content");
+      const before = useCadDocumentStore.getState();
+      const changed = before.elements.map(element => element.name === "A"
+        ? { ...element, activity: "disabled" as const, enabled: false, visible: true } : element);
+      const expectUnchanged = () => {
+        const current = useCadDocumentStore.getState();
+        expect(controller.getText()).toBe(source);
+        expect(current.sourceText).toBe(source);
+        expect(current.sourceRevision).toBe(before.sourceRevision);
+        expect(current.compiledDocumentRevision).toBe(before.compiledDocumentRevision);
+        expect(current.past).toBe(before.past);
+        expect(current.future).toBe(before.future);
+        expect(current.previewElements).toBeNull();
+      };
+      fireEvent.compositionStart(content);
+      expect(before.commitDocumentChange({ elements: changed }))
+        .toEqual({ status: "rejected", reason: "composition" });
+      expectUnchanged();
+      fireEvent.compositionEnd(content);
+      vi.advanceTimersByTime(300);
+      expectUnchanged();
+
+      expect(before.commitDocumentChange({ elements: changed })).toEqual({ status: "applied" });
+      expect(controller.getText()).toBe("nui 1\npoint A = coordinate(\n  x: 0,\n  y: 0,\n  enabled: false,\n)");
+      expect(useCadDocumentStore.getState().sourceRevision).toBeGreaterThan(before.sourceRevision);
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("#2206 unsubscribes the real source buffer from store commits after destroy", () => {
+    const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+    const first = source + "\n// live";
+    const second = source + "\n// after destroy";
+    useCadDocumentStore.getState().commitText(source, "test");
+    const controller = new SourceEditorController(document.createElement("div"));
+    const receive = vi.spyOn(controller as unknown as { receive: (envelope: unknown) => void }, "receive");
+    try {
+      useCadDocumentStore.getState().commitText(first, "test");
+      expect(receive).toHaveBeenCalledTimes(1);
+      expect(controller.getText()).toBe(first);
+    } finally {
+      controller.destroy();
+    }
+    receive.mockClear();
+    useCadDocumentStore.getState().commitText(second, "test");
+    expect(useCadDocumentStore.getState().sourceText).toBe(second);
+    expect(receive).not.toHaveBeenCalled();
+    expect(controller.getText()).toBe(first);
+  });
+
   it("never reaches pre-commit CM history across typing, model patch, and store undo/redo cycles", () => {
     useCadDocumentStore.getState().commitText(twoPointSource(), "test");
     const parent = document.createElement("div");

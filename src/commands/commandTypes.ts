@@ -153,8 +153,6 @@ export type CommandId =
   | "closeCommandPalette"
   | "openShortcutSettings"
   | "closeShortcutSettings"
-  | "openCommandRibbonSettings"
-  | "closeCommandRibbonSettings"
   | "renameSelectedElement"
   | "goToSourceDefinition"
   | "focusCanvas"
