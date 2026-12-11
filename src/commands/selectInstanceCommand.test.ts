@@ -287,7 +287,7 @@ describe("Select Instance command", () => {
 
   it("is registered as a host-neutral command without Palette or VS Code integration", () => {
     expect(commands.selectInstance).toMatchObject({ id: "selectInstance", label: "Select Instance" });
-    expect(commands.selectInstance.palette).toBeUndefined();
+    expect(commands.selectInstance).not.toHaveProperty("palette");
     expect("palette" in selectionCommandDefinitions.selectInstance).toBe(false);
     expect(vscodeCanvasRibbonCommandIds).not.toContain("selectInstance");
   });

@@ -171,6 +171,127 @@ describe("queryDslCompletion", () => {
     expect(stringBindings.some(candidate => candidate.label === "width")).toBe(false);
   });
 
+  it.each(["group G", "if (true)", "for i in range(min: 0, max: 0, step: 1)"])(
+    "#2208 preserves completion over the authored nested Module site in %s",
+    header => {
+      const source = [
+        "nui 1", "const outer: number = 10", "module M(width: number) {",
+        "  const first: number = 1", `  ${header} {`, "    const inside: number = ",
+        "  }", "  const later: number = 2", "}"
+      ].join("\n");
+      const marker = "const inside: number = ";
+      const result = exactQuery(source, marker);
+      expect(result?.candidates.filter(candidate => candidate.kind === "binding")).toEqual([
+        expect.objectContaining({ label: "first", identity: "completion-test:3" }),
+        expect.objectContaining({ label: "later", identity: "completion-test:7" }),
+        expect.objectContaining({ label: "width", identity: "module-parameter:width" })
+      ]);
+      const cursor = source.indexOf(marker) + marker.length;
+      expect(result?.replacementRange).toEqual({ from: cursor, to: cursor });
+    }
+  );
+
+  it("#2208 keeps sibling branches separate at the authored scalar completion site", () => {
+    const source = [
+      "nui 1", "const shared: number = 10",
+      "if (true) {", '  const shared: string = "then"', "  const thenOnly: number = 1",
+      "  const probeThen: number = 1",
+      "} else {", "  const shared: number = 2", "  const elseOnly: number = 3",
+      "  const probeElse: number = 1", "}", "const rootProbe: number = 1"
+    ].join("\n");
+    const bindings = (marker: string) =>
+      exactQuery(source, marker)?.candidates.filter(candidate => candidate.kind === "binding") ?? [];
+    const thenValues = bindings("probeThen: number = ");
+    expect(thenValues.some(candidate => candidate.label === "shared" || candidate.label === "elseOnly")).toBe(false);
+    expect(thenValues).toContainEqual(expect.objectContaining({ label: "thenOnly" }));
+    const elseValues = bindings("probeElse: number = ");
+    expect(elseValues.filter(candidate => candidate.label === "shared")).toEqual([
+      expect.objectContaining({ identity: "binding:completion-test:7" })
+    ]);
+    expect(elseValues).toContainEqual(expect.objectContaining({ label: "elseOnly" }));
+    expect(elseValues.some(candidate => candidate.label === "thenOnly")).toBe(false);
+    expect(bindings("rootProbe: number = ").filter(candidate => candidate.label === "shared")).toEqual([
+      expect.objectContaining({ identity: "binding:completion-test:1" })
+    ]);
+  });
+
+  it("#2208 resolves newly authored completion sites to the deepest current binding", () => {
+    const before = [
+      "nui 1",
+      "const shared: number = 10",
+      "if (true) {",
+      "  const shared: number = 20",
+      "  for i in range(min: 0, max: 1, step: 1) {",
+      "    const shared: number = 30",
+      "    const innerControl: number = shared",
+      "  }",
+      "  const thenControl: number = shared",
+      "} else {",
+      "  const shared: number = 40",
+      "  const elseControl: number = shared",
+      "}",
+      "const rootControl: number = shared"
+    ].join("\n");
+    const innerMarker = "const insertedInner: number = ";
+    const thenMarker = "const insertedThen: number = ";
+    const live = before
+      .replace("    const innerControl", `    ${innerMarker}shared\n    const innerControl`)
+      .replace("  const thenControl", `  ${thenMarker}shared\n  const thenControl`);
+    const previous = compileWithIds(before, 7);
+    const current = compileWithIds(live, 8);
+    expect(previous.diagnostics).toEqual([]);
+    expect(current.diagnostics).toEqual([]);
+    const queryAt = (marker: string, semantic = { sourceRevision: 8, compiled: current }) => {
+      const position = live.indexOf(marker) + marker.length;
+      return queryDslCompletion({
+        source: { normalizedSource: live, sourceRevision: 8 },
+        position,
+        semantic
+      });
+    };
+    const sharedBindings = (result: DslCompletionQueryResult | null) =>
+      (result?.candidates ?? []).filter(candidate => candidate.kind === "binding" && candidate.label === "shared");
+
+    // The assigned statement IDs intentionally differ by lexical owner. An
+    // owner incorrectly inherited from the containing branch will return :3
+    // instead of :5; a root fallback will return :1.
+    for (const [marker, index] of [
+      [innerMarker, 5],
+      [thenMarker, 3],
+      ["const elseControl: number = ", 12],
+      ["const rootControl: number = ", 1]
+    ] as const) {
+      expect(sharedBindings(queryAt(marker)), marker).toEqual([
+        expect.objectContaining({ identity: `binding:completion-test:${index}` })
+      ]);
+    }
+    expect(sharedBindings(queryAt(innerMarker, { sourceRevision: 7, compiled: previous }))).toEqual([]);
+  });
+
+  it("#2208 keeps local numeric endpoint candidates across the old path receiver matrix", () => {
+    const declarations = [
+      "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+      "line Horizontal = segment(start: A, end: B)",
+      "arc Arc = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @clockwise)",
+      "curve Bezier = bezier(start: A, end: B, startAngle: 0, startLength: 5, endAngle: 180, endLength: 5)",
+      "line Offset = offset(sources: [Horizontal], distance: 2, side: @left, closed: false, suppressTrimWarnings: false)",
+      "const TypedPath: path = Bezier", "reverse Horizontal()", "const Horizontal_reversed: line = Horizontal",
+      "const Reversed: path = Horizontal_reversed"
+    ];
+    for (const receiver of ["Horizontal", "Arc", "Bezier", "Offset", "TypedPath", "Reversed"]) {
+      for (const second of [false, true]) {
+        const call = second
+          ? `lineAngle(Axis.start, ${receiver}.start)`
+          : `lineAngle(${receiver}.start, Axis.end)`;
+        const source = [...declarations, "line Axis = segment(start: A, end: B)",
+          `const value: number = ${call}`].join("\n");
+        const reference = `${receiver}.start`;
+        const marker = second ? `lineAngle(Axis.start, ${reference}` : `lineAngle(${reference}`;
+        const result = exactQuery(source, marker, marker.length - "start".length);
+        expect(labels(result), `${receiver}, operand ${second ? 2 : 1}`).toEqual(expect.arrayContaining(["start", "end"]));
+      }
+    }
+  });
   it("#1653 completes numeric members inside authored offset components", () => {
     const head = "nui 1\npoint Origin = coordinate(x: 0, y: 0)\nconst Shift: number = 5\n";
     for (const line of [
@@ -649,6 +770,65 @@ describe("queryDslCompletion", () => {
     expect(list?.replacementRange.from).toBe(listSource.indexOf("[A") + 1);
   });
 
+  it("preserves exact scalar builtin overload details from the authored initializer", () => {
+    const source = "nui 1\nconst value: number = round(1)";
+    const result = exactQuery(source, "round", 0);
+    const candidates = result?.candidates ?? [];
+    expect(candidates.find(candidate => candidate.label === "pi")?.kind).toBe("literal");
+    const expectedDetails = [
+      ["round", "round(number) -> number | round(number, number) -> number"],
+      ["sin", "sin(number) -> number"],
+      ["atan2", "atan2(number, number) -> number"],
+      ["spreadAngle", "spreadAngle(length: number, spread: number) -> number"],
+      ["distance", "distance(point, point) -> number"],
+      ["angle", "angle(point, point) -> number"],
+      ["lineDistance", "lineDistance(point, line) -> number"],
+      ["lineAngle", "lineAngle(endpoint, endpoint) -> number"]
+    ];
+    for (const [label, detail] of expectedDetails) {
+      expect(candidates.find(candidate => candidate.label === label)).toMatchObject({ label, kind: "builtin", detail });
+    }
+  });
+
+  it("keeps Boolean initializer candidates, operand operators and current typed binding filters", () => {
+    const empty = exactQuery("nui 1\nconst flag: boolean = ", "= ");
+    expect(labels(empty)).toEqual(expect.arrayContaining(["true", "false", "!", "isClose"]));
+    const prefix = "nui 1\nconst flagA: boolean = true\nconst numA: number = 1\nconst target: boolean = ";
+    const partial = exactQuery(prefix + "f", "= f");
+    expect(partial?.replacementRange).toEqual({ from: prefix.length, to: prefix.length + 1 });
+    expect(partial?.candidates.find(candidate => candidate.label === "flagA")).toMatchObject({
+      kind: "binding", identity: "binding:completion-test:1"
+    });
+    expect(labels(partial)).not.toContain("numA");
+    expect(labels(exactQuery(prefix + "flagA ", "= flagA "))).toEqual([" and ", " or ", "==", "!="]);
+  });
+
+  it("offers only the innermost proven binding for a new partial initializer", () => {
+    const source = "nui 1\nconst length: number = 1\nif (true) {\nconst length: number = 2\nconst x: number = le\n}";
+    const result = exactQuery(source, "= le");
+    expect(result?.candidates.filter(candidate => candidate.label === "length")).toMatchObject([
+      { kind: "binding", identity: "binding:completion-test:3" }
+    ]);
+  });
+
+  it("separates plain text property completion from the string/number-only template hole", () => {
+    const head = ['nui 1', 'const greeting: string = "hi"', 'const count: number = 1', 'const flag: boolean = true',
+      'const side: choice(left, right) = @left'].join("\n");
+    const plain = head + "\ntext T = label(text: gr, anchor: none, size: 3)";
+    const plainResult = exactQuery(plain, "text: gr");
+    expect(plainResult?.category).toBe("propertyScalarValue");
+    expect(plainResult?.candidates.filter(candidate => candidate.kind === "binding").map(candidate => candidate.label)).toEqual(["greeting"]);
+    const from = plain.indexOf("gr, anchor");
+    expect(plainResult?.replacementRange).toEqual({ from, to: from + 2 });
+
+    const hole = head + '\ntext T = label(text: "${", anchor: none, size: 3)';
+    const holeResult = exactQuery(hole, '"${');
+    expect(holeResult?.category).toBe("templateHole");
+    expect(holeResult?.candidates.filter(candidate => candidate.kind === "binding").map(candidate => candidate.label)).toEqual(["greeting", "count"]);
+    const cursor = hole.indexOf('"${') + 3;
+    expect(holeResult?.replacementRange).toEqual({ from: cursor, to: cursor });
+  });
+
   it("uses source geometry semantics for bare references and member properties without runtime evaluation", () => {
     const source = [
       "nui 1",
@@ -903,6 +1083,132 @@ describe("queryDslCompletion", () => {
     expect(qualified?.category).toBe("moduleQualifiedMember");
     expect(labels(qualified)).toEqual(["Public"]);
     expect(qualified?.replacementRange.from).toBe(qualifiedSource.indexOf("Source::") + "Source::".length);
+  });
+
+  it("keeps the visible callee range and later Module definitions", () => {
+    const source = "nui 1\nmodule First() {\n}\ninstance Use = F\nmodule Forward() {\n}";
+    const result = exactQuery(source, "instance Use = F");
+    expect(result?.category).toBe("moduleCallee");
+    expect(labels(result)).toEqual(["First", "Forward"]);
+    const start = source.indexOf("= F") + 2;
+    expect(result?.replacementRange).toEqual({ from: start, to: start + 1 });
+  });
+
+  it.each(["isClose(1, ", "isClose(round(1, 2), "])(
+    "keeps the numeric builtin operand context within a Boolean Module argument (%s)",
+    prefix => {
+      const source = `nui 1\nmodule M(enabled: boolean) {\n}\ninstance X = M(enabled: ${prefix}))`;
+      const result = exactQuery(source, prefix);
+      expect(labels(result)).toEqual(expect.arrayContaining(["abs", "round", "roundTo"]));
+      expect(labels(result)).not.toContain("isClose");
+      expect(result?.candidates.find(candidate => candidate.label === "round")?.detail)
+        .toBe("round(number) -> number | round(number, number) -> number");
+    }
+  );
+
+  it("keeps builtin details and optional scalar references in Module argument/declaration contexts", () => {
+    const call = "nui 1\nmodule M(value: number) {\n}\ninstance I = M(value: round(1))";
+    const candidates = exactQuery(call, "round", 0)?.candidates ?? [];
+    expect(candidates.find(candidate => candidate.label === "round")).toMatchObject({
+      kind: "builtin", detail: "round(number) -> number | round(number, number) -> number"
+    });
+    expect(candidates.find(candidate => candidate.label === "sin")).toMatchObject({
+      kind: "builtin", detail: "sin(number) -> number"
+    });
+    expect(candidates.find(candidate => candidate.label === "roundTo")?.kind).toBe("builtin");
+
+    const optional = "nui 1\nmodule M(value: number?) {\n  const result: number? = value ?? 0\n}\ninstance Use = M()";
+    expect(labels(exactQuery(optional, "value ??", 0))).toContain("value");
+    const bool = "nui 1\nmodule M(value: number?) {\n  const x: boolean = has\n}\ninstance I = M()";
+    const boolLabels = labels(exactQuery(bool, "= has"));
+    expect(boolLabels).toEqual(expect.arrayContaining(["true", "false"]));
+    expect(boolLabels).not.toContain("hasValue");
+  });
+
+  it("forwards local Module geometry only to compatible directional interfaces", () => {
+    const source = [
+      "nui 1",
+      "module PathConsumer(input: path) {",
+      "}",
+      "module LineConsumer(input: line) {",
+      "}",
+      "module Container(lineParam: line, pathParam: path) {",
+      "  instance PathArg = PathConsumer(input: )",
+      "  instance LineArg = LineConsumer(input: )",
+      "}"
+    ].join("\n");
+    expect(labels(exactQuery(source, "PathArg = PathConsumer(input: "))).toEqual(["lineParam", "pathParam"]);
+    expect(labels(exactQuery(source, "LineArg = LineConsumer(input: "))).toEqual(["lineParam"]);
+  });
+
+  it.each([false, true])("filters qualified public scalar exports for receiving arguments (nested=%s)", nested => {
+    const definitions = [
+      "nui 1",
+      "module Producer() {",
+      "  export const value: number = 1",
+      '  export const label: string = ""',
+      "  const privateValue: number = 2",
+      "  export point P = coordinate(x: 0, y: 0)",
+      "}",
+      "module Consumer(input: number) {",
+      "}"
+    ];
+    const calls = ["instance A = Producer()", "instance B = Consumer(input: A::)"];
+    const source = definitions.concat(nested ? ["module Parent() {", ...calls.map(call => `  ${call}`), "}"] : calls).join("\n");
+    expect(labels(exactQuery(source, "A::"))).toEqual(["value"]);
+    const complete = source.replace("A::", "A::value");
+    expect(labels(exactQuery(complete, "A::"))).toEqual(["value"]);
+  });
+
+  it("replaces only the continued Module argument label and excludes consumed labels", () => {
+    const source = "nui 1\nmodule M(width: number, optional: number = 0) {\n}\ninstance I = M(\n  width: 1\n)";
+    const result = exactQuery(source, "width: 1", "width".length);
+    const from = source.indexOf("width: 1");
+    expect(result?.replacementRange).toEqual({ from, to: from + "width".length });
+    expect(labels(result)).toEqual(["optional"]);
+  });
+
+  it("selects the lexical instance when the same spelling is used in sibling scopes", () => {
+    const source = [
+      "nui 1", "module M1() {", "  export const first: number = 1", "}",
+      "module M2() {", "  export const second: number = 2", "}",
+      "group A {", "  instance foo = M1()", "  const resultA: number = foo::first", "}",
+      "group B {", "  instance foo = M2()", "  const resultB: number = foo::second", "}"
+    ].join("\n");
+    expect(labels(exactQuery(source, "foo::first", "foo::".length))).toEqual(["first"]);
+    expect(labels(exactQuery(source, "foo::second", "foo::".length))).toEqual(["second"]);
+  });
+
+  it("selects typed Module body parameters without leaking peer scalar types", () => {
+    const source = [
+      "nui 1",
+      "module M(flag: boolean, label: string, side: choice(left, right)) {",
+      "  const flagCopy: boolean = flag",
+      "  const labelCopy: string = label",
+      "  const sideCopy: choice(left, right) = side",
+      "}"
+    ].join("\n");
+    for (const [reference, excluded] of [
+      ["flag", ["label", "side"]],
+      ["label", ["flag", "side"]],
+      ["side", ["label", "flag"]]
+    ] as const) {
+      const candidates = labels(exactQuery(source, `= ${reference}`, "= ".length));
+      expect(candidates).toContain(reference);
+      for (const name of excluded) expect(candidates).not.toContain(name);
+    }
+  });
+
+  it("keeps point endpoints distinct from whole geometry in a Module point slot", () => {
+    const source = [
+      "nui 1", "point P = coordinate(x: 0, y: 0)", "line L = segment(start: P, end: P)",
+      "curve C = bezier(start: P, end: P)",
+      "arc A = arc(center: P, radius: 5, start: 0, end: 90, direction: @clockwise)",
+      "module M(anchor: point) {", "}", "instance I = M(anchor: )"
+    ].join("\n");
+    expect(labels(exactQuery(source, "instance I = M(anchor: "))).toEqual([
+      "P", "L.start", "L.end", "C.start", "C.end", "A.start", "A.end"
+    ]);
   });
 
   it("completes visible nominal record types, values, constructors, and fields", () => {
