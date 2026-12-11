@@ -285,7 +285,7 @@
         },
         {
           "command": "nuinuiCAD.moveElementToGroup",
-          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui && !editorReadonly"
+          "when": "editorLangId == nui && resourceScheme == file && resourceExtname == .nui"
         },
         {
           "command": "nuinuiCAD.extractModule",
