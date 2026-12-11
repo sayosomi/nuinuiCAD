@@ -30,10 +30,9 @@ import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import type { DslSpan, DslModuleParameterType } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 import {
-  isNumericComputedGeometryProperty,
-  NUMERIC_COMPUTED_GEOMETRY_PROPERTIES
+  isNumericComputedGeometryProperty
 } from "../geometry/numericExpressions";
-import { sourceNumericGeometryPropertySelectors } from "../geometry/numericGeometryProperties";
+import { sourceNumericGeometryPropertyFromSelectors } from "../geometry/numericGeometryProperties";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
@@ -402,9 +401,6 @@ const targetFromExpectation = (
 const scalarTokenSpan = (token: ScalarExpressionToken): DslSpan =>
   token.kind === "literal" ? token.literal.span : token.span;
 
-const authoredNumericPropertyKeys = new Set(NUMERIC_COMPUTED_GEOMETRY_PROPERTIES.map(property =>
-  sourceNumericGeometryPropertySelectors(property).join("#")));
-
 const numericOperandTarget = (
   source: string,
   logicalPosition: number,
@@ -443,12 +439,7 @@ const numericOperandTarget = (
         ? [part.name]
         : part.kind === "index" && /^[1-9]\d*$/.test(part.expression) ? [Number(part.expression)] : []);
       if (!names.length || names.length !== selectors.length) return unsupported();
-      const indexedProperty = names[0] === "intermediatePoints" && typeof names[1] === "number" &&
-        typeof names[2] === "string" && names.length === 3
-        ? `intermediatePoints[${names[1]}].${names[2]}`
-        : null;
-      if (!(indexedProperty ? isNumericComputedGeometryProperty(indexedProperty)
-        : authoredNumericPropertyKeys.has(names.join("#")))) return unsupported();
+      if (sourceNumericGeometryPropertyFromSelectors(names) === null) return unsupported();
       return {
         expectation: names.length === 1 && (names[0] === "x" || names[0] === "y")
           ? { ...expectation, expectedGeometryInterface: "point" } : expectation,

@@ -391,3 +391,34 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
     });
   });
 });
+
+it.each([
+  ["point Probe = offset(from: Old#center, dx: 1, dy: 0)", "#center"],
+  ["point Probe = offset(from: Old#end, dx: 1, dy: 0)", "#end"],
+  ["point Probe = coordinate(x: Old#end#x + 1, y: 0)", "#end#x"]
+] as const)("#2320 retargets the exact ordinary owner without rewriting %s", (statement, selector) => {
+  const source = [
+    "nui 1",
+    "arc Old = arc(center: (7, 8), radius: 4, start: 0, end: 90, direction: @counterclockwise)",
+    "arc New = arc(center: (20, 8), radius: 5, start: 0, end: 90, direction: @counterclockwise)",
+    "line Other = segment(start: (0, 0), end: (5, 0))",
+    statement
+  ].join("\n");
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, true);
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-retarget:${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const snapshot = snapshotFor(source, REVISION, compiled);
+  const from = source.indexOf(`Old${selector}`);
+  expect(canRetargetGeometryReferenceAtSource(snapshot, from + 1)).toBe(true);
+  const target = queryDslGeometryReferenceRetargetTarget(snapshot, from + 1);
+  if (!target) throw new Error("Expected a checked authored retarget site");
+  if (selector === "#center") expect(target.candidates.some(candidate => candidate.name === "Other")).toBe(false);
+  const candidate = candidateNamed(target, "New");
+  const edited = planDslGeometryReferenceRetargetEditsResult(snapshot, from + 1, candidate.identity);
+  expect(edited.status).toBe("ok");
+  if (edited.status !== "ok") throw new Error("Expected authored candidate readback");
+  expect(edited.plan.edits).toEqual([{ from, to: from + 3, expectedText: "Old", newText: "New" }]);
+  expect(edited.plan.proposedSource).toBe(source.replace(`Old${selector}`, `New${selector}`));
+  expect(canRetargetGeometryReferenceAtSource(snapshotFor(source, REVISION + 1, compiled), from + 1)).toBe(false);
+});

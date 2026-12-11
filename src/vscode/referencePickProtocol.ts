@@ -14,7 +14,7 @@ import type { ModuleGeometryInterfaceType } from "@nuinuicad/nui-language";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   isNumericComputedGeometryProperty,
-  NUMERIC_COMPUTED_GEOMETRY_PROPERTIES,
+  sourceNumericGeometryPropertyFromSelectors,
   sourceNumericGeometryPropertySelectors,
   type NumericComputedGeometryProperty
 } from "../geometry/numericExpressions";
@@ -419,13 +419,7 @@ export const referencePickNumericPropertyDraftFor = (
     const parts = split.selectors.flatMap<string | number>(part => part.kind === "geometry" && !part.optional
       ? [part.name] : part.kind === "index" && /^[1-9]\d*$/.test(part.expression) ? [Number(part.expression)] : []);
     if (parts.length !== split.selectors.length) return null;
-    const candidates: readonly string[] = parts[0] === "intermediatePoints" && parts.length === 3
-      ? [`intermediatePoints[${parts[1]}].${parts[2]}`] : NUMERIC_COMPUTED_GEOMETRY_PROPERTIES;
-    const property = candidates.find((candidate): candidate is NumericComputedGeometryProperty => {
-      if (!isNumericComputedGeometryProperty(candidate)) return false;
-      const selectors = sourceNumericGeometryPropertySelectors(candidate);
-      return selectors.length === parts.length && selectors.every((part, index) => part === parts[index]);
-    });
+    const property = sourceNumericGeometryPropertyFromSelectors(parts);
     return property ? { reference: split.body, property } : null;
   }
   const parsed = parseDslSourceReference(proof.oldText);

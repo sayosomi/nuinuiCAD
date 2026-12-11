@@ -13,6 +13,7 @@ import {
 import { queryDslReferences } from "./dslReferencesQuery";
 import {
   formatDslReferencePath,
+  parseDslAuthoredGeometryOperandReference,
   parseDslSourceReferenceAt,
   readDslReferencePathSegments,
   type DslReferencePath
@@ -33,7 +34,8 @@ import {
 import {
   numericGeometryPropertySupportedByStaticTarget,
   numericGeometryStaticTargetForConstruction,
-  numericGeometryStaticTargetForModuleInterface
+  numericGeometryStaticTargetForModuleInterface,
+  sourceNumericGeometryPropertyFromSelectors
 } from "../geometry/numericGeometryProperties";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -547,8 +549,27 @@ const parseOccurrence = (
     end = commas[nextComma] ?? end;
   }
   while (start < end && /\s/.test(text[start]!)) start += 1;
-  const parsed = parseDslSourceReferenceAt(text, start, end);
+  const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const parsed = parseDslSourceReferenceAt(text, start, end, { rolePostfix: authoredRoles });
   if (parsed.kind !== "valid") return null;
+  let property = parsed.reference.property;
+  if (authoredRoles && parsed.reference.postfix?.length) {
+    const postfix = parsed.reference.postfix;
+    // This remains an ordinary lexical-owner replacement. A public member
+    // is not equivalent to its receiver and must use its own semantic route.
+    if (postfix[0]?.kind === "member") return null;
+    if (pickTarget.role === "numericPropertyBase") {
+      const selectors = postfix[0]?.kind === "index" ? postfix.slice(1) : postfix;
+      const parts = selectors.flatMap<string | number>(part => part.kind === "geometry" && !part.optional
+        ? [part.name] : part.kind === "index" && /^[1-9]\d*$/.test(part.expression) ? [Number(part.expression)] : []);
+      if (parts.length !== selectors.length) return null;
+      property = sourceNumericGeometryPropertyFromSelectors(parts);
+      if (property === null) return null;
+    } else if (postfix.some(part => part.kind !== "index")) {
+      property = parseDslAuthoredGeometryOperandReference(text.slice(start, parsed.end))?.property ?? null;
+      if (property === null) return null;
+    }
+  }
   const ranges = readDslReferencePathSegments(
     source.normalizedSource,
     parsed.reference.pathRange.start,
@@ -565,7 +586,7 @@ const parseOccurrence = (
     statementIndex,
     expectedGeometryInterface: pickTarget.expectedGeometryInterface,
     role: pickTarget.role,
-    property: parsed.reference.property,
+    property,
   };
 };
 
@@ -797,10 +818,12 @@ const proposedSourceIsVerified = (
   const statementMap = exact.compiled.statementMap;
   if (!statementMap) return false;
   let after: CompiledDslDocument;
+  const authoredRoles = (exact.compiled.moduleSemanticAnalysis ?? exact.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   try {
-    const parsed = parseDslSnapshot({ normalizedSource: proposedSource, sourceRevision: exact.source.sourceRevision });
+    const parsed = parseDslSnapshot({ normalizedSource: proposedSource, sourceRevision: exact.source.sourceRevision }, authoredRoles);
     after = compileDslDocument(proposedSource, {
       preparsed: parsed,
+      stagedRootScalarReferenceRoles: authoredRoles,
       sourceRevision: exact.source.sourceRevision,
       assignedElementIds: statementMap.elementIdByStatementIndex,
       assignedStatementIds: statementMap.statementIdByStatementIndex
@@ -849,7 +872,7 @@ const proposedSourceIsVerified = (
   for (const edit of edits) {
     const afterRange = mappedRangeAfterEdits(edit, edits);
     if (!afterRange || proposedSource.slice(afterRange.from, afterRange.to) !== edit.newText) return false;
-    const parsedReference = parseDslSourceReferenceAt(proposedSource, afterRange.from);
+    const parsedReference = parseDslSourceReferenceAt(proposedSource, afterRange.from, proposedSource.length, { rolePostfix: authoredRoles });
     if (parsedReference.kind !== "valid" ||
         parsedReference.reference.pathRange.start !== afterRange.from ||
         parsedReference.reference.pathRange.end !== afterRange.to) return false;

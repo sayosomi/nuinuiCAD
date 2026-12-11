@@ -252,6 +252,21 @@ export const sourceNumericGeometryPropertySelectors = (
   return property.split(".");
 };
 
+const numericPropertyByAuthoredSelectors = new Map(NUMERIC_COMPUTED_GEOMETRY_PROPERTIES.map(property =>
+  [JSON.stringify(sourceNumericGeometryPropertySelectors(property)), property] as const));
+
+/** Projects syntax-only selectors to a known property key. Consumers must
+ * still check receiver family and authority before accepting the reference. */
+export const sourceNumericGeometryPropertyFromSelectors = (
+  selectors: readonly NumericGeometrySourceSelector[]
+): NumericComputedGeometryProperty | null => {
+  const dynamic = selectors.length === 3 && selectors[0] === "intermediatePoints" &&
+    typeof selectors[1] === "number" && typeof selectors[2] === "string"
+    ? `intermediatePoints[${selectors[1]}].${selectors[2]}` : null;
+  if (dynamic !== null) return isNumericComputedGeometryProperty(dynamic) ? dynamic : null;
+  return numericPropertyByAuthoredSelectors.get(JSON.stringify(selectors)) ?? null;
+};
+
 /** Call after resolving an actual geometry receiver and checking the authored
  * marker/lift roles. Match against its existing public computed catalog,
  * never against untyped names or legacy source spellings. */
