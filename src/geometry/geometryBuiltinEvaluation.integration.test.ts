@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import lineAngleExample from "../../examples/line-angle.nui?raw";
+
 import { compileCanonicalText, regenerateCanonicalFromModel, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { emptyDocument } from "@nuinuicad/nui-language";
 import type { EvaluationResult } from "../types/geometry";
@@ -104,5 +106,16 @@ describe("geometry measurement builtins through the production TS scalar path", 
 
     expect(result.errors).toEqual([]);
     expect(pointCoordinates(compiled, result, "Result")).toEqual({ x: 5, y: 0 });
+  });
+});
+
+it("#2320 evaluates the migrated line-angle sample through canonical Source", () => {
+  const compiled = compile(lineAngleExample, true);
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "measured_angle");
+  expect(binding).toBeDefined();
+  const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
+  expect(result.errors).toEqual([]);
+  expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({
+    status: "ok", value: { kind: "number", value: 45 }
   });
 });

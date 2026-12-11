@@ -20,12 +20,13 @@ import { DEFAULT_CANVAS_VIEWPORT, initialCadUiState, useCadUiStore } from "../st
 import { hitTestCanvasGeometry } from "../components/DrawingCanvasHitTest";
 import { useCanvasOverlayData } from "../components/useCanvasOverlayData";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
 
-const compileSource = (source: string) => {
-  const parsed = parseDsl(source);
+const compileSource = (source: string, stagedRootScalarReferenceRoles?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, stagedRootScalarReferenceRoles);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `fixture:${index}`] as const))
   });
 };
@@ -35,7 +36,7 @@ const fixtureSource = (name: string) => name === "nui1-convex-notch.nui"
   : seamAllowanceCopySource;
 
 const compileFixture = (name: string) => {
-  return compileSource(fixtureSource(name));
+  return compileSource(fixtureSource(name), true);
 };
 
 const evaluateFixture = (compiled: ReturnType<typeof compileFixture>) => {
@@ -128,7 +129,11 @@ describe("Module v1 manual fixtures", () => {
       expect.objectContaining({ sourceReference: { base: "写し::後で縫う" } })
     ]));
 
-    useCadDocumentStore.setState(initialCadDocumentState());
+    const seedText = "nui 1\npoint Seed = coordinate(x: 0, y: 0)";
+    const seed = compileSource(seedText, true);
+    if (!isLastGoodDslDocument(seed)) throw new Error("Expected an authored store seed");
+    useCadDocumentStore.setState({ ...initialCadDocumentState(), sourceText: seedText, docText: seedText,
+      doc: seed, currentCompiled: seed, elements: seed.document.elements });
     useCadUiStore.setState(initialCadUiState());
     useCadDocumentStore.getState().commitText(seamAllowanceCopySource, "test");
     useCadUiStore.setState({

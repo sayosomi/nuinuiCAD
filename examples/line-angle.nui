@@ -20,8 +20,8 @@ line Sloped = segment(
 )
 
 const measured_angle: number = lineAngle(
-  Horizontal.end,
-  Sloped.start,
+  Horizontal#end,
+  Sloped#start,
 )
 
 text = label(
