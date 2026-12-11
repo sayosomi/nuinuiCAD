@@ -66,7 +66,7 @@ import {
   type ModuleDocumentation
 } from "./moduleDocumentation";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
-import { isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
+import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import {
@@ -89,7 +89,8 @@ import {
   sourceNumericGeometryPropertySelectors,
   type NumericComputedGeometryProperty,
   numericGeometryStaticTargetForConstruction,
-  numericGeometryStaticTargetForElementInDocument
+  numericGeometryStaticTargetForElementInDocument,
+  numericGeometryStaticTargetForModuleInterface
 } from "../geometry/numericGeometryProperties";
 import { isPointElement } from "../model/pointAnchors";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -876,6 +877,46 @@ const sourceGeometryPropertyCandidates = (
       label: definition.key,
       identity: `${declaration.statementId}:${definition.key}`
     }));
+};
+
+/** Indexed numeric properties need a proven collection or a lexical
+ * statement-for template. A plain drawable is not an indexable receiver. */
+const sourceIndexedGeometryPropertyCandidates = (
+  compiled: CompiledDslDocument, statementIndex: number, elementToken: string, ordinal: string,
+  selectors: readonly (string | number)[]
+): DslCompletionCandidate[] => {
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!namespace || moduleOwnerIndexOf(compiled.statements, statementIndex) !== null ||
+      !/^\d+$/.test(ordinal) || !Number.isSafeInteger(Number(ordinal))) return [];
+  const path = parseDslReferenceToken(elementToken);
+  const lookup = resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true });
+  const generated = lookup.kind === "undefined" && !path.absolute && path.segments.length === 1
+    ? indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, statementIndex, path.segments[0]!, null).declarations
+    : [];
+  const declaration = lookup.kind === "resolved" ? lookup.declaration : generated.length === 1 ? generated[0] : null;
+  if (!declaration || declaration.statementIndex >= statementIndex ||
+      moduleOwnerIndexOf(compiled.statements, declaration.statementIndex) !== null) return [];
+  if (declaration.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration") {
+    const valueType = declaration.statement.valueType;
+    const analysis = namespace.geometryArraySemanticAnalysis;
+    if (!analysis || !isDslArrayValueType(valueType) || !isDslGeometryValueType(valueType.elementType)) return [];
+    const collection = collectionValueSemanticForStatement(analysis, declaration.statementIndex);
+    if (!collection?.value) return [];
+    const length = collectionLengthForValueId(analysis, collection.statementId);
+    if (length !== null && Number(ordinal) >= length) return [];
+    const target = numericGeometryStaticTargetForModuleInterface(valueType.elementType.kind);
+    return numericGeometryPropertiesForStaticTarget(target).flatMap(property =>
+      authoredGeometryPropertyCandidate(property, `${collection.statementId}:occurrence:${ordinal}:${property}`, selectors));
+  }
+  if (declaration.kind !== "geometry" || declaration.statement.kind !== "element" ||
+      declaration.statement.construction === "mirrorCopy" ||
+      !isMaterializedForGroupTemplate(compiled.statements, declaration.statementIndex)) return [];
+  const element = compiled.sourceElementsByStatementIndex.get(declaration.statementIndex);
+  const target = element
+    ? numericGeometryStaticTargetForElementInDocument(element, [...compiled.sourceElementsByStatementIndex.values()])
+    : numericGeometryStaticTargetForConstruction(declaration.statement.category, declaration.statement.construction);
+  return numericGeometryPropertiesForStaticTarget(target).flatMap(property =>
+    authoredGeometryPropertyCandidate(property, `${declaration.statementId}:occurrence:${ordinal}:${property}`, selectors));
 };
 
 const sourceGeometryEndpointCandidates = (
@@ -1689,7 +1730,13 @@ const queryCandidates = (
       const candidates = !context.authoredGeometryMember && (selectors.length === 0 || hasInputNamespace)
         ? sourceNumericConstructionInputCandidates(compiled, statementIndex, context, hasInputNamespace ? `input.${prefix}` : prefix)
         : null;
-      if (hasInputNamespace || context.occurrenceIndex !== undefined) return candidates ?? [];
+      if (hasInputNamespace) return candidates ?? [];
+      if (context.occurrenceIndex !== undefined) {
+        const properties = context.expectedScalarType?.kind === "number" && !context.authoredGeometryMember
+          ? sourceIndexedGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.occurrenceIndex, selectors)
+          : [];
+        return [...properties, ...(candidates ?? [])];
+      }
       return [...sourceGeometryPropertyCandidates(compiled, statementIndex, context.elementToken, context.expectedScalarType,
         selectors, context.authoredGeometryMember), ...(candidates ?? [])];
     }

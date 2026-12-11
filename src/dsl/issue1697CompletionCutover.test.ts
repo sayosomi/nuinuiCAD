@@ -201,15 +201,15 @@ describe("Issue #1697 shared completion syntax cutover", () => {
 
   it("keeps geometry property replacement member-only across qualified and occurrence paths", () => {
     const paths = [
-      { text: "AB.le", element: "AB", occurrence: undefined },
-      { text: "front::AB.le", element: "front::AB", occurrence: undefined },
-      { text: "::front::AB.le", element: "::front::AB", occurrence: undefined },
-      { text: "Mark[1].le", element: "Mark", occurrence: "1" },
-      { text: "AB.start", element: "AB", occurrence: undefined }
+      { text: "AB#le", element: "AB", occurrence: undefined },
+      { text: "front::AB#le", element: "front::AB", occurrence: undefined },
+      { text: "::front::AB#le", element: "::front::AB", occurrence: undefined },
+      { text: "Mark[1]#le", element: "Mark", occurrence: "1" },
+      { text: "AB#start", element: "AB", occurrence: undefined }
     ];
     for (const entry of paths) {
-      const match = expressionReferenceTokenEndingAt(entry.text, entry.text.length);
-      const memberStart = entry.text.lastIndexOf(".") + 1;
+      const match = expressionReferenceTokenEndingAt(entry.text, entry.text.length, { authoredGeometry: true });
+      const memberStart = entry.text.lastIndexOf("#") + 1;
       expect(match).toMatchObject({
         kind: "elementProperty",
         tokenStart: 0,
@@ -221,25 +221,25 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       });
       expect(entry.text.slice(match!.from, match!.to)).toBe(entry.text.slice(memberStart));
     }
-    expect(expressionReferenceTokenEndingAt("1.23", 4)).toBeNull();
-    expect(expressionReferenceTokenEndingAt("@AB.le", 6)).toBeNull();
-    expect(expressionReferenceTokenEndingAt("@width", 6)).toBeNull();
-    const invalidQuotedPath = "\"unfinished path::AB.le";
-    expect(expressionReferenceTokenEndingAt(invalidQuotedPath, invalidQuotedPath.length)).toBeNull();
+    expect(expressionReferenceTokenEndingAt("1.23", 4, { authoredGeometry: true })).toBeNull();
+    expect(expressionReferenceTokenEndingAt("@AB#le", 6, { authoredGeometry: true })).toBeNull();
+    expect(expressionReferenceTokenEndingAt("@width", 6, { authoredGeometry: true })).toBeNull();
+    const invalidQuotedPath = "\"unfinished path::AB#le";
+    expect(expressionReferenceTokenEndingAt(invalidQuotedPath, invalidQuotedPath.length, { authoredGeometry: true })).toBeNull();
 
     const source = [
       "nui 1",
       "line AB = segment(start: (0, 0), end: (30, 0))",
-      "const measured: number = AB.le"
+      "const measured: number = AB#le"
     ].join("\n");
     const cursor = source.length;
-    const result = queryAt(source, cursor);
+    const result = queryAuthored(source, cursor);
     const length = candidate(result, "property", "length");
     expect(result?.replacementRange).toEqual({ from: cursor - 2, to: cursor });
     expect(length?.identity).toBeTruthy();
     const completed = insert(source, result!, length!);
-    expect(completed).toBe(source.replace("AB.le", "AB.length"));
-    expect(compileWithIds(completed).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(completed).toBe(source.replace("AB#le", "AB#length"));
+    expect(compileAuthored(completed).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
   it("queries numeric geometry properties through relative, absolute, and occurrence references", () => {
@@ -248,24 +248,55 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "group front {",
       "  line AB = segment(start: (0, 0), end: (30, 0))",
       "}",
-      "const relativeLength: number = front::AB.length",
-      "const absoluteLength: number = ::front::AB.length",
+      "const relativeLength: number = front::AB#length",
+      "const absoluteLength: number = ::front::AB#length",
       "for i in range(min: 0, max: 2, step: 1) {",
       "  line Mark = segment(start: (0, 0), end: (10, 0))",
-      "  const occurrenceLength: number = Mark[1].length",
+      "  const occurrenceLength: number = Mark[1]#length",
       "}"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileAuthored(source);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
-    for (const reference of ["front::AB.length", "::front::AB.length", "Mark[1].length"]) {
+    for (const reference of ["front::AB#length", "::front::AB#length", "Mark[1]#length"]) {
       const cursor = source.indexOf(reference) + reference.length;
-      const result = queryAt(source, cursor, compiled);
+      const result = queryAuthored(source, cursor, compiled);
       const length = candidate(result, "property", "length");
       expect(length?.identity).toBeTruthy();
       expect(dslCompletionInsertionTextFor(length!, result!.category, result!.replacementRange, source)).toBe("length");
       expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("length");
     }
+  });
+
+  it("offers indexed geometry properties only for the current lexical collection or occurrence", () => {
+    const fixture = `nui 1
+line A = segment(start: (0, 0), end: (10, 0))
+const Paths: line[] = [A]
+for i in range(min: 0, max: 2, step: 1) {
+  line Mark = segment(start: (i, 0), end: (10, 0))
+  const fromMark: number = Mark[1]#le
+}
+const fromPaths: number = Paths[0]#le`;
+    const offers = (source: string, token: string) => {
+      const at = source.indexOf(token) + token.length;
+      const result = queryAuthored(source, at);
+      return { result, length: candidate(result, "property", "length") };
+    };
+    for (const token of ["Mark[1]#le", "Paths[0]#le"]) {
+      const { result, length } = offers(fixture, token);
+      const start = fixture.indexOf(token) + token.length - 2;
+      expect(result?.replacementRange).toEqual({ from: start, to: start + 2 });
+      expect(length?.identity).toContain(":occurrence:");
+      expect(insert(fixture, result!, length!)).toBe(fixture.replace(token, token + "ngth"));
+    }
+    for (const token of ["Paths[1]#le", "Paths[-1]#le", "Paths[true]#le", "A[0]#le"]) {
+      expect(offers(fixture.replace("Paths[0]#le", token), token).length).toBeUndefined();
+    }
+    const shadowed = fixture + "\nline Mark = segment(start: (0, 0), end: (1, 0))\nconst outside: number = Mark[0]#le";
+    expect(offers(shadowed, "Mark[0]#le").length).toBeUndefined();
+    const stale = compileAuthored(fixture);
+    const dirty = fixture.replace("Paths[0]#le", "A[0]#le");
+    expect(candidate(queryAuthored(dirty, dirty.length, stale), "property", "length")).toBeUndefined();
   });
 
   it("uses bare canonical spellings for construction, list, layer, target, and Module candidates", () => {

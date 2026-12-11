@@ -9,7 +9,7 @@ import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
 import { buildConditionalMutationOwners, conditionalOwnerIdByElementId } from "../scalars/conditionalMutationControl";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "../scalars/forGroupMutationControl";
 import { compileDslDocument, parseScalarExpression, typecheckScalarExpression } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
   moduleCarryBindingIdFor,
   moduleRecordScalarBindingIdFor,
@@ -31,10 +31,11 @@ const isGeometryInputTargetList = (
   target: GeometryInputTarget | readonly GeometryInputTarget[]
 ): target is readonly GeometryInputTarget[] => Array.isArray(target);
 
-const compileWithIds = (source: string, prefix = "task6") => {
-  const parsed = parseDsl(source);
+const compileWithIds = (source: string, prefix = "task6", authored?: true) => {
+  const parsed = authored ? parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored) : parseDsl(source);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `${prefix}:${index}`] as const))
   });
 };
@@ -273,9 +274,9 @@ describe("module scalar runtime integration", () => {
       "point B = coordinate(x: 100, y: 0)",
       "for i in range(min: 0, max: 1, step: 1) {",
       "  line Mark = segment(start: A, end: B)",
-      "  line Out = offset(sources: [Mark[i]], distance: Mark[i].length, side: @left, closed: false, suppressTrimWarnings: false)",
+      "  line Out = offset(sources: [Mark[i]], distance: Mark[i]#length, side: @left, closed: false, suppressTrimWarnings: false)",
       "}"
-    ].join("\n"), "for-group-occurrence-index");
+    ].join("\n"), "for-group-occurrence-index", true);
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
     expect(evaluated.errors).toEqual([]);
@@ -294,11 +295,11 @@ describe("module scalar runtime integration", () => {
       "  point B = coordinate(x: 100, y: 0)",
       "  for i in range(min: 0, max: 1, step: 1) {",
       "    line Mark = segment(start: A, end: B)",
-      "    line Out = offset(sources: [Mark[i]], distance: Mark[i].length, side: @left, closed: false, suppressTrimWarnings: false)",
+      "    line Out = offset(sources: [Mark[i]], distance: Mark[i]#length, side: @left, closed: false, suppressTrimWarnings: false)",
       "  }",
       "}",
       "instance One = M()"
-    ].join("\n"), "module-for-group-occurrence-index");
+    ].join("\n"), "module-for-group-occurrence-index", true);
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
     expect(evaluated.errors).toEqual([]);
@@ -499,8 +500,8 @@ describe("module scalar runtime integration", () => {
       "line B = segment(start: (50, 0), end: (50, 30))",
       "const paths: path[] = [A, B]",
       `const index: number = ${index}`,
-      "const selectedLength: number = paths[index].length"
-    ].join("\n"), `issue-1817-invalid-index-${index.replaceAll(" ", "")}`);
+      "const selectedLength: number = paths[index]#length"
+    ].join("\n"), `issue-1817-invalid-index-${index.replaceAll(" ", "")}`, true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
