@@ -17,7 +17,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -157,7 +157,7 @@ type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedD
 
 // The root catalog still owns dependencies and lazy branch handling. Give
 // it the source reference only after Module semantics proved this exact slot.
-const projectAuthoredScalarMembers = (
+const projectAuthoredInitializerAccesses = (
   ast: ScalarExpressionAst,
   members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined,
   ordinaryMembers: ReadonlyMap<number, DslSpan> | undefined
@@ -165,6 +165,8 @@ const projectAuthoredScalarMembers = (
   const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
+        const collectionIndex = projectAuthoredCollectionIndex(node);
+        if (collectionIndex) return visit(collectionIndex);
         const reference = members?.get(node.span.start);
         if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
         if (ordinaryMembers?.get(node.span.start)?.end === node.span.end) {
@@ -1079,8 +1081,8 @@ export const analyzeTypedDeclarations = ({
       }
       const members = !additional ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
-      if (members?.size || ordinary?.size) {
-        const ast = projectAuthoredScalarMembers(parsed.value.ast, members, ordinary);
+      if ((!additional && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
+        const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary);
         parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
       } else parsedByBindingId.set(binding.id, parsed.value);
     }

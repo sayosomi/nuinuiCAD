@@ -126,6 +126,16 @@ export const projectAuthoredConstructionInput = (
   };
 };
 
+/** Syntactic projection only: collection ownership and index typing stay
+ * with the existing collection semantic resolver. */
+export const projectAuthoredCollectionIndex = (node: ScalarReferenceAccessNode): ScalarCollectionIndexNode | null => {
+  const [postfix] = node.postfix;
+  if (node.postfix.length !== 1 || postfix?.kind !== "index" ||
+      node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  return { kind: "collectionIndex", span: node.span, name: node.receiver.name,
+    nameSpan: node.receiver.nameSpan, index: postfix.index };
+};
+
 /** A first-class zero-based lookup into a declared one-dimensional collection. */
 export interface ScalarCollectionIndexNode {
   readonly kind: "collectionIndex";

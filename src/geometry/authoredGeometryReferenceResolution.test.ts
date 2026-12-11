@@ -797,7 +797,7 @@ it("#2320 reads ordinary record and collection members inside Module Source", ()
   }
 });
 
-it.each(["shape#width", "items#length", "Edge.length", "shape.missing", "items.missing"])(
+it.each(["shape#width", "items#length", "Edge.length", "shape.missing", "items.missing", "shape[0]", 'items["bad"]'])(
   "#2320 refuses an invalid ordinary member role %s", expression => {
     for (const site of [false, "scalar", "drawable"] as const) {
       const compiled = compileOrdinaryAuthoredMembers(expression, site);
@@ -827,5 +827,29 @@ it.each(["scalar", "drawable"] as const)("#2320 reads ordinary record and collec
     expect(result.errors).toEqual([]);
     if (root === "drawable") expect(result.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 28, y: 0 });
     else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 28 } });
+  }
+});
+
+it.each([false, "scalar", "drawable"] as const)("#2320 uses the declared collection owner for nested authored indexes (%s)", site => {
+  const compiled = compileOrdinaryAuthoredMembers("items[items[0]] + Edge#length", site);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const elements = compiled.document.elements;
+  const useId = elements.find(element => element.name === "Use")?.id;
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "measured" || entry.name === "Use::measured");
+  const program = site === "drawable"
+    ? compiled.materializedNumericBindings?.find(entry => entry.elementId === useId && entry.binding.parameterKey === "x")?.binding.typedExpression
+    : compiled.scalarProgram?.statements.find(entry => entry.bindingId === binding?.id)?.declaration.initializer;
+  expect(program).toMatchObject({ kind: "binary", left: { kind: "collectionIndex", index: { kind: "collectionIndex" } } });
+  if (program?.kind !== "binary" || program.left.kind !== "collectionIndex" || program.left.index.kind !== "collectionIndex") {
+    throw new Error("Expected nested typed collection indexes");
+  }
+  expect(program.left.collectionValueId).toBeTruthy();
+  expect(program.left.index.collectionValueId).toBe(program.left.collectionValueId);
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    if (site === "drawable") expect(result.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 19, y: 0 });
+    else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 19 } });
   }
 });

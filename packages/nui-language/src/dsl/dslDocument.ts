@@ -3869,11 +3869,13 @@ export const compileDslDocument = (
   const hasComputedRecordMembers = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
     .some(definition => definition.computedFields?.length);
   const hasInlinePointOffsets = Boolean(sourceSemanticCompilation?.geometryValues.some(value => value.inlinePointOffset));
+  const usesAuthoredRecordOrCollection = (site: import("./moduleSemanticTypes").ModuleScalarExpressionSite) =>
+    site.expression.geometryProperties.some(property => property.authoredOrdinaryMember) ||
+    site.expression.references.some(reference => reference.collectionValueId != null);
   const hasAuthoredOrdinaryMembers = options.stagedRootScalarReferenceRoles && sourceSemanticCompilation && (
-    [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
-      site.expression.geometryProperties.some(property => property.authoredOrdinaryMember)) ||
+    [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(usesAuthoredRecordOrCollection) ||
     [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
-      sites.some(site => site.expression.geometryProperties.some(property => property.authoredOrdinaryMember)))
+      sites.some(usesAuthoredRecordOrCollection))
   );
   const moduleSemanticCompilation = hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
@@ -4072,7 +4074,8 @@ export const compileDslDocument = (
         property.target?.kind === "forGroupOccurrenceProperty"
       ));
     const hasRootElementModuleGeometryPropertyOccurrences = [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()]
-      .some((sites) => sites.some((site) => site.expression.geometryProperties.some((property) =>
+      .some((sites) => sites.some((site) => (options.stagedRootScalarReferenceRoles && usesAuthoredRecordOrCollection(site)) ||
+        site.expression.geometryProperties.some((property) =>
         property.authoredOrdinaryMember || property.target?.kind === "deferredModuleExportProperty" ||
         property.target?.kind === "forGroupOccurrenceProperty"
       )));

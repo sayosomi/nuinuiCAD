@@ -14,6 +14,7 @@
 // optional, never the property choice-subset rule used by property binding.
 
 import {
+  projectAuthoredCollectionIndex,
   projectAuthoredGuardedScalarAccess,
   type ScalarCallArgumentNode,
   type ScalarBinaryExpressionNode,
@@ -558,13 +559,8 @@ const checkNode = (
     case "referenceAccess": {
       const resolved = state.geometryPropertyReferences?.get(node.span.start);
       const leading = node.postfix[0];
-      if (node.postfix.length === 1 && leading?.kind === "index" &&
-          node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan) {
-        return checkNode({
-          kind: "collectionIndex", span: node.span, name: node.receiver.name,
-          nameSpan: node.receiver.nameSpan, index: leading.index
-        }, expectedType, state);
-      }
+      const collectionIndex = projectAuthoredCollectionIndex(node);
+      if (collectionIndex) return checkNode(collectionIndex, expectedType, state);
       const guarded = projectAuthoredGuardedScalarAccess(node);
       if (guarded) {
         const optional = state.optionalMemberReferences?.get(node.span.start);

@@ -1,4 +1,4 @@
-import { projectAuthoredOrdinaryMember } from "./expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
@@ -1043,6 +1043,8 @@ const lowerScalarPropertyAst = (
   const visit = (node: ModuleScalarExpressionSemantic["ast"]): ModuleScalarExpressionSemantic["ast"] => {
     switch (node.kind) {
       case "referenceAccess": {
+        const collectionIndex = projectAuthoredCollectionIndex(node);
+        if (collectionIndex) return visit(collectionIndex);
         const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
         if (reference) return { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span };
         const ordinary = projectAuthoredOrdinaryMember(node);
