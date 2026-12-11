@@ -6922,7 +6922,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const previousSuppressScalarRecordFieldDiagnostics: boolean = suppressScalarRecordFieldDiagnostics;
     const inlineCollection = value.inlineCollectionMember ? sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(value.inlineCollectionMember.collectionStatementId) : null;
     const lazyInlineRecord = Boolean(inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType));
-    suppressLocalDiagnostics = !lazyInlineRecord && !hasGeneralizedFields && !(value.valueExpression?.kind === "match" && value.valueExpression.optionalRecordMatch);
+    const stagedQualifiedReference = input.stagedRootScalarReferenceRoles && value.reference &&
+      (value.reference.deferredAuthoredModuleExport || parseDslReferenceToken(value.reference.name).segments.length > 1);
+    suppressLocalDiagnostics = !stagedQualifiedReference && !lazyInlineRecord && !hasGeneralizedFields && !(value.valueExpression?.kind === "match" && value.valueExpression.optionalRecordMatch);
     suppressScalarRecordFieldDiagnostics = !lazyInlineRecord && hasGeneralizedFields;
     let valueExpression: ModuleRecordValueExpressionSemantic | null = null;
     try {

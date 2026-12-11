@@ -1,7 +1,7 @@
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 import type { DslDiagnostic, DslDiagnosticPresentation, DslRecordField, DslRecordTypeReference, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
-import { parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { SourceLexicalLookupWithExternal, SourceLexicalExternalNamespaceMember } from "./sourceLexicalNamespaceIndex";
 import { isBareDslIdentifierChar } from "./dslTokens";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -102,6 +102,7 @@ export type RecordValueReferenceSemantic = {
   name: string;
   span: DslSpan;
   targetTypeIdentity: RecordTypeIdentity | null;
+  deferredAuthoredModuleExport?: true;
   valueType?: DslValueType;
   /** Alias proven non-optional inside its owning some arm. */
   optionalMatchBinder?: true;
@@ -204,6 +205,7 @@ export type RecordSemanticAnalysisInput = {
   externalDefinitions?: ReadonlyMap<string, RecordDefinitionSemantic>;
   resolveExternalDefinition?: (member: SourceLexicalExternalNamespaceMember) => RecordDefinitionSemantic | null;
   deferImportedTypes?: boolean;
+  stagedAuthoredEndpoint?: true;
 };
 
 const projectSpan = (statement: DslStatement, span: DslSpan): DslPhysicalSpan | null => {
@@ -574,9 +576,20 @@ const analyzeRecordValueLeaf = ({
     return { constructor: null, reference: null, collectionIndex: parsedScalar.ast };
   }
 
+  if (input.stagedAuthoredEndpoint) {
+    const authored = parseDslAuthoredGeometryOperandReference(initializer);
+    const member = authored?.postfix?.[0];
+    if (authored && !authored.path.absolute && authored.postfix?.length === 1 && member?.kind === "member" && !member.optional) {
+      // The lexical pass does not own Module public materialization or the
+      // export type. Retain the exact authored spelling for that owner.
+      return { constructor: null, collectionIndex: null, reference: {
+        name: initializer.trim(), span: referenceSpan(initializer, initializerSpan), targetTypeIdentity: null, deferredAuthoredModuleExport: true
+      } };
+    }
+  }
   if (parsedScalar.ast?.kind === "reference") {
-    const parsedReference = parseDslSourceReference(initializer);
     const span = referenceSpan(initializer, initializerSpan);
+    const parsedReference = parseDslSourceReference(initializer);
     if (
       parsedReference.kind !== "valid" ||
       parsedReference.reference.path.absolute ||

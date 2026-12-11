@@ -470,7 +470,9 @@ describe("queryDslDefinition", () => {
       "  export const output: Pair = copy",
       "}",
       "instance Use = Inner(input: input)",
-      "const exported: number = Use.output.x"
+      "const exported: number = Use.output.x",
+      "const whole: Pair = Use.output",
+      "const wholeX: number = whole.x"
     ].join("\n");
     const query = (needle: string, offset = needle.length) => exactQuery(source, needle, 7, offset, true);
 
@@ -495,6 +497,14 @@ describe("queryDslDefinition", () => {
     const member = query("Use.output.x", "Use.output".length - 1);
     expect(instance?.declarationRange.from).toBe(source.indexOf("instance Use") + "instance ".length);
     expect(member?.declarationRange.from).toBe(source.indexOf("const output") + "const ".length);
+
+    const whole = "const whole: Pair = Use.output";
+    const aliasMember = query(whole, whole.length - 1);
+    expect(aliasMember?.declarationRange).toEqual(member?.declarationRange);
+    expect(aliasMember?.referenceRange).toEqual({
+      from: source.indexOf(whole) + whole.indexOf("output"),
+      to: source.indexOf(whole) + whole.length
+    });
   });
 
   it("resolves optional record receivers and members through their existing identities", () => {

@@ -4544,8 +4544,21 @@ export const compileDslDocument = (
         additionalRecordValueResolver: (value) => {
           const reference = value.reference;
           if (!reference || value.typeIdentity === null) return null;
-          const path = parseDslReferenceToken(reference.name);
-          const resolved = qualifiedModuleExportFor(value.statementIndex, path);
+          const expression = moduleSemanticCompilation.rootRecordValuesByStatementId.get(value.statementId)?.valueExpression;
+          const target = expression?.kind === "reference" ? expression.reference.target : null;
+          const resolved = options.stagedRootScalarReferenceRoles
+            ? (() => {
+                if (target?.kind !== "deferredModuleRecordExport") return null;
+                const instance = moduleSemanticCompilation.instancesByStatementId.get(target.instanceStatementId);
+                const definition = instance?.callee
+                  ? moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
+                    ?? moduleSemanticCompilation.definitionsByStatementId.get(instance.callee.definitionStatementId)
+                  : undefined;
+                const exported = definition?.exports.find(entry => entry.kind === "record" &&
+                  entry.name === target.exportName && entry.exportedStatementId === target.exportedStatementId);
+                return instance && exported ? { instance, exported } : null;
+              })()
+            : qualifiedModuleExportFor(value.statementIndex, parseDslReferenceToken(reference.name));
           if (!resolved || resolved.exported?.kind !== "record" || resolved.exported.typeIdentity !== value.typeIdentity) return null;
           const fieldBindingIdsByFieldIndex = new Map<number, BindingId>();
           for (const field of readableRecordFields(resolved.exported.definition)) {

@@ -709,6 +709,7 @@ export const buildSourceLexicalNamespaceIndex = (
     statements,
     stableStatementIdByIndex,
     ...options.recordTypes,
+    stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
     resolveDeclaration: (statementIndex, name) => resolveRecordPath(statementIndex, parseDslReferenceToken(name))
   });
   const geometryArraySemanticAnalysis = analyzeGeometryArraySemantics({

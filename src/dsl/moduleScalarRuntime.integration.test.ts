@@ -3759,10 +3759,10 @@ describe("module scalar runtime integration", () => {
       "  export const output: Pair = Pair(x: 7)",
       "}",
       "instance Source = Provider()",
-      "const copied: Pair = Source::output",
+      "const copied: Pair = Source.output",
       "const copiedX: number = copied.x",
       "point Result = coordinate(x: copiedX, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "record-authored-alias", true);
     expectValid(compiled);
 
     const sourceInstance = compiled.moduleSemanticAnalysis!.instances.find((instance) => instance.name === "Source")!;
@@ -3793,6 +3793,23 @@ describe("module scalar runtime integration", () => {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(copiedX.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 7 } });
   });
+
+  it.each(["Source.output", "Source.missing", "Source?.output", "Source::output", "Source#output"])(
+    "rejects an unproven authored whole-record alias %s even when it has no consumers", (initializer) => {
+      const compiled = compileWithIds([
+        "nui 1",
+        "record Pair(x: number)",
+        "record Other(x: number)",
+        "module Provider() {",
+        "  export const output: Other = Other(x: 7)",
+        "}",
+        "instance Source = Provider()",
+        `const copied: Pair = ${initializer}`
+      ].join("\n"), "record-alias-invalid", true);
+      expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line: 8 })]));
+      expect(compiled.sourceSemanticAnalysis?.rootRecordValuesByStatementId.has("record-alias-invalid:7")).not.toBe(true);
+    }
+  );
 
   it("does not accept a nominally incompatible Module record export as an ordinary alias", () => {
     const compiled = compileWithIds([
@@ -5139,16 +5156,16 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       "}",
       "instance A = Mapper(items: left, offset: 3)",
       "instance B = Mapper(items: right, offset: 3)",
-      "const aOutput: Pair = A::output",
-      "const bOutput: Pair = B::output",
+      "const aOutput: Pair = A.output",
+      "const bOutput: Pair = B.output",
       "const aValue: number = aOutput.x",
       "const bValue: number = bOutput.x",
       "const aLabel: string = aOutput.label",
       "const bLabel: string = bOutput.label"
     ].join("\n");
     const prefix = "value-for-record-module";
-    const compiled = compileWithIds(source, prefix);
-    const repeated = compileWithIds(source, prefix);
+    const compiled = compileWithIds(source, prefix, true);
+    const repeated = compileWithIds(source, prefix, true);
     expectValid(compiled);
     expectValid(repeated);
     const recordMaps = compiled.scalarProgram?.collectionValues?.filter((value) => value.kind === "recordMap") ?? [];
