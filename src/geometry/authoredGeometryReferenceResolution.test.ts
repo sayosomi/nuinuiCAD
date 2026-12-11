@@ -15,6 +15,7 @@ import {
   typecheckScalarExpression
 } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
 import { evaluateElements } from "./evaluate";
 import { evaluationPayloadToResult } from "./evaluationPayload";
@@ -194,6 +195,22 @@ describe("#2320 staged canonical root scalar compiler", () => {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({
       status: "ok", value: { kind: "number", value: 17 }
+    });
+  });
+
+  it("recompiles text written for a scoped numeric Pick against the selected line", () => {
+    const source = referencePickAuthoredText({ base: "G::L" }, "endPoint.x", true);
+    const { compiled } = compileRootAuthoredScalar(source);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a canonical compiled document");
+    const binding = compiled.bindingAnalysis?.catalog.bindings.find(candidate => candidate.name === "result");
+    expect(binding).toBeDefined();
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({
+      status: "ok", value: { kind: "number", value: 40 }
     });
   });
 

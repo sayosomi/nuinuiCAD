@@ -7,7 +7,7 @@ import {
   isValidNumericReferencePickCandidate,
   referencePickReferenceKey,
   referencePickTargetProofFor,
-  referencePickSourceForReference,
+  referencePickAuthoredText,
   sameReferencePickTargetProof,
   type VscodeReferencePickTargetProof,
   type VscodeReferencePickSnapshotProvenance,
@@ -262,7 +262,7 @@ export const createVscodeReferencePickSourceBridge = ({
         await writeCanonicalReferenceToClipboard(result.reference, result.property);
         return "active";
       }
-      const canonicalText = referencePickSourceForReference(result.reference) + (result.property ? `.${result.property}` : "");
+      const canonicalText = referencePickAuthoredText(result.reference, result.property);
       if (!isOpenDocument(document) || document.version !== current.request.documentVersion) { cancel(); return "stale"; }
       current.phase = "confirming";
       const beforeFocusSource = document.getText();

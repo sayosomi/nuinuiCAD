@@ -14,6 +14,7 @@ import type { ModuleGeometryInterfaceType } from "@nuinuicad/nui-language";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   isNumericComputedGeometryProperty,
+  sourceNumericGeometryPropertySelectors,
   type NumericComputedGeometryProperty
 } from "../geometry/numericExpressions";
 
@@ -226,6 +227,25 @@ export const isValidNumericReferencePickCandidate = (
 export const referencePickSourceForReference = (
   reference: CanonicalGeometrySourceReference
 ): string => `${reference.base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}${reference.pointKey === undefined ? "" : `.${reference.pointKey}`}`;
+
+/** Spell an already-proven selection for both clipboard and explicit Source insertion.
+ * Source delimiters do not change the canonical runtime property or selection identity. */
+export const referencePickAuthoredText = (
+  reference: CanonicalGeometrySourceReference,
+  property?: NumericComputedGeometryProperty,
+  stagedAuthoredGeometry?: true
+): string => {
+  if (!stagedAuthoredGeometry) {
+    return referencePickSourceForReference(reference) + (property === undefined ? "" : `.${property}`);
+  }
+  const body = `${reference.base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}`;
+  if (reference.pointKey !== undefined) {
+    const endpoint = reference.pointKey === "start" || reference.pointKey === "end";
+    return endpoint ? `${body}#${reference.pointKey}` : referencePickSourceForReference(reference);
+  }
+  return property === undefined ? body : body + sourceNumericGeometryPropertySelectors(property)
+    .map(selector => typeof selector === "number" ? `[${selector}]` : `#${selector}`).join("");
+};
 
 export const referencePickReferenceKey = (
   reference: CanonicalGeometrySourceReference

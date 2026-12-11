@@ -4,6 +4,7 @@ import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import {
   referencePickReplacementText,
+  referencePickAuthoredText,
   referencePickNumericPropertyDraftFor,
   referencePickReferenceKey,
   referencePickSeedReferences,
@@ -32,6 +33,17 @@ const targetAt = (source: string, fragment: string) => {
 };
 
 describe("reference pick VS Code protocol proof", () => {
+  it("writes staged geometry selectors from structured selections without changing the lexical path or index", () => {
+    const body = { base: "Pattern::Guide", occurrenceIndex: 2 };
+    expect(referencePickAuthoredText(body, "length", true)).toBe("Pattern::Guide[2]#length");
+    expect(referencePickAuthoredText(body, "startPoint.x", true)).toBe("Pattern::Guide[2]#start#x");
+    expect(referencePickAuthoredText(body, "endPoint.y", true)).toBe("Pattern::Guide[2]#end#y");
+    expect(referencePickAuthoredText(body, "intermediatePoints[1].x", true)).toBe("Pattern::Guide[2]#intermediatePoints[1]#x");
+    expect(referencePickAuthoredText({ ...body, pointKey: "end" }, undefined, true)).toBe("Pattern::Guide[2]#end");
+    expect(referencePickAuthoredText(body, undefined, true)).toBe("Pattern::Guide[2]");
+    expect(referencePickAuthoredText(body, "startPoint.x")).toBe("Pattern::Guide[2].startPoint.x");
+  });
+
   it("keeps a qualified bare Source seed and its short lexical alias syntactically distinct", () => {
     const source = `nui 1
 group Outer {
