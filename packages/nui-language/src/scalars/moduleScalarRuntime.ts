@@ -1041,6 +1041,10 @@ const lowerScalarPropertyAst = (
   );
   const visit = (node: ModuleScalarExpressionSemantic["ast"]): ModuleScalarExpressionSemantic["ast"] => {
     switch (node.kind) {
+      case "referenceAccess": {
+        const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
+        return reference ? { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span } : node;
+      }
       case "geometryProperty": {
         // Keep the exact source binding chosen by the document compiler
         // alongside any Module properties or builtins in the same expression.
@@ -7275,7 +7279,7 @@ export const compileModuleScalarRuntime = ({
         target.elementInterfaceType === "point" && parseGeometryArrayDeferredModuleExportId(target.collectionValueId) !== null);
       const existingOverlay = indexedExportedPoint || constructionMeasurement || site.expression.optionalMembers?.length ||
         site.expression.geometryProperties.some(property => property.authoredModuleMember) ||
-        site.expression.references.some(reference => reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
+        site.expression.references.some(reference => reference.authoredMember || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
         site.expression.geometryProperties.some(property => property.target?.kind === "recordField");
       if (!site.parameterKey || (!mixedModuleProperty && !existingOverlay)) continue;
       const lowered = lowerExpression(

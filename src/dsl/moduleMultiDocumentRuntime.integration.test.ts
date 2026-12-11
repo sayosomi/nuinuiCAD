@@ -3242,15 +3242,19 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     'import "./library.nui" as saved',
     "module Marker() {",
     "  export line Edge = segment(start: (0, 0), end: (4, 0))",
+    "  export const Width: number = 7",
     "}",
     "instance Local = Marker()",
     "instance External = saved::Marker()",
-    "point Use = coordinate(x: Local.Edge#length, y: External.Edge#length)"
+    "point Use = coordinate(x: Local.Edge#length, y: External.Edge#length)",
+    "point Values = coordinate(x: Local.Width, y: External.Width)",
+    "const externalWidth: number = External.Width"
   ].join("\n"));
   const library = savedSource("reference-role-library", "reference-role-library-r1", [
     "nui 1",
     "export module Marker() {",
     "  export line Edge = segment(start: (0, 0), end: (29, 0))",
+    "  export const Width: number = 31",
     "  line Hidden = segment(start: (0, 0), end: (99, 0))",
     "}"
   ].join("\n"));
@@ -3278,6 +3282,10 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     const useId = compiled.sourceElementsByStatementIndex.get(use)?.id;
     expect(useId).toBeDefined();
     expect(evaluation.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 4, y: 29 });
+    const valuesId = compiled.document!.elements.find(element => element.name === "Values")?.id;
+    expect(evaluation.computedGeometry.get(valuesId!)).toMatchObject({ kind: "point", x: 7, y: 31 });
+    const scalar = compiled.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "externalWidth");
+    expect(evaluation.computedScalarBindings?.get(scalar!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 31 } });
   }
 });
 

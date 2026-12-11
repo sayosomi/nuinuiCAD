@@ -931,12 +931,33 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return { kind: "undefined", instanceName, instanceSpan, exportName, memberSpan, relatedSources: [] };
   };
 
+  const resolveAuthoredInstanceExport = (
+    statementIndex: number,
+    ownerIndex: number | null,
+    receiver: { name: string; nameSpan: DslSpan },
+    member: { name: string; nameRange: DslSpan }
+  ): Extract<QualifiedModuleExportLookup, { kind: "deferred" }> | null => {
+    const path = parseDslReferenceToken(receiver.name);
+    const lookup = ownerIndex === null
+      ? resolveSourceLexicalPath(sourceNamespace, statementIndex, path, { authoredRolePath: true })
+      : resolveModuleLexicalPath(statementIndex, ownerIndex, path);
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance" ||
+        moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
+    const instanceName = path.segments.at(-1)!;
+    return {
+      kind: "deferred", instance: lookup.declaration, instanceName,
+      instanceSpan: { start: receiver.nameSpan.end - instanceName.length, end: receiver.nameSpan.end },
+      exportName: member.name, memberSpan: member.nameRange
+    };
+  };
+
   const resolveSourceScalar = (
     statementIndex: number,
     ownerIndex: number | null,
     name: string,
     boundaryOwnerIndex: number | null = ownerIndex,
-    referenceSpan: DslSpan = { start: 0, end: name.length }
+    referenceSpan: DslSpan = { start: 0, end: name.length },
+    authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): ReferenceResolution => {
     // Scalar AST reference spans include the leading `@`, while the
     // qualified-module resolver's source spans are defined over the path
@@ -944,10 +965,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // editor consumers can use them without reconstructing `instance::member`.
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const referenceTextStart = referenceSpan.end - referenceSpan.start === name.length + 1 ? 1 : 0;
-    const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart);
+    const qualified = authoredExport ?? resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart);
     if (qualified?.kind === "deferred") {
       const scalarExport = qualifiedScalarExportFor(qualified);
       if (scalarExport?.kind === "scalar") {
+        if (input.stagedRootScalarReferenceRoles && !authoredExport) {
+          return {
+            target: null, type: null, resolution: "invalid",
+            diagnostic: issue("module-instance-member-requires-dot", qualified.memberSpan,
+              "Module instance の公開スカラーには . を使用してください。")
+          };
+        }
         return {
           target: {
             kind: "deferredModuleScalarExport",
@@ -1679,6 +1707,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ),
       resolveBareReference: bareResolver,
       resolveGeometryProperty: geometryPropertyResolver,
+      resolveAuthoredScalarMember: input.stagedRootScalarReferenceRoles ? (receiver, member, span) => {
+        const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member);
+        return qualified
+          ? resolveSourceScalar(statementIndex, ownerIndex, `${receiver.name}.${member.name}`, ownerIndex, span, qualified)
+          : null;
+      } : undefined,
       resolveAuthoredGeometryProperty: input.stagedRootScalarReferenceRoles
         ? access => {
             const receiver = access.receiver;
@@ -1696,17 +1730,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               else return null;
             }
             if (publicMember) {
-              const instanceLookup = ownerIndex === null
-                ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
-                : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
-              if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance" ||
-                  moduleOwnerIndexOf(statements, instanceLookup.declaration.statementIndex) !== ownerIndex) return null;
-              const instanceName = path.segments.at(-1)!;
-              const instanceSpan = { start: receiver.nameSpan.end - instanceName.length, end: receiver.nameSpan.end };
-              const qualified = {
-                kind: "deferred" as const, instance: instanceLookup.declaration, instanceName, instanceSpan,
-                exportName: publicMember.name, memberSpan: publicMember.nameRange
-              };
+              const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, publicMember);
+              if (!qualified) return null;
               const exported = qualifiedScalarExportFor(qualified);
               if (exported?.kind !== "geometry") return null;
               const foreign = exported.exportedIdentity && exported.exportedIdentity.documentId !== input.documentId;
@@ -1724,9 +1749,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 resolution: {
                   type: { kind: "number" }, resolution: "deferred", authoredModuleMember: true, target: {
                     kind: "deferredModuleExportProperty", instanceStatementId: qualified.instance.statementId,
-                    instanceStatementIndex: qualified.instance.statementIndex, instanceName, exportName: qualified.exportName,
+                    instanceStatementIndex: qualified.instance.statementIndex, instanceName: qualified.instanceName, exportName: qualified.exportName,
                     property, ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
-                    referenceSpan: access.span, instanceSpan, memberSpan: publicMember.nameRange
+                    referenceSpan: access.span, instanceSpan: qualified.instanceSpan, memberSpan: qualified.memberSpan
                   }
                 }
               };
@@ -7316,8 +7341,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           // Collection typing belongs to this canonical expression pass. Ordinary
           // unresolved scalar names still receive the numeric compiler's diagnostic.
           const retained = arg.special === "intermediates" ? added : expression?.geometryBuiltinArguments.length || expression?.optionalMembers?.length ? added
-            : expression?.references.some(reference => reference.collectionValueId !== undefined)
-              ? added.filter(diagnostic => diagnostic.code !== "module-undefined-reference") : [];
+            : expression?.references.some(reference => reference.authoredMember) ? added
+              : expression?.references.some(reference => reference.collectionValueId !== undefined)
+                ? added.filter(diagnostic => diagnostic.code !== "module-undefined-reference")
+                : added.filter(diagnostic => diagnostic.code === "module-instance-member-requires-dot");
           if (retained.length > 0) diagnostics.push(...retained);
           if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
         }
@@ -7871,8 +7898,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const diagnostics = localDiagnosticsByStatement.get(statementIndex);
     if (diagnostics && diagnostics.length > diagnosticsBefore) {
       const added = diagnostics.splice(diagnosticsBefore);
-      const retained = expression?.optionalMembers?.length ? added
-        : added.filter(diagnostic => diagnostic.code === "module-optional-value-required");
+      const retained = expression?.optionalMembers?.length || expression?.references.some(reference => reference.authoredMember) ? added
+        : added.filter(diagnostic => diagnostic.code === "module-optional-value-required" || diagnostic.code === "module-instance-member-requires-dot");
       if (retained.length > 0) diagnostics.push(...retained);
       if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
     }

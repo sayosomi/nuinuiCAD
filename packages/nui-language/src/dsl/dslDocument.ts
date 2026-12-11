@@ -4129,7 +4129,31 @@ export const compileDslDocument = (
           targetSourceOrder: target.record.instanceStatementIndex
         };
       };
+      const authoredScalarReferences = (statementIndex: number) => {
+        if (!options.stagedRootScalarReferenceRoles) return [];
+        const id = stableStatementIdByIndex.get(statementIndex);
+        const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+        return site?.expression.references.filter(ref => ref.authoredMember && ref.resolution === "resolved") ?? [];
+      };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
+        const authored = authoredScalarReferences(statementIndex).find(ref => ref.name === name)?.target;
+        if (authored?.kind === "deferredModuleScalarExport") {
+          const instance = moduleSemanticCompilation.instancesByStatementId.get(authored.instanceStatementId);
+          const definition = instance?.callee
+            ? moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
+              ?? moduleSemanticCompilation.definitionsByStatementId.get(instance.callee.definitionStatementId)
+            : undefined;
+          const exported = definition?.exports.find(entry => entry.kind === "scalar" &&
+            entry.name === authored.exportName && entry.exportedStatementId === authored.exportedStatementId);
+          const bindingId = instance && definition && exported ? moduleScalarBindingIdFor(
+            moduleRuntimeContext?.runtimePathForInstance([], instance) ?? [instance.statementId],
+            definition.statementId, exported.exportedStatementId
+          ) : null;
+          const seed = bindingId ? seedById.get(bindingId) : undefined;
+          return bindingId && seed ? { kind: "resolved", bindingId, authoredMemberBindingName: seed.name } : {
+            kind: "blocked", reason: "incompatible", declarationKind: "moduleInstance", statementId: authored.instanceStatementId
+          };
+        }
         const input = numericConstructionInputs?.resolver(
           name, statementIndex, sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId
         );
@@ -4209,6 +4233,9 @@ export const compileDslDocument = (
             statementId: instanceLookup.declaration.statementId
           };
         }
+        if (options.stagedRootScalarReferenceRoles) return {
+          kind: "blocked", reason: "incompatible", declarationKind: "moduleInstance", statementId: resolved.instance.statementId
+        };
         const instancePath = moduleRuntimeContext
           ? moduleRuntimeContext.runtimePathForInstance([], resolved.instance)
           : [resolved.instance.statementId];
@@ -4442,6 +4469,8 @@ export const compileDslDocument = (
         sourceNamespace: sourceLexicalNamespace,
         stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
+        authoredScalarMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) =>
+          new Map(authoredScalarReferences(statementIndex).map(ref => [ref.span.start, ref])) : undefined,
         pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;

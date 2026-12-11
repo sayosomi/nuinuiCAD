@@ -473,6 +473,7 @@ export type ModuleSourceTarget = ModuleScalarSourceTarget | ModuleGeometrySource
 
 export type ModuleScalarReference = {
   name: string;
+  authoredMember?: true;
   /** Exact identifier token, excluding `@`, from the scalar AST. */
   nameSpan: DslSpan;
   span: DslSpan;

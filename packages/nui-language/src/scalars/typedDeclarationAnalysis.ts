@@ -155,6 +155,35 @@ type RecordFieldCollectionIndexResolver = (input: {
 
 type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedDeclarationReference[] };
 
+// The root catalog still owns dependencies and lazy branch handling. Give
+// it the source reference only after Module semantics proved this exact slot.
+const projectAuthoredScalarMembers = (
+  ast: ScalarExpressionAst,
+  members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }>
+): ScalarExpressionAst => {
+  const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
+    switch (node.kind) {
+      case "referenceAccess": {
+        const reference = members.get(node.span.start);
+        if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
+        return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
+          part.kind === "index" ? { ...part, index: visit(part.index) } : part) };
+      }
+      case "collectionIndex": return { ...node, index: visit(node.index) };
+      case "geometryProperty": return node.occurrenceIndex ? { ...node, occurrenceIndex: visit(node.occurrenceIndex) } : node;
+      case "unary": return { ...node, operand: visit(node.operand) };
+      case "binary": return { ...node, left: visit(node.left), right: visit(node.right) };
+      case "group": return { ...node, expression: visit(node.expression) };
+      case "valueIf": return { ...node, condition: visit(node.condition), thenBranch: visit(node.thenBranch),
+        elseBranch: node.elseBranch ? visit(node.elseBranch) : null };
+      case "valueMatch": return { ...node, scrutinee: visit(node.scrutinee), arms: node.arms.map(arm => ({ ...arm, expression: visit(arm.expression) })) };
+      case "call": return { ...node, args: node.args.map(arg => ({ ...arg, expression: visit(arg.expression) })) };
+      default: return node;
+    }
+  };
+  return visit(ast);
+};
+
 /** Pure AST walker with no declaration-specific logic - reused as-is by
  * Task 25's conditionalGroupConditionCompiler.ts for the same purpose
  * (collecting every `@name` reference in a parsed scalar expression, in
@@ -716,6 +745,7 @@ export const analyzeTypedDeclarations = ({
   additionalRecordFieldCollectionIndexResolver,
   additionalOptionalCollectionMatchResolver,
   guardedInitializerMembers,
+  authoredScalarMembers,
   pendingAuthoredModuleProperties,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection,
@@ -744,6 +774,7 @@ export const analyzeTypedDeclarations = ({
   additionalRecordFieldCollectionIndexResolver?: RecordFieldCollectionIndexResolver;
   additionalOptionalCollectionMatchResolver?: OptionalCollectionMatchResolver;
   guardedInitializerMembers?: (statementIndex: number) => ReadonlyMap<number, ScalarExpressionResolvedOptionalMember> | undefined;
+  authoredScalarMembers?: (statementIndex: number) => ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined;
   pendingAuthoredModuleProperties?: (statementIndex: number) => ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>> | undefined;
   additionalInitializers?: readonly AdditionalScalarInitializer[];
   /** Synthetic bindings used to typecheck an embedded expression but never
@@ -1039,7 +1070,11 @@ export const analyzeTypedDeclarations = ({
         if (reference.name === "self") diagnostics.push(compileDiagnostic(spans, statement, reference.span,
           "record-computed-bare-self", "計算フィールドでは self をフィールドへの参照としてのみ使用できます。"));
       }
-      parsedByBindingId.set(binding.id, parsed.value);
+      const members = !additional ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
+      if (members?.size) {
+        const ast = projectAuthoredScalarMembers(parsed.value.ast, members);
+        parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
+      } else parsedByBindingId.set(binding.id, parsed.value);
     }
   }
   if (diagnostics.length > 0) return { diagnostics };

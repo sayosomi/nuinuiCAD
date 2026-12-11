@@ -16,7 +16,7 @@ const scalarValueExpression = (element: CadElement, parameterKey: string): Extra
 const semanticReferencesUsedByAst = (semantic: ModuleScalarExpressionSemantic) => {
   const astReferences = collectScalarExpressionReferences(semantic.ast);
   return semantic.references.filter((reference) =>
-    astReferences.some((astReference) => astReference.span.start === reference.span.start)
+    reference.authoredMember || astReferences.some((astReference) => astReference.span.start === reference.span.start)
   );
 };
 
@@ -69,6 +69,20 @@ export const numericSourceForModuleValue = (
   const compiledReferences: CompiledNumericBindingReference[] = [];
   const usedMatchIndexes = new Set<number>();
   for (const reference of references) {
+    if (reference.authoredMember) {
+      // This member is an already-lowered binding dependency, never a
+      // legacy token eligible for numeric string splicing.
+      const target = reference.target;
+      const binding = target?.kind === "deferredModuleScalarExport"
+        ? bindingForTarget(target, reference.name, reference.span.start) : undefined;
+      if (!binding || binding.kind !== "typed" || loweredExpression?.type?.kind !== "number") return undefined;
+      compiledReferences.push({
+        bindingId: binding.id, name: reference.name, span: reference.span, nameSpan: reference.nameSpan, physicalNameSpan: null,
+        expressionStart: null, expressionEnd: null,
+        site: { scopeId: "module-runtime", statementIndex: reference.span.start }
+      });
+      continue;
+    }
     const matchIndex = matches.findIndex((candidate, index) =>
       !usedMatchIndexes.has(index) && candidate.name === reference.name
     );

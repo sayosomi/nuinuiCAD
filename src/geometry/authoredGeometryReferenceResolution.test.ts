@@ -314,13 +314,14 @@ it.each([
   expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
 
-const compileAuthoredModuleMember = (expression: string, value = false) => {
+const compileAuthoredModuleMember = (expression: string, value = false, scalar = false) => {
   const text = [
     "nui 1",
     "module Part() {",
     "  export line Edge = segment(start: (2, 0), end: (18, 0))",
     "  line Hidden = segment(start: (0, 0), end: (91, 0))",
     ...(value ? ["  export const Outline: path = if (true) { Edge } else { Hidden }"] : []),
+    ...(scalar ? ["  export const Width: number = 19", "  const Private: number = 91"] : []),
     "}",
     "module Owner() {",
     "  instance Child = Part()",
@@ -373,6 +374,34 @@ it.each(["Child.Hidden#length", "Child::Edge#length", "Child.Missing#length", "C
   }
 );
 
+it("#2320 reads a public scalar through its child instance, not a lexical namespace", () => {
+  const compiled = compileAuthoredModuleMember("Child.Width + 2", false, true);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const instance = compiled.moduleSemanticAnalysis!.instances.find(entry => entry.name === "Use")!;
+  const definition = compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const member = definition.localScalars.find(entry => entry.name === "Measured")!;
+  expect(member.initializer?.references).toMatchObject([{
+    name: "Child.Width", target: { kind: "deferredModuleScalarExport",
+      instanceStatementId: "authored-export-8", exportedStatementId: "authored-export-4", exportName: "Width" }
+  }]);
+  const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 21 } });
+  }
+});
+
+it.each(["Child.Private", "Child::Width", "Child#Width", "Child.Edge"])(
+  "#2320 refuses the wrong public scalar %s", expression => {
+    const compiled = compileAuthoredModuleMember(expression, false, true);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+  }
+);
+
 const compileAuthoredRootModuleMember = (expression: string, drawable: boolean) => {
   const text = [
     "nui 1",
@@ -382,6 +411,7 @@ const compileAuthoredRootModuleMember = (expression: string, drawable: boolean) 
     "module Part() {",
     "  export line Edge = segment(start: (2, 0), end: (18, 0))",
     "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+    ...(expression.includes("Width") ? ["  export const Width: number = 19"] : []),
     "}",
     "instance Child = Part()",
     drawable ? `point Use = coordinate(x: ${expression}, y: 0)` : `const measured: number = ${expression}`
@@ -433,6 +463,40 @@ it.each(["Panel.Edge#length", "Child::Edge#length", "Child.Hidden#length", "Chil
     }
   }
 );
+
+it.each([false, true])("#2320 reads a public scalar in root Source (drawable=%s)", drawable => {
+  const compiled = compileAuthoredRootModuleMember("Child.Width + 2", drawable);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "measured");
+  const id = compiled.document.elements.find(entry => entry.name === "Use")?.id;
+  const instance = compiled.moduleSemanticAnalysis!.instances.find(entry => entry.name === "Child")!;
+  const definition = compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const exported = definition.localScalars.find(entry => entry.name === "Width")!;
+  const expectedId = moduleScalarBindingIdFor([instance.statementId], definition.statementId, exported.statementId);
+  const expectedReference = { kind: "binary", left: { kind: "reference", bindingId: expectedId } };
+  if (drawable) {
+    const numeric = compiled.materializedNumericBindings?.find(entry => entry.elementId === id && entry.binding.parameterKey === "x")?.binding;
+    expect(numeric?.typedExpression).toMatchObject(expectedReference);
+    expect(numeric?.references).toMatchObject([{ bindingId: expectedId, name: "Child.Width", expressionStart: null, expressionEnd: null }]);
+  } else {
+    expect(compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding?.id)?.declaration.initializer)
+      .toMatchObject(expectedReference);
+  }
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    if (drawable) expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "point", x: 21, y: 0 });
+    else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 21 } });
+  }
+});
+
+it.each([false, true])("#2320 rejects the old lexical delimiter for a public scalar at root (drawable=%s)", drawable => {
+  const compiled = compileAuthoredRootModuleMember("Child::Width", drawable);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(item => item.code === "module-instance-member-requires-dot")).toBe(true);
+});
 
 const compileAuthoredModuleOptional = (expression: string, present: boolean, optional = true, outlinePresent = true) => {
   const text = [
