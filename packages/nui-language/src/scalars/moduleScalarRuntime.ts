@@ -1,4 +1,4 @@
-import { projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
@@ -1052,6 +1052,11 @@ const lowerScalarPropertyAst = (
         }
         const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
         if (reference) return { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span };
+        const input = projectAuthoredConstructionInput(node);
+        if (input && semantic.geometryProperties.some(property => property.resolution === "resolved" &&
+          (property.target?.kind === "constructionInputScalarSlot" ||
+            (property.target?.kind === "forGroupOccurrenceProperty" && property.target.numericInputParameterKey !== undefined)) &&
+          property.span.start === node.span.start && property.span.end === node.span.end)) return visit(input);
         const indexed = projectAuthoredIndexedGeometryProperty(node);
         if (indexed && semantic.geometryProperties.some(property => (property.target?.kind === "geometryCollectionIndexProperty" ||
             (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index !== null)) &&

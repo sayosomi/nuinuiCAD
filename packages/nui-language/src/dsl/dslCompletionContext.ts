@@ -163,7 +163,7 @@ const numberFieldCompletionContext = (
 ): DslCompletionContext => {
   // Construction numeric operands use the shared typed call classifier. Other
   // numeric surfaces retain their existing completion boundary.
-  if (/^\s*(?:point|line|path|curve|arc)\s/.test(code)) {
+  if (/^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
     const expressionSpan = { start: boundaryStart, end: pos };
     const property = typedGeometryPropertyCompletionContextAt(code, pos, expressionSpan, { kind: "number" }, authoredGeometry);
     if (property) return {
@@ -756,7 +756,7 @@ export const dslCompletionContextAt = (
 
   const callContext = dslCallCompletionContextAt(code, pos);
   if (callContext?.kind === "transformationTarget") return callContext;
-  if (callContext?.kind === "argument" && /^\s*(?:point|line|path|curve|arc)\s/.test(code)) {
+  if (callContext?.kind === "argument" && /^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
     const metadata = dslCompletionMetadataForType(callContext.spec.elementType);
     const span = dslLineLabeledValueSpans(lineText).find(span => pos >= span.end &&
       /^\s*$/.test(code.slice(span.end, pos)));
@@ -854,7 +854,7 @@ export const dslCompletionContextAt = (
       );
       if (context) return { kind: "geometryArrayValue", ...context };
     }
-    if (parameter?.definition.kind === "number" && /^\s*(?:point|line|path|curve|arc)\s/.test(code)) {
+    if (parameter?.definition.kind === "number" && /^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
       return numberFieldCompletionContext(code, pos, pos, parameter);
     }
     if (parameter?.definition.kind === "text") {

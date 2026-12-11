@@ -675,6 +675,42 @@ point Read = offset(from: B[0]#input#from, dx: 3, dy: 0)`, { kind: "point", x: 7
   }
 });
 
+it("#2320 evaluates direct and indexed Module numeric inputs from the exact instance in TS and Rust", () => {
+  const source = `nui 1
+module M(width: number) {
+  point Holder = coordinate(x: width * 2, y: 0)
+  for i in range(min: 0, max: 1, step: 1) {
+    point Mark = coordinate(x: 0, y: width + i)
+  }
+  const Index: number = 1
+  export point Read = coordinate(x: Holder#input#x, y: Mark[Index]#input#y)
+}
+instance First = M(width: 5)
+instance Second = M(width: 8)`;
+  for (const [token, legacy] of [
+    ["Holder#input#x", "Holder.input.x"],
+    ["Mark[Index]#input#y", "Mark[Index].input.y"]
+  ] as const) {
+    const rejected = compileWithStableIds(source.replace(token, legacy));
+    expect(rejected.document).toBeNull();
+    expect(rejected.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", code: "module-geometry-property-reference"
+    }));
+  }
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    for (const [name, x, y] of [["First", 10, 6], ["Second", 16, 9]] as const) {
+      const owner = elements.find(element => element.name === name)!;
+      const output = elements.find(element => element.name === "Read" && element.parentGroupId === owner.id)!;
+      expect(result.computedGeometry.get(output.id)).toMatchObject({ kind: "point", x, y });
+    }
+  }
+});
+
 it("#2320 reads the concrete arc choice through #, without widening the drawable schema", () => {
   const source = `nui 1
 arc Arc = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)

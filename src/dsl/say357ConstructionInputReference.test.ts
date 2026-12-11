@@ -12,10 +12,11 @@ import {
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 
-const compile = (source: string): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 7 });
+const compile = (source: string, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 7 }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `say357:${index}`]))
   });
 };
@@ -34,12 +35,12 @@ const targetFor = (compiled: CompiledDslDocument, elementName: string, parameter
   return compiled.geometryInputTargetsByElementId?.get(element.id)?.get(parameterKey);
 };
 
-const completionLabels = (source: string, token: string, offset = token.length) => {
-  return completionResult(source, token, offset)?.candidates.map((candidate) => candidate.label) ?? [];
+const completionLabels = (source: string, token: string, offset = token.length, authored?: true) => {
+  return completionResult(source, token, offset, authored)?.candidates.map((candidate) => candidate.label) ?? [];
 };
 
-const completionResult = (source: string, token: string, offset = token.length) => {
-  const compiled = compile(source);
+const completionResult = (source: string, token: string, offset = token.length, authored?: true) => {
+  const compiled = compile(source, authored);
   const position = source.indexOf(token) + offset;
   return queryDslCompletion({
     source: { normalizedSource: source, sourceRevision: 7 },
@@ -55,29 +56,33 @@ const applyCompletion = (source: string, result: NonNullable<ReturnType<typeof c
   return source.slice(0, result.replacementRange.from) + insertion + source.slice(result.replacementRange.to);
 };
 
+const compileAuthored = (source: string) => compile(source, true);
+const authoredResult = (source: string, token: string, offset = token.length) => completionResult(source, token, offset, true);
+const authoredLabels = (source: string, token: string, offset = token.length) => completionLabels(source, token, offset, true);
+
 describe("numeric construction-input completion", () => {
   const source = [
     "nui 1",
     "line Guide = segment(start: (0, 0), end: (100, 0))",
-    "point Lower = onLine(from: Guide.end, distance: 5)",
-    "point Omitted = onLine(from: Guide.end, ratio: 0.5)",
-    "const Chosen: number = Lower.input.distance",
-    "const Ratio: number = Omitted.input.ratio",
-    "point Next = onLine(from: Guide.end, distance: Lower.input.distance + 1)",
-    "point Geo = offset(from: Lower.input.from, dx: 1, dy: 0)"
+    "point Lower = onLine(from: Guide#end, distance: 5)",
+    "point Omitted = onLine(from: Guide#end, ratio: 0.5)",
+    "const Chosen: number = Lower#input#distance",
+    "const Ratio: number = Omitted#input#ratio",
+    "point Next = onLine(from: Guide#end, distance: Lower#input#distance + 1)",
+    "point Geo = offset(from: Lower#input#from, dx: 1, dy: 0)"
   ].join("\n");
 
   it("offers authored number inputs in numeric contexts without polluting geometry completions", () => {
-    expect(completionLabels(source, "Lower.input.distance", "Lower.".length)).toContain("input");
-    const result = completionResult(source, "Lower.input.distance", "Lower.input.".length);
+    expect(authoredLabels(source, "Lower#input#distance", "Lower#".length)).toContain("input");
+    const result = authoredResult(source, "Lower#input#distance", "Lower#input#".length);
     expect(result?.candidates.map(c => c.label)).toEqual(["distance"]);
     if (!result) throw new Error("Missing numeric input completion");
-    const partial = source.replace("Lower.input.distance", "Lower.input.di");
-    const partialResult = completionResult(partial, "Lower.input.di");
+    const partial = source.replace("Lower#input#distance", "Lower#input#di");
+    const partialResult = authoredResult(partial, "Lower#input#di");
     if (!partialResult) throw new Error("Missing partial numeric input completion");
-    expect(applyCompletion(partial, partialResult, "distance")).toContain("const Chosen: number = Lower.input.distance");
-    expect(completionLabels(source, "Omitted.input.ratio", "Omitted.input.".length)).toEqual(["ratio"]);
-    expect(completionLabels(source, "Lower.input.from", "Lower.input.".length)).toEqual(["from"]);
+    expect(applyCompletion(partial, partialResult, "distance")).toContain("const Chosen: number = Lower#input#distance");
+    expect(authoredLabels(source, "Omitted#input#ratio", "Omitted#input#".length)).toEqual(["ratio"]);
+    expect(authoredLabels(source, "Lower#input#from", "Lower#input#".length)).toEqual(["from"]);
   });
 
   it("offers indexed numeric inputs on visible generated owners", () => {
@@ -87,9 +92,9 @@ describe("numeric construction-input completion", () => {
       "for i in range(min: 0, max: 1, step: 1) {",
       "  point Mark = offset(from: Origin, dx: i + 5, dy: 0)",
       "}",
-      "point Result = coordinate(x: Mark[0].input.dx, y: 0)"
+      "point Result = coordinate(x: Mark[0]#input#dx, y: 0)"
     ].join("\n");
-    const result = completionResult(indexed, "Mark[0].input.dx", "Mark[0].input.".length);
+    const result = authoredResult(indexed, "Mark[0]#input#dx", "Mark[0]#input#".length);
     expect(result?.candidates.map(c => c.label)).toEqual(["dx", "dy"]);
   });
   it("offers nested branch and example inputs without exporting example declarations", () => {
@@ -97,21 +102,21 @@ describe("numeric construction-input completion", () => {
       "nui 1",
       "if (true) {",
       "  point Branch = coordinate(x: 5, y: 0)",
-      "  point Child = coordinate(x: Branch.input.x, y: 0)",
+      "  point Child = coordinate(x: Branch#input#x, y: 0)",
       "}",
       "example {",
       "  point Sample = coordinate(x: 6, y: 0)",
-      "  point Trial = coordinate(x: Sample.input.x, y: 0)",
+      "  point Trial = coordinate(x: Sample#input#x, y: 0)",
       "}",
       "point Formal = coordinate(x: 50, y: 0)"
     ].join("\n");
-    for (const token of ["Branch.input.x", "Sample.input.x"]) {
-      expect(completionLabels(source, token, token.length - 1)).toEqual(["x", "y"]);
+    for (const token of ["Branch#input#x", "Sample#input#x"]) {
+      expect(authoredLabels(source, token, token.length - 1)).toEqual(["x", "y"]);
     }
-    const outside = source + "\nconst Invalid: number = Sample.input.x";
-    const token = "Sample.input.x";
-    expect(completionLabels(outside.replace("x: Sample.input.x", "x: 6"), token, token.length - 1)).toEqual([]);
-    const formal = compileDslDocument(source, { sourcePurpose: "formal-output" });
+    const outside = source + "\nconst Invalid: number = Sample#input#x";
+    const token = "Sample#input#x";
+    expect(authoredLabels(outside.replace("x: Sample#input#x", "x: 6"), token, token.length - 1)).toEqual([]);
+    const formal = compileDslDocument(source, { sourcePurpose: "formal-output", stagedRootScalarReferenceRoles: true });
     expect(errorCodes(formal)).toEqual([]);
     expect(formal.document?.elements.map(element => element.name)).not.toContain("Trial");
     expect(formal.document?.elements.map(element => element.name)).toContain("Formal");
@@ -125,19 +130,19 @@ describe("numeric construction-input completion", () => {
       "  group G {",
       "    point Lower = offset(from: Origin, dx: 5, dy: 0)",
       "  }",
-      "  const Pick: number = G::Lower.input.dx",
-      "  export point Result = coordinate(x: G::Lower.input.dy, y: Pick)",
+      "  const Pick: number = G::Lower#input#dx",
+      "  export point Result = coordinate(x: G::Lower#input#dy, y: Pick)",
       "}",
       "instance I = M()",
-      "const Outside: number = I::Result.input.x"
+      "const Outside: number = I.Result#input#x"
     ].join("\n");
-    expect(completionLabels(local, "G::Lower.input.dx", "G::Lower.".length)).toContain("input");
-    expect(completionLabels(local, "G::Lower.input.dy", "G::Lower.input.".length)).toEqual(["dx", "dy"]);
-    const partial = local.replace("G::Lower.input.dx", "G::Lower.input.d");
-    const result = completionResult(partial, "G::Lower.input.d");
+    expect(authoredLabels(local, "G::Lower#input#dx", "G::Lower#".length)).toContain("input");
+    expect(authoredLabels(local, "G::Lower#input#dy", "G::Lower#input#".length)).toEqual(["dx", "dy"]);
+    const partial = local.replace("G::Lower#input#dx", "G::Lower#input#d");
+    const result = authoredResult(partial, "G::Lower#input#d");
     if (!result) throw new Error("Missing Module numeric input completion");
     expect(applyCompletion(partial, result, "dx")).toBe(local);
-    expect(completionLabels(local, "I::Result.input.x", "I::Result.input.".length)).toEqual([]);
+    expect(authoredLabels(local, "I.Result#input#x", "I.Result#input#".length)).toEqual([]);
   });
 
   it.each(["Lower", "G::Lower"])("does not offer numeric input members through optional traversal of %s", (owner) => {
@@ -145,22 +150,22 @@ describe("numeric construction-input completion", () => {
       "nui 1",
       "module M() {",
       "  line Guide = segment(start: (0, 0), end: (100, 0))",
-      "  point Lower = onLine(from: Guide.end, distance: 5)",
+      "  point Lower = onLine(from: Guide#end, distance: 5)",
       "  group G {",
-      "    point Lower = onLine(from: Guide.end, distance: 7)",
+      "    point Lower = onLine(from: Guide#end, distance: 7)",
       "  }",
-      `  const Use: number = ${owner}?.input.d ?? 0`,
+      `  const Use: number = ${owner}?#input#d ?? 0`,
       "  export point Pick = coordinate(x: Use, y: 0)",
       "}",
       "instance I = M()"
     ].join("\n");
-    expect(completionLabels(source, `${owner}?.input.d`)).toEqual([]);
-    expect(completionLabels(source, `${owner}?.input.d`, owner.length + 2)).not.toContain("input");
-    const optional = source.replace(`${owner}?.input.d`, `${owner}?.input.distance`);
-    expect(errorCodes(compile(optional))).toContain("module-unknown-geometry-property");
-    const ordinary = source.replace(`${owner}?.input.d ?? 0`, `${owner}.input.distance + 1`);
-    expect(errorCodes(compile(ordinary))).toEqual([]);
-    expect(completionLabels(ordinary, `${owner}.input.distance`, owner.length + 7)).toEqual(["distance"]);
+    expect(authoredLabels(source, `${owner}?#input#d`)).toEqual([]);
+    expect(authoredLabels(source, `${owner}?#input#d`, owner.length + 2)).not.toContain("input");
+    const optional = source.replace(`${owner}?#input#d`, `${owner}?#input#distance`);
+    expect(errorCodes(compileAuthored(optional))).toContain("module-geometry-property-reference");
+    const ordinary = source.replace(`${owner}?#input#d ?? 0`, `${owner}#input#distance + 1`);
+    expect(errorCodes(compileAuthored(ordinary))).toEqual([]);
+    expect(authoredLabels(ordinary, `${owner}#input#distance`, owner.length + 7)).toEqual(["distance"]);
   });
 
   it("completes and navigates same-frame inputs inside a Module", () => {
@@ -171,16 +176,16 @@ describe("numeric construction-input completion", () => {
       "    group G {",
       "      point Lower = coordinate(x: i + 5, y: 0)",
       "    }",
-      "    point Use = coordinate(x: G::Lower.input.x, y: 0)",
+      "    point Use = coordinate(x: G::Lower#input#x, y: 0)",
       "  }",
       "  export point Anchor = coordinate(x: 0, y: 0)",
       "}",
       "instance I = M()"
     ].join("\n");
-    const compiled = compile(source);
+    const compiled = compileAuthored(source);
     expect(errorCodes(compiled)).toEqual([]);
-    const token = "G::Lower.input.x";
-    expect(completionLabels(source, token, token.length - 1)).toEqual(["x", "y"]);
+    const token = "G::Lower#input#x";
+    expect(authoredLabels(source, token, token.length - 1)).toEqual(["x", "y"]);
     const definition = queryDslDefinition({
       source: { normalizedSource: source, sourceRevision: 7 },
       position: source.indexOf(token) + token.length - 1,
@@ -198,17 +203,17 @@ describe("numeric construction-input completion", () => {
       "  for i in range(min: 1, max: 2, step: 1) {",
       "    point Mark = coordinate(x: i + 5, y: 0)",
       "  }",
-      "  export point Anchor = coordinate(x: Mark[Pick].input.x, y: 0)",
+      "  export point Anchor = coordinate(x: Mark[Pick]#input#x, y: 0)",
       "}",
       "instance I = M()"
     ].join("\n");
-    const compiled = compile(source);
+    const compiled = compileAuthored(source);
     expect(errorCodes(compiled)).toEqual([]);
-    const token = "Mark[Pick].input.x";
-    const result = completionResult(source, token, token.length - 1);
+    const token = "Mark[Pick]#input#x";
+    const result = authoredResult(source, token, token.length - 1);
     expect(result?.candidates.map(c => c.label)).toEqual(["x", "y"]);
     if (!result) throw new Error("Missing indexed Module input completion");
-    expect(applyCompletion(source, result, "y")).toBe(source.replace(token, "Mark[Pick].input.y"));
+    expect(applyCompletion(source, result, "y")).toBe(source.replace(token, "Mark[Pick]#input#y"));
     const definition = queryDslDefinition({
       source: { normalizedSource: source, sourceRevision: 7 },
       position: source.indexOf(token) + token.length - 1,
@@ -217,14 +222,14 @@ describe("numeric construction-input completion", () => {
     const authoredKey = source.indexOf("x: i + 5");
     expect(definition?.declarationRange).toEqual({ from: authoredKey, to: authoredKey + 1 });
 
-    const privateToken = "I::Mark[0].input.x";
+    const privateToken = "I.Mark[0]#input#x";
     const outside = source + `\nconst Outside: number = ${privateToken}`;
-    expect(errorCodes(compile(outside)).length).toBeGreaterThan(0);
-    expect(completionLabels(outside, privateToken, privateToken.length - 1)).toEqual([]);
-    const badIndex = source.replace(token, 'Mark["no"].input.x');
-    expect(errorCodes(compile(badIndex))).toContain("module-collection-index-type");
-    const unknown = source.replace(token, "Mark[Pick].input.nope");
-    expect(errorCodes(compile(unknown))).toContain("construction-input-unknown");
+    expect(errorCodes(compileAuthored(outside)).length).toBeGreaterThan(0);
+    expect(authoredLabels(outside, privateToken, privateToken.length - 1)).toEqual([]);
+    const badIndex = source.replace(token, 'Mark["no"]#input#x');
+    expect(errorCodes(compileAuthored(badIndex))).toContain("module-collection-index-type");
+    const unknown = source.replace(token, "Mark[Pick]#input#nope");
+    expect(errorCodes(compileAuthored(unknown))).toContain("construction-input-unknown");
   });
 
   it("does not capture outer input metadata or invent parameters for Module interfaces", () => {
@@ -232,13 +237,13 @@ describe("numeric construction-input completion", () => {
       "nui 1",
       "point Outer = coordinate(x: 5, y: 0)",
       "module M(P: point) {",
-      "  const Bad: number = Outer.input.x",
-      "  export point Result = coordinate(x: P.input.x, y: 0)",
+      "  const Bad: number = Outer#input#x",
+      "  export point Result = coordinate(x: P#input#x, y: 0)",
       "}",
       "instance I = M(P: Outer)"
     ].join("\n");
-    expect(completionLabels(source, "Outer.input.x", "Outer.input.".length)).toEqual([]);
-    expect(completionLabels(source, "P.input.x", "P.input.".length)).toEqual([]);
+    expect(authoredLabels(source, "Outer#input#x", "Outer#input#".length)).toEqual([]);
+    expect(authoredLabels(source, "P#input#x", "P#input#".length)).toEqual([]);
   });
 
   it("uses the lexical owner of a qualified input and does not expose Module exports", () => {
@@ -248,21 +253,21 @@ describe("numeric construction-input completion", () => {
       "group G {",
       "  point Lower = offset(from: Origin, dx: 5, dy: 0)",
       "}",
-      "const Read: number = G::Lower.input.dx"
+      "const Read: number = G::Lower#input#dx"
     ].join("\n");
-    const result = completionResult(qualified, "G::Lower.input.dx", "G::Lower.input.".length);
+    const result = authoredResult(qualified, "G::Lower#input#dx", "G::Lower#input#".length);
     expect(result?.candidates.map(c => c.label)).toEqual(["dx", "dy"]);
     if (!result) throw new Error("Missing qualified numeric input completion");
-    const memberStart = qualified.indexOf("input.dx") + "input.".length;
+    const memberStart = qualified.indexOf("input#dx") + "input#".length;
     const memberRange = { from: memberStart, to: memberStart + "dx".length };
     expect(result.replacementRange).toEqual(memberRange);
-    expect(applyCompletion(qualified, result, "dy")).toBe(qualified.replace("input.dx", "input.dy"));
+    expect(applyCompletion(qualified, result, "dy")).toBe(qualified.replace("input#dx", "input#dy"));
 
-    const inside = completionResult(qualified, "G::Lower.input.dx", "G::Lower.input.d".length);
+    const inside = authoredResult(qualified, "G::Lower#input#dx", "G::Lower#input#d".length);
     expect(inside?.replacementRange).toEqual(memberRange);
     expect(inside?.candidates.map(candidate => candidate.label)).toEqual(["dx", "dy"]);
     if (!inside) throw new Error("Missing numeric member-prefix completion");
-    expect(applyCompletion(qualified, inside, "dy")).toBe(qualified.replace("input.dx", "input.dy"));
+    expect(applyCompletion(qualified, inside, "dy")).toBe(qualified.replace("input#dx", "input#dy"));
 
     const exported = [
       "nui 1",
@@ -270,9 +275,9 @@ describe("numeric construction-input completion", () => {
       "  export point Private = coordinate(x: 5, y: 0)",
       "}",
       "instance I = M()",
-      "const Read: number = I::Private.input.x"
+      "const Read: number = I.Private#input#x"
     ].join("\n");
-    expect(completionLabels(exported, "I::Private.input.x", "I::Private.input.".length)).toEqual([]);
+    expect(authoredLabels(exported, "I.Private#input#x", "I.Private#input#".length)).toEqual([]);
   });
 
 });
@@ -285,9 +290,9 @@ describe("numeric construction-input source navigation", () => {
         "group G {",
         "  point Mark = offset(from: Origin, dx: 5, dy: 0)",
         "}",
-        "const Read: number = G::Mark.input.dx + 1"
+        "const Read: number = G::Mark#input#dx + 1"
       ],
-      "G::Mark.input.dx"
+      "G::Mark#input#dx"
     ],
     [
       [
@@ -298,22 +303,22 @@ describe("numeric construction-input source navigation", () => {
         "  dy: 0",
         ")",
         "point Read = coordinate(",
-        "  x: Mark.input.dx + 1,",
+        "  x: Mark#input#dx + 1,",
         "  y: 0",
         ")"
       ],
-      "Mark.input.dx"
+      "Mark#input#dx"
     ],
     [
       [
         "module Pattern(width: number) {",
         "  point Origin = coordinate(x: 0, y: 0)",
         "  point Mark = offset(from: Origin, dx: width * 2, dy: 0)",
-        "  export point Read = coordinate(x: Mark.input.dx, y: 0)",
+        "  export point Read = coordinate(x: Mark#input#dx, y: 0)",
         "}",
         "instance I = Pattern(width: 5)"
       ],
-      "Mark.input.dx"
+      "Mark#input#dx"
     ],
     [
       [
@@ -321,13 +326,13 @@ describe("numeric construction-input source navigation", () => {
         "for i in range(min: 0, max: 1, step: 1) {",
         "  point Mark = offset(from: Origin, dx: i + 5, dy: 0)",
         "}",
-        "point Read = coordinate(x: Mark[0].input.dx, y: 0)"
+        "point Read = coordinate(x: Mark[0]#input#dx, y: 0)"
       ],
-      "Mark[0].input.dx"
+      "Mark[0]#input#dx"
     ]
   ])("jumps from the argument member to its authored key (%s)", (lines, token) => {
     const source = ["nui 1", ...lines].join("\n");
-    const compiled = compile(source);
+    const compiled = compileAuthored(source);
     expect(errorCodes(compiled)).toEqual([]);
     const referenceFrom = source.indexOf(token) + token.length - "dx".length;
     const declarationFrom = source.indexOf("dx: ");
@@ -349,15 +354,15 @@ describe("numeric construction-input source navigation", () => {
       "}",
       "instance I = Pattern()",
       "line Guide = segment(start: (0, 0), end: (100, 0))",
-      "point Lower = onLine(from: Guide.end, ratio: 0.5)",
-      "const Leaked: number = I::Private.input.x",
-      "const Omitted: number = Lower.input.distance"
+      "point Lower = onLine(from: Guide#end, ratio: 0.5)",
+      "const Leaked: number = I.Private#input#x",
+      "const Omitted: number = Lower#input#distance"
     ].join("\n");
-    const compiled = compile(source);
-    for (const member of ["input.x", "input.distance"]) {
+    const compiled = compileAuthored(source);
+    for (const member of ["input#x", "input#distance"]) {
       expect(queryDslDefinition({
         source: { normalizedSource: source, sourceRevision: 7 },
-        position: source.indexOf(member) + "input.".length,
+        position: source.indexOf(member) + "input#".length,
         semantic: { sourceRevision: 7, compiled }
       })).toBeNull();
     }

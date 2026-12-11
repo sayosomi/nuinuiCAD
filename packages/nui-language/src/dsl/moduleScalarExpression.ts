@@ -1,6 +1,6 @@
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
-import { projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { getBuiltinFunctionDefinition, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -336,6 +336,10 @@ const resolveAndTypecheck = ({
         if (guarded && resolveOptional(guarded.access, {
           role: guarded.role, span: guarded.access.operatorSpan, endpoint: guarded.endpoint, recordGeometry: guarded.recordGeometry
         })) return guarded.access;
+        const constructionInput = projectAuthoredConstructionInput(node);
+        if (constructionInput && resolveGeometryProperty) {
+          return resolve(constructionInput, boundNames, collectionMatchBinders);
+        }
         const indexed = projectAuthoredIndexedGeometryProperty(node);
         if (indexed && resolveGeometryProperty) {
           const resolution = resolveGeometryProperty({

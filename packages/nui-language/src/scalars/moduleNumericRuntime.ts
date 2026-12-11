@@ -93,7 +93,25 @@ export const numericSourceForModuleValue = (
     const matchIndex = matches.findIndex((candidate, index) =>
       !usedMatchIndexes.has(index) && candidate.name === reference.name
     );
-    if (matchIndex < 0) return undefined;
+    if (matchIndex < 0) {
+      // The semantic slot has a normalized reference name, which is not a
+      // literal token in authored #input# source. Retain only its exact typed
+      // dependency; never splice the normalized name into the source.
+      const slot = hasTypedNumericInputSlot ? site.expression.geometryProperties.find(property =>
+        property.resolution === "resolved" && property.target?.kind === "constructionInputScalarSlot" &&
+        property.span.start === reference.span.start && property.span.end === reference.span.end
+      )?.target : undefined;
+      if (slot?.kind !== "constructionInputScalarSlot" ||
+          reference.target?.kind !== "moduleLocal" || reference.target.statementId !== slot.statementId) return undefined;
+      const binding = bindingForTarget(reference.target, reference.name, reference.span.start);
+      if (!binding || binding.kind !== "typed") return undefined;
+      compiledReferences.push({
+        bindingId: binding.id, name: reference.name, span: reference.span, nameSpan: reference.nameSpan, physicalNameSpan: null,
+        expressionStart: null, expressionEnd: null,
+        site: { scopeId: "module-runtime", statementIndex: reference.span.start }
+      });
+      continue;
+    }
     usedMatchIndexes.add(matchIndex);
     const match = matches[matchIndex];
     if (!match) return undefined;
