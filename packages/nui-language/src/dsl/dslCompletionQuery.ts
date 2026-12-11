@@ -13,7 +13,7 @@ import {
   type DslCompletionContext,
   type DslGeometryReferenceKind
 } from "./dslCompletionContext";
-import { isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType } from "./dslValueTypes";
+import { isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { dslStatementElementType } from "./dslCompletionMetadata";
 import {
   dslCallAuthoringContextAt,
@@ -63,6 +63,7 @@ import {
 import type { CompiledDslDocument } from "./dslDocument";
 import { isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
+import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import {
   scalarExpressionCandidates,
   scalarFunctionCandidates,
@@ -1249,6 +1250,48 @@ const moduleBodyReferenceCandidates = (
   }).map(moduleCandidate);
 };
 
+/** An empty numeric initializer remains a fatal compile error, but its
+ * current root scope and the names/types of its declarations can be proven
+ * independently from the lexical namespace. */
+const currentEmptyRootNumericInitializerBindings = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  position: number
+): DslCompletionCandidate[] => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const site = compiled.statements[statementIndex];
+  if (compiled.document || !namespace ||
+      site?.kind !== "typedDeclaration" || site.valueType?.kind !== "number" ||
+      site.initializer.trim() !== "" || site.documentRange.to !== position) return [];
+  const { scopeOfStatement, rootScopeId } = namespace.scopeIndex;
+  if (scopeOfStatement.get(statementIndex) !== rootScopeId) return [];
+
+  // Scope and declarations must be independently known on the current
+  // source; this path is not recovery from an arbitrary fatal document.
+  const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+  if (!errors.length || errors.some(diagnostic =>
+    diagnostic.code !== "empty-declaration-initializer" || diagnostic.line !== site.line
+  )) return [];
+
+  const candidates: DslCompletionCandidate[] = [];
+  for (const declaration of namespace.declarationsByScope.get(rootScopeId) ?? []) {
+    const statement = declaration.statement;
+    if (declaration.statementIndex === statementIndex || declaration.kind !== "typedDeclaration" ||
+        statement.kind !== "typedDeclaration" || statement.initializer.trim() === "") continue;
+    const type = scalarTypeOfDslValueType(statement.valueType);
+    if (!type || !isScalarTypeAssignable(type, { kind: "number" })) continue;
+    const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
+    if (lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId) {
+      candidates.push({
+        kind: "binding",
+        label: declaration.name,
+        identity: bindingIdForStableStatementId(declaration.statementId)
+      });
+    }
+  }
+  return candidates;
+};
+
 const completionCategoriesWithReferencePrefix = new Set([
   "parameter",
   "moduleReference",
@@ -1889,6 +1932,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       compiled.spans.sourceMap.sourceRevision === source.sourceRevision) {
     candidates = uniqueCandidates([
       ...candidates,
+      ...currentEmptyRootNumericInitializerBindings(compiled, statementIndex, position),
       ...currentEmptyModuleNumericInitializerBindings(compiled, statementIndex, position).map(moduleCandidate)
     ]);
   }

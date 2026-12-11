@@ -38,6 +38,39 @@ const queryIncomplete = (source: string, position = source.length) => queryDslCo
 });
 
 describe("queryDslCompletion", () => {
+  it("#2324 projects only current root numeric bindings at the exact empty RHS", () => {
+    const source = [
+      "nui 1", "const outer: number = 10", 'const caption: string = "outside"',
+      "module M(width: number) {", "  const invisible: number = 1", "}",
+      "point P = coordinate(x: 0, y: 0)", "const inside: number = ", "const later: number = 20"
+    ].join("\n");
+    const compiled = compileWithIds(source, 7);
+    const slot = "const inside: number = ";
+    const cursor = source.indexOf(slot) + slot.length;
+    const input = { source: { normalizedSource: source, sourceRevision: 7 }, position: cursor };
+    const result = queryDslCompletion({ ...input, semantic: { sourceRevision: 7, compiled } });
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.map(diagnostic => diagnostic.code)).toContain("empty-declaration-initializer");
+    expect(result?.category).toBe("typedInitializer");
+    expect(result?.replacementRange).toEqual({ from: cursor, to: cursor });
+    expect(result?.candidates.filter(candidate => candidate.kind === "binding")).toEqual([
+      expect.objectContaining({ label: "outer", identity: "binding:completion-test:1" }),
+      expect.objectContaining({ label: "later", identity: "binding:completion-test:8" })
+    ]);
+    expect(result?.candidates).toContainEqual(expect.objectContaining({ label: "round", kind: "builtin" }));
+
+    const stale = compileWithIds(source.replace("const outer", "const removed"), 7);
+    for (const semantic of [{ sourceRevision: 6, compiled }, { sourceRevision: 7, sourceText: source, compiled: stale }]) {
+      expect(queryDslCompletion({ ...input, semantic })?.candidates.some(candidate =>
+        candidate.kind === "binding"
+      )).toBe(false);
+    }
+    const duplicate = source.replace('const caption: string = "outside"', "const outer: number = 2");
+    expect(exactQuery(duplicate, "const inside: number = ")?.candidates.some(candidate =>
+      candidate.kind === "binding" && candidate.label === "outer"
+    )).toBe(false);
+  });
+
   it("#2322 resolves exact current Module binding identities in an empty numeric initializer", () => {
     const source = [
       "nui 1", "const outer: number = 10", "module M(width: number) {",
