@@ -72,3 +72,45 @@ describe("symbolic coordinate / offset conversion", () => {
     expect(at(others, "to-offset").status).toBe("rejected");
   });
 });
+
+it.each([
+  [
+    "const Origin: point = coordinate(x: 10, y: 20)\nconst Alias: point = Origin",
+    "Origin.x", "Alias.y"
+  ],
+  ["line Edge = segment(start: (10, 20), end: (30, 40))", "Edge.startPoint.x", "Edge.endPoint.y"]
+])("does not unite distinct canonical point references", (setup, x, y) => {
+  const source = ["nui 1", setup, `point Target = coordinate(x: ${x} + 3, y: ${y} + 4)`].join("\n");
+  expect(at(source, "to-offset").status).toBe("rejected");
+});
+
+it("proves the unused Module definition in both directions without creating an instance", () => {
+  const source = [
+    "nui 1", "export module Marker(Base: point, height: number) {",
+    "  export point Target = coordinate(x: Base.x - 10, y: Base.y + height / 2)", "}"
+  ].join("\n");
+  const forward = at(source, "to-offset");
+  expect(forward.status).toBe("planned");
+  if (forward.status !== "planned") return;
+  const candidate = forward.plan.candidate;
+  expect(candidate.spans.sourceMap.source).toContain("offset(from: Base, dx: -10, dy: height / 2)");
+  expect(candidate.moduleMaterialization?.executionStatements ?? []).toHaveLength(0);
+  expect(at(candidate.spans.sourceMap.source, "to-coordinate").status).toBe("planned");
+});
+
+it.each([
+  ["separate Module instances", [
+    "module M() {", "  export point Base = coordinate(x: 10, y: 20)", "}",
+    "instance First = M()", "instance Second = M()"
+  ], "First::Base.x", "Second::Base.y"],
+  ["equal index values from different bindings", [
+    "point P = coordinate(x: 10, y: 20)", "const Points: point[] = [P]",
+    "const i: number = 0", "const j: number = 0"
+  ], "Points[i].x", "Points[j].y"],
+  ["different occurrences at equal coordinates", [
+    "for each in range(min: 0, max: 1, step: 1) {", "  point Mark = coordinate(x: 10, y: 20)", "}"
+  ], "Mark[0].x", "Mark[1].y"]
+] as const)("rejects %s despite equal evaluated numbers", (_kind, earlier, x, y) => {
+  const source = ["nui 1", ...earlier, `point Target = coordinate(x: ${x} + 3, y: ${y} + 4)`].join("\n");
+  expect(at(source, "to-offset").status).toBe("rejected");
+});

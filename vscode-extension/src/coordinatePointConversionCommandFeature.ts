@@ -324,14 +324,26 @@ const projectSourceCoordinateTarget = (compiled: CompiledDslDocument, source: So
 };
 
 export const sourceCoordinateRefactorsAt = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
-  const target = projectSourceCoordinateTarget(compiled, source, position);
-  const statement = target ? compiled.statements[target.sourceStatementIndex] : undefined;
-  // The new XY route lists a coordinate declaration, not a pre-built plan.
-  // Only explicit execution proves the base and expression dependencies.
-  const xy = statement?.kind === "element" && statement.type === "freePoint" &&
-    statement.construction === "coordinate" && !!statement.name;
-  const absolute = target !== null && canConvertSourceCoordinatePoint(compiled, target.targetId);
-  return { xy: xy || absolute, absolute };
+  const owner = queryDslCanvasSourceTarget({ source, compiled, position });
+  const sourceIndex = owner?.sourceStatementIndex;
+  const statement = sourceIndex === undefined ? undefined : compiled.statements[sourceIndex];
+  const targetId = sourceIndex === undefined ? undefined : compiled.statementMap?.elementIdByStatementIndex.get(sourceIndex);
+  const absolute = targetId !== undefined && canConvertSourceCoordinatePoint(compiled, targetId);
+  if (absolute || sourceIndex === undefined || statement?.kind !== "element" || statement.type !== "freePoint" ||
+      statement.construction !== "coordinate") return { xy: absolute, absolute };
+
+  // Reuse only precomputed, exact-current axis sites. A scalar-only
+  // coordinate is not an XY offer; execution still owns the entire proof.
+  const id = compiled.statementMap?.statementIdByStatementIndex?.get(sourceIndex);
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const sites = id ? analysis?.rootElementScalarExpressionsByStatementId.get(id) ??
+    analysis?.definitions.find(definition => definition.bodyStatementIds.includes(id))
+      ?.bodyStatements.find(member => member.statementId === id)?.scalarExpressions : undefined;
+  const readsPoint = (axis: "x" | "y") => sites?.some(site => site.parameterKey === axis &&
+    site.expression.geometryProperties.some(property => property.type?.kind === "number" &&
+      (property.resolution === "resolved" || property.resolution === "deferred") && property.target &&
+      "property" in property.target && (property.target.property === axis || property.target.property.endsWith("." + axis))));
+  return { xy: readsPoint("x") === true && readsPoint("y") === true, absolute };
 };
 
 const sourceTargetResolutionFor = async (

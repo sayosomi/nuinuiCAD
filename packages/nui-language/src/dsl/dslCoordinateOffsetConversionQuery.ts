@@ -2,11 +2,14 @@ import type { LastGoodDslDocument } from "../document/canonicalDocument";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
+import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import { parseDslCallStatement } from "./dslCallParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
+import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
@@ -16,12 +19,14 @@ export type CoordinateOffsetDirection = "to-offset" | "to-coordinate";
 type Axis = "x" | "y";
 type PointStatement = Extract<DslStatement, { kind: "element" }>;
 export type CoordinateOffsetEdit = { from: number; to: number; expectedText: string; newText: string };
-type PointBase = { index: number | null; key: string; spelling: string };
+type IndexedPoint = { kind: "collection" | "iteration"; expression: TypedScalarExpression; template?: string; path: readonly string[] };
+type PointBase = { index: number | null; key: string; spelling: string; target: SourceTarget; indexed?: IndexedPoint; runtimeAnchor?: { id: string; path: readonly string[] } };
 type Term = { sign: "+" | "-"; text: string; wrapped: boolean; syntax: ScalarExpressionAst | null; identities: readonly string[] };
 type Argument = { key: DslSpan; value: DslSpan };
 type PointCall = {
   construction: "coordinate" | "offset"; nameSpan: DslSpan; args: Map<string, Argument>;
-  logical: string; statement: PointStatement; index: number; id: string;
+  compiled: LastGoodDslDocument; logical: string; statement: PointStatement; index: number; id: string;
+  moduleDefinitionId: string | null;
   scalar: readonly ModuleScalarExpressionSite[];
   geometry: readonly ModuleGeometryReferenceSite[];
 };
@@ -76,37 +81,113 @@ const functionCall = (compiled: LastGoodDslDocument, index: number): PointCall |
     args.set(arg.key, { key: adjust(arg.keySpan), value: adjust(arg.valueSpan) });
   }
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  const body = analysis?.definitions.flatMap(definition => definition.bodyStatements).find(member => member.statementId === id);
+  const definition = analysis?.definitions.find(owner => owner.bodyStatementIds.includes(id));
+  const body = definition?.bodyStatements.find(member => member.statementId === id);
   return {
-    construction: call.construction, nameSpan: adjust(call.constructionSpan), args, logical, statement, index, id,
-    scalar: body?.scalarExpressions ?? analysis?.rootElementScalarExpressionsByStatementId.get(id) ?? [],
+    construction: call.construction, nameSpan: adjust(call.constructionSpan), args, compiled, logical, statement, index, id,
+    moduleDefinitionId: definition?.statementId ?? null, scalar: body?.scalarExpressions ?? analysis?.rootElementScalarExpressionsByStatementId.get(id) ?? [],
     geometry: body?.geometryReferences ?? analysis?.rootGeometryReferencesByStatementId.get(id) ?? []
   };
 };
 
 type SourceTarget = ModuleGeometryPropertySourceTarget | ModuleGeometrySourceTarget;
-const geometryKey = (target: SourceTarget): { key: string; index: number | null } | null => {
-  const slot = "pointKey" in target ? target.pointKey ?? null : null;
+const sourcePointKey = (target: SourceTarget): string | null => {
+  if ("pointKey" in target && target.pointKey) return target.pointKey;
+  // Some source geometry queries keep the endpoint together with the
+  // canonical property. The geometry reference resolves it as a point key.
+  if (target.kind === "sourceGeometryProperty") {
+    return /^(start|end|center)Point\.[xy]$/.exec(target.property)?.[1] ?? null;
+  }
+  return null;
+};
+const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, axis?: Axis): Pick<PointBase, "key" | "index" | "indexed" | "runtimeAnchor"> | null => {
+  const slot = sourcePointKey(target);
   const path = "stagePath" in target ? stage(target.stagePath) : stage();
   switch (target.kind) {
-    case "sourceGeometryProperty": case "sourceGeometry":
+    case "sourceGeometryProperty": case "sourceGeometry": {
       if (target.category !== "point" && !slot) return null;
-      return { index: target.statementIndex, key: comparable(["source", target.identity ?? target.statementId, slot, path]) };
+      const id = call.compiled.statementMap.elementIdByStatementIndex.get(target.statementIndex);
+      return { index: target.statementIndex, ...(id ? { runtimeAnchor: { id, path } } : {}),
+        key: comparable(["source", target.identity ?? target.statementId, slot, path]) };
+    }
     case "parameterProperty": case "parameter":
       if (target.geometryKind !== "point" && !slot) return null;
       return { index: null, key: comparable(["parameter", target.definitionIdentity ?? target.definitionStatementId, target.parameterIndex, slot, path]) };
-    case "geometryValueProperty": case "geometryValue":
-      if (target.declaredInterfaceType !== "point" && !slot) return null;
-      return { index: target.statementIndex, key: comparable(["value", target.identity ?? target.statementId, target.ownerModuleDefinitionStatementId ?? null, slot, path]) };
-    case "deferredModuleExportProperty": case "deferredModuleExport":
-      return target.instanceIdentity && target.exportedIdentity
-        ? { index: target.instanceStatementIndex, key: comparable(["export", target.instanceIdentity, target.exportedIdentity, slot, path]) } : null;
+    case "geometryValueProperty": case "geometryValue": {
+      if (target.declaredInterfaceType !== "point" || slot) return null;
+      const parsed = parseDslSourceReference(spelling);
+      const namespace = call.compiled.sourceLexicalNamespace;
+      const analysis = call.compiled.moduleSemanticAnalysis ?? call.compiled.sourceSemanticAnalysis;
+      if (parsed.kind !== "valid" || !namespace || !analysis) return null;
+      const lexical = resolveSourceLexicalPath(namespace, call.index, parsed.reference.path);
+      if (lexical.kind !== "resolved") return null;
+      const authored = analysis.geometryValuesByStatementId.get(lexical.declaration.statementId);
+      if (!authored || authored.declaredInterfaceType !== "point") return null;
+      // Scalar lowering may report the backing point. Accept it only by
+      // walking this exact immutable declaration's compiler-proven aliases.
+      let backing = authored;
+      const seen = new Set<string>();
+      while (backing.statementId !== target.statementId) {
+        if (target.kind !== "geometryValueProperty" || seen.has(backing.statementId)) return null;
+        seen.add(backing.statementId);
+        const alias = backing.initializer;
+        if (alias?.resolution !== "resolved" || alias.target?.kind !== "geometryValue") return null;
+        const next = analysis.geometryValuesByStatementId.get(alias.target.statementId);
+        if (!next || next.declaredInterfaceType !== "point") return null;
+        backing = next;
+      }
+      return { index: authored.statementIndex, key: comparable(["value", authored.identity ?? authored.statementId,
+        authored.ownerModuleDefinitionStatementId, path]) };
+    }
+    case "deferredModuleExportProperty": case "deferredModuleExport": {
+      const member = moduleSourceTargetForDeferredGeometry(call.compiled, target);
+      if (!member) return null;
+      const runtime = call.compiled.moduleGeometryRuntime?.resolveBuiltinTarget(
+        { ...target, kind: "deferredModuleExport", expectedGeometryKind: "point" }, [], "point");
+      if (runtime?.kind !== "drawable" || runtime.geometryType !== "point") return null;
+      const runtimeAnchor = { id: runtime.elementId, path: stage(runtime.stagePath) };
+      return { index: target.instanceStatementIndex, runtimeAnchor, key: comparable(["export",
+        target.instanceIdentity ?? target.instanceStatementId, member, slot, runtimeAnchor]) };
+    }
     case "forGroupOccurrenceProperty": case "forGroupOccurrence":
-      return target.index
-        ? { index: target.statementIndex, key: comparable(["iteration", target.identity ?? target.statementId, comparable(target.index), slot, path]) } : null;
-    case "geometryCollectionIndexProperty": case "collectionIndex":
-      return { index: null, key: comparable(["collection", target.collectionValueId,
-        "ast" in target.index ? target.index.ast : target.index, slot, path]) };
+    case "geometryCollectionIndexProperty": case "collectionIndex": {
+      if (call.moduleDefinitionId || slot) return null;
+      const id = call.compiled.statementMap.elementIdByStatementIndex.get(call.index);
+      if (!id) return null;
+      const collection = target.kind === "geometryCollectionIndexProperty" || target.kind === "collectionIndex";
+      const owner = collection ? target.collectionValueId : target.statementId;
+      let index: TypedScalarExpression | null | undefined;
+      if (axis) {
+        const typed = call.compiled.numericBindings?.get(`${call.index}:${axis}`)?.typedExpression;
+        if (!typed) return null;
+        const ungroup = (node: TypedScalarExpression): TypedScalarExpression =>
+          node.kind === "group" ? ungroup(node.expression) : node;
+        const top = ungroup(typed);
+        const base = top.kind === "binary" && (top.operator === "+" || top.operator === "-") ? ungroup(top.left) : top;
+        if (base.kind !== "geometryProperty" || base.property !== axis) return null;
+        if (collection) {
+          const property = base.geometryCollectionPropertyArgument?.target;
+          if (property?.kind !== "geometryCollectionIndex" || property.collectionValueId !== owner ||
+              property.geometryType !== "point") return null;
+          index = property.index;
+        } else {
+          if (base.forGroupOccurrenceTemplateElementId !== owner) return null;
+          index = base.forGroupOccurrenceIndex;
+        }
+      } else {
+        const input = call.compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(id)?.get("fromPoint");
+        if (!input || !("kind" in input)) return null;
+        if (collection) {
+          if (input.kind !== "collectionIndex" || input.collectionValueId !== owner) return null;
+        } else if (input.kind !== "forGroupOccurrence" || input.templateElementId !== owner || input.geometryType !== "point") return null;
+        index = input.index;
+      }
+      if (!index || index.type?.kind !== "number") return null;
+      const indexed: IndexedPoint = { kind: collection ? "collection" : "iteration", expression: index, path,
+        ...(collection ? {} : { template: owner }) };
+      return { index: collection ? null : target.statementIndex, indexed,
+        key: comparable([indexed.kind, owner, index, path]) };
+    }
     default: return null;
   }
 };
@@ -118,16 +199,16 @@ const pointBaseOfAxis = (call: PointCall, key: Axis, left: ScalarExpressionAst):
   const property = matches[0];
   if (matches.length !== 1 || !property?.target || (property.resolution !== "resolved" && property.resolution !== "deferred") ||
       property.type?.kind !== "number") return null;
-  const target = geometryKey(property.target);
   const written = call.logical.slice(left.span.start, left.span.end);
-  if (!target || !written.endsWith("." + key)) return null;
+  if (!written.endsWith("." + key)) return null;
   let spelling = written.slice(0, -2);
-  const pointKey = "pointKey" in property.target ? property.target.pointKey : undefined;
+  const pointKey = sourcePointKey(property.target);
   if (pointKey === "start" || pointKey === "end" || pointKey === "center") {
     if (!spelling.endsWith("." + pointKey + "Point")) return null;
     spelling = spelling.slice(0, -"Point".length);
   } else if (pointKey) return null;
-  return parseDslSourceReference(spelling).kind === "valid" ? { ...target, spelling } : null;
+  const target = geometryKey(call, property.target, spelling, key);
+  return target && parseDslSourceReference(spelling).kind === "valid" ? { ...target, spelling, target: property.target } : null;
 };
 
 const termIdentities = (call: PointCall, key: string, span: DslSpan) => {
@@ -171,8 +252,8 @@ const offsetInputs = (call: PointCall) => {
   const ref = site[0]?.reference;
   const arg = call.args.get("from");
   if (site.length !== 1 || !ref?.target || !arg || !["resolved", "deferred"].includes(ref.resolution)) return null;
-  const part = geometryKey(ref.target);
   const spelling = call.logical.slice(arg.value.start, arg.value.end);
+  const part = geometryKey(call, ref.target, spelling);
   if (!part || parseDslSourceReference(spelling).kind !== "valid") return null;
   const pointKey = "pointKey" in ref.target ? ref.target.pointKey : undefined;
   const axisSpelling = pointKey && ["start", "end", "center"].includes(pointKey) && spelling.endsWith("." + pointKey)
@@ -181,7 +262,7 @@ const offsetInputs = (call: PointCall) => {
   const dy = expression(call, "dy");
   const x = dx ? termFor(call, "dx", dx, "+") : call.args.has("dx") ? null : zero;
   const y = dy ? termFor(call, "dy", dy, "+") : call.args.has("dy") ? null : zero;
-  return axisSpelling && x && y ? { base: { ...part, spelling }, axisSpelling, x, y } : null;
+  return axisSpelling && x && y ? { base: { ...part, spelling, target: ref.target }, axisSpelling, x, y } : null;
 };
 
 const sameTerm = (a: Term, b: Term): boolean => {
@@ -279,15 +360,16 @@ const projectRange = (from: number, to: number, edits: readonly CoordinateOffset
 const isLastGood = (compiled: CompiledDslDocument | null): compiled is LastGoodDslDocument =>
   !!compiled?.document && !!compiled.statementMap?.statementIdByStatementIndex && compiled.majorVersion === 1;
 
-const graphShape = (compiled: LastGoodDslDocument, owner: number, counterpart: number, coordinate: boolean) => {
+const graphShape = (compiled: LastGoodDslDocument, owner: number, counterpart: number, coordinate: boolean, runtimeAnchor?: { id: string; path: readonly string[] }) => {
   const graph = compiled.typedDependencyGraph;
   if (!graph || graph.cycles.length) return null;
   const removed: TypedDependencyEdge[] = [];
   const kept: string[] = [];
   for (const edge of graph.edges) {
     if (edge.from.kind === "element" && edge.from.statementIndex === owner &&
-        edge.to.kind === "geometry-stage" && edge.to.statementIndex === counterpart &&
-        edge.to.stagePath.join(".") === "final" &&
+        edge.to.kind === "geometry-stage" && (runtimeAnchor ? edge.to.ownerId === runtimeAnchor.id &&
+          comparable(edge.to.stagePath) === comparable(runtimeAnchor.path) :
+          edge.to.statementIndex === counterpart && edge.to.stagePath.join(".") === "final") &&
         (edge.kind === "geometry-property" || (!coordinate && edge.kind === "geometry")) &&
         !edge.reason && (edge.requiredness ?? "required") === "required" && !edge.activation) {
       removed.push(edge);
@@ -303,6 +385,85 @@ const graphShape = (compiled: LastGoodDslDocument, owner: number, counterpart: n
   // graph deduplicates it with an axis property edge.
   return removed.some(edge => edge.kind === (coordinate ? "geometry-property" : "geometry"))
     ? { kept: kept.sort(), removed: [...new Set(removed.map(edge => comparable([edge.from, edge.to])))] } : null;
+};
+
+// Materialized graph endpoints belong to the execution rows, whose indices
+// differ from authored Source indices. Compare instance-specific endpoint
+// pairs, not same-spelled declarations or points at equal coordinates.
+const graphForModulePoint = (document: LastGoodDslDocument, call: PointCall, base: PointBase) => {
+  const graph = document.typedDependencyGraph;
+  if (graph?.cycles.length) return null;
+  if (base.target.kind !== "sourceGeometryProperty" && base.target.kind !== "sourceGeometry" &&
+      base.target.kind !== "parameterProperty" && base.target.kind !== "parameter" &&
+      base.target.kind !== "geometryValueProperty" && base.target.kind !== "geometryValue") return null;
+  const rows = document.moduleMaterialization?.executionStatements ?? [];
+  const targets = rows.filter(row => row.sourceStatementId === call.id && row.instancePath.length > 0);
+  if (targets.length && !graph) return null;
+  const pairs = new Map<string, string>();
+  if (base.target.kind === "sourceGeometryProperty" || base.target.kind === "sourceGeometry") {
+    const declaredId = base.target.statementId;
+    for (const target of targets) {
+      const anchor = rows.filter(row => row.sourceStatementId === declaredId &&
+        comparable(row.runtimeInstancePath ?? row.instancePath) === comparable(target.runtimeInstancePath ?? target.instancePath));
+      if (anchor.length !== 1) return null;
+      pairs.set(target.runtimeElementId, anchor[0]!.runtimeElementId);
+    }
+  }
+  const seen = new Set<string>();
+  const edges = (graph?.edges ?? []).map(edge => {
+    const exactOwner = pairs.get(edge.from.id);
+    const selectedProperty = exactOwner !== undefined && edge.from.kind === "element" &&
+      edge.to.kind === "geometry-stage" && edge.to.ownerId === exactOwner &&
+      comparable(edge.to.stagePath) === comparable("stagePath" in base.target ? stage(base.target.stagePath) : stage()) &&
+      (edge.kind === "geometry-property" || (call.construction === "offset" && edge.kind === "geometry")) &&
+      !edge.reason && !edge.activation && (edge.requiredness ?? "required") === "required";
+    if (selectedProperty) seen.add(edge.from.id);
+    return comparable({ kind: selectedProperty ? "proved-coordinate-anchor" : edge.kind,
+      from: edge.from, to: edge.to, reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation });
+  }).sort();
+  return seen.size === pairs.size ? { targets: targets.map(row => row.runtimeElementId).sort(), edges } : null;
+};
+
+const indexedGraphShape = (call: PointCall, base: IndexedPoint) => {
+  const graph = call.compiled.typedDependencyGraph;
+  const owner = call.compiled.statementMap.elementIdByStatementIndex.get(call.index);
+  if (!graph || graph.cycles.length || !owner) return null;
+  const bindings = new Set<string>();
+  const visit = (node: TypedScalarExpression): boolean => {
+    switch (node.kind) {
+      case "numberLiteral": return true;
+      case "reference": if (!node.bindingId) return false; bindings.add(node.bindingId); return true;
+      case "group": return visit(node.expression);
+      case "unary": return visit(node.operand);
+      case "binary": return visit(node.left) && visit(node.right);
+      default: return false;
+    }
+  };
+  if (!visit(base.expression)) return null;
+  const seen = new Set<string>();
+  let iterationEdge = false;
+  const retained: string[] = [];
+  for (const edge of graph.edges) {
+    if (edge.from.kind === "element" && edge.from.id === owner &&
+        !edge.activation && !edge.reason && (edge.requiredness ?? "required") === "required") {
+      if (call.construction === "coordinate" && edge.to.kind === "binding" && bindings.has(edge.to.id) &&
+          (edge.kind === "numeric-expression" || (base.kind === "collection" && edge.kind === "initializer"))) {
+        if (edge.kind === "numeric-expression") seen.add(edge.to.id);
+        continue;
+      }
+      if (call.construction === "offset" && base.kind === "iteration" && edge.kind === "geometry" &&
+          edge.to.kind === "geometry-stage" && edge.to.ownerId === base.template &&
+          comparable(edge.to.stagePath) === comparable(base.path)) {
+        iterationEdge = true;
+        continue;
+      }
+    }
+    retained.push(comparable({ kind: edge.kind, from: edge.from, to: edge.to, reason: edge.reason,
+      requiredness: edge.requiredness ?? "required", activation: edge.activation }));
+  }
+  if (call.construction === "coordinate" && seen.size !== bindings.size) return null;
+  if (call.construction === "offset" && base.kind === "iteration" && !iterationEdge) return null;
+  return retained.sort();
 };
 
 const affectedClosure = (document: LastGoodDslDocument, target: number) => {
@@ -404,10 +565,55 @@ export const planCoordinateOffsetConversion = (
   const other = otherCall && matchingPoint(otherCall);
   if (!otherCall || otherCall.construction === call.construction || !other || match.base.key !== other.base.key ||
       !sameTerm(match.x, other.x) || !sameTerm(match.y, other.y)) return reject("proof");
-  if (match.base.index === null) return reject("proof");
-  const oldGraph = graphShape(compiled, index, match.base.index, call.construction === "coordinate");
-  const newGraph = graphShape(next, index, match.base.index, otherCall.construction === "coordinate");
-  if (!oldGraph || !newGraph || comparable(oldGraph) !== comparable(newGraph)) return reject("proof");
+  if (call.moduleDefinitionId !== otherCall.moduleDefinitionId) return reject("proof");
+  if (call.moduleDefinitionId) {
+    const before = graphForModulePoint(compiled, call, match.base);
+    const after = graphForModulePoint(next, otherCall, other.base);
+    if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
+  } else if (match.base.indexed || other.base.indexed) {
+    if (!match.base.indexed || !other.base.indexed) return reject("proof");
+    const before = indexedGraphShape(call, match.base.indexed), after = indexedGraphShape(otherCall, other.base.indexed);
+    if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
+  } else {
+    if (match.base.index === null || other.base.index === null) return reject("proof");
+    const oldGraph = graphShape(compiled, index, match.base.index, call.construction === "coordinate", match.base.runtimeAnchor);
+    const newGraph = graphShape(next, index, other.base.index, otherCall.construction === "coordinate", other.base.runtimeAnchor);
+    if (!oldGraph || !newGraph) {
+      // An immutable point uses the exact same canonical geometry-value edge
+      // on both sides. Verify that edge and all peers instead of treating a
+      // value identity as a drawable final stage.
+      const valueGraph = (document: LastGoodDslDocument) => {
+        const graph = document.typedDependencyGraph;
+        if (!graph || graph.cycles.length) return null;
+        const requiredValueEdge = (edge: TypedDependencyEdge) =>
+          edge.kind === "geometry" && edge.to.kind === "geometry-value" && !edge.reason &&
+          !edge.activation && (edge.requiredness ?? "required") === "required";
+        const targetEdge = (edge: TypedDependencyEdge) =>
+          requiredValueEdge(edge) && edge.from.kind === "element" && edge.from.statementIndex === index;
+        const direct = graph.edges.filter(edge => targetEdge(edge) && edge.to.statementIndex === match.base.index);
+        if (direct.length !== 1) return null;
+        // A materialized offset can also carry an edge to the alias backing.
+        // Only a backing already required transitively by this very alias is
+        // redundant; unrelated value edges and the alias edge remain exact.
+        const backing = new Set<string>();
+        const pending = [direct[0]!.to.id];
+        while (pending.length) {
+          const id = pending.pop()!;
+          for (const edge of graph.edges) {
+            if (edge.from.kind !== "geometry-value" || edge.from.id !== id ||
+                !requiredValueEdge(edge) || backing.has(edge.to.id)) continue;
+            backing.add(edge.to.id);
+            pending.push(edge.to.id);
+          }
+        }
+        return graph.edges.filter(edge => !(targetEdge(edge) && backing.has(edge.to.id)))
+          .map(edge => comparable({ kind: edge.kind, from: edge.from, to: edge.to,
+            reason: edge.reason, requiredness: edge.requiredness ?? "required", activation: edge.activation })).sort();
+      };
+      const before = valueGraph(compiled), after = valueGraph(next);
+      if (!before || !after || comparable(before) !== comparable(after)) return reject("proof");
+    } else if (comparable(oldGraph) !== comparable(newGraph)) return reject("proof");
+  }
   const affected = affectedClosure(compiled, index);
   const oldDiagnostics = diagnosticKeys(compiled, affected, edits), newDiagnostics = diagnosticKeys(next, affected, []);
   if (!oldDiagnostics || !newDiagnostics || comparable(oldDiagnostics) !== comparable(newDiagnostics) ||

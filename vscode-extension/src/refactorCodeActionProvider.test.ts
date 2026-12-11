@@ -228,12 +228,19 @@ describe("VS Code Refactor Code Action provider", () => {
     }
   });
 
-  it("offers XY without angle-distance for a relative coordinate on explicit native Refactor", async () => {
-    const lines = [
-      "nui 1",
+  it.each([
+    ["root", [
       "point Base = coordinate(x: 10, y: 20)",
       "point Target = coordinate(x: Base.x + 3, y: Base.y + 4)"
-    ];
+    ], 2, 8],
+    ["Module", [
+      "module M(Base: point) {",
+      "  export point Target = coordinate(x: Base.x + 3, y: Base.y + 4)",
+      "}", "instance One = M(Base: (10, 20))"
+    ], 2, 17]
+  ] as const)("offers XY without angle-distance for a relative %s coordinate on explicit native Refactor",
+  async (_scope, rows, line, column) => {
+    const lines = ["nui 1", ...rows];
     const rawSource = lines.join("\n");
     const compiled = nuiLanguage.compileDslDocument(rawSource);
     const source = { normalizedSource: rawSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
@@ -242,7 +249,7 @@ describe("VS Code Refactor Code Action provider", () => {
     document.offsetAt = ({ line, character }) =>
       lines.slice(0, line).reduce((offset, row) => offset + row.length + 1, 0) + character;
     const editor = editorFor(document);
-    editor.selection = selectionAt(2, 8);
+    editor.selection = selectionAt(line, column);
     editor.selections = [editor.selection];
     mocks.activeTextEditor = editor;
     const exact = vi.fn(() => ({ rawSource, source, compiled }));

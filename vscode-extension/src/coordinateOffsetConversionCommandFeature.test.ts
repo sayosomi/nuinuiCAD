@@ -92,3 +92,16 @@ it("keeps an absolute constant on the established selection route", async () => 
   expect(edit).not.toHaveBeenCalled();
   expect(mock.prove).not.toHaveBeenCalled();
 });
+
+it("does not apply a previously proved edit after saved dependencies change", async () => {
+  const { editor, edit, authority, feature, read } = setup("coordinate(x: Base.x - 10, y: Base.y + 4)");
+  const before = read();
+  const captured = authority();
+  const savedDependenciesAreCurrent = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  authority.mockReturnValue({ ...captured, savedDependenciesAreCurrent });
+  expect(await feature.sourceToOffset(editor, () => true)).toBe("rejected");
+  expect(mock.prove).toHaveBeenCalledTimes(1);
+  expect(savedDependenciesAreCurrent).toHaveBeenCalledTimes(2);
+  expect(edit).not.toHaveBeenCalled();
+  expect(read()).toBe(before);
+});
