@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { readFile } from "node:fs/promises";
+import { resolveVSCodeCanvasTheme } from "../src/vscode/vscodeCanvasTheme";
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
@@ -2353,13 +2354,22 @@ it("#2054 keeps the production Copy Reference headings and leaves accessible in 
 });
 
 it.each([
-  { locale: "en", bodyLabel: "Body", foreground: "#333333", background: "#ffffff", accent: "#0066cc" },
-  { locale: "ja", bodyLabel: "本体", foreground: "#f8f8f2", background: "#272822", accent: "#66d9ef" }
-])("#2054 distinguishes Copy Reference roles and interaction states in $locale", async ({
-  locale, bodyLabel, foreground, background, accent
+  { name: "Light", scheme: "light", locale: "en", bodyLabel: "Body", foreground: "#333333", background: "#ffffff", accent: "#0066cc" },
+  { name: "Monokai", scheme: "dark", locale: "ja", bodyLabel: "本体", foreground: "#f8f8f2", background: "#272822", accent: "#66d9ef" },
+  // VS Code's shipped editor foreground/background/focus colors at c761e098.
+  { name: "Solarized Dark", scheme: "dark", locale: "en", bodyLabel: "Body", foreground: "#839496", background: "#002b36", accent: "#2aa19899" },
+  { name: "Abyss", scheme: "dark", locale: "en", bodyLabel: "Body", foreground: "#6688cc", background: "#000c18", accent: "#596f99" }
+] as const)("#2054 distinguishes Copy Reference roles and interaction states in $name/$locale", async ({
+  scheme, locale, bodyLabel, foreground, background, accent
 }) => {
   const { page, pageErrors } = await mountCanvas(260, 250);
   try {
+    const variables: Record<string, string> = {
+      "--vscode-editor-foreground": foreground,
+      "--vscode-editor-background": background,
+      "--vscode-focusBorder": accent
+    };
+    const theme = resolveVSCodeCanvasTheme({ getPropertyValue: (name) => variables[name] ?? "" });
     await page.evaluate(({ locale, foreground, background, accent }) => {
       document.documentElement.lang = locale;
       const style = document.querySelector<HTMLElement>(".canvas-viewport")!.style;
@@ -2367,7 +2377,7 @@ it.each([
       style.setProperty("--canvas-background", background);
       style.setProperty("--canvas-accent", accent);
       window.issue1899Fixture.setScenario("referenceCopy");
-    }, { locale, foreground, background, accent });
+    }, { locale, ...theme });
     const tree = page.getByRole("tree", { name: "Copy Reference" });
     const heading = tree.getByRole("heading", { name: "Front::VeryLongPatternSeamCandidate" });
     const branch = tree.getByRole("treeitem", { name: "endPoint", exact: true });
@@ -2434,14 +2444,76 @@ it.each([
     expect(activeHovered.stripeBackground).not.toBe("rgba(0, 0, 0, 0)");
     expect(activeHovered.contrast).toBeGreaterThanOrEqual(4.5);
     expect(await tree.evaluate(node => document.activeElement === node)).toBe(true);
-    await page.emulateMedia({ forcedColors: "active" });
+    await page.emulateMedia({ colorScheme: scheme, forcedColors: "active" });
     expect((await appearance(heading)).separator).toBe("solid");
+    expect((await appearance(branch)).outline).toBe("solid");
+    expect((await appearance(branch)).stripe).toBe("3px");
+    const hoverChangesPixels = async (row: import("playwright").Locator) => {
+      await page.mouse.move(500, 15);
+      const idle = await row.screenshot();
+      await row.hover();
+      expect((await row.screenshot()).equals(idle)).toBe(false);
+    };
+    await hoverChangesPixels(leaf);
+    await hoverChangesPixels(branch);
     expect((await appearance(branch)).outline).toBe("solid");
     expect((await appearance(branch)).stripe).toBe("3px");
     await tree.press("Escape");
     await tree.waitFor({ state: "detached" });
     expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([]);
     expect(await page.evaluate(() => window.issue1899Fixture.canceled)).toEqual(["referenceCopy"]);
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+it("#2054 keeps the theme text pair and non-color cues without contrast-color support", async () => {
+  const { page, pageErrors } = await mountCanvas(260, 250);
+  try {
+    const removedRules = await page.evaluate(() => {
+      // Model older WebView parsing: the progressive enhancement is ignored,
+      // but keep all production declarations outside that @supports block.
+      let removed = 0;
+      for (const sheet of document.styleSheets) {
+        for (let i = sheet.cssRules.length - 1; i >= 0; i -= 1) {
+          const rule = sheet.cssRules[i];
+          if (rule instanceof CSSSupportsRule && rule.conditionText.includes("contrast-color(") &&
+            rule.cssText.includes("data-canvas-reference-copy-ui")) {
+            sheet.deleteRule(i);
+            removed += 1;
+          }
+        }
+      }
+      const style = document.querySelector<HTMLElement>(".canvas-viewport")!.style;
+      style.setProperty("--canvas-foreground", "#839496");
+      style.setProperty("--canvas-background", "#002b36");
+      window.issue1899Fixture.setScenario("referenceCopy");
+      return removed;
+    });
+    expect(removedRules).toBe(1);
+    const tree = page.getByRole("tree", { name: "Copy Reference" });
+    const heading = tree.getByRole("heading");
+    const branch = tree.getByRole("treeitem", { name: "endPoint", exact: true });
+    const leaf = tree.getByRole("treeitem", { name: "length", exact: true });
+    await heading.waitFor();
+    const pair = (row: import("playwright").Locator) => row.evaluate(node => {
+      const css = getComputedStyle(node);
+      return [css.color, css.backgroundColor];
+    });
+    const original = await pair(leaf);
+    expect(await pair(heading)).toEqual(original);
+    expect(await pair(branch)).toEqual(original);
+    expect(await heading.evaluate(node => getComputedStyle(node).borderBottomStyle)).toBe("solid");
+    expect(await branch.locator("[data-glyph]").evaluate(node => getComputedStyle(node).borderBottomStyle)).toBe("solid");
+    await branch.click();
+    await tree.press("ArrowLeft");
+    await branch.hover();
+    expect(await pair(branch)).toEqual(original);
+    expect(await branch.evaluate(node => {
+      const css = getComputedStyle(node);
+      return [css.outlineStyle, getComputedStyle(node, "::before").content, getComputedStyle(node, "::after").content];
+    })).toEqual(["solid", '""', '""']);
     expect(pageErrors).toEqual([]);
   } finally {
     await page.close();

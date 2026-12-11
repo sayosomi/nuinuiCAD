@@ -4230,46 +4230,70 @@ textarea {
   color: var(--canvas-foreground);
 }
 
-/* Copy Reference has a fixed identity heading, disclosure rows and copy leaves.
-   Numeric Pick and the other candidate menus keep their existing presentation. */
+/* Keep the theme's existing text/background pair as the fallback on engines
+   without contrast-color(). Role decorations never sit behind the label. */
 [data-canvas-reference-copy-ui] .canvas-reference-copy-heading {
-  border-block-end: 1px solid color-mix(in srgb, var(--canvas-foreground) 44%, var(--canvas-background));
-  background: color-mix(in srgb, var(--canvas-foreground) 14%, var(--canvas-background));
-  color: color-mix(in srgb, var(--canvas-foreground) 94%, var(--canvas-background));
+  --reference-copy-surface: color-mix(in srgb, var(--canvas-foreground) 14%, var(--canvas-background));
+  border-block-end: 3px solid color-mix(in srgb, var(--canvas-foreground) 64%, var(--canvas-background));
+  background: var(--canvas-background);
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"] {
-  --reference-copy-row-surface: var(--canvas-background);
+  --reference-copy-role-surface: var(--canvas-background);
+  --reference-copy-surface: var(--reference-copy-role-surface);
   position: relative;
-  background: var(--reference-copy-row-surface);
+  background: var(--canvas-background);
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"][aria-expanded] {
-  --reference-copy-row-surface: color-mix(in srgb, var(--canvas-foreground) 7%, var(--canvas-background));
-  color: color-mix(in srgb, var(--canvas-foreground) 96%, var(--canvas-background));
+  --reference-copy-role-surface: color-mix(in srgb, var(--canvas-foreground) 7%, var(--canvas-background));
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"][aria-expanded] .reference-candidate-affordance {
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  text-align: center;
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"]:hover {
-  background: color-mix(in srgb, var(--canvas-accent) 9%, var(--reference-copy-row-surface));
+  --reference-copy-surface: color-mix(in srgb, var(--canvas-accent) 9%, var(--reference-copy-role-surface));
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"].is-active {
-  background: color-mix(in srgb, var(--canvas-accent) 18%, var(--reference-copy-row-surface));
+  --reference-copy-surface: color-mix(in srgb, var(--canvas-accent) 18%, var(--reference-copy-role-surface));
   box-shadow: none;
 }
 
 [data-canvas-reference-copy-ui] button[role="treeitem"].is-active:hover {
-  background: color-mix(in srgb, var(--canvas-accent) 24%, var(--reference-copy-row-surface));
+  --reference-copy-surface: color-mix(in srgb, var(--canvas-accent) 24%, var(--reference-copy-role-surface));
 }
 
+@supports (color: contrast-color(white)) {
+  [data-canvas-reference-copy-ui] .canvas-reference-copy-heading,
+  [data-canvas-reference-copy-ui] button[role="treeitem"]:is([aria-expanded], .is-active, :hover) {
+    background: var(--reference-copy-surface);
+    color: contrast-color(var(--reference-copy-surface));
+  }
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"]:hover::before,
 [data-canvas-reference-copy-ui] button[role="treeitem"].is-active::after {
   content: "";
   position: absolute;
+  inline-size: 3px;
+  pointer-events: none;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"]:hover::before {
+  inset-block: 5px;
+  inset-inline-end: 2px;
+  background: currentColor;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"].is-active::after {
   inset-block: 0;
   inset-inline-start: 0;
-  inline-size: 3px;
   background: var(--canvas-accent);
-  pointer-events: none;
 }
 
 /* DOM focus stays on the tree. Show it on its current aria-activedescendant. */
@@ -4283,6 +4307,11 @@ textarea {
 }
 
 @media (forced-colors: active) {
+  [data-canvas-reference-copy-ui] button[role="treeitem"]:hover::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
   [data-canvas-reference-copy-ui] button[role="treeitem"].is-active::after {
     forced-color-adjust: none;
     background: Highlight;
