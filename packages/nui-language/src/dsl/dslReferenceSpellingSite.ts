@@ -9,7 +9,7 @@ import { selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
@@ -270,9 +270,14 @@ export const ordinaryReferenceSpellingSiteAt = (
   }
 
   const candidates = operands.flatMap(operand => {
-    const parsed = parseDslSourceReference(text.slice(operand.span.start, operand.span.end));
-    if (parsed.kind !== "valid" || parsed.reference.occurrenceIndex !== null) return [];
-    const { reference } = parsed;
+    const raw = text.slice(operand.span.start, operand.span.end);
+    const authored = semantic?.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(raw) : null;
+    const parsed = authored ? null : parseDslSourceReference(raw);
+    const reference = authored ?? (parsed?.kind === "valid" ? parsed.reference : null);
+    // Only the ordinary lexical owner is in this command's proven range.
+    // A member must not be shortened by resolving its receiver as geometry.
+    if (!reference || reference.occurrenceIndex !== null || authored?.postfix?.[0]?.kind === "member" ||
+        (semantic?.stagedRootScalarReferenceRoles && !authored && reference.property !== null)) return [];
     const relative = (span: DslSpan): DslSpan => ({
       start: operand.span.start + span.start, end: operand.span.start + span.end
     });

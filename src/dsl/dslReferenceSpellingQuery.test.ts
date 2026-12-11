@@ -144,3 +144,34 @@ describe("#2141 exact terminal caret", () => {
     }
   });
 });
+
+it.each([
+  ["::Front::AB#start", "AB#start", "shorten", 5],
+  ["AB#end", "::Front::AB#end", "expand", 5],
+  ["::Front::Arc#center", "Arc#center", "shorten", 6]
+] as const)("#2320 changes the lexical head without rewriting the selector %s", (before, after, direction, ownerIndex) => {
+  const normalizedSource = fixture(before).replace("  group Sub {", [
+    "  arc Arc = arc(center: (7, 8), radius: 4, start: 0, end: 90, direction: @counterclockwise)",
+    "  group Sub {"
+  ].join("\n"));
+  const source = sourceFor(normalizedSource, 31);
+  const compileAuthored = (text: string) => compileDslDocument(text, { sourceRevision: 31, stagedRootScalarReferenceRoles: true });
+  const compiled = compileAuthored(normalizedSource);
+  expect(compiled.diagnostics).toEqual([]);
+  const caret = normalizedSource.indexOf(before) + before.length - 1;
+  const edit = queryDslReferenceSpellingEdits(source, compiled, caret)[direction];
+  const marker = before.indexOf("#");
+  expect(edit).toMatchObject({
+    from: normalizedSource.indexOf(before), to: normalizedSource.indexOf(before) + marker,
+    expectedText: before.slice(0, marker), newText: after.slice(0, after.indexOf("#"))
+  });
+  const patchedText = normalizedSource.slice(0, edit!.from) + edit!.newText + normalizedSource.slice(edit!.to);
+  expect(patchedText).toBe(normalizedSource.replace(before, after));
+  const patched = compileAuthored(patchedText);
+  expect(patched.diagnostics).toEqual([]);
+  const probe = patched.sourceElementsByStatementIndex.get(10);
+  expect(probe).toMatchObject({ type: "line", startPoint: {
+    mode: "derived", elementId: patched.sourceElementsByStatementIndex.get(ownerIndex)?.id, pointKey: after.split("#")[1]
+  } });
+  expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: 32 }, compiled, caret)).toEqual({});
+});
