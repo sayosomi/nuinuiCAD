@@ -91,6 +91,8 @@ export type AdditionalScalarInitializer = {
   sourceStatementIndex?: number;
   computedReceiver?: RecordComputedReceiver;
   computedSource?: DslStatement;
+  /** Source-authored root value-for body, not a synthesized Record field. */
+  authoredValueForBody?: true;
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -1087,7 +1089,7 @@ export const analyzeTypedDeclarations = ({
     const parsed = additional?.ast
       ? { ok: true as const, value: { ast: additional.ast, references: collectTypedDeclarationReferences(additional.ast) } }
       : additional
-      ? parseInitializerSource(spans, statement, binding.id, additional.raw, additional.span)
+      ? parseInitializerSource(spans, statement, binding.id, additional.raw, additional.span, additional.authoredValueForBody ? stagedRootScalarReferenceRoles : undefined)
       : statement.kind === "typedDeclaration"
         ? parseInitializer(spans, statement, binding.id, stagedRootScalarReferenceRoles)
         : { ok: false as const, diagnostics: [compileDiagnostic(spans, statement, statement.keywordSpan, "scalar-program-missing-initializer", "型付きbindingの初期化式を取得できません。", { bindingId: binding.id })] };
@@ -1097,7 +1099,8 @@ export const analyzeTypedDeclarations = ({
         if (reference.name === "self") diagnostics.push(compileDiagnostic(spans, statement, reference.span,
           "record-computed-bare-self", "計算フィールドでは self をフィールドへの参照としてのみ使用できます。"));
       }
-      const members = !additional ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
+      const members = (!additional || additional.authoredValueForBody)
+        ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
       if ((!additional && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
         const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,

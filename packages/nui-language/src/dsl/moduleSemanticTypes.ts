@@ -1213,6 +1213,8 @@ export type ModuleSemanticAnalysis = {
   instances: readonly ModuleInstanceSemantic[];
   definitionsByStatementId: ReadonlyMap<StatementIdentity, ModuleDefinitionSemantic>;
   instancesByStatementId: ReadonlyMap<StatementIdentity, ModuleInstanceSemantic>;
+  /** Exact authored scalar-expression occurrences in root value-for bodies. */
+  rootMappedScalarCollectionBodies?: ReadonlyMap<string, ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number]>;
   /** Root-document and Module-owned nominal-record collection maps. */
   mappedRecordCollectionBodies: readonly NonNullable<ModuleDefinitionSemantic["mappedRecordCollectionBodies"]>[number][];
   callEdges: readonly ModuleCallEdge[];

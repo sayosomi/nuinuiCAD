@@ -1509,6 +1509,47 @@ describe("module scalar runtime integration", () => {
     }
   });
 
+  it("evaluates the exact public scalar from root authored value-for bodies", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "module Config(n: number) {",
+      "  export const value: number = n",
+      "}",
+      "instance A = Config(n: 7)",
+      "const items: number[] = [1, 2]",
+      "const left: number[] = for item in items { item + A.value }",
+      "const right: number[] = for item in items { item + B.value }",
+      "instance B = Config(n: 19)",
+      "const xValue: number = left[0]",
+      "const yValue: number = right[1]",
+      "point Result = coordinate(x: xValue, y: yValue)"
+    ].join("\n"), "authored-root-scalar-map", true);
+    expectValid(compiled);
+    const elements = compiled.document!.elements;
+    const point = elements.find(element => element.name === "Result")!;
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    })));
+    for (const result of [evaluateCompiled(compiled), rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 8, y: 21 });
+    }
+  });
+
+  it.each([
+    ["item + A::value", "item"], ["item + A.hidden", "item"],
+    ["item + A.missing", "item"], ["A + A.value", "A"]
+  ] as const)("rejects an unproven root value-for export %s", (body, binder) => {
+    const compiled = compileWithIds([
+      "nui 1", "module Config() {", "  export const value: number = 7",
+      "  const hidden: number = 20", "}", "instance A = Config()",
+      "const items: number[] = [1, 2]",
+      `const mapped: number[] = for ${binder} in items { ${body} }`,
+      "instance Later = Config()"
+    ].join("\n"), "authored-root-scalar-map-invalid", true);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line: 8 })]));
+  });
+
   it("reads authored public collection cardinality and indexed values from the selected Module instance", () => {
     const compiled = compileWithIds([
       "nui 1",

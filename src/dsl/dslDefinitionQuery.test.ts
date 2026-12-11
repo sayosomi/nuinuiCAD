@@ -143,13 +143,13 @@ describe("queryDslDefinition", () => {
       "  export const value: number = offset",
       "}",
       "instance A = Config(offset: 5)",
-      "const mapped: number[] = for x in values { x + A::value }"
+      "const mapped: number[] = for x in values { x + A.value }"
     ].join("\n");
-    const referenceStart = source.indexOf("A::value");
+    const referenceStart = source.indexOf("A.value");
     const result = queryDslDefinition({
       source: { normalizedSource: source, sourceRevision: 7 },
-      position: referenceStart + "A::value".length,
-      semantic: { sourceRevision: 7, compiled: compileWithIds(source) }
+      position: referenceStart + "A.value".length,
+      semantic: { sourceRevision: 7, compiled: compileWithIds(source, 7, true) }
     });
     expect(result).not.toBeNull();
     expect(sourceSlice(source, result!.referenceRange)).toBe("value");

@@ -3069,6 +3069,7 @@ export const compileDslDocument = (
     if (!initializerSpan) return [];
     return [{
       bindingId: mapped.binderId,
+      authoredValueForBody: true as const,
       raw: statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start),
       span: mapped.bodySpan,
       expectedType: resultElementType
@@ -4154,11 +4155,18 @@ export const compileDslDocument = (
           targetSourceOrder: target.record.instanceStatementIndex
         };
       };
+      const mappedScalarReferencesByStatementIndex = new Map<number, import("./moduleSemanticTypes").ModuleScalarReference[]>();
+      for (const mapped of moduleSemanticCompilation.rootMappedScalarCollectionBodies?.values() ?? []) {
+        const records = mappedScalarReferencesByStatementIndex.get(mapped.statementIndex) ?? [];
+        records.push(...mapped.body.references);
+        mappedScalarReferencesByStatementIndex.set(mapped.statementIndex, records);
+      }
       const authoredScalarReferences = (statementIndex: number) => {
         if (!options.stagedRootScalarReferenceRoles) return [];
         const id = stableStatementIdByIndex.get(statementIndex);
         const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
-        return site?.expression.references.filter(ref => ref.authoredMember && ref.resolution === "resolved") ?? [];
+        return [...site?.expression.references ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? []]
+          .filter(ref => ref.authoredMember && ref.resolution === "resolved");
       };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
         const authored = authoredScalarReferences(statementIndex).find(ref => ref.name === name)?.target;

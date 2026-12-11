@@ -1836,6 +1836,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     addGeometryBuiltinArguments(statementIndex, site.expression);
     for (const reference of site.expression.optionalMembers ?? []) addOptionalMember(statementIndex, reference);
   }
+  for (const mapped of analysis.rootMappedScalarCollectionBodies?.values() ?? []) {
+    for (const reference of mapped.body.references) {
+      if (reference.authoredMember) addRootScalarReference(mapped.statementIndex, reference);
+    }
+  }
   for (const recordValue of analysis.rootRecordValuesByStatementId.values()) {
     if (recordValue.valueExpression) addRecordValueExpression(recordValue.value.statementIndex, recordValue.valueExpression);
   }

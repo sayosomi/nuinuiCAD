@@ -1694,10 +1694,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     geometryPropertyResolver?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution,
     geometryBuiltinResolver?: ModuleGeometryBuiltinReferenceResolver,
     expectedTypeRelatedSources: readonly DiagnosticRelatedSource[] = [],
-    earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>
+    earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>,
+    authoredValueForBinder?: { name: string; onRejectedMember: (span: DslSpan) => void }
   ) => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const local: LocalDiagnostic[] = [];
+    const isMappedBinder = (name: string, span: DslSpan) => {
+      if (!authoredValueForBinder) return false;
+      const path = parseDslReferenceToken(name);
+      if (path.absolute || path.segments[0] !== authoredValueForBinder.name) return false;
+      authoredValueForBinder.onRejectedMember(span);
+      return true;
+    };
     const semantic = parseAndCheckModuleScalarExpression({
       raw,
       span,
@@ -1722,8 +1730,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       resolveBareReference: bareResolver,
       resolveGeometryProperty: geometryPropertyResolver,
       canResolveAuthoredCollectionIndex: input.stagedRootScalarReferenceRoles ? ({ receiver, member }) =>
-        resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member) !== null : undefined,
+        !isMappedBinder(receiver.name, receiver.nameSpan) && resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member) !== null : undefined,
       resolveAuthoredScalarMember: input.stagedRootScalarReferenceRoles ? (receiver, member, span) => {
+        if (isMappedBinder(receiver.name, receiver.nameSpan)) return null;
         const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member);
         return qualified
           ? resolveSourceScalar(statementIndex, ownerIndex, `${receiver.name}.${member.name}`, ownerIndex, span, qualified)
@@ -6936,6 +6945,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const rootElementScalarExpressionsByStatementId = new Map<StatementIdentity, ModuleScalarExpressionSite[]>();
   const rootParentReferencesByStatementId = new Map<StatementIdentity, ModuleParentReferenceSite>();
   const rootRecordValuesByStatementId = new Map<StatementIdentity, ModuleRecordValueSemantic>();
+  const rootMappedScalarCollectionBodies = new Map<string, ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number]>();
   const rootMappedRecordCollectionBodies: ModuleSemanticAnalysis["mappedRecordCollectionBodies"][number][] = [];
   for (const value of recordAnalysis?.valuesByStatementId.values() ?? []) {
     if (moduleOwnerIndexOf(statements, value.statementIndex) !== null || !value.typeIdentity) continue;
@@ -8292,6 +8302,56 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   }
 
+  if (input.stagedRootScalarReferenceRoles) {
+    for (const value of sourceNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
+      if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
+      const statement = statements[value.statementIndex];
+      if (statement?.kind !== "typedDeclaration" || !statement.payloadSpans.initializer) continue;
+      const initializerStart = statement.payloadSpans.initializer.start;
+      const collect = (candidate: DslArraySemanticValue<GenericArraySourceTarget>) => {
+        if (candidate.kind === "if") { collect(candidate.thenValue); collect(candidate.elseValue); return; }
+        if (candidate.kind === "match") { for (const arm of candidate.arms) collect(arm.value); return; }
+        if (candidate.kind === "coalesce") { collect(candidate.right); return; }
+        if (candidate.kind !== "map") return;
+        const mapped = candidate;
+        if (mapped.sourceElementType.kind === "record" || mapped.resultElementType.kind === "record") return;
+        const sourceElementType = scalarTypeOfDslValueType(mapped.sourceElementType);
+        const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
+        if (!sourceElementType || !resultElementType) return;
+        const raw = statement.initializer.slice(mapped.bodySpan.start - initializerStart, mapped.bodySpan.end - initializerStart);
+        // Maps without a member operator need only the existing typed pass.
+        if (!raw.includes(".")) return;
+        const previous = suppressLocalDiagnostics;
+        const shadowedMembers = new Map<number, DslSpan>();
+        suppressLocalDiagnostics = true; // The canonical root typed initializer reports body diagnostics.
+        try {
+          const body = analyzeExpression(value.statementIndex, null, raw, mapped.bodySpan, resultElementType, reference => {
+            if (reference.name === mapped.binder) {
+              return {
+                target: { kind: "valueForBinder", binderId: mapped.binderId, statementId: value.statementId,
+                  statementIndex: value.statementIndex, name: mapped.binder, sourceElementType },
+                type: sourceElementType, resolution: "resolved"
+              };
+            }
+            return resolveSourceScalar(value.statementIndex, null, reference.name, null, reference.span);
+          }, undefined, ref => resolveGeometryProperty(value.statementIndex, null, ref),
+          undefined, [], undefined, { name: mapped.binder, onRejectedMember: span => { shadowedMembers.set(span.start, span); } });
+          if (body?.references.some(ref => ref.authoredMember && ref.resolution === "resolved")) {
+            rootMappedScalarCollectionBodies.set(mapped.binderId, {
+              statementId: value.statementId, statementIndex: value.statementIndex, binderId: mapped.binderId,
+              sourceElementType: mapped.sourceElementType, resultElementType: mapped.resultElementType, body
+            });
+          }
+        } finally { suppressLocalDiagnostics = previous; }
+        for (const span of shadowedMembers.values()) {
+          addLocal(value.statementIndex, issue("module-geometry-property-reference", span,
+            "scalar value-for binder は Module の公開メンバーを持ちません。"));
+        }
+      };
+      collect(value.value);
+    }
+  }
+
   const analyzeRootCollectionControlFlow = (
     value: DslArraySemanticValue<unknown> | GeometryArraySemanticValue<unknown>,
     statementIndex: number,
@@ -9010,6 +9070,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     definitionsByStatementId,
     instancesByStatementId,
     mappedRecordCollectionBodies: rootMappedRecordCollectionBodies,
+    ...(rootMappedScalarCollectionBodies.size ? { rootMappedScalarCollectionBodies } : {}),
     ...(numericConstructionInputSites.length ? { numericConstructionInputSites } : {}),
     callEdges,
     rootScalarExpressionsByStatementId,
@@ -9369,6 +9430,10 @@ export const decorateDocumentQualifiedModuleSemantics = (
     rootRecordValuesByStatementId,
     ...(analysis.recordDefaults ? { recordDefaults: new Map([...analysis.recordDefaults].map(([key, definition]) =>
       [key, { ...definition, value: mapRecordFieldValueExpression(definition.value) }])) } : {}),
+    ...(analysis.rootMappedScalarCollectionBodies ? {
+      rootMappedScalarCollectionBodies: new Map([...analysis.rootMappedScalarCollectionBodies].map(([id, mapped]) =>
+        [id, { ...mapped, body: mapExpression(mapped.body) }]))
+    } : {}),
     mappedRecordCollectionBodies: analysis.mappedRecordCollectionBodies.map((mapped) => ({
       ...mapped,
       expression: mapRecordValueExpression(mapped.expression),
