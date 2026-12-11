@@ -398,6 +398,7 @@ const extractCommitMessage = (headSha) => {
 const isAdjacentRefsVerification = (lines, reservedLine) => {
   const [subject, firstBlank] = lines;
   if (firstBlank !== "" || !subject || /^[\s>"']/.test(subject) ||
+      /^---(?:[ \t\r]|$)/.test(subject) ||
       /^(?:```|~~~|#? ?-{3,}[ \t]*>8)/.test(subject) ||
       /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(subject)) {
     return false;

@@ -914,6 +914,9 @@ test("#2264: exact compatibility forms retain normalized subsets and additive ou
 test("#2264: adjacent compatibility must not accept prose, dividers, quotes, or malformed requests", async () => {
   await withGitFixture(async (fixture) => {
     for (const message of [
+      "--- Patch summary\n\nRefs #6\nCI-Verification: parity\n",
+      "---\tPatch summary\n\nRefs #6\nCI-Verification: parity\n",
+      "---\rPatch summary\n\nRefs #6\nCI-Verification: parity\n",
       "Subject\n\nOther text\nCI-Verification: parity\n",
       "Subject\n\nRefs #0\nCI-Verification: parity\n",
       "Subject\n\nRefs  #6\nCI-Verification: parity\n",
