@@ -333,3 +333,205 @@ it.each([
     }
   }
 });
+
+const compileLocal = (source: string) => {
+  const value = compileFreshCanonicalText(source);
+  if (value.status === "fatal") throw Error(JSON.stringify(value.diagnostics));
+  return value.doc;
+};
+
+const compareTargetPoints = async (
+  compiledDocument: ReturnType<typeof compileDslDocument>, expected: readonly (readonly number[])[],
+  owner?: { documentId: string; statementId: string }
+) => {
+  if (!compiledDocument.document || !compiledDocument.statementMap) throw Error("missing canonical evaluation input");
+  const options = buildEvaluationOptions({ compiledDocument, evaluationLimitIndex: undefined });
+  const prepared = prepareRustEvaluation(compiledDocument.document.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const reference = evaluateElements(compiledDocument.document.elements, options);
+  const actual = await evaluatePreparedRust(prepared, input => rust.evaluateInput(input));
+  for (const result of [reference, actual!]) {
+    expect(result.errors).toEqual([]);
+    const targetIndex = compiledDocument.statements.findIndex(statement => statement.kind === "element" && statement.name === "Target");
+    const template = compiledDocument.statementMap.elementIdByStatementIndex.get(targetIndex);
+    const ids = new Set<string>();
+    if (template) ids.add(template);
+    const statementId = compiledDocument.statementMap.statementIdByStatementIndex?.get(targetIndex);
+    for (const row of compiledDocument.moduleMaterialization?.executionStatements ?? []) {
+      if (owner
+        ? row.origin?.sourceDocumentId === owner.documentId && row.sourceStatementId === owner.statementId
+        : row.sourceStatementId === statementId) ids.add(row.runtimeElementId);
+    }
+    for (const row of result.forGroupGeneratedRows ?? []) {
+      if (ids.has(row.templateElementId)) ids.add(row.generatedElementId);
+    }
+    expect([...result.computedGeometry].flatMap(([id, point]) =>
+      point.kind === "point" && ids.has(id) ? [[point.x, point.y]] : []
+    ).sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!)).toEqual(expected);
+  }
+};
+
+it("refuses unproved bare-axis copying and preserves +0 for an omitted delta after live signed-zero change", async () => {
+  const start = ["nui 1", "const v: number = 1", "point Base = coordinate(x: -1 * v, y: 20)"].join("\n");
+  const copy = start + "\npoint Target = coordinate(x: Base.x, y: Base.y + 4)";
+  const offset = start + "\npoint Target = offset(from: Base, dy: 4)";
+  const read = compileLocal(copy);
+  const caret = copy.indexOf("Target");
+  expect(planCoordinateOffsetConversion({ normalizedSource: copy, sourceRevision: read.spans.sourceMap.sourceRevision },
+    read, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+  const reverse = plan(offset, "to-coordinate");
+  const rewritten = reverse.candidate.spans.sourceMap.source;
+  expect(rewritten).toContain("x: Base.x + 0");
+  const again = plan(rewritten, "to-offset");
+  expect(again.candidate.spans.sourceMap.source).toContain("dx: 0");
+  for (const source of [offset, rewritten, again.candidate.spans.sourceMap.source]) {
+    await compareTargetPoints(compileLocal(source), [[-1, 24]]);
+    await compareTargetPoints(compileLocal(source.replace("number = 1", "number = 0")), [[+0, 24]]);
+  }
+  await compareTargetPoints(compileLocal(copy.replace("number = 1", "number = 0")), [[-0, 24]]);
+});
+
+it.each([
+  ["local drawable", "h: number", ["  point Base = coordinate(x: h * 2, y: 20)"],
+    "h: 4", "h: 8", "h: 12", [[11, 24], [19, 28]], [[19, 28], [27, 32]]],
+  ["point parameter", "Base: point, h: number", [],
+    "Base: (10, 20), h: 4", "Base: (30, 40), h: 8", "Base: (50, 60), h: 12",
+    [[13, 24], [33, 48]], [[33, 48], [53, 72]]]
+] as const)("converts the unused %s definition and follows later caller changes in both forms",
+  async (_scope, params, definitions, first, second, changed, expected, afterChange) => {
+    const source = ["nui 1", `export module Marker(${params}) {`, ...definitions,
+      "  export point Target = coordinate(x: Base.x + 3, y: Base.y + h)", "}"].join("\n");
+    const offset = plan(source, "to-offset");
+    const inverse = plan(offset.candidate.spans.sourceMap.source, "to-coordinate");
+    for (const form of [offset.candidate, inverse.candidate]) {
+      expect(form.moduleMaterialization?.executionStatements ?? []).toHaveLength(0);
+      const base = form.spans.sourceMap.source;
+      for (const [argument, answer] of [[first, expected], [changed, afterChange]] as const) {
+        const spawned = base + `\ninstance One = Marker(${argument})\ninstance Two = Marker(${second})`;
+        await compareTargetPoints(compileLocal(spawned), answer);
+      }
+    }
+  });
+
+it.each([
+  ["Points", ["point P = coordinate(x: 10, y: 20)", "point Q = coordinate(x: 30, y: 40)", "const Points: point[] = [P, Q]"]],
+  ["Mark", ["for each in range(min: 0, max: 1, step: 1) {",
+    "  point Mark = coordinate(x: 10 + each * 20, y: 20 + each * 20)", "}"]]
+] as const)("retains grouped %s indices bound to the inner same-name loop variable", async (name, rows) => {
+  const source = ["nui 1", ...rows, "const i: number = 1", "for i in range(min: 0, max: 1, step: 1) {",
+    `  point Target = coordinate(x: ${name}[i].x + 3, y: ${name}[(i)].y + 4)`, "}"].join("\n");
+  const offset = plan(source, "to-offset");
+  const reverse = plan(offset.candidate.spans.sourceMap.source, "to-coordinate");
+  for (const change of [offset, reverse]) {
+    expect(await proveCoordinateOffsetConversion(change, frame => rust.evaluateInput(frame), () => true)).toBe("proven");
+    await compareTargetPoints(change.candidate, [[13, 24], [33, 44]]);
+  }
+});
+
+const compileSavedGraph = async (file: string, source: string, saved: Readonly<Record<string, string>>) => {
+  const id = documentIdFromHost("/issue2232/" + file);
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId: id, normalizedSource: source, sourceRevision: 7 },
+    loader: { async loadSavedDependency(_importer, relativePath) {
+      const filename = relativePath.replace(/^\.\//, "");
+      const normalizedSource = saved[filename];
+      if (normalizedSource === undefined) throw Error("unexpected file " + filename);
+      return { status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: documentIdFromHost("/issue2232/" + filename), normalizedSource,
+        savedSourceFingerprint: savedSourceFingerprintFromHost(filename + "\n" + normalizedSource)
+      } };
+    } },
+    declarationContributors: [moduleDeclarationContributor]
+  });
+  expect(graph.valid).toBe(true);
+  const artifact = graph.nodes.get(id)!.artifact;
+  const compiled = compileDslDocument(source, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 7,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+  });
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  if (!compiled.document || !compiled.statementMap?.statementIdByStatementIndex) throw Error("missing canonical graph");
+  return { compiled, graph, id };
+};
+
+const planGraph = (compiled: Awaited<ReturnType<typeof compileSavedGraph>>["compiled"], direction: CoordinateOffsetDirection) => {
+  const source = compiled.spans.sourceMap.source;
+  const caret = source.indexOf("point Target") + "point ".length;
+  const snapshot = { normalizedSource: source, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+  expect(planCoordinateOffsetConversion({ ...snapshot, sourceRevision: snapshot.sourceRevision + 1 },
+    compiled, caret, caret, direction)).toEqual({ status: "rejected", reason: "stale" });
+  const result = planCoordinateOffsetConversion(snapshot, compiled, caret, caret, direction);
+  expect(result.status).toBe("planned");
+  if (result.status !== "planned") throw Error(JSON.stringify(result));
+  return result.plan;
+};
+
+it("edits the current saved-graph library definition without changing its dependency or public point interface", async () => {
+  const basis = ["nui 1", "export module Basis() {", "  export point Ref = coordinate(x: 1, y: 2)", "}"].join("\n");
+  const library = ["nui 1", 'import "./basis.nui" as basis', "export module Marker(Base: point, h: number) {",
+    "  export point Target = coordinate(x: Base.x + 3, y: Base.y + h)", "}"].join("\n");
+  const { compiled, graph, id } = await compileSavedGraph("library.nui", library, { "basis.nui": basis });
+  const f = planGraph(compiled, "to-offset");
+  const r = planGraph(f.candidate, "to-coordinate");
+  for (const proposal of [f, r]) {
+    const next = proposal.candidate;
+    const savedId = documentIdFromHost("/issue2232/basis.nui");
+    expect(next.moduleRuntimeContext?.graph.nodes.get(savedId)).toBe(graph.nodes.get(savedId));
+    expect(next.moduleRuntimeContext?.graph.nodes.get(id)?.publicApi.publicEntriesByName.get("Marker")?.identity)
+      .toEqual(graph.nodes.get(id)?.publicApi.publicEntriesByName.get("Marker")?.identity);
+    const consumer = ["nui 1", 'import "./library.nui" as lib',
+      "instance One = lib::Marker(Base: (10, 20), h: 4)",
+      "instance Two = lib::Marker(Base: (30, 40), h: 8)"].join("\n");
+    for (const [text, expected] of [[consumer, [[13, 24], [33, 48]]],
+      [consumer.replace("(30, 40), h: 8", "(50, 60), h: 12"), [[13, 24], [53, 72]]]] as const) {
+      const launched = await compileSavedGraph("consumer.nui", text, {
+        "library.nui": next.spans.sourceMap.source, "basis.nui": basis
+      });
+      const imported = launched.graph.nodes.get(id)!.artifact;
+      const targetIndex = imported.parsed.statements.findIndex(statement =>
+        statement.kind === "element" && statement.name === "Target");
+      const statementId = imported.statementIdByStatementIndex.get(targetIndex);
+      if (!statementId) throw Error("missing exact exported authored owner");
+      await compareTargetPoints(launched.compiled, expected, { documentId: id, statementId });
+    }
+  }
+});
+
+it("keeps the selected imported caller live in both coordinate forms", async () => {
+  const library = ["nui 1", "export module Marker(Base: point) {",
+    "  export point Anchor = coordinate(x: Base.x, y: Base.y)", "}"].join("\n");
+  const root = ["nui 1", 'import "./library.nui" as lib',
+    "instance First = lib::Marker(Base: (10, 20))",
+    "instance Second = lib::Marker(Base: (30, 40))",
+    "point Target = coordinate(x: Second::Anchor.x + 3, y: Second::Anchor.y + 4)"].join("\n");
+  const compiled = (await compileSavedGraph("root.nui", root, { "library.nui": library })).compiled;
+  const f = planGraph(compiled, "to-offset");
+  const r = planGraph(f.candidate, "to-coordinate");
+  for (const proposal of [f, r]) {
+    const exported = proposal.candidate.spans.sourceMap.source;
+    const changed = exported.replace("(30, 40)", "(50, 60)");
+    const fresh = (await compileSavedGraph("root.nui", changed, { "library.nui": library })).compiled;
+    await compareTargetPoints(fresh, [[53, 64]]);
+  }
+});
+
+it.each([
+  ["Points", ["point P = coordinate(x: 10, y: 20)", "const Points: point[] = [P]"]],
+  ["Mark", ["for each in range(min: 0, max: 0, step: 1) {", "  point Mark = coordinate(x: 10, y: 20)", "}"]]
+] as const)("refuses unavailable %s occurrences through either production route", async (carrier, rows) => {
+  for (const direction of ["to-offset", "to-coordinate"] as const) {
+    const anchor = `${carrier}[i]`;
+    const point = direction === "to-offset" ? `coordinate(x: ${anchor}.x + 3, y: ${anchor}.y + 4)`
+      : `offset(from: ${anchor}, dx: 3, dy: 4)`;
+    const source = ["nui 1", ...rows, "const i: number = 3", "point Target = " + point].join("\n");
+    const doc = compileLocal(source);
+    const caret = source.indexOf("Target");
+    const attempt = planCoordinateOffsetConversion({ normalizedSource: source, sourceRevision: doc.spans.sourceMap.sourceRevision },
+      doc, caret, caret, direction);
+    if (attempt.status === "planned") {
+      expect(await proveCoordinateOffsetConversion(attempt.plan, frame => rust.evaluateInput(frame), () => true)).toBe("runtime-mismatch");
+    } else {
+      expect(attempt).toEqual({ status: "rejected", reason: "proof" });
+    }
+  }
+});

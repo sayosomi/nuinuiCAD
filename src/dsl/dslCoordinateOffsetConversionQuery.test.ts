@@ -128,3 +128,58 @@ it("moves authored decimal step metadata without rounding or changing adjacent t
     expect(reverse.plan.candidate.spans.sourceMap.source).toContain("x: Base.x - 10.25(step: 0.125), // x preserved");
   }
 });
+
+it("retains an authored unary subtree instead of cancelling subtraction", () => {
+  const source = fixture.replace("10.109516952144695", "( -height + -2.5(step: 0.125) )")
+    .replace("height / 2", "(-height)");
+  const f = at(source, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status !== "planned") return;
+  const offset = f.plan.candidate.spans.sourceMap.source;
+  expect(offset).toContain("dx: -( -height + -2.5(step: 0.125) ), // x preserved");
+  expect(offset).toContain("dy: (-height)");
+  const r = at(offset, "to-coordinate");
+  expect(r.status).toBe("planned");
+  if (r.status !== "planned") return;
+  const coordinate = r.plan.candidate.spans.sourceMap.source;
+  expect(coordinate).toContain("x: Base.x - ( -height + -2.5(step: 0.125) ), // x preserved");
+  expect(coordinate).toContain("y: Base.y + (-height)");
+});
+
+it("preserves nested minus as an exact operand and never simplifies it", () => {
+  const source = fixture.replace("10.109516952144695", "(-height)");
+  const f = at(source, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status !== "planned") return;
+  const offset = f.plan.candidate.spans.sourceMap.source;
+  expect(offset).toContain("dx: -(-height)");
+  const r = at(offset, "to-coordinate");
+  expect(r.status).toBe("planned");
+  if (r.status === "planned") expect(r.plan.candidate.spans.sourceMap.source).toContain("x: Base.x - (-height)");
+});
+
+it("admits a bare axis for a plain finite literal point but not an independently changing point", () => {
+  const literal = fixture.replace("Base.x - 10.109516952144695", "Base.x");
+  const f = at(literal, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status === "planned") expect(f.plan.candidate.spans.sourceMap.source).toContain("dx: 0, // x preserved");
+  expect(at(literal.replace("x: 10, y: 20", "x: -1 * height, y: 20"), "to-offset"))
+    .toEqual({ status: "rejected", reason: "proof" });
+  const derived = ["nui 1", "line Edge = segment(start: (10, 20), end: (30, 40))",
+    "reverse Edge()", "point Target = coordinate(x: Edge.startPoint.x, y: Edge.startPoint.y + 4)"].join("\n");
+  expect(at(derived, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+});
+
+it.each([
+  ["Points", ["point P = coordinate(x: 10, y: 20)", "const Points: point[] = [P]"]],
+  ["Mark", ["for each in range(min: 0, max: 1, step: 1) {", "  point Mark = coordinate(x: 10, y: 20)", "}"]]
+] as const)("compares exact compiled %s binding identity, not grouped spelling or equal values", (name, lines) => {
+  const source = ["nui 1", ...lines, "const i: number = 0", "const j: number = 0",
+    `point Target = coordinate(x: ${name}[i].x + 3, y: ${name}[(i)].y + 4)`].join("\n");
+  const f = at(source, "to-offset");
+  expect(f.status).toBe("planned");
+  if (f.status !== "planned") return;
+  expect(f.plan.candidate.spans.sourceMap.source).toContain(`from: ${name}[i]`);
+  expect(at(f.plan.candidate.spans.sourceMap.source, "to-coordinate").status).toBe("planned");
+  expect(at(source.replace("[(i)].y", "[(j)].y"), "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+});

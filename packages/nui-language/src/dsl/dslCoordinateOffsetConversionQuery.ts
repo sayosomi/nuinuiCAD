@@ -63,6 +63,19 @@ const expression = (call: PointCall, key: string) => {
   return r.ast && !r.diagnostics.length ? r.ast : null;
 };
 
+// Numeric indices already have compiler-owned binding IDs. Grouping
+// and spelling can vary without changing that typed expression's identity.
+const typedIndexKey = (node: TypedScalarExpression): unknown => {
+  switch (node.kind) {
+    case "group": return typedIndexKey(node.expression);
+    case "reference": return ["reference", node.bindingId, node.type];
+    case "numberLiteral": return ["numberLiteral", node.value, node.type];
+    case "unary": return ["unary", node.operator, typedIndexKey(node.operand), node.type];
+    case "binary": return ["binary", node.operator, typedIndexKey(node.left), typedIndexKey(node.right), node.type];
+    default: return node;
+  }
+};
+
 const functionCall = (compiled: LastGoodDslDocument, index: number): PointCall | null => {
   const statement = compiled.statements[index];
   const id = compiled.statementMap.statementIdByStatementIndex?.get(index);
@@ -111,9 +124,18 @@ const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, ax
       return { index: target.statementIndex, ...(id ? { runtimeAnchor: { id, path } } : {}),
         key: comparable(["source", target.identity ?? target.statementId, slot, path]) };
     }
-    case "parameterProperty": case "parameter":
-      if (target.geometryKind !== "point" && !slot) return null;
-      return { index: null, key: comparable(["parameter", target.definitionIdentity ?? target.definitionStatementId, target.parameterIndex, slot, path]) };
+    case "parameterProperty": case "parameter": {
+      if ((target.geometryKind !== "point" && !slot) || target.definitionStatementId !== call.moduleDefinitionId) return null;
+      const analysis = call.compiled.moduleSemanticAnalysis ?? call.compiled.sourceSemanticAnalysis;
+      const definition = analysis?.definitionsByStatementId.get(target.definitionStatementId);
+      const parameter = definition?.parameters[target.parameterIndex];
+      if (!definition || !parameter || parameter.parameterIndex !== target.parameterIndex ||
+          (target.definitionIdentity && comparable(definition.identity) !== comparable(target.definitionIdentity))) return null;
+      // Some property sites are emitted unqualified; compare their actual
+      // enclosing definition's canonical document + statement identity.
+      return { index: null, key: comparable(["parameter", definition.identity ?? definition.statementId,
+        parameter.parameterIndex, slot, path]) };
+    }
     case "geometryValueProperty": case "geometryValue": {
       if (target.declaredInterfaceType !== "point" || slot) return null;
       const parsed = parseDslSourceReference(spelling);
@@ -189,7 +211,7 @@ const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, ax
       const indexed: IndexedPoint = { kind: collection ? "collection" : "iteration", expression: index, path,
         ...(collection ? {} : { template: owner }) };
       return { index: collection ? null : target.statementIndex, indexed,
-        key: comparable([indexed.kind, owner, index, path]) };
+        key: comparable([indexed.kind, owner, typedIndexKey(index), path]) };
     }
     default: return null;
   }
@@ -227,18 +249,40 @@ const termIdentities = (call: PointCall, key: string, span: DslSpan) => {
 };
 
 const termFor = (call: PointCall, key: string, ast: ScalarExpressionAst, sign: "+" | "-"): Term | null => {
-  const root = unwrap(ast);
-  // Preserve the scalar spelling (including parser-owned literal annotations)
-  // while canonicalizing only the unary sign introduced by the rewrite.
   const identities = termIdentities(call, key, ast.span);
   if (!identities) return null;
-  if (root.kind === "unary" && root.operator === "-") {
-    return { sign: sign === "+" ? "-" : "+", text: call.logical.slice(root.operand.span.start, root.operand.span.end),
-      wrapped: root.operand.kind === "group", syntax: unwrap(root.operand), identities };
-  }
-  return { sign, text: call.logical.slice(ast.span.start, ast.span.end), wrapped: ast.kind === "group", syntax: root, identities };
+  return { sign, text: call.logical.slice(ast.span.start, ast.span.end), wrapped: ast.kind === "group",
+    syntax: unwrap(ast), identities };
 };
-const zero: Term = { sign: "+", text: "0", wrapped: false, syntax: null, identities: [] };
+const offsetTerm = (call: PointCall, key: string, ast: ScalarExpressionAst | null): Term | null => {
+  if (!ast) return call.args.has(key) ? null : {
+    sign: "+", text: "0", wrapped: false, syntax: { kind: "numberLiteral", value: 0, span: { start: 0, end: 0 } },
+    identities: []
+  };
+  // A leading, directly attached offset minus becomes the coordinate's
+  // outer subtraction. Never strip a second minus or a group in its operand.
+  return ast.kind === "unary" && ast.operator === "-" &&
+    call.logical.slice(ast.span.start, ast.operand.span.start) === "-"
+    ? termFor(call, key, ast.operand, "-") : termFor(call, key, ast, "+");
+};
+const bareAxisZero: Term = { sign: "+", text: "0", wrapped: false, syntax: null, identities: [] };
+
+// Copying an axis differs from adding +0 at -0. Only admit the bare-axis
+// spelling when the compiler-resolved ordinary root point is a literal
+// coordinate with no transformation route. Runtime agreement today does
+// not prove the sign for a live scalar, parameter, or materialized anchor.
+const bareAxisCanAddZero = (call: PointCall, base: PointBase, axis: Axis): boolean => {
+  const doc = call.compiled;
+  if (base.target.kind !== "sourceGeometryProperty" || base.index === null || sourcePointKey(base.target) ||
+      call.moduleDefinitionId || doc.moduleRuntimeContext || doc.moduleSemanticAnalysis?.definitions.length ||
+      doc.sourceSemanticAnalysis?.definitions.length || doc.transformationRecipes?.length ||
+      doc.runtimeTransformationRecipes?.length) return false;
+  const owner = functionCall(doc, base.index);
+  if (!owner || owner.statement.enclosing || owner.construction !== "coordinate") return false;
+  const ast = expression(owner, axis);
+  const literal = ast && unwrap(ast);
+  return literal?.kind === "numberLiteral" && Number.isFinite(literal.value) && !Object.is(literal.value, -0);
+};
 
 const axisOfCoordinate = (call: PointCall, key: Axis) => {
   const parsed = expression(call, key);
@@ -246,7 +290,8 @@ const axisOfCoordinate = (call: PointCall, key: Axis) => {
   const ast = unwrap(parsed);
   const hasDelta = ast.kind === "binary" && (ast.operator === "+" || ast.operator === "-");
   const base = pointBaseOfAxis(call, key, hasDelta ? unwrap(ast.left) : ast);
-  const term = hasDelta ? termFor(call, key, ast.right, ast.operator as "+" | "-") : zero;
+  const term = hasDelta ? termFor(call, key, ast.right, ast.operator as "+" | "-") :
+    base && bareAxisCanAddZero(call, base, key) ? bareAxisZero : null;
   return base && term ? { base, term } : null;
 };
 
@@ -263,15 +308,20 @@ const offsetInputs = (call: PointCall) => {
     ? spelling + "Point" : pointKey ? null : spelling;
   const dx = expression(call, "dx");
   const dy = expression(call, "dy");
-  const x = dx ? termFor(call, "dx", dx, "+") : call.args.has("dx") ? null : zero;
-  const y = dy ? termFor(call, "dy", dy, "+") : call.args.has("dy") ? null : zero;
+  const x = offsetTerm(call, "dx", dx);
+  const y = offsetTerm(call, "dy", dy);
   return axisSpelling && x && y ? { base: { ...part, spelling, target: ref.target }, axisSpelling, x, y } : null;
 };
 
 const sameTerm = (a: Term, b: Term): boolean => {
-  const key = (term: Term) => term.syntax === null ||
-    (term.syntax.kind === "numberLiteral" && Object.is(term.syntax.value, 0) && term.sign === "+" && !term.identities.length)
-    ? null : [term.sign, comparable(term.syntax), term.identities];
+  const key = (term: Term) => {
+    const node = term.syntax;
+    if (node === null || (node.kind === "numberLiteral" && Object.is(node.value, 0) &&
+        term.sign === "+" && !term.identities.length && term.text === "0")) return null;
+    return term.sign === "+" && node.kind === "unary" && node.operator === "-"
+      ? ["-", comparable(unwrap(node.operand)), term.identities]
+      : [term.sign, comparable(node), term.identities];
+  };
   return comparable(key(a)) === comparable(key(b));
 };
 
