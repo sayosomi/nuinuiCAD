@@ -3734,6 +3734,7 @@ export const compileDslDocument = (
         statements: parsed.statements,
         stableStatementIdByIndex,
         sourceNamespace: sourceLexicalNamespace,
+        stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         spans,
         logicalTextByStatementIndex,
         documentScalarBindings,

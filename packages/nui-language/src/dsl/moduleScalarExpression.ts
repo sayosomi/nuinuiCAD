@@ -45,6 +45,13 @@ export type ModuleGeometryPropertyReferenceInput = {
   collectionMatchBinders?: readonly ModuleCollectionMatchBinder[];
 };
 
+type ResolveAuthoredModuleGeometryProperty = (
+  access: Extract<ScalarExpressionAst, { kind: "referenceAccess" }>
+) => {
+  node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  resolution: ModuleGeometryPropertyReferenceResolution;
+} | null;
+
 export type ModuleOptionalMemberReferenceInput = {
   member: string;
   receiver: ScalarExpressionAst;
@@ -226,6 +233,7 @@ const resolveAndTypecheck = ({
   resolveOptionalCollectionMatch,
   resolveBareReference,
   resolveGeometryProperty,
+  resolveAuthoredGeometryProperty,
   resolveOptionalMember,
   resolveGeometryBuiltin,
   earlierCallArguments
@@ -238,6 +246,7 @@ const resolveAndTypecheck = ({
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
+  resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
   earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
@@ -267,10 +276,18 @@ const resolveAndTypecheck = ({
   const resolve = (
     node: ScalarExpressionAst,
     boundNames: ReadonlySet<string> = new Set(),
-    collectionMatchBinders: ReadonlyMap<string, ModuleCollectionMatchBinder> = new Map()
+    collectionMatchBinders: ReadonlyMap<string, ModuleCollectionMatchBinder> = new Map(),
+    authoredResolution?: ModuleGeometryPropertyReferenceResolution
   ): ScalarExpressionAst => {
     switch (node.kind) {
-      case "referenceAccess": // Staged syntax is rejected until semantic lowering consumes it.
+      case "referenceAccess": {
+        const projected = resolveAuthoredGeometryProperty?.(node);
+        if (!projected) {
+          diagnostics.push(localIssue("module-geometry-property-reference", node.span, "図形属性と受け手が一致しません。"));
+          return node;
+        }
+        return resolve(projected.node, boundNames, collectionMatchBinders, projected.resolution);
+      }
       case "pointOffset": // Geometry-only parser output is rejected by scalar type checking.
       case "numberLiteral":
       case "stringLiteral":
@@ -570,7 +587,7 @@ const resolveAndTypecheck = ({
         return node;
       }
       case "geometryProperty":
-        if (!resolveGeometryProperty) {
+        if (!resolveGeometryProperty && !authoredResolution) {
           diagnostics.push(localIssue("module-geometry-property-reference", node.span, "module の scalar expression では geometry property を解決できません。"));
           geometryProperties.push({ geometryName: node.elementName, property: node.property, elementNameSpan: node.elementNameSpan, propertySpan: node.propertySpan, span: node.span, target: null, type: null, resolution: "invalid" });
           geometryPropertyReferences.set(node.span.start, null);
@@ -578,7 +595,7 @@ const resolveAndTypecheck = ({
           return node;
         }
         {
-          const resolution = resolveGeometryProperty({
+          const resolution = authoredResolution ?? resolveGeometryProperty!({
             elementName: node.elementName,
             property: node.property,
             elementNameSpan: node.elementNameSpan,
@@ -921,6 +938,7 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveOptionalCollectionMatch,
   resolveBareReference,
   resolveGeometryProperty,
+  resolveAuthoredGeometryProperty,
   resolveOptionalMember,
   resolveGeometryBuiltin,
   earlierCallArguments,
@@ -934,13 +952,15 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
+  resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
   earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
   diagnostics: ModuleScalarLocalDiagnostic[];
 }): ModuleScalarExpressionSemantic | null => {
   const sourceText = `${" ".repeat(span.start)}${raw}`;
-  const parsed = earlierCallArguments ? parseCallLocalArgumentExpression(sourceText, span) : parseScalarExpression(sourceText, span);
+  const parsed = earlierCallArguments ? parseCallLocalArgumentExpression(sourceText, span)
+    : parseScalarExpression(sourceText, span, { rolePostfix: Boolean(resolveAuthoredGeometryProperty) });
   if (!parsed.ast) {
     diagnostics.push(...parsed.diagnostics.map((item) => localIssue(item.code === "local-argument-nested-call" ? item.code : `module-${item.code}`, item.span, item.message)));
     return null;
@@ -954,6 +974,7 @@ export const parseAndCheckModuleScalarExpression = ({
     resolveOptionalCollectionMatch,
     resolveBareReference,
     resolveGeometryProperty,
+    resolveAuthoredGeometryProperty,
     resolveOptionalMember,
     resolveGeometryBuiltin,
     earlierCallArguments

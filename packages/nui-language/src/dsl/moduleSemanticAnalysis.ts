@@ -59,6 +59,7 @@ import {
   numericGeometryPropertySupportedByStaticTarget,
   numericGeometryStaticTargetForConstruction,
   numericGeometryStaticTargetForModuleInterface,
+  sourceNumericGeometryPropertyForStaticTarget,
   type NumericGeometryStaticTarget
 } from "../geometry/numericGeometryProperties";
 import { isDerivedPointKeyForGeometryCategory, isKnownDerivedPointKey, isLineEndpointPointKey } from "../model/pointAnchors";
@@ -1677,6 +1678,41 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ),
       resolveBareReference: bareResolver,
       resolveGeometryProperty: geometryPropertyResolver,
+      resolveAuthoredGeometryProperty: input.stagedRootScalarReferenceRoles && ownerIndex !== null
+        ? access => {
+            const receiver = access.receiver;
+            if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
+            const path = parseDslReferenceToken(receiver.name);
+            if (path.absolute || path.segments.length !== 1) return null;
+            const lookup = resolveModuleLexicalDeclaration(lookupIndex, ownerIndex, receiver.name);
+            if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
+                lookup.declaration.statement.kind !== "element" ||
+                moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
+            const sourceGeometry = lookup.declaration.statement;
+            if (!isGeometryDeclarationCategory(sourceGeometry.category)) return null;
+            const first = access.postfix[0];
+            if (!first || first.kind !== "geometry") return null;
+            const selectors: Array<string | number> = [];
+            for (const part of access.postfix) {
+              if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+              else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
+              else return null;
+            }
+            const property = sourceNumericGeometryPropertyForStaticTarget(
+              numericGeometryTargetForExport(sourceGeometry.category, sourceGeometry), selectors
+            );
+            if (!property) return null;
+            const node = {
+              kind: "geometryProperty" as const, span: access.span,
+              elementName: receiver.name, elementNameSpan: receiver.nameSpan,
+              property, propertySpan: { start: first.nameRange.start, end: access.span.end }
+            };
+            const resolution = geometryPropertyResolver?.(node);
+            const target = resolution?.target;
+            return resolution && target?.kind === "sourceGeometryProperty" &&
+              target.statementId === lookup.declaration.statementId ? { node, resolution } : null;
+          }
+        : undefined,
       resolveOptionalMember: optionalMemberResolver.current
         ? (reference) => optionalMemberResolver.current!(statementIndex, ownerIndex, reference)
         : undefined,

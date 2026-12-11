@@ -1238,6 +1238,7 @@ export type ModuleSemanticAnalysis = {
 };
 
 export type ModuleSemanticAnalysisInput = {
+  stagedRootScalarReferenceRoles?: true;
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, StatementIdentity>;
   sourceNamespace: import("./sourceLexicalNamespaceIndex").SourceLexicalNamespaceIndex;

@@ -3,6 +3,7 @@ import {
   buildSourceLexicalNamespaceIndex,
   compileDslDocument,
   geometryPropertiesIn,
+  moduleScalarBindingIdFor,
   parseDsl,
   parseDslReferenceToken,
   parseScalarExpression,
@@ -15,6 +16,8 @@ import {
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
 import { evaluateElements } from "./evaluate";
+import { evaluationPayloadToResult } from "./evaluationPayload";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { resolveDocumentGeometryProperty } from "./scalarProgramEvaluation";
 
@@ -249,4 +252,51 @@ it.each([
   expect(compiled.diagnostics.flatMap(diagnostic =>
     diagnostic.physicalSpan?.segments.map(span => text.slice(span.from, span.to)) ?? []
   )).toContain(expectedSpan);
+});
+
+const compileAuthoredModuleScalar = (expression: string) => {
+  const text = [
+    "nui 1",
+    "line Edge = segment(start: (0, 0), end: (90, 0))",
+    "module Marker() {",
+    "  line Edge = segment(start: (0, 0), end: (13, 0))",
+    `  export const Measured: number = ${expression}`,
+    "}",
+    "instance Use = Marker()"
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  return { text, compiled: compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-module-${i}`]))
+  }) };
+};
+
+it("#2320 binds an authored Module body geometry read to that exact instance", () => {
+  const { compiled } = compileAuthoredModuleScalar("Edge#length + 2");
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const instance = compiled.moduleSemanticAnalysis!.instances[0]!;
+  const definition = compiled.moduleSemanticAnalysis!.definitionsByStatementId.get(instance.callee!.definitionStatementId)!;
+  const member = definition.localScalars.find(entry => entry.name === "Measured")!;
+  const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
+  const program = compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding);
+  expect(program).toBeDefined();
+  const properties = geometryPropertiesIn(program!.declaration.initializer);
+  expect(properties).toHaveLength(1);
+  const owner = properties[0]!.elementId;
+  expect(owner).toBeTruthy();
+  expect(compiled.moduleMaterialization?.originByRuntimeElementId.get(owner!)?.instancePath).toEqual([instance.statementId]);
+  expect(owner).not.toBe(compiled.sourceElementsByStatementIndex.get(1)?.id);
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 15 } });
+  }
+});
+
+it.each(["Edge.length", "Edge#startPoint#x"])("#2320 rejects a wrong Module body property spelling %s", expression => {
+  const { compiled } = compileAuthoredModuleScalar(expression);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
 });
