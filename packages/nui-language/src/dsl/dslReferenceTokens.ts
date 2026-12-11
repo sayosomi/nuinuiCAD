@@ -265,7 +265,8 @@ const sourceReferenceError = (
   message: string
 ): DslSourceReferenceParseError => ({ kind: "invalid", code, range, message });
 
-const readRolePostfix = (
+/** Reads contiguous role postfixes; expression parsers may own index interiors. */
+export const readDslReferenceRolePostfix = (
   source: string,
   start: number,
   end: number,
@@ -392,7 +393,7 @@ export const parseDslSourceReferenceAt = (
   // Migration slice: consumers explicitly request role-preserving syntax
   // until all source producers and semantic consumers switch together.
   if (options.rolePostfix) {
-    const suffix = readRolePostfix(source, path.end, end, options);
+    const suffix = readDslReferenceRolePostfix(source, path.end, end, options);
     if (suffix.kind === "invalid") return suffix;
     const first = suffix.postfix[0];
     const index = first?.kind === "index" ? first : null;
