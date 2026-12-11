@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { emptyDocument, geometryPropertiesIn } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import {
   createRustStdioParityClient,
@@ -287,5 +288,80 @@ describe("Issue #1817 indexed geometry collection properties through production 
     expect(invalidMatchAngle.status).toBe("fatal");
     expect(invalidMatchAngle.diagnostics.filter((diagnostic) => diagnostic.severity === "error").map((diagnostic) => diagnostic.code))
       .toContain("module-unknown-geometry-property");
+  });
+});
+
+describe("Issue #2304 indexed point collection properties through production Rust", () => {
+  let client: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => { client = createRustStdioParityClient(repoRoot); }, 30_000);
+  afterAll(() => client?.dispose());
+
+  const points = [
+    "nui 1",
+    "point First = coordinate(x: 10, y: 20)",
+    "point Second = coordinate(x: 30, y: 40)",
+    "const Points: point[] = [First, Second]"
+  ];
+
+  const verify = async (lines: string[], x: number, y: number, scalar?: Readonly<Record<string, number>>) => {
+    const fixture = fixtureFromSource(lines.join("\n"));
+    expect(fixture.compiled?.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    const target = fixture.elements.find((element) => element.name === "Target");
+    expect(target).toBeDefined();
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const payloads = [
+      ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await client.evaluateInput(input)]
+    ] as const;
+    for (const [engine, payload] of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      expect.soft(result.errors, engine).toEqual([]);
+      expect.soft(result.computedGeometry.get(target!.id), engine).toMatchObject({ kind: "point", x, y });
+      for (const [name, value] of Object.entries(scalar ?? {})) {
+        expect.soft(scalarValueFor(fixture, payload, name), `${engine} ${name}`).toMatchObject({
+          status: "ok", value: { kind: "number", value }
+        });
+      }
+    }
+    expect(normalizeParityPayload(payloads[0][1])).toEqual(normalizeParityPayload(payloads[1][1]));
+  };
+
+  it.each([
+    ["dynamic zero", "i", 0, 13, 24],
+    ["dynamic one", "i", 1, 33, 44],
+    ["literal one", "1", 0, 33, 44]
+  ])("evaluates the selected point coordinates in a drawable (%s)", async (_label, index, i, x, y) => {
+    await verify([...points, `const i: number = ${i}`,
+      `point Target = coordinate(x: Points[${index}].x + 3, y: Points[${index}].y + 4)`
+    ], x, y);
+  });
+
+  it("evaluates both typed scalar properties and the dependent drawable", async () => {
+    await verify([...points, "const i: number = 1",
+      "const xx: number = Points[i].x",
+      "const yy: number = Points[i].y",
+      "point Target = coordinate(x: xx + 3, y: yy + 4)"
+    ], 33, 44, { xx: 30, yy: 40 });
+  });
+
+  it.each([[0, 13, 24], [1, 33, 44]])("keeps indexed geometry offsets working (%s)", async (i, x, y) => {
+    await verify([...points, `const i: number = ${i}`, "point Target = offset(from: Points[i], dx: 3, dy: 4)"], x, y);
+  });
+
+  it("keeps aliased selected point properties working", async () => {
+    await verify([...points, "const i: number = 1", "const Alias: point = Points[i]",
+      "point Target = coordinate(x: Alias.x + 3, y: Alias.y + 4)"
+    ], 33, 44);
+  });
+
+  it("keeps generated occurrence properties distinct from point collection properties", async () => {
+    await verify(["nui 1",
+      "for k in range(min: 0, max: 1, step: 1) {",
+      "  point Mark = coordinate(x: 10 + k * 20, y: 20 + k * 20)",
+      "}",
+      "const i: number = 1",
+      "point Target = coordinate(x: Mark[i].x + 3, y: Mark[i].y + 4)"
+    ], 33, 44);
   });
 });
