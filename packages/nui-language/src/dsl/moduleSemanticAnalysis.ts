@@ -564,7 +564,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   let suppressScalarRecordFieldDiagnostics = false;
   const addLocal = (statementIndex: number, local: LocalDiagnostic) => {
     if (suppressLocalDiagnostics && local.code !== "module-collection-index-type" &&
-      local.code !== EXAMPLE_OCCURRENCE_INACCESSIBLE &&
+      local.code !== EXAMPLE_OCCURRENCE_INACCESSIBLE && local.code !== "geometry-member-requires-dot" &&
       !local.code.startsWith("module-record-") && local.code !== "module-optional-value-required") return;
     const bucket = localDiagnosticsByStatement.get(statementIndex) ?? [];
     bucket.push(local);
@@ -2856,6 +2856,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     const qualified = memberExport ?? (rootedGeometry || authoredOperand ? null
       : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start));
+    const rejectLexicalMember = () => {
+      const markerEnd = baseSpan.end - path.segments.at(-1)!.length;
+      const marker = { start: markerEnd - 2, end: markerEnd };
+      addLocal(statementIndex, issue("geometry-member-requires-dot", marker,
+        "公開された instance geometry または名前付き生成部品には . を使用してください。"));
+      return semantic(null, "invalid", null, derivedRole);
+    };
+    const legacyBareMember = input.stagedRootScalarReferenceRoles && !authoredOperand &&
+      !pointKey && reference.occurrenceIndex === null && path.segments.length > 1;
+    if (legacyBareMember && qualified?.kind === "deferred") return rejectLexicalMember();
     if (qualified?.kind === "deferred") {
       if (inputMembers[0] === "input") {
         addLocal(statementIndex, issue(
@@ -2961,6 +2971,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       : ownerIndex === null
         ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, base)
         : overlayLookup);
+    if (legacyBareMember && lexicalLookup.kind === "resolved" && lexicalLookup.declaration.statement.kind === "element" &&
+        lexicalLookup.declaration.statement.extractPart) return rejectLexicalMember();
     const occurrenceCandidates = reference.occurrenceIndex !== null && inputMembers[0] !== "input" &&
       !path.absolute && path.segments.length === 1 && lexicalLookup.kind === "undefined"
       ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)

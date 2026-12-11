@@ -1258,7 +1258,13 @@ it.each([
 it.each([
   ["Use.Edge", "Copy.Part", true],
   ["Use.Private", "Copy.Part", false],
-  ["Use.Edge", "Copy.Missing", false]
+  ["Use.Edge", "Copy.Missing", false],
+  ["Use::Edge", "Copy.Part", false],
+  ["Use.Edge", "Copy::Part", false],
+  ["Group.Edge", "Copy.Part", false],
+  ["Group::Edge", "Copy.Part", true],
+  ["Use.Edge", "::Group::GroupCopy.LocalPart", true],
+  ["Use.Edge", "::Group::GroupCopy::LocalPart", false]
 ] as const)("#2320 resolves bare public and generated geometry operands (%s, %s)", (exported, generated, valid) => {
   const source = [
     "nui 1",
@@ -1268,6 +1274,10 @@ it.each([
     "  line Private = segment(start: (0, 0), end: (17, 0))",
     "}",
     "instance Use = Maker()",
+    "group Group {",
+    "  line Edge = segment(start: (0, 0), end: (19, 0))",
+    "  transformCopy GroupCopy(startPoint: (0, 0), parts: [LocalPart: Edge])",
+    "}",
     "line Local = segment(start: (0, 0), end: (7, 0))",
     "transformCopy Copy(startPoint: (0, 0), parts: [Part: Local])",
     `path Imported = from(source: ${exported})`,
@@ -1280,6 +1290,11 @@ it.each([
   const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-bare-geometry-${index}`])) });
   if (!valid) {
+    if (exported === "Use::Edge" || generated === "Copy::Part" || generated.endsWith("::LocalPart")) {
+      const diagnostic = compiled.diagnostics.find(item => item.code === "geometry-member-requires-dot");
+      const marker = diagnostic?.physicalSpan?.segments[0];
+      expect(marker && source.slice(marker.from, marker.to)).toBe("::");
+    }
     expect(compiled.document).toBeNull();
     expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.physicalSpan)).toBe(true);
     return;
@@ -1291,9 +1306,9 @@ it.each([
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
   for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
     expect(result.errors).toEqual([]);
-    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 13, y: 7 });
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: exported === "Group::Edge" ? 19 : 13, y: generated.endsWith(".LocalPart") ? 19 : 7 });
     expect(result.computedGeometry.get(elements.find(element => element.name === "Connected")!.id))
-      .toMatchObject({ kind: "line", start: { x: 30, y: 40 }, end: { x: 13, y: 0 } });
+      .toMatchObject({ kind: "line", start: { x: 30, y: 40 }, end: { x: exported === "Group::Edge" ? 19 : 13, y: 0 } });
     expect(result.computedGeometry.get(elements.find(element => element.name === "Shifted")!.id)).toBeDefined();
   }
 });
