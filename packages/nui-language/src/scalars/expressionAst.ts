@@ -164,6 +164,30 @@ export interface ScalarOptionalMemberExpressionNode {
   readonly member: string;
 }
 
+/** Project a guarded scalar read to its existing runtime carrier. Endpoint
+ * axes are one read of the selected point on the original, guarded geometry;
+ * both authored guards are required. The source AST retains both ranges. */
+export const projectAuthoredGuardedScalarAccess = (
+  node: ScalarReferenceAccessNode
+): { access: ScalarOptionalMemberExpressionNode; role: "member" | "geometry";
+  endpoint?: { name: "start" | "end"; axis: "x" | "y" } } | null => {
+  const [first, second] = node.postfix;
+  if (!first || first.kind === "index" || !first.optional) return null;
+  const access: ScalarOptionalMemberExpressionNode = {
+    kind: "optionalMember", span: node.span, receiver: node.receiver,
+    operatorSpan: first.markerRange, memberSpan: first.nameRange, member: first.name
+  };
+  if (node.postfix.length === 1) return { access, role: first.kind };
+  if (node.postfix.length === 2 && first.kind === "geometry" && (first.name === "start" || first.name === "end") &&
+      second?.kind === "geometry" && second.optional && (second.name === "x" || second.name === "y")) {
+    return {
+      access: { ...access, memberSpan: { start: first.nameRange.start, end: second.nameRange.end }, member: `${first.name}.${second.name}` },
+      role: "geometry", endpoint: { name: first.name, axis: second.name }
+    };
+  }
+  return null;
+};
+
 export interface ScalarUnaryExpressionNode {
   readonly kind: "unary";
   readonly span: ScalarSpan;

@@ -337,6 +337,9 @@ const compileAuthoredModuleOptional = (expression: string, present: boolean, opt
 it.each([
   ["Outline?#length", true, 8, "geometryProperty"],
   ["Outline?#length", false, 17, "geometryProperty"],
+  ["Outline?#start?#x", true, 3, "geometryProperty"],
+  ["Outline?#end?#x", true, 11, "geometryProperty"],
+  ["Outline?#start?#x", false, 17, "geometryProperty"],
   ["Info?.width", true, 27, "recordField"],
   ["Info?.width", false, 17, "recordField"],
   ["Items?.length", true, 3, "collectionLength"],
@@ -355,6 +358,16 @@ it.each([
   const { start, end } = initializer.left.operatorSpan;
   const expressionStart = initializer.left.span.start;
   expect(expression.slice(start - expressionStart, end - expressionStart)).toBe(expression.includes("?#") ? "?#" : "?.");
+  if (expression.includes("?#start?#") || expression.includes("?#end?#")) {
+    const pointKey = expression.includes("?#start?#") ? "start" : "end";
+    expect(initializer.left.target).toMatchObject({ kind: "geometryProperty", reference: { pointKey, property: "x" } });
+    expect(member.initializer?.ast).toMatchObject({ kind: "binary", left: {
+      kind: "referenceAccess", postfix: [
+        { kind: "geometry", optional: true, name: pointKey },
+        { kind: "geometry", optional: true, name: "x" }
+      ]
+    } });
+  }
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
   for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
@@ -365,7 +378,9 @@ it.each([
 
 it.each([
   ["Outline?.length", true], ["Info?#width", true], ["Items?#length", true],
-  ["Outline#length", true], ["Outline?#length", false], ["Outline?#unknown", true]
+  ["Outline#length", true], ["Outline?#length", false], ["Outline?#unknown", true],
+  ["Outline?#start#x", true], ["Outline#start?#x", true], ["Outline?#start?.x", true],
+  ["Outline?#startPoint?#x", true], ["Outline?#start?#length", true]
 ])("#2320 refuses a wrong guarded operator or receiver %s (optional=%s)", (expression, optional) => {
   const { text, compiled } = compileAuthoredModuleOptional(expression, true, optional);
   expect(compiled.document).toBeNull();

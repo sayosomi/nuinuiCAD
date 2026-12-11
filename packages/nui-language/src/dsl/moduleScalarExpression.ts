@@ -1,6 +1,6 @@
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
-import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { getBuiltinFunctionDefinition, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -58,7 +58,7 @@ export type ModuleOptionalMemberReferenceInput = {
   span: DslSpan;
   receiverSpan: DslSpan;
   memberSpan: DslSpan;
-  authoredOperator?: { role: "geometry" | "member"; span: DslSpan };
+  authoredOperator?: { role: "geometry" | "member"; span: DslSpan; endpoint?: { name: "start" | "end"; axis: "x" | "y" } };
 };
 
 export type ModuleScalarLocalDiagnostic = {
@@ -300,16 +300,10 @@ const resolveAndTypecheck = ({
   ): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
-        const access = node.postfix[0];
-        if (node.postfix.length === 1 && access && access.kind !== "index" && access.optional) {
-          const optional: Extract<ScalarExpressionAst, { kind: "optionalMember" }> = {
-            kind: "optionalMember", span: node.span, receiver: node.receiver,
-            operatorSpan: access.markerRange, memberSpan: access.nameRange, member: access.name
-          };
-          // Keep the authored marker through semantic validation; the scalar
-          // interpreter can then consume the same canonical guarded target.
-          if (resolveOptional(optional, { role: access.kind, span: access.markerRange })) return optional;
-        }
+        const guarded = projectAuthoredGuardedScalarAccess(node);
+        if (guarded && resolveOptional(guarded.access, {
+          role: guarded.role, span: guarded.access.operatorSpan, endpoint: guarded.endpoint
+        })) return guarded.access;
         const projected = resolveAuthoredGeometryProperty?.(node);
         if (!projected) {
           diagnostics.push(localIssue("module-geometry-property-reference", node.span, "図形属性と受け手が一致しません。"));

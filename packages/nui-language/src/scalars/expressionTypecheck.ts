@@ -14,6 +14,7 @@
 // optional, never the property choice-subset rule used by property binding.
 
 import {
+  projectAuthoredGuardedScalarAccess,
   type ScalarCallArgumentNode,
   type ScalarBinaryExpressionNode,
   type ScalarExpressionAst
@@ -564,21 +565,19 @@ const checkNode = (
           nameSpan: node.receiver.nameSpan, index: leading.index
         }, expectedType, state);
       }
-      if (node.postfix.length === 1 && leading && leading.kind !== "index" && leading.optional) {
+      const guarded = projectAuthoredGuardedScalarAccess(node);
+      if (guarded) {
         const optional = state.optionalMemberReferences?.get(node.span.start);
         const receiver = optional?.receiverType;
         const value = isDslOptionalValueType(receiver) ? dslRequiredValueTypeOf(receiver) : null;
         const target = optional?.target;
-        const admitted = leading.kind === "geometry"
-          ? isDslGeometryValueType(value) && target?.kind === "geometryProperty"
+        const admitted = guarded.role === "geometry"
+          ? isDslGeometryValueType(value) && target?.kind === "geometryProperty" &&
+            (!guarded.endpoint || ("pointKey" in target.reference &&
+              target.reference.pointKey === guarded.endpoint.name && target.reference.property === guarded.endpoint.axis))
           : (isDslRecordValueType(value) && target?.kind === "recordField") ||
-            (isDslArrayValueType(value) && target?.kind === "collectionLength" && leading.name === "length");
-        if (admitted) {
-          return checkNode({
-            kind: "optionalMember", span: node.span, receiver: node.receiver,
-            operatorSpan: leading.markerRange, memberSpan: leading.nameRange, member: leading.name
-          }, expectedType, state);
-        }
+            (isDslArrayValueType(value) && target?.kind === "collectionLength" && guarded.access.member === "length");
+        if (admitted) return checkNode(guarded.access, expectedType, state);
       }
       const indexed = node.postfix[1];
       if (node.postfix.length === 2 && leading?.kind === "index" && indexed?.kind === "geometry" && !indexed.optional &&
