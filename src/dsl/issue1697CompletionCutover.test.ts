@@ -9,10 +9,11 @@ import {
   type DslCompletionQueryResult
 } from "@nuinuicad/nui-language";
 
-const compileWithIds = (source: string, sourceRevision = 1697): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = 1697, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     sourceRevision,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue-1697-completion:${index}`]))
   });
@@ -28,6 +29,14 @@ const queryAt = (
   position,
   semantic: { sourceRevision, compiled }
 });
+
+const compileAuthored = (source: string) => compileWithIds(source, 1697, true);
+const queryAuthored = (source: string, position: number, compiled = compileAuthored(source)) =>
+  queryDslCompletion({
+    source: { normalizedSource: source, sourceRevision: compiled.spans.sourceMap.sourceRevision },
+    position, semantic: { sourceRevision: compiled.spans.sourceMap.sourceRevision, compiled },
+    stagedAuthoredReferenceRoles: true
+  });
 
 const candidate = (result: DslCompletionQueryResult | null, kind: string, label: string) =>
   result?.candidates.find((item) => item.kind === kind && item.label === label);
@@ -128,8 +137,8 @@ describe("Issue #1697 shared completion syntax cutover", () => {
   });
 
   it.each([
-    ["const Read: number = G::Lower.input.dx + 1", "G::Lower.input."],
-    ["point Read = coordinate(x: G::Lower.input.dx, y: 0)", "G::Lower.input.d"]
+    ["const Read: number = G::Lower#input#dx + 1", "G::Lower#input#"],
+    ["point Read = coordinate(x: G::Lower#input#dx, y: 0)", "G::Lower#input#d"]
   ])("inserts an authored numeric member in the exact %s Source", (consumer, prefix) => {
     const source = [
       "nui 1",
@@ -139,14 +148,14 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "}",
       consumer
     ].join("\n");
-    const input = source.indexOf("G::Lower.input.dx") + "G::Lower.input.".length;
+    const input = source.indexOf("G::Lower#input#dx") + "G::Lower#input#".length;
     const cursor = source.indexOf(prefix) + prefix.length;
-    const result = queryAt(source, cursor);
+    const result = queryAuthored(source, cursor);
     const dy = candidate(result, "property", "dy");
     expect(result?.candidates.map((item) => item.label)).toEqual(["dx", "dy"]);
     expect(result?.replacementRange).toEqual({ from: input, to: input + "dx".length });
     expect(dy).toBeDefined();
-    expect(insert(source, result!, dy!)).toBe(source.replace("G::Lower.input.dx", "G::Lower.input.dy"));
+    expect(insert(source, result!, dy!)).toBe(source.replace("G::Lower#input#dx", "G::Lower#input#dy"));
   });
 
   it("inserts a bare geometry array member without accepting a choice marker", () => {
@@ -175,11 +184,11 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "nui 1",
       "point Origin = coordinate(x: 0, y: 0)",
       "point Lower = offset(from: Origin, dx: 5, dy: 0)",
-      "const Read: number = Lower.input.dx"
+      "const Read: number = Lower#input#dx"
     ].join("\n");
-    const start = source.lastIndexOf("Lower.input.dx") + "Lower.".length;
-    const compiled = compileWithIds(source);
-    const result = queryAt(source, start + "in".length, compiled);
+    const start = source.lastIndexOf("Lower#input#dx") + "Lower#".length;
+    const compiled = compileAuthored(source);
+    const result = queryAuthored(source, start + "in".length, compiled);
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(result?.candidates.filter(item => item.authoredNumericInput)).toMatchObject([
       { kind: "property", label: "input", identity: "issue-1697-completion:2:input", authoredNumericInput: "namespace" }
