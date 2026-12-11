@@ -1,11 +1,4 @@
 import type { LineSplice } from "@nuinuicad/nui-language/document";
-import type { ModuleSemanticTarget } from "@nuinuicad/nui-language";
-
-export type ModuleSemanticCursorResolution =
-  | { kind: "none" }
-  | { kind: "target"; target: ModuleSemanticTarget }
-  | { kind: "stale"; message: string };
-
 /** Store-to-editor notification. CM implementation types must not cross this boundary. */
 export type SourceUpdate =
   | { revision: number; kind: "editor" }

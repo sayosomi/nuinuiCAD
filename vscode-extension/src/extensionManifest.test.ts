@@ -1437,7 +1437,7 @@ it("#2208 keeps native Source actions and does not expose legacy shared commands
   ]));
   for (const id of [
     "startCanvasPickFromSourceSelection", "openCommandPalette", "closeCommandPalette",
-    "openShortcutSettings", "closeShortcutSettings", "toggleShortcutHelp", "focusElementSearch"
+    "openShortcutSettings", "closeShortcutSettings", "toggleShortcutHelp", "focusElementSearch", "renameSelectedElement"
   ]) {
     expect(commands).not.toContain(id);
     expect(commands).not.toContain(`nuinuiCAD.${id}`);

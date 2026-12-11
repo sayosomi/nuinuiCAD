@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 describe("#2161 shared command classification", () => {
   const inventory = {
     "Selection": "selectElement selectInstance clearCanvasSelection selectAllElements selectNextElement selectPreviousElement extendSelectionToNextElement extendSelectionToPreviousElement selectParentGroup",
-    "Edit": "reverseSelectedPath moveSelectedElementUp moveSelectedElementDown moveElementToInsertionIndex renameSelectedElement groupSelectedElements wrapSelectedElementsInConditionalGroup addElseBranchToSelectedConditionalGroup deleteElseBranchFromSelectedConditionalGroup wrapSelectedElementsInForGroup toggleSelectedForGroupGenerated ungroupSelectedGroup indentSelectedElements outdentSelectedElements movePointElementByDelta moveBezierHandleByDelta cycleElementActivity setElementActivity setSelectedElementsVisible setSelectedElementsHidden setSelectedElementsDisabled",
+    "Edit": "reverseSelectedPath moveSelectedElementUp moveSelectedElementDown moveElementToInsertionIndex groupSelectedElements wrapSelectedElementsInConditionalGroup addElseBranchToSelectedConditionalGroup deleteElseBranchFromSelectedConditionalGroup wrapSelectedElementsInForGroup toggleSelectedForGroupGenerated ungroupSelectedGroup indentSelectedElements outdentSelectedElements movePointElementByDelta moveBezierHandleByDelta cycleElementActivity setElementActivity setSelectedElementsVisible setSelectedElementsHidden setSelectedElementsDisabled",
     "Evaluation/presentation": "setEvaluationLimitIndex moveEvaluationDividerUp moveEvaluationDividerDown moveEvaluationDividerToSelectedElement moveEvaluationDividerToEnd toggleGroupExpanded",
     "Container creation": "addGroup addConditionalGroup addForGroup",
     "Creation": "addFreePoint addText addOffsetPoint addPolarOffsetPoint addDivisionPoint addLineDivisionPoint addIntersectionPoint addLineTangentOffsetPoint addBezierBulgePoint addBezierExtremePoint addLine addPolyline addJoinedPath addAngleLengthLine addCommonTangentLine addArcLine addThreePointArcLine addCornerRadiusArcLine addEdge addExtendTrim addBezierCurve addOffsetLine addCopyLine addSymmetricCopyLine addMove addSymmetricMove addSplitLine addMaterializedPoint addMaterializedLine addMaterializedPath addBezierIntermediatePoint deleteBezierIntermediatePoint",
@@ -14,8 +14,8 @@ describe("#2161 shared command classification", () => {
   };
   it("classifies every registered shared command exactly once", () => {
     const classified = Object.values(inventory).flatMap(ids => ids.split(" "));
-    expect(classified).toHaveLength(118);
-    expect(new Set(classified).size).toBe(118);
+    expect(classified).toHaveLength(117);
+    expect(new Set(classified).size).toBe(117);
     expect(Object.keys(commands).sort()).toEqual(classified.sort());
   });
 });

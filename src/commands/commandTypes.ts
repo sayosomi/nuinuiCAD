@@ -7,9 +7,6 @@ import type {
 } from "../state/cadUiStore";
 import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
-import type { BindingId } from "@nuinuicad/nui-language";
-import type { ModuleSemanticTarget } from "@nuinuicad/nui-language";
-import type { ModuleSemanticCursorResolution } from "../editor/sourceEditorTypes";
 import type {
   CadElement,
   ElementId,
@@ -149,7 +146,6 @@ export type CommandId =
   /** @deprecated Compatibility alias for toggleCanvasPointNames. */
   | "toggleCanvasElementNames"
   | "toggleCanvasPoints"
-  | "renameSelectedElement"
   | "focusCanvas"
   | "focusSourceEditor"
   | "cancelCommandLineSession"
@@ -171,9 +167,6 @@ export type CommandContext = {
   /** Typed binding (declaration/reference/set target/template hole) under the
    * Source Editor cursor, if any - see typedRenameTargetAtCursor.ts. Null
    * whenever the cursor is not on a typed construct at all. */
-  currentCursorTypedRenameTargetBindingId?: () => BindingId | null;
-  currentCursorModuleSemanticTarget?: () => ModuleSemanticTarget | null;
-  currentCursorModuleSemanticResolution?: () => ModuleSemanticCursorResolution;
   /** Optional host-owned runtime selection boundary for imported Canvas elements. */
   selectInstance?: () => boolean;
   /** Focuses the Source Editor at the end of a newly generated element statement. */

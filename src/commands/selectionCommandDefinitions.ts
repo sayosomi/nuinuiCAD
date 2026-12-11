@@ -37,7 +37,7 @@ import {
   ungroupSelectedGroup
 } from "./selectionCommands";
 import { addContainer } from "./containerCreation";
-import type { Command, CommandContext, CommandId } from "./commandTypes";
+import type { Command, CommandId } from "./commandTypes";
 import { applyCreationPlacement, creationPlacementForTarget } from "../model/elementCreationPlacement";
 import { createCadElement } from "@nuinuicad/nui-language";
 import { setParameterValue } from "@nuinuicad/nui-language";
@@ -114,92 +114,6 @@ const insertReverseAfterSelectedPath = () => {
   });
   useCadUiStore.getState().setCommandErrorMessage(null);
   return true;
-};
-
-const selectedRenameTargetId = () => {
-  const selectedIds = getSelectedElementIds();
-  if (selectedIds.length !== 1) return null;
-  const targetId = selectedIds[0];
-  return useCadDocumentStore.getState().elements.some((element) => element.id === targetId)
-    ? targetId
-    : null;
-};
-
-const openRenameElementPrompt = () => {
-  if (refuseCanvasSelectionMutation()) return false;
-  const targetId = selectedRenameTargetId();
-  if (!targetId) {
-    useCadUiStore.getState().setCommandErrorMessage(
-      getSelectedElementIds().length === 1
-        ? "リネーム対象の要素が見つかりません。もう一度選択してください。"
-        : "リネームする要素を1件だけ選択してください。"
-    );
-    return false;
-  }
-  useCadUiStore.setState({
-    renameElementPromptTargetId: targetId,
-    commandErrorMessage: null,
-  });
-  return true;
-};
-
-/**
- * F2 dispatch entry point. A typed binding under the Source Editor cursor
- * (declaration/reference/set target/template hole - see
- * typedRenameTargetAtCursor.ts) takes priority over CAD element selection,
- * since the cursor is the more specific signal of what the user is renaming;
- * a typed target only ever comes from `context.currentCursorTypedRenameTargetBindingId`,
- * which is null whenever the cursor is not on a typed construct at all, so
- * ordinary CAD element rename (via Canvas selection || a Source Editor
- * cursor parked on an element statement) is completely unaffected.
- */
-const openRenameSelectedElementPrompt = (context?: CommandContext) => {
-  const moduleResolution = context?.currentCursorModuleSemanticResolution?.();
-  if (moduleResolution?.kind === "stale") {
-    useCadUiStore.getState().setCommandErrorMessage(moduleResolution.message);
-    return true;
-  }
-  const resolvedModuleTarget = moduleResolution?.kind === "target" ? moduleResolution.target : null;
-  if (resolvedModuleTarget) {
-    if (resolvedModuleTarget.kind === "documentBinding") {
-      useCadUiStore.setState({ renameTypedBindingPromptTargetId: resolvedModuleTarget.bindingId, commandErrorMessage: null });
-      return true;
-    }
-    if (resolvedModuleTarget.kind === "moduleElementLocalVariable" || resolvedModuleTarget.kind === "moduleIteration") {
-      useCadUiStore.getState().setCommandErrorMessage("このModuleのlocal/iteration symbolは安全なリネーム対象として確定できません。");
-      return true;
-    }
-    useCadUiStore.setState({ renameModuleSemanticPromptTarget: resolvedModuleTarget, commandErrorMessage: null });
-    return true;
-  }
-  const moduleTarget = context?.currentCursorModuleSemanticTarget?.();
-  if (moduleTarget) {
-    if (moduleTarget.kind === "documentBinding") {
-      useCadUiStore.setState({
-        renameTypedBindingPromptTargetId: moduleTarget.bindingId,
-        commandErrorMessage: null,
-      });
-      return true;
-    }
-    if (moduleTarget.kind === "moduleElementLocalVariable" || moduleTarget.kind === "moduleIteration") {
-      useCadUiStore.getState().setCommandErrorMessage("このModuleのlocal/iteration symbolは安全なリネーム対象として確定できません。");
-      return true;
-    }
-    useCadUiStore.setState({
-      renameModuleSemanticPromptTarget: moduleTarget,
-      commandErrorMessage: null,
-    });
-    return true;
-  }
-  const typedBindingId = context?.currentCursorTypedRenameTargetBindingId?.();
-  if (typedBindingId) {
-    useCadUiStore.setState({
-      renameTypedBindingPromptTargetId: typedBindingId,
-      commandErrorMessage: null,
-    });
-    return true;
-  }
-  return openRenameElementPrompt();
 };
 
 export const selectionCommandDefinitions = {
@@ -280,12 +194,6 @@ export const selectionCommandDefinitions = {
       if (context?.evaluationLimitIndex === undefined) return;
       setEvaluationLimitIndex(context.evaluationLimitIndex);
     }
-  },
-  renameSelectedElement: {
-    id: "renameSelectedElement",
-    label: "選択要素の名前を変更",
-    flushPolicy: "editor-owned",
-    run: (context) => openRenameSelectedElementPrompt(context)
   },
   moveEvaluationDividerUp: {
     id: "moveEvaluationDividerUp",

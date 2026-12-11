@@ -76,7 +76,7 @@ const retiredInspectorCommandIds = [
   "startInspectorParameterPick"
 ] as const;
 
-const retiredCanvasEditIds = ["deleteSelectedElement", "duplicateSelectedElement"] as const;
+const retiredCanvasEditIds = ["deleteSelectedElement", "duplicateSelectedElement", "renameSelectedElement"] as const;
 type RetiredCanvasEditId = (typeof retiredCanvasEditIds)[number];
 const retiredCanvasEditsAreNotCommandIds: Extract<CommandId, RetiredCanvasEditId> extends never ? true : false = true;
 
@@ -123,6 +123,17 @@ describe("#2206 retired configurable Ribbon", () => {
     }
     expect(useCadUiStore.getState()).toBe(uiBefore);
     expect(useCadDocumentStore.getState()).toBe(documentBefore);
+  });
+});
+
+describe("#2209 retired rename dialogs", () => {
+  it("does not keep any of the three prompt targets or setters", () => {
+    for (const key of [
+      "renameElementPromptTargetId", "renameTypedBindingPromptTargetId", "renameModuleSemanticPromptTarget",
+      "setRenameElementPromptTargetId", "setRenameTypedBindingPromptTargetId", "setRenameModuleSemanticPromptTarget"
+    ]) {
+      expect(useCadUiStore.getState()).not.toHaveProperty(key);
+    }
   });
 });
 

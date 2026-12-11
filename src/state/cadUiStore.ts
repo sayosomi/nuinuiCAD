@@ -13,7 +13,6 @@ import type {
 import { isGroupExpanded } from "@nuinuicad/nui-language";
 import type { FoldTarget, GroupFoldById, GroupFoldState } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
-import type { ModuleSemanticTarget } from "@nuinuicad/nui-language";
 import {
   matchingPickModeSessionForTargets,
   type PickModeSelectionCardinality,
@@ -366,9 +365,6 @@ export type CadUiState = CadElementSelection & {
   canvasSelectionEligibleElementIds: CanvasSelectionEligibility | null;
   generatedCanvasSelectionEligibility: GeneratedCanvasSelectionIndex | null;
   canvasReadOnlyElementIds: ReadonlySet<ElementId> | null;
-  renameElementPromptTargetId: ElementId | null;
-  renameTypedBindingPromptTargetId: BindingId | null;
-  renameModuleSemanticPromptTarget: ModuleSemanticTarget | null;
   commandErrorMessage: string | null;
   commandErrorEvent: { id: number; message: string; alreadyReportedByHost: boolean } | null;
   canvasViewport: CanvasViewport;
@@ -404,9 +400,6 @@ export type CadUiState = CadElementSelection & {
     canvasSelectionEligibleElementIds: CanvasSelectionEligibility,
     canvasReadOnlyElementIds?: ReadonlySet<ElementId>
   ) => void;
-  setRenameElementPromptTargetId: (renameElementPromptTargetId: ElementId | null) => void;
-  setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId: BindingId | null) => void;
-  setRenameModuleSemanticPromptTarget: (target: ModuleSemanticTarget | null) => void;
   setCommandErrorMessage: (
     commandErrorMessage: string | null,
     options?: { alreadyReportedByHost?: boolean }
@@ -468,9 +461,6 @@ export const initialCadUiState = (): Omit<
   | "invalidateCanvasSelectionEligibility"
   | "setCanvasSelectionEligibility"
   | "setGeneratedCanvasSelectionEligibility"
-  | "setRenameElementPromptTargetId"
-  | "setRenameTypedBindingPromptTargetId"
-  | "setRenameModuleSemanticPromptTarget"
   | "setCommandErrorMessage"
   | "setCanvasViewport"
   | "panCanvasViewport"
@@ -513,9 +503,6 @@ export const initialCadUiState = (): Omit<
   canvasSelectionEligibleElementIds: null,
   generatedCanvasSelectionEligibility: null,
   canvasReadOnlyElementIds: null,
-  renameElementPromptTargetId: null,
-  renameTypedBindingPromptTargetId: null,
-  renameModuleSemanticPromptTarget: null,
   commandErrorMessage: null,
   commandErrorEvent: null,
   canvasViewport: DEFAULT_CANVAS_VIEWPORT,
@@ -672,9 +659,6 @@ export const useCadUiStore = create<CadUiState>((set, get) => ({
         })
       };
     }),
-  setRenameElementPromptTargetId: (renameElementPromptTargetId) => set({ renameElementPromptTargetId }),
-  setRenameTypedBindingPromptTargetId: (renameTypedBindingPromptTargetId) => set({ renameTypedBindingPromptTargetId }),
-  setRenameModuleSemanticPromptTarget: (renameModuleSemanticPromptTarget) => set({ renameModuleSemanticPromptTarget }),
   setCommandErrorMessage: (commandErrorMessage, options) => set({
     commandErrorMessage,
     commandErrorEvent: commandErrorMessage === null
