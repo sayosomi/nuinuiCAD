@@ -23,6 +23,21 @@ describe("example blocks", () => {
   });
 
   it.each([
+    "example [Guide, Other] {",
+    "example [Guide, Other]\n{",
+    "example [\n  Guide, // selector note\n  Other\n] {",
+  ])("example Style selector physical ranges survive %s", header => {
+    const source = `nui 1\n${header}\n  point P = coordinate(x: 0, y: 0)\n}`;
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const example = parsed.statements[1];
+    expect(example).toMatchObject({ kind: "example", name: "", modifierNames: ["Guide", "Other"] });
+    expect(example?.modifierNamePhysicalSpans?.map(span =>
+      span?.segments.map(({ from, to }) => source.slice(from, to)).join("")
+    )).toEqual(["Guide", "Other"]);
+  });
+
+  it.each([
     ["example named {\n}", "invalid-example-header"],
     ["example {\n}\nexample {\n}", "duplicate-example"],
     ["example {\n  example {\n  }\n}", "example-top-level-only"],

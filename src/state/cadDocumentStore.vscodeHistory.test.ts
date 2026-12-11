@@ -45,6 +45,40 @@ const ids = () => useCadDocumentStore.getState().elements.map((element) => eleme
 describe("VS Code Canvas selection history", () => {
   beforeEach(reset);
 
+  it("#2208 preserves the two-point activity patch and both IDs across authoritative Undo/Redo", () => {
+    const before = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 1, y: 1)"
+    ].join("\n");
+    const after = [
+      "nui 1",
+      "point A = coordinate(",
+      "  x: 0,",
+      "  y: 0,",
+      "  enabled: false,",
+      ")",
+      "point B = coordinate(x: 1, y: 1)"
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(before, {
+      currentFilePath: "/tmp/issue-2208-activity.nui", dirtySinceSave: false
+    });
+    const originalIds = ids();
+    expect(originalIds).toHaveLength(2);
+    expect(new Set(originalIds).size).toBe(2);
+    const { elements, commitDocumentChange } = useCadDocumentStore.getState();
+    expect(commitDocumentChange({ elements: elements.map(element => element.name === "A"
+      ? { ...element, activity: "disabled" as const, enabled: false, visible: true }
+      : element) })).toEqual({ status: "applied" });
+    expect(useCadDocumentStore.getState().sourceText).toBe(after);
+    expect(ids()).toEqual(originalIds);
+    for (const [direction, expected] of [["undo", before], ["redo", after]] as const) {
+      expect(useCadDocumentStore.getState().reconcileAuthoritativeHistory(expected, direction)).toBe("reconciled");
+      expect(useCadDocumentStore.getState().sourceText).toBe(expected);
+      expect(ids()).toEqual(originalIds);
+    }
+  });
+
   it("preserves knot identity through Source and Canvas edits and authoritative Undo/Redo (#1537)", () => {
     const source = `nui 1
 point A = coordinate(x: 0, y: 0)

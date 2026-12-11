@@ -36,6 +36,7 @@ const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasH
 
 const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
+  ["nuinuiCAD.moveElementToGroup", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.extractModule", `(${sourceWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.extractModuleCanvasTarget)`],
   ["nuinuiCAD.copyCanvasReference", `${canvasWhen} && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)`],
   ["nuinuiCAD.goToSourceDefinition", `${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))`],
@@ -62,6 +63,7 @@ const expectedCommandEnablement = new Map<string, string>([
 
 const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", sourceOrCanvasWhen],
+  ["nuinuiCAD.moveElementToGroup", sourceWhen],
   ["nuinuiCAD.extractModule", sourceOrCanvasWhen],
   ["nuinuiCAD.copyCanvasReference", canvasWhen],
   ["nuinuiCAD.goToSourceDefinition", canvasWhen],

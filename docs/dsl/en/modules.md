@@ -10,6 +10,10 @@ does not supply a call-local name.
 
 Open a Module definition file in the normal Canvas to work on trial instances.
 Declare them in one top-level `example` block and edit their inputs in Source.
+Directly authored helpers use the muted theme color by default; Module
+instance geometry keeps its normal Style. Optionally add a document-scope
+Style list to the header, for example `example [Guide] { ... }`, to style
+the helpers without changing the instance geometry.
 
 <!-- dsl-example: compile-success -->
 ```nui

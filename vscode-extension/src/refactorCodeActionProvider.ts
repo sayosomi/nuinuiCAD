@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
 import { canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
@@ -22,9 +23,13 @@ export const nuiRefactorCodeActionSelector: vscode.DocumentSelector = {
   scheme: "file"
 };
 
+// Older supported hosts can manufacture the same native child kind.
+const moveKind = vscode.CodeActionKind.RefactorMove ?? vscode.CodeActionKind.Refactor?.append?.("move");
+
 export const nuiRefactorCodeActionKinds: readonly vscode.CodeActionKind[] = [
   vscode.CodeActionKind.RefactorExtract,
   vscode.CodeActionKind.RefactorInline,
+  ...(moveKind ? [moveKind] : []),
   vscode.CodeActionKind.RefactorRewrite
 ];
 
@@ -125,6 +130,7 @@ export const createNuiRefactorCodeActionProvider = ({
 
     const requested = (kind: vscode.CodeActionKind): boolean => kindRequestedBy(kind, context.only);
     const actions: vscode.CodeAction[] = [];
+    let moveInsertAt = 0;
 
     const extractRequested = requested(vscode.CodeActionKind.RefactorExtract);
     const inlineRequested = requested(vscode.CodeActionKind.RefactorInline);
@@ -152,6 +158,7 @@ export const createNuiRefactorCodeActionProvider = ({
             titleFor("inline", displayLanguageFor()), vscode.CodeActionKind.RefactorInline, VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID
           ));
         }
+        moveInsertAt = actions.length;
         if (rewriteRequested) {
           const position = normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.active));
           if (canRetargetGeometryReferenceAtSource({
@@ -167,6 +174,14 @@ export const createNuiRefactorCodeActionProvider = ({
         }
         if (!isCurrent()) actions.length = 0;
       }
+    }
+
+    if (moveKind && requested(moveKind) && activeModuleSourceEditor() === editor) {
+      actions.splice(moveInsertAt, 0, actionFor(
+        moveElementToGroupTitle(displayLanguageFor()),
+        moveKind,
+        VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID
+      ));
     }
 
     if (requested(vscode.CodeActionKind.RefactorRewrite) && context.triggerKind === vscode.CodeActionTriggerKind.Invoke &&

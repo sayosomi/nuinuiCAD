@@ -1127,3 +1127,21 @@ it("#2187 uses the active end of a nonempty point selection, not its anchor", as
   await run();
   expect(pickers[1]?.items.map(row => row.label)).toEqual(["(20, 30)", "20", "30"]);
 });
+
+it("#2172 copies just the selected value of the nested definition-local const via the registered command", async () => {
+  const text = [
+    "nui 1", "module M(value: number) {", "  const Local: number = value + 1", "}",
+    "module Outer() {", "  instance Inner = M(value: 10)", "}", "instance Only = Outer()"
+  ].join("\n");
+  const harness = setup(text);
+  harness.fixture.editor.selection.active = { line: 2, character: 9 };
+  await harness.run();
+  const picker = harness.pickers.at(-1)!;
+  expect(picker.items).toHaveLength(1);
+  expect(picker.items[0]).toMatchObject({ label: "11" });
+  expect(harness.request).toHaveBeenCalledTimes(1);
+  expect(harness.request.mock.calls[0]?.[0]).not.toHaveProperty("selectedModuleInstanceIds");
+  picker.select(0);
+  picker.accept();
+  await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("11"));
+});

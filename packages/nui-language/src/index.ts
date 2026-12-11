@@ -199,3 +199,12 @@ export {
   type GeometryConstConversionSemanticCandidate,
   type GeometryConstConversionSemanticResult
 } from "./dsl/dslGeometryConstConversionQuery";
+
+export {
+  queryMoveElementSource,
+  queryMoveElementDestinations,
+  planMoveElementReferenceProof,
+  type MoveElementSource,
+  type MoveElementDestination,
+  type MoveElementRefusal
+} from "./dsl/dslMoveElementToGroup";

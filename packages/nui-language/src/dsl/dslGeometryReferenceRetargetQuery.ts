@@ -46,7 +46,7 @@ import type { DslStatement } from "./dslTypes";
 import type { ModuleDefinitionSemantic } from "./moduleSemanticTypes";
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
-import { queryDslReferencePickTarget, type DslReferencePickTarget } from "./dslReferencePickQuery";
+import { queryDslReferencePickTarget, queryDslReferencePickTargetAtOccurrence, type DslReferencePickTarget } from "./dslReferencePickQuery";
 import { scanDslNesting } from "./dslArgScanner";
 
 /** The exact semantic snapshot required by the retarget query. */
@@ -513,23 +513,25 @@ const parseOccurrence = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   occurrence: DslSemanticOccurrence,
-  at?: number
+  mode: "execution" | "selected-occurrence" = "execution"
 ): ParsedOccurrence | null => {
   const statementIndex = statementIndexAt(compiled, occurrence.from, occurrence.to);
   if (statementIndex === null) return null;
-  const positionCandidates = (at === undefined ? [occurrence.from + 1, occurrence.to, occurrence.from] : [at])
-    .filter((position, index, positions) => position >= 0 && position <= source.normalizedSource.length && positions.indexOf(position) === index);
-  const pickTarget = positionCandidates
-    .map((position) => queryDslReferencePickTarget({
+  const semantic = {
+    sourceRevision: source.sourceRevision,
+    sourceText: source.normalizedSource,
+    compiled
+  };
+  const pickTarget = mode === "selected-occurrence"
+    ? queryDslReferencePickTargetAtOccurrence({
       source,
-      position,
-      semantic: {
-        sourceRevision: source.sourceRevision,
-        sourceText: source.normalizedSource,
-        compiled
-      }
-    }))
-    .find((target): target is DslReferencePickTarget => Boolean(target && target.sourceAnchor.statementIndex === statementIndex && target.range.from <= occurrence.from && target.range.to >= occurrence.to));
+      position: Math.min(occurrence.from + 1, occurrence.to - 1),
+      semantic
+    }, statementIndex, occurrence)
+    : [occurrence.from + 1, occurrence.to, occurrence.from]
+      .filter((position, index, positions) => position >= 0 && position <= source.normalizedSource.length && positions.indexOf(position) === index)
+      .map((position) => queryDslReferencePickTarget({ source, position, semantic }))
+      .find((target): target is DslReferencePickTarget => Boolean(target && target.sourceAnchor.statementIndex === statementIndex && target.range.from <= occurrence.from && target.range.to >= occurrence.to));
   if (!pickTarget) return null;
 
   const text = source.normalizedSource;
@@ -751,7 +753,7 @@ export const canRetargetGeometryReferenceAtSource = (
       interfaceType = moduleGeometryInterfaceTypeOfElement(declaration);
     }
   }
-  return interfaceType !== null && parseOccurrence(source, compiled, selected, sourceOffset) !== null;
+  return interfaceType !== null && parseOccurrence(source, compiled, selected, "selected-occurrence") !== null;
 };
 
 export const queryDslGeometryReferenceRetargetTarget = (

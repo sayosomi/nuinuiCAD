@@ -13,7 +13,7 @@ import {
   type DslCompletionContext,
   type DslGeometryReferenceKind
 } from "./dslCompletionContext";
-import { isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType } from "./dslValueTypes";
+import { isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { dslStatementElementType } from "./dslCompletionMetadata";
 import {
   dslCallAuthoringContextAt,
@@ -45,6 +45,7 @@ import {
   moduleRecordFieldCompletions,
   moduleQualifiedRecordFieldCompletions,
   isInsideModuleSemanticStatement,
+  currentEmptyModuleNumericInitializerBindings,
   type ModuleCompletionCandidate,
   type ModuleCompletionParameterMetadata
 } from "./moduleCompletionCandidates";
@@ -59,9 +60,10 @@ import {
   documentationForModuleParameterMetadata,
   type ModuleDocumentation
 } from "./moduleDocumentation";
-import type { CompiledDslDocument } from "./dslDocument";
+import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
+import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import {
   scalarExpressionCandidates,
   scalarFunctionCandidates,
@@ -1248,6 +1250,69 @@ const moduleBodyReferenceCandidates = (
   }).map(moduleCandidate);
 };
 
+const rootInitializerValidityProof = new WeakMap<CompiledDslDocument, { position: number; proven: boolean }>();
+
+/** Validate the rest of the exact current source with the ordinary compiler.
+ * Fatal preflight diagnostics alone cannot rule out later semantic errors. */
+const canCompleteEmptyRootNumericInitializer = (compiled: CompiledDslDocument, position: number): boolean => {
+  const cached = rootInitializerValidityProof.get(compiled);
+  if (cached?.position === position) return cached.proven;
+  // Fatal preflight does not retain the exact graph/public-API catalog.
+  // A file re-export needs that catalog even without a matching import.
+  if (compiled.statements.some(statement => statement.kind === "import" || statement.kind === "fileReExport")) return false;
+  const { source, sourceRevision } = compiled.spans.sourceMap;
+  // This source never leaves the query. It only proves validity; the live
+  // fatal document, scope, binding identities and replacement range stay put.
+  const assignedStatementIds = new Map(compiled.sourceLexicalNamespace?.allDeclarations.map(
+    declaration => [declaration.statementIndex, declaration.statementId] as const
+  ));
+  const probe = compileDslDocument(source.slice(0, position) + " 0" + source.slice(position), {
+    sourceRevision, assignedStatementIds
+  });
+  const proven = probe.document !== null && !probe.diagnostics.some(diagnostic => diagnostic.severity === "error");
+  rootInitializerValidityProof.set(compiled, { position, proven });
+  return proven;
+};
+
+/** Project only the authoritative lexical bindings of the live fatal source. */
+const currentEmptyRootNumericInitializerBindings = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  position: number
+): DslCompletionCandidate[] => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const site = compiled.statements[statementIndex];
+  if (compiled.document || !namespace ||
+      site?.kind !== "typedDeclaration" || site.valueType?.kind !== "number" ||
+      site.initializer.trim() !== "" || site.documentRange.to !== position) return [];
+  const { scopeOfStatement, rootScopeId } = namespace.scopeIndex;
+  if (scopeOfStatement.get(statementIndex) !== rootScopeId) return [];
+
+  // Reject additional preflight errors before attempting semantic validation.
+  const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+  if (!errors.length || errors.some(diagnostic =>
+    diagnostic.code !== "empty-declaration-initializer" || diagnostic.line !== site.line
+  )) return [];
+
+  const candidates: DslCompletionCandidate[] = [];
+  for (const declaration of namespace.declarationsByScope.get(rootScopeId) ?? []) {
+    const statement = declaration.statement;
+    if (declaration.statementIndex === statementIndex || declaration.kind !== "typedDeclaration" ||
+        statement.kind !== "typedDeclaration" || statement.initializer.trim() === "") continue;
+    const type = scalarTypeOfDslValueType(statement.valueType);
+    if (!type || !isScalarTypeAssignable(type, { kind: "number" })) continue;
+    const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
+    if (lookup.kind === "resolved" && lookup.declaration.statementId === declaration.statementId) {
+      candidates.push({
+        kind: "binding",
+        label: declaration.name,
+        identity: bindingIdForStableStatementId(declaration.statementId)
+      });
+    }
+  }
+  return candidates.length && canCompleteEmptyRootNumericInitializer(compiled, position) ? candidates : [];
+};
+
 const completionCategoriesWithReferencePrefix = new Set([
   "parameter",
   "moduleReference",
@@ -1878,6 +1943,18 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
         moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, expectedType)
           .filter((candidate) => positionContext?.kind !== "operand" || !positionContext.literalOnly || candidate.kind === "literal")
       )
+    ]);
+  }
+
+  if (context.kind === "typedInitializer" && context.positionContext?.kind === "operand" &&
+      context.positionContext.expectedType?.kind === "number" && !context.positionContext.literalOnly &&
+      context.from === context.to && compiled && exact &&
+      compiled.spans.sourceMap.source === source.normalizedSource &&
+      compiled.spans.sourceMap.sourceRevision === source.sourceRevision) {
+    candidates = uniqueCandidates([
+      ...candidates,
+      ...currentEmptyRootNumericInitializerBindings(compiled, statementIndex, position),
+      ...currentEmptyModuleNumericInitializerBindings(compiled, statementIndex, position).map(moduleCandidate)
     ]);
   }
 

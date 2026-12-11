@@ -1,3 +1,4 @@
+import { registerVscodeMoveElementToGroupCommandFeature } from "./moveElementToGroupCommandFeature";
 import { NativeCanvasReleaseHostTimeline } from "../../src/performance/nativeCanvasReleaseHostTimeline";
 import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
@@ -5456,16 +5457,21 @@ export const activate = (
       };
     }
   });
+  const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    languageAnalysisSessionFor,
+    displayLanguageFor: extensionDisplayLanguage
+  });
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
     nuiRefactorCodeActionSelector,
     createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: activeNuiTextEditorForCommand,
       currentSourceFor: document => {
         const version = document.version;
-        const session = openDocumentAnalysis.peek(document);
-        if (!session || document.isClosed || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
-        // peek already compared the opened document text and version to the session.
-        const rawSource = session.getSource();
+        const captured = openDocumentAnalysis.peekWithSource(document);
+        if (!captured || document.isClosed || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
+        const { rawSource, session } = captured;
+        if (rawSource !== session.getSource()) return null;
         const source = { normalizedSource: normalizedSourceFor(rawSource), sourceRevision: session.getSourceRevision() };
         const snapshot = currentCompiledSemanticSnapshotFor(session);
         const compiled = snapshot?.compiled;
@@ -6011,6 +6017,7 @@ export const activate = (
     geometryReferenceRetargetFeature,
     referenceSpellingFeature,
     geometryConstConversionFeature,
+    moveElementToGroupFeature,
     refactorCodeActionProvider,
     sourceValueStepFeature,
     showEvaluationResultFeature,

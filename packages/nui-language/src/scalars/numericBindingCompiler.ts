@@ -1,6 +1,6 @@
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
 import { constructionFor } from "../dsl/dslConstructions";
-import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
+import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
 // Compiles numeric inputs with canonical binding and geometry operand
 // identities. Typed construction expressions share scalar evaluation;
 // remaining legacy expressions retain their source-splice binding sidecars.
@@ -456,11 +456,18 @@ export const compileNumericBindings = ({
       const logical = spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
       if (!element || !logical) return;
       const localArguments = new Set<string>();
+      const bezierList = statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve"
+        ? statement.payloadSpans.intermediates : undefined;
+      const knots = bezierList ? parseBezierKnots(logical.logicalText, bezierList).knots : [];
+      const knotUsesParent = knots.some(knot => bezierKnotScalarArguments(knot.args)
+        .some(arg => hasBezierParentLocalArgument(arg.value)));
+      const priorParentKeys = new Map<string, string>();
       const construction = statement.kind === "element" ? constructionFor(statement.category, statement.construction) : null;
       if (statement.kind === "element" && construction) {
         const localArgumentSlots = geometryLocalArgumentParameters(construction, element);
         const slots = statement.attrs.filter(arg => localArgumentSlots.has(arg.key));
-        if (slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+        if (knotUsesParent || slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+          const priorParentSlots = new Set(bezierList ? bezierPriorParentSlots(slots, bezierList.start, arg => arg.valueStart) : []);
           const seen = new Map<string, string>();
           const unique = new Set(slots.filter(arg => slots.filter(other => other.key === arg.key).length === 1).map(arg => arg.key));
           for (const slot of slots) {
@@ -472,28 +479,26 @@ export const compileNumericBindings = ({
               getParameterValue(element, parameterKey) as NumericValue, logical.logicalText,
               { start: slot.valueStart, end: slot.valueEnd }, element.id, undefined, new Map(seen));
             seen.set(slot.key, key);
+            if (priorParentSlots.has(slot)) priorParentKeys.set(slot.key, key);
           }
         }
       }
       if (statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve") {
-        const knotSpan = statement.payloadSpans.intermediates;
-        if (knotSpan) {
-          for (const [index, knot] of parseBezierKnots(logical.logicalText, knotSpan).knots.entries()) {
-            const slots = bezierKnotScalarArguments(knot.args);
-            if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) continue;
-            const seen = new Map<string, string>();
-            for (const slot of slots) {
-              if (slots.filter(other => other.key === slot.key).length !== 1) continue;
-              const point = element.intermediatePoints[index];
-              if (!point) continue;
-              const parameter = "intermediate:" + point.id + ":" + slot.parameter;
-              const key = propertyBindingOccurrenceKey(statementIndex, parameter);
-              localArguments.add(parameter);
-              pushCandidate(key, statement, statementIndex, parameter,
-                getParameterValue(element, parameter) as NumericValue, logical.logicalText,
-                slot.valueSpan, element.id, undefined, new Map(seen));
-              seen.set(slot.key, key);
-            }
+        for (const [index, knot] of knots.entries()) {
+          const slots = bezierKnotScalarArguments(knot.args);
+          if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) continue;
+          const seen = new Map(priorParentKeys);
+          for (const slot of slots) {
+            if (slots.filter(other => other.key === slot.key).length !== 1) continue;
+            const point = element.intermediatePoints[index];
+            if (!point) continue;
+            const parameter = "intermediate:" + point.id + ":" + slot.parameter;
+            const key = propertyBindingOccurrenceKey(statementIndex, parameter);
+            localArguments.add(parameter);
+            pushCandidate(key, statement, statementIndex, parameter,
+              getParameterValue(element, parameter) as NumericValue, logical.logicalText,
+              slot.valueSpan, element.id, undefined, new Map(seen));
+            seen.set(slot.key, key);
           }
         }
       }

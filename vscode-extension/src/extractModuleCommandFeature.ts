@@ -179,7 +179,7 @@ const sourceRangeForStatementInfo = (
 };
 
 const authoredStatementIdsFor = (
-  exact: ExactSourceState,
+  exact: Pick<ExactSourceState, "source" | "compiled">,
   start: number,
   end: number
 ): StatementIdentity[] => {

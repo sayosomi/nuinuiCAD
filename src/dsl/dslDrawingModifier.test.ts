@@ -4,7 +4,7 @@ import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { compileDslDocument, serializeDocumentToDsl } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDsl, queryDslDefinition, queryDslReferences } from "@nuinuicad/nui-language";
 
 const sourceLines = (...lines: string[]) => lines.join("\n");
 const errors = (source: string) => compileDslDocument(source).diagnostics.filter((item) => item.severity === "error");
@@ -891,4 +891,43 @@ describe("nui1 drawing style source model", () => {
     expect(oldLineType.length).toBeGreaterThan(0);
   });
 
+});
+
+it("example Style references use a real document Style declaration and preserve distinct owners", () => {
+  const source = sourceLines(
+    "nui 1",
+    "example [Guide, Wider] {",
+    "  point Base = coordinate(x: 1, y: 2)",
+    "  group Scoped[Other] {", "    point Nested = coordinate(x: 3, y: 4)", "  }",
+    "}",
+    "style Guide {", "  color: muted,", "  lineType: dashed,", "}",
+    "style Wider {", "  width: 3px,", "}",
+    "style Other {", "  color: foreground,", "}"
+  );
+  const compiled = asLastGoodDocument(compileWithIds(source));
+  expect(compiled.diagnostics).toEqual([]);
+  const index = compiled.statements.findIndex(statement => statement.kind === "example");
+  const selectors = compiled.sourceLexicalNamespace!.styleSelectorsByStatementIndex.get(index)!;
+  expect(selectors.map(selector => [selector.name, selector.declaration?.name])).toEqual([
+    ["Guide", "Guide"], ["Wider", "Wider"]
+  ]);
+  const revision = compiled.spans.sourceMap.sourceRevision;
+  const header = source.indexOf("[Guide") + 1;
+  const declaration = source.indexOf("style Guide") + "style ".length;
+  const inquiry = { source: { normalizedSource: source, sourceRevision: revision },
+    semantic: { sourceRevision: revision, compiled }, position: header + 1 };
+  expect(queryDslDefinition(inquiry)?.declarationRange).toEqual({ from: declaration, to: declaration + 5 });
+  expect(queryDslReferences(inquiry)?.referenceRanges).toEqual([{ from: header, to: header + 5 }]);
+  const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  const byName = (name: string) => compiled.document.elements.find(item => item.name === name)!;
+  const all = effectiveDrawingModifierResolutionsFromResult(evaluation);
+  expect(all.get(byName("Base").id)).toMatchObject({
+    widthPx: { value: 3, winner: { modifierName: "Wider", ownerExampleSourceIdentity: byName("Base").exampleDrawingStyle!.sourceIdentity } },
+    lineType: { value: "dashed", winner: { modifierName: "Guide" } }
+  });
+  expect(all.get(byName("Nested").id)?.color).toMatchObject({
+    value: { kind: "themeRole", role: "foreground" }, winner: { modifierName: "Other", ownerElementId: byName("Scoped").id }
+  });
 });

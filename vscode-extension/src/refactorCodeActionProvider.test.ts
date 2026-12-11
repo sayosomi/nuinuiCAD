@@ -38,6 +38,7 @@ vi.mock("vscode", () => {
       Refactor: "refactor",
       RefactorExtract: "refactor.extract",
       RefactorInline: "refactor.inline",
+      RefactorMove: "refactor.move",
       RefactorRewrite: "refactor.rewrite",
       QuickFix: "quickfix"
     },
@@ -120,11 +121,12 @@ afterEach(() => {
 });
 
 describe("VS Code Refactor Code Action provider", () => {
-  it("uses the file-backed selector and the three concrete provided child kinds", () => {
+  it("uses the file-backed selector and the four concrete provided child kinds", () => {
     expect(nuiRefactorCodeActionSelector).toEqual({ language: "nui", scheme: "file" });
     expect(nuiRefactorCodeActionKinds).toEqual([
       "refactor.extract",
       "refactor.inline",
+      "refactor.move",
       "refactor.rewrite"
     ]);
   });
@@ -179,6 +181,7 @@ describe("VS Code Refactor Code Action provider", () => {
     const expected = [
       ["Extract Module", "Moduleを抽出", "refactor.extract", "nuinuiCAD.extractModule"],
       ["Inline Module Instance", "Module instanceをインライン化", "refactor.inline", "nuinuiCAD.inlineModuleInstance"],
+      ["Move to Another Group…", "別グループへ移動…", "refactor.move", "nuinuiCAD.moveElementToGroup"],
       ["Replace Geometry References", "ジオメトリ参照を置換", "refactor.rewrite", "nuinuiCAD.replaceGeometryReferences"],
       ["XY Offset…", "XYオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToXYOffset"],
       ["Angle-Distance Offset…", "角度と距離のオフセット…", "refactor.rewrite", "nuinuiCAD.convertPointToAngleDistanceOffset"],
@@ -189,19 +192,19 @@ describe("VS Code Refactor Code Action provider", () => {
     ] as const;
 
     for (const { line, character, eligible } of [
-      { line: 1, character: 8, eligible: [0, 3, 4] }, // ordinary coordinate point
-      { line: 2, character: 27, eligible: [0, 2] }, // authored reference within the offset
+      { line: 1, character: 8, eligible: [0, 4, 5] }, // ordinary coordinate point
+      { line: 2, character: rawSource.split("\n")[2]!.indexOf("Alpha") + 1, eligible: [0, 3] }, // authored reference within the offset
       { line: 6, character: 11, eligible: [0, 1] } // authored Module instance
     ]) {
       editor.selection = selectionAt(line, character);
       editor.selections = [editor.selection];
       conversion = { uri: document.uri.toString(), version: 1, caret: document.offsetAt(editor.selection.active) };
       for (const trigger of [vscode.CodeActionTriggerKind.Automatic, vscode.CodeActionTriggerKind.Invoke]) {
-        for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "quickfix"]) {
+        for (const only of [undefined, "refactor", "refactor.extract", "refactor.inline", "refactor.move", "refactor.rewrite", "quickfix"]) {
           const explicit = trigger === vscode.CodeActionTriggerKind.Invoke;
           const includeSpelling = explicit && (only === "refactor" || only === "refactor.rewrite");
           const rows = expected.map((v, index) => ({ v, index }))
-            .filter(({ index }) => index < 5 ? explicit && eligible.includes(index) : index < 7 ? explicit : includeSpelling)
+            .filter(({ index }) => index === 2 ? true : index < 6 ? explicit && eligible.includes(index) : index < 8 ? explicit : includeSpelling)
             .filter(({ v: [, , kind] }) => !only || kind === only || kind.startsWith(`${only}.`));
           const callsBefore = spelling.mock.calls.length;
           const actions = await actionsFor(provider, document, only, trigger);
@@ -215,7 +218,7 @@ describe("VS Code Refactor Code Action provider", () => {
           expect(actions.map(({ title, kind, command }) => [title, kind, command])).toEqual(
             rows.map(({ v: [en, ja, kind, command, fixedTicket], index }) => {
               const title = `nuinuiCAD: ${locale === "ja" ? ja : en}`;
-              const ticket = index === 5 || index === 6 ? conversion : fixedTicket;
+              const ticket = index === 6 || index === 7 ? conversion : fixedTicket;
               return [title, kind, { title, command, ...(ticket ? { arguments: [ticket] } : {}) }];
             })
           );

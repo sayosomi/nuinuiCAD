@@ -1,4 +1,4 @@
-import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
+import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
 import { bezierKnotScalarArguments, parseBezierKnots, knotSpans, knotField } from "./dslBezierKnots";
@@ -3405,11 +3405,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           options.geometryBuiltinResolver
         );
     const checkedArguments = new Map<string, ModuleScalarExpressionSemantic | null>();
+    const bezierKnots = invocation.construction === "bezier" && intermediatesArgument
+      ? parseBezierKnots(source, intermediatesArgument.valueSpan).knots : [];
+    const knotsUseParent = bezierKnots.some(knot => bezierKnotScalarArguments(knot.args)
+      .some(arg => hasBezierParentLocalArgument(arg.value)));
     const spec = invocation.category ? constructionFor(invocation.category, invocation.construction) : null;
     if (spec && invocation.args.some(arg => arg.value.includes("."))) {
       const slots = geometryLocalArgumentParameters(spec);
       const authored = invocation.args.filter(arg => arg.key && slots.has(arg.key));
-      if (authored.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+      if (knotsUseParent || authored.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
         const earlier = new Map<string, ModuleScalarExpressionSemantic>();
         for (const arg of authored) {
           if (!arg.key || authored.filter(other => other.key === arg.key).length !== 1) continue;
@@ -4013,12 +4017,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: "bezier" } }
         }));
       }
-      const intermediates = intermediatesArgument ? parseBezierKnots(source, intermediatesArgument.valueSpan).knots.map(knot => {
+      const priorParent = new Map<string, ModuleScalarExpressionSemantic>();
+      if (intermediatesArgument) {
+        for (const arg of bezierPriorParentSlots(invocation.args, intermediatesArgument.valueSpan.start, arg => arg.valueSpan.start)) {
+          const checked = arg.key ? checkedArguments.get(arg.key) : null;
+          if (arg.key && checked?.type?.kind === "number") priorParent.set(arg.key, checked);
+        }
+      }
+      const intermediates = bezierKnots.map(knot => {
         const record = knot.span;
         const slots = bezierKnotScalarArguments(knot.args);
         const checked = new Map<string, ModuleScalarExpressionSemantic | null>();
         if (slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
-          const earlier = new Map<string, ModuleScalarExpressionSemantic>();
+          const earlier = new Map(priorParent);
           for (const { key, valueSpan } of slots) {
             if (slots.filter(other => other.key === key).length !== 1) continue;
             const value = analyzeExpression(
@@ -4058,7 +4069,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           incomingLength: knotScalar("incoming", 2, "30"),
           outgoingLength: knotScalar("outgoing", 3, "30")
         };
-      }) : [];
+      });
       return {
         kind: "bezier",
         span: { start: constructionSpan.start, end: initializerSpan.end },
@@ -7090,6 +7101,30 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const category = statement.kind === "transformation" ? "mutation" : statement.category;
     const definitionsByKey = new Map(getParameterDefinitions({ type: elementType, intermediatePoints: [] } as never).map((definition) => [definition.key, definition]));
     const scalarSites: ModuleScalarExpressionSite[] = [];
+    const rootSource = input.logicalTextByStatementIndex?.get(statementIndex);
+    const knotList = statement.kind === "element" && statement.construction === "bezier" ? statement.payloadSpans.intermediates : undefined;
+    const knots = rootSource && knotList ? parseBezierKnots(rootSource, knotList).knots : [];
+    const priorParent = new Map<string, ModuleScalarExpressionSemantic>();
+    if (rootSource && knotList && knots.some(knot => bezierKnotScalarArguments(knot.args)
+      .some(arg => hasBezierParentLocalArgument(arg.value)))) {
+      // This secondary typing pass must give the knot the same authored parent
+      // scope as the canonical numeric compiler, without emitting parent sites twice.
+      const earliestDiagnostics = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
+      for (const arg of bezierPriorParentSlots(statement.attrs, knotList.start, arg => arg.valueStart)) {
+        const span = { start: arg.valueStart, end: arg.valueEnd };
+        const expression = analyzeExpression(statementIndex, null, rootSource.slice(span.start, span.end), span,
+          { kind: "number" }, reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
+          undefined, reference => resolveGeometryProperty(statementIndex, null, reference),
+          reference => resolveGeometry(statementIndex, null, reference.name, reference.span, reference.expectedGeometryType,
+            { expectedInterfaceType: reference.expectedGeometryType, role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference" }),
+          [], priorParent);
+        if (expression?.type?.kind === "number") priorParent.set(arg.key, expression);
+      }
+      // The numeric compiler owns diagnostics at these parent source slots.
+      const diagnostics = localDiagnosticsByStatement.get(statementIndex);
+      diagnostics?.splice(earliestDiagnostics);
+      if (diagnostics?.length === 0) localDiagnosticsByStatement.delete(statementIndex);
+    }
     for (const arg of spec.args) {
       if (arg.special && arg.special !== "intermediates") continue;
       const parameterKey = arg.parameterKey ?? arg.arg;
@@ -7103,10 +7138,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         valueSpan: DslSpan;
         localKnot?: { key: string; earlier: Map<string, ModuleScalarExpressionSemantic> };
       }> = arg.special === "intermediates" && source
-        ? parseBezierKnots(source, valueSpan).knots.flatMap((knot, recordIndex) => {
+        ? knots.flatMap((knot, recordIndex) => {
             const slots = bezierKnotScalarArguments(knot.args);
             const earlier = slots.some(slot => containsCallLocalArgument(parseCallLocalArgumentExpression(slot.value)))
-              ? new Map<string, ModuleScalarExpressionSemantic>() : null;
+              ? new Map(priorParent) : null;
             return slots.filter(slot => slots.filter(other => other.key === slot.key).length === 1).map(slot => ({
               parameterKey: 'intermediates:' + recordIndex + ':' + slot.parameter,
               valueSpan: slot.valueSpan,

@@ -20,12 +20,12 @@ export const renameTranslationCatalog = {
   },
   "rename.invalidName": { en: "Enter a valid name.", ja: "有効な名前を入力してください。" },
   "rename.sameScope": {
-    en: "'{name}' already exists in this scope.",
-    ja: "'{name}' はこのスコープですでに存在します。"
+    en: "Rename rejected: '{name}' already exists in this scope. Choose a different name.",
+    ja: "名前を変更できませんでした。'{name}' はこのスコープですでに存在します。別の名前を指定してください。"
   },
   "rename.sameScopeAtLine": {
-    en: "'{name}' already exists in this scope on line {line}.",
-    ja: "'{name}' はこのスコープの {line} 行目にすでに存在します。"
+    en: "Rename rejected: '{name}' already exists in this scope on line {line}. Choose a different name.",
+    ja: "名前を変更できませんでした。'{name}' はこのスコープの {line} 行目にすでに存在します。別の名前を指定してください。"
   },
   "rename.typedReferenceChange": {
     en: "Rename would change the reference resolved by '{name}'.",

@@ -1,3 +1,6 @@
+import { createExampleDrawingStyleResolver } from "./exampleSourceProjection";
+import { isContainerElementType } from "../model/containers";
+import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
 import { createCadElement } from "../model/elementFactory";
 import { createNameIndex, resolveId } from "./dslReferences";
 import { sourceStyleIdsForStatement } from "./sourceLexicalNamespaceIndex";
@@ -96,6 +99,10 @@ export const compileMaterializedExecution = ({
   const documentMode = context.mode === "document";
   const existing = documentMode ? [] : context.elements;
   const executionStatements = materialization.executionStatements;
+  const exampleStyleFor = createExampleDrawingStyleResolver(
+    statements, context.stableStatementIdByIndex,
+    context.sourceLexicalResolution?.sourceNamespace, context.moduleRuntimeContext?.rootDocumentId
+  );
   const createBase = (entry: MaterializedExecutionStatement) => {
     const base = createCadElement(entry.type, existing, { createId: () => entry.runtimeElementId });
     const name = entry.statement.name || (entry.type === "moduleInstance" ? base.name : "");
@@ -106,11 +113,14 @@ export const compileMaterializedExecution = ({
       ? runtime?.documentFor(documentId)?.sourceLexicalNamespace
       : context.sourceLexicalResolution?.sourceNamespace;
     const styleIds = sourceStyleIdsForStatement(namespace, entry.statement, entry.sourceStatementIndex, documentId);
+    const exampleDrawingStyle = !entry.origin && !isContainerElementType(entry.type) &&
+      !elementTypesWithoutOwnDrawableGeometry.has(entry.type) ? exampleStyleFor(entry.sourceStatementIndex) : undefined;
     return {
       ...base,
       name,
       ...(entry.statement.modifierNames?.length ? { modifierNames: [...entry.statement.modifierNames] } : {}),
       ...(styleIds !== undefined ? { modifierSourceIdentities: styleIds } : {}),
+      ...(exampleDrawingStyle ? { exampleDrawingStyle } : {}),
       ...(entry.parentGroupId ? { parentGroupId: entry.parentGroupId } : {}),
       ...(entry.conditionalBranch ? { conditionalBranch: entry.conditionalBranch } : {}),
       ...(entry.type === "moduleInstance" ? moduleInstanceGates(entry) : {})

@@ -21,6 +21,16 @@ export const geometryLocalArgumentParameters = (
   return slots;
 };
 
+// Only the direct Bezier intermediates list inherits these authored numeric slots.
+const bezierParentNumberKeys = new Set(["startAngle", "startLength", "endAngle", "endLength"]);
+
+export const bezierPriorParentSlots = <T extends { readonly key?: string | null }>(
+  args: readonly T[],
+  intermediatesStart: number,
+  valueStart: (arg: T) => number
+): T[] => args.filter(arg => arg.key && bezierParentNumberKeys.has(arg.key) &&
+  valueStart(arg) < intermediatesStart && args.filter(other => other.key === arg.key).length === 1);
+
 export const parseCallLocalArgumentExpression = (source: string, span = { start: 0, end: source.length }) =>
   parseScalarExpression(source, span, { allowLocalArgumentReference: true });
 
@@ -30,6 +40,14 @@ export const containsCallLocalArgument = (parsed: ReturnType<typeof parseScalarE
       .some(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument)
     : parsed.diagnostics.some(diagnostic => diagnostic.code === "local-argument-nested-call");
 
+
+export const hasBezierParentLocalArgument = (source: string): boolean => {
+  if (!source.includes(".")) return false;
+  const { ast } = parseCallLocalArgumentExpression(source);
+  return ast !== null && collectScalarExpressionReferences(ast, { includeCallLocalArguments: true })
+    .some(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument &&
+      bezierParentNumberKeys.has(reference.name));
+};
 
 /** The scalar compiler, not the enclosing construction, owns these names. */
 export const hasNamedBuiltinLocalArgument = (source: string): boolean => {

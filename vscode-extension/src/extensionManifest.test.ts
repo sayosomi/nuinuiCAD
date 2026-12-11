@@ -230,7 +230,6 @@ const canvasFocusKeybindingWhen = `${canvasKeybindingWhen} && ${webviewEditableF
 const outputPreviewKeybindingWhen = `activeWebviewPanelId == 'nuinuiCAD.outputPreview' && ${webviewEditableFocusGuard}`;
 const canvasSelectionKeybindingWhen = `${canvasKeybindingWhen} && nuinuiCAD.canvasHasSelection && ${webviewEditableFocusGuard}`;
 const canvasDefinitionWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection)";
-const canvasDefinitionEnablement = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))";
 const canvasDefinitionKeybindingWhen = `${canvasKeybindingWhen} && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainOverlap) || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainMissingDefinition) && !nuinuiCAD.webviewEditableFocus)) && !inputFocus`;
 const canvasClearWhen = "(nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasHasGeneratedSelection || nuinuiCAD.canvasHasMultipleSelection)";
 const inlineModuleKeybindingWhen = `(${sourceKeybindingWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasKeybindingWhen} && nuinuiCAD.inlineModuleCanvasTarget && ${webviewEditableFocusGuard})`;
@@ -768,24 +767,10 @@ describe("VS Code extension manifest command contributions", () => {
     }
   });
 
-  it("keeps target command enablement and permits surface-only Reference Pick", async () => {
+  it("keeps Clear Selection enablement tied to a current Canvas selection", async () => {
     const manifest = await readManifest();
-    const commands = manifest.contributes?.commands ?? [];
-    const enablement = (commandId: string): string | undefined =>
-      commands.find(({ command }) => command === commandId)?.enablement;
-
-    expect(enablement("nuinuiCAD.revealInCanvas")).toBe(`${sourcePaletteWhen} && nuinuiCAD.revealInCanvasSourceTarget`);
-    expect(enablement("nuinuiCAD.pickReferenceFromCanvas")).toBe(`${sourcePaletteWhen} && !editorReadonly`);
-    expect(enablement("nuinuiCAD.goToSourceDefinition")).toBe(`${canvasPaletteWhen} && ${canvasDefinitionEnablement}`);
-    expect(enablement("nuinuiCAD.clearCanvasSelection")).toBe(`${canvasPaletteWhen} && ${canvasClearWhen}`);
-    expect(enablement("nuinuiCAD.duplicateAsSnapshot")).toBe(duplicateSnapshotEnablement);
-    expect(enablement("nuinuiCAD.selectInstance")).toBe(`${canvasPaletteWhen} && nuinuiCAD.canvasCanSelectInstance`);
-    expect(enablement("nuinuiCAD.inlineModuleInstance")).toBe(
-      `(${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasPaletteWhen} && nuinuiCAD.inlineModuleCanvasTarget)`
-    );
-    expect(enablement("nuinuiCAD.extractModule")).toBe(
-      `(${sourcePaletteWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasPaletteWhen} && nuinuiCAD.extractModuleCanvasTarget)`
-    );
+    const command = manifest.contributes?.commands?.find(({ command }) => command === "nuinuiCAD.clearCanvasSelection");
+    expect(command?.enablement).toBe(`${canvasPaletteWhen} && ${canvasClearWhen}`);
   });
 
   it("keeps the canonical Convert commands and non-Source surfaces intact", async () => {
@@ -1437,6 +1422,28 @@ describe("VS Code Canvas fixed Ribbon contract", () => {
   });
 });
 
+it("#2206 never registers the retired configurable Ribbon commands in VS Code", async () => {
+  const manifest = await readManifest();
+  const contributions = JSON.stringify(manifest.contributes);
+  expect(contributions).not.toMatch(/(?:open|close)CommandRibbonSettings/);
+});
+
+it("#2208 keeps native Source actions and does not expose legacy shared commands", async () => {
+  const manifest = await readManifest();
+  const commands = (manifest.contributes?.commands ?? []).map(entry => entry.command);
+  expect(commands).toEqual(expect.arrayContaining([
+    "nuinuiCAD.stepSourceValueForward", "nuinuiCAD.stepSourceValueBackward",
+    "nuinuiCAD.goToSourceDefinition", "nuinuiCAD.pickReferenceFromCanvas"
+  ]));
+  for (const id of [
+    "startCanvasPickFromSourceSelection", "openCommandPalette", "closeCommandPalette",
+    "openShortcutSettings", "closeShortcutSettings", "toggleShortcutHelp", "focusElementSearch", "renameSelectedElement"
+  ]) {
+    expect(commands).not.toContain(id);
+    expect(commands).not.toContain(`nuinuiCAD.${id}`);
+  }
+});
+
 describe("VS Code Canvas grid configuration contribution", () => {
   it("declares localized settings with safe defaults and numeric validation", async () => {
     const manifest = await readManifest();
@@ -1544,4 +1551,29 @@ describe("VS Code native Canvas copy keybinding admission", () => {
       expect.soft(resolveShortcut(platform, empty), platform).toEqual(["nuinuiCAD.explainEmptyCanvasCopyShortcut"]);
     }
   });
+});
+
+
+it("#2212 never exposes retired creation wizard IDs and keeps active native creation and Pick", async () => {
+  const manifest = await readManifest();
+  const contributions = JSON.stringify(manifest.contributes);
+  const retired = [
+    "addFreePoint", "addText", "addOffsetPoint", "addPolarOffsetPoint",
+    "addDivisionPoint", "addLineDivisionPoint", "addIntersectionPoint", "addLineTangentOffsetPoint",
+    "addBezierBulgePoint", "addBezierExtremePoint", "addLine", "addPolyline",
+    "addJoinedPath", "addAngleLengthLine", "addCommonTangentLine", "addArcLine",
+    "addThreePointArcLine", "addCornerRadiusArcLine", "addEdge", "addExtendTrim",
+    "addBezierCurve", "addOffsetLine", "addCopyLine", "addSymmetricCopyLine",
+    "addMove", "addSymmetricMove", "addSplitLine", "addMaterializedPoint",
+    "addMaterializedLine", "addMaterializedPath", "cancelCommandLineSession", "confirmCommandLineSession",
+  ];
+  expect(retired).toHaveLength(32);
+  for (const id of retired) {
+    expect(contributions).not.toContain(`"${id}"`);
+    expect(contributions).not.toContain(`"nuinuiCAD.${id}"`);
+  }
+  expect((manifest.contributes?.commands ?? []).map(value => value.command)).toEqual(expect.arrayContaining([
+    "nuinuiCAD.createFreePointAtPointer", "nuinuiCAD.convertPointToXYOffset",
+    "nuinuiCAD.convertPointToAngleDistanceOffset", "nuinuiCAD.pickReferenceFromCanvas"
+  ]));
 });

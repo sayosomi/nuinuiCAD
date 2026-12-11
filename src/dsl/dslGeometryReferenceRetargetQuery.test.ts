@@ -66,6 +66,27 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
     expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("from: A") + "from: ".length)).toBe(true);
   });
 
+  it.each([0, 1000])("lists Replace for the selected endpoint with %i characters of line padding", spaces => {
+    const padding = spaces ? " ".repeat(spaces) + "// padding" : "";
+    const source = [
+      "nui 1",
+      "point Alpha = coordinate(x: 0, y: 0)",
+      "point Beta = coordinate(x: 20, y: 0)",
+      "point C = coordinate(x: 10, y: 0)",
+      "line Segment = segment(start: Alpha, end: Beta)" + padding
+    ].join("\n");
+    const snapshot = snapshotFor(source);
+    const from = source.indexOf("Alpha,");
+    for (const at of [from, from + 2, from + "Alpha".length]) {
+      expect(canRetargetGeometryReferenceAtSource(snapshot, at)).toBe(true);
+    }
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("Beta)"))).toBe(true);
+    expect(canRetargetGeometryReferenceAtSource(snapshot, source.indexOf("start:"))).toBe(false);
+    const target = queryDslGeometryReferenceRetargetTarget(snapshot, from);
+    expect(target?.occurrences).toMatchObject([{ semanticRange: { from, to: from + 5 } }]);
+    expect(target?.candidates.map(candidate => candidate.name)).toContain("C");
+  });
+
   it("uses semantic identity, excluding a same-name shadow and the declaration", () => {
     const source = [
       "nui 1",
@@ -117,6 +138,14 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "line B = segment(start: Q, end: P)",
       "line Use = offset(sources: [A], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
     ].join("\n");
+    const arraySource = pathSource.replace("sources: [A]", "sources: [\n  A,\n  B\n]");
+    const array = snapshotFor(arraySource);
+    for (const name of ["A", "B"]) {
+      const from = arraySource.indexOf("\n  " + name) + 3;
+      expect(canRetargetGeometryReferenceAtSource(array, from)).toBe(true);
+      expect(canRetargetGeometryReferenceAtSource(array, from + 1)).toBe(true);
+    }
+    expect(canRetargetGeometryReferenceAtSource(array, arraySource.indexOf("[\n"))).toBe(false);
     const pathResult = planFor(pathSource, "sources: [A", "B");
     expect(pathResult.status).toBe("ok");
     if (pathResult.status === "ok") expect(pathResult.plan.proposedSource).toContain("sources: [B]");
@@ -129,6 +158,7 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "line B = segment(start: Q, end: P)",
       "point Use = offset(from: P, dx: A.length, dy: 0)"
     ].join("\n");
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(numericSource), numericSource.indexOf("A.length"))).toBe(true);
     const numericResult = planFor(numericSource, "dx: A", "B");
     expect(numericResult.status).toBe("ok");
     if (numericResult.status === "ok") {
@@ -294,6 +324,7 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "  }",
       "}"
     ].join("\n");
+    expect(canRetargetGeometryReferenceAtSource(snapshotFor(source), source.indexOf("sources: [a") + "sources: [".length)).toBe(true);
     const target = targetAt(source, "sources: [a");
     expect(target).not.toBeNull();
     expect(target!.occurrences).toHaveLength(2);

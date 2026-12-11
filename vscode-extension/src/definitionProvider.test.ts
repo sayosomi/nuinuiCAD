@@ -147,6 +147,22 @@ describe("VS Code native nui definition provider", () => {
     expect(definitionFor(source, 3, to + 1)).toBeUndefined();
   });
 
+  it("#2268 jumps from a knot to the Bezier parent key across CRLF", () => {
+    const lines = ["nui 1", "// 🧵", "curve C = bezier(start: (0, 0), end: (20, 0),",
+      "  startLength: 3,",
+      "  intermediates: [knot(point: (10, 0), angle: 0, incoming: .startLength, outgoing: .incoming)]",
+      ")"];
+    const from = lines[4]!.indexOf(".startLength") + 1;
+    const links = definitionFor(lines.join("\r\n"), 4, from + 4);
+    expect(links?.[0]?.originSelectionRange).toMatchObject({
+      start: { line: 4, character: from }, end: { line: 4, character: from + 11 }
+    });
+    expect(links?.[0]?.targetSelectionRange).toMatchObject({
+      start: { line: 3, character: 2 }, end: { line: 3, character: 13 }
+    });
+    expect(definitionFor(lines.join("\r\n"), 4, from - 1)).toBeUndefined();
+  });
+
   it("jumps from a named instance Style selector to the local definition", () => {
     const source = [
       "nui 1", "// 🧵", "style Ink {", "  width: 1px,", "}",
@@ -432,6 +448,75 @@ describe("VS Code native nui definition provider", () => {
     ) as vscode.DefinitionLink[] | undefined;
 
     expect(links).toBeUndefined();
+  });
+
+  it("#2208 does not reuse the Module export target after its live reference token changes", () => {
+    const reference = "const Read: number = I::Public";
+    const before = [
+      "nui 1",
+      "module M(width: number) {",
+      "  export const Public: number = width",
+      "}",
+      "instance I = M(width: 10)",
+      reference
+    ].join("\n");
+    const after = before.replace("I::Public", "I::Replaced");
+    const session = createLanguageAnalysisSession(before);
+    const provider = createNuiDefinitionProvider(() => session);
+    const find = (source: string, column: number) => provider.provideDefinition(
+      documentFor(source) as vscode.TextDocument,
+      new vscode.Position(5, column),
+      undefined as never
+    ) as vscode.DefinitionLink[] | undefined;
+
+    const initial = find(before, reference.length);
+    expect(initial).toHaveLength(1);
+    expect(initial?.[0]?.targetSelectionRange).toMatchObject({
+      start: { line: 2, character: 15 },
+      end: { line: 2, character: 21 }
+    });
+    expect(find(after, reference.length + 2)).toBeUndefined();
+    expect(session.getSource()).toBe(after);
+  });
+
+  it("#2208 does not reuse the Module geometry export after its live member is replaced", () => {
+    const reference = "point X = offset(from: I::Public, dx: 1, dy: 0)";
+    const before = [
+      "nui 1",
+      "module M() {",
+      "  export point Public = coordinate(x: 0, y: 0)",
+      "}",
+      "instance I = M()",
+      reference
+    ].join("\n");
+    const after = before.replace("I::Public", "I::Replaced");
+    const member = reference.indexOf("Public");
+    const session = createLanguageAnalysisSession(before);
+    const provider = createNuiDefinitionProvider(() => session);
+    const find = (source: string, token: string, dirty: boolean) => provider.provideDefinition(
+      { ...documentFor(source), version: dirty ? 2 : 1, isDirty: dirty } as vscode.TextDocument,
+      new vscode.Position(5, member + token.length),
+      undefined as never
+    ) as vscode.DefinitionLink[] | undefined;
+
+    const initial = find(before, "Public", false);
+    expect(initial).toHaveLength(1);
+    expect(initial?.[0]).toMatchObject({
+      originSelectionRange: {
+        start: { line: 5, character: member },
+        end: { line: 5, character: member + "Public".length }
+      },
+      targetSelectionRange: {
+        start: { line: 2, character: "  export point ".length },
+        end: { line: 2, character: "  export point Public".length }
+      }
+    });
+    const sameCaret = find(before, "P", false);
+    expect(sameCaret).toHaveLength(1);
+    expect(sameCaret?.[0]?.targetSelectionRange).toEqual(initial?.[0]?.targetSelectionRange);
+    expect(find(after, "R", true)).toBeUndefined();
+    expect(find(after, "Replaced", true)).toBeUndefined();
+    expect(session.getSource()).toBe(after);
   });
 
   it("synchronizes the session from the current TextDocument before querying", () => {

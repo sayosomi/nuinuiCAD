@@ -7,28 +7,6 @@ import type {
   NumericValue,
   PointAnchor
 } from "../types/geometry";
-import { createCadElementId } from "@nuinuicad/nui-language";
-import { elementIdsInDocumentOrder, selectedIndexes } from "./documentSelection";
-import { elementTypesWithoutOwnDrawableGeometry } from "@nuinuicad/nui-language";
-import { fallbackElementName, makeUniqueElementName } from "@nuinuicad/nui-language";
-import { subtreeIdsForElement } from "@nuinuicad/nui-language";
-
-type DuplicateElementsOptions = {
-  createId?: (type: CadElement["type"]) => ElementId;
-};
-
-export type DuplicateElementsChange = {
-  elements: CadElement[];
-};
-
-export type DuplicateElementsResult = DuplicateElementsChange & {
-  selectedElementId: ElementId | null;
-  selectedElementIds: ElementId[];
-  selectionAnchorElementId: ElementId | null;
-};
-
-const uniqueIds = (ids: ElementId[]) => Array.from(new Set(ids));
-
 const mapId = (id: ElementId, idMap: Map<ElementId, ElementId>) => idMap.get(id) ?? id;
 
 const remapPointAnchor = (anchor: PointAnchor, idMap: Map<ElementId, ElementId>): PointAnchor => {
@@ -318,66 +296,4 @@ export const remapElementReferences = (source: CadElement, idMap: Map<ElementId,
         ...(element.angleDeg === undefined ? {} : { angleDeg: remapNumericValue(element.angleDeg, idMap) })
       };
   }
-};
-
-export const duplicateElements = (
-  elements: CadElement[],
-  elementIds: ElementId[],
-  options: DuplicateElementsOptions = {}
-): DuplicateElementsResult | null => {
-  const selectedIds = new Set(elementIds);
-  if (selectedIds.size === 0) return null;
-
-  const expandedIds = uniqueIds(elementIds.flatMap((id) => subtreeIdsForElement(elements, id)));
-  const orderedIds = elementIdsInDocumentOrder(elements, expandedIds);
-  if (orderedIds.length === 0) return null;
-
-  const insertionIndexes = selectedIndexes(elements, orderedIds);
-  const insertionIndex = (insertionIndexes.at(-1) ?? -1) + 1;
-  if (insertionIndex <= 0) return null;
-
-  const createId = options.createId ?? createCadElementId;
-  const idMap = new Map<ElementId, ElementId>();
-  for (const id of orderedIds) {
-    const element = elements.find((item) => item.id === id);
-    if (element) idMap.set(id, createId(element.type));
-  }
-
-  const copiedElements: CadElement[] = [];
-  for (const original of elements.filter((element) => idMap.has(element.id))) {
-    const copy = structuredClone(original) as CadElement;
-    const copiedId = idMap.get(original.id);
-    if (!copiedId) continue;
-
-    const copiedParentGroupId = copy.parentGroupId ? mapId(copy.parentGroupId, idMap) : copy.parentGroupId;
-    // Bare mutation statements have no DSL name slot.
-    const name = elementTypesWithoutOwnDrawableGeometry.has(original.type)
-      ? ""
-      : makeUniqueElementName({
-          elements: [...elements, ...copiedElements],
-          elementId: copiedId,
-          requestedName: `${original.name.trim() || fallbackElementName(original.type)}_コピー`,
-          fallbackBaseName: `${fallbackElementName(original.type)}_コピー`,
-          parentGroupId: copiedParentGroupId
-        });
-    const renamed = {
-      ...copy,
-      id: copiedId,
-      name,
-      parentGroupId: copiedParentGroupId
-    } as CadElement;
-    copiedElements.push(remapElementReferences(renamed, idMap));
-  }
-
-  const copiedIds = copiedElements.map((element) => element.id);
-  return {
-    elements: [
-      ...elements.slice(0, insertionIndex),
-      ...copiedElements,
-      ...elements.slice(insertionIndex)
-    ],
-    selectedElementId: copiedIds.at(-1) ?? null,
-    selectedElementIds: copiedIds,
-    selectionAnchorElementId: copiedIds[0] ?? null
-  };
 };
