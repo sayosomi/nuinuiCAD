@@ -22,6 +22,15 @@ describe("VS Code compiler diagnostics adapter", () => {
       code: "undefined-binding", range: { start: { line: 3, character: 21 }, end: { line: 3, character: 28 } }
     }));
   });
+  it("publishes the exact physical identifier for an undefined binding", () => {
+    const source = "nui 1\nconst x: number = missing";
+    const state = AutomationDocument.fromSource(source).getState();
+    expect(compilerDiagnosticsForState(source, state)).toContainEqual(expect.objectContaining({
+      code: "undefined-binding",
+      range: { start: { line: 1, character: 18 }, end: { line: 1, character: 25 } }
+    }));
+  });
+
   it("uses current-source production compiler errors", () => {
     const source = "nui 1\npoint A = coordinate(x: 0, y: )\n";
     const document = AutomationDocument.fromSource(source);
@@ -67,6 +76,10 @@ describe("VS Code compiler diagnostics adapter", () => {
     expect(diagnostics).toHaveLength(2);
     expect(diagnostics.every((item) => item.code === "duplicate-binding")).toBe(true);
     expect(diagnostics.every((item) => item.severity === "error")).toBe(true);
+    expect(diagnostics.map((item) => item.range)).toEqual([
+      { start: { line: 1, character: 6 }, end: { line: 1, character: 7 } },
+      { start: { line: 2, character: 6 }, end: { line: 2, character: 7 } }
+    ]);
   });
 
   it("maps severity, message, code, source, and presentation without rewriting production data", () => {

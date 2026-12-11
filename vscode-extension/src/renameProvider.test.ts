@@ -732,6 +732,58 @@ describe("VS Code native nui rename provider", () => {
     )).toThrow("Rename could not be applied.");
   });
 
+  describe("#2329 ordinary typed binding rename", () => {
+    const source = "nui 1\nconst base: number = 1\nconst result: number = base";
+    const expectedSource = "nui 1\nconst renamedBase: number = 1\nconst result: number = renamedBase";
+    it.each([
+      ["declaration", 1, 6], ["reference", 2, 23]
+    ] as const)("returns an empty WorkspaceEdit from the same-name %s and preserves prepareRename", (_origin, line, column) => {
+      const { document, provider } = providerFor(source);
+      const position = new vscode.Position(line, column);
+      expect(prepareAt(provider, document, position)).toEqual({
+        placeholder: "base",
+        range: new vscode.Range(new vscode.Position(line, column), new vscode.Position(line, column + 4))
+      });
+      expect(editsAt(provider, document, position, "base")).toMatchObject({ edits: [] });
+      expect(document.getText()).toBe(source);
+    });
+
+    it("still applies exact declaration/reference edits and preserves compiler identity for a different name", () => {
+      const { document, provider } = providerFor(source);
+      const edit = editsAt(provider, document, new vscode.Position(2, 23), "renamedBase")!;
+      expect(edit.edits.map(({ range, newText }) => [range.start.line, range.start.character, range.end.character, newText]))
+        .toEqual([[1, 6, 10, "renamedBase"], [2, 23, 27, "renamedBase"]]);
+      expect(applyWorkspaceEdits(source, document, edit.edits)).toBe(expectedSource);
+      assertProviderRenameIdentityOracle({
+        label: "ordinary typed reference", source, expectedSource,
+        oldName: "base", newName: "renamedBase", sourceReference: "= base", expectedReference: "= renamedBase"
+      });
+    });
+
+    it.each(["version", "text"] as const)("rejects an otherwise empty plan when the document %s changes", (change) => {
+      const { document, provider, session } = providerFor(source);
+      const plan = session.rename.bind(session);
+      const duringPlan = vi.spyOn(session, "rename").mockImplementation((...args) => {
+        const result = plan(...args);
+        if (change === "version") document.version += 1;
+        else document.setSourceText(source + "\n// changed during rename");
+        return result;
+      });
+      try {
+        expect(() => editsAt(provider, document, new vscode.Position(1, 6), "base"))
+          .toThrow("Rename could not be applied.");
+        expect(duringPlan).toHaveBeenCalledOnce();
+      } finally {
+        duringPlan.mockRestore();
+      }
+    });
+
+    it("rejects same-name rename on invalid current Source", () => {
+      const { document, provider } = providerFor(source + "\npoint Broken = coordinate(");
+      expect(() => editsAt(provider, document, new vscode.Position(1, 6), "base")).toThrow();
+    });
+  });
+
   it("rejects a stale document and a plan whose expected source text is not exact", () => {
     const source = "nui 1\npoint Base = coordinate(x: 0, y: 0)\npoint Use = offset(from: Base, dx: 1, dy: 0)";
     const staleDocument = documentFor(source);

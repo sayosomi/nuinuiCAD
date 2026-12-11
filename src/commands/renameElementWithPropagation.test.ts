@@ -4,7 +4,6 @@ import { registerSourceEditSession } from "../editor/sourceEditSession";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { publishTestCanvasSelectionEligibility } from "../test/canvasSelectionTestUtils";
-import { cancelStaleCommandLineSession, startCommandLineCreation } from "./commandLineSessionCommands";
 import { assertRenameBridgeCommit } from "./renameBridgeDevAssert";
 import { renameElementWithPropagation } from "./renameElementWithPropagation";
 
@@ -244,19 +243,17 @@ describe("renameElementWithPropagation", () => {
     expect(useCadDocumentStore.getState().elements.find((element) => element.id === id)?.name).toBe("Renamed");
   });
 
-  it("uses one rename snapshot, restores text and selection through undo/redo, and stales an active session", () => {
+  it("uses one rename snapshot, restores text and selection through undo/redo", () => {
     const source = "nui 1\npoint A = coordinate(\n  x: 0,\n  y: 0\n)\npoint User = offset(\n  from: A,\n  dx: 1,\n  dy: 0\n)";
     seed(source);
     const id = elementId("A");
     useCadUiStore.getState().setSelectedElementIds([id]);
-    expect(startCommandLineCreation("freePoint")).toBe(true);
     const pastBefore = useCadDocumentStore.getState().past.length;
 
     expect(renameElementWithPropagation(id, "Renamed")).toBe(true);
     const renamed = useCadDocumentStore.getState().sourceText;
     expect(useCadDocumentStore.getState().past).toHaveLength(pastBefore + 1);
     expect(useCadUiStore.getState().selectedElementId).toBe(id);
-    expect(cancelStaleCommandLineSession()).toBe(true);
 
     useCadDocumentStore.getState().undo();
     expect(useCadDocumentStore.getState().sourceText).toBe(source);

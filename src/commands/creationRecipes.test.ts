@@ -9,7 +9,6 @@ import { parseDsl } from "@nuinuicad/nui-language";
 import { documentDslRefs, serializeElementsToDsl } from "@nuinuicad/nui-language";
 import { serializeElementStatementLogical } from "@nuinuicad/nui-language";
 import { elementTypeLabels, type CadElementType } from "../types/geometry";
-import { creationCommandDefinitions } from "./creationCommandDefinitions";
 import {
   blankCreationRecipeStepKeys,
   creationRecipeExcludedTypes,
@@ -21,11 +20,6 @@ import {
   type CreationArgs,
   type CreationRecipe
 } from "./creationRecipes";
-import {
-  creationRecipeForLegacyCommand,
-  legacyCreationCatalogExclusions,
-  legacyCreationCommandRecipeMap
-} from "./legacyCreationRecipes";
 
 const sourceElements = () => {
   const result = compileDslToElements(
@@ -81,14 +75,6 @@ const stepKindForParameterKind = {
   number: "number"
 } as const;
 
-const legacyCommandRecipes = () =>
-  Object.entries(legacyCreationCommandRecipeMap).map(([commandId, entry]) => {
-    const recipe = creationRecipeForLegacyCommand(commandId);
-    if (!recipe) throw new Error(`旧作成commandにレシピがありません: ${commandId}`);
-    if (recipe.type !== entry.type) throw new Error(`旧作成commandの型が不一致です: ${commandId}`);
-    return recipe;
-  });
-
 // These explicit type/DSL pairs are independent of the retired launcher registry.
 const creationRecipeDslGoldens = {
     freePoint: "point 作成freePoint = coordinate(x: 12, y: 12)",
@@ -129,11 +115,6 @@ const independentCreationRecipes = () => catalogRecipeTypes.map((type) => {
   if (!recipe) throw new Error(`Missing shared recipe for ${type}`);
   return recipe;
 });
-
-const nonElementCreationCommandIds = new Set([
-  "addBezierIntermediatePoint",
-  "deleteBezierIntermediatePoint"
-]);
 
 describe("creationRecipes", () => {
   it("registers every specialized recipe used by shared creation", () => {
@@ -293,41 +274,6 @@ describe("creationRecipes", () => {
     expect(compiled.elements.at(-1)).toMatchObject({
       type: "angleLengthLine", name: "", startPoint: referenceAnchor("point-a"), angleDeg: 45, length: 120
     });
-  });
-
-  it("maps every element-creation command to a resolvable recipe without manual cutover mapping", () => {
-    const commandIds = Object.keys(creationCommandDefinitions)
-      .filter((commandId) => !nonElementCreationCommandIds.has(commandId));
-    expect(Object.keys(legacyCreationCommandRecipeMap)).toEqual(commandIds);
-    expect(legacyCommandRecipes().map(recipe => recipe.type)).toEqual(catalogRecipeTypes);
-
-    for (const [commandId, entry] of Object.entries(legacyCreationCommandRecipeMap)) {
-      const recipe = creationRecipeForLegacyCommand(commandId);
-      expect(recipe, commandId).not.toBeNull();
-      expect(recipe!.type, commandId).toBe(entry.type);
-      expect(entry.recipeKind, commandId).toBe(
-        creationRecipes.some((specialized) => specialized.type === entry.type) ? "specialized" : "fallback"
-      );
-      if (entry.recipeKind === "fallback") {
-        expect(recipe, commandId).toEqual(fallbackCreationRecipe(entry.type));
-      }
-    }
-    expect(creationRecipeForLegacyCommand("addGroup")).toBeNull();
-    expect(creationRecipeForLegacyCommand("addConditionalGroup")).toBeNull();
-    expect(creationRecipeForLegacyCommand("addForGroup")).toBeNull();
-  });
-
-  it("maps all materialization declarations into the Create Geometry catalog", () => {
-    expect(Object.fromEntries([
-      "addMaterializedPoint",
-      "addMaterializedLine",
-      "addMaterializedPath"
-    ].map((commandId) => [commandId, legacyCreationCommandRecipeMap[commandId as keyof typeof legacyCreationCommandRecipeMap]]))).toEqual({
-      addMaterializedPoint: { type: "materializedPoint", recipeKind: "fallback" },
-      addMaterializedLine: { type: "materializedLine", recipeKind: "fallback" },
-      addMaterializedPath: { type: "materializedPath", recipeKind: "fallback" }
-    });
-    expect(legacyCreationCatalogExclusions.map(({ type }) => type)).toEqual(["pathReverse"]);
   });
 
   it("classifies every current element type exactly once for the creation catalog", () => {

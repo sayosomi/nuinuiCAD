@@ -12,7 +12,6 @@ import type {
   ActivePickCursor,
   CanvasViewport
 } from "../state/cadUiStore";
-import type { CommandLineSession } from "../commands/commandLineSession";
 import type {
   CadElement,
   ElementId,
@@ -185,7 +184,6 @@ export type CanvasHostAdapter = {
   /** Optional host-owned cursor for an ephemeral Pick Mode target. */
   activePickCursor?: ActivePickCursor | null;
   setActivePickCursor?: (cursor: ActivePickCursor | null) => unknown;
-  commandLineSession: CommandLineSession | null;
 
   flushSourceEditorOnCanvasPointerDown: () => "blocked-composition" | "flushed" | "clean";
   setCommandErrorMessage: (message: string) => void;

@@ -62,7 +62,6 @@ const createHostAdapter = (
   activePointPickTarget: null,
   activeNumericReferencePickTarget: null,
   activeLinePickTarget: null,
-  commandLineSession: null,
   flushSourceEditorOnCanvasPointerDown: vi.fn<CanvasHostAdapter["flushSourceEditorOnCanvasPointerDown"]>(() => "clean"),
   setCommandErrorMessage: vi.fn(),
   focusSourceEditor: vi.fn(),

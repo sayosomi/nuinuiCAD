@@ -1130,6 +1130,23 @@ describe("VS Code native nui completion provider", () => {
     expect(items.map((item) => item.label)).not.toContain("old");
   });
 
+  it("#2208 completes the existing Boolean binding in a current dirty initializer", () => {
+    const before = "nui 1\nconst flagA: boolean = true\nconst target: boolean = true";
+    const source = before + "  and  fla";
+    const line = source.split("\n")[2]!;
+    const session = createLanguageAnalysisSession(before);
+    const provider = createNuiCompletionProvider(() => session);
+    const raw = provider.provideCompletionItems(documentFor(source) as vscode.TextDocument,
+      new vscode.Position(2, line.length), undefined as never, undefined as never
+    ) as vscode.CompletionItem[] | vscode.CompletionList;
+    const items = Array.isArray(raw) ? raw : raw.items;
+    const flag = items.find(item => item.label === "flagA");
+    expect(flag).toMatchObject({ insertText: "flagA", range: {
+      start: { line: 2, character: line.length - 3 }, end: { line: 2, character: line.length }
+    } });
+    expect(session.getSource()).toBe(source);
+  });
+
   it("#2324 inserts the root numeric binding from an empty live initializer", () => {
     const before = "nui 1\nconst outer: number = 10\npoint P = coordinate(x: 0, y: 0)";
     const prefix = "const inside: number = ";
