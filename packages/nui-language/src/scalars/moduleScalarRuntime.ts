@@ -1341,7 +1341,8 @@ export const lowerExpression = (
   ) => { collectionValueId: string; targetSourceOrder: number } | undefined,
   rootInputTarget?: RootNumericInputSlotTargets,
   capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map()
-): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true } => {
+): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true;
+  unavailableAuthoredGuards?: readonly { start: number; end: number }[] } => {
   const rootInputReferences = new Map<number, ModuleScalarReference>();
   const indexedRootInputs = new Map<number, ScalarExpressionResolvedGeometryProperty>();
   const runtimeAst = lowerScalarPropertyAst(
@@ -2258,8 +2259,13 @@ export const lowerExpression = (
     }
   }
   const lowered = lowerGeometryProperties(checked.typed);
+  const unavailableAuthoredGuards = (semantic.optionalMembers ?? []).filter(guard =>
+    guard.authoredOperator && (!optionalMemberReferences.get(guard.span.start)?.target ||
+      checked.diagnostics.some(diagnostic => diagnostic.span.start >= guard.span.start && diagnostic.span.end <= guard.span.end))
+  ).map(guard => guard.span);
   return {
     expression: lowered.node,
+    ...(unavailableAuthoredGuards.length ? { unavailableAuthoredGuards } : {}),
     ...(rootInputReferences.size || indexedRootInputs.size ? { hasRootNumericInputSlot: true as const } : {}),
     references: [...initializerReferences, ...lowered.references.map((reference, index) => ({
       ...reference,
@@ -7668,6 +7674,7 @@ export const compileModuleScalarRuntime = ({
         .map((binding) => binding.id)
     ])
   });
+  const unavailableRootGuardDiagnostics: DslDiagnostic[] = [];
   for (const [bindingId, initializer, statementIndex] of documentBindingAnalysis
     ? (documentBindingAnalysis as BindingAnalysis).catalog.bindings
       .filter((binding) => binding.kind === "typed")
@@ -7699,6 +7706,13 @@ export const compileModuleScalarRuntime = ({
           (target) => recordParameterCollectionForTargetContext(target, null),
           rootInputForStatement(statementIndex)
         );
+        for (const span of lowered.unavailableAuthoredGuards ?? []) {
+          unavailableRootGuardDiagnostics.push({
+            severity: "error", line: statements[statementIndex]?.line ?? 1, column: span.start + 1,
+            logicalSpan: span, statementIndex, code: "module-optional-member-reference",
+            message: "optional member access を実行可能な参照先に解決できません。"
+          });
+        }
         initializers.set(bindingId, lowered.expression);
       } else {
         initializers.set(bindingId, remapTypedExpressionCollectionValueIds(
@@ -9386,7 +9400,7 @@ export const compileModuleScalarRuntime = ({
     scalarExecutionPositionByRuntimeElementId.set(entry.runtimeElementId, lastScalarExecutionPosition);
   }
 
-  const diagnostics: DslDiagnostic[] = recordDefaultDiagnostics.concat([...unresolvedGeometryEndpointArguments.values()].map(({ occurrence, owner }) => {
+  const diagnostics: DslDiagnostic[] = recordDefaultDiagnostics.concat(unavailableRootGuardDiagnostics, [...unresolvedGeometryEndpointArguments.values()].map(({ occurrence, owner }) => {
     const statement = owner?.documentStatementIndex === undefined
       ? undefined
       : moduleRuntimeContext?.documentFor(owner.documentId)?.statements[owner.documentStatementIndex] ??

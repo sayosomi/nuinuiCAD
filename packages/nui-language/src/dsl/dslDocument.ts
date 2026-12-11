@@ -1193,6 +1193,8 @@ export const compileDslDocument = (
     if (!ast) return false;
     switch (ast.kind) {
       case "optionalMember": return true;
+      case "referenceAccess": return ast.postfix.some(part => part.kind === "index" ? containsOptionalMember(part.index) : part.optional)
+        || containsOptionalMember(ast.receiver);
       case "unary": return containsOptionalMember(ast.operand);
       case "binary": return containsOptionalMember(ast.left) || containsOptionalMember(ast.right);
       case "group": return containsOptionalMember(ast.expression);
@@ -1206,7 +1208,9 @@ export const compileDslDocument = (
     }
   };
   const hasOptionalMemberStatements = parsed.statements.some((statement) =>
-    statement.kind === "typedDeclaration" && containsOptionalMember(parseScalarExpression(statement.initializer, { start: 0, end: statement.initializer.length }).ast)
+    statement.kind === "typedDeclaration" && containsOptionalMember(parseScalarExpression(statement.initializer, { start: 0, end: statement.initializer.length }, {
+      rolePostfix: options.stagedRootScalarReferenceRoles
+    }).ast)
   );
   const containsCollectionIndex = (ast: ScalarExpressionAst | null): boolean => {
     if (!ast) return false;
@@ -4438,6 +4442,16 @@ export const compileDslDocument = (
         sourceNamespace: sourceLexicalNamespace,
         stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
+        guardedInitializerMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          return site?.expression.type ? new Map(site.expression.optionalMembers?.flatMap(member =>
+            member.authoredOperator && member.target && member.memberType &&
+              (member.resolution === "resolved" || member.resolution === "deferred")
+              ? [[member.span.start, { receiverType: member.receiverType, memberType: member.memberType, target: null, pendingRuntimeTarget: true as const }]]
+              : []
+          ) ?? []) : undefined;
+        } : undefined,
         additionalBindings: [
           ...rootValueForBodyBindingSeeds,
           ...iterationRecordFieldBindingSeeds,

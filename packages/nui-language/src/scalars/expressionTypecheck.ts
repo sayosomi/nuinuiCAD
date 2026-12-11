@@ -574,11 +574,12 @@ const checkNode = (
         const admitted = guarded.role === "geometry"
           ? isDslGeometryValueType(value) && target?.kind === "geometryProperty" &&
             (!guarded.endpoint || ("pointKey" in target.reference &&
-              target.reference.pointKey === guarded.endpoint.name && target.reference.property === guarded.endpoint.axis)) &&
+              target.reference.pointKey === guarded.endpoint.name && target.reference.property === guarded.endpoint.axis) ||
+              ("elementId" in target.reference && target.reference.property === `${guarded.endpoint.name}Point.${guarded.endpoint.axis}`)) &&
             (!guarded.recordGeometry || ("property" in target.reference && target.reference.property === guarded.recordGeometry.property))
           : (isDslRecordValueType(value) && target?.kind === "recordField") ||
             (isDslArrayValueType(value) && target?.kind === "collectionLength" && guarded.access.member === "length");
-        if (admitted) return checkNode(guarded.access, expectedType, state);
+        if (admitted || optional?.pendingRuntimeTarget === true) return checkNode(guarded.access, expectedType, state);
       }
       const indexed = node.postfix[1];
       if (node.postfix.length === 2 && leading?.kind === "index" && indexed?.kind === "geometry" && !indexed.optional &&

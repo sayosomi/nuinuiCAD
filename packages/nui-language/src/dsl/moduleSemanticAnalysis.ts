@@ -1659,6 +1659,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const semantic = parseAndCheckModuleScalarExpression({
       raw,
       span,
+      rolePostfix: input.stagedRootScalarReferenceRoles,
       expectedType,
       resolveReference: (reference) => {
         const resolution = resolver(reference);

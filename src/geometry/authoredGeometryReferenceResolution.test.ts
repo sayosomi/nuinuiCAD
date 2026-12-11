@@ -418,6 +418,52 @@ it.each([
   }
 });
 
+const compileAuthoredRootGuarded = (expression: string) => {
+  const text = [
+    "nui 1",
+    "line Edge = segment(start: (3, 0), end: (11, 0))",
+    "record Shape(outline: path?)",
+    "const Outline: path? = Edge",
+    "const Info: Shape? = Shape(outline: Edge)",
+    "const Missing: Shape? = none",
+    `const measured: number = ${expression} ?? 17`
+  ].join("\n");
+  const preparsed = parseDsl(text);
+  const compiled = compileDslDocument(text, {
+    preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `authored-root-guarded-${i}`]))
+  });
+  return { compiled, text };
+};
+
+it.each([
+  ["Outline?#start?#x", 3], ["Info?.outline?#length", 8], ["Missing?.outline?#length", 17]
+] as const)("#2320 evaluates the guarded root scalar %s on the actual compiler path", (expression, expected) => {
+  const { compiled } = compileAuthoredRootGuarded(expression);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
+  const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "measured");
+  expect(binding).toBeDefined();
+  const program = compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding?.id);
+  expect(program?.declaration.initializer).toMatchObject({
+    kind: "binary", left: { kind: "optionalMember", target: { kind: "geometryProperty" } }
+  });
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+  }
+});
+
+it.each(["Outline?#start.x", "Outline?.length", "Info?.outline#length", "Info?.missing?#length"])(
+  "#2320 refuses the malformed root guard %s rather than silently selecting its fallback", expression => {
+    const { compiled } = compileAuthoredRootGuarded(expression);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(item => item.severity === "error")).toBe(true);
+  }
+);
+
 const compileAuthoredInputs = (suffix: string) => {
   const text = [
     "nui 1",

@@ -505,6 +505,7 @@ export type ModuleOptionalMemberReference = {
   receiverSpan: DslSpan;
   member: string;
   memberSpan: DslSpan;
+  authoredOperator?: true;
   receiverType: DslValueType | null;
   memberType: ScalarExpressionType | null;
   target: ModuleGeometryPropertySourceTarget | ModuleRecordFieldSourceTarget | null;

@@ -517,6 +517,9 @@ export type ScalarExpressionResolvedOptionalMember = {
   /** The ordinary member result before optional propagation. */
   readonly memberType: ScalarExpressionType | null;
   readonly target: ScalarExpressionResolvedOptionalMemberTarget | null;
+  /** Exact source-semantic guard already checked before runtime materialization.
+   * Only the document's typed-analysis pass may supply this evidence. */
+  readonly pendingRuntimeTarget?: true;
 };
 
 /**

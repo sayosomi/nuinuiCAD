@@ -283,7 +283,7 @@ const resolveAndTypecheck = ({
       receiverSpan: node.receiver.span, memberSpan: node.memberSpan, authoredOperator
     });
     if (!resolution) return false;
-    optionalMembers.push(resolution);
+    optionalMembers.push(authoredOperator ? { ...resolution, authoredOperator: true } : resolution);
     optionalMemberReferences.set(node.span.start, {
       receiverType: resolution.receiverType,
       memberType: resolution.memberType,
@@ -940,6 +940,7 @@ const typecheckGeometryTarget = (
 export const parseAndCheckModuleScalarExpression = ({
   raw,
   span,
+  rolePostfix,
   expectedType,
   resolveReference,
   resolveCollectionIndex,
@@ -954,6 +955,7 @@ export const parseAndCheckModuleScalarExpression = ({
 }: {
   raw: string;
   span: DslSpan;
+  rolePostfix?: true;
   expectedType: ScalarExpressionType | null;
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
   resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget }) => ModuleCollectionIndexReferenceResolution;
@@ -968,7 +970,7 @@ export const parseAndCheckModuleScalarExpression = ({
 }): ModuleScalarExpressionSemantic | null => {
   const sourceText = `${" ".repeat(span.start)}${raw}`;
   const parsed = earlierCallArguments ? parseCallLocalArgumentExpression(sourceText, span)
-    : parseScalarExpression(sourceText, span, { rolePostfix: Boolean(resolveAuthoredGeometryProperty) });
+    : parseScalarExpression(sourceText, span, { rolePostfix });
   if (!parsed.ast) {
     diagnostics.push(...parsed.diagnostics.map((item) => localIssue(item.code === "local-argument-nested-call" ? item.code : `module-${item.code}`, item.span, item.message)));
     return null;

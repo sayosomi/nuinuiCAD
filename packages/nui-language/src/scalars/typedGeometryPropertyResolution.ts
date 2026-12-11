@@ -100,6 +100,7 @@ export const resolveGeometryPropertyMetadata = (
     let node = input;
     let authoredElement: CadElement | undefined;
     if (input.kind === "referenceAccess") {
+      if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
       const { receiver, postfix } = input;
       const leading = postfix[0];
       const member = leading?.kind === "member" && !leading.optional ? leading : undefined;

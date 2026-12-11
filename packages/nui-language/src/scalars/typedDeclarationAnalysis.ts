@@ -27,6 +27,7 @@ import type { ScalarExpressionType, ScalarType } from "./types";
 import type {
   ScalarExpressionResolvedCollectionIndex,
   ScalarExpressionResolvedOptionalCollectionMatch,
+  ScalarExpressionResolvedOptionalMember,
   ScalarExpressionResolvedReference,
   TypedScalarExpression
 } from "./typedExpressionAst";
@@ -713,6 +714,7 @@ export const analyzeTypedDeclarations = ({
   additionalCollectionIndexResolver,
   additionalRecordFieldCollectionIndexResolver,
   additionalOptionalCollectionMatchResolver,
+  guardedInitializerMembers,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection,
   additionalInitializers,
@@ -739,6 +741,7 @@ export const analyzeTypedDeclarations = ({
   additionalCollectionIndexResolver?: CollectionIndexResolver;
   additionalRecordFieldCollectionIndexResolver?: RecordFieldCollectionIndexResolver;
   additionalOptionalCollectionMatchResolver?: OptionalCollectionMatchResolver;
+  guardedInitializerMembers?: (statementIndex: number) => ReadonlyMap<number, ScalarExpressionResolvedOptionalMember> | undefined;
   additionalInitializers?: readonly AdditionalScalarInitializer[];
   /** Synthetic bindings used to typecheck an embedded expression but never
    * emitted as standalone scalar-program declarations. */
@@ -1326,7 +1329,9 @@ export const analyzeTypedDeclarations = ({
     if (!parsed) throw new Error(`typedDeclarationAnalysis: no parsed initializer for ${binding.id}`);
     const prepared = preparedByBindingId.get(binding.id);
     const geometryResolution = geometryResolutionByBindingId.get(binding.id);
-    const builtinGeometryPropertySpanStarts = new Set([
+    const guardedMembers = !additional ? guardedInitializerMembers?.(sourceStatementIndexFor(binding)) : undefined;
+    const ownedPropertySpanStarts = new Set([
+      ...(guardedMembers?.keys() ?? []),
       ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
       ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
     ]);
@@ -1368,8 +1373,8 @@ export const analyzeTypedDeclarations = ({
           : undefined,
         currentSourceOrder: sourceStatementIndexFor(binding),
         resolveStageSelection: resolveGeometryStageSelection,
-        skipPropertySpanStarts: builtinGeometryPropertySpanStarts.size > 0
-          ? builtinGeometryPropertySpanStarts
+        skipPropertySpanStarts: ownedPropertySpanStarts.size > 0
+          ? ownedPropertySpanStarts
           : undefined
       }
     );
@@ -1385,7 +1390,8 @@ export const analyzeTypedDeclarations = ({
       ),
       geometryBuiltinArguments: geometryResolution?.geometryPropertyTargets,
       geometryEndpointArguments: geometryResolution?.geometryEndpointTargets,
-      geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences
+      geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences,
+      optionalMemberReferences: guardedMembers
     });
     const statement = diagnosticStatementFor(binding);
     if (!statement) throw new Error(`typedDeclarationAnalysis: no owner statement for ${binding.id}`);
