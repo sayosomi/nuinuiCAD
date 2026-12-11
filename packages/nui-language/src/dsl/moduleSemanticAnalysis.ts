@@ -1740,6 +1740,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
               else return null;
             }
+            if (!publicMember && activeGeometryValueBinder && !path.absolute && path.segments.length === 1 &&
+                path.segments[0] === activeGeometryValueBinder.name) {
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(activeGeometryValueBinder.sourceElementType), selectors);
+              if (!property) return null;
+              const node = {
+                kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property: property.replace(/^(start|end)Point\.([xy])$/, "$1.$2"),
+                propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+              };
+              const resolution = geometryPropertyResolver?.(node);
+              return resolution?.target?.kind === "geometryValueForBinder" &&
+                resolution.target.binderId === activeGeometryValueBinder.binderId ? { node, resolution } : null;
+            }
             const lookup = ownerIndex === null
               ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
               : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
@@ -8240,7 +8254,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const mapped = value.value;
     const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
     const bodySource = `${" ".repeat(mapped.bodySpan.start)}${bodyRaw}`;
-    const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true });
+    const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
     for (const parserDiagnostic of parsedBody.diagnostics) addLocal(value.statementIndex, issue(parserDiagnostic.code, parserDiagnostic.span, parserDiagnostic.message));
     if (!parsedBody.ast) continue;
     const binder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> = {
@@ -8513,7 +8527,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       for (const mapped of geometryMappedValuesOf(value.value)) {
       const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
       const bodySource = `${" ".repeat(mapped.bodySpan.start)}${bodyRaw}`;
-      const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true });
+      const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
       for (const parserDiagnostic of parsedBody.diagnostics) addLocal(value.statementIndex, issue(parserDiagnostic.code, parserDiagnostic.span, parserDiagnostic.message));
       if (!parsedBody.ast) continue;
       const binder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> = {

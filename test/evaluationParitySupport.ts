@@ -28,8 +28,8 @@ export const parityFixtureNames = (repoRoot: string): string[] =>
 
 export const isCurrentReleaseFixture = (name: string) => name.startsWith("nui1-") && name.endsWith(".nui");
 
-export const fixtureFromSource = (source: string): EvaluationFixture => {
-  const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+export const fixtureFromSource = (source: string, stagedRootScalarReferenceRoles?: true): EvaluationFixture => {
+  const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source, { stagedRootScalarReferenceRoles });
   if (compiled.status === "fatal") throw new Error(`parity source failed to compile: ${JSON.stringify(compiled.diagnostics)}`);
   const doc = compiled.doc;
   return {

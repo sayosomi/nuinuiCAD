@@ -11,8 +11,8 @@ import { evaluateWithRustFixture, fixtureFromSource, normalizeParityPayload, opt
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const parity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
-const run = (source: string) => {
-  const fixture = fixtureFromSource(source.startsWith("nui 1") ? source : `nui 1\n${source}`);
+const run = (source: string, stagedRootScalarReferenceRoles?: true) => {
+  const fixture = fixtureFromSource(source.startsWith("nui 1") ? source : `nui 1\n${source}`, stagedRootScalarReferenceRoles);
   expect(fixture.compiled!.diagnostics).toEqual([]);
   const payload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
   if (parity) expect(normalizeParityPayload(evaluateWithRustFixture(repoRoot, fixture))).toEqual(normalizeParityPayload(payload));
@@ -470,8 +470,28 @@ move L(from:(0,0),to:(Result.x,0))`);
     }
   });
 
+  it("#2320 retains a Module-local map binder and rejects its old or unsupported selectors", () => {
+    const authored = [
+      "nui 1",
+      "module Make() {",
+      "  const seeds: point[] = [(0, 1), (5, 2)]",
+      "  const mapped: point[] = for p in seeds { offset(from: p, dx: 10 / p#x, dy: 0) }",
+      "  export point Result = from(source: mapped[1])",
+      "}",
+      "instance Use = Make()"
+    ].join("\n");
+    const { result, named } = run(authored, true);
+    expect(result.errors).toEqual([]);
+    expect(named("Result")).toMatchObject({ kind: "point", x: 7, y: 2 });
+    for (const selector of ["p.x", "p#length"]) {
+      const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+      const bad = compileCanonicalText(baseline, authored.replace("p#x", selector), { stagedRootScalarReferenceRoles: true });
+      expect(bad.status).toBe("fatal");
+    }
+  }, 30000);
+
   it.each(["measurements", "errors"])("executes the reusable Human fixture %s", name => {
-    const { result, scalar } = run(readFileSync(join(repoRoot,"docs/testing/path-distance",`${name}.nui`),"utf8"));
+    const { result, scalar } = run(readFileSync(join(repoRoot,"docs/testing/path-distance",`${name}.nui`),"utf8"), true);
     expect(result.errors).toEqual([]);
     if (name === "measurements") {
       for (const [binding,value] of [["openDistance",50],["swapped",50],["arcDistance",5*Math.PI],["closedDistance",30],["seamDistance",0],["mappedDistance",50],["mappedRepeated",0]] as const) {
