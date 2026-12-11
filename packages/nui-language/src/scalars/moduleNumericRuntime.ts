@@ -69,6 +69,12 @@ export const numericSourceForModuleValue = (
   const compiledReferences: CompiledNumericBindingReference[] = [];
   const usedMatchIndexes = new Set<number>();
   for (const reference of references) {
+    if (reference.authoredCollectionIndexSpan && reference.target?.kind === "deferredModuleCollectionExport") {
+      // The collection operand is a typed dependency, not a scalar binding
+      // or a legacy token to splice; the index's own bindings are still visited.
+      if (loweredExpression?.type?.kind !== "number") return undefined;
+      continue;
+    }
     if (site.expression.geometryProperties.some(read => read.authoredOrdinaryMember &&
         read.span.start === reference.span.start && read.span.end === reference.span.end)) {
       // Record field identity is already present in the typed operand (as a

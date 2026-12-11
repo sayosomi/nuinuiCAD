@@ -507,6 +507,29 @@ describe("queryDslDefinition", () => {
     });
   });
 
+  it("navigates the exact instance and public collection slot for an authored index", () => {
+    const source = [
+      "nui 1",
+      "module Provider() {",
+      "  export const entries: number[] = [7, 9]",
+      "}",
+      "instance Chosen = Provider()",
+      "const offset: number = 1",
+      "const result: number = Chosen.entries[offset]"
+    ].join("\n");
+    const use = "Chosen.entries[offset]";
+    const instance = exactQuery(source, use, 7, 2, true);
+    const member = exactQuery(source, use, 7, 9, true);
+    const index = exactQuery(source, use, 7, 17, true);
+    expect(instance?.declarationRange.from).toBe(source.indexOf("instance Chosen") + "instance ".length);
+    expect(member?.declarationRange.from).toBe(source.indexOf("const entries") + "const ".length);
+    expect(index?.declarationRange.from).toBe(source.indexOf("const offset") + "const ".length);
+    expect(member?.referenceRange).toEqual({
+      from: source.indexOf(use) + "Chosen.".length,
+      to: source.indexOf(use) + "Chosen.entries".length
+    });
+  });
+
   it("resolves optional record receivers and members through their existing identities", () => {
     const source = [
       "nui 1",

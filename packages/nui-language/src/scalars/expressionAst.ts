@@ -149,6 +149,20 @@ export const projectAuthoredCollectionIndex = (node: ScalarReferenceAccessNode):
     nameSpan: node.receiver.nameSpan, index: postfix.index };
 };
 
+/** The scalar Module-export route must prove both authored member segments
+ * before the existing collection index carrier can be lowered. */
+export const projectAuthoredPublicCollectionIndex = (node: ScalarReferenceAccessNode): ScalarCollectionIndexNode | null => {
+  const [first, second] = node.postfix;
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  if (node.postfix.length !== 2 || first?.kind !== "member" || first.optional || second?.kind !== "index") return null;
+  return {
+    kind: "collectionIndex", span: node.span, name: `${node.receiver.name}.${first.name}`,
+    nameSpan: { start: node.receiver.nameSpan.start, end: first.nameRange.end }, index: second.index,
+    authoredMember: { receiver: { name: node.receiver.name, nameSpan: node.receiver.nameSpan },
+      member: { name: first.name, nameRange: first.nameRange } }
+  };
+};
+
 /** Preserve the two indices and their owning field independently. The
  * existing record-field resolver still proves the collection and nominal slot. */
 export const projectAuthoredRecordFieldCollectionIndex = (
@@ -207,6 +221,10 @@ export interface ScalarCollectionIndexNode {
   readonly span: ScalarSpan;
   readonly nameSpan: ScalarSpan;
   readonly name: string;
+  readonly authoredMember?: {
+    readonly receiver: { readonly name: string; readonly nameSpan: ScalarSpan };
+    readonly member: { readonly name: string; readonly nameRange: ScalarSpan };
+  };
   readonly index: ScalarExpressionAst;
 }
 

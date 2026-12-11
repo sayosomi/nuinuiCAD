@@ -1234,7 +1234,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const resolveCollectionIndex = (
     statementIndex: number,
     ownerIndex: number | null,
-    reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget }
+    reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }
   ): ModuleCollectionIndexReferenceResolution => {
     const invalid = (
       target: ModuleScalarSourceTarget | null,
@@ -1338,12 +1338,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
 
-    const qualified = path.segments.length > 1
+    const authored = reference.authoredMember;
+    const explicit = authored ? resolveAuthoredInstanceExport(statementIndex, ownerIndex, authored.receiver, authored.member) : null;
+    if (authored && !explicit) {
+      return invalid(null, "invalid", "module-undefined-instance-reference", "公開 collection の Module instance を解決できません。", authored.receiver.nameSpan);
+    }
+    const qualified = explicit ?? (path.segments.length > 1
       ? resolveQualifiedModuleExport(statementIndex, ownerIndex, reference.name, reference.span, reference.span.end - reference.span.start === reference.name.length + 1 ? 1 : 0)
-      : null;
+      : null);
     if (qualified?.kind === "deferred") {
       const exported = qualifiedCollectionExportFor(qualified);
       if (exported?.kind === "collection") {
+        if (input.stagedRootScalarReferenceRoles && !explicit) return invalid(null, "invalid", "module-instance-member-requires-dot",
+          "Module instance の公開 collection には . を使用してください。", qualified.memberSpan);
+        if (explicit && isDslOptionalValueType(exported.declaredValueType)) return invalid(null, "invalid", "module-optional-value-required",
+          "optional collection は使用前に optional value を解決してください。", qualified.memberSpan);
         const target: ModuleScalarSourceTarget = {
           kind: "deferredModuleCollectionExport",
           instanceStatementId: qualified.instance.statementId,
@@ -1712,6 +1721,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ),
       resolveBareReference: bareResolver,
       resolveGeometryProperty: geometryPropertyResolver,
+      canResolveAuthoredCollectionIndex: input.stagedRootScalarReferenceRoles ? ({ receiver, member }) =>
+        resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member) !== null : undefined,
       resolveAuthoredScalarMember: input.stagedRootScalarReferenceRoles ? (receiver, member, span) => {
         const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member);
         return qualified
@@ -1731,6 +1742,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   const property = ordinary.property.slice(first.name.length + 1);
                   const base = `${receiver.name}.${first.name}`;
                   const baseSpan = { start: receiver.nameSpan.start, end: first.nameRange.end };
+                  if (access.postfix.length === 2 && second.name === "length") {
+                    const node = { ...ordinary, elementName: base, elementNameSpan: baseSpan,
+                      property: "length", propertySpan: second.nameRange };
+                    const resolution = resolveGeometryProperty(statementIndex, ownerIndex, node, qualified);
+                    if (resolution.target?.kind === "deferredModuleCollectionExportLength" || resolution.diagnostic) {
+                      return { node, resolution: { ...resolution, authoredOrdinaryMember: true } };
+                    }
+                  }
                   const record = recordSourceLookup(lookupIndex, ownerIndex, base, baseSpan, qualified);
                   if (record.kind !== "record" || isDslOptionalValueType(record.valueType)) return null;
                   const node = { ...ordinary, elementName: base, elementNameSpan: baseSpan,
@@ -4797,7 +4816,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const resolveGeometryProperty = (
     statementIndex: number,
     ownerIndex: number | null,
-    reference: ModuleGeometryPropertyReferenceInput
+    reference: ModuleGeometryPropertyReferenceInput,
+    authoredCollectionExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): ModuleGeometryPropertyReferenceResolution => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const collectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
@@ -4952,10 +4972,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     if (reference.property === "length" && !reference.occurrenceIndex && collectionAnalysis) {
-      const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
+      const qualified = authoredCollectionExport ?? resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
       if (qualified?.kind === "deferred") {
         const exported = qualifiedCollectionExportFor(qualified);
         if (exported?.kind === "collection") {
+          if (input.stagedRootScalarReferenceRoles && !authoredCollectionExport) return {
+            target: null, type: null, resolution: "invalid",
+            diagnostic: issue("module-instance-member-requires-dot", qualified.memberSpan,
+              "Module instance の公開 collection には . を使用してください。")
+          };
           if (isDslOptionalValueType(exported.declaredValueType) && !reference.allowOptionalTraversal) return {
             target: null, type: null, resolution: "invalid",
             diagnostic: issue("module-optional-value-required", reference.span, "optional collection は使用前に optional value を解決してください。",
@@ -4996,6 +5021,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           resolution: qualified.kind === "forward" ? "forward" : qualified.kind === "undefined" ? "undefined" : qualified.kind === "outerCapture" ? "outerCapture" : "invalid"
         };
       }
+
+      if (authoredCollectionExport) return { target: null, type: null, resolution: "invalid" };
 
       const path = parseDslReferenceToken(reference.elementName);
       const lookup = ownerIndex === null

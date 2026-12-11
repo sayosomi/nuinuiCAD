@@ -1,4 +1,4 @@
-import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
@@ -1045,6 +1045,10 @@ const lowerScalarPropertyAst = (
       case "referenceAccess": {
         const collectionIndex = projectAuthoredCollectionIndex(node);
         if (collectionIndex) return visit(collectionIndex);
+        const publicIndex = projectAuthoredPublicCollectionIndex(node);
+        if (publicIndex && semantic.references.some(reference => reference.target?.kind === "deferredModuleCollectionExport" &&
+          reference.authoredCollectionIndexSpan?.start === node.span.start &&
+          reference.authoredCollectionIndexSpan.end === node.span.end)) return visit(publicIndex);
         const recordIndex = projectAuthoredRecordFieldCollectionIndex(node);
         if (recordIndex && semantic.references.some(reference => reference.target?.kind === "recordField" &&
           reference.span.start === recordIndex.receiver.span.start && reference.span.end === recordIndex.receiver.span.end)) {

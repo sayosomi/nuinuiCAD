@@ -475,6 +475,7 @@ export type ModuleScalarReference = {
   name: string;
   authoredMember?: true;
   /** Exact identifier token, excluding `@`, from the scalar AST. */
+  authoredCollectionIndexSpan?: DslSpan;
   nameSpan: DslSpan;
   span: DslSpan;
   target: ModuleSourceTarget | null;

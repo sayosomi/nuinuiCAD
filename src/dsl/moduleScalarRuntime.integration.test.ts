@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { buildNumericBindingRuntimeEntries } from "../geometry/numericBindingRuntime";
 import { buildPropertyBindingRuntimeEntries } from "../geometry/propertyBindingRuntime";
@@ -1507,6 +1509,62 @@ describe("module scalar runtime integration", () => {
     }
   });
 
+  it("reads authored public collection cardinality and indexed values from the selected Module instance", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "module Provider(items: number[]) {",
+      "  export const ordinary: number[] = items",
+      "}",
+      "instance A = Provider(items: [1, 2])",
+      "instance B = Provider(items: [3, 4, 5])",
+      "const first: number = A.ordinary.length",
+      "const second: number = B.ordinary.length",
+      "const index: number = 1",
+      "const selected: number = B.ordinary[index]",
+      "point Result = coordinate(x: first + selected, y: second)",
+      "point Direct = coordinate(x: B.ordinary[index], y: A.ordinary.length)",
+      "module Consumer() {",
+      "  instance Child = Provider(items: [8, 9, 10, 11])",
+      "  export const read: number = Child.ordinary[2] + Child.ordinary.length",
+      "}",
+      "instance Reader = Consumer()",
+      "point Nested = coordinate(x: Reader.read, y: 0)"
+    ].join("\n"), "authored-collection-length", true);
+    expectValid(compiled);
+    const elements = compiled.document!.elements;
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument,
+      evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    })));
+    for (const result of [evaluateCompiled(compiled), rust]) {
+      expect(result.errors).toEqual([]);
+      for (const [name, x, y] of [["Result", 6, 3], ["Direct", 4, 2], ["Nested", 14, 0]] as const) {
+        const point = elements.find(element => element.name === name)!;
+        expect(result.computedGeometry.get(point.id), name).toMatchObject({ kind: "point", x, y });
+      }
+    }
+  });
+
+  it.each(["A::ordinary[0]", "A::ordinary.length", "A.ordinary#length", "A.hidden.length",
+    "A.hidden[0]", "A.missing[0]", "A.optional[0]", "A.optional.length", "Shadow.ordinary[0]"])(
+    "rejects mismatched authored public collection operands %s", (operand) => {
+      const compiled = compileWithIds([
+        "nui 1",
+        "module Provider() {",
+        "  export const ordinary: number[] = [1, 2]",
+        "  export const optional: number[]? = none",
+        "  const hidden: number[] = [3]",
+        "}",
+        "instance A = Provider()",
+        "group Shadow {",
+        "  const ordinary: number[] = [4]",
+        "}",
+        `const result: number = ${operand}`
+      ].join("\n"), "authored-collection-invalid", true);
+      expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line: 11 })]));
+    }
+  );
+
   it("projects qualified Module exported record collection fields through canonical field contents", () => {
     const source = [
       "nui 1",
@@ -1526,22 +1584,22 @@ describe("module scalar runtime integration", () => {
       "instance A = Direct(start: 5, xs: [5, 11])",
       "instance B = Direct(start: 17, xs: [17, 19])",
       "instance AliasUse = Alias(start: 29, xs: [29, 31])",
-      "const reducedFirst: number = Use::output.xs[0]",
-      "const reducedMultiDigit: number = Use::output.xs[123]",
-      "const reducedLength: number = Use::output.xs.length",
-      "const first: number = A::output.xs[0]",
-      "const second: number = A::output.xs[1]",
-      "const length: number = A::output.xs.length",
-      "const otherFirst: number = B::output.xs[0]",
-      "const otherLength: number = B::output.xs.length",
-      "const aliasFirst: number = AliasUse::output.xs[0]",
-      "const aliasLength: number = AliasUse::output.xs.length",
-      "const directScalar: number = A::output.amount",
-      "const ordinaryExportIndex: number = A::ordinary[1]",
-      "const ordinaryExportLength: number = A::ordinary.length",
-      "const outOfRange: number = A::output.xs[4]"
+      "const reducedFirst: number = Use.output.xs[0]",
+      "const reducedMultiDigit: number = Use.output.xs[123]",
+      "const reducedLength: number = Use.output.xs.length",
+      "const first: number = A.output.xs[0]",
+      "const second: number = A.output.xs[1]",
+      "const length: number = A.output.xs.length",
+      "const otherFirst: number = B.output.xs[0]",
+      "const otherLength: number = B.output.xs.length",
+      "const aliasFirst: number = AliasUse.output.xs[0]",
+      "const aliasLength: number = AliasUse.output.xs.length",
+      "const directScalar: number = A.output.amount",
+      "const ordinaryExportIndex: number = A.ordinary[1]",
+      "const ordinaryExportLength: number = A.ordinary.length",
+      "const outOfRange: number = A.output.xs[4]"
     ].join("\n");
-    const compiled = compileWithIds(source, "say423-qualified-record-collection-field");
+    const compiled = compileWithIds(source, "say423-qualified-record-collection-field", true);
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
 

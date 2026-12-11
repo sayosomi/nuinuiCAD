@@ -1,6 +1,6 @@
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
-import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { getBuiltinFunctionDefinition, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -45,6 +45,8 @@ export type ModuleGeometryPropertyReferenceInput = {
   allowOptionalTraversal?: boolean;
   collectionMatchBinders?: readonly ModuleCollectionMatchBinder[];
 };
+
+type AuthoredCollectionMember = NonNullable<Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"]>;
 
 type ResolveAuthoredScalarMember = (
   receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
@@ -245,6 +247,7 @@ const resolveAndTypecheck = ({
   resolveGeometryProperty,
   resolveAuthoredGeometryProperty,
   resolveAuthoredScalarMember,
+  canResolveAuthoredCollectionIndex,
   resolveOptionalMember,
   resolveGeometryBuiltin,
   earlierCallArguments
@@ -253,12 +256,13 @@ const resolveAndTypecheck = ({
   sourceText?: string;
   expectedType: ScalarExpressionType | null;
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
-  resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget }) => ModuleCollectionIndexReferenceResolution;
+  resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }) => ModuleCollectionIndexReferenceResolution;
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
   resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
   resolveAuthoredScalarMember?: ResolveAuthoredScalarMember;
+  canResolveAuthoredCollectionIndex?: (member: AuthoredCollectionMember) => boolean;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
   earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
@@ -315,8 +319,11 @@ const resolveAndTypecheck = ({
   ): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
-        const collectionIndex = projectAuthoredCollectionIndex(node);
-        if (collectionIndex) return resolve(collectionIndex, boundNames, collectionMatchBinders);
+        const collectionIndex = projectAuthoredCollectionIndex(node) ?? projectAuthoredPublicCollectionIndex(node);
+        if (collectionIndex && (!collectionIndex.authoredMember ||
+            !boundNames.has(collectionIndex.authoredMember.receiver.name) && canResolveAuthoredCollectionIndex?.(collectionIndex.authoredMember))) {
+          return resolve(collectionIndex, boundNames, collectionMatchBinders);
+        }
         const recordFieldIndex = projectAuthoredRecordFieldCollectionIndex(node);
         if (recordFieldIndex) return resolve(recordFieldIndex, boundNames, collectionMatchBinders);
         const member = node.postfix[0];
@@ -439,7 +446,7 @@ const resolveAndTypecheck = ({
         }
         const base = { name: node.name, span: { start: node.span.start, end: node.nameSpan.end + 1 } };
         const resolution = resolveCollectionIndex
-          ? resolveCollectionIndex(base)
+          ? resolveCollectionIndex({ ...base, authoredMember: node.authoredMember })
           : {
               ...resolveReference(base),
               collectionValueId: null,
@@ -449,6 +456,7 @@ const resolveAndTypecheck = ({
         resolvedReferences.push({
           ...base,
           nameSpan: node.nameSpan,
+          ...(node.authoredMember ? { authoredCollectionIndexSpan: node.span } : {}),
           target: resolution.target,
           resolution: resolution.resolution,
           collectionValueId: resolution.collectionValueId,
@@ -1001,6 +1009,7 @@ export const parseAndCheckModuleScalarExpression = ({
   resolveGeometryProperty,
   resolveAuthoredGeometryProperty,
   resolveAuthoredScalarMember,
+  canResolveAuthoredCollectionIndex,
   resolveOptionalMember,
   resolveGeometryBuiltin,
   earlierCallArguments,
@@ -1011,12 +1020,13 @@ export const parseAndCheckModuleScalarExpression = ({
   rolePostfix?: true;
   expectedType: ScalarExpressionType | null;
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
-  resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget }) => ModuleCollectionIndexReferenceResolution;
+  resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }) => ModuleCollectionIndexReferenceResolution;
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
   resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
   resolveAuthoredScalarMember?: ResolveAuthoredScalarMember;
+  canResolveAuthoredCollectionIndex?: (member: AuthoredCollectionMember) => boolean;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
   earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
@@ -1040,6 +1050,7 @@ export const parseAndCheckModuleScalarExpression = ({
     resolveGeometryProperty,
     resolveAuthoredGeometryProperty,
     resolveAuthoredScalarMember,
+    canResolveAuthoredCollectionIndex,
     resolveOptionalMember,
     resolveGeometryBuiltin,
     earlierCallArguments

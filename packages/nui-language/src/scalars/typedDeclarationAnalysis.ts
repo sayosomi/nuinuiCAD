@@ -17,7 +17,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -163,12 +163,14 @@ type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedD
 const projectAuthoredInitializerAccesses = (
   ast: ScalarExpressionAst,
   members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined,
-  ordinaryMembers: ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined
+  ordinaryMembers: ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined,
+  publicCollections: ReadonlyMap<number, number> | undefined
 ): ScalarExpressionAst => {
   const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
-        const collectionIndex = projectAuthoredCollectionIndex(node);
+        const collectionIndex = projectAuthoredCollectionIndex(node) ??
+          (publicCollections?.get(node.span.start) === node.span.end ? projectAuthoredPublicCollectionIndex(node) : null);
         if (collectionIndex) return visit(collectionIndex);
         const recordField = projectAuthoredRecordFieldCollectionIndex(node);
         if (recordField) return visit(recordField);
@@ -768,6 +770,7 @@ export const analyzeTypedDeclarations = ({
   guardedInitializerMembers,
   authoredScalarMembers,
   authoredOrdinaryMembers,
+  authoredPublicCollections,
   pendingAuthoredModuleProperties,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection,
@@ -798,6 +801,7 @@ export const analyzeTypedDeclarations = ({
   guardedInitializerMembers?: (statementIndex: number) => ReadonlyMap<number, ScalarExpressionResolvedOptionalMember> | undefined;
   authoredScalarMembers?: (statementIndex: number) => ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined;
   authoredOrdinaryMembers?: (statementIndex: number) => ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined;
+  authoredPublicCollections?: (statementIndex: number) => ReadonlyMap<number, number> | undefined;
   pendingAuthoredModuleProperties?: (statementIndex: number) => ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>> | undefined;
   additionalInitializers?: readonly AdditionalScalarInitializer[];
   /** Synthetic bindings used to typecheck an embedded expression but never
@@ -1096,7 +1100,8 @@ export const analyzeTypedDeclarations = ({
       const members = !additional ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
       if ((!additional && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
-        const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary);
+        const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,
+          !additional ? authoredPublicCollections?.(sourceStatementIndexFor(binding)) : undefined);
         parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
       } else parsedByBindingId.set(binding.id, parsed.value);
     }

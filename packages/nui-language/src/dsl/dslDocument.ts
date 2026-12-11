@@ -4496,6 +4496,13 @@ export const compileDslDocument = (
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
         authoredScalarMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) =>
           new Map(authoredScalarReferences(statementIndex).map(ref => [ref.span.start, ref])) : undefined,
+        authoredPublicCollections: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          return new Map(site?.expression.references.flatMap(ref => ref.target?.kind === "deferredModuleCollectionExport" &&
+            ref.resolution === "resolved" && ref.authoredCollectionIndexSpan
+            ? [[ref.authoredCollectionIndexSpan.start, ref.authoredCollectionIndexSpan.end] as const] : []) ?? []);
+        } : undefined,
         authoredOrdinaryMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
@@ -4539,7 +4546,22 @@ export const compileDslDocument = (
           ...geometryCarryControllerInitializers
         ],
         nonProgramBindingIds: unavailableDuringScalarAnalysis,
-        additionalCollectionIndexResolver: rootCollectionIndexResolver,
+        additionalCollectionIndexResolver: (request) => {
+          if (!request.node.authoredMember) return rootCollectionIndexResolver?.(request) ?? null;
+          const id = stableStatementIdByIndex.get(request.statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const proof = site?.expression.references.find(reference => reference.nameSpan.start === request.node.nameSpan.start &&
+            reference.nameSpan.end === request.node.nameSpan.end && reference.name === request.node.name &&
+            reference.target?.kind === "deferredModuleCollectionExport" && reference.resolution === "resolved");
+          if (!proof?.collectionValueId || !proof.collectionElementType) return null;
+          return {
+            kind: "resolvedCollectionIndex" as const,
+            collectionValueId: proof.collectionValueId,
+            collectionLength: proof.collectionLength ?? null,
+            targetSourceOrder: proof.targetSourceOrder ?? -1,
+            type: proof.collectionElementType
+          };
+        },
         additionalRecordFieldCollectionIndexResolver: rootRecordFieldCollectionIndexResolver,
         additionalRecordValueResolver: (value) => {
           const reference = value.reference;
