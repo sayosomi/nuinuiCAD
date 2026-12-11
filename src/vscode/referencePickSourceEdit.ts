@@ -15,7 +15,6 @@ import {
   referencePickReplacementText,
   referencePickSeedReferences,
   referencePickTargetMatchesProof,
-  referencePickSourceForReference,
   type VscodeReferencePickNumericCandidate,
   type VscodeReferencePickNumericPropertyDraft,
   type VscodeReferencePickTargetProof
@@ -43,9 +42,11 @@ const referenceMatchesTargetShape = (
 
 const multilineReplacement = (
   proof: VscodeReferencePickTargetProof,
-  references: readonly CanonicalGeometrySourceReference[]
+  references: readonly CanonicalGeometrySourceReference[],
+  authoredRoles?: true
 ): string | null => {
-  const list = multilineReferencePickList(proof);
+  const spell = (reference: CanonicalGeometrySourceReference) => referencePickAuthoredText(reference, undefined, authoredRoles);
+  const list = multilineReferencePickList(proof, authoredRoles);
   if (!list) return null;
   const { text, code, entries, hasComments } = list;
   const keys = entries.map(entry => referencePickReferenceKey(entry.reference));
@@ -81,7 +82,7 @@ const multilineReplacement = (
       selection[index] = index;
       used.add(index);
       const entry = entries[index]!;
-      replace(entry.from, entry.to, referencePickSourceForReference(references[index]!));
+      replace(entry.from, entry.to, spell(references[index]!));
     }
   }
   const trailing = entries.at(-1)?.comma != null;
@@ -115,7 +116,7 @@ const multilineReplacement = (
   for (const [index, reference] of references.entries()) {
     const matched = selection[index]!;
     if (matched < 0) {
-      added.push(referencePickSourceForReference(reference));
+      added.push(spell(reference));
       continue;
     }
     if (added.length === 0) continue;
@@ -151,7 +152,7 @@ const multilineReplacement = (
   }
   // Self-check the exact selected sequence through the same scanner used to
   // seed the draft. Unsupported trivia/placement therefore fails closed.
-  const checked = multilineReferencePickList({ ...proof, oldText: replacement });
+  const checked = multilineReferencePickList({ ...proof, oldText: replacement }, authoredRoles);
   return checked?.entries.length === desired.length &&
     checked.entries.every((entry, index) => referencePickReferenceKey(entry.reference) === desired[index])
     ? replacement : null;
@@ -223,7 +224,7 @@ export const planVscodeReferencePickSourceEdit = ({
   )) return null;
   if (!references.every((reference) => referenceMatchesTargetShape(targetProof, reference))) return null;
 
-  const authoredSeeds = referencePickSeedReferences(targetProof);
+  const authoredSeeds = referencePickSeedReferences(targetProof, authoredRoles);
   const candidateKeys = new Set(allowedCandidateReferences.map(referencePickReferenceKey));
   if (target.syntax === "transformationTarget" && (!authoredSeeds || authoredSeeds.some(reference =>
     !candidateKeys.has(referencePickReferenceKey(reference))
@@ -241,14 +242,11 @@ export const planVscodeReferencePickSourceEdit = ({
   }
   const isMultilineList = target.multiplicity === "multiple" && target.syntax !== "transformationTarget" &&
     targetProof.oldText.startsWith("[") && targetProof.oldText.endsWith("]") && targetProof.oldText.includes("\n");
-  // The staged seed parser for physical multiline lists and transformation
-  // headers is not switched here. Do not write legacy spelling through it.
-  const specialSyntax = isMultilineList || target.syntax === "transformationTarget";
-  if (authoredRoles && specialSyntax && selected.some(reference =>
-    referencePickAuthoredText(reference, undefined, true) !== referencePickSourceForReference(reference))) return null;
-  const selectedText = referencePickReplacementText(target.multiplicity, selected, authoredRoles && !specialSyntax ? true : undefined);
+  if (authoredRoles && target.syntax === "transformationTarget" && selected.some(reference =>
+    reference.authoredMember || (reference.pointKey && reference.pointKey !== "start" && reference.pointKey !== "end"))) return null;
+  const selectedText = referencePickReplacementText(target.multiplicity, selected, authoredRoles);
   if (selectedText === null) return null;
-  const replacement = isMultilineList ? multilineReplacement(targetProof, selected) :
+  const replacement = isMultilineList ? multilineReplacement(targetProof, selected, authoredRoles) :
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;

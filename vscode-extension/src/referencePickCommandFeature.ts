@@ -1410,11 +1410,13 @@ export const registerVscodeReferencePickFeature = ({
       selectedTarget = selected?.target ?? null;
     }
     const targetProof = selectedTarget ? referencePickTargetProofFor(captured.source.normalizedSource, selectedTarget) : null;
+    const capturedCompile = (graphSemantic ?? captured.semantic)?.compiled;
+    const authoredRoles = (capturedCompile?.moduleSemanticAnalysis ?? capturedCompile?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
     const seedReferences = !targetProof || selectedTarget?.role === "numericPropertyBase"
       ? []
-      : referencePickSeedReferences(targetProof);
+      : referencePickSeedReferences(targetProof, authoredRoles);
     if (!seedReferences) return;
-    const initialNumericPropertyDraft = targetProof ? referencePickNumericPropertyDraftFor(targetProof) : null;
+    const initialNumericPropertyDraft = targetProof ? referencePickNumericPropertyDraftFor(targetProof, authoredRoles) : null;
 
     cancelActive();
     const sourceSelection = editor.selection;

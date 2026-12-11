@@ -405,3 +405,41 @@ it.each([
   const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
   expect(compileAuthored(patched).diagnostics).toEqual([]);
 });
+
+it.each([
+  ["line Result = offset(sources: [\n    Use.Edge, // keep this exact comment\n    Base,\n  ], distance: 1, side: @right, closed: false)", "Use.Edge, //", "[\n    Use.Edge, // keep this exact comment\n    Other,\n  ]"],
+  ["extend Base#end(to: Other#end)", "Base#end", "Other#start"]
+] as const)("#2320 preserves authored seeds while editing %s", (statement, sourceSlot, replacement) => {
+  const text = [
+    "nui 1",
+    "module Make() {",
+    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "}",
+    "instance Use = Make()",
+    "line Base = segment(start: (0, 0), end: (4, 0))",
+    "line Other = segment(start: (4, 0), end: (8, 0))",
+    statement
+  ].join("\n");
+  const source = { normalizedSource: text, sourceRevision: REVISION };
+  const compileAuthored = (normalizedSource: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource, sourceRevision: REVISION }, true);
+    return compileDslDocument(normalizedSource, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-seed-edit:${index}`])) });
+  };
+  const compiled = compileAuthored(text);
+  expect(compiled.diagnostics).toEqual([]);
+  const offset = text.indexOf(sourceSlot) + 2;
+  const target = queryDslReferencePickTarget({ source, position: offset, semantic: { sourceRevision: REVISION, compiled } });
+  if (!target) throw new Error("Expected a current authored seed target");
+  const proof = referencePickTargetProofFor(text, target);
+  const member = { base: "Use::Edge", authoredMember: { receiver: "Use", name: "Edge" } };
+  const transformation = statement.startsWith("extend ");
+  const old = transformation ? [{ base: "Base", pointKey: "end" }] : [member, { base: "Base" }];
+  const references = transformation ? [{ base: "Other", pointKey: "start" }] : [member, { base: "Other" }];
+  expect(referencePickSeedReferences(proof, true)).toEqual(old);
+  const plan = planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
+    normalizedSourceOffset: offset, references, allowedCandidateReferences: [...old, ...references] });
+  expect(plan?.replacement).toBe(replacement);
+  const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
+  expect(compileAuthored(patched).diagnostics).toEqual([]);
+});

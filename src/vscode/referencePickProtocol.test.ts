@@ -45,6 +45,22 @@ describe("reference pick VS Code protocol proof", () => {
     expect(referencePickAuthoredText(body, "startPoint.x")).toBe("Pattern::Guide[2].startPoint.x");
   });
 
+  it("recovers a staged numeric draft without mistaking members for geometry or old aliases for selectors", () => {
+    const text = [
+      "nui 1", "line Edge = segment(start: (0, 0), end: (10, 0))",
+      "point Result = coordinate(x: Edge.length, y: 0)"
+    ].join("\n");
+    const { target } = targetAt(text, "Edge.length");
+    const proof = referencePickTargetProofFor(text, target)!;
+    expect(referencePickNumericPropertyDraftFor({ ...proof, oldText: "::G::Use.Edge#end#x" }, true))
+      .toEqual({ reference: { base: "::G::Use::Edge", authoredMember: { receiver: "::G::Use", name: "Edge" } }, property: "endPoint.x" });
+    expect(referencePickNumericPropertyDraftFor({ ...proof, oldText: "C[2]#intermediatePoints[1]#x" }, true))
+      .toEqual({ reference: { base: "C", occurrenceIndex: "2" }, property: "intermediatePoints[1].x" });
+    for (const oldText of ["R.width", "Edge.length", "Edge#endPoint#x", "Edge?#length", "Edge#length + 1"]) {
+      expect(referencePickNumericPropertyDraftFor({ ...proof, oldText }, true)).toBeNull();
+    }
+  });
+
   it("admits only member proof spelling consistent with the existing canonical path", () => {
     const base = "::G::I::Out";
     expect(isCanonicalReferencePickReference({ base })).toBe(true);
