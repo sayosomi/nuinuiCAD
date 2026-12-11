@@ -4230,6 +4230,111 @@ textarea {
   color: var(--canvas-foreground);
 }
 
+/* Older WebViews cannot use a color-mix() as the origin of a relative
+   color. Use the Canvas background directly for text polarity, and tint
+   toward the neutral .17913 luminance where black/white contrast is equal.
+   This keeps every legacy surface on the readable side of that crossover. */
+[data-canvas-reference-copy-ui] .canvas-reference-copy-heading {
+  --reference-copy-weight: 14%;
+  --reference-copy-surface: color-mix(in srgb, var(--canvas-foreground) var(--reference-copy-weight), var(--canvas-background));
+  border-block-end: 3px solid color-mix(in srgb, var(--canvas-foreground) 64%, var(--canvas-background));
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"] {
+  --reference-copy-role-weight: 0%;
+  --reference-copy-state-weight: 0%;
+  --reference-copy-weight: calc(var(--reference-copy-role-weight) + var(--reference-copy-state-weight));
+  --reference-copy-role-surface: color-mix(in srgb,
+    var(--canvas-foreground) var(--reference-copy-role-weight), var(--canvas-background));
+  --reference-copy-surface: color-mix(in srgb,
+    var(--canvas-accent) var(--reference-copy-state-weight), var(--reference-copy-role-surface));
+  position: relative;
+  background: var(--canvas-background);
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"][aria-expanded] {
+  --reference-copy-role-weight: 7%;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"][aria-expanded] .reference-candidate-affordance {
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  text-align: center;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"]:hover {
+  --reference-copy-state-weight: 9%;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"].is-active {
+  --reference-copy-state-weight: 18%;
+  box-shadow: none;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"].is-active:hover {
+  --reference-copy-state-weight: 24%;
+}
+
+[data-canvas-reference-copy-ui] .canvas-reference-copy-heading,
+[data-canvas-reference-copy-ui] button[role="treeitem"]:is([aria-expanded], .is-active, :hover) {
+  background: color-mix(in xyz-d65, var(--canvas-background),
+    color(xyz-d65 0.17025474 0.17912878 0.19508199) var(--reference-copy-weight));
+  color: color(from var(--canvas-background) xyz-d65
+    calc(0.95046 * clamp(0, calc((0.17912878 - y) * infinity), 1))
+    clamp(0, calc((0.17912878 - y) * infinity), 1)
+    calc(1.08906 * clamp(0, calc((0.17912878 - y) * infinity), 1)));
+}
+
+@supports (color: contrast-color(white)) {
+  [data-canvas-reference-copy-ui] .canvas-reference-copy-heading,
+  [data-canvas-reference-copy-ui] button[role="treeitem"]:is([aria-expanded], .is-active, :hover) {
+    background: var(--reference-copy-surface);
+    color: contrast-color(var(--reference-copy-surface));
+  }
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"]:hover::before,
+[data-canvas-reference-copy-ui] button[role="treeitem"].is-active::after {
+  content: "";
+  position: absolute;
+  inline-size: 3px;
+  pointer-events: none;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"]:hover::before {
+  inset-block: 5px;
+  inset-inline-end: 2px;
+  background: currentColor;
+}
+
+[data-canvas-reference-copy-ui] button[role="treeitem"].is-active::after {
+  inset-block: 0;
+  inset-inline-start: 0;
+  background: var(--canvas-accent);
+}
+
+/* DOM focus stays on the tree. Show it on its current aria-activedescendant. */
+[data-canvas-reference-copy-ui] [role="tree"]:focus-visible {
+  outline: none;
+}
+
+[data-canvas-reference-copy-ui] [role="tree"]:focus-visible button[role="treeitem"].is-active {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  [data-canvas-reference-copy-ui] button[role="treeitem"]:hover::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  [data-canvas-reference-copy-ui] button[role="treeitem"].is-active::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
+
 .canvas-hover-identity-candidate-menu {
   pointer-events: none;
   padding: 6px 0;
