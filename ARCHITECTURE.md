@@ -71,7 +71,7 @@ The major architectural boundaries are:
 | Native language features | `vscode-extension/src/*Provider.ts`, `languageAnalysisSession.ts` |
 | Headless MCP | `mcp-server/src/` |
 | VS Code observation bridge | `vscodeObservationFeature.ts`, `mcpObservationBridge.ts` |
-| Commands / shortcuts | `src/commands/`, `src/keyboard/` |
+| Commands / shortcuts | Shared operations in `src/commands/`; native bindings in `vscode-extension/package.json` |
 | UI state | `src/state/cadUiStore.ts` |
 | Tests / parity | colocated tests, `test/evaluationParitySupport.ts`, Rust evaluator tests |
 | Performance foundation | `src/performance/`, `scripts/performance/`, `performance/fixtures/` |
@@ -782,14 +782,14 @@ importing root, but they do not replace the canonical source/document owner.
 Primary:
 
 - `src/commands/`
-- `src/keyboard/`
+- `vscode-extension/package.json` for native command contributions and keybindings; `vscode-extension/src/extension.ts` for native registration and routing.
 - `packages/nui-language/src/parameters/parameterDefinitions.ts`
 
 Major product operations are command-owned. UI entry points dispatch commands
 rather than reimplementing business logic.
 
-Keyboard bindings are a presentation/input mapping over commands and Source
-Editor transactions.
+VS Code owns native keybindings and editor transactions. The shared command
+registry owns operations and their guards, not a second Palette or keymap.
 
 Parameter metadata is Language Core/application metadata and is consumed by
 authoring, presentation, and Source Editor features. Mutations stay with their

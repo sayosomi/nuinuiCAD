@@ -4556,9 +4556,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (reference.occurrenceIndex) {
         const memberType = collectionMatchBinder.valueType.elementType;
         const property = reference.property;
-        const type = (memberType.kind === "line" || memberType.kind === "path") && property === "length"
-          ? { kind: "number" as const }
-          : null;
+        const supported = memberType.kind === "point" ? (property === "x" || property === "y")
+          : (memberType.kind === "line" || memberType.kind === "path") && property === "length";
+        const type = supported ? { kind: "number" as const } : null;
         if (!isDslGeometryValueType(memberType) || !type) {
           return {
             target: null,
@@ -4636,17 +4636,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
       return null;
     })();
-    const occurrenceIsGeometryCollection = isDslArrayValueType(occurrenceCollectionType) &&
-      isDslGeometryValueType(occurrenceCollectionType.elementType);
-    if (reference.property === "length" && reference.occurrenceIndex && collectionAnalysis && occurrenceIsGeometryCollection) {
+    const occurrenceMember = isDslArrayValueType(occurrenceCollectionType) &&
+      isDslGeometryValueType(occurrenceCollectionType.elementType) ? occurrenceCollectionType.elementType.kind : null;
+    const pointOccurrence = occurrenceMember === "point";
+    if (reference.occurrenceIndex && collectionAnalysis && occurrenceMember &&
+        (pointOccurrence ? (reference.property === "x" || reference.property === "y") : reference.property === "length")) {
       const source = input.logicalTextByStatementIndex?.get(statementIndex);
       const indexEnd = reference.occurrenceRange?.end ?? reference.occurrenceIndexSpan?.end;
       if (source && indexEnd !== undefined) {
         const indexedSpan = { start: reference.elementNameSpan.start, end: indexEnd };
         const indexedSource = source.slice(indexedSpan.start, indexedSpan.end);
-        const selected = resolveGeometry(statementIndex, ownerIndex, indexedSource, indexedSpan, "line", {
-          expectedInterfaceType: "path",
-          role: "lineReference"
+        const selected = resolveGeometry(statementIndex, ownerIndex, indexedSource, indexedSpan, pointOccurrence ? "point" : "line", {
+          expectedInterfaceType: pointOccurrence ? "point" : "path",
+          role: pointOccurrence ? "pointReference" : "lineReference"
         });
         if (selected.target?.kind === "collectionIndex" && selected.resolution === "resolved") {
           const pointPath = /^(start|end)\.(x|y)$/.exec(reference.property);

@@ -1358,3 +1358,53 @@ fn accepts_a_wide_shallow_tree_within_the_node_count_limit() {
         result.err()
     );
 }
+
+#[test]
+fn decodes_indexed_point_property_with_exact_collection_and_rejects_mismatched_member() {
+    let payload = json!({
+        "kind": "geometryProperty", "span": {"start": 0, "end": 11},
+        "elementNameSpan": {"start": 0, "end": 6}, "propertySpan": {"start": 10, "end": 11},
+        "elementName": "Points", "elementId": null, "property": "y",
+        "targetSourceOrder": 1, "type": {"kind": "number"},
+        "geometryCollectionDeclaredMemberType": "point",
+        "geometryCollectionPropertyArgument": {
+            "kind": "geometryReference", "expectedGeometryType": "point",
+            "target": {
+                "kind": "geometryCollectionIndex", "statementId": "statement:points",
+                "statementIndex": 1, "geometryType": "point", "collectionValueId": "statement:points",
+                "collectionLength": 2, "targetSourceOrder": 1, "index": number_literal()
+            }
+        }
+    });
+    let decoded = validate_typed_expression_payload(&payload).unwrap();
+    let TypedScalarExpression::GeometryProperty {
+        element_id,
+        property,
+        geometry_collection_declared_member_type,
+        geometry_collection_property_argument,
+        ..
+    } = &decoded
+    else {
+        panic!("expected indexed geometry property");
+    };
+    assert!(element_id.is_empty());
+    assert_eq!(property, "y");
+    assert_eq!(
+        *geometry_collection_declared_member_type,
+        Some(GeometryInterfaceType::Point)
+    );
+    assert!(matches!(
+        geometry_collection_property_argument.as_deref(),
+        Some(TypedBuiltinArgument::GeometryCollectionArgument {
+            expected_geometry_type: GeometryInterfaceType::Point, collection_value_id, ..
+        }) if collection_value_id == "statement:points"
+    ));
+    let mut mismatched = payload;
+    mismatched["geometryCollectionDeclaredMemberType"] = json!("path");
+    assert_eq!(
+        validate_typed_expression_payload(&mismatched)
+            .unwrap_err()
+            .code,
+        Code::LiteralTypeMismatch
+    );
+}

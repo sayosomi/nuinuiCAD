@@ -127,7 +127,8 @@ export const VSCodeBenchmarkCaptureRunner = ({
       const driver = createNativeCanvasReleaseDomDriver({
         capture, fixtureSource: config.fixtureSource,
         viewportFor: () => canvasFocusRef.current,
-        resetFixture: resetNativeReleaseFixture
+        resetFixture: resetNativeReleaseFixture,
+        diagnosticsEnabled: smoke
       });
       const mode = smoke ? "smoke" : "measurement";
       void runNativeReleaseTrials(mode, driver).then(({ trials, resetFailure }) => {

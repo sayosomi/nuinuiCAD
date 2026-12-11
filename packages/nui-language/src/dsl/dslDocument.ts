@@ -123,7 +123,7 @@ import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { formatDslReferencePath, formatDslReferenceToken, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -436,7 +436,7 @@ const resolveGroupToken = (
   context: ElementNameContext
 ): string => {
   const target = context.elementsById.get(groupId);
-  if (!target || !target.name.trim()) return formatDslReferenceToken(groupId);
+  if (!target || !target.name.trim()) return formatDslModelIdToken(groupId);
   const resolution = resolveElementName({ token: target.name, elements, context });
   if (resolution.status === "resolved" && resolution.element.id === groupId) {
     return formatDslName(target.name);
@@ -458,7 +458,7 @@ const resolveElementReferenceToken = (
   context: ElementNameContext
 ) => {
   const element = context.elementsById.get(elementId);
-  if (!element) return formatDslReferenceToken(elementId);
+  if (!element) return formatDslModelIdToken(elementId);
   return formatDslReferencePath({
     absolute: false,
     segments: elementQualifiedNameParts(element, elements, context)
@@ -2032,9 +2032,10 @@ export const compileDslDocument = (
   if (earlyFatalDiagnostics.length > 0 && !canDeferIndependentFatal) return rejectPreflight();
 
   const rootGeometryValuePropertyResolver = sourceLexicalNamespace
-    ? ({ statementIndex, node }: {
+    ? ({ statementIndex, node, provisionalQualifiedPoint = false }: {
         statementIndex: number;
         node: Extract<import("../scalars/expressionAst").ScalarExpressionAst, { kind: "geometryProperty" }>;
+        provisionalQualifiedPoint?: boolean;
       }) => {
         const lookup = resolveSourceLexicalPath(
           sourceLexicalNamespace,
@@ -2042,7 +2043,7 @@ export const compileDslDocument = (
           parseDslReferenceToken(node.elementName)
         );
         if (
-          node.property === "length" &&
+          (node.property === "length" || node.property === "x" || node.property === "y") &&
           node.occurrenceIndex &&
           lookup.kind === "resolved" &&
           lookup.declaration.kind === "typedDeclaration" &&
@@ -2056,7 +2057,10 @@ export const compileDslDocument = (
           if (
             analysis && collection &&
             isDslArrayValueType(valueType) &&
-            isDslGeometryValueType(valueType.elementType)
+            isDslGeometryValueType(valueType.elementType) &&
+            (valueType.elementType.kind === "point"
+              ? node.property !== "length" && !isDslOptionalValueType(lookup.declaration.statement.valueType)
+              : node.property === "length")
           ) {
             const pointPath = /^(start|end)\.(x|y)$/.exec(node.property);
             const property = pointPath ? pointPath[2]! : node.property;
@@ -2071,7 +2075,7 @@ export const compileDslDocument = (
                   kind: "geometryCollectionIndex" as const,
                   statementId: collection.statementId,
                   statementIndex: collection.statementIndex,
-                  geometryType: "path" as const,
+                  geometryType: valueType.elementType.kind === "point" ? "point" as const : "path" as const,
                   collectionValueId: collection.statementId,
                   collectionLength: collectionLengthForValueId(analysis, collection.statementId),
                   targetSourceOrder: lookup.declaration.statementIndex,
@@ -2226,13 +2230,16 @@ export const compileDslDocument = (
           // Module export property resolution is owned by the later Module
           // semantic pass. Keep the first scalar pass fail-closed without
           // emitting a duplicate geometry diagnostic for a qualified
-          // collection candidate; the later pass replaces this placeholder
-          // with the exact export identity or its diagnostic.
+          // collection candidate; Module lowering replaces this placeholder
+          // with the exact export identity or its diagnostic. For indexed
+          // point properties only the scalar analysis passes may use it.
           const path = parseDslReferenceToken(node.elementName);
           const instanceLookup = path.segments.length === 2
             ? resolveSourceLexicalDeclaration(sourceLexicalNamespace, statementIndex, path.segments[0]!)
             : null;
-          if (node.property === "length" && instanceLookup?.kind === "resolved" && instanceLookup.declaration.kind === "moduleInstance") {
+          if ((node.property === "length" ||
+              (provisionalQualifiedPoint && node.occurrenceIndex && (node.property === "x" || node.property === "y"))) &&
+              instanceLookup?.kind === "resolved" && instanceLookup.declaration.kind === "moduleInstance") {
             return {
               kind: "collection" as const,
               collectionValueId: JSON.stringify([instanceLookup.declaration.statementId, path.segments[1]]),
@@ -3635,7 +3642,7 @@ export const compileDslDocument = (
         additionalGeometryPropertyResolver: (input) => {
           return numericConstructionInputs?.occurrenceProperty(input)
             ?? immutableCarryCompilation?.collectionLengthPropertyResolver?.(input)
-            ?? rootGeometryValuePropertyResolver?.(input)
+            ?? rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true })
             ?? null;
         },
         resolveGeometryStageSelection: ({ elementId, members, useStatementIndex }) => resolveTransformationStageSelection({
@@ -4678,7 +4685,8 @@ export const compileDslDocument = (
         },
         additionalGeometryPropertyResolver: (input) =>
           numericConstructionInputs?.occurrenceProperty(input) ??
-          moduleGeometryPropertyResolver?.(input) ?? rootGeometryValuePropertyResolver?.(input) ?? null,
+          moduleGeometryPropertyResolver?.(input) ??
+          rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true }) ?? null,
         additionalGeometryResolver: ({ statementIndex, node, expectedGeometryType }) => {
           const statementId = stableStatementIdByIndex.get(statementIndex);
           const site = statementId

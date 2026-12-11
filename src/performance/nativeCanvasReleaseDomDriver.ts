@@ -5,6 +5,7 @@ import { nativeReleaseGeometry, nativeReleaseSourceChangeIsIsolated, NATIVE_RELE
 import type { NativeReleaseScenario } from "./nativeCanvasReleaseResult";
 import type { NativeReleaseTrialDriver } from "./nativeCanvasReleaseRunner";
 import type { NativeCanvasReleaseWebview } from "./nativeCanvasReleaseWebview";
+import type { NativeReleasePointerTarget } from "./nativeCanvasReleaseTrace";
 
 const FRAME_TIMEOUT_MS = 15_000;
 class NativeReleaseTimeout extends Error {}
@@ -23,16 +24,19 @@ const afterFrame = () => new Promise<void>(resolve => requestAnimationFrame(() =
 type ClientPoint = { x: number; y: number };
 
 export const createNativeCanvasReleaseDomDriver = ({
-  capture, fixtureSource, viewportFor, resetFixture
+  capture, fixtureSource, viewportFor, resetFixture, diagnosticsEnabled = false
 }: {
   capture: NativeCanvasReleaseWebview;
   fixtureSource: string;
   viewportFor: () => HTMLDivElement | null;
   resetFixture: (operationId: number, documentVersion: number) => boolean;
+  diagnosticsEnabled?: boolean;
 }): NativeReleaseTrialDriver => {
   let prepared: { scenario: NativeReleaseScenario; cancel: () => void; release: NativeReleaseTrialDriver["release"] } | null = null;
   let nextPointerId = 10_000;
   let nextResetId = 2_000_000_000;
+  let nextTargetIdentity = 1;
+  const targetIdentities = diagnosticsEnabled ? new WeakMap<Element, string>() : null;
   const matchesOriginal = (text: string) => text.replace(/\r\n/g, "\n") === fixtureSource.replace(/\r\n/g, "\n");
 
   return {
@@ -49,7 +53,8 @@ export const createNativeCanvasReleaseDomDriver = ({
           ack.version === frame.document.documentVersion && matchesOriginal(frame.document.text) ? true : null;
       }, "Fixture reset did not settle at exact Source and Rust frame");
     },
-    async prepare(scenario) {
+    async prepare(scenario, phase, trialNumber) {
+      if (diagnosticsEnabled) capture.clearDiagnosticTrial();
       const settled = capture.settled();
       const viewport = viewportFor();
       if (!settled || !matchesOriginal(settled.document.text) || !viewport) throw new Error("No settled fixture viewport");
@@ -76,11 +81,31 @@ export const createNativeCanvasReleaseDomDriver = ({
       const rect = viewport.getBoundingClientRect();
       const start = { x: rect.left + viewport.clientLeft + screen.x, y: rect.top + viewport.clientTop + screen.y };
       const end = { x: start.x + delta.x, y: start.y + delta.y };
+      let target: NativeReleasePointerTarget | null = null;
+      if (diagnosticsEnabled && targetIdentities) {
+        let targetIdentity = targetIdentities.get(viewport);
+        if (!targetIdentity) {
+          targetIdentity = `native-release-target-${nextTargetIdentity++}`;
+          targetIdentities.set(viewport, targetIdentity);
+        }
+        target = { identity: targetIdentity, tagName: viewport.tagName, id: viewport.id };
+        capture.beginTrial({
+          scenario, phase, trial: trialNumber, pointerId, target, start, end,
+          initialDocument: settled.document, elementId: geometry.elementId
+        });
+      }
       const pointer = (type: string, point: ClientPoint, buttons: number) => {
-        viewport.dispatchEvent(new PointerEvent(type, {
+        const event = new PointerEvent(type, {
           bubbles: true, cancelable: true, clientX: point.x, clientY: point.y, button: 0, buttons,
           pointerId, pointerType: "mouse", isPrimary: true
-        }));
+        });
+        const dispatchReturned = viewport.dispatchEvent(event);
+        if (diagnosticsEnabled && target && (type === "pointerdown" || type === "pointermove" || type === "pointerup")) {
+          capture.observePointerDispatch({
+            type, pointerId, target, clientX: point.x, clientY: point.y, buttons,
+            dispatchReturned, defaultPrevented: event.defaultPrevented
+          });
+        }
       };
       const expected = { x: geometry.position.x + delta.x / camera.zoom, y: geometry.position.y - delta.y / camera.zoom };
       prepared = {
@@ -126,6 +151,8 @@ export const createNativeCanvasReleaseDomDriver = ({
       if (!prepared) throw new Error("Native release pointer was not prepared");
       return prepared.release();
     },
+    diagnosticSnapshot: () => diagnosticsEnabled ? capture.diagnosticSnapshot() : null,
+    recordTerminalFailure: reason => { if (diagnosticsEnabled) capture.recordTerminalFailure(reason); },
     dispose: () => { prepared?.cancel(); prepared = null; }
   };
 };

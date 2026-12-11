@@ -329,7 +329,7 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
   }
   for (const id of [
     "reverseSelectedPath", "moveSelectedElementUp", "moveSelectedElementDown", "movePointElementByDelta",
-    "moveBezierHandleByDelta", "renameSelectedElement", "groupSelectedElements", "ungroupSelectedGroup",
+    "moveBezierHandleByDelta", "groupSelectedElements", "ungroupSelectedGroup",
     "wrapSelectedElementsInConditionalGroup", "addElseBranchToSelectedConditionalGroup",
     "deleteElseBranchFromSelectedConditionalGroup", "wrapSelectedElementsInForGroup",
     "toggleSelectedForGroupGenerated", "indentSelectedElements", "outdentSelectedElements",
@@ -514,11 +514,9 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(plain.current().elements.map(element => element.name)).toEqual(["B", "A"]);
   });
 
-  it("renames and changes activity for ordinary Canvas targets through the shared registry", () => {
+  it("changes activity for ordinary Canvas targets through the shared registry", () => {
     const { named, select } = setup([a, b]);
     select("A");
-    expect(commands.renameSelectedElement.run(undefined)).toBe(true);
-    expect(useCadUiStore.getState().renameElementPromptTargetId).toBe(named("A").id);
     commands.cycleElementActivity.run({ elementId: named("A").id });
     expect(named("A").activity).toBe("hidden");
     commands.setElementActivity.run({ elementId: named("A").id, activity: "visible" });

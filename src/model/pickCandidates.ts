@@ -44,13 +44,6 @@ import type {
   ActivePointPickTarget
 } from "../state/cadUiStore";
 import type { PickModeDraftEntry } from "./pickModeSession";
-import type { CommandLineSession } from "../commands/commandLineSession";
-import { creationParameterDefinitionFor } from "../commands/creationRecipes";
-import {
-  commandLinePointPickTargetIds,
-  commandLinePickNormalizationTargetId,
-  commandLineStepForPickTarget
-} from "../commands/commandLinePickRouting";
 import {
   isSemanticGeometryCandidateAllowed,
   sourceReferenceForRootTemplate,
@@ -77,21 +70,11 @@ const staticGeometryInterfaceForParameter = (
 
 const expectedLinePickInterface = (
   targetElement: CadElement | undefined,
-  target: ActiveLinePickTarget,
-  commandLineStep: ReturnType<typeof commandLineStepForPickTarget>,
-  commandLineSession?: CommandLineSession | null
+  target: ActiveLinePickTarget
 ): StaticGeometryInterface | null => {
   const definition = targetElement
     ? getParameterDefinitions(targetElement).find((candidate) => candidate.key === target.parameterKey)
-    : commandLineStep && commandLineSession
-      ? (() => {
-          try {
-            return creationParameterDefinitionFor(commandLineSession.recipe.type, commandLineStep.key);
-          } catch {
-            return undefined;
-          }
-        })()
-      : undefined;
+    : undefined;
   return staticGeometryInterfaceForParameter(definition);
 };
 
@@ -157,8 +140,6 @@ type PickTargets = {
   pickModeDraft?: readonly PickModeDraftEntry[];
   /** Optional context only for the command-line virtual target. Normal targets
    * deliberately retain their candidate set && ordering unchanged. */
-  commandLineSession?: CommandLineSession | null;
-  commandLinePickParentGroupId?: ElementId;
   /** Creation placement / live DSL scope is authoritative when supplied. */
   referenceElements?: readonly CadElement[];
   moduleSemanticContext?: ModuleSemanticCandidateContext;
@@ -260,8 +241,6 @@ const pointCandidates = (
   elements: CadElement[],
   evaluation: EvaluationResult,
   activePointPickTarget: ActivePointPickTarget,
-  commandLineSession?: CommandLineSession | null,
-  commandLinePickParentGroupId?: ElementId,
   referenceElements?: readonly CadElement[],
   moduleSemanticContext?: ModuleSemanticCandidateContext
 ): PickCandidate[] => {
@@ -271,15 +250,7 @@ const pointCandidates = (
         (definition) => definition.key === activePointPickTarget.parameterKey
       )
     : null;
-  const commandLineStep = commandLineStepForPickTarget(activePointPickTarget, commandLineSession);
-  const isLineEndpointPointPick = commandLineStep?.kind === "endpoint" ||
-    targetDefinition?.kind === "lineEndpointReference";
-  const pointPickTargetIds = commandLinePointPickTargetIds({
-    target: activePointPickTarget,
-    session: commandLineSession,
-    parentGroupId: commandLinePickParentGroupId,
-    elements
-  });
+  const isLineEndpointPointPick = targetDefinition?.kind === "lineEndpointReference";
   const eligibleElements = eligibleReferenceElements(
     elements,
     referenceElements,
@@ -290,14 +261,13 @@ const pointCandidates = (
     elements,
     evaluation,
     referenceElements: eligibleElements,
-    normalizationTargetElementId:
-      pointPickTargetIds.normalizationTargetElementId ?? activePointPickTarget.elementId
+    normalizationTargetElementId: activePointPickTarget.elementId
   });
   const elementsById = elementsByIdForPickCandidateGeometries(elements, geometryCandidates);
   const isValidPointCandidate = (anchor: PointAnchor) =>
     isValidPickedPointAnchorForTarget({
       elements,
-      ...pointPickTargetIds,
+      targetElementId: activePointPickTarget.elementId,
       anchor,
       allowLineEndpoint: isLineEndpointPointPick
     });
@@ -369,18 +339,10 @@ const lineCandidates = (
   activeLinePickTarget: ActiveLinePickTarget,
   pickModeDraft: readonly PickModeDraftEntry[] | undefined,
   referenceElements?: readonly CadElement[],
-  commandLineSession?: CommandLineSession | null,
-  commandLinePickParentGroupId?: ElementId,
   moduleSemanticContext?: ModuleSemanticCandidateContext
 ): PickCandidate[] => {
   const targetElement = elements.find((element) => element.id === activeLinePickTarget.elementId);
-  const commandLineStep = commandLineStepForPickTarget(activeLinePickTarget, commandLineSession);
-  const expectedGeometryInterface = expectedLinePickInterface(
-    targetElement,
-    activeLinePickTarget,
-    commandLineStep,
-    commandLineSession
-  );
+  const expectedGeometryInterface = expectedLinePickInterface(targetElement, activeLinePickTarget);
   const parameterValue = pickModeDraft
     ?.filter((entry): entry is Extract<PickModeDraftEntry, { kind: "line" }> => entry.kind === "line")
     .map((entry) => entry.lineId) ?? (targetElement
@@ -398,17 +360,11 @@ const lineCandidates = (
     activeLinePickTarget.elementId,
     activeLinePickTarget.insertionIndex
   );
-  const normalizationTargetElementId = commandLinePickNormalizationTargetId(
-    activeLinePickTarget,
-    commandLineSession,
-    commandLinePickParentGroupId,
-    elements
-  );
   return pickCandidateGeometries({
     elements,
     evaluation,
     referenceElements: eligibleElements,
-    normalizationTargetElementId
+    normalizationTargetElementId: activeLinePickTarget.elementId
   })
     .filter(
       (candidate) =>
@@ -527,8 +483,6 @@ export const pickCandidates = (
       elements,
       evaluation,
       targets.activePointPickTarget,
-      targets.commandLineSession,
-      targets.commandLinePickParentGroupId,
       targets.referenceElements,
       targets.moduleSemanticContext
     );
@@ -540,8 +494,6 @@ export const pickCandidates = (
       targets.activeLinePickTarget,
       targets.pickModeDraft,
       targets.referenceElements,
-      targets.commandLineSession,
-      targets.commandLinePickParentGroupId,
       targets.moduleSemanticContext
     );
   }

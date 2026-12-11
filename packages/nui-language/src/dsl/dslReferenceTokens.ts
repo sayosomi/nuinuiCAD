@@ -1,4 +1,4 @@
-import { unquoteDslString } from "./dslTokens";
+import { isDslSymbolicOperatorChar, unquoteDslString } from "./dslTokens";
 
 export type DslReferencePath = {
   absolute: boolean;
@@ -67,10 +67,11 @@ const isPathSegmentChar = (value: string) =>
  * typed scalar adapter. It stops before an unquoted `.` so the caller can
  * parse property access without maintaining another `::` grammar.
  */
-export const readDslReferencePath = (
+const readReferencePath = (
   source: string,
-  start = 0,
-  end = source.length
+  start: number,
+  end: number,
+  isSegmentChar: (value: string) => boolean
 ): DslReferencePathReadResult => {
   const absolute = source.slice(start, start + 2) === "::";
   let cursor = absolute ? start + 2 : start;
@@ -100,7 +101,7 @@ export const readDslReferencePath = (
       if (!closed) return { kind: "invalid", end: cursor, invalidAt: segmentStart };
       segmentEnd = cursor;
     } else {
-      while (cursor < end && isPathSegmentChar(source[cursor])) cursor += 1;
+      while (cursor < end && isSegmentChar(source[cursor])) cursor += 1;
       segmentEnd = cursor;
       if (segmentEnd === segmentStart) return { kind: "invalid", end: cursor, invalidAt: cursor };
     }
@@ -112,7 +113,7 @@ export const readDslReferencePath = (
     if (
       cursor >= end ||
       source[cursor] === "." ||
-      (source[cursor] !== '"' && source[cursor] !== "'" && !isPathSegmentChar(source[cursor]))
+      (source[cursor] !== '"' && source[cursor] !== "'" && !isSegmentChar(source[cursor]))
     ) {
       return { kind: "invalid", end: cursor, invalidAt: separatorStart };
     }
@@ -125,6 +126,12 @@ export const readDslReferencePath = (
     end: cursor
   };
 };
+
+export const readDslReferencePath = (source: string, start = 0, end = source.length): DslReferencePathReadResult =>
+  readReferencePath(source, start, end, isPathSegmentChar);
+
+const isSourcePathSegmentChar = (value: string) =>
+  isPathSegmentChar(value) && !isDslSymbolicOperatorChar(value);
 
 /**
  * Projects the already-parsed qualified path into its source segments. This
@@ -179,7 +186,7 @@ export const parseDslReferenceToken = (token: string): DslReferencePath => {
 /** Boundary characters shared by strict source-reference properties and the
  * scalar tokenizer's postfix-property form. */
 export const isDslReferencePropertyBoundary = (value: string) =>
-  /\s/.test(value) || "()+*/<>!=&|,[]{};:'\"?@".includes(value);
+  isDslSymbolicOperatorChar(value) || /\s/.test(value) || "()+*/<>!=&|,[]{};:'\"?@".includes(value);
 
 const readProperty = (source: string, start: number, end: number) => {
   let cursor = start;
@@ -280,7 +287,7 @@ export const parseDslSourceReferenceAt = (
     return { kind: "invalid", end: start + 1, error: sourceReferenceError("missing-sigil", { start, end: start + 1 }, "通常参照に「@」は使えません。") };
   }
   const pathStart = start;
-  const path = readDslReferencePath(source, pathStart, end);
+  const path = readReferencePath(source, pathStart, end, isSourcePathSegmentChar);
   if (path.kind === "invalid") {
     const missing = path.invalidAt === start && source[start] !== '"' && source[start] !== "'";
     return {
@@ -399,6 +406,14 @@ export const formatDslReferencePath = ({ absolute, segments }: DslReferencePath)
     throw new TypeError("source reference path contains an invalid unquoted identifier");
   }
   return `${absolute ? "::" : ""}${segments.join("::")}`;
+};
+
+/** Only existing model-ID positions may serialize a bare operator-bearing ID. */
+export const formatDslModelIdToken = (id: string): string => {
+  const path = readDslReferencePath(id);
+  if (!/[@'"\s]/.test(id) && path.kind === "valid" && path.end === id.length &&
+      !path.path.absolute && path.path.segments.length === 1) return id;
+  return formatDslReferenceToken(id);
 };
 
 export const formatDslReferenceToken = (token: string): string => {

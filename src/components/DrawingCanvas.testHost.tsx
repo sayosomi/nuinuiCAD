@@ -69,7 +69,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
     const activeNumericReferencePickTarget = useCadUiStore((state) => state.activeNumericReferencePickTarget);
     const activeLinePickTarget = useCadUiStore((state) => state.activeLinePickTarget);
     const activePickModeSession = useCadUiStore((state) => state.activePickModeSession);
-    const commandLineSession = useCadUiStore((state) => state.commandLineSession);
 
     const moduleSemanticContext = useMemo(() => ({
       moduleMaterialization,
@@ -119,7 +118,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       activeNumericReferencePickTarget,
       activeLinePickTarget,
       activePickModeSession,
-      commandLineSession,
       flushSourceEditorOnCanvasPointerDown: () => sourceEditSession.flush("canvas-pointerdown"),
       setCommandErrorMessage: (message) => useCadUiStore.getState().setCommandErrorMessage(message),
       focusSourceEditor: () => commandContext.focusSourceEditor?.(),
@@ -160,7 +158,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       applyPickedPoint: (action) => dispatchCommand("applyPickedPoint", action),
       dispatchCanvasPickCommand: (commandId) => dispatchCommand(commandId, {
         ...commandContext,
-        completeCommandLineSession: true
       }),
       toggleCanvasPointNames: () => dispatchCommand("toggleCanvasPointNames"),
       toggleCanvasGeometryNames: () => dispatchCommand("toggleCanvasGeometryNames"),
@@ -175,7 +172,6 @@ export const DrawingCanvasTestHost = forwardRef<DrawingCanvasHandle, DrawingCanv
       canvasPresentation,
       canvasViewport,
       commandContext,
-      commandLineSession,
       compiledDocumentRevision,
       selectedElementId,
       selectedElementIds,

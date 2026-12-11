@@ -89,6 +89,107 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     expect(compileWithIds(completedChoiceSource).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
+  it("compiles the exact bare numeric completion with the original binding identity", () => {
+    const source = "nui 1\nconst width: number = 40\nconst copied: number = wi";
+    const result = queryAt(source, source.length);
+    const width = candidate(result, "binding", "width");
+    expect(result?.replacementRange).toEqual({ from: source.length - 2, to: source.length });
+    expect(width).toBeDefined();
+    const completed = insert(source, result!, width!);
+    expect(completed).toBe("nui 1\nconst width: number = 40\nconst copied: number = width");
+
+    const compiled = compileWithIds(completed);
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    const bindings = compiled.bindingAnalysis?.catalog.bindings ?? [];
+    const original = bindings.find((binding) => binding.kind === "typed" && binding.name === "width");
+    const copied = bindings.find((binding) => binding.kind === "typed" && binding.name === "copied");
+    expect(original?.id).toBeDefined();
+    expect(copied?.id).toBeDefined();
+    expect(original?.id).not.toBe(copied?.id);
+    const initializer = compiled.scalarProgram?.statements.find((statement) => statement.bindingId === copied?.id)?.declaration.initializer;
+    expect(initializer).toMatchObject({ kind: "reference", name: "width", bindingId: original?.id });
+  });
+
+  it("compiles the exact completed choice as a typed choice literal", () => {
+    const source = "nui 1\nconst selected: choice(left, right) = @le";
+    const result = queryAt(source, source.length);
+    const left = candidate(result, "literal", "left");
+    expect(result?.replacementRange).toEqual({ from: source.length - 2, to: source.length });
+    expect(left).toBeDefined();
+    const completed = insert(source, result!, left!);
+    expect(completed).toBe("nui 1\nconst selected: choice(left, right) = @left");
+
+    const compiled = compileWithIds(completed);
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    const selected = compiled.bindingAnalysis?.catalog.bindings.find((binding) => binding.kind === "typed" && binding.name === "selected");
+    expect(selected?.id).toBeDefined();
+    const initializer = compiled.scalarProgram?.statements.find((statement) => statement.bindingId === selected?.id)?.declaration.initializer;
+    expect(initializer).toMatchObject({ kind: "choiceLiteral", value: "left", type: { kind: "choice", options: ["left", "right"] } });
+  });
+
+  it.each([
+    ["const Read: number = G::Lower.input.dx + 1", "G::Lower.input."],
+    ["point Read = coordinate(x: G::Lower.input.dx, y: 0)", "G::Lower.input.d"]
+  ])("inserts an authored numeric member in the exact %s Source", (consumer, prefix) => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "group G {",
+      "  point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "}",
+      consumer
+    ].join("\n");
+    const input = source.indexOf("G::Lower.input.dx") + "G::Lower.input.".length;
+    const cursor = source.indexOf(prefix) + prefix.length;
+    const result = queryAt(source, cursor);
+    const dy = candidate(result, "property", "dy");
+    expect(result?.candidates.map((item) => item.label)).toEqual(["dx", "dy"]);
+    expect(result?.replacementRange).toEqual({ from: input, to: input + "dx".length });
+    expect(dy).toBeDefined();
+    expect(insert(source, result!, dy!)).toBe(source.replace("G::Lower.input.dx", "G::Lower.input.dy"));
+  });
+
+  it("inserts a bare geometry array member without accepting a choice marker", () => {
+    const header = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 10, y: 0)",
+      "line L = segment(start: A, end: B)"
+    ].join("\n");
+    const source = header + "\nconst paths: path[] = []";
+    const slot = source.length - 1;
+    const result = queryAt(source, slot);
+    const line = candidate(result, "geometry", "L");
+    expect(line).toMatchObject({ identity: "issue-1697-completion:3" });
+    expect(result?.replacementRange).toEqual({ from: slot, to: slot });
+    const completed = insert(source, result!, line!);
+    expect(completed).toBe(header + "\nconst paths: path[] = [L]");
+    expect(compileWithIds(completed).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+
+    const sigilled = header + "\nconst paths: path[] = [@]";
+    expect(candidate(queryAt(sigilled, sigilled.length - 1), "geometry", "L")).toBeUndefined();
+  });
+
+  it("#2208 completes the authored numeric input namespace from the exact Source-only fixture", () => {
+    const source = [
+      "nui 1",
+      "point Origin = coordinate(x: 0, y: 0)",
+      "point Lower = offset(from: Origin, dx: 5, dy: 0)",
+      "const Read: number = Lower.input.dx"
+    ].join("\n");
+    const start = source.lastIndexOf("Lower.input.dx") + "Lower.".length;
+    const compiled = compileWithIds(source);
+    const result = queryAt(source, start + "in".length, compiled);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(result?.candidates.filter(item => item.authoredNumericInput)).toMatchObject([
+      { kind: "property", label: "input", identity: "issue-1697-completion:2:input", authoredNumericInput: "namespace" }
+    ]);
+    expect(result?.replacementRange).toEqual({ from: start, to: start + "input".length });
+    const input = candidate(result, "property", "input");
+    expect(dslCompletionInsertionTextFor(input!, result!.category, result!.replacementRange, source)).toBe("input");
+    expect(insert(source, result!, input!)).toBe(source);
+  });
+
   it("keeps geometry property replacement member-only across qualified and occurrence paths", () => {
     const paths = [
       { text: "AB.le", element: "AB", occurrence: undefined },
@@ -294,7 +395,17 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     const leftOption = candidate(choiceQuery, "literal", "left");
     expect(leftOption).toMatchObject({ sourceText: "@left", identity: "left" });
     expect(choiceQuery?.candidates.some((item) => item.kind === "binding" && item.label === "left")).toBe(false);
-    expect(insert(choiceSource, choiceQuery!, leftOption!)).toBe(choiceSource.replace("@le)", "@left)"));
+    const completedChoice = insert(choiceSource, choiceQuery!, leftOption!);
+    expect(completedChoice).toBe(choiceSource.replace("@le)", "@left)"));
+    const parsedChoice = compileWithIds(completedChoice);
+    expect(parsedChoice.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const suppliedSide = parsedChoice.moduleSemanticAnalysis?.instances
+      .find(instance => instance.name === "Use")?.parameterBindings
+      .find(binding => binding.parameterName === "side");
+    expect(suppliedSide).toMatchObject({
+      parameterIndex: 0, parameterName: "side", argumentIndex: 0, argumentLabel: "side", state: "supplied",
+      value: { kind: "scalar" }
+    });
 
     const qualifiedSource = [
       "nui 1",

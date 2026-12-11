@@ -26,6 +26,7 @@ import { VSCodeDrawingCanvas } from "./VSCodeDrawingCanvas";
 import type { CanvasDragReleaseHostStatus, CanvasDragReleaseTarget, VSCodeDrawingCanvasHandle } from "./VSCodeDrawingCanvas";
 import { dispatchCommand } from "../commands/commands";
 import { NativeCanvasReleaseWebview } from "../performance/nativeCanvasReleaseWebview";
+import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
 import { VSCodeBenchmarkCaptureRunner } from "./VSCodeBenchmarkCaptureRunner";
 import { VscodeRustTransport } from "./vscodeRustTransport";
 import { isStaleHostDocumentVersion } from "./hostDocumentVersion";
@@ -3636,7 +3637,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         nativeReleaseCaptureRef.current?.observeHostEvidence(message.runId, message.evidence);
       } else if (message.type === "benchmarkConfig") {
         if (message.config.nativeRelease && nativeReleaseCaptureRef.current?.runId !== message.config.runId) {
-          const capture = new NativeCanvasReleaseWebview(message.config.runId, () => performance.now());
+          const capture = new NativeCanvasReleaseWebview(
+            message.config.runId, () => performance.now(), message.config.nativeRelease.smoke
+          );
           const source = lastAuthoritativeHostSourceSnapshotRef.current;
           if (source?.hostDocumentUri) capture.observeSource(
             { rootUri: source.hostDocumentUri, documentVersion: source.documentVersion }, source.normalizedSource
@@ -3714,6 +3717,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (nativeReleaseCaptureRef.current?.runId === runId) nativeReleaseCaptureRef.current = null;
   }, []);
 
+  const observeNativeReleasePointer = useCallback((observation: NativeReleaseCanvasPointerObservation) => {
+    nativeReleaseCaptureRef.current?.observeCanvasPointer(observation);
+  }, []);
+
   const observeNativeReleaseFormalDraw = useCallback((frame: VscodeCanvasFrameIdentity, evaluation: EvaluationResult) => {
     const capture = nativeReleaseCaptureRef.current;
     const graph = frame.graphIdentity;
@@ -3758,6 +3765,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         onProductionDrawCompleted={canvasOpenCaptureConfig ? notifyCanvasOpenDraw : undefined}
         onNativeProjectedReleaseDraw={benchmarkConfig?.nativeRelease ? observeNativeProjectedDraw : undefined}
         onNativeReleaseFormalDraw={benchmarkConfig?.nativeRelease ? observeNativeReleaseFormalDraw : undefined}
+        onNativeReleasePointerObservation={benchmarkConfig?.nativeRelease?.smoke ? observeNativeReleasePointer : undefined}
         imageResources={imageResources}
         evaluation={staleCanvasRuntimeReady
           ? staleMultiDocumentRuntimeEvaluationState.evaluation

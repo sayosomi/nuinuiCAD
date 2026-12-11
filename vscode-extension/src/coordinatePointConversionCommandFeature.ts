@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import {
   applyCoordinatePointConversionPlan,
+  canConvertSourceCoordinatePoint,
   coordinatePointConversionTargetEligibility,
   planCoordinatePointConversion,
   type CoordinatePointConversionPlan,
@@ -14,8 +15,8 @@ import {
 } from "../../src/commands/coordinatePointConversionSession";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import type { CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
-import { queryDslCanvasSourceTarget } from "@nuinuicad/nui-language";
-import type { NuiLanguageAnalysisSession } from "./languageAnalysisSession";
+import { queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiRuntimeEvaluationService,
   type NuiRuntimeEvaluationService
@@ -315,6 +316,24 @@ export const canvasVisualPickSourceStatementIndexesFor = (
     : null;
 };
 
+const projectSourceCoordinateTarget = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
+  const target = queryDslCanvasSourceTarget({ source, compiled, position });
+  if (!target) return null;
+  const targetId = compiled.statementMap?.elementIdByStatementIndex.get(target.sourceStatementIndex);
+  return targetId ? { targetId, sourceStatementIndex: target.sourceStatementIndex } : null;
+};
+
+export const sourceCoordinateRefactorsAt = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
+  const target = projectSourceCoordinateTarget(compiled, source, position);
+  const statement = target ? compiled.statements[target.sourceStatementIndex] : undefined;
+  // The new XY route lists a coordinate declaration, not a pre-built plan.
+  // Only explicit execution proves the base and expression dependencies.
+  const xy = statement?.kind === "element" && statement.type === "freePoint" &&
+    statement.construction === "coordinate" && !!statement.name;
+  const absolute = target !== null && canConvertSourceCoordinatePoint(compiled, target.targetId);
+  return { xy: xy || absolute, absolute };
+};
+
 const sourceTargetResolutionFor = async (
   editor: vscode.TextEditor,
   session: NuiLanguageAnalysisSession,
@@ -345,19 +364,13 @@ const sourceTargetResolutionFor = async (
     snapshot.proof.normalizedSource !== source.normalizedSource ||
     snapshot.proof.sourceRevision !== source.sourceRevision
   ) return null;
-  const target = queryDslCanvasSourceTarget({
-    source,
-    compiled: snapshot.compiled,
-    position
-  });
-  if (!target) return null;
-  const targetId = snapshot.compiled.statementMap.elementIdByStatementIndex.get(target.sourceStatementIndex);
+  const target = projectSourceCoordinateTarget(snapshot.compiled, source, position);
   const canonical = canonicalDocumentFor(snapshot);
-  if (!targetId || !canonical || !coordinatePointConversionTargetEligibility({
+  if (!target || !canonical || !coordinatePointConversionTargetEligibility({
     document: canonical,
     evaluation: snapshot.evaluation
-  }, targetId).eligible) return null;
-  return { targetId, sourceStatementIndex: target.sourceStatementIndex, snapshot };
+  }, target.targetId).eligible) return null;
+  return { ...target, snapshot };
 };
 
 export const registerVscodeCoordinatePointConversionFeature = ({
@@ -1020,13 +1033,26 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     let current: boolean;
     let resolution: SourceTargetResolution | null;
     try {
+      const session = languageAnalysisSessionFor(document);
       if (mode === "xy" && sourceToOffset) {
-        const direct = await sourceToOffset(editor, stillCurrent);
-        if (direct !== "not-relative-coordinate" || !stillCurrent()) return;
+        // The legacy picker is only valid for a positively identified
+        // absolute coordinate. Do not make that existing route depend on
+        // the extra authority used by dependency-preserving direct edits.
+        const raw = document.getText();
+        if (session.getSource() !== raw) session.replaceSource(raw);
+        const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: session.getSourceRevision() };
+        const snapshot = currentCompiledSemanticSnapshotFor(session, source);
+        const position = normalizedOffsetFromRaw(raw, document.offsetAt(caret));
+        const absolute = !!snapshot && sourceCoordinateRefactorsAt(snapshot.compiled, source, position).absolute;
+        if (!stillCurrent() || document.getText() !== raw) return;
+        if (!absolute) {
+          const direct = await sourceToOffset(editor, stillCurrent);
+          if (direct !== "not-relative-coordinate" || !stillCurrent()) return;
+        }
       }
       resolution = await sourceTargetResolutionFor(
         editor,
-        languageAnalysisSessionFor(document),
+        session,
         runtimeEvaluation,
         stillCurrent
       );

@@ -12,12 +12,10 @@ import {
 } from "../geometry/numericExpressions";
 import {
   generatedElementIdForTargetForGroup,
-  isValidPickedPointAnchorForTarget,
   lineEndpointReferenceForPickedAnchor,
   pickedPointAnchorReferencesTarget,
   pickedPointAnchorForTargetForGroup
 } from "../model/forGroupGeneratedReferences";
-import { creationPlacementForTarget } from "../model/elementCreationPlacement";
 import {
   pickCandidates,
   pickCursorForCandidateOffset,
@@ -53,24 +51,10 @@ import { commitDocumentChangeAndSelect } from "./commitDocumentChangeAndSelect";
 import type { ElementId, EvaluationResult, PointAnchor } from "../types/geometry";
 import type { NumericValue } from "../types/geometry";
 import type { CommandContext } from "./commandTypes";
-import {
-  commandLinePickNormalizationTargetId,
-  commandLinePointPickTargetIds,
-  commandLineStepForPickTarget
-} from "./commandLinePickRouting";
-import {
-  cancelStaleCommandLineSession,
-  fillCommandLineCurrentStep
-} from "./commandLineSessionCommands";
 import { isLineLikeElement, refuseCanvasSelectionMutation } from "./commandRuntime";
 
-/** Creation owns its current command-line step; an explicit geometry ID alone is not write authority. */
-const refuseExistingElementPick = (
-  target: Parameters<typeof commandLineStepForPickTarget>[0]
-) => {
-  const ui = useCadUiStore.getState();
-  return commandLineStepForPickTarget(target, ui.commandLineSession) === null && refuseCanvasSelectionMutation(target?.elementId);
-};
+const refuseExistingElementPick = (target: { elementId: ElementId } | null | undefined) =>
+  refuseCanvasSelectionMutation(target?.elementId);
 
 const activePickTarget = () => {
   const ui = useCadUiStore.getState();
@@ -459,15 +443,6 @@ export const applyPickedNumericReference = (context?: CommandContext) => {
     const draftEntry = numericDraftEntryFor(numericExpression, context);
     if (draftEntry && activatePickModeDraft(draftEntry)) return;
   }
-  const commandLineStep = commandLineStepForPickTarget(
-    activeNumericReferencePickTarget,
-    useCadUiStore.getState().commandLineSession
-  );
-  if (commandLineStep?.kind === "number") {
-    if (cancelStaleCommandLineSession()) return;
-    fillCommandLineCurrentStep(makeNumericExpression(numericExpression), context);
-    return;
-  }
   if (numericExpression.startsWith(`${activeNumericReferencePickTarget.elementId}.`)) return;
 
   if (activeNumericReferencePickTarget.mode === "insert") {
@@ -502,21 +477,11 @@ export const activePickCandidates = (currentEvaluation?: EvaluationResult) => {
     numericReference: activeNumericReferencePickTarget,
     line: activeLinePickTarget
   });
-  const commandLinePlacement = ui.commandLineSession
-    ? creationPlacementForTarget(
-        elements,
-        ui.commandLineSession.insertionTarget,
-        evaluationLimitIndex
-      )
-    : null;
   return pickCandidates(elements, currentEvaluation ?? evaluateElements(elements, { evaluationLimitIndex }), {
     activePointPickTarget,
     activeNumericReferencePickTarget,
     activeLinePickTarget,
     pickModeDraft: pickModeSession?.draft,
-    commandLineSession: ui.commandLineSession,
-    commandLinePickParentGroupId: commandLinePlacement?.parentGroupId,
-    referenceElements: commandLinePlacement?.referenceElements,
     moduleSemanticContext: {
       moduleMaterialization: doc.moduleMaterialization,
       moduleSemanticAnalysis: doc.moduleSemanticAnalysis,
@@ -666,7 +631,6 @@ export const applyPickReference = (
 ) => {
   const currentTarget = activePickTarget();
   if (currentTarget && refuseExistingElementPick(currentTarget)) return false;
-  if (cancelStaleCommandLineSession()) return false;
   const resolved = findPickOptionByRef(activePickCandidates(currentEvaluation), ref);
   if (!resolved) return false;
   applyPickOption(resolved.candidate.elementId, resolved.option, context);
@@ -847,54 +811,7 @@ export const applyPickedPoint = (context?: CommandContext) => {
   const { activePointPickTarget } = useCadUiStore.getState();
   const { elements } = useCadDocumentStore.getState();
   if (!activePointPickTarget || refuseExistingElementPick(activePointPickTarget)) return;
-  const commandLineSession = useCadUiStore.getState().commandLineSession;
-  const commandLineStep = commandLineStepForPickTarget(activePointPickTarget, commandLineSession);
   if (!context?.pickModeFinish && pickModeSessionForUi()?.kind === "point") {
-    if (commandLineStep?.kind === "point" || commandLineStep?.kind === "endpoint" || commandLineStep?.kind === "pointList") {
-      const parentGroupId = commandLineSession
-        ? creationPlacementForTarget(
-            elements,
-            commandLineSession.insertionTarget,
-            useCadDocumentStore.getState().evaluationLimitIndex
-          ).parentGroupId
-        : undefined;
-      const pointPickTargetIds = commandLinePointPickTargetIds({
-        target: activePointPickTarget,
-        session: commandLineSession,
-        parentGroupId,
-        elements
-      });
-      if (!hasSourceReference && !isValidPickedPointAnchorForTarget({
-        elements,
-        ...pointPickTargetIds,
-        anchor,
-        allowLineEndpoint: commandLineStep.kind === "endpoint"
-      })) return;
-      const pickedAnchor = pickedPointAnchorForTargetForGroup({
-        elements,
-        targetElementId: pointPickTargetIds.normalizationTargetElementId ?? pointPickTargetIds.targetElementId,
-        anchor
-      });
-      const resolvedPickedAnchor = pickedAnchor ?? (hasSourceReference ? sourceAnchor : null);
-      if (!resolvedPickedAnchor) return;
-      if (commandLineStep.kind === "endpoint" && !hasSourceReference && !lineEndpointReferenceForPickedAnchor({
-        elements,
-        targetElementId: pointPickTargetIds.normalizationTargetElementId ?? pointPickTargetIds.targetElementId,
-        anchor
-      })) return;
-      if (!hasSourceReference && resolvedPickedAnchor.mode === "reference") {
-        const pointElement = elements.find((element) => element.id === resolvedPickedAnchor.pointId);
-        if (!pointElement || !["freePoint", "offsetPoint", "polarOffsetPoint", "divisionPoint", "lineDivisionPoint", "intersectionPoint", "lineTangentOffsetPoint"].includes(pointElement.type)) return;
-      }
-      if (!hasSourceReference && resolvedPickedAnchor.mode === "derived" && !elements.some((element) => element.id === resolvedPickedAnchor.elementId)) return;
-      const entry = pointDraftEntryFor(
-        commandLineStep.kind === "endpoint" ? anchor : resolvedPickedAnchor,
-        context
-      );
-      if (!entry) return;
-      activatePickModeDraft(entry);
-      return;
-    }
     if (activePointPickTarget.measurementSlot) {
       const entry = pointDraftEntryFor(anchor, context);
       if (entry) activatePickModeDraft(entry);
@@ -928,74 +845,6 @@ export const applyPickedPoint = (context?: CommandContext) => {
     if (!hasSourceReference && resolvedPickedAnchor.mode === "derived" && !elements.some((element) => element.id === resolvedPickedAnchor.elementId)) return;
     const entry = pointDraftEntryFor(resolvedPickedAnchor, context);
     if (entry) activatePickModeDraft(entry);
-    return;
-  }
-  if (commandLineStep?.kind === "point" || commandLineStep?.kind === "endpoint" || commandLineStep?.kind === "pointList") {
-    if (cancelStaleCommandLineSession()) return;
-    const parentGroupId = commandLineSession
-      ? creationPlacementForTarget(
-          elements,
-          commandLineSession.insertionTarget,
-          useCadDocumentStore.getState().evaluationLimitIndex
-        ).parentGroupId
-      : undefined;
-    const pointPickTargetIds = commandLinePointPickTargetIds({
-      target: activePointPickTarget,
-      session: commandLineSession,
-      parentGroupId,
-      elements
-    });
-    if (!hasSourceReference && !isValidPickedPointAnchorForTarget({
-      elements,
-      ...pointPickTargetIds,
-      anchor,
-      allowLineEndpoint: commandLineStep.kind === "endpoint"
-    })) return;
-    const normalizationTargetId = pointPickTargetIds.normalizationTargetElementId ??
-      pointPickTargetIds.targetElementId;
-    const pickedAnchor = pickedPointAnchorForTargetForGroup({
-      elements,
-      targetElementId: normalizationTargetId,
-      anchor
-    });
-    const resolvedPickedAnchor = pickedAnchor ?? (hasSourceReference ? sourceAnchor : null);
-    if (!resolvedPickedAnchor) return;
-    if (commandLineStep.kind === "endpoint") {
-      const endpoint = endpointForSourceReference(sourceReference) ?? lineEndpointReferenceForPickedAnchor({
-        elements,
-        targetElementId: normalizationTargetId,
-        anchor
-      });
-      if (endpoint) {
-        const sourceLineId = sourceReferenceValue(context?.pickedPointSourceReference ?? null);
-        fillCommandLineCurrentStep(sourceLineId ? { ...endpoint, lineId: sourceLineId } : endpoint, context);
-      }
-      return;
-    }
-    if (!hasSourceReference && resolvedPickedAnchor.mode === "reference") {
-      const pointElement = elements.find((element) => element.id === resolvedPickedAnchor.pointId);
-      if (
-        !pointElement ||
-        (pointElement.type !== "freePoint" &&
-          pointElement.type !== "offsetPoint" &&
-          pointElement.type !== "polarOffsetPoint" &&
-          pointElement.type !== "divisionPoint" &&
-          pointElement.type !== "lineDivisionPoint" &&
-          pointElement.type !== "intersectionPoint" &&
-          pointElement.type !== "lineTangentOffsetPoint")
-      ) return;
-    }
-    if (!hasSourceReference && resolvedPickedAnchor.mode === "derived" && !elements.some((element) => element.id === resolvedPickedAnchor.elementId)) {
-      return;
-    }
-    if (commandLineStep.kind === "pointList") {
-      fillCommandLineCurrentStep(
-        [context?.pickedPointSourceReference ? sourceAnchor : resolvedPickedAnchor],
-        context
-      );
-      return;
-    }
-    fillCommandLineCurrentStep(context?.pickedPointSourceReference ? sourceAnchor : resolvedPickedAnchor, context);
     return;
   }
   if (activePointPickTarget.measurementSlot) {
@@ -1251,36 +1100,14 @@ export const startLineAndPointPick = (
 export const applyPickedLine = (context?: CommandContext) => {
   const pickedLineId = context?.pickedLineId;
   if (!pickedLineId) return;
-  const sourceReferenceToken = sourceReferenceText(context?.pickedLineSourceReference ?? null);
   const sourceReferenceId = sourceReferenceValue(context?.pickedLineSourceReference ?? null);
   const hasSourceReference = Boolean(context?.pickedLineSourceReference);
   const { activeLinePickTarget } = useCadUiStore.getState();
   const { elements } = useCadDocumentStore.getState();
   if (!activeLinePickTarget || refuseExistingElementPick(activeLinePickTarget)) return;
-  const commandLineSession = useCadUiStore.getState().commandLineSession;
-  const commandLineStep = commandLineStepForPickTarget(activeLinePickTarget, commandLineSession);
   if (!context?.pickModeFinish && pickModeSessionForUi()?.kind === "line") {
     let normalizedLineId: ElementId | null = pickedLineId;
-    if (commandLineStep?.kind === "line" || commandLineStep?.kind === "lineList") {
-      const parentGroupId = commandLineSession
-        ? creationPlacementForTarget(
-            elements,
-            commandLineSession.insertionTarget,
-            useCadDocumentStore.getState().evaluationLimitIndex
-          ).parentGroupId
-        : undefined;
-      const normalizationTargetId = commandLinePickNormalizationTargetId(
-        activeLinePickTarget,
-        commandLineSession,
-        parentGroupId,
-        elements
-      );
-      normalizedLineId = generatedElementIdForTargetForGroup({
-        elements,
-        targetElementId: normalizationTargetId,
-        pickedElementId: pickedLineId
-      });
-    } else if (activeLinePickTarget.measurementSlot) {
+    if (activeLinePickTarget.measurementSlot) {
       normalizedLineId = pickedLineId;
     } else {
       normalizedLineId = generatedElementIdForTargetForGroup({
@@ -1294,37 +1121,6 @@ export const applyPickedLine = (context?: CommandContext) => {
     if (!activeLinePickTarget.measurementSlot && normalizedLineId === activeLinePickTarget.elementId) return;
     const entry = lineDraftEntryFor(normalizedLineId, context);
     if (entry) activatePickModeDraft(entry);
-    return;
-  }
-  if (commandLineStep?.kind === "line" || commandLineStep?.kind === "lineList") {
-    if (cancelStaleCommandLineSession()) return;
-    const parentGroupId = commandLineSession
-      ? creationPlacementForTarget(
-          elements,
-          commandLineSession.insertionTarget,
-          useCadDocumentStore.getState().evaluationLimitIndex
-        ).parentGroupId
-      : undefined;
-    const normalizationTargetId = commandLinePickNormalizationTargetId(
-      activeLinePickTarget,
-      commandLineSession,
-      parentGroupId,
-      elements
-    );
-    const normalizedPickedLineId = generatedElementIdForTargetForGroup({
-      elements,
-      targetElementId: normalizationTargetId,
-      pickedElementId: pickedLineId
-    });
-    const pickedLine = normalizedPickedLineId
-      ? elements.find((element) => element.id === normalizedPickedLineId)
-      : null;
-    if (!normalizedPickedLineId || (!pickedLine && !hasSourceReference) || (pickedLine && !isLineLikeElement(pickedLine))) return;
-    if (commandLineStep.kind === "line") {
-      fillCommandLineCurrentStep(sourceReferenceToken ?? normalizedPickedLineId, context);
-      return;
-    }
-    fillCommandLineCurrentStep([sourceReferenceId ?? normalizedPickedLineId], context);
     return;
   }
   if (activeLinePickTarget.measurementSlot) {
@@ -1462,12 +1258,6 @@ const finishPointDraft = (session: PickModeSession, context?: CommandContext) =>
   const values = pointEntries.map((entry) => entry.sourceReference
     ? pointAnchorForSourceReference(entry.sourceReference)
     : entry.anchor);
-  const commandLineStep = commandLineStepForPickTarget(target, ui.commandLineSession);
-  if (commandLineStep?.kind === "pointList") {
-    if (cancelStaleCommandLineSession()) return false;
-    fillCommandLineCurrentStep(values, context);
-    return true;
-  }
   const { elements } = useCadDocumentStore.getState();
   const targetElement = elements.find((element) => element.id === target.elementId);
   const definition = targetElement ? findParameterDefinition(targetElement, target.parameterKey) : null;
@@ -1506,12 +1296,6 @@ const finishLineDraft = (session: PickModeSession, context?: CommandContext) => 
   }
 
   const values = lineEntries.map((entry) => sourceReferenceValue(entry.sourceReference ?? null) ?? entry.lineId);
-  const commandLineStep = commandLineStepForPickTarget(target, ui.commandLineSession);
-  if (commandLineStep?.kind === "lineList") {
-    if (cancelStaleCommandLineSession()) return false;
-    fillCommandLineCurrentStep(values, context);
-    return true;
-  }
   const { elements } = useCadDocumentStore.getState();
   const targetElement = elements.find((element) => element.id === target.elementId);
   const definition = targetElement ? findParameterDefinition(targetElement, target.parameterKey) : null;
@@ -1555,17 +1339,12 @@ export const finishPickMode = (context?: CommandContext) => {
 export const cancelPickMode = (context?: CommandContext) => {
   const session = pickModeSessionForUi();
   if (!session) return false;
-  const ui = useCadUiStore.getState();
-  const commandLineOwned = commandLineStepForPickTarget(
-    session.kind === "point" ? ui.activePointPickTarget : session.kind === "line" ? ui.activeLinePickTarget : ui.activeNumericReferencePickTarget,
-    ui.commandLineSession
-  ) !== null;
   useCadUiStore.setState({
-    ...(commandLineOwned ? {} : session.kind === "point" ? { activePointPickTarget: null } : session.kind === "line" ? { activeLinePickTarget: null } : { activeNumericReferencePickTarget: null }),
+    ...(session.kind === "point" ? { activePointPickTarget: null } : session.kind === "line" ? { activeLinePickTarget: null } : { activeNumericReferencePickTarget: null }),
     activePickModeSession: null,
     activePickCursor: null
   });
-  if (!commandLineOwned) context?.focusSourceEditor?.();
+  context?.focusSourceEditor?.();
   return true;
 };
 

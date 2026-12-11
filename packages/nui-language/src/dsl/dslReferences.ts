@@ -12,12 +12,14 @@ import type { DslDiagnostic, DslSpan } from "./dslTypes";
 import {
   formatDslSourceReference,
   parseDslSourceReference,
+  readDslReferencePath,
   type DslSourceReference
 } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { isKnownNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
+import { isDslSymbolicOperatorChar } from "./dslTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 
 export type NameIndex = {
@@ -171,6 +173,39 @@ const sourceReference = (
   return null;
 };
 
+/** Legacy exact model IDs are a geometry input, not an authored namespace
+ * spelling. Never use this path for lexical or scalar reference lookup. */
+const bareOperatorId = (token: string): ElementId | null => {
+  const written = token.trim();
+  if (!written || /[@'"\s]/.test(written) || ![...written].some(isDslSymbolicOperatorChar)) return null;
+  const path = readDslReferencePath(written);
+  return path.kind === "valid" && path.end === written.length && !path.path.absolute &&
+    path.path.segments.length === 1 ? written : null;
+};
+
+const operatorIdAnchor = (value: string) => {
+  const text = value.trim();
+  const dot = text.indexOf(".");
+  if (dot < 0) {
+    const id = bareOperatorId(text);
+    return id ? { id, key: null } : null;
+  }
+  const id = bareOperatorId(text.slice(0, dot));
+  const key = text.slice(dot + 1);
+  return id && isKnownDerivedPointKey(key) ? { id, key } : null;
+};
+
+const exactGeometryId = (token: string, id: ElementId, index: NameIndex, line: number,
+  diagnostics: DslDiagnostic[], sourceSpan?: DslSpan
+): ElementId => {
+  if (!index.elementsById.has(id)) {
+    const start = token.length - token.trimStart().length;
+    diagnostics.push(undefinedGeometryReferenceDiagnostic(line, `参照先が見つかりません: ${id}`, id,
+      sourceSpan, { start, end: start + id.length }));
+  }
+  return id;
+};
+
 export const resolveId = (
   token: string,
   index: NameIndex,
@@ -185,6 +220,8 @@ export const resolveId = (
   if (parseScalarExpression(token, { start: 0, end: token.length }).ast?.kind === "collectionIndex") {
     return token.trim();
   }
+  const existing = bareOperatorId(token);
+  if (existing) return exactGeometryId(token, existing, index, line, diagnostics, sourceSpan);
   const reference = sourceReference(token, line, diagnostics, sourceSpan);
   if (!reference) return token.trim();
   const path = reference.path;
@@ -356,6 +393,11 @@ export const resolveAnchor = (
     // The geometry semantic pass owns the checked anonymous point value.
     if (expression?.kind === "pointOffset") return referenceAnchor(value.trim());
   }
+  const existing = operatorIdAnchor(value);
+  if (existing) {
+    const id = exactGeometryId(value, existing.id, index, line, diagnostics, sourceSpan);
+    return existing.key ? derivedAnchor(id, existing.key) : referenceAnchor(id);
+  }
   const reference = sourceReference(value, line, diagnostics, sourceSpan);
   if (!reference) return referenceAnchor(value.trim());
   const sourceResolution = index.sourceLexicalResolution && currentElement
@@ -422,6 +464,10 @@ export const resolveEndpoint = (
   currentElement?: CadElement,
   sourceSpan?: DslSpan
 ): LineEndpointReference => {
+  const existing = operatorIdAnchor(value);
+  if (existing && (existing.key === null || existing.key === "start" || existing.key === "end")) {
+    return { lineId: exactGeometryId(value, existing.id, index, line, diagnostics, sourceSpan), endpointKey: existing.key ?? "start" };
+  }
   const reference = sourceReference(value, line, diagnostics, sourceSpan);
   if (!reference) return { lineId: value.trim(), endpointKey: "start" };
   const lineName = formatDslSourceReference({

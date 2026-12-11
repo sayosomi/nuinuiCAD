@@ -76,6 +76,22 @@ describe("open document analysis registry", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  it("captures the validated document raw text and session with one passive read", () => {
+    const doc = documentFor("file:///work/capture.nui");
+    workspace.textDocuments = [doc.document];
+    const registry = registryForTest();
+    const session = registry.getOrSync(doc.document);
+    const read = vi.spyOn(doc.document, "getText");
+
+    expect(registry.peekWithSource(doc.document)).toEqual({ rawSource: source, session });
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockImplementationOnce(() => { throw new Error("closed during read"); });
+    expect(registry.peekWithSource(doc.document)).toBeUndefined();
+    read.mockReturnValueOnce(source.replaceAll("\n", "\r\n"));
+    expect(registry.peekWithSource(doc.document)).toBeUndefined();
+    expect(registry.peek(doc.document)).toBe(session);
+  });
+
   it("does not share aliases or lifetimes and cannot resurrect a closing document", () => {
     const original = documentFor("file:///work/caf%C3%A9.nui");
     const alias = documentFor("file:///work/cafe%CC%81.nui");

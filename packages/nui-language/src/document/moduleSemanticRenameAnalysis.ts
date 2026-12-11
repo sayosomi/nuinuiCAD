@@ -3,7 +3,7 @@ import type { CompiledDslDocument } from "../dsl/dslDocument";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "../dsl/dslSemanticOccurrenceIndex";
 import { parseGeometryArrayDeferredModuleExportId } from "../dsl/geometryArraySemanticAnalysis";
-import { isBareDslIdentifierChar } from "../dsl/dslTokens";
+import { isAuthoredDslIdentifierChar } from "../dsl/dslTokens";
 import {
   createModuleSemanticRangeIndex,
   moduleSemanticDeclarationRange,
@@ -52,7 +52,7 @@ export type RecordRenameAnalysis =
   | RecordRenameAnalysisRejected;
 
 const validIdentifier = (name: string) => {
-  if (!name || ![...name].every(isBareDslIdentifierChar) || !/^[^0-9\s]/.test(name)) return false;
+  if (!name || ![...name].every(isAuthoredDslIdentifierChar) || !/^[^0-9\s]/.test(name)) return false;
   return !new Set(["true", "false", "module", "export", "point", "line", "path", "curve", "arc"]).has(name);
 };
 

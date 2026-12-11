@@ -1,9 +1,13 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { emptyDocument, geometryPropertiesIn } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, emptyDocument, geometryPropertiesIn } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import {
   createRustStdioParityClient,
@@ -287,5 +291,298 @@ describe("Issue #1817 indexed geometry collection properties through production 
     expect(invalidMatchAngle.status).toBe("fatal");
     expect(invalidMatchAngle.diagnostics.filter((diagnostic) => diagnostic.severity === "error").map((diagnostic) => diagnostic.code))
       .toContain("module-unknown-geometry-property");
+  });
+});
+
+describe("Issue #2304 indexed point collection properties through production Rust", () => {
+  let client: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => { client = createRustStdioParityClient(repoRoot); }, 30_000);
+  afterAll(() => client?.dispose());
+
+  const points = [
+    "nui 1",
+    "point First = coordinate(x: 10, y: 20)",
+    "point Second = coordinate(x: 30, y: 40)",
+    "const Points: point[] = [First, Second]"
+  ];
+
+  const checkPointArguments = (
+    input: ReturnType<typeof buildRustEvaluationInput>,
+    options: ReturnType<typeof optionsFor>,
+    targetId: string
+  ) => {
+    const entries = input.scalarExpressionPayload!.numericBindings.filter((entry) => entry.elementId === targetId);
+    expect(entries.map((entry) => entry.parameterKey).sort()).toEqual(["x", "y"]);
+    const collectionIds = entries.map(({ typedExpression, parameterKey }) => {
+      const properties = geometryPropertiesIn(typedExpression!);
+      expect(properties).toHaveLength(1);
+      expect(properties[0]).toMatchObject({
+        elementId: null, property: parameterKey, geometryCollectionDeclaredMemberType: "point",
+        geometryCollectionPropertyArgument: {
+          expectedGeometryType: "point", target: { kind: "geometryCollectionIndex", geometryType: "point",
+            index: { kind: "numberLiteral", value: 1 } }
+        }
+      });
+      const selected = properties[0]!.geometryCollectionPropertyArgument!.target!;
+      if (selected.kind !== "geometryCollectionIndex") throw new Error("missing indexed point target");
+      expect(options.geometryCollectionNodesByValueId?.has(selected.collectionValueId)).toBe(true);
+      return selected.collectionValueId;
+    });
+    expect(new Set(collectionIds).size).toBe(1);
+  };
+
+  const verify = async (lines: string[], x: number, y: number, scalar?: Readonly<Record<string, number>>, expectPointArguments = false) => {
+    const fixture = fixtureFromSource(lines.join("\n"));
+    expect(fixture.compiled?.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    const target = fixture.elements.find((element) => element.name === "Target");
+    expect(target).toBeDefined();
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    if (expectPointArguments) checkPointArguments(input, options, target!.id);
+    const payloads = [
+      ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await client.evaluateInput(input)]
+    ] as const;
+    for (const [engine, payload] of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      expect.soft(result.errors, engine).toEqual([]);
+      expect.soft(result.computedGeometry.get(target!.id), engine).toMatchObject({ kind: "point", x, y });
+      for (const [name, value] of Object.entries(scalar ?? {})) {
+        expect.soft(scalarValueFor(fixture, payload, name), `${engine} ${name}`).toMatchObject({
+          status: "ok", value: { kind: "number", value }
+        });
+      }
+    }
+    // The consumer treats enabled IDs as a Set, not a traversal order.
+    const parityView = (payload: EvaluationPayload) => normalizeParityPayload({
+      ...payload, effectiveEnabledElementIds: [...(payload.effectiveEnabledElementIds ?? [])].sort()
+    });
+    expect(parityView(payloads[0][1])).toEqual(parityView(payloads[1][1]));
+  };
+
+  it.each([
+    ["dynamic zero", "i", 0, 13, 24],
+    ["dynamic one", "i", 1, 33, 44],
+    ["literal one", "1", 0, 33, 44]
+  ])("evaluates the selected point coordinates in a drawable (%s)", async (_label, index, i, x, y) => {
+    await verify([...points, `const i: number = ${i}`,
+      `point Target = coordinate(x: Points[${index}].x + 3, y: Points[${index}].y + 4)`
+    ], x, y);
+  });
+
+  it("evaluates both typed scalar properties and the dependent drawable", async () => {
+    await verify([...points, "const i: number = 1",
+      "const xx: number = Points[i].x",
+      "const yy: number = Points[i].y",
+      "point Target = coordinate(x: xx + 3, y: yy + 4)"
+    ], 33, 44, { xx: 30, yy: 40 });
+  });
+
+  it("carries the same canonical collection and typed index through both drawable axes", async () => {
+    const fixture = fixtureFromSource([...points, "const i: number = 1",
+      "point Target = coordinate(x: Points[i].x, y: Points[i].y)"
+    ].join("\n"));
+    const target = fixture.elements.find((element) => element.name === "Target")!;
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    const entries = input.scalarExpressionPayload!.numericBindings.filter((entry) => entry.elementId === target.id);
+    expect(entries.map((entry) => entry.parameterKey).sort()).toEqual(["x", "y"]);
+    const bindingId = typedBindingFor(fixture, "i").id;
+    const members = entries.map(({ typedExpression, parameterKey }) => {
+      const property = geometryPropertiesIn(typedExpression!)[0]!;
+      expect(property).toMatchObject({
+        elementId: null, property: parameterKey, geometryCollectionDeclaredMemberType: "point",
+        geometryCollectionPropertyArgument: {
+          expectedGeometryType: "point", target: { kind: "geometryCollectionIndex", geometryType: "point",
+            collectionLength: 2, index: { kind: "reference", bindingId } }
+        }
+      });
+      const selected = property.geometryCollectionPropertyArgument!.target!;
+      expect(selected.kind).toBe("geometryCollectionIndex");
+      if (selected.kind !== "geometryCollectionIndex") throw new Error("no selected collection");
+      expect(options.geometryCollectionNodesByValueId?.has(selected.collectionValueId)).toBe(true);
+      return selected.collectionValueId;
+    });
+    expect(new Set(members).size).toBe(1);
+    const endpoints = input.scalarExpressionPayload!.conditionalDependencyGraph!.edges
+      .filter((edge) => edge.from.id === target.id).map((edge) => edge.to);
+    expect(endpoints).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "binding", id: bindingId }),
+      ...fixture.elements.filter(({ name }) => name === "First" || name === "Second").map(({ id }) =>
+        expect.objectContaining({ kind: "geometry-stage", ownerId: id, stagePath: ["final"] })
+      )
+    ]));
+    const forged = structuredClone(input);
+    for (const entry of forged.scalarExpressionPayload!.numericBindings) {
+      const argument = geometryPropertiesIn(entry.typedExpression!)[0]?.geometryCollectionPropertyArgument?.target;
+      if (argument?.kind === "geometryCollectionIndex") Object.assign(argument, { collectionValueId: "unavailable" });
+    }
+    const result = await client.evaluateInput(forged);
+    expect(evaluationPayloadToResult(result).computedGeometry.has(target.id)).toBe(false);
+  });
+
+  it("preserves selected point identity across Module parameters, optional matches, and exports", async () => {
+    await verify([...points,
+      "module Read(input: point[], i: number, maybe: point[]?) {",
+      "  const local: point[] = input",
+      "  export const values: point[] = local",
+      "  export const x: number = local[i].x",
+      "  export const y: number = match maybe { none => 7 some selected => selected[i].y }",
+      "}",
+      "instance One = Read(input: Points, i: 0, maybe: Points)",
+      "instance Two = Read(input: [Second, First], i: 0, maybe: none)",
+      "const xx: number = One::x",
+      "const yy: number = One::y",
+      "const swapped: number = Two::x",
+      "const absent: number = Two::y",
+      "const qualified: number = One::values[1].y",
+      "point Target = coordinate(x: xx + 3 + swapped - 30, y: yy + 4 + qualified - 40 + absent - 7)"
+    ], 13, 24, { xx: 10, yy: 20, swapped: 30, absent: 7, qualified: 40 });
+  });
+
+  it("uses the published point collection directly in both drawable axes", async () => {
+    await verify([...points,
+      "module Read(input: point[]) {",
+      "  export const values: point[] = input",
+      "}",
+      "instance One = Read(input: Points)",
+      "point Target = coordinate(x: One::values[1].x + 3, y: One::values[1].y + 4)"
+    ], 33, 44, undefined, true);
+  });
+
+  it("reads x and y from inline coordinate members rather than drawable IDs", async () => {
+    await verify(["nui 1",
+      "const Inline: point[] = [(10, 20), (30, 40)]",
+      "const i: number = 1",
+      "const xx: number = Inline[i].x",
+      "const yy: number = Inline[i].y",
+      "point Target = coordinate(x: xx + 3, y: yy + 4)"
+    ], 33, 44, { xx: 30, yy: 40 });
+  });
+
+  it("evaluates the indexed point exported by an imported Module", async () => {
+    const source = [...points.slice(0, 1), 'import "./library.nui" as lib', ...points.slice(1),
+      "instance One = lib::Read(input: Points)",
+      "const xx: number = One::values[1].x",
+      "const yy: number = One::values[1].y",
+      "point Target = coordinate(x: xx + 3, y: yy + 4)",
+      "point Direct = coordinate(x: One::values[1].x + 3, y: One::values[1].y + 4)"
+    ].join("\n");
+    const library = [
+      "nui 1",
+      "export module Read(input: point[]) {",
+      "  export const values: point[] = input",
+      "}"
+    ].join("\n");
+    const rootId = documentIdFromHost("/issue2304/root.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision: 1 },
+      loader: {
+        async loadSavedDependency() {
+          return { status: "loaded", snapshot: {
+            kind: "dependency-saved", documentId: documentIdFromHost("/issue2304/library.nui"),
+            normalizedSource: library, savedSourceFingerprint: savedSourceFingerprintFromHost("issue2304-library")
+          } };
+        }
+      },
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    expect(graph.valid).toBe(true);
+    const artifact = graph.nodes.get(rootId)!.artifact;
+    const compiled = compileDslDocument(source, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    });
+    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    const elements = compiled.document!.elements;
+    const target = elements.find((element) => element.name === "Target")!;
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
+    const payload = buildRustEvaluationInput(elements, options);
+    const direct = elements.find((element) => element.name === "Direct")!;
+    checkPointArguments(payload, options, direct.id);
+    for (const [engine, result] of [
+      ["TypeScript", evaluateElementsReferencePayload(elements, options)],
+      ["Rust", await client.evaluateInput(payload)]
+    ] as const) {
+      const evaluated = evaluationPayloadToResult(result);
+      expect(evaluated.errors, engine).toEqual([]);
+      for (const point of [target, direct]) {
+        expect(evaluated.computedGeometry.get(point.id), engine).toMatchObject({ kind: "point", x: 33, y: 44 });
+      }
+    }
+  });
+
+  it("evaluates typed indexed expressions, literal typed properties, and a lazy branch", async () => {
+    await verify([...points, "const i: number = 0", "const bad: number = -1",
+      "const reordered: point[] = [Second, First, Second]",
+      "const xx: number = reordered[i + 1].x",
+      "const yy: number = reordered[2].y",
+      "const choose: boolean = true",
+      "const lazy: number = if (choose) { Points[0].x } else { Points[bad].x }",
+      "const count: number = reordered.length",
+      "point Target = coordinate(x: xx + 3, y: yy + 4)"
+    ], 13, 44, { xx: 10, yy: 40, lazy: 10, count: 3 });
+  });
+
+  it.each([
+    ["-1", "evaluation-collection-index-invalid"],
+    ["1 / 2", "evaluation-collection-index-invalid"],
+    ["1 + 1", "evaluation-collection-index-invalid"],
+    [`1${"0".repeat(308)} * 2`, "evaluation-non-finite-result"]
+  ])("refuses an invalid evaluated point index (%s) without drawing Target", async (index, issueCode) => {
+    const fixture = fixtureFromSource([...points, `const i: number = ${index}`,
+      "const xx: number = Points[i].x",
+      "point Target = coordinate(x: xx, y: 0)"
+    ].join("\n"));
+    const target = fixture.elements.find((element) => element.name === "Target")!;
+    const options = optionsFor(fixture);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    for (const [engine, payload] of [
+      ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
+      ["Rust", await client.evaluateInput(input)]
+    ] as const) {
+      expect(scalarValueFor(fixture, payload, "xx"), engine).toMatchObject({
+        status: "error", issueCode
+      });
+      expect(evaluationPayloadToResult(payload).computedGeometry.has(target.id), engine).toBe(false);
+    }
+  });
+
+  it("rejects a point property on an unresolved optional or nonexistent qualified member", () => {
+    for (const lines of [
+      [...points, "const maybe: point[]? = Points", "const xx: number = maybe[0].x"],
+      [...points, "module Read() { export const x: number = 1 }", "instance One = Read()",
+        "const xx: number = One::missing[0].x"]
+    ]) {
+      const result = compileSource(lines.join("\n"));
+      expect(result.status).toBe("fatal");
+      expect(result.diagnostics.some((diagnostic) => diagnostic.severity === "error")).toBe(true);
+    }
+  });
+
+  it.each(["length", "secret"])("rejects unsupported indexed point property %s", (property) => {
+    const result = compileSource([...points, `const xx: number = Points[1].${property}`].join("\n"));
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics.some((diagnostic) => diagnostic.severity === "error")).toBe(true);
+  });
+
+  it.each([[0, 13, 24], [1, 33, 44]])("keeps indexed geometry offsets working (%s)", async (i, x, y) => {
+    await verify([...points, `const i: number = ${i}`, "point Target = offset(from: Points[i], dx: 3, dy: 4)"], x, y);
+  });
+
+  it("keeps aliased selected point properties working", async () => {
+    await verify([...points, "const i: number = 1", "const Alias: point = Points[i]",
+      "point Target = coordinate(x: Alias.x + 3, y: Alias.y + 4)"
+    ], 33, 44);
+  });
+
+  it("keeps generated occurrence properties distinct from point collection properties", async () => {
+    await verify(["nui 1",
+      "for k in range(min: 0, max: 1, step: 1) {",
+      "  point Mark = coordinate(x: 10 + k * 20, y: 20 + k * 20)",
+      "}",
+      "const i: number = 1",
+      "point Target = coordinate(x: Mark[i].x + 3, y: Mark[i].y + 4)"
+    ], 33, 44);
   });
 });

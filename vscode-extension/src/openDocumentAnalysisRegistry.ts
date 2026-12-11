@@ -45,12 +45,13 @@ export const createOpenDocumentAnalysisRegistry = () => {
   const matchesSnapshot = (document: vscode.TextDocument, snapshot: Snapshot) =>
     isOpen(document) && document.uri.toString() === snapshot.uri && document.version === snapshot.version;
 
-  const peek = (document: vscode.TextDocument): NuiLanguageAnalysisSession | undefined => {
+  const peekWithSource = (document: vscode.TextDocument) => {
     const entry = entries.get(document);
     if (entry?.state.kind !== "current" || !matchesSnapshot(document, entry.snapshot)) return undefined;
     try {
-      return document.getText() === entry.snapshot.rawSource && matchesSnapshot(document, entry.snapshot)
-        ? entry.state.session
+      const rawSource = document.getText();
+      return rawSource === entry.snapshot.rawSource && matchesSnapshot(document, entry.snapshot)
+        ? { rawSource, session: entry.state.session }
         : undefined;
     } catch {
       return undefined;
@@ -113,7 +114,8 @@ export const createOpenDocumentAnalysisRegistry = () => {
     start,
     isOpen,
     getOrSync,
-    peek,
+    peek: (document: vscode.TextDocument) => peekWithSource(document)?.session,
+    peekWithSource,
     clearRuntimeDiagnostics(document: vscode.TextDocument) {
       if (isOpen(document)) clearEntry(entries.get(document));
     },

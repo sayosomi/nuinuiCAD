@@ -1225,8 +1225,10 @@ const selectedRootIndexForStatement = (
 const lexicalTieBreak = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
-export const planExtractModule = (input: ExtractModulePlanInput): ExtractModulePlanResult => {
-  const { source: snapshot, compiled, statementIds, moduleName, instanceName } = input;
+const admitExtractModuleTargets = (
+  { source: snapshot, compiled, statementIds }: Pick<ExtractModulePlanInput, "source" | "compiled" | "statementIds">,
+  names?: Pick<ExtractModulePlanInput, "moduleName" | "instanceName">
+) => {
   const statementMap = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const source = snapshot.normalizedSource;
@@ -1246,11 +1248,14 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   if (statementIds.length === 0 || new Set(statementIds).size !== statementIds.length) {
     return reject("invalid-target", "Extract Module には1件以上の重複しない authored statement が必要です。");
   }
-  if (!moduleName || !instanceName || moduleName.includes("\n") || instanceName.includes("\n")) {
-    return reject("invalid-name", "生成する Module 名と instance 名には空でない有効な名前が必要です。");
-  }
-  if (moduleName === instanceName) {
-    return reject("invalid-name", "Module 名と instance 名は別の名前にしてください。");
+  if (names) {
+    const { moduleName, instanceName } = names;
+    if (!moduleName || !instanceName || moduleName.includes("\n") || instanceName.includes("\n")) {
+      return reject("invalid-name", "生成する Module 名と instance 名には空でない有効な名前が必要です。");
+    }
+    if (moduleName === instanceName) {
+      return reject("invalid-name", "Module 名と instance 名は別の名前にしてください。");
+    }
   }
 
   const selected = statementIds.map((statementId) => {
@@ -1347,6 +1352,19 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       }
     );
   }
+
+  return { status: "eligible" as const, statementMap, namespace, source, ordered, first, firstScope, firstModuleOwnerIndex, containingModuleDefinition, selectedIndexSet };
+};
+
+export const canExtractModuleSourceTargets = (
+  input: Pick<ExtractModulePlanInput, "source" | "compiled" | "statementIds">
+): boolean => admitExtractModuleTargets(input).status === "eligible";
+
+export const planExtractModule = (input: ExtractModulePlanInput): ExtractModulePlanResult => {
+  const { source: snapshot, compiled, moduleName, instanceName } = input;
+  const admission = admitExtractModuleTargets(input, { moduleName, instanceName });
+  if (admission.status === "rejected") return admission;
+  const { statementMap, namespace, source, ordered, first, firstScope, firstModuleOwnerIndex, containingModuleDefinition, selectedIndexSet } = admission;
 
   for (const generatedName of [moduleName, instanceName]) {
     if ((namespace.declarationsByScopeAndName.get(firstScope)?.get(generatedName) ?? []).length > 0) {

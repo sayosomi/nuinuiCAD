@@ -272,6 +272,9 @@ const selected: number = marks[index + 1]
 
 ## Function calls and interpolation
 
+Operators separate identifiers even without whitespace. In a label,
+`${n+3}` and `${n + 3}` both add 3 to `n`.
+
 Builtin calls use a bare function name followed by typed expressions in
 parentheses. Calls may be nested. Existing builtins are positional except for
 the named-only `spreadAngle`; see [Builtins](builtins.md) for signatures and

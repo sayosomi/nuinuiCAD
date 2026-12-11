@@ -3,14 +3,6 @@ import { createElement, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSourceEditSession } from "../editor/sourceEditSession";
 import { dispatchCommand } from "../commands/commands";
-import { creationRecipeForType } from "../commands/creationRecipes";
-import { startSession } from "../commands/commandLineSession";
-import {
-  startCommandLineCreationForRecipe,
-  startCommandLinePickForCurrentStep,
-  submitCommandLineInput
-} from "../commands/commandLineSessionCommands";
-import { COMMAND_LINE_PICK_TARGET_ID } from "../commands/commandLinePickRouting";
 import type { SourceEditSession } from "../editor/sourceEditSession";
 import { canvasSelectionSnapshot, previewCanvasSelection, cancelCanvasSelectionSession,
   finalizeCanvasSelectionSession } from "../commands/selectionCommands";
@@ -25,7 +17,6 @@ import {
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import { LEGACY_CANVAS_THEME } from "./canvasTheme";
 import { sampleElements } from "../test/fixtures/sampleData";
-import { dslTextForElements } from "@nuinuicad/nui-language";
 import { initialCadDocumentState } from "../state/cadDocumentStore";
 import { DEFAULT_CANVAS_VIEWPORT, useCadDocumentStore, useCadStore } from "../state/useCadStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
@@ -167,21 +158,11 @@ const resetStore = () => {
     activePickModeSession: null,
     activeMeasurementInsertTarget: null,
     activePickCursor: null,
-    commandLineSession: null,
-    elementSearchQuery: "",
-    elementSearchCursorId: null,
-    elementSearchPickableOnly: false,
     showCanvasPointNames: true,
     showCanvasGeometryNames: false,
     showCanvasPoints: true,
     showCanvasDirectionArrows: false,
     canvasSelectionEligibleElementIds: null,
-    showShortcutHelp: false,
-    showShortcutSettings: false,
-    shortcutSettings: { version: 1, overrides: [] },
-    shortcutSettingsLoading: false,
-    shortcutSettingsError: null,
-    showCommandPalette: false,
     canvasViewport: DEFAULT_CANVAS_VIEWPORT,
     past: [],
     future: [],
@@ -425,7 +406,6 @@ const createFakeCanvasHostAdapter = (
     activeNumericReferencePickTarget: null,
     activeLinePickTarget: null,
     activePickModeSession: defaultPickModeSession,
-    commandLineSession: null,
     flushSourceEditorOnCanvasPointerDown: vi.fn<CanvasHostAdapter["flushSourceEditorOnCanvasPointerDown"]>(() => "clean"),
     setCommandErrorMessage: vi.fn(),
     focusSourceEditor: vi.fn(),
@@ -2274,39 +2254,6 @@ describe("DrawingCanvas rendering", () => {
   });
 });
 
-describe("DrawingCanvas command-line ghost isolation", () => {
-  it("renders a ghost without allowing it to become a normal selection or drag target", () => {
-    const document = useCadDocumentStore.getState();
-    const selectedBefore = useCadUiStore.getState().selectedElementId;
-    useCadDocumentStore.getState().previewDocumentChange({
-      elements: [
-        ...document.elements,
-        {
-          id: "command-line-ghost",
-          name: "",
-          type: "freePoint",
-          activity: "visible",
-          x: 100,
-          y: 0
-        }
-      ],
-      evaluationLimitIndex: (document.evaluationLimitIndex ?? document.elements.length) + 1
-    });
-    useCadUiStore.getState().setCommandLineSession(startSession(creationRecipeForType("freePoint")!, {
-      insertionIndex: document.elements.length,
-      revision: document.sourceRevision,
-      elements: document.elements
-    }));
-
-    const { viewport } = renderDrawingCanvas();
-    fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 350, clientY: 200, pointerId: 9 });
-    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 350, clientY: 200, pointerId: 9 });
-
-    expect(useCadUiStore.getState().selectedElementId).toBe(selectedBefore);
-    expect(useCadDocumentStore.getState().elements).toBe(document.elements);
-  });
-});
-
 describe("hitTestCanvasGeometry", () => {
   const start = point("point-a", 0, 0);
   const end = point("point-b", 100, 0);
@@ -3950,6 +3897,61 @@ describe("DrawingCanvas point dragging", () => {
     expect(view.container.querySelectorAll(".overlay-draggable-point")).toHaveLength(1);
   });
 
+  it.each(["finish", "cancel"] as const)("#2212 preserves ordinary point-list Pick order and transaction boundaries (%s)", (outcome) => {
+    const source = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)",
+      "point B = coordinate(x: 10, y: 0)",
+      "point C = coordinate(x: 0, y: 10)",
+      "line Target = polyline(",
+      "  points: [A, C],",
+      "  closed: false,",
+      ")",
+      "line Control = segment(start: B, end: C)"
+    ].join("\n");
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const before = useCadDocumentStore.getState();
+    const id = (name: string) => before.elements.find(element => element.name === name)!.id;
+    const draftPoints = () => useCadUiStore.getState().activePickModeSession?.draft.map(entry =>
+      entry.kind === "point" && entry.anchor.mode === "reference" ? entry.anchor.pointId : null
+    );
+    dispatchCommand("startPointPick", { elementId: id("Target"), parameterKey: "points" });
+    expect(draftPoints()).toEqual([id("A"), id("C")]);
+    const pick = (name: string) => dispatchCommand("applyPickedPoint", { pickedPointId: id(name) });
+    pick("A");
+    pick("C");
+    expect(draftPoints()).toEqual([]);
+    pick("A");
+    pick("B");
+    pick("A");
+    expect(draftPoints()).toEqual([id("B")]);
+    pick("A");
+    expect(draftPoints()).toEqual([id("B"), id("A")]);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    expect(useCadDocumentStore.getState().past).toEqual(before.past);
+
+    const focusSourceEditor = vi.fn();
+    dispatchCommand(outcome === "finish" ? "finishPointPick" : "cancelPointPick", { focusSourceEditor });
+    const after = useCadDocumentStore.getState();
+    if (outcome === "finish") {
+      expect(after.sourceText).toBe(source.replace("points: [A, C]", "points: [B, A]"));
+      expect(after.past).toHaveLength(before.past.length + 1);
+      expect(after.elements.find(element => element.name === "Target")).toMatchObject({
+        type: "polyline", points: [{ mode: "reference", pointId: id("B") }, { mode: "reference", pointId: id("A") }]
+      });
+    } else {
+      expect(after.sourceText).toBe(source);
+      expect(after.past).toEqual(before.past);
+      expect(focusSourceEditor).toHaveBeenCalledOnce();
+    }
+    const ui = useCadUiStore.getState();
+    expect(ui.activePointPickTarget).toBeNull();
+    expect(ui.activePickModeSession).toBeNull();
+    expect(ui.activePickCursor).toBeNull();
+  });
+
   it("adds a base line while line picking is active", async () => {
     useCadStore.setState({
       elements: [
@@ -4045,45 +4047,6 @@ describe("DrawingCanvas point dragging", () => {
       type: "offsetLine",
       baseLineIds: [lineAbId]
     });
-  });
-
-  it("routes a command-line Offset Line Canvas click into the shared virtual line-list draft", () => {
-    useCadDocumentStore.setState(initialCadDocumentState());
-    useCadDocumentStore.getState().replaceTextDocument(dslTextForElements(sampleElements), {
-      currentFilePath: null,
-      dirtySinceSave: false
-    });
-    useCadUiStore.setState(initialCadUiState());
-    const recipe = creationRecipeForType("offsetLine");
-    if (!recipe) throw new Error("Missing Offset Line creation recipe");
-
-    expect(startCommandLineCreationForRecipe(recipe)).toBe(true);
-    expect(submitCommandLineInput("")).toBe(true);
-    expect(startCommandLinePickForCurrentStep()).toBe(true);
-    expect(useCadUiStore.getState().activeLinePickTarget).toMatchObject({
-      elementId: COMMAND_LINE_PICK_TARGET_ID,
-      parameterKey: "baseLineIds",
-      selectionCardinality: "ordered-multiple"
-    });
-
-    const { viewport } = renderDrawingCanvas();
-    fireEvent.pointerDown(viewport, {
-      button: 0,
-      buttons: 1,
-      clientX: 350,
-      clientY: 250,
-      pointerId: 1
-    });
-
-    expect(useCadUiStore.getState().activeLinePickTarget).toMatchObject({
-      elementId: COMMAND_LINE_PICK_TARGET_ID,
-      parameterKey: "baseLineIds",
-      selectionCardinality: "ordered-multiple"
-    });
-    const lineAbId = useCadDocumentStore.getState().elements.find(element => element.name === "直線AB")?.id;
-    expect(lineAbId).toBeDefined();
-    expect(useCadUiStore.getState().activePickModeSession?.draft.map((entry) => entry.kind === "line" ? entry.lineId : null)).toEqual([lineAbId]);
-    expect(useCadUiStore.getState().commandLineSession?.args).not.toHaveProperty("baseLineIds");
   });
 
   it("shows a candidate menu when multiple line pick targets overlap", () => {

@@ -5,17 +5,21 @@ import {
   type NativeReleaseScenario,
   type NativeReleaseTrial
 } from "./nativeCanvasReleaseResult";
-import type { NativeReleaseTiming } from "./nativeCanvasReleaseTrace";
+import type { NativeReleaseDiagnosticSnapshot, NativeReleaseTiming } from "./nativeCanvasReleaseTrace";
 
 export type NativeReleaseTrialDriver = {
   /** Select target and perform pointer-down/move before the release observer is armed. */
-  prepare: (scenario: NativeReleaseScenario) => Promise<void>;
+  prepare: (scenario: NativeReleaseScenario, phase: "warmup" | "measured", trial: number) => Promise<void>;
   /** Arm the observer immediately before pointerup; resolve only after the exact formal frame. */
   release: () => Promise<{ status: "complete"; timing: NativeReleaseTiming } | { status: "failed" | "timeout"; reason: string }>;
   /** Restore original text through the Host and wait for authoritative Source, Rust and draw. */
   reset: () => Promise<void>;
   /** Disarm observers and abandon the pointer without posting a second release. */
   dispose: () => void;
+  /** Snapshot only the active/last trial's opt-in diagnostic observations. */
+  diagnosticSnapshot?: () => NativeReleaseDiagnosticSnapshot | null;
+  /** Record the runner's terminal timeout/failure before the snapshot is copied. */
+  recordTerminalFailure?: (reason: string) => void;
 };
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -34,11 +38,21 @@ export const runNativeReleaseTrials = async (
       for (const phase of ["warmup", "measured"] as const) {
         for (let trial = 1; trial <= counts[phase]; trial++) {
           try {
-            await driver.prepare(scenario);
+            await driver.prepare(scenario, phase, trial);
             const result = await driver.release();
-            trials.push({ scenario, phase, trial, ...result });
+            if (result.status === "complete") {
+              trials.push({ scenario, phase, trial, ...result });
+            } else {
+              driver.recordTerminalFailure?.(result.reason);
+              const diagnostics = driver.diagnosticSnapshot?.() ?? undefined;
+              trials.push({ scenario, phase, trial, ...result, ...(diagnostics ? { diagnostics } : {}) });
+            }
           } catch (error) {
-            trials.push({ scenario, phase, trial, status: "failed", reason: errorMessage(error) });
+            const reason = errorMessage(error);
+            driver.recordTerminalFailure?.(reason);
+            const diagnostics = driver.diagnosticSnapshot?.() ?? undefined;
+            trials.push({ scenario, phase, trial, status: "failed", reason,
+              ...(diagnostics ? { diagnostics } : {}) });
           }
           const result = trials.at(-1)!;
           // Do not guess whether a timed out or rejected commit still has work

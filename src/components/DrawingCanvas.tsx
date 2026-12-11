@@ -1,4 +1,5 @@
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
+import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
 import type {
   FocusEvent as ReactFocusEvent,
   PointerEvent as ReactPointerEvent,
@@ -10,7 +11,6 @@ import type {
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { prepareBezierDragLabels, renderBezierDragLabels, type BezierDragLabelPlan } from "../geometry/bezierDragLabelPreview";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
-import { creationPlacementForTarget } from "../model/elementCreationPlacement";
 import type { CanvasRectangleSelectionUpdateMode } from "../commands/canvasRectangleSelectionCommands";
 import { numericReferencePropertiesForGeometry } from "../geometry/numericReferenceProperties";
 import { numericGeometryStaticTargetForElementInDocument } from "../geometry/numericGeometryProperties";
@@ -134,6 +134,8 @@ type DrawingCanvasProps = {
   /** Lightweight signal for a successful, current, non-projected Canvas frame. */
   onCanvasFrameDrawn?: () => void;
   onProjectedReleaseDraw?: () => void;
+  /** Active only in the isolated native release capture. */
+  onNativeReleasePointerObservation?: (observation: NativeReleaseCanvasPointerObservation) => void;
   canvasFocusRef: RefObject<HTMLDivElement | null>;
   hostAdapter: CanvasHostAdapter;
   nativePointerBoundaryFallback?: boolean;
@@ -513,6 +515,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   onProductionDrawCompleted,
   onCanvasFrameDrawn,
   onProjectedReleaseDraw,
+  onNativeReleasePointerObservation,
   canvasFocusRef,
   hostAdapter,
   nativePointerBoundaryFallback = false,
@@ -592,7 +595,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const {
     elements,
     canonicalElements: documentElements,
-    evaluationLimitIndex,
     compiledDocumentRevision,
     canvasTheme,
     moduleSemanticContext,
@@ -606,8 +608,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     showCanvasDirectionArrows = false,
     activePointPickTarget,
     activeNumericReferencePickTarget,
-    activeLinePickTarget,
-    commandLineSession
+    activeLinePickTarget
   } = hostAdapter;
   const canvasGridSettings = normalizeCanvasGridSettings(
     hostAdapter.canvasGridSettings ?? DEFAULT_CANVAS_GRID_SETTINGS
@@ -643,33 +644,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       .filter((element) => !documentElementIds.has(element.id) && !hostAdapter.runtimeElementIds?.has(element.id))
       .map((element) => element.id));
   }, [documentElements, elements, hostAdapter.runtimeElementIds]);
-  const hasCommandLineGhost = Boolean(commandLineSession && previewElementIds.size > 0);
-  const commandLinePlacement = useMemo(
-    () => commandLineSession
-      ? creationPlacementForTarget(
-          documentElements,
-          commandLineSession.insertionTarget,
-          evaluationLimitIndex
-        )
-      : null,
-    [commandLineSession, documentElements, evaluationLimitIndex]
-  );
-  const commandLinePickParentGroupId = commandLinePlacement?.parentGroupId;
   const sharedPickCandidates = useMemo(() => hostAdapter.pickModeCandidates ?? pickCandidates(documentElements, evaluation, {
     activePointPickTarget,
     activeNumericReferencePickTarget: null,
     activeLinePickTarget,
     pickModeDraft: pickModeSession?.draft,
-    commandLineSession,
-    commandLinePickParentGroupId,
-    referenceElements: commandLinePlacement?.referenceElements,
     moduleSemanticContext
   }), [
     activeLinePickTarget,
     activePointPickTarget,
-    commandLinePickParentGroupId,
-    commandLinePlacement?.referenceElements,
-    commandLineSession,
     documentElements,
     evaluation,
     hostAdapter.pickModeCandidates,
@@ -681,15 +664,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     activeNumericReferencePickTarget,
     activeLinePickTarget: null,
     pickModeDraft: pickModeSession?.draft,
-    commandLineSession,
-    commandLinePickParentGroupId,
-    referenceElements: commandLinePlacement?.referenceElements,
     moduleSemanticContext
   }), [
     activeNumericReferencePickTarget,
-    commandLinePickParentGroupId,
-    commandLinePlacement?.referenceElements,
-    commandLineSession,
     documentElements,
     evaluation,
     moduleSemanticContext,
@@ -1758,6 +1735,45 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     return true;
   };
 
+  const observeNativeReleasePointer = useCallback((observation: NativeReleaseCanvasPointerObservation): void => {
+    if (!onNativeReleasePointerObservation) return;
+    try { onNativeReleasePointerObservation(observation); } catch { /* Diagnostics cannot affect Canvas input. */ }
+  }, [onNativeReleasePointerObservation]);
+
+  const observeResolvedPointerDrag = useCallback((pointerId: number): void => {
+    if (!onNativeReleasePointerObservation) return;
+    const point = pointDragRef.current;
+    if (point?.pointerId === pointerId) {
+      observeNativeReleasePointer({ stage: "admitted", eventType: "pointerdown", pointerId,
+        dragKind: "point", targetElementId: point.elementId });
+      return;
+    }
+    const bezier = bezierHandleDragRef.current;
+    if (bezier?.pointerId === pointerId) {
+      observeNativeReleasePointer({ stage: "admitted", eventType: "pointerdown", pointerId,
+        dragKind: "bezier-handle", targetElementId: bezier.elementId });
+      return;
+    }
+    if (panDragRef.current?.pointerId === pointerId) {
+      observeNativeReleasePointer({ stage: "admitted", eventType: "pointerdown", pointerId, dragKind: "canvas-pan" });
+      return;
+    }
+    if (coordinatePointCreationGestureRef.current?.pointerId === pointerId) {
+      observeNativeReleasePointer({ stage: "admitted", eventType: "pointerdown", pointerId, dragKind: "coordinate-point-creation" });
+      return;
+    }
+    if (rectangleSelectionRef.current?.pointerId === pointerId) {
+      observeNativeReleasePointer({ stage: "admitted", eventType: "pointerdown", pointerId, dragKind: "rectangle-selection" });
+      return;
+    }
+    if (generatedGesture.current?.intent.pointerId === pointerId) {
+      observeNativeReleasePointer({ stage: "admitted", eventType: "pointerdown", pointerId, dragKind: "generated-selection" });
+      return;
+    }
+    observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId,
+      condition: "intent-resolved-without-drag-admission" });
+  }, [observeNativeReleasePointer, onNativeReleasePointerObservation]);
+
   const setOverlapSession = useCallback((session: CanvasOverlapSessionState | null) => {
     overlapCandidateSessionRef.current = session;
     setOverlapCandidateSession(session);
@@ -1894,7 +1910,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     viewportSize
   ]);
 
-  const canvasReferenceCopyReady = !canvasModalMode && !commandLineSession &&
+  const canvasReferenceCopyReady = !canvasModalMode &&
     !isPanning && !isPointDragging && !isBezierHandleDragging && !rectangleSelectionSession &&
     !overlapCandidateSession && pendingPointerState.kind !== "waiting";
   const publishCanvasReferenceCopyReady = hostAdapter.publishCanvasReferenceCopyReady;
@@ -1910,7 +1926,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     rectangleSelectionSession ||
     pendingPointerState.kind === "waiting" ||
     Boolean(canvasModalMode) ||
-    hasCommandLineGhost ||
     overlapCandidateSession ||
     !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)
   );
@@ -1996,12 +2011,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   ]);
 
   useEffect(() => {
-    if (overlapCandidateSession && (canvasModalMode || commandLineSession)) {
+    if (overlapCandidateSession && canvasModalMode) {
       cancelOverlapSession();
     }
   }, [
     canvasModalMode,
-    commandLineSession,
     cancelOverlapSession,
     overlapCandidateSession
   ]);
@@ -2118,10 +2132,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       commitRectangleSelectionAt(nextSession.start, nextSession.current, nextSession.updateMode);
     } else if (event.type === "pointerup" && event.button === 0 && nextSession.canClearOnClick &&
                !event.shiftKey && !event.metaKey && !event.ctrlKey &&
-               !canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost && !selectStaleReference) {
+               !canvasModalMode && !isCoordinatePointCreationActive && !selectStaleReference) {
       hostAdapter.clearCanvasSelection();
     }
-  }, [canvasModalMode, captureLedger, commitRectangleSelectionAt, hasCommandLineGhost, hostAdapter, isCoordinatePointCreationActive, selectStaleReference]);
+  }, [canvasModalMode, captureLedger, commitRectangleSelectionAt, hostAdapter, isCoordinatePointCreationActive, selectStaleReference]);
 
   // Normal Canvas selection reserves a Source Editor focus handoff for once the
   // gesture settles. Reference picking, blank clicks, && panning never call this,
@@ -2211,7 +2225,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (deferredBlank?.blankOnlyAfterCaptureLoss) {
       // After capture loss never replay an ordinary pending action. Only
       // an unmodified short release that is still truly blank may clear.
-      if (!deferredBlank.preserveSelectionOnClick && !canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost &&
+      if (!deferredBlank.preserveSelectionOnClick && !canvasModalMode && !isCoordinatePointCreationActive &&
           !isLinePickActive && !isPointPickActive && !isNumericReferencePickActive &&
           !selectStaleReference && !overlapCandidateSessionRef.current && !panDragRef.current &&
           !hitTestBezierHandle(screen, selectedBezierHandles, BEZIER_HANDLE_HIT_RADIUS_PX) &&
@@ -2283,11 +2297,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return;
     }
 
-    if (hasCommandLineGhost) {
-      focusCanvas();
-      return;
-    }
-
     // Pick-owned pointer semantics above are the only left-click path that
     // may run while an explicit Pick session is active. Keep ordinary
     // selection, rectangle selection, overlap activation, and drag setup out
@@ -2315,6 +2324,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           ? deferredPointerReleaseShiftRef.current.shiftKey
           : intent.modifiers.shiftKey;
         if (movement >= DEFERRED_BEZIER_HANDLE_DRAG_THRESHOLD_PX) {
+          if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "release-mutation-attempted", eventType: "pointerup",
+            pointerId: intent.pointerId, dragKind: "bezier-handle", targetElementId: handle.curveId,
+            clientX: intent.latest.clientX, clientY: intent.latest.clientY, movementPx: movement });
           hostAdapter.moveBezierHandleByDelta({
             elementId: handle.curveId,
             bezierHandleRole: handle.role,
@@ -2435,6 +2447,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           snapEnabled: canvasGridSettings.snapEnabled,
           spacingMm: canvasGridSettings.spacingMm
         });
+        if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "release-mutation-attempted", eventType: "pointerup",
+          pointerId: intent.pointerId, dragKind: "point", targetElementId: elementId,
+          clientX: intent.latest.clientX, clientY: intent.latest.clientY, movementPx: movement });
         hostAdapter.movePointElementByDelta({
           elementId,
           dx: worldDelta.dx,
@@ -2493,7 +2508,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     isPointPickActive,
     canvasModalMode,
     isCoordinatePointCreationActive,
-    hasCommandLineGhost,
     linePickCandidatesAt,
     numericReferenceCandidatesAt,
     hitCandidatesAt,
@@ -2513,7 +2527,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     previewOverlapSelection,
     viewportSize.height,
     viewportSize.width,
-    rememberReferenceCopyClick
+    rememberReferenceCopyClick,
+    observeNativeReleasePointer,
+    onNativeReleasePointerObservation
   ]);
 
   const staleTargetHintAt = (event: ReactPointerEvent<HTMLDivElement>): ElementId | null => {
@@ -2590,6 +2606,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       resolvePrimaryPointerIntent(
         resolved, viewport, false, deferredBlank?.pointerId === resolved.pointerId ? deferredBlank : undefined
       );
+      if (onNativeReleasePointerObservation) observeResolvedPointerDrag(resolved.pointerId);
       if (deferredPointerReleaseShiftRef.current?.pointerId === resolved.pointerId) {
         deferredPointerReleaseShiftRef.current = null;
       }
@@ -2602,6 +2619,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     hostAdapter,
     pendingPointerState,
     resolvePrimaryPointerIntent,
+    observeResolvedPointerDrag,
+    onNativeReleasePointerObservation,
     terminalPendingPointer
   ]);
 
@@ -2755,6 +2774,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         baseElements: drag.baseElements,
         baseEvaluation: drag.baseEvaluation
       };
+      if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "release-mutation-attempted", eventType: "pointerup",
+        pointerId: drag.pointerId, dragKind: "point", targetElementId: drag.elementId,
+        clientX: event.clientX, clientY: event.clientY, movementPx: movement });
       const receipt = canvasDragReleaseReceipt(hostAdapter.movePointElementByDelta(action));
       if (renderDragProjection && receipt) setReleasedDrag({
         action: { ...action, baseEvaluation: drag.visualBaseEvaluation }, receipt
@@ -2776,6 +2798,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
     bezierHandleDragRef.current = null;
     captureLedger.release(event.pointerId);
+    if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "release-mutation-attempted", eventType: "pointerup",
+      pointerId: drag.pointerId, dragKind: "bezier-handle", targetElementId: drag.elementId,
+      clientX: event.clientX, clientY: event.clientY,
+      movementPx: Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) });
     moveBezierHandleDragAt(drag, event.clientX, event.clientY, "commit");
     cancelHostDragPreview?.();
     setVisualDragAction(null);
@@ -2784,8 +2810,18 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (hostAdapter.canvasReferenceCopyPopupOpen) return;
-    if (!claimPrimaryPointerDown(event)) return;
+    if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "handler-reached", eventType: "pointerdown", pointerId: event.pointerId,
+      clientX: event.clientX, clientY: event.clientY });
+    if (hostAdapter.canvasReferenceCopyPopupOpen) {
+      if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId: event.pointerId,
+        condition: "reference-copy-popup-open" });
+      return;
+    }
+    if (!claimPrimaryPointerDown(event)) {
+      if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId: event.pointerId,
+        condition: "duplicate-primary-pointer" });
+      return;
+    }
     markReactPointerEvent(event);
     if (event.button === 0) generatedGesture.current = null;
     if (event.button === 0 && renderDragProjection) cancelGeometryDrag();
@@ -2793,7 +2829,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (event.button === 0 && spacePanActive) {
       if (!canvasPointerBoundaryFallbackShouldRun(
         (event.nativeEvent ?? event) as unknown as PointerEvent
-      )) return;
+      )) {
+        if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId: event.pointerId,
+          condition: "native-pointer-boundary-fallback-rejected" });
+        return;
+      }
       event.preventDefault();
       cancelOverlapSession();
       clearPendingSpacePickApply();
@@ -2809,23 +2849,32 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         mode: "space-primary"
       };
       setIsPanning(true);
+      if (onNativeReleasePointerObservation) observeResolvedPointerDrag(event.pointerId);
       return;
     }
     if (event.button === 0 && hostAdapter.spacePrimaryPanEnabled && spaceHeldRef.current) return;
     if (event.button === 0 && selectStaleReference) {
       staleReferenceClick.current = null;
       if (!canvasReferenceCopyReady || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
-          !canvasPointerBoundaryFallbackShouldRun(event.nativeEvent)) return;
+          !canvasPointerBoundaryFallbackShouldRun(event.nativeEvent)) {
+        if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId: event.pointerId,
+          condition: "stale-reference-click-guard-rejected" });
+        return;
+      }
       event.preventDefault();
       cancelOverlapSession();
       event.currentTarget.focus();
       staleReferenceClick.current = {
         pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, select: selectStaleReference
       };
+      if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "admitted", eventType: "pointerdown", pointerId: event.pointerId,
+        dragKind: "generated-selection" });
       return;
     }
     const flushResult = hostAdapter.flushSourceEditorOnCanvasPointerDown();
     if (flushResult === "blocked-composition") {
+      if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId: event.pointerId,
+        condition: "source-editor-composition-blocked" });
       hostAdapter.setCommandErrorMessage(
         hostAdapter.presentation?.text(
           "canvas.pending.composition",
@@ -2868,6 +2917,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         staleTargetHint: deferToFreshEvaluation ? staleTargetHintAt(event) : null
       };
       if (deferToFreshEvaluation) {
+        if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "deferred", eventType: "pointerdown", pointerId: event.pointerId,
+          condition: "waiting-for-current-evaluation" });
         event.preventDefault();
         // Transition first so a replaced intent releases its own capture
         // before this gesture acquires one; the ledger entry then belongs to
@@ -2878,10 +2929,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         return;
       }
       resolvePrimaryPointerIntent({ ...intent, pointerReleased: false }, event.currentTarget, !event.altKey, blankGesture);
+      if (onNativeReleasePointerObservation) observeResolvedPointerDrag(event.pointerId);
       return;
     }
 
-    if (event.button !== 1) return;
+    if (event.button !== 1) {
+      if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId: event.pointerId,
+        condition: "unsupported-pointer-button" });
+      return;
+    }
     setMeasurementCandidateMenu(null);
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -2892,6 +2948,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       mode: "middle"
     };
     setIsPanning(true);
+    if (onNativeReleasePointerObservation) observeResolvedPointerDrag(event.pointerId);
   };
 
   const handleCanvasKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -3091,7 +3148,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const screen = screenPointForPointerEvent(event);
     const pointer = publishWorldPointerForScreen(screen);
     const kind = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
-      hitCandidatesAt(screen, !canvasModalMode && !commandLineSession).length > 0 ? "element" : "blank";
+      hitCandidatesAt(screen, !canvasModalMode).length > 0 ? "element" : "blank";
     const eventTarget = event.target instanceof Element ? event.target : null;
     if (!eventTarget?.closest(".canvas-overlap-candidate-menu--ordinary")) cancelOverlapSession();
     const contextOnBezierHandle = Boolean(
@@ -3105,7 +3162,6 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       kind,
       selectionPriorityEligible: canvasPointerBoundaryFallbackShouldRun(event.nativeEvent) &&
         !canvasModalMode &&
-        !commandLineSession &&
         !overlapCandidateSessionRef.current &&
         !isPointDragging &&
         !isBezierHandleDragging &&
@@ -3118,7 +3174,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (hostAdapter.canvasReferenceCopyPopupOpen) return;
+    if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "handler-reached", eventType: "pointermove", pointerId: event.pointerId,
+      clientX: event.clientX, clientY: event.clientY });
+    if (hostAdapter.canvasReferenceCopyPopupOpen) {
+      if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointermove", pointerId: event.pointerId,
+        condition: "reference-copy-popup-open" });
+      return;
+    }
+    if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "matching-pointermove", eventType: "pointermove", pointerId: event.pointerId,
+      ...(pointDragRef.current?.pointerId === event.pointerId ? {
+        dragKind: "point" as const, targetElementId: pointDragRef.current.elementId
+      } : bezierHandleDragRef.current?.pointerId === event.pointerId ? {
+        dragKind: "bezier-handle" as const, targetElementId: bezierHandleDragRef.current.elementId
+      } : {}),
+      clientX: event.clientX, clientY: event.clientY });
     markReactPointerEvent(event);
     const screen = screenPointForPointerEvent(event);
     publishWorldPointerForScreen(screen);
@@ -3207,6 +3276,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       const screenDx = event.clientX - pointDrag.startClientX;
       const screenDy = event.clientY - pointDrag.startClientY;
       const movement = Math.hypot(screenDx, screenDy);
+      if (movement >= POINT_DRAG_THRESHOLD_PX && onNativeReleasePointerObservation) {
+        observeNativeReleasePointer({ stage: "threshold-reached", eventType: "pointermove", pointerId: event.pointerId,
+          dragKind: "point", targetElementId: pointDrag.elementId, clientX: event.clientX, clientY: event.clientY,
+          movementPx: movement });
+      }
       let activePointDrag: PointDragState = {
         ...pointDrag,
         lastClientX: event.clientX,
@@ -3289,7 +3363,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (hostAdapter.canvasReferenceCopyPopupOpen) return;
+    if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "handler-reached", eventType: "pointerup", pointerId: event.pointerId,
+      clientX: event.clientX, clientY: event.clientY });
+    if (hostAdapter.canvasReferenceCopyPopupOpen) {
+      if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerup", pointerId: event.pointerId,
+        condition: "reference-copy-popup-open" });
+      return;
+    }
+    if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "matching-pointerup", eventType: "pointerup", pointerId: event.pointerId,
+      ...(pointDragRef.current?.pointerId === event.pointerId ? {
+        dragKind: "point" as const, targetElementId: pointDragRef.current.elementId
+      } : bezierHandleDragRef.current?.pointerId === event.pointerId ? {
+        dragKind: "bezier-handle" as const, targetElementId: bezierHandleDragRef.current.elementId
+      } : {}),
+      clientX: event.clientX, clientY: event.clientY });
     markReactPointerEvent(event);
     deferPointerGestureCleanup(() => recentPrimaryPointerIdsRef.current.delete(event.pointerId));
     const generated = generatedGesture.current;
@@ -3297,7 +3384,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       generatedGesture.current = null;
       captureLedger.release(event.pointerId);
       const { clientX, clientY } = generated.intent.start;
-      if (!generated.cancelled && !canvasModalMode && !commandLineSession &&
+      if (!generated.cancelled && !canvasModalMode &&
           !overlapCandidateSessionRef.current && !panDragRef.current && event.button === 0 &&
           !event.altKey &&
           (event.metaKey || event.ctrlKey ? "toggle" : event.shiftKey ? "add" : "replace") === generated.selectionMode &&
@@ -3383,7 +3470,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           deferredBlank.peakHeldDistance < POINT_DRAG_THRESHOLD_PX &&
           Math.hypot(release.clientX - pending.intent.start.clientX, release.clientY - pending.intent.start.clientY) <
             POINT_DRAG_THRESHOLD_PX &&
-          !canvasModalMode && !isCoordinatePointCreationActive && !hasCommandLineGhost &&
+          !canvasModalMode && !isCoordinatePointCreationActive &&
           !isLinePickActive && !isPointPickActive && !isNumericReferencePickActive && !selectStaleReference) {
         deferredBlank.blankOnlyAfterCaptureLoss = true;
         return;
