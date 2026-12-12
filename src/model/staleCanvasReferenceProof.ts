@@ -248,8 +248,8 @@ export const proveStaleCanvasReference = ({
   }
   const element = currentDocument.elements.find(candidate => candidate.id === elementId);
   if (!element || element.visible === false || element.enabled === false) return refuse("contradicted-reference");
-  const authoredRoles = (old.compiled.moduleSemanticAnalysis ?? old.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
-  const nextAuthoredRoles = (current.compiled.moduleSemanticAnalysis ?? current.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const authoredRoles = old.compiled.stagedRootScalarReferenceRoles;
+  const nextAuthoredRoles = current.compiled.stagedRootScalarReferenceRoles;
   if (authoredRoles !== nextAuthoredRoles) return refuse("contradicted-reference");
   const oldIdentity = safeSelectedIdentity(old.compiled, elementId, authoredRoles);
   const nextIdentity = safeSelectedIdentity(current.compiled, elementId, authoredRoles);

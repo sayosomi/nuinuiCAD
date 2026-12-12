@@ -1,4 +1,4 @@
-import stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
+import legacyStage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import miniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -18,14 +18,16 @@ import { canvasReferenceCopyLeavesForCandidate } from "../vscode/canvasReference
 import { referencePickCandidateForSelectedElement, referencePickIdentityForSelectedElement } from "./referencePickCandidates";
 import { exactStaleReferenceCompile, hasUnchangedStaleReferenceDependencies, proveStaleCanvasReference } from "./staleCanvasReferenceProof";
 
+const stage8 = legacyStage8.replace("Visible.start", "Visible#start");
 const rootId = documentIdFromHost("file:///workspace/stage8.nui");
 const libraryId = documentIdFromHost("file:///workspace/mini_lib.nui");
 
 const compileStage8 = async (
   normalizedSource: string, sourceRevision: number,
   retained: Pick<BuildMultiDocumentImportGraphInput, "rootStatementIdByStatementIndex" | "savedDependencyStatementIdsForDocument"> = {},
-  librarySource = miniLib, authoredRoles?: true
+  librarySource = miniLib, authored = true
 ) => {
+  const authoredRoles = authored ? true : undefined;
   const graph = await buildMultiDocumentImportGraph({
     ...retained,
     stagedAuthoredEndpoint: authoredRoles,
@@ -54,7 +56,7 @@ const compileStage8 = async (
 describe("#1743 stale Canvas reference proof", () => {
   it("resolves the same independently selected imported drawable without current evaluation", async () => {
     const old = await compileStage8(stage8, 1);
-    const current = await compileStage8(stage8.replace("Visible.start", "Missing"), 2);
+    const current = await compileStage8(stage8.replace("Visible#start", "Missing"), 2);
     const { document, statementMap, majorVersion } = old.compiled;
     if (!document || !statementMap || !majorVersion) throw new Error("expected exact compiled old Stage8");
     const evaluation = evaluateElementsReference(document.elements, buildEvaluationOptions({
@@ -87,22 +89,22 @@ describe("#1743 stale Canvas reference proof", () => {
     );
     expect(hits).toHaveLength(1);
     const [currentId] = hits[0]!;
-    const resolved = referencePickIdentityForSelectedElement(current.compiled, currentId);
+    const resolved = referencePickIdentityForSelectedElement(current.compiled, currentId, true);
     expect(resolved).toMatchObject({
-      actualGeometryInterface: "point", reference: { base: "N::Tip" },
+      actualGeometryInterface: "point", reference: { base: "N::Tip", authoredMember: { receiver: "N", name: "Tip" } },
       identity: { runtimeElementId: currentId, sourceDocumentId: libraryId, sourceStatementId: exportId, instancePath: [callerId] }
     });
     expect(resolved?.identity.instancePath).toHaveLength(1);
     const candidate = referencePickCandidateForSelectedElement({
       compiled: old.compiled, evaluation, selectedElementId: oldId,
-      canvasEligibleElementIds: new Set([oldId])
+      canvasEligibleElementIds: new Set([oldId]), stagedAuthoredMembers: true
     });
-    expect(canvasReferenceCopyLeavesForCandidate(candidate).map(leaf => leaf.sourceText))
-      .toEqual(["N::Tip", "N::Tip.x", "N::Tip.y"]);
+    expect(canvasReferenceCopyLeavesForCandidate(candidate, true).map(leaf => leaf.sourceText))
+      .toEqual(["N.Tip", "N.Tip#x", "N.Tip#y"]);
   });
 
   it("accepts the settled graph compile despite an exact geometry warning and rejects a mismatched snapshot", async () => {
-    const { compiled, graph } = await compileStage8(stage8.replace("Visible.start", "Missing"), 2);
+    const { compiled, graph } = await compileStage8(stage8.replace("Visible#start", "Missing"), 2);
     expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
       code: "undefined-geometry-reference", severity: "warning", exactSpanOnly: true
     }));
@@ -113,8 +115,8 @@ describe("#1743 stale Canvas reference proof", () => {
     })).toBeNull();
   });
 
-  it.each([undefined, true] as const)("keeps only the unaffected dependency closure (authored separators: %s)", async authoredRoles => {
-    const initial = authoredRoles ? stage8.replace("Visible.start", "Visible#start") : stage8;
+  it.each([false, true] as const)("keeps only the unaffected dependency closure (authored separators: %s)", async authoredRoles => {
+    const initial = authoredRoles ? stage8 : legacyStage8;
     const old = await compileStage8(initial, 1, {}, miniLib, authoredRoles);
     const rootIds = old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex;
     const depIds = old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex;
@@ -122,7 +124,10 @@ describe("#1743 stale Canvas reference proof", () => {
     const source = initial.replace(authoredRoles ? "Visible#start" : "Visible.start", "Missing");
     const current = await compileStage8(source, 2, ids, miniLib, authoredRoles);
     const changed = await compileStage8(source.replace("x: 0, y: 0", "x: 1, y: 0"), 2, ids, miniLib, authoredRoles);
-    const incompatible = await compileStage8(source, 2, ids, miniLib, authoredRoles ? undefined : true);
+    const incompatible = await compileStage8(source, 2, ids, miniLib, !authoredRoles);
+    expect(old.compiled.stagedRootScalarReferenceRoles).toBe(authoredRoles ? true : undefined);
+    expect(current.compiled.stagedRootScalarReferenceRoles).toBe(old.compiled.stagedRootScalarReferenceRoles);
+    expect(incompatible.compiled.stagedRootScalarReferenceRoles).not.toBe(old.compiled.stagedRootScalarReferenceRoles);
     const oldExact = exactStaleReferenceCompile(old.compiled)!;
     const currentExact = exactStaleReferenceCompile(current.compiled)!;
     const changedExact = exactStaleReferenceCompile(changed.compiled)!;
@@ -181,7 +186,7 @@ describe("#1743 stale Canvas reference proof", () => {
       rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
       savedDependencyStatementIdsForDocument: () => old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
     };
-    const source = stage8.replace("Visible.start", "Missing").replace(from, to);
+    const source = stage8.replace("Visible#start", "Missing").replace(from, to);
     const current = await compileStage8(source, 2, ids);
     const { document, statementMap, majorVersion } = old.compiled;
     if (!document || !statementMap || !majorVersion) throw new Error("expected an old compile");
@@ -205,7 +210,7 @@ describe("#1743 stale Canvas reference proof", () => {
       rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
       savedDependencyStatementIdsForDocument: () => old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
     };
-    const current = await compileStage8(original.replace("Visible.start", "Missing").replace("(30, 0)", "(31, 0)"), 2, ids);
+    const current = await compileStage8(original.replace("Visible#start", "Missing").replace("(30, 0)", "(31, 0)"), 2, ids);
     const { document, statementMap, majorVersion } = old.compiled;
     if (!document || !statementMap || !majorVersion) throw Error("expected old compile");
     const options = buildEvaluationOptions({
@@ -225,7 +230,7 @@ describe("#1743 stale Canvas reference proof", () => {
       });
       expect(proof.status).toBe(outcome);
       if (proof.status === "unverified") {
-        expect(proof.leaves.some(leaf => leaf.sourceText === "N::Tip")).toBe(true);
+        expect(proof.leaves.some(leaf => leaf.sourceText === "N.Tip")).toBe(true);
         expect(proof.leaves.some(leaf => leaf.sourceText.includes("Other::"))).toBe(false);
       } else {
         expect(proof.reason).toBe("contradicted-reference");
@@ -238,7 +243,7 @@ describe("#1743 stale Canvas reference proof", () => {
     const rootIds = old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex;
     const depIds = old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex;
     const ids = { rootStatementIdByStatementIndex: rootIds, savedDependencyStatementIdsForDocument: () => depIds };
-    const source = stage8.replace("Visible.start", "Missing");
+    const source = stage8.replace("Visible#start", "Missing");
     const current = await compileStage8(source, 2, ids);
     const oldExact = exactStaleReferenceCompile(old.compiled)!;
     const currentExact = exactStaleReferenceCompile(current.compiled)!;
@@ -258,7 +263,7 @@ describe("#1743 stale Canvas reference proof", () => {
       rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
       savedDependencyStatementIdsForDocument: () => old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
     };
-    const current = await compileStage8(stage8.replace("Visible.start", "Missing"), 2, ids);
+    const current = await compileStage8(stage8.replace("Visible#start", "Missing"), 2, ids);
     const oldExact = exactStaleReferenceCompile(old.compiled)!;
     const currentExact = exactStaleReferenceCompile(current.compiled)!;
     const visible = old.compiled.document!.elements.find(element => element.name === "Visible")!.id;
@@ -272,14 +277,14 @@ describe("#1743 stale Canvas reference proof", () => {
   });
 
   it("refuses old failures with retained geometry and exact current provenance contradictions", async () => {
-    const original = stage8 + "\nline Follower = segment(start: Probe.start, end: (140, 0))\n" +
+    const original = stage8 + "\nline Follower = segment(start: Probe#start, end: (140, 0))\n" +
       "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {\n  point Mark = coordinate(x: i, y: 200)\n}\n";
     const old = await compileStage8(original, 1);
     const ids = {
       rootStatementIdByStatementIndex: old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex,
       savedDependencyStatementIdsForDocument: () => old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex
     };
-    const current = await compileStage8(original.replace("Visible.start", "Missing"), 2, ids);
+    const current = await compileStage8(original.replace("Visible#start", "Missing"), 2, ids);
     const evaluate = (compiled: typeof old.compiled) => {
       const { document, statementMap, majorVersion } = compiled;
       if (!document || !statementMap || !majorVersion) throw Error("expected exact compile");
@@ -300,7 +305,7 @@ describe("#1743 stale Canvas reference proof", () => {
     const proof = proveStaleCanvasReference(request);
     expect(proof.status).toBe("unverified");
     if (proof.status !== "unverified") throw Error(proof.reason);
-    expect(proof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining(["Visible", "Visible.start", "Visible.end"]));
+    expect(proof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining(["Visible", "Visible#start", "Visible#end"]));
     expect(referencePickIdentityForSelectedElement(current.compiled, id("Visible"))?.identity.sourceDocumentId).toBe(rootId);
 
     // The selected old geometry is retained while the evaluation carries an
@@ -329,7 +334,7 @@ describe("#1743 stale Canvas reference proof", () => {
 
   it("establishes the Base contrast: old canonical leaves survive an independently compiled current rename", async () => {
     const old = await compileStage8(stage8, 1);
-    const current = await compileStage8(stage8.replaceAll("Visible", "Renamed").replace("Renamed.start", "Missing"), 2);
+    const current = await compileStage8(stage8.replaceAll("Visible", "Renamed").replace("Renamed#start", "Missing"), 2);
     expect(old.graph.valid && old.context.valid).toBe(true);
     expect(current.graph.valid && current.context.valid).toBe(true);
     const { document, statementMap, majorVersion } = old.compiled;
@@ -359,8 +364,8 @@ describe("#1743 stale Canvas reference proof", () => {
     );
     expect(oldLine).toBeDefined();
     const oldLeaves = canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({
-      compiled: old.compiled, evaluation, selectedElementId: oldLine!.elementId, canvasEligibleElementIds: eligible
-    })).map(leaf => leaf.sourceText);
-    expect(oldLeaves).toEqual(expect.arrayContaining(["Visible", "Visible.start"]));
+      compiled: old.compiled, evaluation, selectedElementId: oldLine!.elementId, canvasEligibleElementIds: eligible, stagedAuthoredMembers: true
+    }), true).map(leaf => leaf.sourceText);
+    expect(oldLeaves).toEqual(expect.arrayContaining(["Visible", "Visible#start"]));
   });
 });
