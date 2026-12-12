@@ -21,11 +21,12 @@ const DEFAULT_POLICY: InlineModulePolicy = {
   includeDisabledInstances: false
 };
 
-const compileCurrent = (source: string, prefix = "inline"): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+const compileCurrent = (source: string, prefix = "inline", authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, authored);
   const ids = new Map(parsed.statements.map((_, index) => [index, `${prefix}:${index}`]));
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     sourceRevision: REVISION,
     assignedElementIds: ids,
     assignedStatementIds: ids
@@ -50,9 +51,9 @@ const targetFor = (compiled: CompiledDslDocument, name: string): InlineModuleTar
 const plan = (
   source: string,
   names: readonly string[],
-  policy: Partial<InlineModulePolicy> = {}
+  policy: Partial<InlineModulePolicy> = {}, authored?: true
 ) => {
-  const compiled = compileCurrent(source);
+  const compiled = compileCurrent(source, undefined, authored);
   const result = planInlineModule({
     source: { normalizedSource: source, sourceRevision: REVISION },
     compiled,
@@ -140,9 +141,9 @@ describe("planInlineModule Checkpoint 1", () => {
       "  point Other = offset(from: Anchor, dx: 1, dy: 0)",
       "}",
       "instance Copy = Stamp() // keep instance note",
-      "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+      "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)"
     ].join("\n");
-    const { result } = plan(source, ["Copy"]);
+    const { result } = plan(source, ["Copy"], {}, true);
 
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
@@ -155,7 +156,7 @@ describe("planInlineModule Checkpoint 1", () => {
         generatedGroupName: "Copy"
       }
     ]);
-    expect(result.splices).toHaveLength(1);
+    expect(result.splices.map(splice => [splice.startLine, splice.endLine])).toEqual([[9, 9], [10, 10]]);
 
     const next = applyLineSplices(source, result.splices);
     expect(next).toBe([
@@ -295,12 +296,12 @@ describe("planInlineModule Checkpoint 1", () => {
       "  point P = offset(from: anchor, dx: 1, dy: 0)",
       "}",
       "module Unsafe(anchor: point) {",
-      "  const x: number = anchor.x",
+      "  const x: number = anchor#x",
       "}",
       "instance Good = Safe(anchor: Anchor)",
       "instance Bad = Unsafe(anchor: (0, 0))"
     ].join("\n");
-    const { result } = plan(source, ["Good", "Bad"]);
+    const { result } = plan(source, ["Good", "Bad"], {}, true);
 
     expect(result).toMatchObject({
       status: "rejected",
@@ -1496,15 +1497,15 @@ describe("planInlineModule Checkpoint 1", () => {
       "module Outer() {",
       "  point Before = coordinate(x: 0, y: 0)",
       "  instance Child = Inner()",
-      "  point After = offset(from: Child::P, dx: 1, dy: 0)",
+      "  point After = offset(from: Child.P, dx: 1, dy: 0)",
       "}",
       "instance Use = Outer()"
     ].join("\n");
-    const { result } = plan(source, ["Child"]);
+    const { result } = plan(source, ["Child"], {}, true);
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
-    const next = compileCurrent(nextSource, "inline-local-instance-next");
+    const next = compileCurrent(nextSource, "inline-local-instance-next", true);
     const outerIndex = next.statements.findIndex((statement) => statement.kind === "moduleDefinition" && statement.name === "Outer");
     const childGroupIndex = next.statements.findIndex((statement) =>
       statement.kind === "group" && statement.name === "Child" && statement.enclosing?.statementIndex === outerIndex
@@ -1582,14 +1583,17 @@ describe("planInlineModule Checkpoint 1", () => {
       "  export point Anchor = coordinate(x: width, y: 0)",
       "}",
       "instance Copy = Stamp(width: 10)",
-      "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+      "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)",
+      "const Observed: number = Copy.Anchor#x + 2"
     ].join("\n");
-    const { result } = plan(source, ["Copy"]);
+    const { result } = plan(source, ["Copy"], {}, true);
 
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
-    const next = compileCurrent(nextSource, "inline-next");
+    expect(nextSource).toContain("point User = offset(from: Copy::Anchor, dx: 1, dy: 0)");
+    expect(nextSource).toContain("const Observed: number = Copy::Anchor#x + 2");
+    const next = compileCurrent(nextSource, "inline-next", true);
 
     const afterIndex = createDslSemanticOccurrenceIndex(next);
     const statementRange = (statementIndex: number) => next.statements[statementIndex]!.documentRange;
@@ -1714,16 +1718,16 @@ describe("planInlineModule Checkpoint 1", () => {
       "nui 1",
       "line Baseline = segment(start: (0, 0), end: (10, 0))",
       "module Measure(lineA: line) {",
-      "  const length: number = lineA.length",
+      "  const length: number = lineA#length",
       "}",
       "instance Use = Measure(lineA: Baseline)"
     ].join("\n");
-    const { result } = plan(source, ["Use"]);
+    const { result } = plan(source, ["Use"], {}, true);
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
-    expect(nextSource).toContain("const length: number = Baseline.length");
-    const next = compileCurrent(nextSource, "inline-property-next");
+    expect(nextSource).toContain("const length: number = Baseline#length");
+    const next = compileCurrent(nextSource, "inline-property-next", true);
     const binding = next.bindingAnalysis?.catalog.bindings.find((candidate) => candidate.name === "length");
     const declaration = binding
       ? next.scalarProgram?.statements.find((candidate) => candidate.bindingId === binding.id)?.declaration.initializer
@@ -1776,11 +1780,11 @@ describe("planInlineModule Checkpoint 1", () => {
     const source = [
       "nui 1",
       "module M(anchor: point) {",
-      "  const x: number = anchor.x",
+      "  const x: number = anchor#x",
       "}",
       "instance Use = M(anchor: (0, 0))"
     ].join("\n");
-    const { result } = plan(source, ["Use"]);
+    const { result } = plan(source, ["Use"], {}, true);
     expect(result).toMatchObject({ status: "rejected", code: "unsafe-rewrite" });
     expect("splices" in result).toBe(false);
   });
@@ -1790,19 +1794,19 @@ describe("planInlineModule Checkpoint 1", () => {
       "nui 1",
       "arc A = arc(center: (0, 0), radius: 5, start: 0, end: 90)",
       "module M(path: path) {",
-      "  point P = onLine(from: path.end, ratio: 0.5)",
+      "  point P = onLine(from: path#end, ratio: 0.5)",
       "}",
       "instance Use = M(path: A)"
     ].join("\n");
-    const { compiled, result } = plan(source, ["Use"]);
+    const { compiled, result } = plan(source, ["Use"], {}, true);
     const definition = compiled.moduleSemanticAnalysis?.definitions.find((candidate) => candidate.name === "M");
     expect(definition?.parameters[0]?.type?.kind).toBe("path");
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
-    expect(nextSource).toContain("point P = onLine(from: A.end, ratio: 0.5)");
+    expect(nextSource).toContain("point P = onLine(from: A#end, ratio: 0.5)");
     expect(nextSource).not.toContain("const path");
-    expect(compileCurrent(nextSource, "inline-path-next").diagnostics).toEqual([]);
+    expect(compileCurrent(nextSource, "inline-path-next", true).diagnostics).toEqual([]);
   });
 
   it("lowers mixed scalar and singular geometry parameters independently", () => {
