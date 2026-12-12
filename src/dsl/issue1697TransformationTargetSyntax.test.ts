@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { compileDslDocument, parseDslSnapshot, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 
 const compile = (source: string, sourceRevision = 41) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     sourceRevision,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue1697-${index}`]))
   });
@@ -28,8 +29,8 @@ group front {
 }
 reverse A()
 move [A, B](from: (0, 0), to: (1, 0))
-edge [A.end, B.start](index: 0)
-extend A.end(to: (30, 0))
+edge [A#end, B#start](index: 0)
+extend A#end(to: (30, 0))
 reverse front::seam()
 reverse ::front::seam()`;
     const compiled = compile(source);
@@ -50,10 +51,10 @@ reverse ::front::seam()`;
     expect(reverse?.targets[0]).toMatchObject({ source: "A", canonical: "A", ownerId: elementIdByName.get("A") });
     expect(move?.targets.map((target) => target.canonical)).toEqual(["A", "B"]);
     expect(edge?.targets.map((target) => ({ canonical: target.canonical, endpointKey: target.endpointKey }))).toEqual([
-      { canonical: "A.end", endpointKey: "end" },
-      { canonical: "B.start", endpointKey: "start" }
+      { canonical: "A#end", endpointKey: "end" },
+      { canonical: "B#start", endpointKey: "start" }
     ]);
-    expect(extend?.targets[0]).toMatchObject({ canonical: "A.end", endpointKey: "end", ownerId: elementIdByName.get("A") });
+    expect(extend?.targets[0]).toMatchObject({ canonical: "A#end", endpointKey: "end", ownerId: elementIdByName.get("A") });
     expect(relative?.targets[0]).toMatchObject({ canonical: "front::seam", ownerId: elementIdByName.get("seam") });
     expect(absolute?.targets[0]).toMatchObject({ canonical: "::front::seam", ownerId: elementIdByName.get("seam") });
 
@@ -82,9 +83,10 @@ for i in range(min: 0, max: 2, step: 1) {
 
   it("routes absolute qualified transformations without changing style property parsing", () => {
     const source = `${lines}\ngroup front {\n  line seam = segment(start: (0, 20), end: (20, 20))\n}\nstyle Guide {\n  color: accent,\n}\nreverse ::front::seam()`;
-    const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 41 });
+    const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 41 }, true);
     const compiled = compileDslDocument(source, {
       preparsed: parsed,
+      stagedRootScalarReferenceRoles: true,
       sourceRevision: 41,
       assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue1697-${index}`]))
     });
@@ -111,7 +113,8 @@ for i in range(min: 0, max: 2, step: 1) {
     ["reverse @left()", "malformed-transformation-target", "@"],
     ["reverse \"A\"()", "malformed-transformation-target", "\"A\""],
     ["reverse A::()", "malformed-transformation-target", ":"],
-    ["reverse A.end()", "transformation-target-kind-incompatible", "A.end"],
+    ["reverse A#end()", "transformation-target-kind-incompatible", "A#end"],
+    ["reverse A.end()", "unresolved-transformation-target", "end"],
     ["reverse P()", "transformation-target-kind-incompatible", "P"]
   ])("rejects incompatible or noncanonical target syntax %s", (operation, code, sourceFragment) => {
     const source = `${lines}\n${operation}`;
@@ -123,7 +126,7 @@ for i in range(min: 0, max: 2, step: 1) {
   });
 
   it("rejects edge cardinality at the owning operation statement without requiring a target span", () => {
-    const source = `${lines}\nedge [A.end]()`;
+    const source = `${lines}\nedge [A#end]()`;
     const compiled = compile(source);
     const operationIndex = compiled.statements.findIndex(statement =>
       statement.kind === "transformation" && statement.construction === "edge"
@@ -139,7 +142,7 @@ for i in range(min: 0, max: 2, step: 1) {
       line: operation?.line,
       presentation: { parameters: { operation: "edge" } }
     });
-    expect(source.split("\n")[diagnostic!.line - 1]).toBe("edge [A.end]()");
+    expect(source.split("\n")[diagnostic!.line - 1]).toBe("edge [A#end]()");
     expect(diagnostic?.physicalSpan).toBeUndefined();
     expect(compiled.transformationRecipes?.some(recipe => recipe.sourceStatementIndex === operationIndex)).toBe(false);
   });
@@ -167,7 +170,11 @@ for i in range(min: 0, max: 2, step: 1) {
     const oldAsStage = compile(`${lines}\nreverse A as base()`);
     expect(errors(oldAsStage).some((item) => item.code === "malformed-transformation-target")).toBe(true);
 
-    const unavailableStage = compile(`${lines}\nreverse A.shifted()`);
-    expect(errors(unavailableStage).some((item) => item.code === "unresolved-transformation-stage")).toBe(true);
+    const source = `${lines}\nreverse A.shifted()`;
+    const unavailableStage = compile(source);
+    const invalid = errors(unavailableStage).find(item => item.code === "unresolved-transformation-target");
+    expect(invalid).toBeDefined();
+    expect(invalid?.physicalSpan?.segments.map(({ from, to }) => source.slice(from, to))).toEqual(["shifted"]);
+    expect(unavailableStage.transformationRecipes ?? []).toHaveLength(0);
   });
 });
