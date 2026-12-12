@@ -31,6 +31,26 @@ const legacyCompilerDiagnosticsFor = (source: string) => {
   return nuiDiagnosticsFor(source, compiled.diagnostics, []);
 };
 
+it.each([false, true] as const)("describes expected endpoints without suggesting a retired separator (Module: %s)", (insideModule) => {
+  const body = [
+    "line A = segment(start: (0, 0), end: (3, 4))",
+    "line B = segment(start: (1, 0), end: (5, 0))",
+    "const result: number = lineAngle(A, B#end)"
+  ];
+  const source = ["nui 1", ...(insideModule
+    ? ["module M() {", ...body.map(line => `  ${line}`), "}"]
+    : body)].join("\n");
+  const diagnostic = automationDiagnosticsFor(source, true).find(entry =>
+    entry.presentation?.key === "diagnostic.builtin-geometry-argument-invalid-endpoint"
+  );
+
+  expect(diagnostic).toBeDefined();
+  expect(diagnostic!.message).not.toMatch(/\.(?:start|end)/);
+  expect(diagnosticTextFor(diagnostic!, "en")).toBe("Argument to 'lineAngle' must explicitly select a geometry start or end endpoint.");
+  expect(diagnosticTextFor(diagnostic!, "ja-JP")).toBe("「lineAngle」の引数には図形の始点または終点を明示してください。");
+});
+
+
 // SAY-369 post-parse compiler/semantic owner inventory. A new user-visible
 // identity in one of these owners must update this inventory.
 const say369DiagnosticOwnerInventory = {

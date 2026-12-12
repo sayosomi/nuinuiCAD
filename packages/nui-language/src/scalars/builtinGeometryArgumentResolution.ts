@@ -368,7 +368,7 @@ export const resolveBuiltinGeometryArguments = ({
       issues.push({
         code: "builtin-geometry-argument-invalid",
         span,
-        message: `組み込み関数「${builtinName}」の引数は、geometryの .start または .end endpointである必要があります。`,
+        message: `組み込み関数「${builtinName}」の引数には図形の始点または終点を明示してください。`,
         occurrenceIndex: null,
         presentation: {
           key: "diagnostic.builtin-geometry-argument-invalid-endpoint",

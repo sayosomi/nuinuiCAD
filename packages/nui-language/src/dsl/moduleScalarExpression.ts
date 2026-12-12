@@ -621,7 +621,7 @@ const resolveAndTypecheck = ({
                 diagnostics.push(localIssue(
                   "builtin-geometry-argument-invalid",
                   sourceArgument.span,
-                  `組み込み関数「${definition.name}」の引数は、geometryの .start または .end endpointである必要があります。`,
+                  `組み込み関数「${definition.name}」の引数には図形の始点または終点を明示してください。`,
                   {
                     presentation: {
                       key: "diagnostic.builtin-geometry-argument-invalid-endpoint",
