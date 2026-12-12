@@ -59,17 +59,18 @@ describe("declarative transformation language integration", () => {
       "  export line outline = segment(start: (0, 0), end: (10, 0))",
       "}",
       "instance front = Dress()",
-      "reverse front::outline ()"
+      "reverse front.outline ()"
     ].join("\n");
     const { sourceRevision, compiled } = compile(source);
-    const position = source.lastIndexOf("front::") + "front::".length;
+    const position = source.lastIndexOf("front.") + "front.".length;
     const result = queryDslCompletion({
       source: { normalizedSource: source, sourceRevision },
       position,
       semantic: { sourceRevision, compiled }
     });
-    expect(result?.context).toMatchObject({ kind: "moduleQualifiedMember", targetSyntax: true });
-    expect(result?.candidates.find((candidate) => candidate.label === "outline")).toMatchObject({ kind: "geometry" });
+    expect(result?.category).toBe("transformationTarget");
+    expect(result?.candidates.find((candidate) => candidate.label === "front.outline")).toMatchObject({ kind: "geometry", sourceText: "front.outline" });
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("front.outline");
   });
 
   it("offers ordinary members without public stage intelligence", () => {

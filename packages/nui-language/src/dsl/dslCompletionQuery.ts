@@ -2301,6 +2301,13 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
     logicalRange.to += suffix?.length ?? 0;
   }
+  if (context.kind === "moduleQualifiedMember" && context.authoredModuleMember &&
+      candidates.some(candidate => candidate.kind === "geometry" && /#(?:start|end)$/.test(candidate.label))) {
+    // Replacing a point-array member also replaces its existing endpoint.
+    // The receiver, comma and next array member stay outside the edit.
+    const endpoint = input.lineText.slice(logicalRange.to).match(/^#(?:start|end)(?![\p{L}\p{N}_#])/u);
+    logicalRange.to += endpoint?.[0].length ?? 0;
+  }
   const replacementRange = input.authoring
     ? projectDslCallAuthoringRange(input.authoring, logicalRange)
     : projectReplacementRange(input, logicalRange);

@@ -455,7 +455,7 @@ const fromPaths: number = Paths[0]#le`;
       "module Consumer(value: number) {",
       "}",
       "instance Use = Producer()",
-      "instance Outer = Consumer(value: Use::mea)"
+      "instance Outer = Consumer(value: Use.mea)"
     ].join("\n");
     const qualifiedCompiled = compileWithIds(qualifiedSource);
     expect(qualifiedCompiled.moduleSemanticAnalysis).toBeDefined();
@@ -463,13 +463,13 @@ const fromPaths: number = Paths[0]#le`;
     const qualifiedQuery = queryAt(qualifiedSource, qualifiedCursor, qualifiedCompiled);
     expect(qualifiedQuery?.context.kind).toBe("moduleQualifiedMember");
     expect(qualifiedQuery?.replacementRange).toEqual({
-      from: qualifiedSource.lastIndexOf("Use::") + "Use::".length,
+      from: qualifiedSource.lastIndexOf("Use.") + "Use.".length,
       to: qualifiedCursor
     });
     const measureCandidate = candidate(qualifiedQuery, "binding", "measure");
     expect(measureCandidate?.identity).toBeTruthy();
 
-    const completedQualifiedSource = qualifiedSource.replace("Use::mea", "Use::measure");
+    const completedQualifiedSource = qualifiedSource.replace("Use.mea", "Use.measure");
     const completedQualified = queryAt(
       completedQualifiedSource,
       completedQualifiedSource.length - 1,
@@ -479,8 +479,8 @@ const fromPaths: number = Paths[0]#le`;
     expect(candidate(completedQualified, "binding", "measure")?.identity).toBe(measureCandidate?.identity);
 
     for (const sigilledSource of [
-      qualifiedSource.replace("Use::mea", "@Use::mea"),
-      qualifiedSource.replace("Use::mea", "@Use::measure")
+      qualifiedSource.replace("Use.mea", "@Use.mea"),
+      qualifiedSource.replace("Use.mea", "@Use.measure")
     ]) {
       const sigilledCompiled = compileWithIds(sigilledSource);
       expect(sigilledCompiled.moduleSemanticAnalysis).toBeDefined();
@@ -490,8 +490,8 @@ const fromPaths: number = Paths[0]#le`;
     }
 
     const generalSource = qualifiedSource.replace(
-      "instance Outer = Consumer(value: Use::mea)",
-      "const copied: number = @Use::mea"
+      "instance Outer = Consumer(value: Use.mea)",
+      "const copied: number = @Use.mea"
     );
     const generalQuery = queryAt(generalSource, generalSource.length, compileWithIds(generalSource));
     expect(generalQuery?.context.kind).not.toBe("moduleQualifiedMember");

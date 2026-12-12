@@ -1570,7 +1570,8 @@ const stableQualifiedInstanceIdAt = (compiled: CompiledDslDocument, statementInd
 const qualifiedGeometryArrayMemberCompletions = (
   compiled: CompiledDslDocument,
   definition: ModuleDefinitionSemantic,
-  expected: GeometryArrayType
+  expected: GeometryArrayType,
+  endpointSeparator: "." | "#" = "."
 ): ModuleCompletionCandidate[] => {
   const result: ModuleCompletionCandidate[] = [];
   const statements = definitionDocumentStatements(compiled, definition);
@@ -1581,8 +1582,8 @@ const qualifiedGeometryArrayMemberCompletions = (
       if (actual === "point") result.push({ kind: "geometry", label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) });
       else if (actual === "line" || actual === "path") {
         result.push(
-          { kind: "geometry", label: `${entry.name}.start`, identity: `${exportIdentityForCandidate(compiled, definition, entry)}:start` },
-          { kind: "geometry", label: `${entry.name}.end`, identity: `${exportIdentityForCandidate(compiled, definition, entry)}:end` }
+          { kind: "geometry", label: `${entry.name}${endpointSeparator}start`, identity: `${exportIdentityForCandidate(compiled, definition, entry)}:start` },
+          { kind: "geometry", label: `${entry.name}${endpointSeparator}end`, identity: `${exportIdentityForCandidate(compiled, definition, entry)}:end` }
         );
       }
       continue;
@@ -1615,11 +1616,15 @@ export const moduleAuthoredGeometryArrayCandidates = (
   context: GeometryArrayCompletionContext
 ): ModuleCompletionCandidate[] => {
   const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
-  if (!definition) return [];
+  if (!definition) {
+    if (compiled.moduleSemanticAnalysis) return [];
+    // A dirty array initializer can suppress full Module analysis. Recover
+    // only a source-resolved local callee and its typed exported declarations.
+    return sourceQualifiedGeometryArrayCandidates(compiled, statementIndex, receiver, context, { authored: true });
+  }
   return context.mode === "arrayReference"
     ? qualifiedGeometryArrayReferenceCompletions(compiled, definition, context.expectedType)
-    : qualifiedGeometryArrayMemberCompletions(compiled, definition, context.expectedType)
-      .map(candidate => ({ ...candidate, label: candidate.label.replace(/\.(start|end)$/, "#$1") }));
+    : qualifiedGeometryArrayMemberCompletions(compiled, definition, context.expectedType, "#");
 };
 
 const sourceQualifiedGeometryArrayCompletions = (
@@ -1629,29 +1634,45 @@ const sourceQualifiedGeometryArrayCompletions = (
 ): ModuleCompletionCandidate[] | null => {
   const context = geometryArrayContextForRequest(compiled, statementIndex, request);
   if (!context || !request.qualifiedInstanceName) return null;
-  const resolved = visibleLookup(
+  return sourceQualifiedGeometryArrayCandidates(compiled, statementIndex, request.qualifiedInstanceName, context, request);
+};
+
+const sourceQualifiedGeometryArrayCandidates = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  receiver: string,
+  context: GeometryArrayCompletionContext,
+  options: { authored?: true; scopeId?: string; sourceOrderIndex?: number }
+): ModuleCompletionCandidate[] => {
+  const resolved = options.authored ? null : visibleLookup(
     compiled,
     statementIndex,
-    request.qualifiedInstanceName,
-    request.scopeId,
-    request.sourceOrderIndex
+    receiver,
+    options.scopeId,
+    options.sourceOrderIndex
   );
-  if (resolved?.lookup.kind !== "resolved" || resolved.lookup.declaration.kind !== "moduleInstance") return [];
+  const scoped = options.authored && compiled.sourceLexicalNamespace
+    ? resolveSourceLexicalPath(compiled.sourceLexicalNamespace, statementIndex, parseDslReferenceToken(receiver), { authoredRolePath: true })
+    : resolved?.lookup;
+  if (scoped?.kind !== "resolved" || scoped.declaration.kind !== "moduleInstance") return [];
+  const endpointSeparator = options.authored ? "#" : ".";
   if (compiled.moduleSemanticAnalysis) {
-    const instance = currentInstance(compiled, resolved.lookup.declaration.statementIndex);
+    const instance = currentInstance(compiled, scoped.declaration.statementIndex);
     const definition = definitionForInstance(compiled, instance);
     if (!definition) return [];
     return context.mode === "arrayReference"
       ? qualifiedGeometryArrayReferenceCompletions(compiled, definition, context.expectedType)
-      : qualifiedGeometryArrayMemberCompletions(compiled, definition, context.expectedType);
+      : qualifiedGeometryArrayMemberCompletions(compiled, definition, context.expectedType, endpointSeparator);
   }
 
-  const instanceStatement = compiled.statements[resolved.lookup.declaration.statementIndex];
+  const ownerIndex = options.authored ? sourceModuleOwnerIndex(compiled, statementIndex) : null;
+  if (ownerIndex !== null && sourceModuleOwnerIndex(compiled, scoped.declaration.statementIndex) !== ownerIndex) return [];
+  const instanceStatement = compiled.statements[scoped.declaration.statementIndex];
   const input = lexicalInput(compiled, null);
   if (instanceStatement?.kind !== "moduleInstance" || !input) return [];
   const callee = resolveModuleLexicalDeclaration(
     input,
-    resolved.lookup.declaration.statementIndex,
+    scoped.declaration.statementIndex,
     instanceStatement.moduleName
   );
   if (callee.kind !== "resolved" || callee.declaration.kind !== "moduleDefinition") return [];
@@ -1676,8 +1697,8 @@ const sourceQualifiedGeometryArrayCompletions = (
       if (actual === "point") result.push({ kind: "geometry", label: statement.name, identity });
       else if (actual === "line" || actual === "path") {
         result.push(
-          { kind: "geometry", label: `${statement.name}.start`, identity: `${identity}:start` },
-          { kind: "geometry", label: `${statement.name}.end`, identity: `${identity}:end` }
+          { kind: "geometry", label: `${statement.name}${endpointSeparator}start`, identity: `${identity}:start` },
+          { kind: "geometry", label: `${statement.name}${endpointSeparator}end`, identity: `${identity}:end` }
         );
       }
       return;
@@ -1709,7 +1730,7 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
   const arrayContext = geometryArrayContextForRequest(compiled, statementIndex, request);
   if (arrayContext) {
     return arrayContext.mode === "member"
-      ? qualifiedGeometryArrayMemberCompletions(compiled, definition, arrayContext.expectedType)
+      ? qualifiedGeometryArrayMemberCompletions(compiled, definition, arrayContext.expectedType, request.authoredModuleMember ? "#" : ".")
       : qualifiedGeometryArrayReferenceCompletions(compiled, definition, arrayContext.expectedType);
   }
   if (request.expectedRecordTypeIdentity) {
