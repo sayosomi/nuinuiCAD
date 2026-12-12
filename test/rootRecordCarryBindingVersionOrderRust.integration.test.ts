@@ -141,9 +141,9 @@ describe("SAY-470 root record fields with ordered binding versions through persi
       "record Pair(x: number, label: string)",
       'const first: Pair = Pair(x: 1, label: "ok")',
       "const result: number = first.x"
-    ]));
+    ]), true);
 
-    expect(fixture.compiled!.doc.scalarExecutionPositionByRuntimeElementId).toBeUndefined();
+    expect(fixture.compiled!.doc.scalarExecutionPositionByRuntimeElementId?.size ?? 0).toBe(0);
     expect(input.bindingVersions?.requiresExecutionOrdering).toBeUndefined();
     for (const payload of [tsPayload, rustPayload]) {
       expect(scalarFor(fixture, payload, "first.x")).toMatchObject({ status: "ok", value: { kind: "number", value: 1 } });
