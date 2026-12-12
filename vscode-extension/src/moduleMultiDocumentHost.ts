@@ -52,12 +52,16 @@ type ModuleRootCompilation = {
   compiled: ReturnType<typeof compileDslDocument>;
 };
 
-const moduleRootCompilationFor = (graph: Parameters<VscodeMultiDocumentSemanticRootCompiler>[0], identityContext?: Parameters<VscodeMultiDocumentSemanticRootCompiler>[1]): ModuleRootCompilation | null => {
+const moduleRootCompilationFor = (
+  graph: Parameters<VscodeMultiDocumentSemanticRootCompiler>[0],
+  identityContext?: Parameters<VscodeMultiDocumentSemanticRootCompiler>[1],
+  stagedRootScalarReferenceRoles?: true
+): ModuleRootCompilation | null => {
   if (!graph.valid || graph.rootSource.kind !== "root-current") return null;
   const rootNode = graph.nodes.get(graph.rootDocumentId);
   if (!rootNode || !rootNode.valid || rootNode.artifact.source !== graph.rootSource) return null;
 
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
   if ((!analysis.valid && !analysis.isolatedRootTransformCopyDiagnostic) || analysis.graph !== graph || !analysis.analysesByDocument.has(graph.rootDocumentId)) {
     return null;
   }
@@ -69,6 +73,7 @@ const moduleRootCompilationFor = (graph: Parameters<VscodeMultiDocumentSemanticR
     assignedIntermediateIds: knots?.ids,
     preparsed: rootNode.artifact.parsed,
     sourceRevision: graph.rootSource.sourceRevision,
+    stagedRootScalarReferenceRoles,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
     moduleRuntimeContext: context
   });
@@ -76,8 +81,8 @@ const moduleRootCompilationFor = (graph: Parameters<VscodeMultiDocumentSemanticR
   return { rootNode, analysis, compiled };
 };
 
-const exactModuleRootCompile: VscodeMultiDocumentSemanticRootCompiler = (graph, identityContext) => {
-  const prepared = moduleRootCompilationFor(graph, identityContext);
+const exactModuleRootCompile = (stagedRootScalarReferenceRoles?: true): VscodeMultiDocumentSemanticRootCompiler => (graph, identityContext) => {
+  const prepared = moduleRootCompilationFor(graph, identityContext, stagedRootScalarReferenceRoles);
   if (!prepared) return null;
   const { rootNode, analysis, compiled } = prepared;
   const rootAnalysis = analysis.analysesByDocument.get(graph.rootDocumentId);
@@ -113,7 +118,7 @@ const exactModuleRootCompile: VscodeMultiDocumentSemanticRootCompiler = (graph, 
  * root semantic diagnostics are relaxed here; every dependency must remain
  * exact and valid before the shared Module runtime context is admitted.
  */
-const completionModuleRootCompile: VscodeMultiDocumentCompletionSemanticRootCompiler = ({ graph, source }) => {
+const completionModuleRootCompile = (stagedRootScalarReferenceRoles?: true): VscodeMultiDocumentCompletionSemanticRootCompiler => ({ graph, source }) => {
   if (
     graph.rootDocumentId !== source.documentId ||
     graph.rootSource.kind !== "root-current" ||
@@ -145,7 +150,7 @@ const completionModuleRootCompile: VscodeMultiDocumentCompletionSemanticRootComp
     nodes: completionNodes,
     valid: true
   };
-  const analysis = analyzeMultiDocumentModuleSemantics(completionGraph);
+  const analysis = analyzeMultiDocumentModuleSemantics(completionGraph, { stagedRootScalarReferenceRoles });
   const rootAnalysis = analysis.analysesByDocument.get(source.documentId);
   if (!rootAnalysis || analysis.analysesByDocument.size !== completionGraph.nodes.size) return null;
   if (analysis.diagnostics.some((diagnostic) => diagnostic.location.source.documentId !== source.documentId)) return null;
@@ -165,6 +170,7 @@ const completionModuleRootCompile: VscodeMultiDocumentCompletionSemanticRootComp
   const compiled = compileDslDocument(source.normalizedSource, {
     preparsed: rootNode.artifact.parsed,
     sourceRevision: source.sourceRevision,
+    stagedRootScalarReferenceRoles,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex
   });
   if (
@@ -260,7 +266,10 @@ const diagnosticKey = (diagnostic: VscodeMultiDocumentDiagnostic): string => JSO
   }))
 ]);
 
-export const projectVscodeModuleDiagnostics: VscodeMultiDocumentDiagnosticsProjector = ({ graph, compiled }) => {
+export const projectVscodeModuleDiagnostics = (
+  { graph, compiled }: Parameters<VscodeMultiDocumentDiagnosticsProjector>[0],
+  stagedRootScalarReferenceRoles?: true
+): ReturnType<VscodeMultiDocumentDiagnosticsProjector> => {
   const diagnostics: VscodeMultiDocumentDiagnostic[] = [];
   const add = (diagnostic: VscodeMultiDocumentDiagnostic | null): void => {
     if (diagnostic) diagnostics.push(diagnostic);
@@ -306,7 +315,7 @@ export const projectVscodeModuleDiagnostics: VscodeMultiDocumentDiagnosticsProje
     }
   }
 
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
   for (const diagnostic of analysis.diagnostics) {
     addQualified(
       "error",
@@ -329,7 +338,7 @@ export const projectVscodeModuleDiagnostics: VscodeMultiDocumentDiagnosticsProje
     );
   }
 
-  const diagnosticCompiled = compiled ?? moduleRootCompilationFor(graph)?.compiled ?? null;
+  const diagnosticCompiled = compiled ?? moduleRootCompilationFor(graph, undefined, stagedRootScalarReferenceRoles)?.compiled ?? null;
   if (diagnosticCompiled && diagnosticCompiled.spans.sourceMap.source === graph.rootSource.normalizedSource &&
       diagnosticCompiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision) {
     const sourceIdentity = sourceIdentityOf(graph.rootSource);
@@ -381,20 +390,22 @@ const moduleRenameProofFactory: VscodeMultiDocumentRenameProofFactory = ({
   return proof;
 };
 
-const moduleMultiDocumentHostOptions: VscodeMultiDocumentHostOptions = {
+const moduleMultiDocumentHostOptions = (stagedRootScalarReferenceRoles?: true): VscodeMultiDocumentHostOptions => ({
+  stagedRootScalarReferenceRoles,
   declarationContributors: [moduleDeclarationContributor],
-  semanticRootCompiler: exactModuleRootCompile,
-  completionSemanticRootCompiler: completionModuleRootCompile,
-  diagnosticsProjector: projectVscodeModuleDiagnostics,
+  semanticRootCompiler: exactModuleRootCompile(stagedRootScalarReferenceRoles),
+  completionSemanticRootCompiler: completionModuleRootCompile(stagedRootScalarReferenceRoles),
+  diagnosticsProjector: input => projectVscodeModuleDiagnostics(input, stagedRootScalarReferenceRoles),
   canvasRuntimeProjector: projectVscodeMultiDocumentCanvasRuntime,
   semanticDocumentViewProjector: projectMultiDocumentModuleSemanticDocumentView,
   renameProofFactory: moduleRenameProofFactory
-};
+});
 
 /** Production VS Code host: one generic graph lifecycle with Module seams. */
 export const createVscodeModuleMultiDocumentHost = (
-  openDocumentAnalysis?: OpenDocumentAnalysisRegistry
+  openDocumentAnalysis?: OpenDocumentAnalysisRegistry,
+  stagedRootScalarReferenceRoles?: true
 ): VscodeMultiDocumentHost => new VscodeMultiDocumentHost({
-  ...moduleMultiDocumentHostOptions,
+  ...moduleMultiDocumentHostOptions(stagedRootScalarReferenceRoles),
   openDocumentAnalysis
 });

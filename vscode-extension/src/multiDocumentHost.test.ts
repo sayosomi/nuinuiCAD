@@ -2171,15 +2171,15 @@ instance One = Shape()`;
     ].join("\n");
   const validCall = "lineAngle(Horizontal.start, Arc.start)";
 
-  const completionDocument = (source: string) => {
+  const completionDocument = (source: string, stagedRootScalarReferenceRoles?: true) => {
     let text = source;
     let session: ReturnType<typeof createLanguageAnalysisSession> | undefined;
     const root = documentFor("/workspace/endpoint-completion.nui", text);
     root.getText = () => text;
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, stagedRootScalarReferenceRoles);
     host.start();
     mocks.textDocuments = [root];
-    const provider = createNuiCompletionProvider(() => session ??= createLanguageAnalysisSession(text));
+    const provider = createNuiCompletionProvider(() => session ??= createLanguageAnalysisSession(text, { stagedRootScalarReferenceRoles }));
     return {
       host,
       root,
@@ -2204,18 +2204,21 @@ instance One = Shape()`;
   };
 
 
-  it.each([[false, false], [true, false], [false, true], [true, true]])("#1648 native Host restores a fully deleted numeric member (live=%s, saved graph=%s)", async (live, graph) => {
+  it.each([[false, false, undefined], [true, false, undefined], [false, true, undefined], [true, true, undefined],
+    [false, false, true], [true, false, true], [false, true, true], [true, true, true]] as const)(
+    "#1648 native Host restores a fully deleted numeric member (live=%s, saved graph=%s, roles=%s)", async (live, graph, roles) => {
+    const marker = roles ? "#" : ".";
+    const prefix = `Lower${marker}input${marker}`;
     const complete = ["nui 1", ...(graph ? ['import "./lib-1648.nui" as lib', "instance Mark = lib::Mark()"] : []),
       "line Center = segment(start: (0, 0), end: (100, 0))",
-      "point Lower = onLine(from: Center.end, distance: 10)",
-      "point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)"].join("\n");
-    const incomplete = complete.replace("Lower.input.distance + 28", "Lower.input. + 28");
-    const prefix = "Lower.input.";
+      `point Lower = onLine(from: Center${marker}end, distance: 10)`,
+      `point Upper = onLine(from: Center${marker}end, distance: ${prefix}distance + 28)`].join("\n");
+    const incomplete = complete.replace(prefix + "distance + 28", prefix + " + 28");
     const caret = incomplete.indexOf(prefix) + prefix.length;
     if (graph) mocks.files.set("/workspace/lib-1648.nui", encoder.encode(
       "nui 1\nexport module Mark() {\n  point Marker = coordinate(x: 40, y: 40)\n}\n"
     ));
-    const test = completionDocument(live ? complete : incomplete);
+    const test = completionDocument(live ? complete : incomplete, roles);
     const snapshotFor = vi.spyOn(test.host, "completionSemanticSnapshotFor");
     try {
       if (live) {
@@ -2228,6 +2231,8 @@ instance One = Shape()`;
       expect(snapshotFor).toHaveBeenCalledWith(test.root);
       const snapshot = await test.host.completionSemanticSnapshotFor(test.root);
       expect(snapshot?.sourceText).toBe(incomplete);
+      expect((snapshot?.compiled.moduleSemanticAnalysis ?? snapshot?.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles)
+        .toBe(roles);
       expect(snapshot?.sourceRevision).toBe(live ? 2 : 1);
       expect(test.session().getSource()).toBe(incomplete);
       const candidate = items.find(item => item.label === "distance");
@@ -2236,6 +2241,12 @@ instance One = Shape()`;
       expect(candidate?.range).toMatchObject({ start: position, end: position });
       expect(candidate?.insertText).toBe("distance");
       expect(incomplete.slice(0, caret) + candidate!.insertText + incomplete.slice(caret)).toBe(complete);
+      test.edit(complete);
+      await test.items(prefix);
+      const repaired = await test.host.languageSemanticSnapshotFor(test.root as unknown as vscode.TextDocument);
+      expect(repaired?.sourceText).toBe(complete);
+      expect(repaired?.sourceRevision).toBe(live ? 3 : 2);
+      expect(repaired?.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     } finally {
       test.host.dispose();
     }
@@ -2249,15 +2260,18 @@ instance One = Shape()`;
     { fixture: "human", mode: "live", call: "lineAngle(Quarter_base.st|, Arc.start)", member: "st" },
     { fixture: "human", mode: "cold", call: "ab|", member: "ab" },
     { fixture: "human", mode: "live", call: "ab|", member: "ab" }
-  ])("inserts current candidates for $fixture $mode $call", async ({ fixture, mode, call, member }) => {
-    const valid = fixture === "minimal" ? minimalSource : humanSource;
-    const source = valid.replace(validCall, call.replace("|", ""));
+  ].flatMap(row => ([undefined, true] as const).map(roles => ({ ...row, roles }))))("inserts current candidates for $fixture $mode $call (roles=$roles)", async ({ fixture, mode, call: fixtureCall, member, roles }) => {
+    // Only these fixture owners are endpoints; these aren't generic dot rewrites.
+    const role = (text: string) => roles ? text.replace(/\b(Horizontal|Arc|Curve|Offset|Quarter_base)\./g, "$1#") : text;
+    const valid = role(fixture === "minimal" ? minimalSource : humanSource);
+    const call = role(fixtureCall);
+    const source = valid.replace(role(validCall), call.replace("|", ""));
     const cursorPrefix = `const lineArc: number = ${call.slice(0, call.indexOf("|"))}`;
-    const test = completionDocument(mode === "cold" ? source : valid);
+    const test = completionDocument(mode === "cold" ? source : valid, roles);
     const snapshotFor = vi.spyOn(test.host, "completionSemanticSnapshotFor");
     try {
       if (mode === "live") {
-        await test.items("Horizontal.start");
+        await test.items(role("Horizontal.start"));
         test.edit(source);
       }
       const items = await test.items(cursorPrefix);
@@ -2288,11 +2302,11 @@ instance One = Shape()`;
       });
       if (member === "st") {
         expect(query?.candidates.find(candidate => candidate.label === "start")?.identity).toContain(":start");
-        expect(applied).toContain("lineAngle(Quarter_base.start, Arc.start)");
+        expect(applied).toContain(role("lineAngle(Quarter_base.start, Arc.start)"));
       }
       if (!scalar) {
         test.edit(applied);
-        await test.items("Arc.start");
+        await test.items(role("Arc.start"));
         expect(test.session().getDiagnostics().filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
       }
     } finally {
