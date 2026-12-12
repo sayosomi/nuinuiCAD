@@ -9,10 +9,10 @@ import {
   savedSourceFingerprintFromHost
 } from "@nuinuicad/nui-language/workspace";
 
-const compile = (source: string) => {
-  const parsed = parseDsl(source);
+const compile = (source: string, authored?: true) => {
+  const parsed = authored ? parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored) : parseDsl(source);
   const assignedStatementIds = new Map(parsed.statements.map((_, index) => [index, `stable-${index}`]));
-  return compileDslDocument(source, { preparsed: parsed, assignedStatementIds });
+  return compileDslDocument(source, { preparsed: parsed, assignedStatementIds, stagedRootScalarReferenceRoles: authored });
 };
 
 it("#1659 projects computed declaration and self references to one authored identity", () => {
@@ -519,11 +519,11 @@ describe("record source-semantic document integration", () => {
       "record Metadata(label: string)",
       "record Piece(outline: path, points: point[], tags: string[], related: Metadata[], metadata: Metadata)",
       'const piece: Piece = Piece(outline: AB, points: [A], tags: ["body"], related: [Metadata(label: "related")], metadata: Metadata(label: "body"))',
-      "const length: number = piece.outline.length",
-      "const startX: number = piece.outline.startPoint.x",
-      "const firstX: number = piece.points[0].x",
+      "const length: number = piece.outline#length",
+      "const startX: number = piece.outline#start#x",
+      "const firstX: number = piece.points[0]#x",
       "const label: string = piece.metadata.label"
-    ].join("\n"));
+    ].join("\n"), true);
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const value = compiled.moduleSemanticAnalysis?.rootRecordValuesByStatementId.get("stable-5");

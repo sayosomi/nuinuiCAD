@@ -200,6 +200,31 @@ describe("Issue #1376 root record collection fields through production Rust stdi
 
   afterAll(() => rustStdio?.dispose());
 
+  it("preserves canonical endpoint coordinates through an authored Record geometry field", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "line AB = segment(start: (11, 23), end: (14, 27))",
+      "line Decoy = segment(start: (51, 63), end: (54, 67))",
+      "record Piece(outline: path)",
+      "const wanted: Piece = Piece(outline: AB)",
+      "const other: Piece = Piece(outline: Decoy)",
+      "const startX: number = wanted.outline#start#x",
+      "const endY: number = wanted.outline#end#y",
+      "const otherX: number = other.outline#start#x"
+    ].join("\n"), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    for (const payload of [ts, rust]) {
+      expect(evaluationPayloadToResult(payload).errors).toEqual([]);
+      for (const [name, value] of [["startX", 11], ["endY", 27], ["otherX", 51]] as const) {
+        expect(scalarFor(fixture, payload, name)).toMatchObject({ status: "ok", value: { kind: "number", value } });
+      }
+    }
+  });
+
   it.each(cases)("$name", async (testCase) => {
     const fixture = fixtureFromSource(testCase.source, true);
     const compiled = fixture.compiled?.doc;

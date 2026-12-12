@@ -1873,7 +1873,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 if (!property) return null;
                 const node = {
                   kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
-                  elementNameSpan: receiver.nameSpan, property: `${fieldPath}.${property.replace(/^(start|end)Point\.([xy])$/, "$1.$2")}`,
+                  elementNameSpan: receiver.nameSpan, property: `${fieldPath}.${property}`,
                   propertySpan: { start: fieldStart.nameRange.start, end: access.span.end }
                 };
                 const target = recordFieldTargetFor(record, node);
