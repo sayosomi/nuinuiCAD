@@ -166,8 +166,10 @@ const projectAuthoredInitializerAccesses = (
   ast: ScalarExpressionAst,
   members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined,
   ordinaryMembers: ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined,
-  publicCollections: ReadonlyMap<number, number> | undefined
+  publicCollections: ReadonlyMap<number, number> | undefined,
+  resolvesLocalOrdinaryMember?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => boolean
 ): ScalarExpressionAst => {
+  const localBinders = new Set<string>();
   const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
     switch (node.kind) {
       case "referenceAccess": {
@@ -186,6 +188,8 @@ const projectAuthoredInitializerAccesses = (
           if (ordinary) return visit({ ...ordinary, ...ordinaryProof });
           if (ordinaryProof.authoredRecordGeometry) return { kind: "geometryProperty", ...ordinaryProof };
         }
+        const ordinary = projectAuthoredOrdinaryMember(node);
+        if (ordinary && !localBinders.has(ordinary.elementName) && resolvesLocalOrdinaryMember?.(ordinary)) return visit(ordinary);
         return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
           part.kind === "index" ? { ...part, index: visit(part.index) } : part) };
       }
@@ -202,7 +206,13 @@ const projectAuthoredInitializerAccesses = (
       case "group": return { ...node, expression: visit(node.expression) };
       case "valueIf": return { ...node, condition: visit(node.condition), thenBranch: visit(node.thenBranch),
         elseBranch: node.elseBranch ? visit(node.elseBranch) : null };
-      case "valueMatch": return { ...node, scrutinee: visit(node.scrutinee), arms: node.arms.map(arm => ({ ...arm, expression: visit(arm.expression) })) };
+      case "valueMatch": return { ...node, scrutinee: visit(node.scrutinee), arms: node.arms.map(arm => {
+        const binder = arm.binder && !localBinders.has(arm.binder) ? arm.binder : undefined;
+        if (binder) localBinders.add(binder);
+        const expression = visit(arm.expression);
+        if (binder) localBinders.delete(binder);
+        return { ...arm, expression };
+      }) };
       case "call": return { ...node, args: node.args.map(arg => ({ ...arg, expression: visit(arg.expression) })) };
       default: return node;
     }
@@ -1104,8 +1114,16 @@ export const analyzeTypedDeclarations = ({
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
       if (((!additional || additional.sourceAuthoredExpression) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
+        const statementIndex = sourceStatementIndexFor(binding);
         const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,
-          !additional ? authoredPublicCollections?.(sourceStatementIndexFor(binding)) : undefined);
+          !additional ? authoredPublicCollections?.(statementIndex) : undefined,
+          stagedRootScalarReferenceRoles ? node => {
+            // Root carry and iteration members have lexical binding proofs
+            // even when the Module semantic pass has no source-site entry.
+            const site = { statementIndex, node };
+            return additionalRecordPropertyResolver?.(site) != null ||
+              additionalGeometryPropertyResolver?.(site)?.kind === "collection";
+          } : undefined);
         parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
       } else parsedByBindingId.set(binding.id, parsed.value);
     }

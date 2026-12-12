@@ -2117,10 +2117,12 @@ export const compileDslDocument = (
           );
           const valueType = dslRequiredValueTypeOf(carry?.valueType);
           const propertyParts = node.property.split(".");
-          const fieldPath = propertyParts.at(-1) === "length" ||
-            ["x", "y", "startAngleDeg", "endAngleDeg"].includes(propertyParts.at(-1) ?? "")
-            ? propertyParts.slice(0, -1)
-            : propertyParts;
+          const fieldPropertyKey = propertyParts.at(-1) ?? "";
+          const fieldEndpointAxis = options.stagedRootScalarReferenceRoles &&
+            /^(start|end)$/.test(propertyParts.at(-2) ?? "") && /^[xy]$/.test(fieldPropertyKey);
+          const fieldPath = fieldEndpointAxis ? propertyParts.slice(0, -2)
+            : ["length", "x", "y", "startAngleDeg", "endAngleDeg"].includes(fieldPropertyKey)
+              ? propertyParts.slice(0, -1) : propertyParts;
           const carryField = fieldPath.length > 0
             ? immutableCarryCompilation?.declarations.find((candidate) =>
                 candidate.ownerStatementIndex === lookup.declaration.statementIndex &&
@@ -2141,6 +2143,10 @@ export const compileDslDocument = (
             const fieldProperty = propertyParts.slice(fieldPath.length).join(".") || node.property;
             const pointPath = /^(start|end)\.(x|y)$/.exec(fieldProperty);
             const property = pointPath?.[2] ?? fieldProperty;
+            if (options.stagedRootScalarReferenceRoles && (isDslOptionalValueType(carryField.valueType) ||
+                (pointPath ? fieldType.kind === "point" : !numericGeometryPropertySupportedByStaticTarget(
+                  { kind: "family", family: fieldType.kind === "point" ? "point" : "genericPath" }, property
+                )))) return null;
             return {
               kind: "geometryCarry" as const,
               bindingId: carryField.bindingId,
@@ -2150,11 +2156,12 @@ export const compileDslDocument = (
               type: { kind: "number" as const }
             };
           }
-          if (carry && valueType && isDslGeometryValueType(valueType)) {
+          if (carry && valueType && isDslGeometryValueType(valueType) &&
+              (!options.stagedRootScalarReferenceRoles || !isDslOptionalValueType(carry.valueType))) {
             const pointPath = /^(start|end)\.(x|y)$/.exec(node.property);
             const property = pointPath?.[2] ?? node.property;
             const valid = valueType.kind === "point"
-              ? property === "x" || property === "y"
+              ? (!options.stagedRootScalarReferenceRoles || !pointPath) && (property === "x" || property === "y")
               : property === "length" || property === "startAngleDeg" || property === "endAngleDeg" || Boolean(pointPath);
             if (valid) {
               return {
@@ -4837,7 +4844,8 @@ export const compileDslDocument = (
           if (constructionInput) return constructionInput;
           if (!options.stagedRootScalarReferenceRoles) return moduleGeometryPropertyResolver?.(input) ??
             rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true }) ?? null;
-          const local = rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true });
+          const local = immutableCarryCompilation?.collectionLengthPropertyResolver?.(input) ??
+            rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true });
           // The authored proof belongs to the immutable geometry receiver.
           // A backing endpoint is not a different authored selector.
           return local?.kind === "geometryValue" ? local : moduleGeometryPropertyResolver?.(input) ?? local ?? null;

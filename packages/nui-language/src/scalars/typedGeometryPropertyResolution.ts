@@ -100,6 +100,7 @@ export const resolveGeometryPropertyMetadata = (
   const geometryPropertyReferences = new Map<number, ScalarExpressionResolvedGeometryProperty | null>();
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   const nameContext = context?.nameContext ?? createElementNameContext([...elements]);
+  const localBinders = new Set<string>();
   const visit = (input: ScalarExpressionAst): void => {
     let node = input;
     let authoredElement: CadElement | undefined;
@@ -150,17 +151,17 @@ export const resolveGeometryPropertyMetadata = (
       authoredElement = elementId == null ? undefined : elementsById.get(elementId);
       const useOrder = context?.currentSourceOrder;
       const targetOrder = authoredElement && sourceOrderByElementId.get(authoredElement.id);
-      if (!authoredElement && !member && useOrder !== undefined) {
+      if (!authoredElement && useOrder !== undefined && !localBinders.has(receiver.name)) {
         const property = sourceNumericGeometryPropertyFromSelectors(selectors);
         const endpoint = property ? /^(start|end)Point\.([xy])$/.exec(property) : null;
         const proof = property ? context?.additionalGeometryPropertyResolver?.({ node: {
           kind: "geometryProperty", span: input.span, elementName: receiver.name, elementNameSpan: receiver.nameSpan,
-          property: endpoint ? `${endpoint[1]}.${endpoint[2]}` : property,
+          property: `${member ? `${member.name}.` : ""}${endpoint ? `${endpoint[1]}.${endpoint[2]}` : property}`,
           propertySpan: { start: first.nameRange.start, end: input.span.end }
         } }) : null;
         // The exact value identity defines this dependency's execution
         // order, even when its declaration occurs later in Source.
-        if (proof?.kind === "geometryValue" && proof.targetSourceOrder !== useOrder &&
+        if (((!member && proof?.kind === "geometryValue") || proof?.kind === "geometryCarry") && proof.targetSourceOrder !== useOrder &&
             proof.property === (endpoint ? endpoint[2] : property) && proof.pointKey === endpoint?.[1]) {
           geometryPropertyReferences.set(input.span.start, proof);
           return;
@@ -300,7 +301,16 @@ export const resolveGeometryPropertyMetadata = (
     if (node.kind === "binary") { visit(node.left); visit(node.right); return; }
     if (node.kind === "group") { visit(node.expression); return; }
     if (node.kind === "valueIf") { visit(node.condition); visit(node.thenBranch); if (node.elseBranch) visit(node.elseBranch); return; }
-    if (node.kind === "valueMatch") { visit(node.scrutinee); node.arms.forEach((arm) => visit(arm.expression)); return; }
+    if (node.kind === "valueMatch") {
+      visit(node.scrutinee);
+      for (const arm of node.arms) {
+        const binder = arm.binder && !localBinders.has(arm.binder) ? arm.binder : undefined;
+        if (binder) localBinders.add(binder);
+        visit(arm.expression);
+        if (binder) localBinders.delete(binder);
+      }
+      return;
+    }
     if (node.kind === "call") {
       node.args.forEach((argument) => visit(argument.expression));
     }

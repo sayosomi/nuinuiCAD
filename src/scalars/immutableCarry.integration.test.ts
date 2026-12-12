@@ -7,7 +7,7 @@ import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "./forGroupMutationControl";
 
 const compile = (source: string): LastGoodDslDocument => {
-  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
   if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
   return result.doc;
 };
@@ -306,7 +306,7 @@ describe("immutable statement-for carries", () => {
     ].join("\n"));
     expect(presentInitializer.diagnostics).toEqual([]);
 
-    const requiredUse = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const requiredUse = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "for i in range(min: 0, max: 0, step: 1) carry maybe: number? = none {",
       "  next maybe = 6",
@@ -432,8 +432,8 @@ describe("immutable statement-for carries", () => {
       "  export const length: number = selected.length",
       "}",
       "instance Absent = Select(p: none, items: [9, 8])",
-      "const absentFirst: number = Absent::first",
-      "const absentLength: number = Absent::length"
+      "const absentFirst: number = Absent.first",
+      "const absentLength: number = Absent.length"
     ].join("\n"));
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
@@ -462,10 +462,10 @@ describe("immutable statement-for carries", () => {
       "}"
     ];
     const outputs = [
-      "const presentFirst: number = Present::first",
-      "const presentLength: number = Present::length",
-      "const absentFirst: number = Absent::first",
-      "const absentLength: number = Absent::length"
+      "const presentFirst: number = Present.first",
+      "const presentLength: number = Present.length",
+      "const absentFirst: number = Absent.first",
+      "const absentLength: number = Absent.length"
     ];
     const expected = { presentFirst: 4, presentLength: 1, absentFirst: 9, absentLength: 2 };
     const cases = [
@@ -511,10 +511,10 @@ describe("immutable statement-for carries", () => {
       "}",
       "instance Present = Select(p: 4)",
       "instance Absent = Select(p: none)",
-      "const presentFirst: number = Present::first",
-      "const presentLength: number = Present::length",
-      "const absentFirst: number = Absent::first",
-      "const absentLength: number = Absent::length"
+      "const presentFirst: number = Present.first",
+      "const presentLength: number = Present.length",
+      "const absentFirst: number = Absent.first",
+      "const absentLength: number = Absent.length"
     ].join("\n"));
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
@@ -542,7 +542,7 @@ describe("immutable statement-for carries", () => {
       "  export const result: number = selected[0]",
       "}",
       "instance Present = Select(p: 5)",
-      "const result: number = Present::result"
+      "const result: number = Present.result"
     ].join("\n"));
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
@@ -566,7 +566,7 @@ describe("immutable statement-for carries", () => {
       "  export const length: number = selected.length",
       "}",
       "instance Present = Select(p: 1)",
-      "const length: number = Present::length"
+      "const length: number = Present.length"
     ].join("\n"));
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
@@ -692,7 +692,7 @@ describe("immutable statement-for carries", () => {
   });
 
   it("rejects branch-local next instead of compiling an unconditional update", () => {
-    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "for i in range(min: 0, max: 1, step: 1) carry total: number = 0 {",
       "  if (true) {",
@@ -707,7 +707,7 @@ describe("immutable statement-for carries", () => {
   });
 
   it("rejects the obsolete sigil on statement-for collection sources", () => {
-    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "const items: number[] = [1, 2]",
       "for item in @items {",
@@ -768,7 +768,7 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = total",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
     const loop = compiled.document.elements.find((element) => element.type === "forGroup");
@@ -794,7 +794,7 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = a[0]",
       "}",
       "instance A = M(items: [1])",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "carry-collection-expression-invalid")).toBe(false);
@@ -819,7 +819,7 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = a[0]",
       "}",
       "instance A = M(items: [1])",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
@@ -844,7 +844,7 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = a[0]",
       "}",
       "instance A = M(items: [1])",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n");
     const direct = compile(source("direct"));
     const aliased = compile(source("alias"));
@@ -875,7 +875,7 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = a[0]",
       "}",
       `instance A = M(items: ${argument})`,
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     const inline = compileModule("[1]");
     const named = compileModule("initial", "const initial: number[] = [9, 2]");
@@ -904,10 +904,10 @@ describe("immutable statement-for carries", () => {
       "const longer: number[] = [20, 21, 22]",
       "instance A = M(items: [10, 11])",
       "instance B = M(items: longer)",
-      "const firstA: number = A::first",
-      "const countA: number = A::itemCount",
-      "const firstB: number = B::first",
-      "const countB: number = B::itemCount"
+      "const firstA: number = A.first",
+      "const countA: number = A.itemCount",
+      "const firstB: number = B.first",
+      "const countB: number = B.itemCount"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
@@ -944,7 +944,7 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = DeclarationShadow::value + CarryShadow::value",
       "}",
       "instance A = M(items: [1])",
-      "const carryResult: number = A::output"
+      "const carryResult: number = A.output"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
@@ -957,7 +957,7 @@ describe("immutable statement-for carries", () => {
   });
 
   it("retains invalid Module parameter initializer diagnostics", () => {
-    const nonCollection = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const nonCollection = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "module M(item: number) {",
       "  for i in range(min: 0, max: 0, step: 1) carry a: number[] = item {",
@@ -966,14 +966,14 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = a[0]",
       "}",
       "instance A = M(item: 1)",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     expect(nonCollection.status).toBe("fatal");
     expect(nonCollection.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "carry-collection-expression-invalid" })
     ]));
 
-    const mismatchedCollection = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const mismatchedCollection = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "module M(items: choice(up, down)[]) {",
       "  for i in range(min: 0, max: 0, step: 1) carry a: choice(left, right)[] = items {",
@@ -982,7 +982,7 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = a[0]",
       "}",
       "instance A = M(items: [@up])",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     expect(mismatchedCollection.status).toBe("fatal");
     expect(mismatchedCollection.diagnostics).toEqual(expect.arrayContaining([
@@ -1009,7 +1009,7 @@ describe("immutable statement-for carries", () => {
       "  export const output: number = localCarry[1]",
       "}",
       "instance A = M()",
-      "const moduleResult: number = A::output"
+      "const moduleResult: number = A.output"
     ].join("\n"));
     for (const [compiled, name, expected] of [[rootCompiled, "rootResult", 4], [moduleCompiled, "moduleResult", 8]] as const) {
       expect(compiled.diagnostics).toEqual([]);
@@ -1051,10 +1051,10 @@ describe("immutable statement-for carries", () => {
           "instance Present = Select(p: 4, items: [7])",
           "instance Absent = Select(p: none, items: [9, 8])"
         ], [
-          "const presentFirst: number = Present::first",
-          "const presentLength: number = Present::length",
-          "const absentFirst: number = Absent::first",
-          "const absentLength: number = Absent::length"
+          "const presentFirst: number = Present.first",
+          "const presentLength: number = Present.length",
+          "const absentFirst: number = Absent.first",
+          "const absentLength: number = Absent.length"
         ]),
         expected: { presentFirst: 4, presentLength: 1, absentFirst: 9, absentLength: 2 }
       },
@@ -1063,10 +1063,10 @@ describe("immutable statement-for carries", () => {
           "instance Absent = Select(p: none, items: [9, 8])",
           "instance Present = Select(p: 4, items: [7])"
         ], [
-          "const presentFirst: number = Present::first",
-          "const presentLength: number = Present::length",
-          "const absentFirst: number = Absent::first",
-          "const absentLength: number = Absent::length"
+          "const presentFirst: number = Present.first",
+          "const presentLength: number = Present.length",
+          "const absentFirst: number = Absent.first",
+          "const absentLength: number = Absent.length"
         ]),
         expected: { presentFirst: 4, presentLength: 1, absentFirst: 9, absentLength: 2 }
       },
@@ -1074,8 +1074,8 @@ describe("immutable statement-for carries", () => {
         source: document(
           ["instance Present = Select(p: 4, items: [7])"],
           [
-            "const presentFirst: number = Present::first",
-            "const presentLength: number = Present::length"
+            "const presentFirst: number = Present.first",
+            "const presentLength: number = Present.length"
           ]
         ),
         expected: { presentFirst: 4, presentLength: 1 }
@@ -1084,8 +1084,8 @@ describe("immutable statement-for carries", () => {
         source: document(
           ["instance Absent = Select(p: none, items: [9, 8])"],
           [
-            "const absentFirst: number = Absent::first",
-            "const absentLength: number = Absent::length"
+            "const absentFirst: number = Absent.first",
+            "const absentLength: number = Absent.length"
           ],
           "some x => failingItems"
         ).replace(
@@ -1130,7 +1130,7 @@ describe("immutable statement-for carries", () => {
       value: { kind: "number", value: 2 }
     });
 
-    const invalidResult = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const invalidResult = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "for i in range(min: 0, max: 0, step: 1) carry outer: number = 0 {",
       "  for j in range(min: 0, max: 0, step: 1) {",
@@ -1175,7 +1175,8 @@ describe("immutable statement-for carries", () => {
       "}",
       "const count: number = last.count",
       "const pointCount: number = last.points.length",
-      "const edgeLength: number = last.edge.length",
+      "const edgeLength: number = last.edge#length",
+      "const endpointX: number = last.edge#end#x",
       "const label: string = last.metadata.label"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
@@ -1188,7 +1189,26 @@ describe("immutable statement-for carries", () => {
     expect(value("count")).toMatchObject({ status: "ok", value: { kind: "number", value: 2 } });
     expect(value("pointCount")).toMatchObject({ status: "ok", value: { kind: "number", value: 1 } });
     expect(value("edgeLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
+    expect(value("endpointX")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(value("label")).toMatchObject({ status: "ok", value: { kind: "string", value: "ok" } });
+  });
+
+  it.each(["last.edge.length", "last.points#length", "last.edge#unknown", "last.edge#x", "last#edge#length",
+    "match maybe { none => 0 some last => last.edge#length }", "match maybe { none => 0 some last => last.points.length }"
+  ])("rejects a wrong receiver or separator in %s", (property) => {
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
+      "nui 1",
+      "point Seed = coordinate(x: 3, y: 4)",
+      "line Edge = segment(start: (0, 0), end: Seed)",
+      "record Piece(edge: line, points: point[])",
+      "const first: Piece = Piece(edge: Edge, points: [Seed])",
+      "const maybe: number? = 1",
+      "for i in range(min: 0, max: 0, step: 1) carry last: Piece = first {",
+      "  next last = first",
+      "}",
+      `const result: number = ${property}`
+    ].join("\n"));
+    expect(result.status).toBe("fatal");
   });
 
   it("iterates nominal record collection members through their field bindings", () => {
@@ -1301,7 +1321,7 @@ describe("immutable statement-for carries", () => {
     ["next value = item.size.unknown", "const observed: number = value"],
     ["next value = item.size.value", "const observed: number = item.size.value"]
   ])("rejects an unknown or escaped iteration projection (%s, %s)", (next, observed) => {
-    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "record Inner(value: number)",
       "record Pair(size: Inner)",
@@ -1338,9 +1358,9 @@ describe("immutable statement-for carries", () => {
       "point A = coordinate(x: 0, y: 0)",
       "for i in range(min: 0, max: 1, step: 1) carry cursor: point = A {",
       "  line Edge = segment(start: cursor, end: A)",
-      "  next cursor = Edge.end",
+      "  next cursor = Edge#end",
       "}",
-      "const result: number = cursor.x"
+      "const result: number = cursor#x"
     ].join("\n"));
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(evaluation.errors).toEqual([]);
@@ -1368,7 +1388,7 @@ describe("immutable statement-for carries", () => {
       "  next cursor = Seed",
       "}",
       "const Seed: point = coordinate(x: 8, y: 9)",
-      "const EscapedX: number = cursor.x",
+      "const EscapedX: number = cursor#x",
       "line Use = segment(start: cursor, end: (11, 9))"
     ].join("\n"));
     const pointUse = point.compiled.document.elements.find((element) => element.name === "Use");
@@ -1385,8 +1405,8 @@ describe("immutable statement-for carries", () => {
       "for i in range(min: 0, max: 1, step: 1) carry edge: line = Seed {",
       "  next edge = Seed",
       "}",
-      "const EscapedLength: number = edge.length",
-      "line Use = segment(start: edge.start, end: edge.end)"
+      "const EscapedLength: number = edge#length",
+      "line Use = segment(start: edge#start, end: edge#end)"
     ].join("\n"));
     const lineUse = line.compiled.document.elements.find((element) => element.name === "Use");
     expect(lineUse && line.evaluation.computedGeometry.get(lineUse.id)).toMatchObject({
@@ -1402,7 +1422,7 @@ describe("immutable statement-for carries", () => {
       "  next route = Seed",
       "}",
       "const Seed: path = segment(start: (0, 0), end: (3, 4))",
-      "const EscapedLength: number = route.length",
+      "const EscapedLength: number = route#length",
       "path Use = from(source: route)"
     ].join("\n"));
     const pathUse = path.compiled.document.elements.find((element) => element.name === "Use");
@@ -1422,10 +1442,10 @@ describe("immutable statement-for carries", () => {
       "  for i in range(min: 0, max: 0, step: 1) carry last: line = input {",
       "    next last = last",
       "  }",
-      "  export const output: number = last.length",
+      "  export const output: number = last#length",
       "}",
       "instance A = M(input: Seed)",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
@@ -1469,7 +1489,7 @@ describe("immutable statement-for carries", () => {
       "  next cursor = innerCursor",
       "  next route = innerRoute",
       "}",
-      "const EscapedLength: number = route.length",
+      "const EscapedLength: number = route#length",
       "line Use = segment(start: cursor, end: Start)",
       "path PathUse = from(source: route)"
     ].join("\n"));
@@ -1503,7 +1523,7 @@ describe("immutable statement-for carries", () => {
       "for item in items carry cursor: point = A {",
       "  next cursor = item",
       "}",
-      "const result: number = cursor.x"
+      "const result: number = cursor#x"
     ].join("\n"));
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(evaluation.errors).toEqual([]);
@@ -1523,7 +1543,7 @@ describe("immutable statement-for carries", () => {
       "for p in mapped carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const result: number = last.x"
+      "const result: number = last#x"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
 
@@ -1545,8 +1565,8 @@ describe("immutable statement-for carries", () => {
       "for p in mapped carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const resultX: number = last.x",
-      "const resultY: number = last.y"
+      "const resultX: number = last#x",
+      "const resultY: number = last#y"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
 
@@ -1584,7 +1604,7 @@ describe("immutable statement-for carries", () => {
       "for p in mapped carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const result: number = last.x"
+      "const result: number = last#x"
     ].join("\n"));
     expect(compiled.diagnostics).toEqual([]);
 
@@ -1639,7 +1659,7 @@ describe("immutable statement-for carries", () => {
       body,
       "}"
     ].join("\n");
-    const diagnostics = (body: string) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source(body)).diagnostics;
+    const diagnostics = (body: string) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source(body)).diagnostics;
     expect(diagnostics("")).toEqual(expect.arrayContaining([expect.objectContaining({ code: "missing-next" })]));
     expect(diagnostics("  next total = 1\n  next total = 2")).toEqual(expect.arrayContaining([expect.objectContaining({ code: "duplicate-next" })]));
     expect(diagnostics("  next missing = 1")).toEqual(expect.arrayContaining([expect.objectContaining({ code: "unknown-next-carry" })]));
@@ -1647,7 +1667,7 @@ describe("immutable statement-for carries", () => {
   });
 
   it("uses canonical assignability for scalar choice and nominal record collections", () => {
-    const choiceMismatch = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const choiceMismatch = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "const left: choice(left, right)[] = [@left]",
       "const other: choice(up, down)[] = [@up]",
@@ -1658,7 +1678,7 @@ describe("immutable statement-for carries", () => {
     expect(choiceMismatch.status).toBe("fatal");
     expect(choiceMismatch.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "carry-collection-expression-invalid" })]));
 
-    const recordMismatch = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const recordMismatch = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "record Foo(value: number)",
       "record Bar(value: number)",
@@ -1682,7 +1702,7 @@ describe("immutable statement-for carries", () => {
     ].join("\n"));
     expect(lineToPath.diagnostics).toEqual([]);
 
-    const pathToLine = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const pathToLine = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "curve C = bezier(start: (0, 0), end: (10, 0))",
       "for i in range(min: 0, max: 1, step: 1) carry lineValue: line = C {",
@@ -1704,7 +1724,7 @@ describe("immutable statement-for carries", () => {
     ].join("\n"));
     expect(lineToPath.diagnostics).toEqual([]);
 
-    const pathToLine = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const pathToLine = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "curve C = bezier(start: (0, 0), end: (10, 0))",
       "const paths: path[] = [C]",
@@ -1715,7 +1735,7 @@ describe("immutable statement-for carries", () => {
     expect(pathToLine.status).toBe("fatal");
     expect(pathToLine.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "carry-collection-expression-invalid" })]));
 
-    const pointLineMismatch = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const pointLineMismatch = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "point P = coordinate(x: 0, y: 0)",
       "const points: point[] = [P]",
@@ -2123,7 +2143,7 @@ describe("immutable statement-for carries", () => {
       "  export const first: number = selected[0]",
       "}",
       "instance Example = Select(p: 17)",
-      "const moduleObserved: number = Example::first"
+      "const moduleObserved: number = Example.first"
     ].join("\n"));
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluation = evaluateElements(compiled.document.elements, optionsFor(compiled));

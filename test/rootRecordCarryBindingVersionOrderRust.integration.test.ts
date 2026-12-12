@@ -37,8 +37,8 @@ describe("SAY-470 root record fields with ordered binding versions through persi
 
   afterAll(() => rustStdio?.dispose());
 
-  const evaluateBoth = async (source: string) => {
-    const fixture = fixtureFromSource(source);
+  const evaluateBoth = async (source: string, authored?: true) => {
+    const fixture = fixtureFromSource(source, authored);
     expect(fixture.compiled!.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -93,6 +93,28 @@ describe("SAY-470 root record fields with ordered binding versions through persi
       expect(scalarFor(fixture, payload, "first.label")).toMatchObject({ status: "ok", value: { kind: "string", value: "ok" } });
       expect(scalarFor(fixture, payload, "total")).toMatchObject({ status: "ok", value: { kind: "number", value: 1 } });
       expect(scalarFor(fixture, payload, "result")).toMatchObject({ status: "ok", value: { kind: "number", value: 2 } });
+    }
+  }, 60_000);
+
+  it("preserves authored Record carry field, collection and geometry selectors in both evaluators", async () => {
+    const { fixture, tsPayload, rustPayload } = await evaluateBoth(sourceFor([
+      "nui 1",
+      "line Edge = segment(start: (2, 3), end: (8, 11))",
+      "line Other = segment(start: (0, 0), end: (1, 2))",
+      "record Piece(edge: line, points: point[])",
+      "point Seed = coordinate(x: -1, y: -2)",
+      "const first: Piece = Piece(edge: Other, points: [])",
+      "for i in range(min: 0, max: 0, step: 1) carry last: Piece = first {",
+      "  next last = Piece(edge: Edge, points: [Seed])",
+      "}",
+      "const cardinality: number = last.points.length",
+      "const length: number = last.edge#length",
+      "const endpoint: number = last.edge#end#y"
+    ]), true);
+    for (const payload of [tsPayload, rustPayload]) {
+      for (const [name, value] of [["cardinality", 1], ["length", 10], ["endpoint", 11]] as const) {
+        expect(scalarFor(fixture, payload, name)).toMatchObject({ status: "ok", value: { kind: "number", value } });
+      }
     }
   }, 60_000);
 
