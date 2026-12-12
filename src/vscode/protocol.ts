@@ -391,6 +391,7 @@ export type VscodeToExtensionMessage =
       textInsertion?: VscodeCanvasTextInsertion;
       operationId?: number;
       nativeReleaseCapture?: { runId: string; purpose: "release" | "reset" };
+      dragOrigin?: { incarnationId: string };
       coordinatePointConversionRequestId?: number;
     }
   | ({ type: "coordinatePointConversionStarted"; checked?: true } & VscodeCoordinatePointConversionStartIdentity)
