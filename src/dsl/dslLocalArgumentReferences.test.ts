@@ -44,11 +44,11 @@ describe("#1661 authored-order Bezier lowering", () => {
     ["endLength: 10, startLength: (.endLength * 0.6)", 6, 90],
     ["startLength: L, endLength: (.startLength * 0.8)", 6, 95.2],
     ["startAngle: 0, endAngle: .startAngle, startLength: L, endLength: (.startLength + .endAngle)", 6, 94],
-    ["startLength: Measure.length / 2, endLength: .startLength * 0.8", 6, 95.2]
+    ["startLength: Measure#length / 2, endLength: .startLength * 0.8", 6, 95.2]
   ] as const)("evaluates drawable %s with no raw fallback", (args, x1, x2) => {
     const prefix = args.includes("L,") ? "const L: number = 6\n" :
       args.includes("Measure") ? "line Measure = segment(start: (0, 0), end: (12, 0))\n" : "";
-    const compiled = compile(prefix + receiver(args));
+    const compiled = compile(prefix + receiver(args), true);
     expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
     if (compiled.status === "fatal") return;
     const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
@@ -188,10 +188,10 @@ it("#1661 inherits geometry dependencies without inventing Source occurrences in
   const source = [
     "nui 1",
     "line startLength = segment(start: (0, 0), end: (12, 0))",
-    receiver("startLength: (startLength.length), endLength: .startLength")
+    receiver("startLength: (startLength#length), endLength: .startLength")
   ].join("\n");
-  const session = createNuiLanguageSession(source);
-  const authored = source.indexOf("startLength.length");
+  const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+  const authored = source.indexOf("startLength#length");
   const local = source.lastIndexOf(".startLength") + 1;
   const argumentKey = source.indexOf("startLength:");
   const geometryKey = source.indexOf("startLength");
@@ -525,9 +525,9 @@ it("#1677 binds a Pure Value branch to its own argument labels", () => {
 
 it("#1677 retains the original geometry dependency occurrence without inventing a reference at the local use", () => {
   const source = "nui 1\nline x = segment(start: (0, 0), end: (12, 0))\n" +
-    "point P = coordinate(x: (x.length), y: .x)";
-  const session = createNuiLanguageSession(source);
-  const origin = source.indexOf("x.length"), definition = source.indexOf("x =");
+    "point P = coordinate(x: (x#length), y: .x)";
+  const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+  const origin = source.indexOf("x#length"), definition = source.indexOf("x =");
   const ref = source.lastIndexOf(".x") + 1, key = source.indexOf("x:");
   expect(session.prepareRename(ref)).toBeNull();
   expect(session.definition(ref)).toEqual({
