@@ -269,8 +269,8 @@ export class NuiLanguageSession {
   private readonly document: AutomationDocument;
   private typoSuggestionCache: TypoSuggestionCache | null = null;
 
-  constructor(sourceText: string) {
-    this.document = AutomationDocument.fromSource(sourceText);
+  constructor(sourceText: string, options?: { stagedRootScalarReferenceRoles?: true }) {
+    this.document = AutomationDocument.fromSource(sourceText, options?.stagedRootScalarReferenceRoles);
     registerNuiLanguageSessionDocument(this, this.document);
   }
 
@@ -637,5 +637,6 @@ export class NuiLanguageSession {
   }
 }
 
-export const createNuiLanguageSession = (sourceText: string): NuiLanguageSession =>
-  new NuiLanguageSession(sourceText);
+export const createNuiLanguageSession = (
+  sourceText: string, options?: { stagedRootScalarReferenceRoles?: true }
+): NuiLanguageSession => new NuiLanguageSession(sourceText, options);

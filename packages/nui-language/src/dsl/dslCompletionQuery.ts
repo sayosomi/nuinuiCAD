@@ -1519,7 +1519,14 @@ const statementElementReferenceCandidates = (
 ) => {
   if (!compiled || context.parameter.definition.kind === "number") return [];
   const kind = dslGeometryReferenceKindForParameter(context.parameter);
-  return kind ? sourceGeometryDeclarations(compiled, statementIndex, kind) : [];
+  const candidates = kind ? sourceGeometryDeclarations(compiled, statementIndex, kind) : [];
+  const authored = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  if (!authored || kind !== "lineEndpointReference") return candidates;
+  return candidates.map(candidate => {
+    // These candidates are produced from proven line/path owners above.
+    const label = candidate.label.replace(/\.(start|end)$/, "#$1");
+    return { ...candidate, label, sourceText: label };
+  });
 };
 
 const mirrorCopyGroupCandidates = (
@@ -1857,13 +1864,17 @@ const queryCandidates = (
     const referenceText = input.lineText.slice(context.from, input.localPosition).trimStart();
     if (compiled && exact) {
       const authored = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
-      const inputCandidates = sourceConstructionInputCandidates(compiled, statementIndex, referenceText, authored);
-      if ((authored ? /^.+#input(?:#|$)/ : /^.+\.input(?:\.|$)/).test(referenceText)) return inputCandidates;
-      if (inputCandidates.length > 0) {
-        return uniqueCandidates([
-          ...statementElementReferenceCandidates(context, compiled, statementIndex),
-          ...inputCandidates
-        ]);
+      // A construction input can be a point on its own, but does not
+      // supply the line/endpoint pair required by an endpoint consumer.
+      if (!authored || context.parameter.definition.kind !== "lineEndpointReference") {
+        const inputCandidates = sourceConstructionInputCandidates(compiled, statementIndex, referenceText, authored);
+        if ((authored ? /^.+#input(?:#|$)/ : /^.+\.input(?:\.|$)/).test(referenceText)) return inputCandidates;
+        if (inputCandidates.length > 0) {
+          return uniqueCandidates([
+            ...statementElementReferenceCandidates(context, compiled, statementIndex),
+            ...inputCandidates
+          ]);
+        }
       }
     }
     if (context.parameter.definition.kind === "choice") {
@@ -2187,7 +2198,9 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     // namespace outside it so only the member prefix is ranked/replaced.
     logicalRange.from += "input.".length;
   }
-  if (candidates.some((candidate) => candidate.authoredNumericInput) || (context.kind === "elementParameter" && (context.authoredGeometrySelectors || context.authoredMemberAccess))) {
+  if (candidates.some((candidate) => candidate.authoredNumericInput) ||
+      (context.kind === "parameter" && stagedAuthoredReferenceRoles && context.parameter.definition.kind === "lineEndpointReference") ||
+      (context.kind === "elementParameter" && (context.authoredGeometrySelectors || context.authoredMemberAccess))) {
     // The prefix ends at the caret for candidate selection. Applying the
     // candidate replaces the rest of that identifier, not adjacent syntax.
     const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];

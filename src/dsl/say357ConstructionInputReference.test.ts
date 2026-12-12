@@ -677,24 +677,29 @@ describe("SAY-357 construction-input references", () => {
     expect(errorCodes(ambiguous)).toContain("module-ambiguous-construction-input-owner");
   });
 
-  it("keeps the legacy endpoint-site construction-input offers until the authored endpoint route is migrated", () => {
+  it("completes authored construction input points without offering them as line endpoints", () => {
     const endpointSource = [
       "nui 1",
-      "point Anchor = coordinate(x: 0, y: 0)",
-      "line B = segment(start: Anchor, end: Anchor)",
-      "point C = onLine(from: B.input.start, distance: 1)"
-    ].join("\n");
-    const endpointCompletion = completionResult(endpointSource, "B.input.start", "B.".length);
-    expect(endpointCompletion?.candidates.map((candidate) => candidate.label)).toEqual(expect.arrayContaining(["B.start", "B.end", "input"]));
-
-    const inlineInputSource = [
-      "nui 1",
       "line B = segment(start: (0, 0), end: (20, 0))",
-      "point C = onLine(from: B.input.start, distance: 1)"
+      "point C = onLine(from: B#end, distance: 1)"
     ].join("\n");
-    expect(completionLabels(inlineInputSource, "B.input.start", "B.".length)).toContain("input");
-    expect(completionLabels(inlineInputSource, "B.input.start", "B.input.".length)).toEqual(["start"]);
+    expect(errorCodes(compileAuthored(endpointSource))).toEqual([]);
+    const endpoint = authoredResult(endpointSource, "B#end", "B#".length);
+    expect(endpoint?.candidates.map(candidate => candidate.label)).toEqual(["B#start", "B#end"]);
+    expect(applyCompletion(endpointSource, endpoint!, "B#start")).toBe(endpointSource.replace("B#end", "B#start"));
+    expect(errorCodes(compileAuthored(endpointSource.replace("B#end", "B#input#start")))).not.toEqual([]);
 
+    for (const start of ["Anchor", "(0, 0)"]) {
+      const inputSource = [
+        "nui 1",
+        "point Anchor = coordinate(x: 0, y: 0)",
+        `line B = segment(start: ${start}, end: (20, 0))`,
+        "point C = offset(from: B#input#start, dx: 1, dy: 0)"
+      ].join("\n");
+      expect(errorCodes(compileAuthored(inputSource))).toEqual([]);
+      expect(completionLabels(inputSource, "B#input#start", "B#".length, true)).toContain("input");
+      expect(completionLabels(inputSource, "B#input#start", "B#input#".length, true)).toEqual(["start"]);
+    }
   });
 
   it("adds input to existing member completion and preserves source-stable insertion", () => {
@@ -759,18 +764,18 @@ describe("SAY-357 construction-input references", () => {
 describe("#1648 deleted numeric construction-input member with a remaining operand", () => {
   it.each([false, true])("preserves the arithmetic suffix in core and live Source (multiline=%s)", multiline => {
     const tail = multiline
-      ? "point Upper = onLine(\n  from: Center.end,\n  distance: Lower.input.distance + 28\n)"
-      : "point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)";
+      ? "point Upper = onLine(\n  from: Center#end,\n  distance: Lower#input#distance + 28\n)"
+      : "point Upper = onLine(from: Center#end, distance: Lower#input#distance + 28)";
     const complete = ["nui 1", "line Center = segment(start: (0, 0), end: (100, 0))",
-      "point Lower = onLine(from: Center.end, distance: 10)", tail].join("\n");
-    const incomplete = complete.replace("Lower.input.distance + 28", "Lower.input. + 28");
-    const caret = incomplete.indexOf("Lower.input.") + "Lower.input.".length;
-    const result = completionResult(incomplete, "Lower.input.");
-    const live = createNuiLanguageSession(complete);
+      "point Lower = onLine(from: Center#end, distance: 10)", tail].join("\n");
+    const incomplete = complete.replace("Lower#input#distance + 28", "Lower#input# + 28");
+    const caret = incomplete.indexOf("Lower#input#") + "Lower#input#".length;
+    const result = authoredResult(incomplete, "Lower#input#");
+    const live = createNuiLanguageSession(complete, { stagedRootScalarReferenceRoles: true });
     expect(live.completion(caret)?.candidates.map(item => item.label)).toContain("distance");
     live.replaceSource(incomplete);
     const inSession = live.completion(caret);
-    for (const completion of [result, inSession, createNuiLanguageSession(incomplete).completion(caret)]) {
+    for (const completion of [result, inSession, createNuiLanguageSession(incomplete, { stagedRootScalarReferenceRoles: true }).completion(caret)]) {
       expect(completion).not.toBeNull();
       if (!completion) throw new Error("No exact numeric input completion");
       expect(completion.candidates.map(item => item.label)).toEqual(["distance"]);

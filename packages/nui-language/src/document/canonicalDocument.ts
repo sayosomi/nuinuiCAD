@@ -446,9 +446,9 @@ const emptyFileSnapshot = (): DslDocumentData => ({
 });
 
 export const compileFreshCanonicalText = (
-  sourceText: string
+  sourceText: string, stagedRootScalarReferenceRoles?: true
 ): TextCompileResult => {
-  const baseline = regenerateCanonicalFromModel(emptyFileSnapshot(), NEW_DOCUMENT_DSL_MAJOR_VERSION);
+  const baseline = regenerateCanonicalFromModel(emptyFileSnapshot(), NEW_DOCUMENT_DSL_MAJOR_VERSION, stagedRootScalarReferenceRoles);
   return compileCanonicalText(baseline, sourceText);
 };
 
