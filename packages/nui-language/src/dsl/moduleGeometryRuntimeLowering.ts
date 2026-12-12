@@ -27,6 +27,7 @@ import type { RecordFieldIdentity } from "./recordSemanticAnalysis";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import { recordFieldCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
+import { parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
 
 export type GeometryAlias =
   | Extract<GeometryInputTarget, { kind: "geometryCarry" }>
@@ -969,9 +970,11 @@ export const resolverForBody = ({
   recordCollectionLookup,
   resolveLineReferenceTargetAt,
   resolveLineCollectionAt,
-  resolvePointReferenceAt
+  resolvePointReferenceAt,
+  stagedAuthoredMembers
 }: {
   statement: DslStatement;
+  stagedAuthoredMembers?: true;
   sites: readonly ModuleGeometryReferenceSite[];
   currentPath: readonly string[];
   statementIndex: number;
@@ -1146,7 +1149,11 @@ export const resolverForBody = ({
       if (lowered?.kind === "value" && lowered.geometryType === "point") {
         return { mode: "geometryValue", occurrence: lowered.occurrence, ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}) };
       }
-      return fallback.resolveAnchor(token, index, line, diagnostics, numeric, currentElement, sourceSpan);
+      // The export finalizer already owns this exact member's rejection.
+      // Do not reparse its receiver as a standalone legacy geometry name.
+      const authored = stagedAuthoredMembers && site?.reference.target?.kind === "deferredModuleExport"
+        ? parseDslAuthoredGeometryOperandReference(token) : null;
+      return fallback.resolveAnchor(token, index, line, diagnostics, numeric, currentElement, sourceSpan, authored);
     },
     resolveEndpoint: (token, index, line, diagnostics, currentElement, sourceSpan) => {
       const site = siteFor(token, "lineEndpointReference");

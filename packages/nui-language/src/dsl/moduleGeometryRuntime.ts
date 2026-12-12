@@ -525,6 +525,7 @@ export const buildModuleGeometryRuntime = ({
     const baseResolver = resolverForBody({
       statement: entry.statement,
       sites,
+      stagedAuthoredMembers: moduleSemanticAnalysis.stagedRootScalarReferenceRoles,
       currentPath: entry.runtimeInstancePath ?? entry.instancePath,
       statementIndex: entry.sourceStatementIndex,
       contextsByPath,

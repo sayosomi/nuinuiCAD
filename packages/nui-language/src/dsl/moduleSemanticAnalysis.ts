@@ -3113,7 +3113,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return semantic(null, "invalid", null, derivedRole);
       }
       const exported = qualifiedScalarExportFor(qualified);
-      if (memberExport && instances.some(instance => instance.statementId === qualified.instance.statementId && instance.callee)) {
+      // A saved graph finalizes missing/private exports at the exact
+      // source owner, including when a separate layout/Style error exists.
+      // Keep early shape validation only for the standalone compile.
+      if (memberExport && !input.documentId &&
+          instances.some(instance => instance.statementId === qualified.instance.statementId && instance.callee)) {
         if (exported?.kind !== "geometry") {
           addLocal(statementIndex, issue(exported?.kind === "private" ? "module-private-member" : "module-undefined-export",
             qualified.memberSpan, `公開 geometry「${qualified.exportName}」を解決できません。`));
