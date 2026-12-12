@@ -44,7 +44,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
     { name: "open polyline control", source: shortSource.replace("closed: true", "closed: false"), layerName: "boxLayer", closed: false, segments: 3 },
     { name: "four-segment comparator", source: comparatorSource, layerName: "boxLayer", closed: false, segments: 4 }
   ])("$name preserves evaluated boundaries, draw, hit testing and layer toggles", async ({ source, layerName, closed, segments }) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     const compiledDocument = fixture.compiled!.doc;
     expect(fixture.compiled!.diagnostics).toEqual([]);
     const elements = fixture.elements;

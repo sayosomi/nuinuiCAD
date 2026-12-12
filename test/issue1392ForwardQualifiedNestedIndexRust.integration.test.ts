@@ -17,7 +17,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 type Fixture = ReturnType<typeof fixtureFromSource>;
 
 const forwardQualifiedNestedSource = `nui 1
-const result: number = lineAngle(Use::out[selectors[0]].start, Axis.end)
+const result: number = lineAngle(Use.out[selectors[0]]#start, Axis#end)
 line Axis = segment(start: (30, 30), end: (40, 30))
 line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
@@ -36,10 +36,10 @@ module Forward(paths: path[]) {
   export const out: path[] = paths
 }
 instance Use = Forward(paths: Paths)
-const result: number = lineAngle(Use::out[selectors[0]].start, Axis.end)`;
+const result: number = lineAngle(Use.out[selectors[0]]#start, Axis#end)`;
 
 const forwardPlainBindingSource = `nui 1
-const result: number = lineAngle(Use::out[selector].start, Axis.end)
+const result: number = lineAngle(Use.out[selector]#start, Axis#end)
 line Axis = segment(start: (30, 30), end: (40, 30))
 line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
@@ -51,7 +51,7 @@ instance Use = Forward(paths: Paths)
 const selector: number = 1`;
 
 const forwardLiftedIndexSource = `nui 1
-const result: number = lineAngle(Use::out[chosen].start, Axis.end)
+const result: number = lineAngle(Use.out[chosen]#start, Axis#end)
 line Axis = segment(start: (30, 30), end: (40, 30))
 line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
@@ -116,7 +116,7 @@ describe("Issue #1392 forward qualified nested endpoint indexes through persiste
     ["forward plain numeric binding control", forwardPlainBindingSource],
     ["forward lifted nested-index control", forwardLiftedIndexSource]
   ])("preserves TypeScript and Rust parity for the %s", async (_label, source) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expectAccepted(fixture, `Issue #1392 ${_label} compiler diagnostics`);
     expect(isRustEligibleFixture(fixture), `Issue #1392 ${_label} Rust host eligibility`).toBe(true);
 
@@ -132,7 +132,7 @@ describe("Issue #1392 forward qualified nested endpoint indexes through persiste
   }, 120_000);
 
   it("preserves the qualified Module identity and nested typed index on the Rust wire", () => {
-    const fixture = fixtureFromSource(forwardQualifiedNestedSource);
+    const fixture = fixtureFromSource(forwardQualifiedNestedSource, true);
     expectAccepted(fixture, "Issue #1392 retained source compiler diagnostics");
 
     const endpoint = rootLineAngleCallFor(fixture, "result").args[0];
@@ -184,8 +184,8 @@ describe("Issue #1392 forward qualified nested endpoint indexes through persiste
   });
 
   it("keeps #1382 dynamic and #1388 qualified-literal results and reports invalid or unavailable indexes", async () => {
-    const source = `${lateQualifiedNestedSource}\nconst literalResult: number = lineAngle(Use::out[1].start, Axis.end)\nconst dynamicResult: number = lineAngle(Use::out[selected].start, Axis.end)\nconst selected: number = 1\nconst invalidResult: number = lineAngle(Use::out[2].start, Axis.end)`;
-    const fixture = fixtureFromSource(source);
+    const source = `${lateQualifiedNestedSource}\nconst literalResult: number = lineAngle(Use.out[1]#start, Axis#end)\nconst dynamicResult: number = lineAngle(Use.out[selected]#start, Axis#end)\nconst selected: number = 1\nconst invalidResult: number = lineAngle(Use.out[2]#start, Axis#end)`;
+    const fixture = fixtureFromSource(source, true);
     expectAccepted(fixture, "Issue #1392 compatibility and diagnostic compiler diagnostics");
     expect(isRustEligibleFixture(fixture), "Issue #1392 compatibility Rust host eligibility").toBe(true);
 

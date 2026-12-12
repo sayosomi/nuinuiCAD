@@ -31,7 +31,8 @@ const migratedTargetFiles = [
   targetFile("src/output/outputCore.issue1748.integration.test.ts"),
   targetFile("test/issue1493ModuleEvaluation.integration.test.ts"),
   targetFile("test/scalarInspectionRust.integration.test.ts"),
-  targetFile("test/issue2094DynamicVisibleRust.integration.test.ts")
+  targetFile("test/issue2094DynamicVisibleRust.integration.test.ts"),
+  targetFile("mcp-server/test/documentEvaluation.test.ts")
 ];
 const allTargetFiles = [...existingTargetFiles, outputPreviewFile, ...migratedTargetFiles];
 const binaryKey = "rustStdioParityBinaryPath";
@@ -39,7 +40,13 @@ const stdioBinaryName = process.platform === "win32" ? "evaluation_stdio.exe" : 
 const fixtureTargetFiles = [
   targetFile("test/arithmeticOperatorNumericRuntimeRust.integration.test.ts"),
   targetFile("test/recordScalarNumericFallbackRust.integration.test.ts"),
-  targetFile("test/geometryValueForRust.integration.test.ts")
+  targetFile("test/geometryValueForRust.integration.test.ts"),
+  targetFile("src/geometry/authoredGeometryReferenceResolution.test.ts"),
+  targetFile("src/dsl/moduleScalarRuntime.integration.test.ts"),
+  targetFile("src/dsl/moduleMaterialization.test.ts"),
+  targetFile("src/geometry/geometryValueConstruction.integration.test.ts"),
+  targetFile("src/geometry/textTemplateEvaluationIntegration.test.ts"),
+  targetFile("src/document/inlineModulePlanner.test.ts")
 ];
 const namedKnotTargetFile = targetFile("src/dsl/bezierNamedKnots.integration.test.ts");
 const fixtureBinaryKey = "rustFixtureParityBinaryPath";

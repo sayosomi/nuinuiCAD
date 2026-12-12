@@ -253,13 +253,13 @@ describe.skipIf(!runRustParity)("example Style", () => {
       "  extract Sections(source: Base, parts: [Part: start..end])",
       "  group Holder {",
       "    instance Sample = Panel()",
-      "    line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 20), baseLines: [Base, Sample::Outline])",
-      "    line Overridden[Emphasis] = mirrorCopy(axis1: (0, 0), axis2: (0, 20), baseLines: [Sample::Outline])",
+      "    line Reflected = mirrorCopy(axis1: (0, 0), axis2: (0, 20), baseLines: [Base, Sample.Outline])",
+      "    line Overridden[Emphasis] = mirrorCopy(axis1: (0, 0), axis2: (0, 20), baseLines: [Sample.Outline])",
       "    for i in range(min: 0, max: 1, step: 1) {",
       "      point Dot = coordinate(x: i, y: 9)",
       "    }", "  }", "}"
     ].join("\n");
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     const doc = fixture.compiled!.doc;
     expect(doc.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);

@@ -117,7 +117,7 @@ const cases = [
       "  export const output: number = total",
       "}",
       "instance Read = Reader(values: [7, 2])",
-      "const result: number = Read::output"
+      "const result: number = Read.output"
     ].join("\n"),
     expectedValues: { result: 2 }
   },
@@ -139,16 +139,16 @@ const cases = [
       "}",
       "instance A = Reader(first: 7, second: 51)",
       "instance B = Reader(first: 88, second: 120)",
-      "const totalA: number = A::scalarTotal",
-      "const firstA: number = A::finalFirst",
-      "const secondA: number = A::finalSecond",
-      "const thirdA: number = A::finalThird",
-      "const lengthA: number = A::finalLength",
-      "const totalB: number = B::scalarTotal",
-      "const firstB: number = B::finalFirst",
-      "const secondB: number = B::finalSecond",
-      "const thirdB: number = B::finalThird",
-      "const lengthB: number = B::finalLength"
+      "const totalA: number = A.scalarTotal",
+      "const firstA: number = A.finalFirst",
+      "const secondA: number = A.finalSecond",
+      "const thirdA: number = A.finalThird",
+      "const lengthA: number = A.finalLength",
+      "const totalB: number = B.scalarTotal",
+      "const firstB: number = B.finalFirst",
+      "const secondB: number = B.finalSecond",
+      "const thirdB: number = B.finalThird",
+      "const lengthB: number = B.finalLength"
     ].join("\n"),
     expectedValues: {
       totalA: 58,
@@ -217,7 +217,7 @@ describe("SAY-478 scalar carry collection indexing through persistent Rust stdio
       "}",
       "const items: number[] = [2]",
       "const result: number = total"
-    ].join("\n"));
+    ].join("\n"), true);
     if (!fixture.compiled) throw new Error("expected a compiled source-order fixture");
     expect(fixture.compiled.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const rustPayload = await rustStdio!.evaluate(fixture.elements, optionsFor(fixture));
@@ -228,7 +228,7 @@ describe("SAY-478 scalar carry collection indexing through persistent Rust stdio
   }, 60_000);
 
   it.each(cases)("$name", async (testCase) => {
-    const fixture = fixtureFromSource(testCase.source);
+    const fixture = fixtureFromSource(testCase.source, true);
     if (!fixture.compiled) throw new Error(`expected a compiled fixture: ${testCase.name}`);
     expect(
       fixture.compiled.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error"),

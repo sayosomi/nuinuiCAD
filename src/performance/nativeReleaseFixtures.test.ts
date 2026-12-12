@@ -19,7 +19,10 @@ import { loadNativeReleaseFixture, NATIVE_RELEASE_FIXTURE_IDS } from "../../scri
 
 const fixtureDirectory = resolve("performance/fixtures");
 
-const compileFixture = async (fixture: ReturnType<typeof loadNativeReleaseFixture>, source = fixture.root.source) => {
+const compileFixture = async (
+  fixture: ReturnType<typeof loadNativeReleaseFixture>,
+  source = fixture.root.source
+) => {
   const root = {
     kind: "root-current" as const,
     documentId: documentIdFromHost("file:///fixture/root.nui"),
@@ -58,6 +61,7 @@ const compileFixture = async (fixture: ReturnType<typeof loadNativeReleaseFixtur
   });
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("Fixture has no valid compiled document");
+  expect(compiled.spans.sourceMap.source).toBe(source);
   return { graph, compiled };
 };
 

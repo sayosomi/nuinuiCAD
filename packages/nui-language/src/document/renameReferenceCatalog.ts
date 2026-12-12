@@ -2,7 +2,10 @@ import { getDirectParentIds } from "../model/dependencies";
 import { isElementDslStatement } from "../dsl/dslParser";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import { sourceOwnerForRuntimeElementId } from "../dsl/sourceOwnership";
-import type { CadElement, ElementId } from "../types/geometry";
+import { isNumericExpression } from "../geometry/numericExpressions";
+import { getParameterValue } from "../parameters/parameterAccess";
+import type { CompiledNumericBinding } from "../scalars/numericBindingCompiler";
+import type { CadElement, ElementId, NumericValue } from "../types/geometry";
 import {
   consumeReference,
   derivedReferenceIds,
@@ -12,7 +15,7 @@ import {
 export type RenameReferenceForm = "direct" | "derived" | "expression";
 
 export type RenameReferenceState =
-  | { status: "resolved"; elementId: ElementId }
+  | { status: "resolved"; elementId: ElementId; authoredStageId?: string }
   | { status: "dangling"; token: string };
 
 export type RenameReferenceSlot = {
@@ -34,12 +37,16 @@ const elementSlots = ({
   element,
   line,
   elementIds,
-  hasExplicitParent
+  hasExplicitParent,
+  skipNumericValues,
+  authoredGeometryTargets
 }: {
   element: CadElement;
   line: number;
   elementIds: ReadonlySet<ElementId>;
   hasExplicitParent: boolean;
+  skipNumericValues?: ReadonlySet<NumericValue>;
+  authoredGeometryTargets?: readonly { id: ElementId; stageId?: string }[];
 }): RenameReferenceSlot[] => {
   const expressionIds = new Map<string, number>();
   for (const reference of nestedExpressionReferences(element)) {
@@ -51,7 +58,7 @@ const elementSlots = ({
   }
 
   const owner = { kind: "element" as const, elementId: element.id };
-  const slots: RenameReferenceSlot[] = getDirectParentIds(element).map((id, index) => {
+  const slots: RenameReferenceSlot[] = getDirectParentIds(element, { skipNumericValues }).map((id, index) => {
     const form: RenameReferenceForm = consumeReference(expressionIds, id)
       ? "expression"
       : consumeReference(derivedIds, id)
@@ -65,6 +72,12 @@ const elementSlots = ({
       state: stateFor(id, elementIds)
     };
   });
+
+  for (const [index, { id, stageId }] of (authoredGeometryTargets ?? []).entries()) {
+    const state = stateFor(id, elementIds);
+    slots.push({ key: `element:${element.id}:typed-geometry:${index}`, line, owner,
+      form: "expression", state: state.status === "resolved" && stageId ? { ...state, authoredStageId: stageId } : state });
+  }
 
   // `getDirectParentIds` intentionally omits structural ownership. Explicit
   // parent= is a textual element reference, whereas a brace-derived parent is not.
@@ -88,6 +101,22 @@ export const collectRenameReferenceCatalog = (compiled: CompiledDslDocument): Re
   const ownershipDocument = { ...compiled, statementMap };
   const elementIds = new Set(document.elements.map((element) => element.id));
   const slots: RenameReferenceSlot[] = [];
+  const staged = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const typedByOwner = new Map<ElementId, CompiledNumericBinding[]>();
+  const remember = (id: ElementId, binding: CompiledNumericBinding) => {
+    if (!binding.typedExpression) return;
+    const bindings = typedByOwner.get(id) ?? [];
+    bindings.push(binding);
+    typedByOwner.set(id, bindings);
+  };
+  if (staged && compiled.typedDependencyGraph) {
+    for (const [key, binding] of compiled.numericBindings ?? []) {
+      const location = /^([0-9]+):/.exec(key);
+      const id = location && statementMap.elementIdByStatementIndex.get(Number(location[1]));
+      if (id) remember(id, binding);
+    }
+    for (const { elementId, binding } of compiled.materializedNumericBindings ?? []) remember(elementId, binding);
+  }
   for (const element of document.elements) {
     const owner = sourceOwnerForRuntimeElementId(ownershipDocument, element.id);
     if (!owner) {
@@ -100,11 +129,28 @@ export const collectRenameReferenceCatalog = (compiled: CompiledDslDocument): Re
     if (!statement || !isElementDslStatement(statement)) {
       return { complete: false, message: `要素 ${element.id} の文を特定できません。` };
     }
+    // A canonical typed numeric slot supersedes the legacy tokenizer.
+    // The latter can mistake a group segment for the target of Group::A#x.
+    const authoredGeometryTargets = typedByOwner.has(element.id)
+      ? compiled.typedDependencyGraph?.directByEndpointId.get(`element:${element.id}`)?.flatMap(edge =>
+          edge.kind !== "geometry-property" || edge.span === null ? [] :
+            edge.to.kind === "geometry-stage" ? [{ id: edge.to.ownerId, stageId: edge.to.id }] :
+              edge.to.kind === "element" ? [{ id: edge.to.id }] : []
+        )
+      : undefined;
+    const skipNumericValues = new Set<NumericValue>();
+    if (authoredGeometryTargets?.length) for (const binding of typedByOwner.get(element.id) ?? []) {
+      const value = getParameterValue(element, binding.parameterKey) as NumericValue | undefined;
+      if (value !== undefined && isNumericExpression(value) && value.expression.includes("#") &&
+          value.expression === binding.expression) skipNumericValues.add(value);
+    }
     slots.push(...elementSlots({
       element,
       line: info.line,
       elementIds,
-      hasExplicitParent: statement.attrs.some((attribute) => attribute.key === "parent")
+      hasExplicitParent: statement.attrs.some((attribute) => attribute.key === "parent"),
+      skipNumericValues,
+      authoredGeometryTargets
     }));
   }
   return { complete: true, slots };

@@ -4,13 +4,15 @@ import { normalizeNumericExpressionInput } from "../geometry/numericExpressions"
 import { tokenize } from "../geometry/numericExpressionParser";
 import {
   numericGeometryPropertySupportedByStaticTarget,
-  numericGeometryStaticTargetForElementInDocument
+  numericGeometryStaticTargetForElementInDocument,
+  sourceNumericGeometryPropertyForStaticTarget,
+  sourceNumericGeometryPropertyFromSelectors
 } from "../geometry/numericGeometryProperties";
 import { createElementNameContext, resolveElementName } from "../model/elementNames";
 import type { ElementNameContext } from "../model/elementNames";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import type { CadElement, ElementId } from "../types/geometry";
-import type { ScalarExpressionAst } from "./expressionAst";
+import { matchesAuthoredIndexedGeometryProperty, projectAuthoredIndexedGeometryProperty, type ScalarExpressionAst } from "./expressionAst";
 import type { DslDiagnosticPresentation } from "../dsl/dslTypes";
 import type { ScalarExpressionResolvedGeometryProperty } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
@@ -23,12 +25,24 @@ export type GeometryPropertyResolutionIssue = {
 
 export type TypedGeometryPropertyResolutionContext = {
   currentElement?: Pick<CadElement, "parentGroupId">;
+  /** A drawable's numeric construction runs by geometry dependency, not text position. */
+  allowLaterAuthoredGeometryReceiver?: true;
+  /** Canonical owner lookup for an authored receiver or its one named member,
+   * never a search by model id or a reinterpretation of member separators. */
+  resolveAuthoredGeometryReceiver?: (
+    receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
+    member?: { name: string; nameRange: GeometryPropertyResolutionIssue["span"] }
+  ) => ElementId | null;
+  pendingAuthoredModuleProperties?: ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>>;
   nameContext?: ElementNameContext;
   /** Closed frontend hook for geometry values not represented in the current
    * document's CadElement list, such as a document-qualified Module export. */
   additionalGeometryPropertyResolver?: (input: {
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
   }) => ScalarExpressionResolvedGeometryProperty | null;
+  /** Numeric construction slots can consume a proven direct collection
+   * receiver. Typed declarations have a separate authored-member owner. */
+  allowDirectAuthoredCollectionLength?: true;
   /** Closed scalar-record frontend hook. A claimed property is rewritten by
    * the record lowering owner and must not fall through to CAD element-name
    * diagnostics during the shared geometry-property sweep. */
@@ -89,19 +103,117 @@ export const resolveGeometryPropertyMetadata = (
   const geometryPropertyReferences = new Map<number, ScalarExpressionResolvedGeometryProperty | null>();
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   const nameContext = context?.nameContext ?? createElementNameContext([...elements]);
-  const visit = (node: ScalarExpressionAst): void => {
-    if (node.kind === "geometryProperty") {
-      if (context?.skipPropertySpanStarts?.has(node.span.start)) return;
-      const additional = context?.additionalGeometryPropertyResolver?.({ node });
-      if (additional) {
-        geometryPropertyReferences.set(node.span.start, additional);
+  const localBinders = new Set<string>();
+  const visit = (input: ScalarExpressionAst): void => {
+    let node = input;
+    let authoredElement: CadElement | undefined;
+    const indexed = input.kind === "referenceAccess" ? projectAuthoredIndexedGeometryProperty(input)
+      : input.kind === "geometryProperty" && input.authoredIndexed ? input : null;
+    if (indexed) {
+      if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
+      const proof = context?.additionalGeometryPropertyResolver?.({ node: indexed });
+      if ((proof?.kind === "geometryCollectionIndex" || proof?.kind === "forGroupOccurrence") &&
+          matchesAuthoredIndexedGeometryProperty(indexed, proof)) {
+        geometryPropertyReferences.set(input.span.start, proof);
+      } else {
+        geometryPropertyReferences.set(input.span.start, null);
+        issues.push({ span: indexed.propertySpan, message: "数値ジオメトリ属性と受け手が一致しません。" });
+      }
+      if (indexed.occurrenceIndex) visit(indexed.occurrenceIndex);
+      return;
+    }
+    if (input.kind === "referenceAccess") {
+      if (context?.skipPropertySpanStarts?.has(input.span.start)) return;
+      const { receiver, postfix } = input;
+      const leading = postfix[0];
+      const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+      const first = postfix[member ? 1 : 0];
+      const reject = (span: GeometryPropertyResolutionIssue["span"]): void => {
+        geometryPropertyReferences.set(input.span.start, null);
+        issues.push({ span, message: "ジオメトリ属性と受け手が一致しません。" });
+      };
+      if (context?.allowDirectAuthoredCollectionLength && receiver.kind === "reference" &&
+          !receiver.localArgumentDotSpan && !receiver.name.includes("::") && !localBinders.has(receiver.name) &&
+          member?.name === "length" && postfix.length === 1) {
+        const proof = context?.additionalGeometryPropertyResolver?.({ node: {
+          kind: "geometryProperty", span: input.span, elementName: receiver.name, elementNameSpan: receiver.nameSpan,
+          property: "length", propertySpan: member.nameRange
+        } });
+        if (proof?.kind === "collection") {
+          geometryPropertyReferences.set(input.span.start, proof);
+          return;
+        }
+      }
+      if (receiver.kind !== "reference" || receiver.localArgumentDotSpan || first?.kind !== "geometry") {
+        reject(leading && leading.kind !== "index" ? leading.markerRange : receiver.span);
         return;
       }
-      if (context?.additionalScalarPropertyResolver?.({ node })) {
+      const selectors: Array<string | number> = [];
+      for (const part of postfix.slice(member ? 1 : 0)) {
+        if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+        else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
+        else {
+          reject(part.kind === "index" ? part.range : part.markerRange);
+          return;
+        }
+      }
+      const pending = member && context?.pendingAuthoredModuleProperties?.get(input.span.start);
+      if (pending) {
+        geometryPropertyReferences.set(input.span.start, pending);
+        return;
+      }
+      const elementId = context?.resolveAuthoredGeometryReceiver?.(receiver, member);
+      authoredElement = elementId == null ? undefined : elementsById.get(elementId);
+      const useOrder = context?.currentSourceOrder;
+      const targetOrder = authoredElement && sourceOrderByElementId.get(authoredElement.id);
+      if (!authoredElement && useOrder !== undefined && !localBinders.has(receiver.name)) {
+        const property = sourceNumericGeometryPropertyFromSelectors(selectors);
+        const endpoint = property ? /^(start|end)Point\.([xy])$/.exec(property) : null;
+        const proof = property ? context?.additionalGeometryPropertyResolver?.({ node: {
+          kind: "geometryProperty", span: input.span, elementName: receiver.name, elementNameSpan: receiver.nameSpan,
+          property: `${member ? `${member.name}.` : ""}${endpoint ? `${endpoint[1]}.${endpoint[2]}` : property}`,
+          propertySpan: { start: first.nameRange.start, end: input.span.end }
+        } }) : null;
+        // The exact value identity defines this dependency's execution
+        // order, even when its declaration occurs later in Source.
+        if (((!member && proof?.kind === "geometryValue") || proof?.kind === "geometryCarry") && proof.targetSourceOrder !== useOrder &&
+            proof.property === (endpoint ? endpoint[2] : property) && proof.pointKey === endpoint?.[1]) {
+          geometryPropertyReferences.set(input.span.start, proof);
+          return;
+        }
+      }
+      if (!authoredElement || useOrder === undefined || targetOrder === undefined ||
+          (targetOrder === useOrder || (targetOrder > useOrder && !context?.allowLaterAuthoredGeometryReceiver))) {
+        reject(member?.nameRange ?? receiver.nameSpan);
+        return;
+      }
+      const propertySpan = { start: first.nameRange.start, end: input.span.end };
+      const candidate = selectors.length === 1 && typeof selectors[0] === "string" ? selectors[0] : undefined;
+      const property = sourceNumericGeometryPropertyForStaticTarget(
+        numericGeometryStaticTargetForElementInDocument(authoredElement, elements), selectors
+      ) ?? (candidate && choiceGeometryPropertyTypeFor(authoredElement, candidate) ? candidate : undefined);
+      if (!property) {
+        reject(propertySpan);
+        return;
+      }
+      const elementName = member ? `${receiver.name}.${member.name}` : receiver.name;
+      const elementNameSpan = member ? { start: receiver.nameSpan.start, end: member.nameRange.end } : receiver.nameSpan;
+      node = { kind: "geometryProperty", span: input.span, elementName, elementNameSpan, property, propertySpan };
+    }
+
+    if (node.kind === "geometryProperty") {
+      if (context?.skipPropertySpanStarts?.has(node.span.start)) return;
+      const additional = authoredElement ? null : context?.additionalGeometryPropertyResolver?.({ node });
+      if (additional) {
+        geometryPropertyReferences.set(node.span.start, additional);
+        if (node.occurrenceIndex) visit(node.occurrenceIndex);
+        return;
+      }
+      if (!authoredElement && context?.additionalScalarPropertyResolver?.({ node })) {
         geometryPropertyReferences.set(node.span.start, null);
         return;
       }
-      const reference = normalizedReference(
+      const reference = authoredElement ? { elementId: authoredElement.id } : normalizedReference(
         node.elementName,
         node.property,
         elements,
@@ -204,7 +316,16 @@ export const resolveGeometryPropertyMetadata = (
     if (node.kind === "binary") { visit(node.left); visit(node.right); return; }
     if (node.kind === "group") { visit(node.expression); return; }
     if (node.kind === "valueIf") { visit(node.condition); visit(node.thenBranch); if (node.elseBranch) visit(node.elseBranch); return; }
-    if (node.kind === "valueMatch") { visit(node.scrutinee); node.arms.forEach((arm) => visit(arm.expression)); return; }
+    if (node.kind === "valueMatch") {
+      visit(node.scrutinee);
+      for (const arm of node.arms) {
+        const binder = arm.binder && !localBinders.has(arm.binder) ? arm.binder : undefined;
+        if (binder) localBinders.add(binder);
+        visit(arm.expression);
+        if (binder) localBinders.delete(binder);
+      }
+      return;
+    }
     if (node.kind === "call") {
       node.args.forEach((argument) => visit(argument.expression));
     }

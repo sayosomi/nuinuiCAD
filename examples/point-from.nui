@@ -11,5 +11,5 @@ line Reference = segment(
 )
 
 point Copy = from(
-  source: Reference.end,
+  source: Reference#end,
 )

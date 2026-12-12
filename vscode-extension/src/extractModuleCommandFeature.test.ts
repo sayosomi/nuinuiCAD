@@ -155,8 +155,8 @@ const observationFor = (input: {
   warningSummaries: []
 });
 
-const compiledFor = (text: string) => {
-  const session = createLanguageAnalysisSession(text);
+const compiledFor = (text: string, authored?: true) => {
+  const session = createLanguageAnalysisSession(text, { stagedRootScalarReferenceRoles: authored });
   const sourceSnapshot = {
     normalizedSource: text,
     sourceRevision: session.getSourceRevision()
@@ -626,7 +626,7 @@ describe("VS Code Extract Module command feature", () => {
     ].join("\n");
     const oldCaret = text.indexOf("point After");
     const editor = editorFor(() => text, { start: oldCaret, end: oldCaret, active: oldCaret });
-    const { session } = compiledFor(text);
+    const { session } = compiledFor(text, true);
     const apply = vi.fn<(editor: unknown, version: number, sourceText: string, splices: readonly LineSplice[]) => Promise<boolean>>(async () => true);
     mocks.showInputBox.mockResolvedValue("Part");
     mocks.showQuickPick.mockResolvedValue({ label: "Use module name: PartModule" });
@@ -643,9 +643,9 @@ describe("VS Code Extract Module command feature", () => {
         "nui 1", "point Base = coordinate(x: 10, y: 20)", "// keep this note",
         "module PartModule(Base: point) {",
         "  export point Inside = offset(from: Base, dx: 1, dy: 2)", "}",
-        "instance Part = PartModule(Base: Base)", "point After = offset(from: Part::Inside, dx: 3, dy: 4)"
+        "instance Part = PartModule(Base: Base)", "point After = offset(from: Part.Inside, dx: 3, dy: 4)"
       ].join("\n"));
-      const compiled = compileDslDocument(next);
+      const compiled = compileDslDocument(next, { stagedRootScalarReferenceRoles: true });
       if (!isLastGoodDslDocument(compiled)) throw new Error("expected a valid extracted document");
       const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
         compiledDocument: compiled, evaluationLimitIndex: undefined

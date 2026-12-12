@@ -1,16 +1,31 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
+
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
+
+const parseDsl = (normalizedSource: string) => parseDslSnapshot({ normalizedSource, sourceRevision: 0 }, true);
 
 const stableIdsFor = (source: string, prefix = "statement") =>
   new Map(parseDsl(source).statements.map((_, index) => [index, `${prefix}:${index}`] as const));
 
 const compileWithStableIds = (source: string, prefix = "statement") =>
-  compileDslDocument(source, { assignedStatementIds: stableIdsFor(source, prefix) });
+  compileDslDocument(source, { assignedStatementIds: stableIdsFor(source, prefix), stagedRootScalarReferenceRoles: true });
 
 const runtimeNames = (source: string) => {
   const compiled = compileWithStableIds(source);
@@ -23,6 +38,53 @@ const evaluateCompiled = (compiled: ReturnType<typeof runtimeNames>) =>
   evaluateElements(compiled.document!.elements, buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined }));
 
 describe("module materialization", () => {
+  it("mutates only the exact public geometry instance and named generated part", () => {
+    const source = `nui 1
+module Shape() {
+  export line Edge = segment(start: (1, 2), end: (8, 2))
+  line Private = segment(start: (2, 5), end: (9, 5))
+}
+instance First = Shape()
+instance Second = Shape()
+line Original = segment(start: (0, 0), end: (16, 0))
+extract Pieces(source: Original, parts: [Whole: start..end])
+reverse Second.Edge()
+move Pieces.Whole(from: (0, 0), to: (0, 5))
+extend Second.Edge#end(to: (-4, 2))`;
+    const compiled = runtimeNames(source);
+    const elements = compiled.document!.elements;
+    const firstId = elements.find((element) => element.name === "First")!.id;
+    const secondId = elements.find((element) => element.name === "Second")!.id;
+    const first = elements.find((element) => element.name === "Edge" && element.parentGroupId === firstId)!;
+    const second = elements.find((element) => element.name === "Edge" && element.parentGroupId === secondId)!;
+    const whole = elements.find((element) => element.name === "Whole")!;
+    const original = elements.find((element) => element.name === "Original")!;
+    expect(compiled.runtimeTransformationRecipes?.map((recipe) => recipe.targets.map(({ ownerId, canonical }) => [ownerId, canonical])))
+      .toEqual([[[second.id, "Second.Edge"]], [[whole.id, "Pieces.Whole"]], [[second.id, "Second.Edge#end"]]]);
+    expect(compiled.runtimeTransformationRecipes?.at(-1)?.targets[0]?.endpointKey).toBe("end");
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
+      buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+    for (const result of [evaluateCompiled(compiled), rust]) {
+      expect(result.errors).toEqual([]);
+      for (const [element, kind, start, end] of [
+        [first, "line", { x: 1, y: 2 }, { x: 8, y: 2 }],
+        [second, "line", { x: 8, y: 2 }, { x: -4, y: 2 }],
+        [original, "line", { x: 0, y: 0 }, { x: 16, y: 0 }],
+        [whole, "joinedPath", { x: 0, y: 5 }, { x: 16, y: 5 }]
+      ] as const) {
+        expect(result.computedGeometry.get(element.id)).toMatchObject({ kind, start, end });
+      }
+    }
+    for (const invalid of ["Second.Private", "Second.Missing", "Pieces.Missing", "Original.Whole"]) {
+      const rejected = compileWithStableIds(source.replaceAll("Second.Edge", invalid));
+      expect(rejected.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ severity: "error", code: "unresolved-transformation-target", presentation: expect.objectContaining({
+          parameters: { target: invalid }
+        }) })
+      ]));
+    }
+  });
+
   it("keeps a module definition inert without an instance", () => {
     const compiled = runtimeNames([
       "nui 1",
@@ -240,7 +302,7 @@ describe("module materialization", () => {
     const compiled = runtimeNames([
       "nui 1",
       "module M() {",
-      "  line Later = segment(start: First.start, end: (20, 0))",
+      "  line Later = segment(start: First#start, end: (20, 0))",
       "  line First = segment(start: (0, 0), end: (10, 0))",
       "  line Disabled = segment(start: (0, 0), end: (5, 0), enabled: false)",
       "}",
@@ -300,12 +362,12 @@ describe("module materialization", () => {
       ...(padded ? ["  // unrelated local source padding", "  const Padding: number = 17", ""] : []),
       ...(anchorAfterMove
         ? [
-            `  move ${targetName} (from: ${anchorName}.start, to: ${anchorName}.end)`,
+            `  move ${targetName} (from: ${anchorName}#start, to: ${anchorName}#end)`,
             `  line ${anchorName} = segment(start: (-31, 47), end: (-26, 59))`
           ]
         : [
             `  line ${anchorName} = segment(start: (-31, 47), end: (-26, 59))`,
-            `  move ${targetName} (from: ${anchorName}.start, to: ${anchorName}.end)`
+            `  move ${targetName} (from: ${anchorName}#start, to: ${anchorName}#end)`
           ]),
       "}",
       "instance I = M()"
@@ -380,7 +442,7 @@ describe("module materialization", () => {
       "  line L = segment(start: (11, 23), end: (20, 35))",
       "  move P(from: (0, 0), to: (3, 4))",
       "const P_shifted: line = P",
-      "  move L (from: P_base.start, to: P_shifted.start)",
+      "  move L (from: P_base#start, to: P_shifted#start)",
       "}",
       "instance I = M()"
     ].join("\n");
@@ -413,13 +475,16 @@ describe("module materialization", () => {
       startPoint: { mode: "derived", elementId: anchor.id, pointKey: "start", stagePath: ["base"] },
       endPoint: { mode: "derived", elementId: anchor.id, pointKey: "start", stagePath: [anchorPrefix] }
     });
-    const result = evaluateCompiled(compiled);
-    expect(result.errors).toEqual([]);
-    expect(result.computedGeometry.get(target.id)).toMatchObject({
-      kind: "line",
-      start: { x: 14, y: 27 },
-      end: { x: 23, y: 39 }
-    });
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document!.elements,
+      buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+    for (const result of [evaluateCompiled(compiled), rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(target.id)).toMatchObject({
+        kind: "line",
+        start: { x: 14, y: 27 },
+        end: { x: 23, y: 39 }
+      });
+    }
   });
 
   it("lowers extend and mirrorMove point anchors without changing other recipe fields", () => {
@@ -428,9 +493,9 @@ describe("module materialization", () => {
       "module M() {",
       "  line P = segment(start: (-31, 47), end: (-26, 59))",
       "  line L = segment(start: (11, 23), end: (20, 35))",
-      "  extend L.end(to: P.end)",
+      "  extend L#end(to: P#end)",
       "line L_extended = from(source: L)",
-      "  mirrorMove [L] (axis1: P.start, axis2: P.end)",
+      "  mirrorMove [L] (axis1: P#start, axis2: P#end)",
       "}",
       "instance I = M()"
     ].join("\n");
@@ -528,14 +593,17 @@ describe("module materialization", () => {
       "nui 1",
       "module M() {",
       "  line L = segment(start: (11, 23), end: (20, 35))",
-      "  move L (from: Missing.start, to: Missing.end)",
+      "  move L (from: Missing#start, to: Missing#end)",
       "}",
       "instance I = M()"
     ].join("\n"));
 
+    expect(compiled.document).toBeNull();
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({
         code: "module-undefined-geometry-reference",
+        severity: "error",
+        physicalSpan: expect.objectContaining({ segments: expect.any(Array) }),
         message: expect.stringContaining("Missing")
       })
     ]));
@@ -553,4 +621,175 @@ describe("module materialization", () => {
     expect(compiled.document!.evaluationLimitIndex).toBeUndefined();
     expect(compiled.moduleMaterialization).toBeUndefined();
   });
+});
+
+it("#2320 reads geometry-valued construction inputs in the exact original owner scope", () => {
+  const source = `nui 1
+point Root = coordinate(x: 4, y: 7)
+point Holder = offset(from: Root, dx: 20, dy: 0)
+point Read = offset(from: Holder#input#from, dx: 2, dy: 3)
+module M(Base: point) {
+  point Holder = offset(from: Base, dx: 50, dy: 0)
+  export point Read = offset(from: Holder#input#from, dx: 1, dy: 2)
+}
+instance Use = M(Base: Root)`;
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const references = [...(compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)!.rootGeometryReferencesByStatementId.values()].flat();
+  const read = references.find(site => site.reference.source === "Holder#input#from");
+  expect(read?.reference.target).toMatchObject({ kind: "constructionInput",
+    ownerStatementId: stableIdsFor(source).get(2), argument: "from", interfaceType: "point" });
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    const instanceId = elements.find(element => element.name === "Use")?.id;
+    const local = elements.find(element => element.name === "Read" && element.parentGroupId === instanceId);
+    const root = elements.find(element => element.name === "Read" && !element.parentGroupId);
+    expect(result.computedGeometry.get(root!.id)).toMatchObject({ kind: "point", x: 6, y: 10 });
+    expect(result.computedGeometry.get(local!.id)).toMatchObject({ kind: "point", x: 5, y: 9 });
+  }
+  for (const [selector, code] of [
+    ["Holder#input#missing", "module-unknown-construction-input"],
+    ["Holder#input#dx", "module-unsupported-construction-input"],
+    ["Holder#input", "module-incomplete-construction-input"],
+    ["Holder.input.from", "invalid-source-reference"]
+  ] as const) {
+    const query = compileWithStableIds(source.replace("Holder#input#from", selector));
+    expect(query.document).toBeNull();
+    expect(query.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code }));
+  }
+});
+
+it.each([
+  [`nui 1
+line A = segment(start: (1, 3), end: (8, 4))
+line C = from(source: A)
+reverse C()
+line Read = from(source: C#input#source)`,
+    { kind: "line", start: { x: 1, y: 3 }, end: { x: 8, y: 4 } }],
+  [`nui 1
+point A = coordinate(x: 4, y: 7)
+for i in range(min: 0, max: 1, step: 1) {
+  point B = offset(from: A, dx: 10, dy: 0)
+}
+point Read = offset(from: B[0]#input#from, dx: 3, dy: 0)`, { kind: "point", x: 7, y: 7 }]
+] as const)("#2320 preserves the source value of a line or indexed drawable construction input", (source, expected) => {
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const output = elements.find(element => element.name === "Read")!;
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(output.id)).toMatchObject(expected);
+  }
+});
+
+it("#2320 evaluates direct and indexed Module numeric inputs from the exact instance in TS and Rust", () => {
+  const source = `nui 1
+module M(width: number) {
+  point Holder = coordinate(x: width * 2, y: 0)
+  for i in range(min: 0, max: 1, step: 1) {
+    point Mark = coordinate(x: 0, y: width + i)
+  }
+  const Index: number = 1
+  export point Read = coordinate(x: Holder#input#x, y: Mark[Index]#input#y)
+}
+instance First = M(width: 5)
+instance Second = M(width: 8)`;
+  for (const [token, legacy] of [
+    ["Holder#input#x", "Holder.input.x"],
+    ["Mark[Index]#input#y", "Mark[Index].input.y"]
+  ] as const) {
+    const rejected = compileWithStableIds(source.replace(token, legacy));
+    expect(rejected.document).toBeNull();
+    expect(rejected.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", code: "module-geometry-property-reference"
+    }));
+  }
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    for (const [name, x, y] of [["First", 10, 6], ["Second", 16, 9]] as const) {
+      const owner = elements.find(element => element.name === name)!;
+      const output = elements.find(element => element.name === "Read" && element.parentGroupId === owner.id)!;
+      expect(result.computedGeometry.get(output.id)).toMatchObject({ kind: "point", x, y });
+    }
+  }
+});
+
+it("#2320 reads the concrete arc choice through #, without widening the drawable schema", () => {
+  const source = `nui 1
+arc Arc = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)
+const RootDirection: choice(counterclockwise, clockwise) = Arc#direction
+const IsClockwise: boolean = Arc#direction == @clockwise
+group G {
+  arc Arc = arc(center: (30, 0), radius: 10, start: 15, end: 155, direction: @counterclockwise)
+}
+text ChoiceLabel = label(text: "clockwise=\${IsClockwise}, direct=\${Arc#direction == @clockwise}, radius=\${Arc#length > 0}, group=\${G::Arc#direction == @clockwise}", anchor: none, size: 3)
+arc RootRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: RootDirection)
+module Maker() {
+  export arc Exported = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @counterclockwise)
+  const LocalDirection: choice(counterclockwise, clockwise) = Exported#direction
+  export arc LocalRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: LocalDirection)
+}
+instance Use = Maker()
+const PublicDirection: choice(counterclockwise, clockwise) = Use.Exported#direction
+arc PublicRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: PublicDirection)`;
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elements.find(element => element.name === "ChoiceLabel")!.id))
+      .toMatchObject({ kind: "text", text: "clockwise=true, direct=true, radius=true, group=false" });
+    for (const [name, sweepAngleDeg] of [["RootRead", -220], ["LocalRead", 140], ["PublicRead", 140]] as const) {
+      expect(result.computedGeometry.get(elements.find(element => element.name === name)!.id)).toMatchObject({ sweepAngleDeg });
+    }
+  }
+  const wrongHole = compileWithStableIds(source.replace("G::Arc#direction == @clockwise", "G::Arc#missing == @clockwise"));
+  expect(wrongHole.document).toBeNull();
+  expect(wrongHole.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code: "text-template-hole-invalid" }));
+  for (const selector of ["Arc#hidden", "Arc#direction#extra", "Use.LocalDirection#direction"]) {
+    const rejected = compileWithStableIds(source.replace("Arc#direction", selector));
+    expect(rejected.document).toBeNull();
+    expect(rejected.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code: "geometry-property-invalid" }));
+  }
+});
+
+it("#2320 preserves nested nominal members and both indices of a Module-local record collection", () => {
+  const source = `nui 1
+record Metadata(label: string)
+record Piece(metadata: Metadata)
+const piece: Piece = Piece(metadata: Metadata(label: "front"))
+const label: string = piece.metadata.label
+text ReadLabel = label(text: label, anchor: none, size: 3)
+record Bundle(xs: number[])
+const values: Bundle[] = [Bundle(xs: [3, 5]), Bundle(xs: [13, 15])]
+module Read(items: Bundle[]) {
+  const mapped: Bundle[] = for item in items { item }
+  export const first: number = mapped[0].xs[1]
+  export const second: number = mapped[1].xs[0]
+}
+instance Use = Read(items: values)
+point Result = coordinate(x: Use.first, y: Use.second)`;
+  const compiled = runtimeNames(source);
+  const elements = compiled.document!.elements;
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
+  for (const result of [evaluateCompiled(compiled), rust]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elements.find(element => element.name === "ReadLabel")!.id)).toMatchObject({ kind: "text", text: "front" });
+    expect(result.computedGeometry.get(elements.find(element => element.name === "Result")!.id)).toMatchObject({ kind: "point", x: 5, y: 13 });
+  }
+  for (const wrong of [
+    source.replace("piece.metadata.label", "piece.metadata#label"),
+    source.replace("mapped[0].xs[1]", "mapped[0]#xs[1]"),
+    source.replace("mapped[0].xs[1]", "mapped[0].xs[true]")
+  ]) expect(compileWithStableIds(wrong).document).toBeNull();
 });

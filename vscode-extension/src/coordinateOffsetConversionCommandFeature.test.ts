@@ -42,7 +42,7 @@ const setup = (body: string) => {
     return true;
   });
   const editor = { selection, selections: [selection], document, edit } as unknown as vscode.TextEditor;
-  const compiled = compileFreshCanonicalText(raw);
+  const compiled = compileFreshCanonicalText(raw, true);
   if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
   const authority = vi.fn(() => ({
     compiled: compiled.doc, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision, isCurrent: () => true,
@@ -61,7 +61,7 @@ beforeEach(() => {
 });
 
 it("uses one native Source edit with Undo stops; keeps CRLF and no picker", async () => {
-  const { editor, edit, feature, read } = setup("coordinate(x: Base.x - 10, y: Base.y + 4)");
+  const { editor, edit, feature, read } = setup("coordinate(x: Base#x - 10, y: Base#y + 4)");
   expect(await feature.sourceToOffset(editor, () => true)).toBe("applied");
   expect(edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
   expect(read()).toContain("point Target = offset(from: Base, dx: -10, dy: 4)\r\n");
@@ -73,11 +73,11 @@ it("uses the same proof on the explicit reverse command", async () => {
   const { edit, read } = setup("offset(from: Base, dx: -10, dy: 4)");
   expect(await mock.commands.get(VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID)!()).toBe("applied");
   expect(edit).toHaveBeenCalledTimes(1);
-  expect(read()).toContain("x: Base.x - 10, y: Base.y + 4");
+  expect(read()).toContain("x: Base#x - 10, y: Base#y + 4");
 });
 
 it("rejects an editor ABA while awaiting proof", async () => {
-  const { editor, edit, feature } = setup("coordinate(x: Base.x - 10, y: Base.y + 4)");
+  const { editor, edit, feature } = setup("coordinate(x: Base#x - 10, y: Base#y + 4)");
   mock.prove.mockImplementation(async () => {
     mock.selection?.({ textEditor: editor });
     return "proven";
@@ -94,7 +94,7 @@ it("keeps an absolute constant on the established selection route", async () => 
 });
 
 it("does not apply a previously proved edit after saved dependencies change", async () => {
-  const { editor, edit, authority, feature, read } = setup("coordinate(x: Base.x - 10, y: Base.y + 4)");
+  const { editor, edit, authority, feature, read } = setup("coordinate(x: Base#x - 10, y: Base#y + 4)");
   const before = read();
   const captured = authority();
   const savedDependenciesAreCurrent = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
-import { queryDslCompletion } from "@nuinuicad/nui-language";
+import { dslCompletionInsertionTextFor, queryDslCompletion } from "@nuinuicad/nui-language";
 
 const revision = 33;
 
@@ -126,9 +126,56 @@ describe("geometry array expected-type completion", () => {
       "  export const edges: line[] = [L]",
       "}",
       "instance made = Maker()",
-      "const copy: path[] = made::"
+      "const copy: path[] = made."
     ].join("\n");
-    expect(labels(queryAt(source, "made::"))).toContain("edges");
+    const result = queryAt(source, "made.");
+    const edges = result?.candidates.find((candidate) => candidate.label === "edges");
+    expect(edges?.kind).toBe("binding");
+    const range = result!.replacementRange;
+    const completed = source.slice(0, range.from) +
+      dslCompletionInsertionTextFor(edges!, result!.category, range, source) + source.slice(range.to);
+    expect(completed).toBe(source + "edges");
+    expect(compile(completed).diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    expect(labels(queryAt(source.replace("made.", "made::"), "made::"))).not.toContain("edges");
+  });
+
+  it("inserts authored endpoints from public lines inside typed Module point-array arguments", () => {
+    const base = [
+      "nui 1",
+      "module Make() {",
+      "  export line Edge = segment(start: (0, 0), end: (6, 0))",
+      "  export point Pin = coordinate(x: 2, y: 0)",
+      "  export const pins: point[] = [Pin]",
+      "}",
+      "module Take(points: point[]) {",
+      "}",
+      "instance I = Make()"
+    ].join("\n");
+    const inline = `${base}\ninstance C = Take(points: [I., I.Pin])`;
+    const candidates = queryAt(inline, "points: [I.");
+    expect(labels(candidates)).toEqual(expect.arrayContaining(["Edge#start", "Edge#end", "Pin"]));
+    expect(labels(candidates)).not.toContain("Edge.start");
+    const whole = `${base}\ninstance C = Take(points: I.)`;
+    expect(labels(queryAt(whole, "points: I."))).toEqual(["pins"]);
+    const retired = inline.replace("[I.", "[I::");
+    expect(labels(queryAt(retired, "points: [I::"))).not.toContain("Edge#start");
+    expect(compile(inline.replace("[I.,", "[I.Edge.start,")).diagnostics.some(item => item.severity === "error")).toBe(true);
+
+    for (const [text, marker, endpoint] of [
+      [inline, "points: [I.", "start"],
+      [inline, "points: [I.", "end"],
+      [inline.replace("[I.,", "[I.Edge#end,"), "points: [I.Ed", "start"],
+      [inline.replace("[I.,", "[I.Edge#start,"), "points: [I.Ed", "end"]
+    ] as const) {
+      const result = queryAt(text, marker);
+      const candidate = result?.candidates.find(item => item.label === `Edge#${endpoint}`);
+      expect(candidate?.identity).toMatch(new RegExp(`:${endpoint}$`));
+      const range = result!.replacementRange;
+      const insert = dslCompletionInsertionTextFor(candidate!, result!.category, range, text);
+      const applied = text.slice(0, range.from) + insert + text.slice(range.to);
+      expect(applied).toBe(`${base}\ninstance C = Take(points: [I.Edge#${endpoint}, I.Pin])`);
+      expect(compile(applied).diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    }
   });
 
   it("advertises immutable geometry-array types for const declarations", () => {

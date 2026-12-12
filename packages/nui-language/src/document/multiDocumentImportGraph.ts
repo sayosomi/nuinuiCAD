@@ -144,6 +144,7 @@ export type MultiDocumentImportGraph<Metadata = unknown> = {
 export type BuildMultiDocumentImportGraphInput<Metadata = unknown> = {
   root: RootCurrentSourceSnapshot;
   rootPurpose?: "authoring" | "formal-output";
+  stagedAuthoredEndpoint?: true;
   loader: MultiDocumentSavedSourceLoader;
   cache?: SavedDocumentArtifactCache<Metadata>;
   declarationContributors?: readonly MultiDocumentDeclarationContributor<Metadata>[];
@@ -160,6 +161,8 @@ export type BuildMultiDocumentImportGraphInput<Metadata = unknown> = {
   ) => void;
 };
 
+// All source is analyzed in the same canonical grammar. Artifact freshness
+// and authored statement identity remain separate authorities.
 const cacheKey = (documentId: DocumentId, fingerprint: SavedSourceFingerprint) =>
   `${documentId}\u0000${fingerprint}`;
 const authoredIdentityKey = (documentId: DocumentId, normalizedSource: string) =>
@@ -178,12 +181,15 @@ export class SavedDocumentArtifactCache<Metadata = unknown> {
 
   get(
     documentId: DocumentId,
-    fingerprint: SavedSourceFingerprint
+    fingerprint: SavedSourceFingerprint,
+    stagedAuthoredEndpoint?: true
   ): MultiDocumentSourceArtifact<Metadata> | undefined {
+    void stagedAuthoredEndpoint;
     return this.entries.get(cacheKey(documentId, fingerprint));
   }
 
-  set(artifact: MultiDocumentSourceArtifact<Metadata>): void {
+  set(artifact: MultiDocumentSourceArtifact<Metadata>, stagedAuthoredEndpoint?: true): void {
+    void stagedAuthoredEndpoint;
     if (artifact.source.kind !== "dependency-saved") {
       throw new Error("SavedDocumentArtifactCache accepts dependency-saved artifacts only.");
     }
@@ -200,16 +206,20 @@ export class SavedDocumentArtifactCache<Metadata = unknown> {
 
   authoredStatementIdsForExactSource(
     documentId: DocumentId,
-    normalizedSource: string
+    normalizedSource: string,
+    stagedAuthoredEndpoint?: true
   ): ReadonlyMap<number, string> | undefined {
+    void stagedAuthoredEndpoint;
     const key = authoredIdentityKey(documentId, normalizedSource);
     return this.authoredIdsByExactSavedSource.get(key) ?? this.rootIdentityAuthorities.get(key)?.statementIds;
   }
 
   retainRootIdentityAuthority(
     source: Pick<RootCurrentSourceSnapshot, "documentId" | "normalizedSource">,
-    proposedStatementIds: ReadonlyMap<number, string>
+    proposedStatementIds: ReadonlyMap<number, string>,
+    stagedAuthoredEndpoint?: true
   ): { statementIds: ReadonlyMap<number, string>; release: () => void } {
+    void stagedAuthoredEndpoint;
     const key = authoredIdentityKey(source.documentId, source.normalizedSource);
     const saved = this.authoredIdsByExactSavedSource.get(key);
     if (saved) return { statementIds: saved, release: () => undefined };
@@ -300,12 +310,14 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
     declarationContributors?: readonly MultiDocumentDeclarationContributor<Metadata>[];
     statementIdByStatementIndex?: ReadonlyMap<number, string>;
     rootPurpose?: "authoring" | "formal-output";
+    stagedAuthoredEndpoint?: true;
   } = {}
 ): MultiDocumentSourceArtifact<Metadata> => {
+  options = { ...options, stagedAuthoredEndpoint: true };
   const authored = parseDslSnapshot({
     normalizedSource: source.normalizedSource,
     sourceRevision: source.kind === "root-current" ? source.sourceRevision : 0
-  });
+  }, options.stagedAuthoredEndpoint);
   const authoredIds = statementIdsFor(
     authored,
     source.normalizedSource,
@@ -344,12 +356,13 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
 
   // Only documents with imports receive the dependency-first strict pass.
   // Leaf artifacts must diagnose unresolved qualified names immediately.
-  const preliminaryNamespace = buildSourceLexicalNamespaceIndex(parsed.statements, statementIdByStatementIndex, { recordTypes: {
+  const preliminaryNamespace = buildSourceLexicalNamespaceIndex(parsed.statements, statementIdByStatementIndex, { stagedAuthoredEndpoint: options.stagedAuthoredEndpoint, recordTypes: {
     deferImportedTypes: imports.length > 0,
     identityForDefinition: id => documentRecordTypeIdentity(source.documentId, id)
   } });
-  const prefixes = collectTransformationPrefixDeclarationsForSource({ statements: parsed.statements, stableStatementIdByIndex: statementIdByStatementIndex, sourceNamespace: preliminaryNamespace });
+  const prefixes = collectTransformationPrefixDeclarationsForSource({ statements: parsed.statements, stableStatementIdByIndex: statementIdByStatementIndex, sourceNamespace: preliminaryNamespace, stagedAuthoredEndpoint: options.stagedAuthoredEndpoint });
   const sourceLexicalNamespace = prefixes.size === 0 ? preliminaryNamespace : buildSourceLexicalNamespaceIndex(parsed.statements, statementIdByStatementIndex, {
+    stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
     recordTypes: { deferImportedTypes: imports.length > 0, identityForDefinition: id => documentRecordTypeIdentity(source.documentId, id) },
     resolveGeometryStageSelection: ({ statementId, members, useStatementIndex }) => resolveTransformationStageSelection({
       ownerId: statementId, members, useStatementIndex, recipes: [], stageDeclarations: prefixes.get(statementId)
@@ -424,6 +437,7 @@ const buildImportGraph = async <Metadata>(
   input: BuildMultiDocumentImportGraphInput<Metadata>,
   assertCurrent: () => void
 ): Promise<MultiDocumentImportGraph<Metadata>> => {
+  input = { ...input, stagedAuthoredEndpoint: true };
   assertCurrent();
   const cache = input.cache ?? new SavedDocumentArtifactCache<Metadata>();
   const nodes = new Map<DocumentId, MutableNode<Metadata>>();
@@ -440,6 +454,7 @@ const buildImportGraph = async <Metadata>(
       input.savedDependencyStatementIdsForDocument?.(snapshot);
     assertCurrent();
     const artifact = analyzeMultiDocumentSource(snapshot, {
+      stagedAuthoredEndpoint: input.stagedAuthoredEndpoint,
       declarationContributors: input.declarationContributors,
       ...(statementIds ? { statementIdByStatementIndex: statementIds } : {})
     });
@@ -623,6 +638,7 @@ const buildImportGraph = async <Metadata>(
   const cachedRootIds = cache.authoredStatementIdsForExactSource(input.root.documentId, input.root.normalizedSource);
   const proposedRootArtifact = analyzeMultiDocumentSource(input.root, {
     rootPurpose: input.rootPurpose,
+    stagedAuthoredEndpoint: input.stagedAuthoredEndpoint,
     declarationContributors: input.declarationContributors,
     statementIdByStatementIndex: cachedRootIds ?? input.rootStatementIdByStatementIndex
   });
@@ -635,6 +651,7 @@ const buildImportGraph = async <Metadata>(
       ? proposedRootArtifact
       : analyzeMultiDocumentSource(input.root, {
           rootPurpose: input.rootPurpose,
+          stagedAuthoredEndpoint: input.stagedAuthoredEndpoint,
           declarationContributors: input.declarationContributors,
           statementIdByStatementIndex: rootIdentityLease.statementIds
         });

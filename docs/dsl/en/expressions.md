@@ -56,14 +56,15 @@ geometry, nominal-record, and one-dimensional collection values.
 
 ### Optional member access
 
-Use `?.` to read an existing member or property through an optional value:
+Use `?.` for an ordinary Record or collection member, and `?#` for a
+geometry property, when the receiver is optional:
 
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
 const present: path = polyline(points: [(0, 0), (10, 0)], closed: false)
 const outline: path? = present
-const outlineLength: number? = outline?.length
+const outlineLength: number? = outline?#length
 ```
 
 For an optional receiver `T?` and an ordinary member result `U`, the result is
@@ -71,10 +72,11 @@ For an optional receiver `T?` and an ordinary member result `U`, the result is
 member read; a present receiver reads the same member or property as ordinary
 access. If that result is already optional, propagation is flattened to the
 same single `U?` layer. Optional chaining does not unwrap a value for ordinary
-`.` access, and it does not create members that the underlying value does not
+`.` or `#` access, and it does not create members that the underlying value does not
 already expose. This includes existing nominal record fields, geometry
 properties, and collection properties such as `length`; for example,
-`piece.outline?.length` chains through an optional `outline` field.
+`piece.outline?#length` first reads the Record field with `.`, then reads
+the optional geometry's length with `?#`.
 
 The canonical lowercase numeric constant `pi` is available wherever a number
 operand is valid. It follows the ordinary number-literal path; `PI` is not an
@@ -87,9 +89,11 @@ input to `sqrt`, and a non-integral real result such as `(-1) ^ 0.5`.
 
 ## References and properties
 
-A bare `name` reads a declaration in the current scope. `instance::name`
-reads an exported module value, and `value.property` reads a property that
-the referenced value publishes. Collection values expose the read-only numeric
+A bare `name` reads a declaration in the current scope. `Group::name`
+traverses a lexical Group, and `lib::name` selects an imported declaration.
+`instance.name` reads a Module export, `Copy.Part` selects a named part,
+and `value.member` reads an ordinary Record or collection member.
+`geometry#property` reads a geometry attribute. Collection values expose the read-only numeric
 property `length`; it counts authored members, including duplicates, after
 whole-value aliases are resolved. Reads resolve to the selected immutable value
 or captured prefix. Hidden geometry remains readable; disabled, failed, or unavailable
@@ -104,7 +108,7 @@ zero-based occurrence suffix after the resolved source reference:
 `Mark[0]` or `Mark[i]`. The bracket expression is a typed numeric scalar;
 it must be finite, integral, non-negative, in range, and available at the
 reference position. A property follows the occurrence suffix, for example
-`Mark[1].length`. The brackets are not part of a qualified `::` path and are
+`Mark[1]#length`. The brackets are not part of a qualified `::` path and are
 never recovered from a generated runtime id. A source/template drawable has
 one ordered occurrence collection across its materialized loop instances;
 nested loops retain their occurrence paths. Bare `Mark` is valid only when
@@ -176,7 +180,7 @@ the declared interface remains `point`, `line`, or `path`:
 nui 1
 point A = coordinate(x: 0, y: 0)
 point B = offset(from: A, dx: 10, dy: 0)
-point C = offset(from: B.input.from, dx: 5, dy: 0)
+point C = offset(from: B#input#from, dx: 5, dy: 0)
 ```
 
 An explicitly supplied numeric argument can also be read as a `number`:
@@ -185,23 +189,23 @@ An explicitly supplied numeric argument can also be read as a `number`:
 ```nui
 nui 1
 line Center = segment(start: (0, 0), end: (100, 0))
-point Lower = onLine(from: Center.end, distance: 5)
-point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)
+point Lower = onLine(from: Center#end, distance: 5)
+point Upper = onLine(from: Center#end, distance: Lower#input#distance + 28)
 ```
 
 Here `Upper` uses a distance of 33. Editing the original `distance: 5` to
 `distance: 10` changes that to 38, without editing `Upper`. The same rule
 works for an authored formula: it is evaluated using the original author's
-scope and dependencies. `Lower.input.distance` is not `Lower.distance`, and
+scope and dependencies. `Lower#input#distance` is not `Lower#distance`, and
 does not depend on `Lower` being visible or enabled or on its final geometry.
 
 Write an index to identify a supported generated occurrence, for example
-`Mark[0].input.dx` when `Mark` explicitly supplies `dx`. The owner is resolved
+`Mark[0]#input#dx` when `Mark` explicitly supplies `dx`. The owner is resolved
 lexically before the argument name is checked. Inside a Module, ordinary
 drawable inputs can be used within that Module's scope; exporting the drawable
 does not expose its construction inputs to the caller.
 
-`B.input` is incomplete. An unknown argument, an argument of an unsupported
+`B#input` is incomplete. An unknown argument, an argument of an unsupported
 type, and an omitted numeric argument are distinct errors. Boolean, string,
 choice, collection, record, transformation, gate, and style inputs are not
 reflected, and omitted numeric defaults are never exposed. The usual
@@ -213,22 +217,21 @@ argument.
 ## Geometry and collection properties
 
 Only numeric computed properties and schema-declared choice properties are
-available as scalar reads. A line can expose measurements such as `.length`,
-while an arc's `.direction` is a choice whose exact type is documented by the
+available as scalar reads. A line can expose measurements such as `#length`,
+while an arc's `#direction` is a choice whose exact type is documented by the
 construction. Bezier intermediate points use 1-based current traversal
-indexes: each proven index exposes `.x`, `.y`, `.incomingHandleAngleDeg`,
-`.incomingHandleLength`, `.outgoingHandleAngleDeg`, and
-`.outgoingHandleLength`. These handle values come from the current evaluated
+indexes: each proven index exposes `#x`, `#y`, `#incomingHandleAngleDeg`,
+`#incomingHandleLength`, `#outgoingHandleAngleDeg`, and
+`#outgoingHandleLength`. These handle values come from the current evaluated
 cubic controls at the join, in Y-up degrees and millimetres; a zero-length
 handle uses the opposite finite direction when available, and both angles are
 unavailable when both handles are zero. String and boolean element properties
 are not general scalar geometry-property reads. A property must also be valid
 for the value's interface and available at the read position.
 
-Line and path values, including named `transformCopy` members
-results, expose endpoint coordinates as `.startPoint.x`, `.startPoint.y`,
-`.endPoint.x`, and `.endPoint.y` alongside `.length`, `.startAngleDeg`, and
-`.endAngleDeg`.
+Line and path values, including named `transformCopy` parts, expose
+endpoint coordinates as `#start#x`, `#start#y`, `#end#x`, and `#end#y`
+alongside `#length`, `#startAngleDeg`, and `#endAngleDeg`.
 
 For every implemented one-dimensional collection type (`number[]`, `string[]`,
 `boolean[]`, `choice(...)[]`, `point[]`, `line[]`, `path[]`, and nominal-record
@@ -286,7 +289,7 @@ boolean. Booleans render as lowercase `true` or `false` inside a template;
 that rendering rule is local to templates and is not a general implicit
 conversion. A choice must first be converted with `string(...)`.
 Typed boolean holes can compare available geometry properties directly, such
-as `${Arc.direction == @clockwise}`; the result renders as `true` or `false`.
+as `${Arc#direction == @clockwise}`; the result renders as `true` or `false`.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -294,7 +297,7 @@ nui 1
 point A = coordinate(x: 0, y: 0)
 point B = coordinate(x: 100, y: 0)
 line AB = segment(start: A, end: B)
-const length: number = AB.length
+const length: number = AB#length
 const twice: number = length * 2
 text note = label(text: "length=${length}", anchor: A, size: 3)
 ```

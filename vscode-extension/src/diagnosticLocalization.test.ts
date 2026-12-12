@@ -17,8 +17,8 @@ const documentDiagnosticsFor = (source: string) => {
   return nuiDiagnosticsFor(source, compiled.diagnostics, []);
 };
 
-const automationDiagnosticsFor = (source: string) => {
-  const document = AutomationDocument.fromSource(source);
+const automationDiagnosticsFor = (source: string, authored?: true) => {
+  const document = AutomationDocument.fromSource(source, authored);
   return compilerDiagnosticsForState(document.getSource(), document.getState());
 };
 
@@ -30,6 +30,26 @@ const legacyCompilerDiagnosticsFor = (source: string) => {
   });
   return nuiDiagnosticsFor(source, compiled.diagnostics, []);
 };
+
+it.each([false, true] as const)("describes expected endpoints without suggesting a retired separator (Module: %s)", (insideModule) => {
+  const body = [
+    "line A = segment(start: (0, 0), end: (3, 4))",
+    "line B = segment(start: (1, 0), end: (5, 0))",
+    "const result: number = lineAngle(A, B#end)"
+  ];
+  const source = ["nui 1", ...(insideModule
+    ? ["module M() {", ...body.map(line => `  ${line}`), "}"]
+    : body)].join("\n");
+  const diagnostic = automationDiagnosticsFor(source, true).find(entry =>
+    entry.presentation?.key === "diagnostic.builtin-geometry-argument-invalid-endpoint"
+  );
+
+  expect(diagnostic).toBeDefined();
+  expect(diagnostic!.message).not.toMatch(/\.(?:start|end)/);
+  expect(diagnosticTextFor(diagnostic!, "en")).toBe("Argument to 'lineAngle' must explicitly select a geometry start or end endpoint.");
+  expect(diagnosticTextFor(diagnostic!, "ja-JP")).toBe("「lineAngle」の引数には図形の始点または終点を明示してください。");
+});
+
 
 // SAY-369 post-parse compiler/semantic owner inventory. A new user-visible
 // identity in one of these owners must update this inventory.
@@ -294,9 +314,9 @@ describe("diagnostic presentation localization", () => {
       },
       {
         family: "incompatible operation target",
-        source: "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nmove A.start as endpoint (from: (0, 0), to: (1, 0))",
+        source: "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nmove A#start (from: (0, 0), to: (1, 0))",
         code: "transformation-target-kind-incompatible",
-        parameters: { operation: "move", target: "A.start" },
+        parameters: { operation: "move", target: "A#start" },
         fallback: "move は endpoint ではなく owner / stage を対象にします。",
         english: "The transformation target is incompatible with operation 'move'.",
         japanese: "transformation target は operation「move」と互換性がありません。"
@@ -311,13 +331,13 @@ describe("diagnostic presentation localization", () => {
         japanese: "generated occurrence「A[2]」は利用できません。"
       },
       {
-        family: "unresolved stage",
-        source: "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nreverse A.missing ()",
-        code: "unresolved-transformation-stage",
-        parameters: { stage: "missing", target: "A.missing" },
-        fallback: "stage「missing」はこの位置では利用できません。",
-        english: "Transformation stage 'missing' is not available at this point.",
-        japanese: "transformation stage「missing」はこの位置では利用できません。"
+        family: "unsupported writable stage selector",
+        source: "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nreverse A#missing ()",
+        code: "malformed-transformation-target",
+        parameters: { target: "A#missing" },
+        fallback: "transformation target が不正です: A#missing",
+        english: "Invalid transformation header. Use a bare target or target list, such as reverse AB(), extend AB#end(...), or move [AB, CD](...).",
+        japanese: "transformation header が不正です。reverse AB()、extend AB#end(...)、move [AB, CD](...) のように target を裸で指定してください。"
       },
       {
         family: "removed stage syntax",
@@ -325,13 +345,13 @@ describe("diagnostic presentation localization", () => {
         code: "malformed-transformation-target",
         parameters: undefined,
         fallback: "transformation の `as` stage は廃止されました。",
-        english: "Invalid transformation header. Use a bare target or target list, such as reverse AB(), extend AB.end(...), or move [AB, CD](...).",
-        japanese: "transformation header が不正です。reverse AB()、extend AB.end(...)、move [AB, CD](...) のように target を裸で指定してください。"
+        english: "Invalid transformation header. Use a bare target or target list, such as reverse AB(), extend AB#end(...), or move [AB, CD](...).",
+        japanese: "transformation header が不正です。reverse AB()、extend AB#end(...)、move [AB, CD](...) のように target を裸で指定してください。"
       }
     ] as const;
 
     for (const testCase of cases) {
-      const diagnostic = automationDiagnosticsFor(testCase.source).find((candidate) => candidate.code === testCase.code);
+      const diagnostic = automationDiagnosticsFor(testCase.source, true).find((candidate) => candidate.code === testCase.code);
       if (!diagnostic) throw new Error(`missing production ${testCase.family} diagnostic ${testCase.code}`);
       expect(diagnostic.message).toBe(testCase.fallback);
       expect(diagnostic.presentation).toEqual({ key: `diagnostic.${testCase.code}`, parameters: testCase.parameters });
@@ -699,16 +719,16 @@ describe("diagnostic presentation localization", () => {
     const diagnostic = automationDiagnosticsFor([
       "nui 1",
       "line Center = segment(start: (0, 0), end: (100, 0))",
-      "point Lower = onLine(from: Center.end, ratio: 0.5)",
-      "const Read: number = Lower.input.distance"
-    ].join("\n")).find(candidate => candidate.code === "construction-input-omitted");
+      "point Lower = onLine(from: Center#end, ratio: 0.5)",
+      "const Read: number = Lower#input#distance"
+    ].join("\n"), true).find(candidate => candidate.code === "construction-input-omitted");
     if (!diagnostic) throw new Error("missing production construction input diagnostic");
     expect(diagnostic.presentation).toEqual({
       key: "diagnostic.construction-input-omitted",
-      parameters: { target: "Lower.input.distance" }
+      parameters: { target: "Lower#input#distance" }
     });
-    expect(diagnosticTextFor(diagnostic, "en")).toBe("Construction argument 'Lower.input.distance' is not explicitly specified.");
-    expect(diagnosticTextFor(diagnostic, "ja-JP")).toBe("構築引数「Lower.input.distance」は明示的に指定されていません。");
+    expect(diagnosticTextFor(diagnostic, "en")).toBe("Construction argument 'Lower#input#distance' is not explicitly specified.");
+    expect(diagnosticTextFor(diagnostic, "ja-JP")).toBe("構築引数「Lower#input#distance」は明示的に指定されていません。");
   });
 
   it("keeps a property binding reference name through the production compiler path", () => {
@@ -798,8 +818,8 @@ describe("diagnostic presentation localization", () => {
       family: "call parser",
       source: "nui 1\nmove (from: A, to: B)",
       code: "malformed-transformation-target",
-      english: "Invalid transformation header. Use a bare target or target list, such as reverse AB(), extend AB.end(...), or move [AB, CD](...).",
-      japanese: "transformation header が不正です。reverse AB()、extend AB.end(...)、move [AB, CD](...) のように target を裸で指定してください。"
+      english: "Invalid transformation header. Use a bare target or target list, such as reverse AB(), extend AB#end(...), or move [AB, CD](...).",
+      japanese: "transformation header が不正です。reverse AB()、extend AB#end(...)、move [AB, CD](...) のように target を裸で指定してください。"
     },
     {
       family: "declaration parser",

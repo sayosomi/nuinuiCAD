@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { roundTrip } from "@nuinuicad/nui-language";
 import { createCadElement } from "@nuinuicad/nui-language";
 import { choiceAfterStep } from "@nuinuicad/nui-language";
@@ -16,8 +16,13 @@ const sourceFor = (kind: "external" | "internal", side: "left" | "right") => [
   `line T = commonTangent(first: A, second: B, kind: @${kind}, side: @${side})`
 ].join("\n");
 
-const evaluateSource = (source: string) => {
-  const compiled = compileDslDocument(source);
+const evaluateSource = (source: string, authored?: true) => {
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored);
+  const compiled = compileDslDocument(source, authored ? {
+    preparsed,
+    stagedRootScalarReferenceRoles: authored,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `common-tangent:${index}`]))
+  } : undefined);
   expect(compiled.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
   expect(compiled.document).not.toBeNull();
   const tangent = compiled.document!.elements.find((element) => element.name === "T")!;
@@ -88,11 +93,11 @@ describe("commonTangent", () => {
       "line L2 = segment(start: P2, end: P3)",
       "arc Direct = arc(center: O, radius: 20, start: 10, end: 20)",
       "arc Through = through(point1: A1, point2: A2, point3: A3, start: 30, end: 40)",
-      "arc Corner = corner(end1: L1.end, end2: L2.start, radius: 5, index: 0)",
+      "arc Corner = corner(end1: L1#end, end2: L2#start, radius: 5, index: 0)",
       "line T = commonTangent(first: Direct, second: Through, kind: @external, side: @left)",
       "line T2 = commonTangent(first: Direct, second: Corner, kind: @external, side: @right)"
     ].join("\n");
-    const { result } = evaluateSource(source);
+    const { result } = evaluateSource(source, true);
     expect(result.errors).toEqual([]);
   });
 

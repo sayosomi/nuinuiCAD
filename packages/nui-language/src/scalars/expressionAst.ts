@@ -82,12 +82,195 @@ export interface ScalarReferenceNode {
   readonly localArgumentDotSpan?: ScalarSpan;
 }
 
+/** An authored access chain. Semantic analysis, not the syntax parser,
+ * determines whether a member, property, or index belongs to its receiver. */
+export type ScalarReferenceAccessPostfix =
+  | { readonly kind: "member" | "geometry"; readonly optional: boolean; readonly name: string;
+      readonly markerRange: ScalarSpan; readonly nameRange: ScalarSpan }
+  | { readonly kind: "index"; readonly range: ScalarSpan; readonly index: ScalarExpressionAst };
+
+export interface ScalarReferenceAccessNode {
+  readonly kind: "referenceAccess";
+  readonly span: ScalarSpan;
+  readonly receiver: ScalarExpressionAst;
+  readonly postfix: readonly ScalarReferenceAccessPostfix[];
+}
+
+/** Project an ordinary member after its semantic receiver has been checked.
+ * The carrier is shared with existing scalar field/collection lowering. */
+export const projectAuthoredOrdinaryMember = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
+  const index = node.postfix[0]?.kind === "index" ? node.postfix[0] : undefined;
+  const parts = index ? node.postfix.slice(1) : node.postfix;
+  const first = parts[0];
+  if (first?.kind !== "member" ||
+      node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const members: string[] = [];
+  let canIndex = false;
+  for (const part of parts) {
+    if (part.kind === "member" && !part.optional) {
+      members.push(part.name);
+      canIndex = true;
+    } else if (canIndex && part.kind === "index" && part.index.kind === "numberLiteral" &&
+        Number.isSafeInteger(part.index.value) && part.index.value >= 0) {
+      members[members.length - 1] += `[${part.index.value}]`;
+      canIndex = false;
+    } else return null;
+  }
+  return { kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
+    elementNameSpan: node.receiver.nameSpan, property: members.join("."),
+    propertySpan: { start: first.nameRange.start, end: node.span.end },
+    ...(index ? { occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range } : {}) };
+};
+
+/** Project the authored construction-input shape to the existing
+ * compiler slot carrier. This changes neither the receiver nor its spans;
+ * the slot owner still decides whether the input exists and is accessible. */
+export const projectAuthoredConstructionInput = (
+  node: Extract<ScalarExpressionAst, { kind: "referenceAccess" }>
+): ScalarGeometryPropertyReferenceNode | null => {
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const index = node.postfix[0]?.kind === "index" ? node.postfix[0] : undefined;
+  if (node.postfix.length !== (index ? 3 : 2)) return null;
+  const input = node.postfix[index ? 1 : 0];
+  const argument = node.postfix[index ? 2 : 1];
+  if (input?.kind !== "geometry" || input.optional || input.name !== "input" ||
+      argument?.kind !== "geometry" || argument.optional) return null;
+  return {
+    kind: "geometryProperty", span: node.span, elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+    property: `input.${argument.name}`, propertySpan: { start: input.nameRange.start, end: argument.nameRange.end },
+    ...(index ? { occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range } : {})
+  };
+};
+
+/** Syntactic projection only: collection ownership and index typing stay
+ * with the existing collection semantic resolver. */
+export const projectAuthoredCollectionIndex = (node: ScalarReferenceAccessNode): ScalarCollectionIndexNode | null => {
+  const [postfix] = node.postfix;
+  if (node.postfix.length !== 1 || postfix?.kind !== "index" ||
+      node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  return { kind: "collectionIndex", span: node.span, name: node.receiver.name,
+    nameSpan: node.receiver.nameSpan, index: postfix.index };
+};
+
+/** The scalar Module-export route must prove both authored member segments
+ * before the existing collection index carrier can be lowered. */
+export const projectAuthoredPublicCollectionIndex = (node: ScalarReferenceAccessNode): ScalarCollectionIndexNode | null => {
+  const [first, second] = node.postfix;
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  if (node.postfix.length !== 2 || first?.kind !== "member" || first.optional || second?.kind !== "index") return null;
+  return {
+    kind: "collectionIndex", span: node.span, name: `${node.receiver.name}.${first.name}`,
+    nameSpan: { start: node.receiver.nameSpan.start, end: first.nameRange.end }, index: second.index,
+    authoredMember: { receiver: { name: node.receiver.name, nameSpan: node.receiver.nameSpan },
+      member: { name: first.name, nameRange: first.nameRange } }
+  };
+};
+
+/** Receiver/field projection only; the caller owns the actual public
+ * collection and nominal field proof. Keep the dynamic index and its span. */
+export const projectAuthoredPublicRecordCollectionField = (node: ScalarReferenceAccessNode) => {
+  const [member, index, field] = node.postfix;
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan ||
+      member?.kind !== "member" || member.optional || index?.kind !== "index" ||
+      field?.kind !== "member" || field.optional) return null;
+  const ordinary = projectAuthoredOrdinaryMember({ ...node, postfix: node.postfix.slice(2) });
+  return ordinary && {
+    member,
+    field: { ...ordinary, elementName: `${node.receiver.name}.${member.name}`,
+      elementNameSpan: { start: node.receiver.nameSpan.start, end: member.nameRange.end },
+      occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range }
+  };
+};
+
+/** Preserve the two indices and their owning field independently. The
+ * existing record-field resolver still proves the collection and nominal slot. */
+export const projectAuthoredRecordFieldCollectionIndex = (
+  node: ScalarReferenceAccessNode
+): ScalarRecordFieldCollectionIndexNode | null => {
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const outer = node.postfix[0];
+  const inner = node.postfix.at(-1);
+  const fields = node.postfix.slice(1, -1);
+  if (outer?.kind !== "index" || inner?.kind !== "index" || fields.length === 0 ||
+      !fields.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
+        part.kind === "member" && !part.optional)) return null;
+  const start = fields[0]!.nameRange.start;
+  const end = fields.at(-1)!.nameRange.end;
+  return { kind: "recordFieldCollectionIndex", span: node.span, index: inner.index, indexRange: inner.range,
+    receiver: { kind: "geometryProperty", span: { start: node.span.start, end },
+      elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+      property: fields.map(field => field.name).join("."), propertySpan: { start, end }, occurrenceIndex: outer.index,
+      occurrenceIndexSpan: outer.index.span, occurrenceRange: outer.range } };
+};
+
+/** Syntactic projection only; callers must prove the indexed geometry receiver. */
+export const projectAuthoredIndexedGeometryProperty = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const leading = node.postfix[0];
+  const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+  const selectors = member ? node.postfix.slice(1) : node.postfix;
+  const [index, property, axis] = selectors;
+  if (index?.kind !== "index" || property?.kind !== "geometry" || property.optional) return null;
+  const endpoint = selectors.length === 3 && axis?.kind === "geometry" && !axis.optional &&
+    (property.name === "start" || property.name === "end") && (axis.name === "x" || axis.name === "y");
+  if (selectors.length !== 2 && !endpoint) return null;
+  const { name, nameSpan } = node.receiver;
+  return {
+    kind: "geometryProperty", span: node.span, elementName: member ? `${name}.${member.name}` : name,
+    elementNameSpan: member ? { start: nameSpan.start, end: member.nameRange.end } : nameSpan,
+    property: endpoint ? `${property.name}.${axis.name}` : property.name,
+    propertySpan: { start: property.nameRange.start, end: endpoint ? axis.nameRange.end : property.nameRange.end },
+    authoredIndexed: true, occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range,
+    ...(member ? { authoredCollectionMember: { receiver: { name, nameSpan }, member: { name: member.name, nameRange: member.nameRange } } } : {})
+  };
+};
+
+export const matchesAuthoredIndexedGeometryProperty = (
+  authored: ScalarGeometryPropertyReferenceNode, resolved: { property: string; pointKey?: string }
+): boolean => authored.property === (resolved.pointKey ? `${resolved.pointKey}.${resolved.property}` : resolved.property);
+
+/** Project the syntax of a built-in endpoint operand without deciding its owner.
+ * Endpoint metadata still comes from the shared argument semantic resolver. */
+export const projectAuthoredBuiltinEndpoint = (
+  node: ScalarReferenceAccessNode, allowCenter = false
+): ScalarGeometryPropertyReferenceNode | null => {
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const member = node.postfix[0]?.kind === "member" && !node.postfix[0].optional ? node.postfix[0] : null;
+  const indexPart = node.postfix[member ? 1 : 0];
+  const indexed = indexPart?.kind === "index" ? indexPart : null;
+  const endpointIndex = Number(Boolean(member)) + Number(Boolean(indexed));
+  const endpoint = node.postfix[endpointIndex];
+  if (node.postfix.length !== endpointIndex + 1 || endpoint?.kind !== "geometry" || endpoint.optional ||
+      (endpoint.name !== "start" && endpoint.name !== "end" && !(allowCenter && !indexed && endpoint.name === "center"))) return null;
+  return {
+    kind: "geometryProperty", span: node.span,
+    elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,
+    elementNameSpan: member ? { start: node.receiver.nameSpan.start, end: member.nameRange.end } : node.receiver.nameSpan,
+    property: endpoint.name, propertySpan: endpoint.nameRange,
+    ...(indexed ? { occurrenceIndex: indexed.index, occurrenceIndexSpan: indexed.index.span, occurrenceRange: indexed.range } : {})
+  };
+};
+
+/** A geometry-typed builtin argument can carry a direct member name. The
+ * receiver and export still have to be proven by geometry argument resolution. */
+export const projectAuthoredBuiltinGeometryMember = (node: ScalarReferenceAccessNode): ScalarReferenceNode | null => {
+  const member = node.postfix[0];
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan ||
+      node.postfix.length !== 1 || member?.kind !== "member" || member.optional) return null;
+  return { kind: "reference", name: `${node.receiver.name}.${member.name}`,
+    nameSpan: { start: node.receiver.nameSpan.start, end: member.nameRange.end }, span: node.span };
+};
+
 /** A first-class zero-based lookup into a declared one-dimensional collection. */
 export interface ScalarCollectionIndexNode {
   readonly kind: "collectionIndex";
   readonly span: ScalarSpan;
   readonly nameSpan: ScalarSpan;
   readonly name: string;
+  readonly authoredMember?: {
+    readonly receiver: { readonly name: string; readonly nameSpan: ScalarSpan };
+    readonly member: { readonly name: string; readonly nameRange: ScalarSpan };
+  };
   readonly index: ScalarExpressionAst;
 }
 
@@ -95,6 +278,8 @@ export interface ScalarCollectionIndexNode {
  * identity happens with the compiled document, not in the syntax parser. */
 export interface ScalarGeometryPropertyReferenceNode {
   readonly kind: "geometryProperty";
+  readonly authoredIndexed?: true;
+  readonly authoredCollectionMember?: ScalarCollectionIndexNode["authoredMember"];
   readonly span: ScalarSpan;
   readonly elementNameSpan: ScalarSpan;
   readonly propertySpan: ScalarSpan;
@@ -129,6 +314,88 @@ export interface ScalarOptionalMemberExpressionNode {
   readonly memberSpan: ScalarSpan;
   readonly member: string;
 }
+
+/** Project a guarded scalar read to its existing runtime carrier. Endpoint
+ * axes are one read of the selected point on the original, guarded geometry;
+ * both authored guards are required. The source AST retains both ranges. */
+export const projectAuthoredGuardedScalarAccess = (
+  node: ScalarReferenceAccessNode
+): { access: ScalarOptionalMemberExpressionNode; role: "member" | "geometry";
+  endpoint?: { name: "start" | "end"; axis: "x" | "y" };
+  recordGeometry?: { field: string; fieldSpan: ScalarSpan; property: string };
+  publicRecordPath?: readonly string[] } | null => {
+  const [first, second] = node.postfix;
+  if (node.postfix.length === 2 && first?.kind === "member" && !first.optional &&
+      second && second.kind !== "index" && second.optional && node.receiver.kind === "reference" &&
+      !node.receiver.localArgumentDotSpan) {
+    return { role: second.kind, access: {
+      kind: "optionalMember", span: node.span,
+      receiver: {
+        kind: "geometryProperty", span: { start: node.receiver.span.start, end: first.nameRange.end },
+        elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+        property: first.name, propertySpan: first.nameRange
+      },
+      operatorSpan: second.markerRange, memberSpan: second.nameRange, member: second.name
+    } };
+  }
+  // Keep the public member span separate from the required Record path.
+  const guard = node.postfix.at(-1);
+  const prefix = node.postfix.slice(0, -1);
+  if (prefix.length >= 2 && guard?.kind === "member" && guard.optional &&
+      node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan &&
+      prefix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> => part.kind === "member" && !part.optional) &&
+      first?.kind === "member") {
+    return { role: "member", publicRecordPath: prefix.slice(1).map(part => part.name), access: {
+      kind: "optionalMember", span: node.span,
+      receiver: {
+        kind: "geometryProperty", span: { start: node.receiver.span.start, end: prefix.at(-1)!.nameRange.end },
+        elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+        property: first.name, propertySpan: first.nameRange
+      },
+      operatorSpan: guard.markerRange, memberSpan: guard.nameRange, member: guard.name
+    } };
+  }
+  if (!first || first.kind === "index" || !first.optional) return null;
+  // Grouping does not pick a different optional receiver. Keep the original
+  // authored receiver extent while leaving the canonical name/selector spans intact.
+  let receiver = node.receiver;
+  while (receiver.kind === "group") receiver = receiver.expression;
+  const access: ScalarOptionalMemberExpressionNode = {
+    kind: "optionalMember", span: node.span,
+    receiver: receiver === node.receiver ? receiver : { ...receiver, span: node.receiver.span },
+    operatorSpan: first.markerRange, memberSpan: first.nameRange, member: first.name
+  };
+  if (node.postfix.length === 1) return { access, role: first.kind };
+  // A guarded Record chain lowers through the existing nominal field path.
+  // Every step must be guarded: a plain dot cannot consume the lift from
+  // the preceding optional read. The nominal resolver proves the path.
+  if (node.postfix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
+      part.kind === "member" && part.optional)) {
+    const last = node.postfix[node.postfix.length - 1]!;
+    return {
+      access: {
+        ...access,
+        memberSpan: { start: first.nameRange.start, end: last.nameRange.end },
+        member: node.postfix.map(part => part.name).join(".")
+      },
+      role: "member"
+    };
+  }
+  if (node.postfix.length === 2 && first.kind === "geometry" && (first.name === "start" || first.name === "end") &&
+      second?.kind === "geometry" && second.optional && (second.name === "x" || second.name === "y")) {
+    return {
+      access: { ...access, memberSpan: { start: first.nameRange.start, end: second.nameRange.end }, member: `${first.name}.${second.name}` },
+      role: "geometry", endpoint: { name: first.name, axis: second.name }
+    };
+  }
+  if (node.postfix.length === 2 && first.kind === "member" && second?.kind === "geometry" && second.optional) {
+    return {
+      access: { ...access, memberSpan: { start: first.nameRange.start, end: second.nameRange.end }, member: `${first.name}.${second.name}` },
+      role: "geometry", recordGeometry: { field: first.name, fieldSpan: first.nameRange, property: second.name }
+    };
+  }
+  return null;
+};
 
 export interface ScalarUnaryExpressionNode {
   readonly kind: "unary";
@@ -223,6 +490,7 @@ export type ScalarExpressionAst =
   | ScalarNoneLiteralNode
   | ScalarUnresolvedChoiceLiteralNode
   | ScalarReferenceNode
+  | ScalarReferenceAccessNode
   | ScalarCollectionIndexNode
   | ScalarGeometryPropertyReferenceNode
   | ScalarRecordFieldCollectionIndexNode

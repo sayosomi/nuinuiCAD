@@ -419,6 +419,7 @@ const projectModuleElementRenameEdits = (
   const after = compiled.moduleRuntimeContext
     ? compileSourceSemanticRenameCandidate(candidateSource, compiled)
     : compileDslDocument(candidateSource, {
+        stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
         sourceRevision: nextSourceRevision,
         assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
         assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
@@ -513,6 +514,7 @@ const projectElementSemanticRenameEdits = (
     sourceText
   );
   const after = compileDslDocument(candidateSource, {
+    stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
     assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
     assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
   });
@@ -595,6 +597,7 @@ const projectSourceRenameEdits = (
   const after = compiled.moduleRuntimeContext
     ? compileSourceSemanticRenameCandidate(candidateSource, compiled)
     : compileDslDocument(candidateSource, {
+        stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
         sourceRevision: nextSourceRevision,
         assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
         assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
@@ -688,6 +691,7 @@ const projectValueForBinderRenameEdits = (
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
   const after = compileDslDocument(candidateSource, {
+    stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
     assignedElementIds: compiled.statementMap.elementIdByStatementIndex,
     assignedStatementIds: compiled.statementMap.statementIdByStatementIndex
   });
@@ -751,6 +755,7 @@ const projectCarryRenameEdits = (
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
   const after = compileDslDocument(candidateSource, {
+    stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
     assignedElementIds: compiled.statementMap.elementIdByStatementIndex,
     assignedStatementIds: compiled.statementMap.statementIdByStatementIndex
   });
@@ -843,6 +848,7 @@ const projectTransformationStageRenameEdits = (
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
   const after = compileDslDocument(candidateSource, {
+    stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
     assignedElementIds: compiled.statementMap?.elementIdByStatementIndex,
     assignedStatementIds: compiled.statementMap?.statementIdByStatementIndex
   });
@@ -952,6 +958,16 @@ export const planDslRenameEditsResult = (
           candidate.identity.kind === "element" && candidate.identity.elementId === identity.elementId
         ),
         newName
+      );
+      if (!projected.ok) return { status: "rejected", rejection: projected.rejection };
+      edits = projected.edits;
+    } else if (exact.compiled.sourceSemanticAnalysis?.stagedRootScalarReferenceRoles ||
+        exact.compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles) {
+      // Authored property expressions retain their spelling in the model.
+      // Only exact source occurrences can produce the rename candidate; a
+      // legacy serializer snapshot cannot rewrite or verify those tokens.
+      const projected = projectElementSemanticRenameEdits(
+        exact.source.normalizedSource, exact.compiled, identity.elementId, newName
       );
       if (!projected.ok) return { status: "rejected", rejection: projected.rejection };
       edits = projected.edits;

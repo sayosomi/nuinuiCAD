@@ -9,12 +9,12 @@ import { selectDslCaretTarget } from "./dslCaretTarget";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement, type ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import type { ModuleGeometryReferenceSemantic } from "./moduleSemanticTypes";
-import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
 type ListMembers = { readonly authored: readonly string[]; readonly projected: readonly unknown[] };
 
@@ -270,9 +270,12 @@ export const ordinaryReferenceSpellingSiteAt = (
   }
 
   const candidates = operands.flatMap(operand => {
-    const parsed = parseDslSourceReference(text.slice(operand.span.start, operand.span.end));
-    if (parsed.kind !== "valid" || parsed.reference.occurrenceIndex !== null) return [];
-    const { reference } = parsed;
+    const raw = text.slice(operand.span.start, operand.span.end);
+    const authored = semantic?.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(raw) : null;
+    const parsed = authored ? null : parseDslSourceReference(raw);
+    const reference = authored ?? (parsed?.kind === "valid" ? parsed.reference : null);
+    if (!reference || reference.occurrenceIndex !== null ||
+        (semantic?.stagedRootScalarReferenceRoles && !authored && reference.property !== null)) return [];
     const relative = (span: DslSpan): DslSpan => ({
       start: operand.span.start + span.start, end: operand.span.start + span.end
     });
@@ -280,13 +283,20 @@ export const ordinaryReferenceSpellingSiteAt = (
     const token = full?.segments[0];
     if (full?.sourceRevision !== source.sourceRevision || full.segments.length !== 1 || !token ||
         source.normalizedSource.slice(token.from, token.to) !== reference.source) return [];
-    return [{ ...operand, reference, span: token, pathSpan: relative(reference.pathRange) }];
+    const member = authored?.postfix?.[0]?.kind === "member" ? authored.postfix[0] : null;
+    return [{ ...operand, reference, span: token, pathSpan: relative(reference.pathRange),
+      member: member ? { name: member.name, span: relative(member.nameRange) } : null }];
   });
   if (candidates.filter(candidate => candidate.span.from <= caret && caret <= candidate.span.to).length > 1) return null;
   const selected = selectDslCaretTarget(candidates, caret, source.normalizedSource.length);
   if (!selected) return null;
-  const { reference, slot, pathSpan } = selected;
-  const lookup = resolveSourceLexicalPath(namespace, useIndex, reference.path);
+  const { reference, slot, pathSpan, member } = selected;
+  const receiver = resolveSourceLexicalPath(namespace, useIndex, reference.path,
+    member ? { authoredRolePath: true } : {});
+  if (receiver.kind !== "resolved") return null;
+  const lookup = member ? resolveSourceGeneratedPart(namespace, receiver.declaration, member.name) : receiver;
+  // Module member paths have a separate proof owner; only named generated
+  // parts can use the ordinary lexical receiver-spelling command.
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry") return null;
   const declaration = lookup.declaration;
   const targetId = map.elementIdByStatementIndex.get(declaration.statementIndex);
@@ -305,9 +315,11 @@ export const ordinaryReferenceSpellingSiteAt = (
       isLineLikeElement(target) ? "point" : null;
   if (shape === null) return null;
   const semanticSites = statementId === undefined ? [] : semantic?.rootGeometryReferencesByStatementId.get(statementId) ?? [];
+  const selectedNameSpan = member?.span ?? pathSpan;
   const exactSites = semanticSites.filter(site => site.parameterKey === slot.key &&
-    (site.reference.nameSpan ?? site.span).start === pathSpan.start &&
-    (site.reference.nameSpan ?? site.span).end === pathSpan.end);
+    (site.reference.nameSpan ?? site.span).start === selectedNameSpan.start &&
+    (site.reference.nameSpan ?? site.span).end === selectedNameSpan.end);
+  if (member && exactSites.length !== 1) return null;
   const roleMatches = (reference: ModuleGeometryReferenceSemantic) => {
     if (slot.role === "point") return reference.role === (property === null ? "pointReference" : "derivedPoint");
     if (slot.role === "endpoint") return reference.role === "lineEndpointReference";
@@ -336,5 +348,5 @@ export const ordinaryReferenceSpellingSiteAt = (
   const range = path?.segments[0];
   if (path?.sourceRevision !== source.sourceRevision || path.segments.length !== 1 || !range ||
       source.normalizedSource.slice(range.from, range.to) !== reference.pathText) return null;
-  return { declaration, targetId, reference, range };
+  return { declaration, targetId, reference, range, generatedMember: member?.name, receiver: receiver.declaration };
 };

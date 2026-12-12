@@ -117,19 +117,19 @@ const resultFilePair = (): { directory: string; baselinePath: string; candidateP
 const compileBenchmarkFixture = (source: string) =>
   compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
 
-const deepChainFixtures = new Set(["dependency-chain-250-v2", "dependency-chain-1000-v2"]);
+const deepChainFixtures = new Set(["dependency-chain-250-v3", "dependency-chain-1000-v3"]);
 
 const interactiveFixtureExpectations = new Map([
-  ["interactive-medium-v3", {
-    file: "interactive-medium-v3.nui",
-    hash: "sha256:74dca7bf6d55fc3db8552e9d62fedb2614cc825056c42ee924bfeea83e3d0f3a",
+  ["interactive-medium-v4", {
+    file: "interactive-medium-v4.nui",
+    hash: "sha256:c53ab33236f43edcff57fab9ce3c5119894b0984167c0d3d26a95cb1947aad2b",
     forGroupIterations: 50,
     generatedGeometryPerIteration: 4,
     generatedRows: 200
   }],
-  ["interactive-large-v3", {
-    file: "interactive-large-v3.nui",
-    hash: "sha256:dea6d97deb3c5ba1124b2d31df14eb8e2fdba6360f60b4635f23d697209726fa",
+  ["interactive-large-v4", {
+    file: "interactive-large-v4.nui",
+    hash: "sha256:fffdd23dbe530b547addd7753d7b45ebb9b933e64cc15b797083b1cbe5c66b66",
     forGroupIterations: 250,
     generatedGeometryPerIteration: 4,
     generatedRows: 1000
@@ -185,7 +185,12 @@ const assertDeepChainFixture = ({
   if (!root || !terminal) throw new Error("deep benchmark fixture chain is empty");
   expect(root.type).toBe("offsetPoint");
   expect(pointAnchorForElement(root)).toEqual({ mode: "reference", pointId: dragPoint.id });
-  expect(getDirectParentIds(root)).toEqual(expect.arrayContaining([dragPoint.id, dragCurve.id]));
+  expect(getDirectParentIds(root)).toContain(dragPoint.id);
+  expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+    kind: "geometry-property", requiredness: "required",
+    from: expect.objectContaining({ kind: "element", id: root.id }),
+    to: expect.objectContaining({ kind: "geometry-stage", ownerId: dragCurve.id, stagePath: ["final"] })
+  }));
 
   const rootStatementIndex = compiled.doc.statementMap.byElementId.get(root.id)?.statementIndex;
   const rootDx = rootStatementIndex === undefined
@@ -540,8 +545,8 @@ describe("benchmark fixtures", () => {
     expect(manifest.fixtures
       .filter((fixture) => fixture.id.startsWith("interactive-"))
       .map((fixture) => fixture.id)).toEqual([
-      "interactive-medium-v3",
-      "interactive-large-v3"
+      "interactive-medium-v4",
+      "interactive-large-v4"
     ]);
 
     for (const fixture of manifest.fixtures) {
@@ -592,7 +597,7 @@ describe("benchmark fixtures", () => {
     }
   });
 
-  it.each(["interactive-medium-v3", "interactive-large-v3"])(
+  it.each(["interactive-medium-v4", "interactive-large-v4"])(
     "evaluates %s through the TypeScript oracle and production Rust parity boundary",
     (fixtureId) => {
       const manifestPath = resolve(process.cwd(), "performance/fixtures/manifest.json");
@@ -617,7 +622,7 @@ describe("benchmark fixtures", () => {
     60_000
   );
 
-  it.each(["dependency-chain-250-v2", "dependency-chain-1000-v2"])(
+  it.each(["dependency-chain-250-v3", "dependency-chain-1000-v3"])(
     "rejects truncated, malformed, and non-adjacent %s chains",
     (fixtureId) => {
       const manifestPath = resolve(process.cwd(), "performance/fixtures/manifest.json");
@@ -639,8 +644,8 @@ describe("benchmark fixtures", () => {
       expect(() => assertDeepChainFixture({ fixture, source, compiled: wrongTerminalDependency })).toThrow();
 
       const malformed = compileBenchmarkFixture(source.replace(
-        `point P0000 = offset(from: Benchmark::DragPoint, dx: benchOffset + (Benchmark::DragCurve.length * 0.01), dy: 0)`,
-        `point P0000 = offset(from: Benchmark::DragPoint, dx: benchOffset + (Benchmark::DragCurve.length * 0.01), dy: 0`
+        `point P0000 = offset(from: Benchmark::DragPoint, dx: benchOffset + (Benchmark::DragCurve#length * 0.01), dy: 0)`,
+        `point P0000 = offset(from: Benchmark::DragPoint, dx: benchOffset + (Benchmark::DragCurve#length * 0.01), dy: 0`
       ));
       expect(malformed.diagnostics.filter((diagnostic) => diagnostic.severity === "error").length).toBeGreaterThan(0);
     }

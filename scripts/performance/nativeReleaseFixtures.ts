@@ -5,8 +5,8 @@ import { join } from "node:path";
 
 export const NATIVE_RELEASE_FIXTURE_IDS = [
   "release-small-v1",
-  "interactive-medium-v3",
-  "interactive-large-v3",
+  "interactive-medium-v4",
+  "interactive-large-v4",
   "release-imported-large-v1"
 ] as const;
 
@@ -21,8 +21,8 @@ const fixtureFilesFor = (root: string, id: NativeReleaseFixtureId): readonly Fil
   switch (id) {
     case "release-small-v1":
       return [makeFile("root.nui", read("native-release-v1/small.nui"))];
-    case "interactive-medium-v3":
-    case "interactive-large-v3":
+    case "interactive-medium-v4":
+    case "interactive-large-v4":
       return [makeFile("root.nui", read(`${id}.nui`))];
     case "release-imported-large-v1": {
       const importedRoot = read("canvas-open-v1/imported-root.nui").replace(/\s*$/, "\n");

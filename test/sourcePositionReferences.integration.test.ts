@@ -1,9 +1,11 @@
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { emptyDocument, compileDslDocument, serializeTransformationRecipeLines } from "@nuinuicad/nui-language";
 import { describe, expect, it } from "vitest";
-import { fixtureFromSource, optionsFor, evaluateWithRustFixture, createRustStdioParityClient } from "./evaluationParitySupport";
+import { fixtureFromSource as compileFixtureFromSource, optionsFor, evaluateWithRustFixture, createRustStdioParityClient } from "./evaluationParitySupport";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluateElements } from "../src/geometry/evaluate";
+
+const fixtureFromSource = (source: string) => compileFixtureFromSource(source, true);
 
 describe("source-position geometry references (#1567)", () => {
   it("preserves exported const prefixes in caller recipe arguments", () => {
@@ -17,7 +19,7 @@ module Source() {
 }
 instance I = Source()
 line Caller = segment(start: (0, 0), end: (2, 0))
-move Caller(from: I::original.start, to: I::shifted.end)
+move Caller(from: I.original#start, to: I.shifted#end)
 const captured: line = Caller
 line Preview = from(source: captured)`);
     const result = evaluateElements(fixture.elements, optionsFor(fixture));
@@ -36,7 +38,7 @@ const original: line = L
 move L(from: (0, 0), to: (10, 0))
 const shifted: line = L
 reverse L()
-const reversedStart: point = L.start
+const reversedStart: point = L#start
 line original_preview = from(source: original)
 line shifted_preview = from(source: shifted)
 point reversed_preview = from(source: reversedStart)
@@ -56,14 +58,14 @@ point reversed_preview = from(source: reversedStart)
   it("binds ordinary anchors, properties and builtins before, between and after recipes", () => {
     const fixture = fixtureFromSource(`nui 1
 line L = segment(start: (0, 0), end: (100, 0))
-point before = from(source: L.start)
-const beforeX: number = L.length
-move L(from: L.start, to: (10, 0), scale: 2)
-point between = from(source: L.end)
-const betweenLength: number = distance(L.start, L.end)
+point before = from(source: L#start)
+const beforeX: number = L#length
+move L(from: L#start, to: (10, 0), scale: 2)
+point between = from(source: L#end)
+const betweenLength: number = distance(L#start, L#end)
 reverse L()
-point after = from(source: L.start)
-const afterX: number = L.length
+point after = from(source: L#start)
+const afterX: number = L#length
 `);
     const result = evaluateElements(fixture.elements, optionsFor(fixture));
     expect(result.errors).toEqual([]);
@@ -81,13 +83,13 @@ const afterX: number = L.length
     const fixture = fixtureFromSource(`nui 1
 line L = segment(start: (0, 0), end: (10, 0))
 const original: line = L
-const points: point[] = [original.start, original.end]
+const points: point[] = [original#start, original#end]
 line Outline = polyline(points: points, closed: false)
-move L(from: Outline.start, to: (20, 0))
+move L(from: Outline#start, to: (20, 0))
 module M(points: point[]) {
   line Copy = polyline(points: points, closed: false)
 }
-instance Use = M(points: [original.start, original.end])`);
+instance Use = M(points: [original#start, original#end])`);
     const options = optionsFor(fixture);
     const ts = evaluateElements(fixture.elements, options);
     const rust = evaluationPayloadToResult(evaluateWithRustFixture(process.cwd(), fixture));
@@ -102,7 +104,7 @@ instance Use = M(points: [original.start, original.end])`);
     const body = `for i in range(min: 0, max: 1, step: 1) {
 line L = segment(start: (i * 10, 0), end: (i * 10 + 10, 0))
 const saved: line = L[i]
-move L(from: saved.start, to: (i * 10 + 5, 0))
+move L(from: saved#start, to: (i * 10 + 5, 0))
 reverse L()
 line Preview = from(source: saved)
 }`;
@@ -129,7 +131,7 @@ line Preview = from(source: saved)
 const a: line = L
 move L(from: (0, 0), to: (10, 0), enabled: false)
 const b: line = L
-extend L.end(to: (120, 0))
+extend L#end(to: (120, 0))
 line A = from(source: a)
 line B = from(source: b)
 move A(from: (0, 0), to: (0, 20))`,
@@ -140,9 +142,9 @@ move A(from: (0, 0), to: (0, 20))`,
       source: `line A = segment(start: (0, 0), end: (100, 0))
 line B = segment(start: (50, -50), end: (50, 50))
 const original: line = A
-edge [A.end, B.start](index: 0)
+edge [A#end, B#start](index: 0)
 const joined: line = A
-extend A.end(to: (75, 0))
+extend A#end(to: (75, 0))
 line Original = from(source: original)
 line Joined = from(source: joined)`,
       lines: { A: [0, 0, 75, 0], B: [50, 0, 50, 50], Original: [0, 0, 100, 0], Joined: [0, 0, 50, 0] }
@@ -151,7 +153,7 @@ line Joined = from(source: joined)`,
       name: "coupled recipes read all arguments before mutation",
       source: `line L = segment(start: (0, 0), end: (100, 0))
 line K = segment(start: (0, 10), end: (100, 10))
-move [L, K](from: L.start, to: K.start)
+move [L, K](from: L#start, to: K#start)
 line A = from(source: L)
 line B = from(source: K)`,
       lines: { A: [0, 10, 100, 10], B: [0, 20, 100, 20] }
@@ -164,7 +166,7 @@ const saved: line = P
 move P(from: (0, 0), to: (3, 4))
 const shifted: line = P
 line L = segment(start: (11, 23), end: (20, 35))
-move L(from: saved.start, to: shifted.start)
+move L(from: saved#start, to: shifted#start)
 }
 instance Use = M()`,
       lines: { L: [14, 27, 23, 39] }
@@ -196,7 +198,7 @@ move L(from: (0, 0), to: (10, 0))
 module M(g: line) {
   line Local = from(source: g)
   const localSaved: line = Local
-  move Local(from: Local.start, to: (20, 0))
+  move Local(from: Local#start, to: (20, 0))
   line Preview = from(source: localSaved)
 }
 instance Old = M(g: saved)
@@ -245,9 +247,9 @@ for i in range(min: 0, max: 2, step: 1) {
     "move L as saved(from: (0, 0), to: (1, 0))",
     "reverse L.base()", "reverse L.final()", "reverse L.saved()",
     "const saved: line = L.base", "const saved: line = L.final",
-    "const saved: line = L.saved", "const saved: point = L.saved.start"
+    "const saved: line = L.saved", "const saved: point = L.saved.start", "const saved: point = L.saved#start"
   ])("rejects removed public stage syntax: %s", (statement) => {
-    const compiled = compileDslDocument(`nui 1\nline L = segment(start: (0, 0), end: (100, 0))\n${statement}\n`);
+    const compiled = compileDslDocument(`nui 1\nline L = segment(start: (0, 0), end: (100, 0))\n${statement}\n`, { stagedRootScalarReferenceRoles: true });
     expect(compiled.document).toBeNull();
     expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
   });
@@ -257,9 +259,9 @@ for i in range(min: 0, max: 2, step: 1) {
 point Origin = coordinate(x: 3, y: 4)
 line L = segment(start: Origin, end: (103, 4))
 move L(from: (0, 0), to: (10, 0))
-point Input = from(source: L.input.start)
-point Current = from(source: L.start)
-const measured: number = L.length
+point Input = from(source: L#input#start)
+point Current = from(source: L#start)
+const measured: number = L#length
 `);
     const result = evaluateElements(fixture.elements, optionsFor(fixture));
     expect(result.errors).toEqual([]);
@@ -292,10 +294,10 @@ line Preview = from(source: saved)
 const size: number = 100
 line L = segment(start: (0, 0), end: (size, 0))
 const saved: line = L
-move L(from: L.start, to: (10, 0))
+move L(from: L#start, to: (10, 0))
 line Preview = from(source: saved)
 `;
-    const first = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const first = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     const second = compileCanonicalText(first, source.replace("number = 100", "number = 160"));
     expect(second.status).not.toBe("fatal");
     const previewId = first.doc.document.elements.find(element => element.name === "Preview")!.id;
@@ -315,7 +317,7 @@ line Preview = from(source: saved)
     } finally { rust.dispose(); }
     const cold = fixtureFromSource(second.sourceText);
     expect(evaluateElements(cold.elements, optionsFor(cold)).computedGeometry.get(cold.elements.find(element => element.name === "Preview")!.id)).toMatchObject({ end: { x: 160, y: 0 } });
-    const moved = fixtureFromSource(source.replace("const saved: line = L\nmove L(from: L.start, to: (10, 0))", "move L(from: L.start, to: (10, 0))\nconst saved: line = L"));
+    const moved = fixtureFromSource(source.replace("const saved: line = L\nmove L(from: L#start, to: (10, 0))", "move L(from: L#start, to: (10, 0))\nconst saved: line = L"));
     expect(evaluateElements(moved.elements, optionsFor(moved)).computedGeometry.get(moved.elements.find(element => element.name === "Preview")!.id)).toMatchObject({ start: { x: 10, y: 0 }, end: { x: 110, y: 0 } });
   });
 

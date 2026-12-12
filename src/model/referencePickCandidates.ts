@@ -25,6 +25,8 @@ import {
 } from "@nuinuicad/nui-language";
 import {
   resolveSourceLexicalPath,
+  resolveSourceGeneratedPart,
+  type DslReferencePath,
   type SourceLexicalNamespaceIndex
 } from "@nuinuicad/nui-language";
 import type { MaterializedExecutionStatement } from "@nuinuicad/nui-language";
@@ -48,7 +50,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { isAuthoredDirectPointKey, sourceReferenceBaseForProvenMember, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -118,40 +120,48 @@ export const referencePickSourceIdentityAtTarget = (
 ): ReferencePickSourceIdentity | null => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return null;
-  const resolution = resolveSourceLexicalPathSegments(
-    namespace,
-    target.sourceAnchor.statementIndex,
-    parseDslReferenceToken(reference.base)
-  );
-  if (resolution.lookup.kind === "resolved" && resolution.lookup.declaration.kind === "geometry") {
-    return {
-      declarationStatementId: resolution.lookup.declaration.statementId,
-      moduleInstanceStatementIds: resolution.segments
-        .filter((declaration) => declaration.kind === "moduleInstance")
-        .map((declaration) => declaration.statementId)
-    };
+  const authored = compiled.stagedRootScalarReferenceRoles;
+  const member = authored ? reference.authoredMember : undefined;
+  const useIndex = target.sourceAnchor.statementIndex;
+  const path = parseDslReferenceToken(reference.base);
+  const pathOptions = { authoredRolePath: authored };
+
+  if (!member) {
+    const resolution = resolveSourceLexicalPathSegments(namespace, useIndex, path, pathOptions);
+    const declaration = resolution.lookup.kind === "resolved" ? resolution.lookup.declaration : null;
+    const valueType = declaration?.statement.kind === "typedDeclaration" ? declaration.statement.valueType : null;
+    const typedGeometry = authored && compiled.document && (reference.occurrenceIndex === undefined
+      ? valueType
+      : valueType?.kind === "array" ? valueType.elementType : null);
+    if (declaration && (declaration.kind === "geometry" ||
+        typedGeometry && (typedGeometry.kind === "point" || typedGeometry.kind === "line" || typedGeometry.kind === "path"))) {
+      return {
+        declarationStatementId: declaration.statementId,
+        moduleInstanceStatementIds: resolution.segments
+          .filter((declaration) => declaration.kind === "moduleInstance")
+          .map((declaration) => declaration.statementId)
+      };
+    }
+    if (authored || path.segments.length < 2) return null;
   }
 
-  // The Source lexical resolver intentionally stops at a Module instance:
-  // its exported member is resolved by Module semantics. Resolve the instance
-  // prefix through that same lexical owner, then use the compiler's resolved
-  // callee/export records to identify the exact declaration. This keeps
-  // absolute and target-relative spellings tied to one materialization while
-  // leaving separate instances distinct.
-  const path = parseDslReferenceToken(reference.base);
-  if (path.segments.length < 2) return null;
-  const instancePath = resolveSourceLexicalPathSegments(
-    namespace,
-    target.sourceAnchor.statementIndex,
-    { absolute: path.absolute, segments: path.segments.slice(0, -1) }
-  );
-  if (instancePath.lookup.kind !== "resolved" || instancePath.lookup.declaration.kind !== "moduleInstance") return null;
+  const receiver = member ? parseDslReferenceToken(member.receiver)
+    : { absolute: path.absolute, segments: path.segments.slice(0, -1) };
+  if (member && formatDslReferencePath({ absolute: receiver.absolute, segments: [...receiver.segments, member.name] }) !== reference.base) return null;
+  const instancePath = resolveSourceLexicalPathSegments(namespace, useIndex, receiver, pathOptions);
+  if (instancePath.lookup.kind !== "resolved") return null;
+  if (member && instancePath.lookup.declaration.kind === "extract") {
+    const generated = resolveSourceGeneratedPart(namespace, instancePath.lookup.declaration, member.name);
+    return generated.kind === "resolved" && generated.declaration.kind === "geometry"
+      ? { declarationStatementId: generated.declaration.statementId, moduleInstanceStatementIds: [] } : null;
+  }
+  if (instancePath.lookup.declaration.kind !== "moduleInstance") return null;
   const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(instancePath.lookup.declaration.statementId);
   if (!instance?.callee || instance.calleeResolution !== "resolved") return null;
   const definition = instance.callee.definition ??
     compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity) ??
     compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(instance.callee.definitionStatementId);
-  const exported = definition?.exports.find((entry) => entry.kind === "geometry" && entry.name === path.segments.at(-1));
+  const exported = definition?.exports.find((entry) => entry.kind === "geometry" && entry.name === (member?.name ?? path.segments.at(-1)));
   if (!exported) return null;
   const moduleInstances = instancePath.segments.filter((declaration) => declaration.kind === "moduleInstance");
   const moduleInstanceIdentityKeys = moduleInstances.map((declaration) => {
@@ -176,6 +186,7 @@ type ReferencePickExecutionEntry = Pick<
 >;
 
 type CandidateContext = {
+  stagedAuthoredMembers?: true;
   target: DslReferencePickTarget | null;
   compiled: CompiledDslDocument;
   namespace: SourceLexicalNamespaceIndex;
@@ -319,6 +330,22 @@ const ordinarySourceReference = (
   const declaration = declarationByStatementId(context.namespace, entry.sourceStatementId);
   if (!declaration || declaration.kind !== "geometry") return null;
 
+  const useIndex = context.target?.sourceAnchor.statementIndex ?? 0;
+  const referenceForResolvedPath = (path: DslReferencePath): CanonicalGeometrySourceReference => {
+    const part = declaration.statement.kind === "element" ? declaration.statement.extractPart : undefined;
+    if (context.stagedAuthoredMembers && part && path.segments.length > 1) {
+      const receiver = { absolute: path.absolute, segments: path.segments.slice(0, -1) };
+      const head = resolveSourceLexicalPath(context.namespace, useIndex, receiver);
+      if (head.kind === "resolved" && head.declaration.statementIndex === part.declarationIndex) {
+        const found = resolveSourceGeneratedPart(context.namespace, head.declaration, declaration.name);
+        if (found.kind === "resolved" && found.declaration.statementId === declaration.statementId) {
+          return sourceReferenceBaseForProvenMember(receiver, declaration.name, true);
+        }
+      }
+    }
+    return { base: formatDslReferencePath(path) };
+  };
+
   const candidates = [
     [declaration.name],
     elementQualifiedNameParts(element, context.pathElements ?? [...context.elements])
@@ -346,7 +373,7 @@ const ordinarySourceReference = (
       resolution.kind === "resolved" &&
       resolution.declaration.statementId === declaration.statementId
     ) {
-      return { base: formatDslReferencePath({ absolute: false, segments }) };
+      return referenceForResolvedPath({ absolute: false, segments });
     }
   }
   // Browse keeps its root-context spelling. For a specific Source target,
@@ -355,7 +382,7 @@ const ordinarySourceReference = (
   const absolutePath = { absolute: true, segments: lexicalPath };
   const resolved = resolveSourceLexicalPath(context.namespace, context.target.sourceAnchor.statementIndex, absolutePath);
   return resolved.kind === "resolved" && resolved.declaration.statementId === declaration.statementId
-    ? { base: formatDslReferencePath(absolutePath) }
+    ? referenceForResolvedPath(absolutePath)
     : null;
 };
 
@@ -478,7 +505,7 @@ const referenceWithPointKey = (
   anchor: PointAnchor
 ): CanonicalGeometrySourceReference | null => {
   if (anchor.mode === "reference") return reference;
-  if (anchor.mode !== "derived") return null;
+  if (anchor.mode !== "derived" || !isAuthoredDirectPointKey(anchor.pointKey)) return null;
   return { ...reference, pointKey: anchor.pointKey };
 };
 
@@ -662,7 +689,9 @@ export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
 
 /** Compiler-only canonical identity of one direct authored drawable.
  * This does not establish an evaluation, Canvas eligibility or edit authority. */
-const resolveSelectedEntry = (compiled: CompiledDslDocument, selectedElementId: ElementId) => {
+const resolveSelectedEntry = (
+  compiled: CompiledDslDocument, selectedElementId: ElementId, stagedAuthoredMembers?: true
+) => {
   const { document, sourceLexicalNamespace: namespace, statementMap, moduleMaterialization: materialization } = compiled;
   if (!document || !namespace || !statementMap) return null;
   const element = document.elements.find(candidate => candidate.id === selectedElementId);
@@ -689,9 +718,10 @@ const resolveSelectedEntry = (compiled: CompiledDslDocument, selectedElementId: 
   const actualGeometryInterface = moduleGeometryInterfaceTypeOfElement(entry.statement);
   if (!actualGeometryInterface) return null;
   const context: CandidateContext = {
-    target: null, compiled, namespace, elements: document.elements,
+    target: null, compiled, namespace, elements: document.elements, stagedAuthoredMembers,
     pathElements: origin?.kind === "moduleBody" ? undefined : pathElementsForSelectedElement(element, document.elements),
     moduleSemanticContext: materialization ? {
+      stagedAuthoredMembers,
       moduleMaterialization: materialization,
       moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
       moduleRuntimeContext: compiled.moduleRuntimeContext,
@@ -708,8 +738,10 @@ const resolveSelectedEntry = (compiled: CompiledDslDocument, selectedElementId: 
   return { element, entry, actualGeometryInterface, context, identity };
 };
 
-const resolveSelectedReference = (compiled: CompiledDslDocument, selectedElementId: ElementId) => {
-  const resolved = resolveSelectedEntry(compiled, selectedElementId);
+const resolveSelectedReference = (
+  compiled: CompiledDslDocument, selectedElementId: ElementId, stagedAuthoredMembers?: true
+) => {
+  const resolved = resolveSelectedEntry(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const reference = canonicalReferenceForEntry(resolved.entry, resolved.element, resolved.context);
   return reference ? { ...resolved, reference } : null;
@@ -717,9 +749,10 @@ const resolveSelectedReference = (compiled: CompiledDslDocument, selectedElement
 
 export const referencePickIdentityForSelectedElement = (
   compiled: CompiledDslDocument,
-  elementId: ElementId
+  elementId: ElementId,
+  stagedAuthoredMembers?: true
 ) => {
-  const resolved = resolveSelectedReference(compiled, elementId);
+  const resolved = resolveSelectedReference(compiled, elementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const { actualGeometryInterface, reference, identity } = resolved;
   return { actualGeometryInterface, reference, identity };
@@ -735,12 +768,14 @@ export const referencePickCandidateForSelectedElement = ({
   compiled,
   evaluation,
   selectedElementId,
-  canvasEligibleElementIds
+  canvasEligibleElementIds,
+  stagedAuthoredMembers
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   selectedElementId: ElementId;
   canvasEligibleElementIds: ReadonlySet<ElementId>;
+  stagedAuthoredMembers?: true;
 }): ReferencePickSelectedCandidate | null => {
   if (!canvasEligibleElementIds.has(selectedElementId)) return null;
   if (
@@ -751,7 +786,7 @@ export const referencePickCandidateForSelectedElement = ({
   ) return null;
   const geometry = evaluation.computedGeometry.get(selectedElementId);
   if (!geometry || geometry.elementId !== selectedElementId) return null;
-  const resolved = resolveSelectedReference(compiled, selectedElementId);
+  const resolved = resolveSelectedReference(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const { element, entry, actualGeometryInterface, reference, context, identity } = resolved;
   // Point anchors need only the selected drawable's metadata (for example its
@@ -766,18 +801,19 @@ export const referencePickCandidateForSelectedElement = ({
 
 /** Query only the proved occurrence, with the same option builder as Browse. */
 export const referencePickCandidateForSelectedGeneratedOccurrence = ({
-  compiled, evaluation, selectedElementId, eligibleOccurrences
+  compiled, evaluation, selectedElementId, eligibleOccurrences, stagedAuthoredMembers
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   selectedElementId: ElementId;
   /** The caller projects this map from the exact current evaluation. */
   eligibleOccurrences: GeneratedCanvasSelectionIndex;
+  stagedAuthoredMembers?: true;
 }): ReferencePickSelectedCandidate | null => {
   const proof = eligibleOccurrences.get(selectedElementId);
   if (!proof || proof.generatedElementId !== selectedElementId ||
       !Number.isSafeInteger(proof.ordinal) || proof.ordinal < 0) return null;
-  const resolved = resolveSelectedEntry(compiled, proof.templateElementId);
+  const resolved = resolveSelectedEntry(compiled, proof.templateElementId, stagedAuthoredMembers);
   const geometry = evaluation.computedGeometry.get(selectedElementId);
   if (!resolved || !geometry || geometry.elementId !== selectedElementId) return null;
   const { element, entry, actualGeometryInterface, context, identity } = resolved;
@@ -818,13 +854,15 @@ export const referencePickCandidates = ({
   compiled,
   evaluation,
   target,
-  includeHidden = false
+  includeHidden = false,
+  stagedAuthoredMembers
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   target: DslReferencePickTarget | null;
   /** Semantic consumers may reference hidden geometry; visual pickers retain the default filter. */
   includeHidden?: boolean;
+  stagedAuthoredMembers?: true;
 }): ReferencePickCandidate[] => {
   const document = compiled.document;
   const namespace = compiled.sourceLexicalNamespace;
@@ -849,6 +887,7 @@ export const referencePickCandidates = ({
   const isVisible = candidateVisibility(elements, evaluation, includeHidden);
   const moduleSemanticContext: ModuleSemanticCandidateContext | null = materialization
     ? {
+        stagedAuthoredMembers,
         moduleMaterialization: materialization,
         moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
         moduleRuntimeContext: compiled.moduleRuntimeContext,
@@ -857,6 +896,7 @@ export const referencePickCandidates = ({
       }
     : null;
   const context: CandidateContext = {
+    stagedAuthoredMembers,
     target,
     compiled,
     namespace,
@@ -903,7 +943,16 @@ export const referencePickCandidates = ({
       // Header selectors are mutable drawable owners, available before this
       // recipe. Stage geometry and occurrence order come from canonical
       // compiler/evaluator metadata, never from reparsing names or IDs.
-      if (actualGeometryInterface === "point" || entry.sourceStatementIndex >= target.sourceAnchor.statementIndex ||
+      const member = stagedAuthoredMembers ? reference.authoredMember : undefined;
+      const receiver = member ? resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex,
+        parseDslReferenceToken(member.receiver), { authoredRolePath: true }) : undefined;
+      if (receiver && receiver.kind !== "resolved") continue;
+      const instance = receiver?.kind === "resolved" && receiver.declaration.kind === "moduleInstance" ? receiver.declaration : undefined;
+      if (member && (reference.occurrenceIndex !== undefined || candidateGeometry.generatedOccurrenceIndex !== undefined)) continue;
+      if (instance && (targetDefinition !== null || entry.instancePath.length !== 1 ||
+          entry.instancePath[0] !== instance.statementId)) continue;
+      const authoredOwnerIndex = instance?.statementIndex ?? entry.sourceStatementIndex;
+      if (actualGeometryInterface === "point" || authoredOwnerIndex >= target.sourceAnchor.statementIndex ||
           !transformationOwnerAllowedAtPickAnchor(
             compiled, target.sourceAnchor, entry.sourceStatementIndex, entry.instancePath[0]
           )) continue;
@@ -914,11 +963,12 @@ export const referencePickCandidates = ({
         const selectedOccurrence = selectedReference.occurrenceIndex === undefined ? undefined : String(selectedReference.occurrenceIndex);
         {
           const selectedGeometry = geometry;
-          const label = `${selectedReference.base}${selectedOccurrence === undefined ? "" : `[${selectedOccurrence}]`}`;
+          const base = member ? `${member.receiver}.${member.name}` : selectedReference.base;
+          const label = `${base}${selectedOccurrence === undefined ? "" : `[${selectedOccurrence}]`}`;
           if (target.role === "endpoint") {
             for (const point of selectablePointsForGeometry(selectedGeometry, elementsById)) {
               if (point.anchor.mode !== "derived" || !isLineEndpointPointKey(point.anchor.pointKey)) continue;
-              options.push({ kind: "point", label: `${label}.${point.anchor.pointKey}`, anchor: point.anchor, point: point.point,
+              options.push({ kind: "point", label: `${label}${stagedAuthoredMembers ? "#" : "."}${point.anchor.pointKey}`, anchor: point.anchor, point: point.point,
                 reference: { ...selectedReference, pointKey: point.anchor.pointKey } });
             }
           } else {

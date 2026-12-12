@@ -57,13 +57,20 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "src/output/outputCore.issue1780.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1795.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1493ModuleEvaluation.integration.test.ts"),
-  resolve(repositoryRoot, "src/model/referencePickCandidateScopes.test.ts")
+  resolve(repositoryRoot, "src/model/referencePickCandidateScopes.test.ts"),
+  resolve(repositoryRoot, "mcp-server/test/documentEvaluation.test.ts")
 ]);
 const fixtureTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/arithmeticOperatorNumericRuntimeRust.integration.test.ts"),
   resolve(repositoryRoot, "test/recordScalarNumericFallbackRust.integration.test.ts"),
   resolve(repositoryRoot, "test/geometryValueForRust.integration.test.ts"),
-  resolve(repositoryRoot, "src/dsl/bezierNamedKnots.integration.test.ts")
+  resolve(repositoryRoot, "src/dsl/bezierNamedKnots.integration.test.ts"),
+  resolve(repositoryRoot, "src/geometry/authoredGeometryReferenceResolution.test.ts"),
+  resolve(repositoryRoot, "src/dsl/moduleScalarRuntime.integration.test.ts"),
+  resolve(repositoryRoot, "src/dsl/moduleMaterialization.test.ts"),
+  resolve(repositoryRoot, "src/geometry/geometryValueConstruction.integration.test.ts"),
+  resolve(repositoryRoot, "src/geometry/textTemplateEvaluationIntegration.test.ts"),
+  resolve(repositoryRoot, "src/document/inlineModulePlanner.test.ts")
 ]);
 
 type VitestSelectionContext = TestProject["vitest"] & { filenamePattern?: string[] };

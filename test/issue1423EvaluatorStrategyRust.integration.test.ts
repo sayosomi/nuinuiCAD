@@ -13,7 +13,7 @@ import { campaign } from "./fixtures/issue-stage5/model";
 import { independentOracle, view } from "./fixtures/issue-stage5/oracles";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
-const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
+const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
 // For E and D, method C repeats method A's source shape, branch/failure
 // placement and oracle at another numeric seed. C-stratum transformations
 // and every G sensitivity contrast are distinct contracts and stay active.

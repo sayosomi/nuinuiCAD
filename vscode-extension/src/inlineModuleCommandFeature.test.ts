@@ -943,11 +943,11 @@ describe("VS Code Inline Module command feature", () => {
       "  export point Anchor = coordinate(x: 0, y: 0)",
       "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",
       "instance Copy = Stamp() // keep instance note",
-      "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+      "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)"
     ].join("\n");
     const oldCaret = text.indexOf("point User");
     const editor = editorFor(text, { start: oldCaret, end: oldCaret, active: oldCaret });
-    const session = createLanguageAnalysisSession(text);
+    const session = createLanguageAnalysisSession(text, { stagedRootScalarReferenceRoles: true });
     const apply = vi.fn<(editor: unknown, version: number, sourceText: string, splices: readonly LineSplice[]) => Promise<boolean>>(async () => true);
     mocks.registerCommand.mockImplementation((id: string, handler: () => unknown) => {
       if (id === VSCODE_INLINE_MODULE_INSTANCE_COMMAND_ID) mocks.commandHandler = handler;
@@ -979,7 +979,7 @@ describe("VS Code Inline Module command feature", () => {
         "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",
         "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
       ].join("\n"));
-      const compiled = compileDslDocument(next);
+      const compiled = compileDslDocument(next, { stagedRootScalarReferenceRoles: true });
       if (!isLastGoodDslDocument(compiled)) throw new Error("expected a valid inlined document");
       const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
         compiledDocument: compiled, evaluationLimitIndex: undefined

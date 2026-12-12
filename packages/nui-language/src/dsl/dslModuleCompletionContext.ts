@@ -1,3 +1,4 @@
+import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { scanCallArgs } from "./dslArgScanner";
 import { isBareDslIdentifierChar } from "./dslTokens";
 import type { DslCompletionContext } from "./dslCompletionContext";
@@ -130,7 +131,19 @@ const currentInlineListMemberStart = (source: string, valueStart: number, pos: n
 /** Module calls use the ordinary module parser's spelling. This classifier is
  * only a cursor-shape adapter; semantic visibility && types stay in the
  * compiled ModuleSemanticAnalysis completion adapter. */
-export const dslModuleCompletionContextAt = (code: string, pos: number): DslCompletionContext => {
+export const authoredModuleMemberCompletionContextAt = (
+  code: string, from: number, pos: number
+): Extract<Exclude<DslCompletionContext, null>, { kind: "moduleQualifiedMember" }> | null => {
+  const parsed = parseDslSourceReferenceAt(code, from, pos, { rolePostfix: true, allowIncompleteProperty: true });
+  if (parsed.kind !== "valid" || parsed.end !== pos || parsed.reference.postfix?.length !== 1) return null;
+  const member = parsed.reference.postfix[0];
+  return member?.kind === "member" && !member.optional ? {
+    kind: "moduleQualifiedMember", from: member.nameRange.start, to: pos,
+    qualifiedInstanceName: parsed.reference.pathText, authoredModuleMember: true
+  } : null;
+};
+
+export const dslModuleCompletionContextAt = (code: string, pos: number, authored?: true): DslCompletionContext => {
   let cursor = 0;
   while (/\s/.test(code[cursor] ?? "")) cursor += 1;
   const keyword = (["module", "instance"] as const).find((candidate) =>
@@ -182,6 +195,8 @@ export const dslModuleCompletionContextAt = (code: string, pos: number): DslComp
     if (pos <= containing.keySpan.end) return { kind: "moduleArgumentLabel", from: containing.keySpan.start, to: pos, argumentIndex: scanned.indexOf(containing) };
     const valueFrom = containing.valueSpan.start === containing.valueSpan.end ? pos : containing.valueSpan.start;
     const memberFrom = currentInlineListMemberStart(code, valueFrom, pos);
+    const authoredMember = authored ? authoredModuleMemberCompletionContextAt(code, memberFrom, pos) : null;
+    if (authoredMember) return { ...authoredMember, argumentIndex: scanned.indexOf(containing) };
     const qualifiedMember = qualifiedMemberContextAt(code, memberFrom, pos, scanned.indexOf(containing));
     if (qualifiedMember) return qualifiedMember;
     return { kind: "moduleArgumentValue", from: memberFrom, to: pos, argumentIndex: scanned.indexOf(containing) };

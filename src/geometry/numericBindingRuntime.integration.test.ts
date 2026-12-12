@@ -7,7 +7,7 @@ import { compileCanonicalText, regenerateCanonicalFromModel, type LastGoodDslDoc
 import {
   emptyDocument,
   compileDslDocument,
-  parseDsl,
+  parseDslSnapshot,
   propertyBindingOccurrenceKey,
   recordFieldCollectionValueIdFor,
   recordValueCollectionIdFor
@@ -16,8 +16,8 @@ import { buildNumericBindingRuntimeEntries } from "./numericBindingRuntime";
 import { evaluateElements, type EvaluateElementsOptions } from "./evaluate";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 
-const compile = (source: string): LastGoodDslDocument => {
-  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+const compile = (source: string, authored?: true): LastGoodDslDocument => {
+  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, authored), source);
   if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
   return result.doc;
 };
@@ -40,10 +40,11 @@ const point = (compiled: LastGoodDslDocument, name: string) => {
   return element;
 };
 
-const compileWithStatementIds = (source: string, prefix: string): LastGoodDslDocument => {
-  const parsed = parseDsl(source);
+const compileWithStatementIds = (source: string, prefix: string, authored?: true): LastGoodDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `${prefix}:${index}`] as const))
   }) as LastGoodDslDocument;
 };
@@ -110,7 +111,9 @@ describe("general numeric typed binding runtime", () => {
   it("enumerates compiler numeric bindings once instead of once per geometry element", () => {
     const source = readFileSync("test/fixtures/issue-1474/continuation-2/R4-canonical.nui", "utf8");
     expect(createHash("sha256").update(source).digest("hex")).toBe(loweringSeal.canonicalSourceSha256);
-    const compiled = compile(source);
+    // Project only the known endpoint roles in the verified sealed source.
+    const authored = source.replace(/\b(Left|Right)(\d+)\.(start|end)Point\.([xy])\b/g, "$1$2#$3#$4");
+    const compiled = compile(authored, true);
     class ObservedBindings extends Map<string, CompiledNumericBinding> {
       visits = 0;
       override *[Symbol.iterator](): MapIterator<[string, CompiledNumericBinding]> {
@@ -416,11 +419,11 @@ describe("general numeric typed binding runtime", () => {
     const compiled = compile([
       "nui 1",
       "const P: point = coordinate(x: 11, y: 23)",
-      "point Direct = coordinate(x: P.x, y: P.y)",
-      "const X: number = P.x",
-      "const Y: number = P.y",
+      "point Direct = coordinate(x: P#x, y: P#y)",
+      "const X: number = P#x",
+      "const Y: number = P#y",
       "point Lifted = coordinate(x: X, y: Y)"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const direct = point(compiled, "Direct");
@@ -455,15 +458,16 @@ describe("general numeric typed binding runtime", () => {
       "  export line B = segment(start: (0, 0), end: (9, 12))",
       "}",
       "instance I = M()",
-      "point P = coordinate(x: I::B.length, y: 0)"
-    ].join("\n"), "say451-direct");
+      "point P = coordinate(x: I.B#length, y: 0)"
+    ].join("\n"), "say451-direct", true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const target = point(compiled, "P");
     const statementIndex = [...compiled.statementMap.elementIdByStatementIndex]
       .find(([, elementId]) => elementId === target.id)?.[0];
     if (statementIndex === undefined) throw new Error("missing caller point statement index");
-    const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(statementIndex, "x"));
+    const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(statementIndex, "x")) ??
+      compiled.materializedNumericBindings?.find(entry => entry.elementId === target.id && entry.binding.parameterKey === "x")?.binding;
     const semantic = compiled.moduleSemanticAnalysis;
     const callerStatementId = compiled.statementMap.statementIdByStatementIndex?.get(statementIndex);
     const propertyTarget = callerStatementId
@@ -502,9 +506,9 @@ describe("general numeric typed binding runtime", () => {
       "  export line B = segment(start: (0, 0), end: (9, 12))",
       "}",
       "instance I = M()",
-      "const n: number = I::B.length",
+      "const n: number = I.B#length",
       "point P = coordinate(x: n, y: 0)"
-    ].join("\n"), "say451-scalar");
+    ].join("\n"), "say451-scalar", true);
     const scalarResult = evaluateElements(viaScalar.document.elements, buildEvaluationOptions({
       compiledDocument: viaScalar,
       evaluationLimitIndex: viaScalar.document.evaluationLimitIndex
@@ -513,15 +517,15 @@ describe("general numeric typed binding runtime", () => {
     expect(scalarResult.computedGeometry.get(point(viaScalar, "P").id)).toMatchObject({ kind: "point", x: 15, y: 0 });
   });
 
-  it("keeps legacy measurement tokens in the existing numeric evaluator (nui 1 sigil form, Task 51)", () => {
+  it("keeps authored geometry measurements in the existing numeric evaluator (Task 51)", () => {
     const compiled = compile([
       "nui 1",
       "const offset: number = 2",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 3, y: 4)",
       "line AB = segment(start: A, end: B)",
-      "point C = coordinate(x: offset + AB.length, y: 0)"
-    ].join("\n"));
+      "point C = coordinate(x: offset + AB#length, y: 0)"
+    ].join("\n"), true);
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
     expect(result.errors).toEqual([]);
     expect((result.computedGeometry.get(point(compiled, "C").id) as { x: number }).x).toBe(7);
@@ -529,21 +533,35 @@ describe("general numeric typed binding runtime", () => {
     expect(binding?.typedExpression).toBeDefined();
   });
 
-  describe("Rule R self-reference fall-through (review fix: no more `continue` on self-name)", () => {
-    it("compiles A.length (no typed binding) to sigil-free self-referencing IR and fails at evaluation, not normalize", () => {
-      const compiled = compile(["nui 1", "point A = coordinate(x: 0, y: A.length)"].join("\n"));
-      const a = point(compiled, "A");
-      const yValue = a.type === "freePoint" ? a.y : undefined;
-      expect(yValue).toEqual({ kind: "expression", expression: `${a.id}.length` });
+  it.each([
+    ["values#length", "const values: number[] = [2, 4]"],
+    ["values?.length", "const values: number[] = [2, 4]"],
+    ["values.length", "line values = segment(start: (0, 0), end: (3, 4))"]
+  ])("does not admit %s as a collection length in a numeric range", (read, owner) => {
+    const source = [
+      "nui 1",
+      owner,
+      "group Piece {",
+      `  for i in range(min: 0, max: ${read} - 1, step: 1, showGenerated: true) {`,
+      "    point Mark = coordinate(x: i, y: 0)",
+      "  }",
+      "}"
+    ].join("\n");
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
+    expect(result.status).toBe("fatal");
+    const diagnostics = result.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+    expect(diagnostics).not.toHaveLength(0);
+    expect(diagnostics.every(diagnostic => diagnostic.line === 4)).toBe(true);
+  });
 
-      const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
-      expect(result.errors).toEqual([
-        expect.objectContaining({
-          elementId: a.id,
-          message: "A の数値式を評価できません。A.length はこのgeometry targetでは公開されていません。"
-        })
-      ]);
-    });
-
+  it("rejects an unsupported length property on a point without a typed binding", () => {
+    for (const operand of ["A#length", "A.length"]) {
+      const source = ["nui 1", `point A = coordinate(x: 0, y: ${operand})`].join("\n");
+      const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
+      expect(result.status).toBe("fatal");
+      expect(result.diagnostics).toContainEqual(expect.objectContaining({
+        severity: "error", line: 2, code: "numeric-binding-unresolved"
+      }));
+    }
   });
 });

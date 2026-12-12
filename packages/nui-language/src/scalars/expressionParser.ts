@@ -21,6 +21,9 @@
 // precedence/associativity is never redefined elsewhere.
 
 import {
+  projectAuthoredBuiltinEndpoint,
+  projectAuthoredBuiltinGeometryMember,
+  projectAuthoredCollectionIndex,
   type ScalarBinaryOperator,
   type ScalarCallArgumentNode,
   type ScalarExpressionAst,
@@ -28,6 +31,7 @@ import {
   type ScalarExpressionIssueCode,
   type ScalarExpressionParseResult,
   type ScalarSpan,
+  type ScalarReferenceAccessPostfix,
   type ScalarUnaryOperator,
   type ScalarValueMatchArmNode
 } from "./expressionAst";
@@ -91,6 +95,9 @@ export const containsScalarNamedCall = (
       return containsScalarNamedCall(ast.left, matches) || containsScalarNamedCall(ast.right, matches);
     case "group":
       return containsScalarNamedCall(ast.expression, matches);
+    case "referenceAccess":
+      return containsScalarNamedCall(ast.receiver, matches) ||
+        ast.postfix.some(part => part.kind === "index" && containsScalarNamedCall(part.index, matches));
     case "collectionIndex":
       return containsScalarNamedCall(ast.index, matches);
     case "geometryProperty":
@@ -165,6 +172,7 @@ export type ScalarExpressionParserOptions = {
   readonly allowOpaqueNamedCalls?: boolean;
   readonly allowPointOffsetPair?: boolean;
   readonly allowLocalArgumentReference?: boolean;
+  readonly rolePostfix?: boolean;
 };
 
 class Parser {
@@ -300,7 +308,40 @@ class Parser {
     }
   }
 
+  private parseRolePostfix(receiver: ScalarExpressionAst): ScalarExpressionAst {
+    const postfix: ScalarReferenceAccessPostfix[] = [];
+    let end = receiver.span.end;
+    for (;;) {
+      const token = this.peek();
+      if (token?.kind === "rolePostfixProperty") {
+        this.consume();
+        postfix.push({ kind: token.role, optional: token.optional, name: token.property,
+          markerRange: token.operatorSpan, nameRange: token.propertySpan });
+        end = token.span.end;
+      } else if (token?.kind === "leftBracket") {
+        this.enterNesting(token.span);
+        this.consume();
+        try {
+          if (this.peek()?.kind === "rightBracket") return fail("empty-index", token.span, "collection index の式が必要です。");
+          const index = this.parseTier(0);
+          const closing = this.peek();
+          if (closing?.kind !== "rightBracket") return fail("unterminated-index", token.span, "閉じ括弧 ']' がありません。");
+          this.consume();
+          end = closing.span.end;
+          postfix.push({ kind: "index", range: { start: token.span.start, end }, index });
+        } finally {
+          this.depth -= 1;
+        }
+      } else {
+        return postfix.length === 0
+          ? receiver
+          : { kind: "referenceAccess", receiver, postfix, span: { start: receiver.span.start, end } };
+      }
+    }
+  }
+
   private parsePostfix(base: ScalarExpressionAst): ScalarExpressionAst {
+    if (this.options.rolePostfix) return this.parseRolePostfix(base);
     let expression = base;
     for (;;) {
       const postfix = this.peek();
@@ -373,7 +414,7 @@ class Parser {
 
     if (token.kind === "reference") {
       this.consume();
-      if (this.peek()?.kind === "leftBracket") return this.parseCollectionIndex(token);
+      if (!this.options.rolePostfix && this.peek()?.kind === "leftBracket") return this.parseCollectionIndex(token);
       return { kind: "reference", span: token.span, nameSpan: token.nameSpan, name: token.name };
     }
 
@@ -591,6 +632,29 @@ class Parser {
     };
   }
 
+  private projectAuthoredBuiltinOperands(name: string, args: ScalarCallArgumentNode[]): ScalarCallArgumentNode[] {
+    if (!this.options.rolePostfix) return args;
+    const signature = getBuiltinFunctionDefinition(name)?.signatures.find(candidate =>
+      candidate.callingStyle === "named" ? args.every(argument => argument.kind === "named")
+        : candidate.parameters.length === args.length && args.every(argument => argument.kind === "positional"));
+    if (!signature) return args;
+    return args.map((argument, index) => {
+      const expected = signature.callingStyle === "named" && argument.kind === "named"
+        ? signature.parameters.find(parameter => parameter.name === argument.name)?.type
+        : signature.parameters[index]?.type;
+      const { expression } = argument;
+      if (expression.kind !== "referenceAccess") return argument;
+      const isEndpoint = typeof expected === "object" && expected?.kind === "geometryEndpoint";
+      const projected = isEndpoint || expected === "point" ? projectAuthoredBuiltinEndpoint(expression, expected === "point") : null;
+      const indexed = expected === "point" || expected === "line" || expected === "path"
+        ? projectAuthoredCollectionIndex(expression) : null;
+      const member = expected === "point" || expected === "line" || expected === "path"
+        ? projectAuthoredBuiltinGeometryMember(expression) : null;
+      const operand = projected ?? indexed ?? member;
+      return operand ? { ...argument, expression: operand } : argument;
+    });
+  }
+
   private parseCall(nameToken: Extract<ScalarExpressionToken, { kind: "literal" }>): ScalarExpressionAst {
     const nameLiteral = nameToken.literal;
     if (nameLiteral.kind !== "choice") return fail("missing-operand", nameLiteral.span, "式が必要です。");
@@ -671,7 +735,7 @@ class Parser {
             span: { start: nameLiteral.span.start, end: trailingClosing.span.end },
             nameSpan: nameLiteral.span,
             name: nameLiteral.raw,
-            args
+            args: this.projectAuthoredBuiltinOperands(nameLiteral.raw, args)
           };
         }
         continue;
@@ -684,7 +748,7 @@ class Parser {
           span: { start: nameLiteral.span.start, end: separator.span.end },
           nameSpan: nameLiteral.span,
           name: nameLiteral.raw,
-          args
+          args: this.projectAuthoredBuiltinOperands(nameLiteral.raw, args)
         };
       }
       if (!separator) return fail("unterminated-group", opening.span, "閉じ括弧 ')' がありません。");
@@ -733,7 +797,7 @@ export const parseScalarExpression = (
   span: ScalarSpan,
   options: ScalarExpressionParserOptions = {}
 ): ScalarExpressionParseResult => {
-  const tokenized = tokenizeScalarExpression(source, span);
+  const tokenized = tokenizeScalarExpression(source, span, { rolePostfix: options.rolePostfix });
   if (tokenized.error) {
     const { code, span: errorSpan, message } = tokenized.error;
     return { ast: null, diagnostics: [{ code, span: errorSpan, message }] };

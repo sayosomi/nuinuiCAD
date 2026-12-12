@@ -2,19 +2,21 @@ import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
   createLogicalStatementSourceMap,
-  parseDslSourceReference,
+  parseDslSourceReferenceAt,
   type SourceSnapshot
 } from "@nuinuicad/nui-language";
+import { referencePickSourceIdentityAtTarget } from "../model/referencePickCandidates";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import { isNumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import {
   isCanonicalReferencePickReference,
   multilineReferencePickList,
+  referencePickAuthoredText,
   referencePickReferenceKey,
+  referencePickAuthoredReferenceKey,
   referencePickReplacementText,
   referencePickSeedReferences,
   referencePickTargetMatchesProof,
-  referencePickSourceForReference,
   type VscodeReferencePickNumericCandidate,
   type VscodeReferencePickNumericPropertyDraft,
   type VscodeReferencePickTargetProof
@@ -42,13 +44,16 @@ const referenceMatchesTargetShape = (
 
 const multilineReplacement = (
   proof: VscodeReferencePickTargetProof,
-  references: readonly CanonicalGeometrySourceReference[]
+  references: readonly CanonicalGeometrySourceReference[],
+  authoredRoles?: true
 ): string | null => {
-  const list = multilineReferencePickList(proof);
+  const spell = (reference: CanonicalGeometrySourceReference) => referencePickAuthoredText(reference, undefined, authoredRoles);
+  const list = multilineReferencePickList(proof, authoredRoles);
   if (!list) return null;
   const { text, code, entries, hasComments } = list;
-  const keys = entries.map(entry => referencePickReferenceKey(entry.reference));
-  const desired = references.map(referencePickReferenceKey);
+  const sourceKey = authoredRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
+  const keys = entries.map(entry => sourceKey(entry.reference));
+  const desired = references.map(sourceKey);
   if (keys.length === desired.length && keys.every((key, index) => key === desired[index])) return text;
   const edits: { from: number; to: number; value: string }[] = [];
   const insert = (from: number, value: string) => edits.push({ from, to: from, value });
@@ -63,7 +68,14 @@ const multilineReplacement = (
   let reordered = false;
   let previous = -1;
   for (let index = 0; index < desired.length; index += 1) {
-    const matched = keys.findIndex((key, candidate) => key === desired[index] && !used.has(candidate));
+    let matched = keys.findIndex((key, candidate) => key === desired[index] && !used.has(candidate));
+    if (matched < 0 && authoredRoles) {
+      // Explicitly selecting a proven spelling can repair its old separator
+      // in place, but must not keep the wrong-role source text verbatim.
+      const selected = referencePickReferenceKey(references[index]!);
+      matched = entries.findIndex((entry, candidate) =>
+        !used.has(candidate) && referencePickReferenceKey(entry.reference) === selected);
+    }
     if (matched < 0) continue;
     selection[index] = matched;
     used.add(matched);
@@ -80,7 +92,7 @@ const multilineReplacement = (
       selection[index] = index;
       used.add(index);
       const entry = entries[index]!;
-      replace(entry.from, entry.to, referencePickSourceForReference(references[index]!));
+      replace(entry.from, entry.to, spell(references[index]!));
     }
   }
   const trailing = entries.at(-1)?.comma != null;
@@ -106,6 +118,10 @@ const multilineReplacement = (
       }
       continue;
     }
+    if (!reordered && keys[index] !== desired[selectedIndex]) {
+      if (text.slice(entry.from, entry.to) !== code.slice(entry.from, entry.to)) return null;
+      replace(entry.from, entry.to, spell(references[selectedIndex]!));
+    }
     const needsComma = selectedIndex < desired.length - 1 || trailing;
     if (needsComma && entry.comma === null) insert(entry.to, ",");
     if (!needsComma && entry.comma !== null) removeToken(entry.comma, entry.comma + 1);
@@ -114,7 +130,7 @@ const multilineReplacement = (
   for (const [index, reference] of references.entries()) {
     const matched = selection[index]!;
     if (matched < 0) {
-      added.push(referencePickSourceForReference(reference));
+      added.push(spell(reference));
       continue;
     }
     if (added.length === 0) continue;
@@ -150,9 +166,9 @@ const multilineReplacement = (
   }
   // Self-check the exact selected sequence through the same scanner used to
   // seed the draft. Unsupported trivia/placement therefore fails closed.
-  const checked = multilineReferencePickList({ ...proof, oldText: replacement });
+  const checked = multilineReferencePickList({ ...proof, oldText: replacement }, authoredRoles);
   return checked?.entries.length === desired.length &&
-    checked.entries.every((entry, index) => referencePickReferenceKey(entry.reference) === desired[index])
+    checked.entries.every((entry, index) => sourceKey(entry.reference) === desired[index])
     ? replacement : null;
 };
 
@@ -192,6 +208,7 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   });
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
+  const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
     if (
       !target.numericProperty ||
@@ -205,7 +222,9 @@ export const planVscodeReferencePickSourceEdit = ({
       referencePickReferenceKey(candidate.reference) === referencePickReferenceKey(numericProperty.reference)
     );
     if (!allowedCandidate || !allowedCandidate.properties.includes(numericProperty.property)) return null;
-    const replacement = `${referencePickSourceForReference(numericProperty.reference)}.${numericProperty.property}`;
+    // Confirmation identifies a published candidate; it cannot supply its
+    // own spelling metadata, even when the canonical key is identical.
+    const replacement = referencePickAuthoredText(allowedCandidate.reference, numericProperty.property, authoredRoles);
     return {
       range: { ...target.range },
       replacement,
@@ -219,22 +238,35 @@ export const planVscodeReferencePickSourceEdit = ({
   )) return null;
   if (!references.every((reference) => referenceMatchesTargetShape(targetProof, reference))) return null;
 
-  const authoredSeeds = referencePickSeedReferences(targetProof);
-  const candidateKeys = new Set(allowedCandidateReferences.map(referencePickReferenceKey));
+  const authoredSeeds = referencePickSeedReferences(targetProof, authoredRoles);
+  const sourceKey = authoredRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
+  const candidateKeys = new Set(allowedCandidateReferences.map(sourceKey));
   if (target.syntax === "transformationTarget" && (!authoredSeeds || authoredSeeds.some(reference =>
-    !candidateKeys.has(referencePickReferenceKey(reference))
+    !candidateKeys.has(sourceKey(reference))
   ))) return null;
-  const allowedKeys = new Set([
-    ...allowedCandidateReferences,
-    ...(target.syntax !== "transformationTarget" && target.multiplicity === "multiple" ? authoredSeeds ?? [] : [])
-  ].map(referencePickReferenceKey));
-  if (references.some((reference) => !allowedKeys.has(referencePickReferenceKey(reference)))) return null;
-
-  const selectedText = referencePickReplacementText(target.multiplicity, references);
-  if (selectedText === null) return null;
+  const allowed = new Map<string, CanonicalGeometrySourceReference>();
+  if (target.syntax !== "transformationTarget" && target.multiplicity === "multiple") {
+    for (const seed of authoredSeeds ?? []) {
+      if (!authoredRoles || candidateKeys.has(sourceKey(seed)) || referencePickSourceIdentityAtTarget(compiled, target, seed)) {
+        allowed.set(referencePickReferenceKey(seed), seed);
+      }
+    }
+  }
+  for (const candidate of allowedCandidateReferences) allowed.set(referencePickReferenceKey(candidate), candidate);
+  const selected: CanonicalGeometrySourceReference[] = [];
+  for (const reference of references) {
+    const authorized = allowed.get(referencePickReferenceKey(reference));
+    if (!authorized || !referenceMatchesTargetShape(targetProof, authorized)) return null;
+    selected.push(authorized);
+  }
   const isMultilineList = target.multiplicity === "multiple" && target.syntax !== "transformationTarget" &&
     targetProof.oldText.startsWith("[") && targetProof.oldText.endsWith("]") && targetProof.oldText.includes("\n");
-  const replacement = isMultilineList ? multilineReplacement(targetProof, references) :
+  if (authoredRoles && target.syntax === "transformationTarget" && selected.some(reference =>
+    (reference.authoredMember && reference.occurrenceIndex !== undefined) ||
+    (reference.pointKey && reference.pointKey !== "start" && reference.pointKey !== "end"))) return null;
+  const selectedText = referencePickReplacementText(target.multiplicity, selected, authoredRoles);
+  if (selectedText === null) return null;
+  const replacement = isMultilineList ? multilineReplacement(targetProof, selected, authoredRoles) :
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
@@ -272,7 +304,8 @@ export const planVscodeReferencePickExplicitEdit = (proof: VscodeReferencePickEx
   const { from, to } = proof.range;
   if (proof.documentUri !== current.documentUri || proof.documentVersion !== current.documentVersion ||
     !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > current.source.length ||
-    current.source.slice(from, to) !== proof.oldText || proof.replacement !== current.canonicalText ||
-    parseDslSourceReference(proof.replacement).kind !== "valid") return null;
+    current.source.slice(from, to) !== proof.oldText || proof.replacement !== current.canonicalText) return null;
+  const parsed = parseDslSourceReferenceAt(proof.replacement, 0, proof.replacement.length, { rolePostfix: true });
+  if (parsed.kind !== "valid" || parsed.end !== proof.replacement.length) return null;
   return { range: { from, to }, replacement: proof.replacement, caretNormalizedOffset: from + proof.replacement.length };
 };

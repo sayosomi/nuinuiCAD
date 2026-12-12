@@ -1,6 +1,7 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, printPaperOptions, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
-import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
+import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
+import { resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
@@ -967,9 +968,20 @@ const resolveNumeric = ({
   if (typeof value === "number") return finite(value, occurrence);
   const binding = compiledDocument.numericBindings?.get(occurrence);
   if (binding?.typedExpression) {
-    const scalar = evaluateTypedExpression(binding.typedExpression, {
+    const elementsById = new Map(compiledDocument.document.elements.map(element => [element.id, element]));
+    const environment: ScalarEvaluationEnvironment = {
       lookupBinding: (bindingId) => evaluation.computedScalarBindings?.get(bindingId) ?? scalarError(`missing scalar binding ${bindingId}`),
       lookupGeometryProperty: (reference) => {
+        if (reference.forGroupOccurrenceTemplateElementId) {
+          return resolveDocumentGeometryProperty({
+            computedGeometry: evaluation.computedGeometry,
+            baseTransformationGeometry: evaluation.preMutationGeometry,
+            transformationStageGeometry: evaluation.transformationStageGeometry,
+            elementsById,
+            forGroupGeneratedRows: evaluation.forGroupGeneratedRows,
+            activities: new Map()
+          }, reference, Number.POSITIVE_INFINITY, undefined, index => evaluateTypedExpression(index, environment));
+        }
         if (!reference.elementId || reference.targetSourceOrder === null) return scalarError("geometry property is unavailable");
         const result = computedReferencePathValue(evaluation.computedGeometry.get(reference.elementId), reference.property);
         return typeof result === "number" && Number.isFinite(result)
@@ -983,10 +995,11 @@ const resolveNumeric = ({
         return resolveDerivedPoint(
           geometry,
           target.pointKey,
-          new Map(compiledDocument.document.elements.map((element) => [element.id, element]))
+          elementsById
         ) ?? undefined;
       }
-    });
+    };
+    const scalar = evaluateTypedExpression(binding.typedExpression, environment);
     if (scalar.status !== "ok" || scalar.value.kind !== "number") throw new OutputPlanError(`Cannot resolve ${occurrence}.`);
     return finite(scalar.value.value, occurrence);
   }

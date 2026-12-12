@@ -39,7 +39,7 @@ const mainSource = (
   "",
   "instance M = lib::Sample()",
   "",
-  `line Preview = segment(start: M::${exportName}.start, end: (30, 10))`,
+  `line Preview = segment(start: M.${exportName}#start, end: (30, 10))`,
   "",
   "point Q = coordinate(x: 10, y: 0)",
   "",
@@ -83,6 +83,7 @@ const compileGraphRoot = async (source: string, revision: number, options: Graph
     savedSourceFingerprint: savedSourceFingerprintFromHost(`sha256:issue-1777-cycle-root-${revision}`)
   };
   const graph = await buildMultiDocumentImportGraph({
+    stagedAuthoredEndpoint: true,
     root,
     cache: new SavedDocumentArtifactCache(),
     declarationContributors: [moduleDeclarationContributor],
@@ -98,7 +99,7 @@ const compileGraphRoot = async (source: string, revision: number, options: Graph
       }
     }
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
   const context = createModuleRuntimeContext(graph, analysis);
   const rootNode = graph.nodes.get(rootDocumentId);
   expect(rootNode).toBeDefined();
@@ -112,11 +113,11 @@ const compileGraphRoot = async (source: string, revision: number, options: Graph
   if (dependencyNode) expect(dependencyNode.artifact.source).toEqual(library);
   if (options.expectValidGraph !== false) {
     expect(graph.valid, JSON.stringify(graph.diagnostics)).toBe(true);
-    expect(analysis.valid).toBe(true);
+    expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
     expect(context.valid).toBe(true);
   }
 
-  const compiled = compileDslDocument(source, {
+  const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true,
     preparsed: rootNode.artifact.parsed,
     sourceRevision: revision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
@@ -188,7 +189,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
       "  place A(origin: Q, at: (0, 0))",
       "}"
     ].join("\n");
-    const compiled = compileDslDocument(source, { sourceRevision: 1 });
+    const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true, sourceRevision: 1 });
 
     expect(compiled.document).toBeNull();
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
@@ -275,7 +276,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
   it("rejects stale source and mismatched statement identity contexts", async () => {
     const current = await compileGraphRoot(mainSource("A::P"), 35);
     const staleSource = mainSource("Q");
-    const stale = compileDslDocument(staleSource, {
+    const stale = compileDslDocument(staleSource, { stagedRootScalarReferenceRoles: true,
       sourceRevision: 36,
       assignedStatementIds: current.rootNode.artifact.statementIdByStatementIndex,
       moduleRuntimeContext: current.context
@@ -290,7 +291,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
     const mismatchedIds = new Map(currentInvalid.rootNode.artifact.statementIdByStatementIndex);
     const placeIndex = currentInvalid.rootNode.artifact.parsed.statements.findIndex((statement) => statement.kind === "place");
     mismatchedIds.set(placeIndex, "stale-place-statement-identity");
-    const mismatched = compileDslDocument(staleSource, {
+    const mismatched = compileDslDocument(staleSource, { stagedRootScalarReferenceRoles: true,
       preparsed: currentInvalid.rootNode.artifact.parsed,
       sourceRevision: 37,
       assignedStatementIds: mismatchedIds,
@@ -312,7 +313,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
       "  end: ",
       ")"
     ].join("\n");
-    const compiled = compileDslDocument(draftSource, { sourceRevision: 38 });
+    const compiled = compileDslDocument(draftSource, { stagedRootScalarReferenceRoles: true, sourceRevision: 38 });
 
     expect(compiled.document).not.toBeNull();
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
@@ -325,7 +326,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
       "nui 1",
       'import "./mini_lib.nui" as lib',
       "instance M = lib::Sample()",
-      "line Base = segment(start: M::Side.start, end: M::Side.end)",
+      "line Base = segment(start: M.Side#start, end: M.Side#end)",
       "line Mirrored = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Base])",
       "point Q = coordinate(x: 10, y: 0)",
       "group A {",
@@ -377,8 +378,8 @@ describe("Issue #1777 Module diagnostic finalization", () => {
       "instance concave_notch = lib::ExportLine()",
       "",
       "edge [",
-      "  concave_notch::side.end,",
-      "  bottom.start",
+      "  concave_notch.side#end,",
+      "  bottom#start",
       "](index: 0)",
       "point Q = coordinate(x: 10, y: 0)",
       "group A {",
@@ -412,8 +413,8 @@ describe("Issue #1777 Module diagnostic finalization", () => {
 const exportReferenceSource = (form: "single" | "multi", trailing: boolean, member: string, geometry: "segment" | "offset" = "segment") => {
   const constructor = geometry === "segment" ? "line Preview = segment" : "point Preview = offset";
   const args = geometry === "segment"
-    ? [`start: M::${member}.start`, "end: (30, 10)"]
-    : [`from: M::${member}`, "dx: 1", "dy: 1"];
+    ? [`start: M.${member}#start`, "end: (30, 10)"]
+    : [`from: M.${member}`, "dx: 1", "dy: 1"];
   const declaration = form === "single"
     ? [`${constructor}(${args.join(", ")}${trailing ? "," : ""})`]
     : [`${constructor}(`, ...args.map((arg, index) => `  ${arg}${index < args.length - 1 || trailing ? "," : ""}`), ")"];
@@ -446,14 +447,14 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
       code, severity: "error",
       presentation: { key: `diagnostic.${code}`, parameters: { target: member } }
     });
-    if (member === "Missing") {
-      expect(compiled.diagnostics.map(item => item.code)).toContain("source-reference-invalid-traversal");
-    }
+    // With a literal member delimiter, a missing Module export is not
+    // a lexical traversal error and must not also blame the receiver.
+    expect(compiled.diagnostics.map(item => item.code)).toEqual([code]);
 
     // The oracle uses the authored token, not the compiler's line/column data.
     const lines = source.split("\n");
     const line = form === "single" ? 6 : 7;
-    const character = lines[line]!.indexOf(`M::${member}`) + 3;
+    const character = lines[line]!.indexOf(`M.${member}`) + 2;
     const from = lines.slice(0, line).join("\n").length + 1 + character;
     expect(source.slice(from, from + member.length)).toBe(member);
     const published = nuiDiagnosticsFor(source, compiled.diagnostics, []).filter(item => item.code === code);
@@ -476,7 +477,7 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
       "export module Sample() {",
       "  instance N = Inner()",
       "  export line Outer = segment(",
-      "    start: N::Missing.start,",
+      "    start: N.Missing#start,",
       "    end: (30, 10),",
       "  )",
       "}"
@@ -512,7 +513,7 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
       "module Local() {",
       "  instance N = lib::Sample()",
       "  export line Outer = segment(",
-      "    start: N::Missing.start,",
+      "    start: N.Missing#start,",
       "    end: (30, 10),",
       "  )",
       "}",
@@ -535,7 +536,7 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
       "}",
       "instance M = lib::Sample()",
       "instance Use = Consumer(",
-      "  input: M::Missing,",
+      "  input: M.Missing,",
       ")"
     ].join("\n");
     const { compiled } = await compileGraphRoot(source, 1794);
@@ -622,7 +623,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
     const { compiled } = await compileGraphRoot(sourceChange(mainSource("A::P", member)), 85, { dependencySource });
     expect(compiled.document).toBeNull();
     const errors = compiled.diagnostics.filter(d => d.severity === "error").map(d => d.code).sort();
-    expect(errors).toEqual([independentCode, memberCode].sort());
+    expect(errors, JSON.stringify(compiled.diagnostics)).toEqual([independentCode, memberCode].sort());
   });
 
   it("does not finalize through an unrelated fatal even with an exact graph and a Style error", async () => {
@@ -637,7 +638,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
 
   it("rejects early on the same diagnostic code from an unrelated producer in an otherwise exact valid graph", async () => {
     const source = mainSource("A::P").replace("origin: A::P", "origin: A::P.x") +
-      "\nline Test = offset(sources: [Preview.end], distance: 1, side: @left, closed: false)";
+      "\nline Test = offset(sources: [Preview.], distance: 1, side: @left, closed: false)";
     const { compiled, graph, analysis, context } = await compileGraphRoot(source, 87);
     expect([graph.valid, analysis.valid, context.valid]).toEqual([true, true, true]);
     expect(compiled.document).toBeNull();
@@ -656,7 +657,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
     const { graph, analysis, context, rootNode } = await compileGraphRoot(source, revision);
     expect([graph.valid, analysis.valid, context.valid]).toEqual([true, true, true]);
     const unavailable = vi.spyOn(context, "definitionFor").mockReturnValue(undefined);
-    const compileAgain = () => compileDslDocument(source, {
+    const compileAgain = () => compileDslDocument(source, { stagedRootScalarReferenceRoles: true,
       preparsed: rootNode.artifact.parsed, sourceRevision: revision,
       assignedStatementIds: rootNode.artifact.statementIdByStatementIndex, moduleRuntimeContext: context
     });

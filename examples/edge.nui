@@ -15,6 +15,6 @@ line Vertical = segment(
   end: (corner_x, 40),
 )
 
-edge [Horizontal.end, Vertical.start] (
+edge [Horizontal#end, Vertical#start] (
   index: 0,
 )

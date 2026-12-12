@@ -482,3 +482,30 @@ describe("source lexical namespace index", () => {
     ]));
   });
 });
+
+it("#2320 keeps generated extract members out of authored lexical paths", () => {
+  const { parsed, stableIds } = parseWithStableIds([
+    "nui 1",
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 30, y: 0)",
+    "line L = segment(start: A, end: B)",
+    "extract E(source: L, parts: [whole: start..end])",
+    "group G {",
+    "  point P = coordinate(x: 4, y: 5)",
+    "}",
+    "point Use = coordinate(x: 1, y: 2)"
+  ].join("\n"));
+  expect(parsed.diagnostics).toEqual([]);
+  const index = buildSourceLexicalNamespaceIndex(parsed.statements, stableIds);
+  const use = parsed.statements.findIndex(statement => statement.name === "Use");
+  const resolve = (name: string) => resolveSourceLexicalPath(
+    index, use, parseDslReferenceToken(name), { authoredRolePath: true }
+  );
+  expect(resolve("E")).toMatchObject({ kind: "resolved", declaration: { kind: "extract", statementId: "stable-4" } });
+  expect(resolve("E::whole")).toMatchObject({
+    kind: "invalidTraversal", declaration: { kind: "extract", statementId: "stable-4" }, segment: "whole", segmentIndex: 1
+  });
+  expect(resolve("::G::P")).toMatchObject({
+    kind: "resolved", declaration: { kind: "geometry", statementId: "stable-7" }
+  });
+});

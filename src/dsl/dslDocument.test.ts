@@ -180,7 +180,7 @@ describe("dslDocument round-trip matrix", () => {
       "  point ConditionalPoint = coordinate(x: 0, y: 0)",
       "}"
     ].join("\n");
-    const initialResult = compileDslDocument(source);
+    const initialResult = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
     expect(initialResult.diagnostics).toEqual([]);
     expect(initialResult.document).not.toBeNull();
     const initial = initialResult.document!;
@@ -205,14 +205,14 @@ describe("dslDocument round-trip matrix", () => {
       return element;
     });
     const document = { ...initial, elements };
-    const serialized = serializeDocumentToDsl(document, 1);
-    const compiled = compileDslDocument(serialized);
+    const serialized = serializeDocumentToDsl(document, 1, { stagedAuthoredEndpoints: true });
+    const compiled = compileDslDocument(serialized, { stagedRootScalarReferenceRoles: true });
 
     expect(serialized).toContain("angle: 1 + 2");
     expect(serialized).toContain("distance: sqrt(9) + 1");
     expect(serialized).toContain("length: - (2 * 3)");
     expect(serialized).toContain("radius: 10 / 2");
-    expect(serialized).toContain("AB.length > 0  and");
+    expect(serialized).toContain("AB#length > 0  and");
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const compiledTail = compiled.document!.elements.find((element) => element.name === "Tail");
     const compiledCondition = compiled.document!.elements.find((element) => element.type === "conditionalGroup");
@@ -767,10 +767,11 @@ describe("Task 36 typed dependency graph wiring", () => {
       "for i in range(min: 0, max: 1, step: 1) carry route: path = Seed {",
       "  next route = Seed",
       "}",
-      "const CarryLength: number = route.length",
+      "const CarryLength: number = route#length",
       "const Seed: path = segment(start: (0, 0), end: (3, 4))",
       "path Use = from(source: route)"
     ].join("\n"), {
+      stagedRootScalarReferenceRoles: true,
       assignedElementIds: new Map([[1, "say493:loop"], [6, "say493:use"]]),
       assignedStatementIds: new Map([
         [1, "say493:loop"],
@@ -976,10 +977,10 @@ describe("Task 36 typed dependency graph wiring", () => {
     const compile = (condition: "true" | "false") => compileDslDocument(
       [
         "nui 1",
-        `const gate: boolean = if (${condition}) { A.length > 0 } else { true }`,
+        `const gate: boolean = if (${condition}) { A#length > 0 } else { true }`,
         "line A = segment(start: (0, 0), end: (10, 0), enabled: gate)"
       ].join("\n"),
-      { assignedStatementIds: new Map([[1, "test:gate"], [2, "test:a"]]) }
+      { stagedRootScalarReferenceRoles: true, assignedStatementIds: new Map([[1, "test:gate"], [2, "test:a"]]) }
     );
 
     const selected = compile("true");
@@ -1020,13 +1021,14 @@ describe("Task 36 typed dependency graph wiring", () => {
       "nui 1",
       "const flagA: boolean = false",
       "const flagB: boolean = true",
-      "const valueA: number = if (flagA) { LaterA.length } else { 0 }",
-      "const valueB: number = if (flagB) { LaterB.length } else { 0 }",
+      "const valueA: number = if (flagA) { LaterA#length } else { 0 }",
+      "const valueB: number = if (flagB) { LaterB#length } else { 0 }",
       "line ConsumerA = segment(start: (0, 0), end: (valueA, 1))",
       "line ConsumerB = segment(start: (0, 0), end: (valueB, 1))",
       "line LaterA = segment(start: (0, 0), end: (20, 0))",
       "line LaterB = segment(start: (0, 0), end: (10, 0))"
     ].join("\n"), {
+      stagedRootScalarReferenceRoles: true,
       assignedStatementIds: new Map([
         [1, "test:flag-a"],
         [2, "test:flag-b"],
@@ -1066,10 +1068,11 @@ describe("Task 36 typed dependency graph wiring", () => {
       "nui 1",
       "const flagX: boolean = false",
       "const flagY: boolean = true",
-      "point P = coordinate(x: if (flagX) { LaterX.length } else { 0 }, y: if (flagY) { LaterY.length } else { 0 })",
+      "point P = coordinate(x: if (flagX) { LaterX#length } else { 0 }, y: if (flagY) { LaterY#length } else { 0 })",
       "line LaterX = segment(start: (0, 0), end: (20, 0))",
       "line LaterY = segment(start: (0, 0), end: (10, 0))"
     ].join("\n"), {
+      stagedRootScalarReferenceRoles: true,
       assignedStatementIds: new Map([
         [1, "test:flag-x"],
         [2, "test:flag-y"],
@@ -1110,21 +1113,24 @@ describe("Task 36 typed dependency graph wiring", () => {
   });
 
   it("keeps conditionalGroup lazy geometry dependencies free of legacy duplicates", () => {
-    const compiled = compileDslDocument([
+    const source = [
       "nui 1",
       "const chooseLater: boolean = false",
-      "if (if (chooseLater) { Later.length > 0 } else { false }) {",
+      "if (if (chooseLater) { Later#length > 0 } else { false }) {",
       "  point Inside = coordinate(x: 1, y: 1)",
       "}",
       "line Later = segment(start: (0, 0), end: (10, 0))"
-    ].join("\n"), {
+    ].join("\n");
+    const options = {
+      stagedRootScalarReferenceRoles: true as const,
       assignedStatementIds: new Map([
         [1, "test:choose-later"],
         [2, "test:conditional-group"],
         [3, "test:inside"],
         [5, "test:later"]
       ])
-    });
+    };
+    const compiled = compileDslDocument(source, options);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const conditional = compiled.document?.elements.find((element) => element.type === "conditionalGroup");
     const later = compiled.document?.elements.find((element) => element.name === "Later");
@@ -1148,6 +1154,12 @@ describe("Task 36 typed dependency graph wiring", () => {
       edge.kind === "geometry" &&
       edge.requiredness === "required"
     )).toBe(false);
+
+    const invalidSource = source.replace("Later#length", "Missing#length");
+    const invalid = compileDslDocument(invalidSource, options);
+    const issue = invalid.diagnostics.find((diagnostic) => diagnostic.code === "geometry-property-invalid");
+    const from = invalidSource.indexOf("Missing#length");
+    expect(issue?.physicalSpan?.segments, JSON.stringify(invalid.diagnostics)).toEqual([{ from, to: from + "Missing".length }]);
   });
 
   it("classifies numeric coalescing fallback geometry as a lazy dependency", () => {
@@ -1155,9 +1167,10 @@ describe("Task 36 typed dependency graph wiring", () => {
       const compiled = compileDslDocument([
         "nui 1",
         `const maybe: number? = ${maybeValue}`,
-        "point P = coordinate(x: maybe ?? Later.length, y: 0)",
+        "point P = coordinate(x: maybe ?? Later#length, y: 0)",
         "line Later = segment(start: (0, 0), end: (10, 0))"
       ].join("\n"), {
+        stagedRootScalarReferenceRoles: true,
         assignedStatementIds: new Map([
           [1, `test:maybe-${maybeValue}`],
           [2, `test:p-${maybeValue}`],
@@ -1184,9 +1197,10 @@ describe("Task 36 typed dependency graph wiring", () => {
   it("lowers immutable point properties from numeric consumers into typed geometry-value dependencies", () => {
     const compiled = compileDslDocument([
       "nui 1",
-      "point Probe = coordinate(x: P.x, y: P.y)",
+      "point Probe = coordinate(x: P#x, y: P#y)",
       "const P: point = coordinate(x: 11, y: 23)"
     ].join("\n"), {
+      stagedRootScalarReferenceRoles: true,
       assignedStatementIds: new Map([
         [1, "say445:probe"],
         [2, "say445:point"]
@@ -1209,7 +1223,7 @@ describe("Task 36 typed dependency graph wiring", () => {
       });
       const expression = binding?.typedExpression;
       if (expression?.kind !== "geometryProperty" || !expression.geometryValueOccurrence || !probe) {
-        throw new Error(`expected compiler-resolved immutable P.${property} geometry property`);
+        throw new Error(`expected compiler-resolved immutable P#${property} geometry property`);
       }
       const occurrenceId = geometryValueOccurrenceKey(expression.geometryValueOccurrence);
       expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
@@ -1230,9 +1244,10 @@ describe("Task 36 typed dependency graph wiring", () => {
       "nui 1",
       "const flag: boolean = false",
       "point P = coordinate(x: if (flag) { later } else { 0 }, y: 0)",
-      "const later: number = P.x"
+      "const later: number = P#x"
     ].join("\n");
     const compiled = compileDslDocument(source, {
+      stagedRootScalarReferenceRoles: true,
       assignedStatementIds: new Map([
         [1, "test:flag"],
         [2, "test:p"],

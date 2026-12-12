@@ -21,16 +21,16 @@ const moveFixture = fixtureFromSource([
   "nui 1",
   "line Test = segment(start: (0, 0), end: (100, 0))",
   "move Test(from: (0, 0), to: (50, 0))",
-  "point EndProbe = coordinate(x: Test.endPoint.x, y: 20)"
-].join("\n"));
+  "point EndProbe = coordinate(x: Test#end#x, y: 20)"
+].join("\n"), true);
 
 const extendFixture = (targetX: number) => fixtureFromSource([
   "nui 1",
   "line Test = segment(start: (0, 0), end: (100, 0))",
   `point Mid = coordinate(x: ${targetX}, y: 0)`,
-  "extend Test.end(to: Mid)",
-  "point EndProbe = coordinate(x: Test.endPoint.x, y: 20)"
-].join("\n"));
+  "extend Test#end(to: Mid)",
+  "point EndProbe = coordinate(x: Test#end#x, y: 20)"
+].join("\n"), true);
 
 const namedStageFixture = fixtureFromSource([
   "nui 1",
@@ -38,8 +38,8 @@ const namedStageFixture = fixtureFromSource([
   "line BaseCopy = from(source: Test)",
   "move Test(from: (0, 0), to: (50, 0))",
   "line StageCopy = from(source: Test)",
-  "point EndProbe = coordinate(x: Test.endPoint.x, y: 20)"
-].join("\n"));
+  "point EndProbe = coordinate(x: Test#end#x, y: 20)"
+].join("\n"), true);
 
 const elementByName = (elements: { id: string; name: string }[], name: string) => {
   const element = elements.find((candidate) => candidate.name === name);
@@ -175,11 +175,12 @@ describe("Issue #1543 transformation forwarding through the VS Code evaluation H
         `const dx: number = ${shift}`,
         "line Test = segment(start: (0, 0), end: (100, 0))",
         "move Test(from: (0, 0), to: (dx, 0))",
-        "point EndProbe = coordinate(x: Test.endPoint.x, y: 20)"
+        "point EndProbe = coordinate(x: Test#end#x, y: 20)"
       ].join("\n");
-      const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+      const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 }, true);
       const compiled = compileDslDocument(source, {
         preparsed,
+        stagedRootScalarReferenceRoles: true,
         sourceRevision: 1,
         assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `issue-1543-numeric:${index}`]))
       });
@@ -247,8 +248,8 @@ describe("Issue #1543 transformation forwarding through the VS Code evaluation H
       "nui 1",
       "line Test = segment(start: (0, 0), end: (100, 0))",
       "point Mid = coordinate(x: 150, y: 10)",
-      "extend Test.end(to: Mid)"
-    ].join("\n"));
+      "extend Test#end(to: Mid)"
+    ].join("\n"), true);
     const compiled = fixture.compiled;
     if (!compiled) throw new Error("expected a compiled invalid-input fixture");
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);

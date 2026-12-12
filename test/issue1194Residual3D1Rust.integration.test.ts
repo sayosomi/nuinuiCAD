@@ -25,6 +25,10 @@ import { checkThirdCompiler as checkCompiler } from "./fixtures/issue1194-d1/res
 const reductions: Cell[] = [];
 import { normalizeParityPayload } from "./evaluationParitySupport";
 import { canonicalSourceFixture } from "./fixtures/issue1194-d1/canonicalSourceFixture";
+import authoredPriorSources from "./fixtures/issue1194-d1/residual-authored-sources.json";
+import authoredSources from "./fixtures/issue1194-d1/residual3-authored-sources.json";
+const migrated: Readonly<Record<string, { source: string; saved?: Record<string, string>; sha256: string } | undefined>> =
+  { ...authoredPriorSources, ...authoredSources };
 
 const mode = process.env.ISSUE1194_RESIDUAL3_MODE ?? "verify";
 const phase = process.env.ISSUE1194_RESIDUAL3_PHASE ?? mode;
@@ -106,9 +110,9 @@ afterAll(async () => {
   if (resourceError) throw resourceError;
 }, 10_000);
 
-const compile = async (c: Cell) => {
+const compile = async (c: Cell, authored?: true) => {
   counts.compiler++;
-  if (!c.saved) return { compiled: compileCanonicalText(blank, c.source).currentCompiled, graph: undefined, semantics: undefined };
+  if (!c.saved) return { compiled: compileCanonicalText(blank, c.source, { stagedRootScalarReferenceRoles: authored }).currentCompiled, graph: undefined, semantics: undefined };
   const rootId = documentIdFromHost("/issue1194/root.nui");
   const graph = await buildMultiDocumentImportGraph({
     root: { kind: "root-current", documentId: rootId, normalizedSource: c.source, sourceRevision: 1 },
@@ -119,13 +123,37 @@ const compile = async (c: Cell) => {
         kind: "dependency-saved", documentId: documentIdFromHost(path), normalizedSource: text, savedSourceFingerprint: savedSourceFingerprintFromHost(hash(text))
       } };
     } },
-    declarationContributors: [moduleDeclarationContributor]
+    declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: authored
   });
-  const semantics = analyzeMultiDocumentModuleSemantics(graph);
+  const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authored });
   const context = createModuleRuntimeContext(graph, semantics);
   const node = graph.nodes.get(rootId)!;
-  return { compiled: compileDslDocument(c.source, { preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex, moduleRuntimeContext: context }), graph, semantics };
+  return { compiled: compileDslDocument(c.source, { preparsed: node.artifact.parsed, sourceRevision: 1, stagedRootScalarReferenceRoles: authored, assignedStatementIds: node.artifact.statementIdByStatementIndex, moduleRuntimeContext: context }), graph, semantics };
 };
+
+it("requires the public Record delimiter and one explicit optional guard", () => {
+  const body = [
+    "nui 1", "record Box(n: number)", "module Make() {",
+    "  export const out: Box? = none", "}", "instance Use = Make()"
+  ];
+  const valid = [
+    ...body, "const X: number = Use.out?.n ?? 31",
+    "const Chosen: Box = match Use.out { none => Box(n: 7) some held => held }"
+  ].join("\n");
+  const roles = { stagedRootScalarReferenceRoles: true } as const;
+  expect(compileCanonicalText(blank, valid, roles).status).toBe("valid");
+  for (const wrong of [
+    valid.replace("Use.out?.n", "Use::out?.n"),
+    valid.replace("Use.out?.n", "Use.out?#n"),
+    valid.replace("Use.out?.n", "Use.out.n"),
+    valid.replace("match Use.out", "match Use::out"),
+    valid.replace("none => Box(n: 7)", "none => held")
+  ]) {
+    const result = compileCanonicalText(blank, wrong, roles);
+    expect(result.status, wrong).toBe("fatal");
+    expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+  }
+});
 
 for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RESIDUAL3_IDS || process.env.ISSUE1194_RESIDUAL3_IDS.split(",").includes(c.id))) it.skipIf(mode === "verify" && Boolean(c.deferred))(c.id, async () => {
   if (resourceError) throw resourceError;
@@ -138,9 +166,14 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RES
     ...(c.expectedCompilerError ? { expectedCompilerError: c.expectedCompilerError } : {}),
     savedDocumentPaths: Object.keys(c.saved ?? {}).sort() });
   let output: Awaited<ReturnType<typeof compile>>;
-  const fixture = canonicalSourceFixture(c, bundleHash);
+  const current = migrated[bundleHash(c)];
+  const fixture = current ? { ...c, source: current.source, saved: current.saved } : canonicalSourceFixture(c, bundleHash);
+  if (current) {
+    expect(Object.keys(fixture.saved ?? {}).sort()).toEqual(Object.keys(c.saved ?? {}).sort());
+    expect(bundleHash(fixture)).toBe(current.sha256);
+  }
   const canonicalSha256 = bundleHash(fixture);
-  try { output = await compile(fixture); }
+  try { output = await compile(fixture, current ? true : undefined); }
   catch (e) {
     if (e instanceof RangeError || /out of memory|stack overflow|allocation failed/i.test(String(e))) resourceError = e instanceof Error ? e : new Error(String(e));
     const row = { id: c.id, sha256, canonicalSha256, status: resourceError ? "BLOCKED" : "UNRESOLVED", boundary: "compiler-exception", exception: String(e), stack: e instanceof Error ? e.stack : undefined };

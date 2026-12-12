@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   emptyDocument,
-  parseDsl
+  parseDslSnapshot
 } from "@nuinuicad/nui-language";
 import {
   compileCanonicalText,
@@ -26,11 +26,11 @@ const extensionPackage = JSON.parse(
 ) as ExtensionPackage;
 
 const compileExample = (source: string) => {
-  const parsed = parseDsl(source);
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
   expect(parsed.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
   const result = compileCanonicalText(
-    regenerateCanonicalFromModel(emptyDocument(), 1),
+    regenerateCanonicalFromModel(emptyDocument(), 1, true),
     source
   );
   expect(result.status).not.toBe("fatal");
@@ -107,7 +107,7 @@ describe("retired bundled nui snippets", () => {
   });
 
   it("evaluates the average expression for an incomplete dy value", () => {
-    const expression = "(C.y + D.y) / 2";
+    const expression = "(C#y + D#y) / 2";
     const compiled = compileExample([
       "nui 1",
       "point C = coordinate(x: 100, y: 200)",
@@ -116,7 +116,7 @@ describe("retired bundled nui snippets", () => {
       "point G = offset(",
       "  from: F,",
       "  dx: 0,",
-      `  dy: ${expression} + 5 - F.y`,
+      `  dy: ${expression} + 5 - F#y`,
       ")"
     ].join("\n"));
 

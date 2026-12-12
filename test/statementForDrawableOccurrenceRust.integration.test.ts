@@ -157,7 +157,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
         "}",
         "const outside: number = item",
         "point Probe = coordinate(x: last, y: outside)"
-      ].join("\n"));
+      ].join("\n"), true);
       expectCompiledWithoutErrors(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const doc = fixture.compiled!.doc;
@@ -199,7 +199,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
         ...(alias ? [`  const value: ${entry.carry} = item`] : []),
         `  next last = ${alias ? "value" : "item"}`,
         "}"
-      ].join("\n"));
+      ].join("\n"), true);
       expectCompiledWithoutErrors(fixture);
       const catalog = fixture.compiled!.doc.bindingAnalysis!.catalog;
       const packet = buildRustEvaluationInput(fixture.elements, optionsFor(fixture)).bindingVersions!;
@@ -227,7 +227,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "}",
       "text LastLabel = label(text: last, anchor: none, size: 3)",
       "text OuterLabel = label(text: item, anchor: none, size: 3)"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const { referencePayload, rustPayload, reference, rust } = await evaluateBoth(fixture);
@@ -251,7 +251,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "  point P = coordinate(x: i, y: 2)",
       "}",
       "line Use = segment(start: P[1], end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
 
     const pointTemplate = elementNamed(fixture, "P");
@@ -303,7 +303,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "}",
       "line First = segment(start: P[0], end: (-1, 4))",
       "line Second = segment(start: P[0 + 1], end: (-1, 4))"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
 
     const pointTemplate = elementNamed(fixture, "P");
@@ -336,7 +336,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "}",
       "line First = segment(start: P[0], end: (0, 0))",
       "line Last = segment(start: P[3], end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
 
     const pointTemplate = elementNamed(fixture, "P");
@@ -374,9 +374,9 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "for i in range(min: 0, max: 1, step: 1) {",
       "  line H = segment(start: (0, i * 10), end: (10, i * 10))",
       "}",
-      "line Use = segment(start: H[1].end, end: (0, 0))",
-      "point Measure = coordinate(x: H[1].length, y: 0)"
-    ].join("\n"));
+      "line Use = segment(start: H[1]#end, end: (0, 0))",
+      "point Measure = coordinate(x: H[1]#length, y: 0)"
+    ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
 
     const lineTemplate = elementNamed(fixture, "H");
@@ -419,7 +419,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "line NonFinite = segment(start: P[1 / 0], end: (0, 0))",
       "line OutOfRange = segment(start: P[2], end: (0, 0))",
       "line Bare = segment(start: P, end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const { reference, rust } = await evaluateBoth(fixture);
 
     for (const result of [reference, rust]) {
@@ -431,7 +431,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       expect(result.errors.some((error) => error.elementName !== "Bare" && error.missingDependencyId.startsWith("P["))).toBe(false);
     }
 
-    const invalidType = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const invalidType = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "for i in range(min: 0, max: 0, step: 1) {",
       "  point P = coordinate(x: i, y: 2)",
@@ -450,7 +450,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "for i in range(min: 0, max: 0, step: 1) {",
       "  point P = coordinate(x: i, y: 2)",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(early);
     const earlyResults = await evaluateBoth(early);
     for (const result of [earlyResults.reference, earlyResults.rust]) {
@@ -462,7 +462,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "nui 1",
       "point P = coordinate(x: 4, y: 6)",
       "line Use = segment(start: P, end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(singular);
     expect(geometryTargetsFor(singular, "Use").some((target) => target.kind === "forGroupOccurrence")).toBe(false);
     const singularResults = await evaluateBoth(singular);
@@ -475,7 +475,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4)]",
       "line Use = segment(start: points[1], end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(immutableMap);
     const mapResults = await evaluateBoth(immutableMap);
     for (const result of [mapResults.reference, mapResults.rust]) {
@@ -493,8 +493,8 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "for p in mapped carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const resultX: number = last.x"
-    ].join("\n"));
+      "const resultX: number = last#x"
+    ].join("\n"), true);
     expectCompiledWithoutErrors(carriedMap);
     const carryResults = await evaluateBoth(carriedMap);
     const expectedMapEntries = carriedMap.compiled?.doc.geometryValueProgram?.filter((entry) =>
@@ -523,15 +523,15 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "const initial: point[] = [(1, 2)]",
       "for i in range(min: 0, max: 1, step: 1) carry a: point[] = initial {",
       "  for j in range(min: 0, max: 0, step: 1) carry b: point[] = a {",
-      "    const mapped: point[] = for item in b { coordinate(x: item.x + 1, y: item.y) }",
+      "    const mapped: point[] = for item in b { coordinate(x: item#x + 1, y: item#y) }",
       "    next b = mapped",
       "  }",
       "  line Observe = segment(start: b[0], end: (0, 0))",
       "  next a = b",
       "}",
       "line EscapedCarry = segment(start: a[0], end: (0, 0))",
-      "line Use = segment(start: Observe[1].start, end: (0, 0))"
-    ].join("\n"));
+      "line Use = segment(start: Observe[1]#start, end: (0, 0))"
+    ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     expect(geometryTargetsFor(fixture, "Observe")).toEqual(
@@ -584,13 +584,13 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "const initial: point[] = [(1, 2)]",
       "for i in range(min: 0, max: 2, step: 1) carry a: point[] = initial {",
       "  for j in range(min: 0, max: 0, step: 1) carry b: point[] = a {",
-      "    const mapped: point[] = for item in b { coordinate(x: item.x + 2, y: item.y + 1) }",
+      "    const mapped: point[] = for item in b { coordinate(x: item#x + 2, y: item#y + 1) }",
       "    next b = mapped",
       "  }",
       "  line Observe = segment(start: b[0], end: (0, 0))",
       "  next a = b",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
     const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
 
@@ -613,13 +613,13 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "const initial: point[] = [(1, 2), (3, 4)]",
       "for i in range(min: 0, max: 1, step: 1) carry a: point[] = initial {",
       "  for j in range(min: 0, max: 0, step: 1) carry b: point[] = a {",
-      "    const mapped: point[] = for item in b { coordinate(x: item.x + 1, y: item.y) }",
+      "    const mapped: point[] = for item in b { coordinate(x: item#x + 1, y: item#y) }",
       "    next b = mapped",
       "  }",
       "  line Observe = segment(start: b[0], end: b[1])",
       "  next a = b",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(twoMembers);
     const twoMemberResults = await evaluateBoth(twoMembers);
     for (const result of [twoMemberResults.reference, twoMemberResults.rust]) {
@@ -643,13 +643,13 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
       "const initial: point[] = [(1, 2)]",
       "for i in range(min: 0, max: 0, step: 1) carry a: point[] = initial {",
       "  for j in range(min: 0, max: 0, step: 1) carry b: point[] = a {",
-      "    const mapped: point[] = for item in b { coordinate(x: item.x + 1, y: item.y) }",
+      "    const mapped: point[] = for item in b { coordinate(x: item#x + 1, y: item#y) }",
       "    next b = mapped",
       "  }",
       "  line Observe = segment(start: b[0], end: (0, 0))",
       "  next a = b",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(oneIteration);
     const oneIterationResults = await evaluateBoth(oneIteration);
     for (const result of [oneIterationResults.reference, oneIterationResults.rust]) {
@@ -662,9 +662,9 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     const rootMap = fixtureFromSource([
       "nui 1",
       "const points: point[] = [(1, 2), (4, 5)]",
-      "const mapped: point[] = for item in points { coordinate(x: item.x + 1, y: item.y) }",
+      "const mapped: point[] = for item in points { coordinate(x: item#x + 1, y: item#y) }",
       "line Use = segment(start: mapped[1], end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     expectCompiledWithoutErrors(rootMap);
     const rootResults = await evaluateBoth(rootMap);
     for (const result of [rootResults.reference, rootResults.rust]) {

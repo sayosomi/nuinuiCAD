@@ -523,7 +523,8 @@ const rebuildRenameNode = (
 ): MultiDocumentGraphNode | null => {
   const candidateArtifact = analyzeMultiDocumentSource(candidateSource, {
     declarationContributors: [moduleDeclarationContributor],
-    statementIdByStatementIndex: currentIds
+    statementIdByStatementIndex: currentIds,
+    stagedAuthoredEndpoint: currentNode.artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.stagedAuthoredEndpoint
   });
   if (
     !candidateArtifact.syntaxValid ||
@@ -670,7 +671,8 @@ const graphAwareCandidateCompile = (input: {
   if (!compiledGraph || compiledGraph.rootDocumentId !== input.identity.documentId) return null;
   const candidate = candidateGraphForRename({ ...input, graph: compiledGraph });
   if (!candidate) return null;
-  const candidateAnalysis = analyzeMultiDocumentModuleSemantics(candidate.graph);
+  const stagedRootScalarReferenceRoles = candidate.rootNode.artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.stagedAuthoredEndpoint;
+  const candidateAnalysis = analyzeMultiDocumentModuleSemantics(candidate.graph, { stagedRootScalarReferenceRoles });
   if (!candidateAnalysis.valid || !candidateAnalysis.analysesByDocument.has(input.identity.documentId)) return null;
   const candidateContext = createModuleRuntimeContext(candidate.graph, candidateAnalysis);
   if (!candidateContext.valid) return null;
@@ -678,7 +680,8 @@ const graphAwareCandidateCompile = (input: {
     preparsed: candidate.rootNode.artifact.parsed,
     sourceRevision: candidate.graph.rootSource.sourceRevision,
     assignedStatementIds: candidate.rootNode.artifact.statementIdByStatementIndex,
-    moduleRuntimeContext: candidateContext
+    moduleRuntimeContext: candidateContext,
+    stagedRootScalarReferenceRoles
   });
   return candidateCompiled;
 };
@@ -771,15 +774,18 @@ const geometryMemberRootIsExact = (graph: MultiDocumentImportGraph, compiled: Co
 };
 
 const compileGeometryMemberCandidate = (graph: MultiDocumentImportGraph): CompiledDslDocument | null => {
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
-  const context = analysis.valid ? createModuleRuntimeContext(graph, analysis) : null;
   const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
-  if (!context?.valid || !artifact) return null;
+  if (!artifact) return null;
+  const stagedRootScalarReferenceRoles = artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.stagedAuthoredEndpoint;
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
+  const context = analysis.valid ? createModuleRuntimeContext(graph, analysis) : null;
+  if (!context?.valid) return null;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
     preparsed: artifact.parsed,
     sourceRevision: graph.rootSource.sourceRevision,
     assignedStatementIds: artifact.statementIdByStatementIndex,
-    moduleRuntimeContext: context
+    moduleRuntimeContext: context,
+    stagedRootScalarReferenceRoles
   });
   return geometryMemberRootIsExact(graph, compiled) ? compiled : null;
 };

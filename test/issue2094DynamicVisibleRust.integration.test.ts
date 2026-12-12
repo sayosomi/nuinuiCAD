@@ -37,8 +37,8 @@ it.each([
     "const TestVisible: boolean = true",
     "const TestHidden: boolean = false",
     `line TestMark in guide = segment(start: (0, -40), end: (20, -40), visible: ${value})`,
-    "line Use = segment(start: TestMark.start, end: (5, 5))",
-  ].join("\n"));
+    "line Use = segment(start: TestMark#start, end: (5, 5))",
+  ].join("\n"), true);
   const compiled = fixture.compiled!;
   expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
   expect(isRustEligibleFixture(fixture)).toBe(true);

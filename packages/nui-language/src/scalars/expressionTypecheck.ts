@@ -14,6 +14,10 @@
 // optional, never the property choice-subset rule used by property binding.
 
 import {
+  matchesAuthoredIndexedGeometryProperty,
+  projectAuthoredCollectionIndex,
+  projectAuthoredIndexedGeometryProperty,
+  projectAuthoredGuardedScalarAccess,
   type ScalarCallArgumentNode,
   type ScalarBinaryExpressionNode,
   type ScalarExpressionAst
@@ -41,7 +45,7 @@ import type {
   TypedScalarExpression
 } from "./typedExpressionAst";
 import { isChoiceOptionMember, isScalarExpressionTypeAssignable } from "./scalarAssignability";
-import { dslCoalesceResultType, dslRequiredValueTypeOf, dslValueTypeName, isDslOptionalValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
+import { dslCoalesceResultType, dslRequiredValueTypeOf, dslValueTypeName, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { isChoiceScalarType, type ChoiceScalarType, type ScalarExpressionType, type ScalarType } from "./types";
 import { isModuleGeometryInterfaceAssignable } from "../dsl/moduleGeometryInterfaces";
 import { optionalMatchBinderId } from "./optionalMatchBinder";
@@ -554,6 +558,62 @@ const checkNode = (
       return { kind: "reference", span: node.span, nameSpan: node.nameSpan, name: node.name, bindingId: binding.id, type };
     }
 
+    case "referenceAccess": {
+      const resolved = state.geometryPropertyReferences?.get(node.span.start);
+      const leading = node.postfix[0];
+      const collectionIndex = projectAuthoredCollectionIndex(node);
+      if (collectionIndex) return checkNode(collectionIndex, expectedType, state);
+      const guarded = projectAuthoredGuardedScalarAccess(node);
+      if (guarded) {
+        const optional = state.optionalMemberReferences?.get(node.span.start);
+        const receiver = optional?.receiverType;
+        const value = isDslOptionalValueType(receiver) ? dslRequiredValueTypeOf(receiver) : null;
+        const target = optional?.target;
+        const admitted = guarded.role === "geometry"
+          ? isDslGeometryValueType(value) && target?.kind === "geometryProperty" &&
+            (!guarded.endpoint || ("pointKey" in target.reference &&
+              target.reference.pointKey === guarded.endpoint.name && target.reference.property === guarded.endpoint.axis) ||
+              ("elementId" in target.reference && target.reference.property === `${guarded.endpoint.name}Point.${guarded.endpoint.axis}`)) &&
+            (!guarded.recordGeometry || ("property" in target.reference && target.reference.property === guarded.recordGeometry.property))
+          : (isDslRecordValueType(value) && target?.kind === "recordField") ||
+            (isDslArrayValueType(value) && target?.kind === "collectionLength" && guarded.access.member === "length");
+        if (admitted || optional?.pendingRuntimeTarget === true ||
+            (guarded.role === "geometry" && isDslGeometryValueType(value) && optional?.provenAbsent === true)) {
+          return checkNode(guarded.access, expectedType, state);
+        }
+      }
+      const indexed = projectAuthoredIndexedGeometryProperty(node);
+      if (indexed) {
+        if ((resolved?.kind === "geometryCollectionIndex" || resolved?.kind === "forGroupOccurrence") &&
+            matchesAuthoredIndexedGeometryProperty(indexed, resolved)) {
+          return checkNode(indexed, expectedType, state);
+        }
+        if (indexed.occurrenceIndex) checkNode(indexed.occurrenceIndex, NUMBER_TYPE, state);
+      }
+      const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+      if (resolved?.kind === "collection" && node.receiver.kind === "reference" &&
+          !node.receiver.localArgumentDotSpan && member?.name === "length" && node.postfix.length === 1) {
+        return checkNode({
+          kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
+          elementNameSpan: node.receiver.nameSpan, property: "length", propertySpan: member.nameRange
+        }, expectedType, state);
+      }
+      const first = node.postfix[member ? 1 : 0];
+      if (resolved && ("elementId" in resolved || resolved.kind === "geometryValue" || resolved.kind === "pendingAuthoredModuleProperty" ||
+          resolved.kind === "geometryCarry" || (!member && (resolved.kind === "geometryValueForBinder" ||
+          resolved.kind === "forGroupOccurrence" && resolved.index === null))) &&
+          node.receiver.kind === "reference" && first?.kind === "geometry" && !first.optional) {
+        return checkNode({
+          kind: "geometryProperty", span: node.span,
+          elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,
+          elementNameSpan: member ? { start: node.receiver.nameSpan.start, end: member.nameRange.end } : node.receiver.nameSpan,
+          property: resolved.property, propertySpan: { start: first.nameRange.start, end: node.span.end }
+        }, expectedType, state);
+      }
+      addDiagnostic(state, { code: "scalar-type-mismatch", span: node.span, message: "参照のアクセス形式を解決できません。" });
+      return { kind: "noneLiteral", span: node.span, type: null };
+    }
+
     case "collectionIndex": {
       const resolution = nextReferenceResolution(state, node.name, node.span.start);
       const index = checkNode(node.index, NUMBER_TYPE, state);
@@ -661,6 +721,9 @@ const checkNode = (
         });
       }
       const type = receiverIsOptional ? optionalResultType(resolved?.memberType ?? null) : null;
+      if (resolved?.provenAbsent && type && isDslOptionalValueType(type)) {
+        return { kind: "noneLiteral", span: node.span, type };
+      }
       return {
         kind: "optionalMember",
         span: node.span,

@@ -55,7 +55,7 @@ beforeAll(() => {
     writeFileSync(join(evidence, `frozen-${mode}.json`), json([...cells, ...reductions].map(c => ({ ...c, sha256: bundleHash(c) }))));
   }
   counts.setupCompiler++;
-  blank = regenerateCanonicalFromModel(emptyDocument(), 1);
+  blank = regenerateCanonicalFromModel(emptyDocument(), 1, true);
   if (mode === "prevalidate") return;
   execFileSync("cargo", ["build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"], { timeout: 120_000, stdio: "inherit" });
   rust = new RustEvaluationProcess(resolveRustEvaluationBinaryPath(process.cwd()), {
@@ -95,6 +95,7 @@ const compile = async (c: Cell) => {
   if (!c.saved) return { compiled: compileCanonicalText(blank, c.source).currentCompiled, graph: undefined };
   const rootId = documentIdFromHost("/issue1194/root.nui");
   const graph = await buildMultiDocumentImportGraph({
+    stagedAuthoredEndpoint: true,
     root: { kind: "root-current", documentId: rootId, normalizedSource: c.source, sourceRevision: 1 },
     loader: { async loadSavedDependency(importer, relative) {
       const path = posix.normalize(posix.join(posix.dirname(importer), relative));
@@ -105,10 +106,10 @@ const compile = async (c: Cell) => {
     } },
     declarationContributors: [moduleDeclarationContributor]
   });
-  const semantics = analyzeMultiDocumentModuleSemantics(graph);
+  const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
   const context = createModuleRuntimeContext(graph, semantics);
   const node = graph.nodes.get(rootId)!;
-  return { compiled: compileDslDocument(c.source, { preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex, moduleRuntimeContext: context }), graph };
+  return { compiled: compileDslDocument(c.source, { stagedRootScalarReferenceRoles: true, preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex, moduleRuntimeContext: context }), graph };
 };
 
 for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_IDS || process.env.ISSUE1194_IDS.split(",").includes(c.id))) it(c.id, async () => {

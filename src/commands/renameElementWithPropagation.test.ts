@@ -31,7 +31,7 @@ describe("renameElementWithPropagation", () => {
 
   afterEach(() => unregister());
 
-  it("patches only target and direct, derived, and expression reference statements", () => {
+  it("patches only target and direct, derived, and expression reference statements in authored Source", () => {
     // Written in v2's canonical vertical-call shape (one arg per physical
     // line) on purpose: renameElementWithPropagation's dev assertion requires
     // an in-place line patch, so a source statement that isn't already
@@ -54,24 +54,28 @@ describe("renameElementWithPropagation", () => {
       ") // target comment",
       "",
       "point Derived = offset(",
-      "  from: L.start,",
+      "  from: L#start,",
       "  dx: 1,",
       "  dy: 0,",
       ") // derived comment",
       "point LengthUser = offset(",
       "  from: A,",
-      "  dx: L.length,",
+      "  dx: L#length,",
       "  dy: 0,",
       ") // expression comment",
       "// leave this alone"
     ].join("\n");
+    useCadDocumentStore.setState({ stagedRootScalarReferenceRoles: true });
     seed(source);
     const before = useCadDocumentStore.getState().sourceText;
 
-    expect(renameElementWithPropagation(elementId("L"), "Seam")).toBe(true);
+    const renamed = renameElementWithPropagation(elementId("L"), "Seam");
+    expect(renamed, useCadUiStore.getState().commandErrorMessage ?? JSON.stringify(useCadDocumentStore.getState().diagnostics)).toBe(true);
 
     const after = useCadDocumentStore.getState().sourceText;
     expect(changedLines(before, after)).toEqual([11, 17, 23]);
+    expect(after).toContain("from: Seam#start,");
+    expect(after).toContain("dx: Seam#length,");
     expect(after).toContain("// keep this comment\n");
     expect(after).toContain("\n\npoint Derived");
     expect(after).toContain("// leave this alone");
@@ -79,6 +83,26 @@ describe("renameElementWithPropagation", () => {
       revision: useCadDocumentStore.getState().sourceRevision,
       kind: "model-patch"
     });
+  });
+
+  it("leaves authored property Source and history unchanged for a same name or rejected name", () => {
+    useCadDocumentStore.setState({ stagedRootScalarReferenceRoles: true });
+    seed([
+      "nui 1",
+      "line L = segment(start: (0, 0), end: (3, 0))",
+      "line Other = segment(start: (0, 0), end: (7, 0))",
+      "point P = coordinate(x: L#length, y: 0)"
+    ].join("\n"));
+    const id = elementId("L");
+    const before = useCadDocumentStore.getState();
+    for (const [name, expected] of [["L", true], ["Other", false], ["G::L", false]] as const) {
+      expect(renameElementWithPropagation(id, name)).toBe(expected);
+      const after = useCadDocumentStore.getState();
+      expect(after.sourceText).toBe(before.sourceText);
+      expect(after.sourceUpdate).toBe(before.sourceUpdate);
+      expect(after.sourceRevision).toBe(before.sourceRevision);
+      expect(after.past).toBe(before.past);
+    }
   });
 
   it("patches a layout block with a group rename while preserving unrelated lines", () => {

@@ -5,10 +5,10 @@ import { propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
 import { evaluateScalarProgram } from "./declarationEvaluator";
 import { buildRecordImport } from "../../test/issue1439Support";
 
-const compileCanonical = (source: string) => {
-  const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+const compileCanonical = (source: string, authored?: true) => {
+  const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, authored);
   const result = compileCanonicalText(baseline, source);
-  expect(result.status).not.toBe("fatal");
+  expect(result.status, JSON.stringify(result.diagnostics)).not.toBe("fatal");
   expect(result.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   return result.doc;
 };
@@ -150,7 +150,7 @@ describe("SAY-128 record scalar integration", () => {
     });
   });
 
-  it("uses record scalar fields in property, condition, text, construction, layout, and output contexts", () => {
+  it.each([undefined, true] as const)("uses record scalar fields in property, condition, text, construction, layout, and output contexts (authored: %s)", (authored) => {
     const compiled = compileCanonical([
       "nui 1",
       "record Config(amount: number, label: string, enabled: boolean)",
@@ -166,7 +166,7 @@ describe("SAY-128 record scalar integration", () => {
       "}",
       "print Paper(layout: L, layers: [default], paper: a4, overlap: alias.amount)",
       "svg Vector(layout: L, layers: [default], margin: alias.amount)"
-    ].join("\n"));
+    ].join("\n"), authored);
 
     const catalog = compiled.bindingAnalysis!.catalog;
     const byName = new Map(catalog.bindings.map((binding) => [binding.name, binding] as const));
@@ -211,7 +211,12 @@ describe("SAY-128 record scalar integration", () => {
       [printIndex, "overlap"],
       [svgIndex, "margin"]
     ] as const) {
-      expect(compiled.numericBindings?.get(propertyBindingOccurrenceKey(statementIndex, key))?.typedExpression).toMatchObject({
+      const direct = compiled.numericBindings?.get(propertyBindingOccurrenceKey(statementIndex, key));
+      const elementId = compiled.statementMap.elementIdByStatementIndex.get(statementIndex);
+      const materialized = elementId
+        ? compiled.materializedNumericBindings?.find(entry => entry.elementId === elementId && entry.binding.parameterKey === key)?.binding
+        : undefined;
+      expect((direct ?? materialized)?.typedExpression, key).toMatchObject({
         kind: "reference",
         name: "alias.amount",
         bindingId: amount.id,
@@ -219,6 +224,44 @@ describe("SAY-128 record scalar integration", () => {
       });
     }
   });
+
+  it("does not capture an outer Record through a shadowing output scalar binder", () => {
+    const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, true);
+    const result = compileCanonicalText(baseline, [
+      "nui 1",
+      "record Config(amount: number)",
+      "const config: Config = Config(amount: 12)",
+      "const n: number? = 2",
+      "layout L {",
+      "}",
+      "svg Vector(layout: L, layers: [default], margin: match n { none => 0 some config => config.amount })"
+    ].join("\n"));
+
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.line === 7)).toBe(true);
+  });
+
+  it.each(["Edge.length", "config#amount", "config.missing"])(
+    "refuses %s as an authored output field",
+    (expression) => {
+      const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, true);
+      const result = compileCanonicalText(baseline, [
+        "nui 1",
+        "record Config(amount: number)",
+        "const config: Config = Config(amount: 12)",
+        "line Edge = segment(start: (0, 0), end: (3, 4))",
+        "layout L {",
+        "}",
+        `svg Vector(layout: L, layers: [default], margin: ${expression})`
+      ].join("\n"));
+
+      expect(result.status).toBe("fatal");
+      expect(result.diagnostics).toContainEqual(expect.objectContaining({
+        severity: "error",
+        code: "numeric-binding-unresolved"
+      }));
+    }
+  );
 
   it.each([
     ["unknown field", "config.missing"],

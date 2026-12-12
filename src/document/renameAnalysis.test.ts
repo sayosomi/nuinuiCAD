@@ -11,7 +11,7 @@ import {
   validateElementRenameRequest,
   validateRenameReferenceStability
 } from "@nuinuicad/nui-language/document";
-import { collectRenameReferenceCatalog } from "@nuinuicad/nui-language/document";
+import { collectRenameReferenceCatalog, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 
 const complete = (source: string) => {
   const compiled = compileDslDocument(source);
@@ -122,40 +122,31 @@ const runPerformanceGates = (globalThis as {
 const itPerformanceGates = runPerformanceGates ? it : it.skip;
 
 describe("renameAnalysis", () => {
-  it("classifies direct, derived, and expression references to the target", () => {
-    const source = dslTextForElements([
-      { id: "a", name: "A", type: "freePoint", activity: "visible", x: 0, y: 0 },
-      { id: "b", name: "B", type: "freePoint", activity: "visible", x: 10, y: 0 },
-      { id: "l", name: "L", type: "line", activity: "visible", startPoint: { mode: "reference", pointId: "a" }, endPoint: { mode: "reference", pointId: "b" } },
-      {
-        id: "derived",
-        name: "Derived",
-        type: "offsetPoint",
-        activity: "visible",
-        fromPoint: { mode: "derived", elementId: "l", pointKey: "start" },
-        dx: 1,
-        dy: 0
-      },
-      {
-        id: "length",
-        name: "Length",
-        type: "offsetPoint",
-        activity: "visible",
-        fromPoint: { mode: "reference", pointId: "a" },
-        dx: { kind: "expression", expression: "L.length" },
-        dy: 0
-      },
-    ]);
-    const compiled = complete(source);
-    const target = compiled.document.elements.find((element) => element.name === "L")!;
-    const analysis = analyzeRename({ sourceText: source, compiled, targetElementId: target.id, newName: "Line_2" });
+  it("classifies and renames exact authored derived and expression references", () => {
+    const source = [
+      "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+      "line L = segment(start: A, end: B)",
+      "point Derived = offset(from: L#start, dx: 1, dy: 0)",
+      "point Length = offset(from: A, dx: L#length, dy: 0)"
+    ].join("\n");
+    const { doc: compiled, diagnostics } = compileFreshCanonicalText(source, true);
+    expect(diagnostics).toEqual([]);
+    const target = compiled.document.elements.find(element => element.name === "L")!;
+    const catalog = collectRenameReferenceCatalog(compiled);
+    expect(catalog.complete).toBe(true);
+    if (!catalog.complete) throw new Error(catalog.message);
+    expect(catalog.slots.filter(slot => slot.state.status === "resolved" && slot.state.elementId === target.id)
+      .map(slot => slot.form).sort()).toEqual(["derived", "expression"]);
 
-    expect(analysis).toMatchObject({ verdict: "ok" });
-    if (analysis.verdict !== "ok") return;
-    expect(analysis.occurrences.map((occurrence) => occurrence.form)).toEqual(expect.arrayContaining([
-      "derived",
-      "expression"
-    ]));
+    const from = source.indexOf("line L") + "line ".length;
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const result = planDslRenameEditsResult({
+      source: { normalizedSource: source, sourceRevision }, semantic: { compiled, sourceRevision }
+    }, from, "Line_2");
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") throw new Error(result.rejection.reason);
+    expect(result.plan.edits).toEqual([from, source.indexOf("L#start"), source.indexOf("L#length")]
+      .map(offset => ({ from: offset, to: offset + 1, expectedText: "L", newText: "Line_2" })));
   });
 
   it("trims a bare Japanese identifier before renaming", () => {

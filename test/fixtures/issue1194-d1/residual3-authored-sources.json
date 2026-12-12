@@ -1,0 +1,66 @@
+{
+  "14a41553cdb5246f42dd1a2bffe8748ba7588e8df5f8d11eb7f42d4f6541730a": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Make(n: number) {\n const B: Box? = Box(n: n)\n export const Chosen: Box = match B { none => Box(n: 1 / 0) some held => Box(n: held.n + 2) }\n}\ninstance One = Make(n: 19)\ninstance Two = Make(n: 43)\nconst X: number = One.Chosen.n\nconst Y: number = Two.Chosen.n",
+    "sha256": "426cab728511eee55d4ca77636c4f9a3b0c876055806f22f6e2dd1c900c907a9"
+  },
+  "e4761cab2cff07e8171ad17a53498ecd598c810ad38a56012d5120285c3ea4de": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Read(b: Box?) {\n export const out: Box = match b { none => Box(n: 31) some held => held }\n}\nconst Input: Box = Box(n: 19)\ninstance Omitted = Read()\ninstance Absent = Read(b: none)\ninstance Present = Read(b: Input)\nconst X: number = Omitted.out.n\nconst Y: number = Absent.out.n\nconst Z: number = Present.out.n",
+    "sha256": "27891ca06d7748b508f7299bc3713d707937b008a4622e7b5f12c01d1a8c7a6d"
+  },
+  "ca728d19cbd684ca9c86d271e5163b4bf016c414334e71cce788563ca9a4de12": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Read(b: Box?) {\n const Alias: Box? = b\n export const out: Box = match Alias { none => Box(n: 31) some held => held }\n}\ninstance Omitted = Read()\ninstance Present = Read(b: Box(n: 43))\nconst X: number = Omitted.out.n\nconst Y: number = Present.out.n",
+    "sha256": "e11fbb806201d9e3b2af9cdadd1ad9dabcb33644fbb52b5030c5293089a0e96b"
+  },
+  "86062b1f5e2c13c713ab597d753d439f07954abc42d7b5f91c135135c4aa0cc5": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Relay(b: Box?) {\n export const out: Box? = b\n}\nmodule Outer(b: Box?) {\n instance Inner = Relay(b: b)\n export const out: Box? = Inner.out\n}\ninstance Absent = Outer()\ninstance Present = Outer(b: Box(n: 43))\nconst X: number = Absent.out?.n ?? 31\nconst Y: number = Present.out?.n ?? 31",
+    "sha256": "5019a5b06673c99616b5b8af59455eb48d27913ae9c7a5ae53bb08188c3e3a7d"
+  },
+  "4406030ca8e77b3e581b3514f3772c22d7a42c31e7be4033df2bf0180d8cda7b": {
+    "source": "nui 1\nrecord Shape(p: path, ps: path[])\nconst P: path = polyline(points: [(0, 0), (3, 4), (3, 16)], closed: false)\nconst Q: path = segment(start: (1, 2), end: (6, 14))\nconst B: Shape = Shape(p: P, ps: [P, Q])\nmodule Relay(b: Shape) {\n const Local: Shape = b\n export const out: Shape = Local\n}\ninstance Use = Relay(b: B)\nconst Result: path = Use.out.ps[1]\nconst L: number = Result#length\nconst X: number = Result#end#x\nconst Y: number = Result#end#y\nconst N: number = Use.out.ps.length",
+    "sha256": "62dfc75dddeb54a4e3e8539b21d4ec845a73d4747e8a5b9777b30f9d756f2f7a"
+  },
+  "b5e047e718f155e660b66beebeb7ec16ebd051145272f90132f12b933f5553b1": {
+    "source": "nui 1\nrecord Shape(p: path)\nmodule Make(x: number) {\n const P: path = segment(start: (0, 0), end: (x, 0))\n const B: Shape = Shape(p: P)\n const Values: Shape[] = [B]\n export const out: Shape = Values[0]\n}\ninstance One = Make(x: 11)\ninstance Two = Make(x: 29)\nconst P: path = One.out.p\nconst Q: path = Two.out.p\nconst L: number = P#length\nconst M: number = Q#length\nconst X: number = P#end#x\nconst Y: number = Q#end#x",
+    "sha256": "b08acedca1808c296393feb1895eea499af371041a9e6c4a48a38c02993ec337"
+  },
+  "3d1fdf38dd82095167a4864cb85af6015153ff4098d9ec66e09ad44c82609a05": {
+    "source": "nui 1\nrecord Shape(p: path)\nline Edge = segment(start: (1, 2), end: (4, 6))\nmove Edge(from: (0, 0), to: (10, 20))\nconst Edge_shifted: line = Edge\nconst Stage: path = Edge_shifted\nconst B: Shape? = Shape(p: Stage)\nconst Chosen: Shape = match B { none => Shape(p: segment(start: (0, 0), end: (1 / 0, 0))) some held => held }\nconst Result: path = Chosen.p\nconst L: number = Result#length\nconst X: number = Result#end#x\nconst Y: number = Result#end#y",
+    "sha256": "18cdfd105fdc80990cd59c62bc479a8fbd2c54ae97c6f962010eb08b3a030e4d"
+  },
+  "bb48aabf05d4325fb02e6fb0401f2327b77faa52e2af814dd2659955e01f1c94": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Make(n: number, present: boolean) {\n export const out: Box? = if (present) { Box(n: n) }\n}\ninstance Absent = Make(n: 19, present: false)\ninstance Present = Make(n: 43, present: true)\nconst Chosen: Box = match Present.out { none => Box(n: 1 / 0) some held => held }\nconst Fallback: Box = match Absent.out { none => Box(n: 31) some held => held }\nconst X: number = Chosen.n\nconst Y: number = Fallback.n",
+    "sha256": "369ec324c274629b62fdb3b09f16d5f87111a95175df491fd42a3406423aaf15"
+  },
+  "78c16359d63fb9ac11d1ebd8a3349aa47021c383164d00e2bf5494a67991fdf4": {
+    "source": "nui 1\nrecord Shape(p: path)\nconst B: Shape? = none\nconst Chosen: Shape = match B { some held => held none => Shape(p: segment(start: (0, 0), end: (3, 4))) }\nconst Result: path = Chosen.p\nconst L: number = Result#length\nconst X: number = Result#end#x\nconst Y: number = Result#end#y",
+    "sha256": "986125cd49cd001d222ed1d1fdcb7181cbebe07d8f451c548bcb061b0c22c430"
+  },
+  "dc1d850e3cf44c1e119e8cfc5794ea1634027544fc8537485988b008820befea": {
+    "source": "nui 1\nrecord Shape(p: path)\nconst P: path = segment(start: (0, 0), end: (3, 4))\nconst Q: path = segment(start: (0, 0), end: (5, 12))\nmodule Pick(p: path, present: boolean) {\n const B: Shape? = if (present) { Shape(p: p) }\n export const out: Shape = match B { some held => held none => Shape(p: segment(start: (0, 0), end: (7, 24))) }\n}\ninstance One = Pick(p: P, present: true)\ninstance Two = Pick(p: Q, present: false)\nconst A: path = One.out.p\nconst B: path = Two.out.p\nconst L: number = A#length\nconst M: number = B#length\nconst X: number = A#end#y\nconst Y: number = B#end#y",
+    "sha256": "b88cbc426ae3330511490173ce48f6bdb5b2c72739ea914a99cd00455abb03ff"
+  },
+  "2a092efb9118dc9416fb13d83189626cc6ef7e6d32db0c27500c55a5a29d1ebf": {
+    "source": "nui 1\nrecord Shape(ps: path[])\nmodule Make(x: number) {\n const P: path = segment(start: (0, 0), end: (x, 0))\n export const out: Shape = Shape(ps: [P])\n}\ninstance One = Make(x: 11)\ninstance Two = Make(x: 29)\nconst A: path = One.out.ps[0]\nconst B: path = Two.out.ps[0]\nconst L: number = A#length\nconst M: number = B#length\nconst N: number = One.out.ps.length\nconst K: number = Two.out.ps.length",
+    "sha256": "24df162067dd9d56356e8e05afc0635b94e2c355b6efbaa1a6c92444e108b7fc"
+  },
+  "3fe9cd9e01c74f4d92fe61c55e4d226a49b8c64d6cc14c214aa7a7c867efe547": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Make() {\n export const out: Box? = Box(n: 19)\n}\ninstance Use = Make()\nconst Chosen: Box = match Use.out { none => Box(n: 1 / 0) some held => held }\nconst X: number = Chosen.n",
+    "sha256": "390a919f1c59f2b9d4e2f868830f1da23f87958e91f9e221ad174528a8d37eab"
+  },
+  "658811ffb8535a9657f1d4b4ff49c64b4b5355d376c790ecf911351ea15a0413": {
+    "source": "nui 1\nrecord Shape(ps: path[])\nmodule Make() {\n const P: path = segment(start: (0, 0), end: (3, 4))\n export const out: Shape = Shape(ps: [P])\n}\ninstance Use = Make()\nconst A: path = Use.out.ps[0]\nconst L: number = A#length",
+    "sha256": "74ce6eaee905d0c752bef1e9f2647975a0012889fd0d75f781fd223a6a78f747"
+  },
+  "6231cbb2c38c5a475cfdffd237e4015edd3125804111ccafc857c1b1ef27a3e8": {
+    "source": "nui 1\nrecord Box(n: number)\nconst Input: Box = Box(n: 19)\nmodule Make(b: Box?) {\n const Input: Box = Box(n: 101)\n export const out: Box = match b { none => Input some held => Box(n: held.n + 2) }\n}\ninstance Present = Make(b: Input)\ninstance Absent = Make()\nconst X: number = Present.out.n\nconst Y: number = Absent.out.n",
+    "sha256": "f0d6e33c0e12ad58a4a21163bf865b09c48c3d80aef2e02fe50a1d5554edac84"
+  },
+  "19bff183b9ddebf2375cd9e3d6d19ba721605aff97abdb483342ed6d51a71364": {
+    "source": "nui 1\nrecord Box(n: number)\nrecord Wrap(b: Box)\nmodule Make(b: Box?) {\n export const out: Wrap = match b { none => Wrap(b: Box(n: 31)) some held => Wrap(b: held) }\n}\ninstance Present = Make(b: Box(n: 19))\ninstance Absent = Make()\nconst X: number = Present.out.b.n\nconst Y: number = Absent.out.b.n",
+    "sha256": "452b64acf0852737c3041e67bed66f760b44e247262a0d7ffc63906b616792f0"
+  },
+  "b0b6d343d439e6ab77bdd0344d6e734841f7a1724615ed3c98b7a243683fe713": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Relay(b: Box?) {\n export const out: Box? = b\n}\ninstance Absent = Relay()\ninstance Present = Relay(b: Box(n: 43))\nconst X: number = Absent.out?.n ?? 31\nconst Y: number = Present.out?.n ?? 31",
+    "sha256": "7224d894d615086468f6963a4d1fd6c83ae3f9b32655493bb7eced3daec3f3bc"
+  }
+}

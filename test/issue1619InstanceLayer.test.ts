@@ -372,8 +372,8 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "}",
       "group Placement {",
       "  instance Use in cut = Pattern()",
-      "  const ExternalValue: line = Use::CenterValue",
-      "  const ExternalLength: number = Use::Center.length",
+      "  const ExternalValue: line = Use.CenterValue",
+      "  const ExternalLength: number = Use.Center#length",
       "}",
       "layout L {",
       "  place Placement(at: (0, 0))",
@@ -382,7 +382,7 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "print PrintCut(layout: L, layers: [cut], paper: a4, overlap: 10)",
       "svg Default(layout: L, layers: [default], margin: 0)"
     ].join("\n");
-    const compiled = compileFreshCanonicalText(source);
+    const compiled = compileFreshCanonicalText(source, true);
     expect(compiled.status, JSON.stringify(compiled.diagnostics)).not.toBe("fatal");
     const doc = compiled.doc;
     const evaluation = evaluateElementsReference(doc.document.elements, buildEvaluationOptions({

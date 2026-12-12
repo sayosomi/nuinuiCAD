@@ -31,7 +31,7 @@ own arguments. The trial instance is excluded from Output Preview, SVG, and PDF.
 
 Reference Pick uses the Source location where the reference will be written.
 Inside `Seam`, pick the displayed edge as `Edge`. Inside the example, pick
-the same exported edge as `Sample::Edge`. Inside a Module, a picked input
+the same exported edge as `Sample.Edge`. Inside a Module, a picked input
 can refer to the parameter that receives it. If more than one parameter
 receives the same geometry, choose the intended parameter.
 
@@ -98,10 +98,10 @@ errors.
 
 Module bodies can export geometry, collections, scalar values, and records.
 Exports are private to the instance until explicitly declared with `export`.
-An external reference uses `instance::export`; an exported record field can
-then be read with `.`, for example `front::measure.height`. When the instance
+An external reference uses `instance.export`; an exported record field can
+then be read with `.`, for example `front.measure.height`. When the instance
 is inside an ordinary group, include that namespace prefix, for example
-`Pieces::front::measure.height`; the record retains its original nominal type.
+`Pieces::front.measure.height`; the record retains its original nominal type.
 A module instance
 may carry direct `enabled` and `visible` options. `enabled: false` prevents
 the instance body from evaluating/materializing; `visible: false` evaluates the

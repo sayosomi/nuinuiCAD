@@ -3,6 +3,7 @@ import { classifyDslCaretHit } from "./dslCaretTarget";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { geometryPropertiesIn } from "../scalars/typedDependencyGraph";
+import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
 import type { CompiledDslDocument } from "./dslDocument";
 import {
@@ -17,7 +18,7 @@ import {
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { numericConstructionInputReferenceAt } from "./dslConstructionInputMetadata";
-import { parseDslSourceReference, parseDslSourceReferenceAt, readDslReferencePathSegments } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt, readDslReferencePathSegments } from "./dslReferenceTokens";
 import { dslRequiredValueTypeOf, isDslGeometryValueType } from "./dslValueTypes";
 
 export type DslDefinitionRange = { from: number; to: number };
@@ -328,7 +329,7 @@ const geometryPropertyDefinitionAt = (
     });
   };
 
-  const considerScalarExpression = (statementIndex: number, expression: { ast: { kind: string }; geometryProperties: readonly {
+  const considerScalarExpression = (statementIndex: number, expression: { ast: ScalarExpressionAst; geometryProperties: readonly {
     elementNameSpan: { start: number; end: number };
     propertySpan: { start: number; end: number };
     property: string;
@@ -336,16 +337,38 @@ const geometryPropertyDefinitionAt = (
     target: unknown;
     type: { kind: string } | null;
   }[] }) => {
+    const finalPostfix = expression.ast.kind === "referenceAccess" ? expression.ast.postfix.at(-1) : undefined;
     for (const property of expression.geometryProperties) {
+      const standalone = expression.ast.kind === "geometryProperty" ||
+        (finalPostfix?.kind === "geometry" && !finalPostfix.optional &&
+          expression.ast.span.start === property.elementNameSpan.start &&
+          finalPostfix.nameRange.end === property.propertySpan.end);
+      let receiverSpan = property.elementNameSpan;
+      if (analysis.stagedRootScalarReferenceRoles && property.resolution === "resolved" &&
+          semanticTargetKind(property.target) === "sourceGeometryProperty") {
+        const name = exactPhysicalRange(compiled, statementIndex, receiverSpan);
+        const parsed = name && parseDslSourceReferenceAt(source, name.from, name.to, { rolePostfix: true });
+        const suffix = parsed?.kind === "valid" && parsed.end === name?.to ? parsed.reference.postfix : undefined;
+        const member = suffix?.length === 1 ? suffix[0] : undefined;
+        if (name && member?.kind === "member" && !member.optional) {
+          const identity = uniqueReferenceIdentityAtRange(index, { from: member.nameRange.start, to: member.nameRange.end });
+          if (identity && partDeclarationKind(compiled, identity)) {
+            receiverSpan = {
+              start: receiverSpan.start + member.nameRange.start - name.from,
+              end: receiverSpan.start + member.nameRange.end - name.from
+            };
+          }
+        }
+      }
       considerProperty(
         statementIndex,
-        property.elementNameSpan,
+        receiverSpan,
         property.propertySpan,
         property.property,
         property.type,
         property.resolution === "resolved",
         property.target !== null && semanticTargetKind(property.target) !== "recordField",
-        expression.ast.kind === "geometryProperty"
+        standalone
       );
     }
   };
@@ -359,59 +382,45 @@ const geometryPropertyDefinitionAt = (
     if (statementIndex === undefined) continue;
     for (const site of sites) considerScalarExpression(statementIndex, site.expression);
   }
+  const considerGeometryReference = (
+    statementIndex: number, reference: import("./moduleSemanticTypes").ModuleGeometryReferenceSemantic
+  ) => {
+    const full = exactPhysicalRange(compiled, statementIndex, reference.span);
+    if (!full) return;
+    const text = source.slice(full.from, full.to);
+    const authored = analysis.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(text) : null;
+    const parsed = authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(text);
+    if (parsed.kind !== "valid" || !parsed.reference.propertyRange) return;
+    const toLogical = (range: { start: number; end: number }) => ({
+      start: reference.span.start + range.start, end: reference.span.start + range.end
+    });
+    const member = authored?.postfix?.[0];
+    const receiver = member?.kind === "member" ? toLogical(member.nameRange) :
+      reference.nameSpan ?? toLogical(parsed.reference.pathRange);
+    considerProperty(
+      statementIndex,
+      receiver,
+      toLogical(parsed.reference.propertyRange),
+      parsed.reference.property,
+      null,
+      reference.resolution === "resolved" || (authored !== null && reference.resolution === "deferred"),
+      reference.target !== null,
+      true,
+      { from: full.from + parsed.reference.propertyRange.start, to: full.from + parsed.reference.propertyRange.end }
+    );
+  };
+
   for (const definition of analysis.definitions) {
     for (const body of definition.bodyStatements) {
       for (const site of body.scalarExpressions) considerScalarExpression(body.statementIndex, site.expression);
       for (const site of body.textTemplateHoles) considerScalarExpression(body.statementIndex, site.expression);
-      for (const site of body.geometryReferences) {
-        const reference = site.reference;
-        const full = exactPhysicalRange(compiled, body.statementIndex, reference.span);
-        if (!full) continue;
-        const parsed = parseDslSourceReference(source.slice(full.from, full.to));
-        if (parsed.kind !== "valid" || !parsed.reference.propertyRange) continue;
-        const propertySpan = {
-          start: reference.span.start + parsed.reference.propertyRange.start,
-          end: reference.span.start + parsed.reference.propertyRange.end
-        };
-        considerProperty(
-          body.statementIndex,
-          reference.nameSpan ?? { start: reference.span.start + parsed.reference.pathRange.start, end: reference.span.start + parsed.reference.pathRange.end },
-          propertySpan,
-          parsed.reference.property,
-          null,
-          reference.resolution === "resolved",
-          reference.target !== null,
-          true,
-          { from: full.from + parsed.reference.propertyRange.start, to: full.from + parsed.reference.propertyRange.end }
-        );
-      }
+      for (const site of body.geometryReferences) considerGeometryReference(body.statementIndex, site.reference);
     }
   }
   for (const [statementId, references] of analysis.rootGeometryReferencesByStatementId) {
     const statementIndex = compiled.statementMap?.statementIndexByStatementId?.get(statementId);
     if (statementIndex === undefined) continue;
-    for (const site of references) {
-      const reference = site.reference;
-      const full = exactPhysicalRange(compiled, statementIndex, reference.span);
-      if (!full) continue;
-      const parsed = parseDslSourceReference(source.slice(full.from, full.to));
-      if (parsed.kind !== "valid" || !parsed.reference.propertyRange) continue;
-      const propertySpan = {
-        start: reference.span.start + parsed.reference.propertyRange.start,
-        end: reference.span.start + parsed.reference.propertyRange.end
-      };
-      considerProperty(
-        statementIndex,
-        reference.nameSpan ?? { start: reference.span.start + parsed.reference.pathRange.start, end: reference.span.start + parsed.reference.pathRange.end },
-        propertySpan,
-        parsed.reference.property,
-        null,
-        reference.resolution === "resolved",
-        reference.target !== null,
-        true,
-        { from: full.from + parsed.reference.propertyRange.start, to: full.from + parsed.reference.propertyRange.end }
-      );
-    }
+    for (const site of references) considerGeometryReference(statementIndex, site.reference);
   }
 
   if (!matched.rank) return { matched: false };

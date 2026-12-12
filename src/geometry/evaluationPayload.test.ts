@@ -140,18 +140,25 @@ describe("evaluation payload conversion", () => {
   });
 
   it("round-trips ok and error computedScalarBindings entries (Task 20)", () => {
-    const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+    const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, true);
     const compiled = compileCanonicalText(baseline, [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 3, y: 4)",
       "line AB = segment(start: A, end: B, enabled: false)",
-      "const dist: number = AB.length",
+      "const dist: number = AB#length",
       "const label: string = \"seam\""
     ].join("\n")).doc;
 
     const evaluation = evaluateElements(compiled.document!.elements, { scalarProgram: compiled.scalarProgram });
     expect(evaluation.computedScalarBindings?.size).toBe(2);
+
+    const scalar = (name: string) => {
+      const binding = compiled.bindingAnalysis?.catalog.bindings.find(candidate => candidate.name === name);
+      return binding && evaluation.computedScalarBindings?.get(binding.id);
+    };
+    expect(scalar("dist")).toMatchObject({ status: "error" });
+    expect(scalar("label")).toMatchObject({ status: "ok", value: { kind: "string", value: "seam" } });
 
     const payload = evaluationResultToPayload(evaluation);
     expect(payload.computedScalarBindings).toHaveLength(2);

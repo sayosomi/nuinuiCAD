@@ -1,4 +1,5 @@
 import type { DslDiagnosticPresentation, DslSpan } from "./dslTypes";
+import type { DslSourceReference } from "./dslReferenceTokens";
 import type { ModuleGeometryInterfaceType } from "./moduleGeometryInterfaces";
 import type { GeometryArrayExpression, GeometryArrayLiteralMember } from "./geometryArrayExpression";
 import {
@@ -29,6 +30,22 @@ export type GeometryArraySemanticDiagnostic = {
   message: string;
   span: DslSpan;
   presentation?: DslDiagnosticPresentation;
+};
+
+/** The inline Module literal carrier stores singular targets, not a
+ * collection occurrence. A distinct collection path must prove the index
+ * before reaching any such carrier; never silently treat it as the receiver. */
+export const inlineGeometryArrayMemberIndexDiagnostic = (
+  reference: DslSourceReference, sourceStart: number
+): GeometryArraySemanticDiagnostic | null => {
+  if (!reference.occurrenceRange) return null;
+  const first = reference.postfix?.[0];
+  const range = first?.kind === "member" ? first.nameRange : reference.occurrenceRange;
+  return {
+    code: "geometry-array-invalid-member",
+    message: "inline geometry array に index 付きの単体参照は指定できません。",
+    span: { start: sourceStart + range.start, end: sourceStart + range.end }
+  };
 };
 
 /** Opaque definition-backed geometry handle supplied by the existing resolver. */

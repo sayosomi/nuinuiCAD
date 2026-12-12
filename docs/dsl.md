@@ -17,9 +17,13 @@ are reported rather than repaired. Same-owner transformation recipe order
 remains authored order. Geometry value references select the preceding recipe
 prefix at their source use; typed geometry consts retain that capture through
 aliases, arrays and Modules. Public transformation stages are not supported.
-Ordinary references use bare names. Module exports use `::`, ordinary geometry
-properties use `.`, optional member access uses `?.`, and generated drawable
-occurrences use an explicit zero-based suffix such as `Mark[1]` or `Mark[i]`.
+Ordinary references use bare names. Use `::` for lexical namespaces,
+`.` for public Module exports, named generated parts, record fields and
+collection members, and `#` for geometry attributes. For example,
+`Pattern::Sleeve.edge#length` selects the length of the public edge of a
+Module instance inside a Group. Optional member and geometry reads use
+`?.` and `?#` respectively. Generated drawable occurrences use an explicit
+zero-based suffix such as `Mark[1]` or `Mark[i]`.
 The suffix is an occurrence expression after the resolved source reference, not
 part of a qualified path; bare `Mark` is not allowed to silently choose
 occurrence zero when multiple loop occurrences are available. Choice values use
@@ -274,7 +278,7 @@ transformCopy Copied(
 )
 ```
 
-`Copied::shoulder` and `Copied::side` are separate drawable paths. Each
+`Copied.shoulder` and `Copied.side` are separate drawable paths. Each
 source keeps its direction, primitives and closedness. The common transform
 translates, optionally reflects about the destination vertical, scales, and
 then rotates. Omit `endPoint` to transform about `startPoint` without a

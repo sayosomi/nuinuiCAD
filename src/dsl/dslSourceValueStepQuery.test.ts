@@ -9,10 +9,10 @@ import { queryDslSourceValueStep, queryDslSourceValueStepIntent } from "@nuinuic
 import numericOptionsRoot from "../../test/fixtures/issue-1831/main.nui?raw";
 import numericOptionsLibrary from "../../test/fixtures/issue-1831/library.nui?raw";
 
-const compile = (source: string, revision = 1) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: revision });
+const compile = (source: string, revision = 1, stagedRootScalarReferenceRoles?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: revision }, stagedRootScalarReferenceRoles);
   return compileDslDocument(source, {
-    preparsed: parsed,
+    preparsed: parsed, stagedRootScalarReferenceRoles,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `source-step:${index}`]))
   });
 };
@@ -395,10 +395,26 @@ describe("#1830 Source Value Step intent", () => {
     })).toMatchObject({ kind: "native", range: { from: start, to: start + 1 } });
   });
 
+  it("uses the authored geometry lexer for an unannotated literal without claiming a step", () => {
+    const source = ["nui 1", "point Base = coordinate(x: 100, y: 0)", "point Left = coordinate(x: Base#x - 11, y: 0)"].join("\n");
+    const compiled = compile(source, 1, true);
+    expect(compiled.diagnostics).toEqual([]);
+    const from = source.indexOf("11");
+    const query = (start: number, end: number) => queryDslSourceValueStepIntent({
+      source: { normalizedSource: source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled },
+      selections: [{ start, end }], direction: 1
+    });
+    expect(query(from, from + 2)).toMatchObject({ kind: "native", range: { from, to: from + 2 } });
+    const marker = source.indexOf("#x");
+    expect(query(marker, marker + 2)).toEqual({ kind: "none" });
+  });
+
   it("#1831 applies literal-owned options through the real saved graph and both fixture owners", async () => {
     const rootDocumentId = documentIdFromHost("file:///issue-1831/main.nui");
     const depId = documentIdFromHost("file:///issue-1831/library.nui");
     const graph = await buildMultiDocumentImportGraph({
+      stagedAuthoredEndpoint: true,
       root: { kind: "root-current", documentId: rootDocumentId, normalizedSource: numericOptionsRoot, sourceRevision: 1 },
       loader: { async loadSavedDependency() {
         return { status: "loaded", snapshot: { kind: "dependency-saved", documentId: depId,
@@ -410,9 +426,10 @@ describe("#1830 Source Value Step intent", () => {
     const node = graph.nodes.get(rootDocumentId)!;
     const root = compileDslDocument(numericOptionsRoot, {
       preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex,
-      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      stagedRootScalarReferenceRoles: true,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
     });
-    const library = compile(numericOptionsLibrary);
+    const library = compile(numericOptionsLibrary, 1, true);
     for (const compiled of [root, library]) {
       expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     }
@@ -434,7 +451,7 @@ describe("#1830 Source Value Step intent", () => {
       ["Values[1", "1", -1, "0"],
       ["2(step: 1) + 5", "5", 1, "7"],
       ["2(step: 1) + 5", "2", 1, "3"],
-      ["Base.x - 11", "11", -1, "10.9"],
+      ["Base#x - 11", "11", -1, "10.9"],
       ["y: -5", "-5", 1, "-4.9"],
       ["distance: 3.3", "3.3", 1, "3.4"],
       ["distance: 3.3", "3.3", -1, "3.2"],

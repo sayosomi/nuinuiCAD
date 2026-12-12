@@ -25,8 +25,8 @@ a same-machine, coherent-render-surface comparability guard and is not fixture
 authority or mandatory Tauri provenance. Fixture ID and hash authority
 come from the current manifest and capture input.
 
-Available fixture IDs are `interactive-medium-v3`, `interactive-large-v3`,
-`dependency-chain-250-v2`, and `dependency-chain-1000-v2`. Each capture runs
+Available fixture IDs are `interactive-medium-v4`, `interactive-large-v4`,
+`dependency-chain-250-v3`, and `dependency-chain-1000-v3`. Each capture runs
 5 warm-ups and 21 measured trials for `source-edit-v1`, `point-drag-v1`, and
 `bezier-handle-drag-v1`. The source edit changes `benchOffset` from `6` to
 `7`; the drag scenarios use one production DOM pointermove with their
@@ -138,15 +138,15 @@ geometry declarations 50 times; the large workload runs them 250 times. The
 dependency-chain workloads run one loop iteration containing an explicit,
 source-ordered chain of 250 or 1000 cheap offset-point declarations. The first
 point depends on `benchOffset`, `Benchmark::DragPoint`, and
-`Benchmark::DragCurve.length`; each later point depends on its immediate
+`Benchmark::DragCurve#length`; each later point depends on its immediate
 predecessor.
 
 The superseded interactive v1 source files retain their historical fixture
 identities while their source headers follow the supported `nui 1` baseline.
-The active v3 interactive fixtures preserve the same workloads with canonical
-bare ordinary references and marked `@left`/`@right` choice literals. The v1
-dependency-chain fixture files also remain unchanged; the active v2 chain
-fixtures use the same topology with canonical reference syntax.
+The active v4 interactive and v3 dependency-chain fixtures preserve their
+workloads and topology while using `#length` for the geometry measurement.
+The previous v3 interactive and v2 chain source bytes remain as historical
+inputs; their IDs and hashes are not reused for the active fixtures.
 
 `fixtures/manifest.json` records the exact UTF-8 SHA-256 hash and benchmark
 anchors for each workload. If fixture content or workload changes, create a new

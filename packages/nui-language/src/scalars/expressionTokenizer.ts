@@ -10,7 +10,13 @@
 import { IDENTIFIER_PATTERN, isScalarIdentifierCharacterAt, scanScalarLiteral, type ScalarLiteralToken, type ScalarSpan } from "./literalScanner";
 import type { ScalarExpressionIssueCode } from "./expressionAst";
 import { scanDslNumericLiteralMetadata, type DslNumericLiteralMetadata } from "../dsl/dslNumericLiteralMetadata";
-import { isDslReferencePropertyBoundary, parseDslSourceReferenceAt, type DslSourceReference } from "../dsl/dslReferenceTokens";
+import {
+  isDslReferencePropertyBoundary,
+  parseDslSourceReferenceAt,
+  readDslReferenceRolePostfix,
+  type DslReferencePostfix,
+  type DslSourceReference
+} from "../dsl/dslReferenceTokens";
 
 export type ScalarExpressionOperatorSymbol =
   | "??"
@@ -44,6 +50,8 @@ export type ScalarExpressionToken =
   | { readonly kind: "reference"; readonly name: string; readonly nameSpan: ScalarSpan; readonly span: ScalarSpan }
   | { readonly kind: "geometryProperty"; readonly elementName: string; readonly elementNameSpan: ScalarSpan; readonly property: string; readonly propertySpan: ScalarSpan; readonly span: ScalarSpan }
   | { readonly kind: "postfixProperty"; readonly property: string; readonly propertySpan: ScalarSpan; readonly span: ScalarSpan }
+  | { readonly kind: "rolePostfixProperty"; readonly role: "member" | "geometry"; readonly optional: boolean;
+      readonly property: string; readonly propertySpan: ScalarSpan; readonly operatorSpan: ScalarSpan; readonly span: ScalarSpan }
   | { readonly kind: "optionalPostfixProperty"; readonly property: string; readonly propertySpan: ScalarSpan; readonly operatorSpan: ScalarSpan; readonly span: ScalarSpan }
   | { readonly kind: "literal"; readonly literal: ScalarLiteralToken; readonly choiceMarker?: true; readonly numericMetadata?: DslNumericLiteralMetadata };
 
@@ -99,6 +107,25 @@ const sourceReferenceToken = (reference: DslSourceReference): ScalarExpressionTo
   return { kind: "reference", name: reference.pathText, nameSpan: reference.pathRange, span: reference.fullRange };
 };
 
+const emitRolePostfix = (tokens: ScalarExpressionToken[], postfix: readonly DslReferencePostfix[]): void => {
+  for (const part of postfix) {
+    // Scalar expression parsing owns bracket interiors and precedence.
+    if (part.kind === "index") continue;
+    tokens.push({ kind: "rolePostfixProperty", role: part.kind, optional: part.optional, property: part.name,
+      operatorSpan: part.markerRange, propertySpan: part.nameRange,
+      span: { start: part.markerRange.start, end: part.nameRange.end } });
+  }
+};
+
+const emitSourceReference = (tokens: ScalarExpressionToken[], reference: DslSourceReference): void => {
+  if (!reference.postfix) {
+    tokens.push(sourceReferenceToken(reference));
+    return;
+  }
+  tokens.push({ kind: "reference", name: reference.pathText, nameSpan: reference.pathRange, span: reference.pathRange });
+  emitRolePostfix(tokens, reference.postfix);
+};
+
 const choiceLiteralToken = (raw: string, span: ScalarSpan): Extract<ScalarExpressionToken, { kind: "literal" }> => ({
   kind: "literal",
   literal: { kind: "choice", raw, span }
@@ -127,7 +154,7 @@ const remapLiteralIssueCode = (issueCode: string): ScalarExpressionIssueCode =>
 
 const isNonCallableValueTail = (token: ScalarExpressionToken | undefined): boolean => {
   if (token?.kind === "literal") return token.literal.kind !== "choice" || token.choiceMarker === true || token.literal.raw === "none";
-  return token?.kind === "geometryProperty" || token?.kind === "postfixProperty" || token?.kind === "optionalPostfixProperty" ||
+  return token?.kind === "geometryProperty" || token?.kind === "postfixProperty" || token?.kind === "optionalPostfixProperty" || token?.kind === "rolePostfixProperty" ||
     token?.kind === "rightParen" || token?.kind === "rightBracket" || token?.kind === "rightBrace";
 };
 
@@ -136,16 +163,35 @@ const isNonCallableValueTail = (token: ScalarExpressionToken | undefined): boole
  * reading past `span.end`. All token spans are absolute offsets into
  * `source`, matching scanScalarLiteral's own convention.
  */
-export const tokenizeScalarExpression = (source: string, span: ScalarSpan): ScalarExpressionTokenizeResult => {
+export const tokenizeScalarExpression = (
+  source: string,
+  span: ScalarSpan,
+  options: { rolePostfix?: boolean } = {}
+): ScalarExpressionTokenizeResult => {
   const tokens: ScalarExpressionToken[] = [];
   const end = Math.min(span.end, source.length);
   let index = Math.max(span.start, 0);
+  const referenceOptions = { parseOccurrenceIndex: false, rolePostfix: options.rolePostfix };
 
   while (index < end) {
     const char = source[index];
     if (isWhitespace(char)) {
       index += 1;
       continue;
+    }
+
+    if (options.rolePostfix && char === "[") {
+      const previous = tokens.at(-1);
+      if (previous?.kind === "literal" && previous.numericMetadata) {
+        return {
+          tokens,
+          error: {
+            code: "invalid-number-literal-options",
+            span: previous.numericMetadata.span,
+            message: "数値リテラルの設定を含む値に index は指定できません。"
+          }
+        };
+      }
     }
 
     if (char === "(") {
@@ -208,7 +254,22 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
       index += 1;
       continue;
     }
-    if (source.slice(index, index + 2) === "?.") {
+    if (options.rolePostfix && (char === "." || char === "?" || char === "#")) {
+      const receiver = tokens.at(-1);
+      if ((receiver?.kind === "rightBracket" || receiver?.kind === "rightParen") &&
+          (receiver.span.end === index || (char === "?" && (source[index + 1] === "." || source[index + 1] === "#")))) {
+        const postfix = readDslReferenceRolePostfix(source, index, end, referenceOptions);
+        if (postfix.kind === "invalid") {
+          return { tokens, error: { code: "unexpected-token", span: postfix.error.range, message: postfix.error.message } };
+        }
+        if (postfix.end > index) {
+          emitRolePostfix(tokens, postfix.postfix);
+          index = postfix.end;
+          continue;
+        }
+      }
+    }
+    if (!options.rolePostfix && source.slice(index, index + 2) === "?.") {
       let propertyEnd = index + 2;
       while (propertyEnd < end && !isDslReferencePropertyBoundary(source[propertyEnd]!)) propertyEnd += 1;
       if (propertyEnd > index + 2) {
@@ -243,16 +304,16 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
       continue;
     }
     if (source.slice(index, index + 2) === "::") {
-      const parsed = parseDslSourceReferenceAt(source, index, end, { parseOccurrenceIndex: false });
+      const parsed = parseDslSourceReferenceAt(source, index, end, referenceOptions);
       if (parsed.kind === "invalid") {
         return { tokens, error: { code: "unexpected-token", span: parsed.error.range, message: parsed.error.message } };
       }
       const reference = parsed.reference;
       const next = skipWhitespace(source, parsed.end, end);
-      if (!reference.property && source[next] === "(") {
+      if (!reference.property && !reference.postfix?.length && source[next] === "(") {
         tokens.push(choiceLiteralToken(reference.pathText, reference.pathRange));
       } else {
-        tokens.push(sourceReferenceToken(reference));
+        emitSourceReference(tokens, reference);
       }
       index = parsed.end;
       continue;
@@ -331,19 +392,20 @@ export const tokenizeScalarExpression = (source: string, span: ScalarSpan): Scal
         continue;
       }
 
-      const parsed = parseDslSourceReferenceAt(source, index, end, { parseOccurrenceIndex: false });
+      const parsed = parseDslSourceReferenceAt(source, index, end, referenceOptions);
       if (parsed.kind === "invalid") {
         return { tokens, error: { code: "unexpected-token", span: parsed.error.range, message: parsed.error.message } };
       }
       const reference = parsed.reference;
       const next = skipWhitespace(source, parsed.end, end);
-      const isSimpleRelativeName = !reference.path.absolute && reference.path.segments.length === 1 && reference.property === null;
-      if (!reference.property && source[next] === "(") {
+      const isSimpleRelativeName = !reference.path.absolute && reference.path.segments.length === 1 &&
+        reference.property === null && !reference.postfix?.length;
+      if (!reference.property && !reference.postfix?.length && source[next] === "(") {
         tokens.push(choiceLiteralToken(reference.pathText, reference.pathRange));
       } else if (isSimpleRelativeName && source[next] === ":" && source[next + 1] !== ":") {
         tokens.push(choiceLiteralToken(reference.pathText, reference.pathRange));
       } else {
-        tokens.push(sourceReferenceToken(reference));
+        emitSourceReference(tokens, reference);
       }
       index = parsed.end;
       continue;

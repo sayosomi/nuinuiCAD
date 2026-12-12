@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import type { ComputedGeometry } from "../src/geometry/evaluationTypes";
@@ -60,7 +61,7 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
 
   it("schedules pure root geometry carry seeds through persistent Rust stdio", async () => {
     const evaluateBoth = async (source: string) => {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
       const options = optionsFor(fixture);
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -110,7 +111,7 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
       "for item in points carry cursor: point = Seed {",
       "  next cursor = Seed",
       "}",
-      "const EscapedX: number = cursor.x",
+      "const EscapedX: number = cursor#x",
       "line Use = segment(start: cursor, end: (11, 9))"
     ].join("\n"));
     for (const payload of [emptyPoint.tsPayload, emptyPoint.rustPayload]) {
@@ -128,8 +129,8 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
       "for i in range(min: 0, max: 1, step: 1) carry edge: line = Seed {",
       "  next edge = Seed",
       "}",
-      "const EscapedLength: number = edge.length",
-      "line Use = segment(start: edge.start, end: edge.end)"
+      "const EscapedLength: number = edge#length",
+      "line Use = segment(start: edge#start, end: edge#end)"
     ].join("\n"));
     for (const payload of [pureLine.tsPayload, pureLine.rustPayload]) {
       expect(geometryFor(pureLine.fixture, payload, "Use")).toMatchObject({
@@ -146,7 +147,7 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
       "  next route = route",
       "}",
       "const Seed: path = segment(start: (0, 0), end: (3, 4))",
-      "const EscapedLength: number = route.length",
+      "const EscapedLength: number = route#length",
       "path Use = from(source: route)"
     ].join("\n"));
     const pathCarry = [...(forwardPath.fixture.compiled?.doc.bindingVersions?.immutableForGroups?.values() ?? [])]
@@ -171,7 +172,7 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
       "  next cursor = Finish",
       "  next route = route",
       "}",
-      "const EscapedLength: number = route.length",
+      "const EscapedLength: number = route#length",
       "line Use = segment(start: cursor, end: Finish)",
       "path PathUse = from(source: route)"
     ].join("\n"));
@@ -208,7 +209,7 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
       "  next cursor = innerCursor",
       "  next route = innerRoute",
       "}",
-      "const EscapedLength: number = route.length",
+      "const EscapedLength: number = route#length",
       "line Use = segment(start: cursor, end: Seed)",
       "path PathUse = from(source: route)"
     ].join("\n"));
@@ -239,21 +240,21 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
       "nui 1",
       "line Seed = segment(start: (0, 0), end: (3, 4))",
       "const PathAlias: path = Seed",
-      "point AliasStart = from(source: PathAlias.start)",
-      "point AliasEnd = from(source: PathAlias.end)",
+      "point AliasStart = from(source: PathAlias#start)",
+      "point AliasEnd = from(source: PathAlias#end)",
       "for i in range(min: 0, max: 0, step: 1) carry route: path = Seed {",
       "  next route = Seed",
       "}",
       "path WholeCarry = from(source: route)",
-      "point CarryStart = from(source: route.start)",
-      "point CarryEnd = from(source: route.end)",
-      "const CarryLength: number = route.length",
+      "point CarryStart = from(source: route#start)",
+      "point CarryEnd = from(source: route#end)",
+      "const CarryLength: number = route#length",
       "point PointSeed = coordinate(x: 8, y: 9)",
       "for i in range(min: 0, max: 0, step: 1) carry cursor: point = PointSeed {",
       "  next cursor = PointSeed",
       "}",
       "line PointCarryUse = segment(start: cursor, end: (11, 9))"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const rootPlan = [...(fixture.compiled?.doc.bindingVersions?.immutableForGroups?.values() ?? [])]
       .flatMap((plan) => plan.geometryCarries ?? [])
@@ -337,13 +338,13 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
       "  next namedPath = Staged_shifted",
       "  next finalPath = Staged",
       "}",
-      "point BaseStart = from(source: basePath.start)",
-      "point BaseEnd = from(source: basePath.end)",
-      "point NamedStart = from(source: namedPath.start)",
-      "point NamedEnd = from(source: namedPath.end)",
-      "point FinalStart = from(source: finalPath.start)",
-      "point FinalEnd = from(source: finalPath.end)"
-    ].join("\n"));
+      "point BaseStart = from(source: basePath#start)",
+      "point BaseEnd = from(source: basePath#end)",
+      "point NamedStart = from(source: namedPath#start)",
+      "point NamedEnd = from(source: namedPath#end)",
+      "point FinalStart = from(source: finalPath#start)",
+      "point FinalEnd = from(source: finalPath#end)"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const options = optionsFor(fixture);
@@ -395,6 +396,22 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
     }
   }, 30_000);
 
+  it.each([
+    ["Seed.end", "Seed#start"],
+    ["Seed#end", "Seed.end"],
+    ["PointBase#end", "Seed#start"],
+  ] as const)("rejects a wrong authored geometry carry endpoint %s → %s", (initializer, next) => {
+    const source = ["nui 1", "point PointBase = coordinate(x: 7, y: 9)",
+      "line Seed = segment(start: (0, 0), end: (3, 4))",
+      `for i in range(min: 0, max: 0, step: 1) carry Tip: point = ${initializer} {`,
+      `  next Tip = ${next}`, "}", "point Observed = from(source: Tip)"].join("\n");
+    const compiled = compileFreshCanonicalText(source, true);
+    expect(compiled.status).toBe("fatal");
+    const rejected = initializer.includes(".") || initializer.startsWith("PointBase") ? initializer : next;
+    const diagnostics = compiled.diagnostics.filter(diagnostic => diagnostic.code === "invalid-source-reference");
+    expect(diagnostics.some(diagnostic => diagnostic.presentation?.parameters?.reference === rejected)).toBe(true);
+  });
+
   it("does not accept a line or path without an endpoint selector as a point anchor", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
@@ -403,7 +420,7 @@ describe("SAY-490 root path carry endpoints through persistent Rust stdio", () =
       "  next route = Seed",
       "}",
       "line PointConsumer = segment(start: route, end: (10, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const pointConsumer = elementByName(fixture, "PointConsumer");
     const consumerTargets = fixture.compiled?.doc.geometryInputTargetsByElementId?.get(pointConsumer.id);

@@ -164,26 +164,27 @@ describe("rename propagation reference-form coverage", () => {
       ") // target comment",
       "",
       "point StartUser = offset(",
-      "  from: L.start,",
+      "  from: L#start,",
       "  dx: 1,",
       "  dy: 0,",
       ")",
       "point EndUser = offset(",
-      "  from: L.end,",
+      "  from: L#end,",
       "  dx: 1,",
       "  dy: 0,",
       ")",
       "point OnUser = onLine(",
-      "  from: L.end,",
+      "  from: L#end,",
       "  distance: 1,",
       ")",
       "point PropertyUser = offset(",
       "  from: A,",
-      "  dx: L.length,",
+      "  dx: L#length,",
       "  dy: 0,",
       ")",
       "// untouched tail"
     ].join("\n");
+    useCadDocumentStore.setState({ stagedRootScalarReferenceRoles: true });
     const after = expectSuccessfulRename({
       source,
       targetName: "L",
@@ -193,7 +194,9 @@ describe("rename propagation reference-form coverage", () => {
 
     expect(after).toContain("// unchanged comment");
     expect(after).toContain("// untouched tail");
-    expect(after).toContain("Seam.length");
+    expect(after).toContain("from: Seam#start,");
+    expect(after.match(/from: Seam#end,/g)).toHaveLength(2);
+    expect(after).toContain("dx: Seam#length,");
   });
 
   it("propagates qualified group references and place while preserving Layer and Style declarations", () => {

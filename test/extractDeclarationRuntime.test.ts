@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const run = (source: string, diagnosticCount = 0) => {
-  const fixture = fixtureFromSource(source), options = optionsFor(fixture);
+  const fixture = fixtureFromSource(source, true), options = optionsFor(fixture);
   expect(fixture.compiled!.diagnostics).toHaveLength(diagnosticCount);
   const ts = evaluateElementsReferencePayload(fixture.elements, options);
   if (import.meta.env.VITE_RUN_RUST_PARITY === "1") expect(normalizeParityPayload(evaluateWithRustOptions(root, fixture.elements, options))).toEqual(normalizeParityPayload(ts));
@@ -24,7 +24,7 @@ style Mark {
 group G {
   line L = segment(start: (0, 0), end: (10, 0))
   extract E[Mark](source: L, parts: [part: start..end])
-  move E::part(from: (0, 0), to: (0, 0))
+  move E.part(from: (0, 0), to: (0, 0))
 }
 layout Sheet {
   place G(at: (0, 0))
@@ -84,8 +84,8 @@ extract E(source: L, parts: [bad: Missing..end, good: start..end])`, 1);
 line L = segment(start: (0,0), end: (100,0))
 point Cut = coordinate(x: 40, y: 0)
 extract E(source: L, parts: [lower: start..Cut, upper: Cut..end])
-move E::upper(from: (0,0), to: (0,20))
-path Copied = from(source: E::lower)
+move E.upper(from: (0,0), to: (0,20))
+path Copied = from(source: E.lower)
 move Copied(from: (0,0), to: (0,30))`);
     expect(result.errors).toEqual([]); expect(result.geometryValueErrors).toEqual([]);
     const geometry = (name: string) => result.computedGeometry.get(fixture.elements.find(e => e.name === name)!.id);
@@ -105,9 +105,9 @@ path FrozenView = from(source: Frozen)
 point Left = coordinate(x: 40, y: 10)
 point Right = coordinate(x: 70, y: 10)
 extract E(source: Frozen, parts: [middle: Left..Right])
-const PartPrefix: path = E::middle
+const PartPrefix: path = E.middle
 move L(from: (0,0), to: (0,30))
-reverse E::middle()
+reverse E.middle()
 path Captured = from(source: PartPrefix)`);
     expect(result.errors).toEqual([]); expect(result.geometryValueErrors).toEqual([]);
     const geometry = (name: string) => result.computedGeometry.get(fixture.elements.find(e => e.name === name)!.id);
@@ -121,7 +121,7 @@ path Captured = from(source: PartPrefix)`);
 module M(source: path, shift: number) {
   point Cut = coordinate(x: 40, y: 0)
   extract E(source: source, parts: [lower: start..Cut, upper: Cut..end])
-  move E::upper(from: (0,0), to: (0,shift))
+  move E.upper(from: (0,0), to: (0,shift))
 }
 line L = segment(start: (0,0), end: (100,0))
 instance One = M(source: L, shift: 10)
@@ -139,7 +139,7 @@ line L = segment(start: (0,0), end: (100,0))
 point Cut = coordinate(x: 40, y: 0)
 for i in range(min: 0, max: 2, step: 1) {
   extract E(source: L, parts: [lower: start..Cut, upper: Cut..end])
-  move E::upper(from: (0,0), to: (0,10*i))
+  move E.upper(from: (0,0), to: (0,10*i))
 }`);
     expect(result.errors).toEqual([]); expect(result.geometryValueErrors).toEqual([]);
     const parts = [...result.computedGeometry.values()].filter(g => g.kind === "joinedPath");
@@ -179,7 +179,7 @@ for outer in range(min: 0, max: 1, step: 1) {
   point Cut = coordinate(x: 40, y: 0)
   for inner in range(min: 0, max: 2, step: 1) {
     extract E(source: L, parts: [upper: Cut..end])
-    move E::upper(from: (0,0), to: (0,20 * outer + 5 * inner))
+    move E.upper(from: (0,0), to: (0,20 * outer + 5 * inner))
   }
 }`);
     expect(result.errors).toEqual([]); expect(result.geometryValueErrors).toEqual([]);
@@ -199,8 +199,8 @@ describe("curveSide on authored Bezier extracts", () => {
   it.each([
     ["forward", "Left..Right", ""],
     ["reverse extraction", "Right..Left", ""],
-    ["reversed traversal", "Left..Right", "reverse E::part()"],
-    ["reverse extraction and traversal", "Right..Left", "reverse E::part()"]
+    ["reversed traversal", "Left..Right", "reverse E.part()"],
+    ["reverse extraction and traversal", "Right..Left", "reverse E.part()"]
   ])("preserves physical normals for %s in drawable and pure points", (_label, interval, transform) => {
     const { fixture, result } = run(`nui 1
 ${curveSideSource}
@@ -208,13 +208,13 @@ point Left = coordinate(x: 1.5625, y: 5.625)
 point Right = coordinate(x: 8.4375, y: 5.625)
 extract E(source: C, parts: [part: ${interval}])
 ${transform}
-point Convex = tangentOffset(line: E::part, base: (5,7.5), curveSide: @convex, distance: 1)
-point Concave = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: 1)
-const Pure: point = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: 1)
+point Convex = tangentOffset(line: E.part, base: (5,7.5), curveSide: @convex, distance: 1)
+point Concave = tangentOffset(line: E.part, base: (5,7.5), curveSide: @concave, distance: 1)
+const Pure: point = tangentOffset(line: E.part, base: (5,7.5), curveSide: @concave, distance: 1)
 point PureResult = from(source: Pure)
-point Zero = tangentOffset(line: E::part, base: (5,7.5), curveSide: @convex, distance: 0)
-point NegativeConvex = tangentOffset(line: E::part, base: (5,7.5), curveSide: @convex, distance: -10)
-const NegativeConcave: point = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: -10)
+point Zero = tangentOffset(line: E.part, base: (5,7.5), curveSide: @convex, distance: 0)
+point NegativeConvex = tangentOffset(line: E.part, base: (5,7.5), curveSide: @convex, distance: -10)
+const NegativeConcave: point = tangentOffset(line: E.part, base: (5,7.5), curveSide: @concave, distance: -10)
 point NegativePureResult = from(source: NegativeConcave)`);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
@@ -243,12 +243,12 @@ point NegativePureResult = from(source: NegativeConcave)`);
     const { fixture, result } = run(`nui 1
 curve C = bezier(start: (0,0), startAngle: 90, startLength: 5, intermediates: [knot(point: (5,7.5), angle: 0, incoming: 2.5, outgoing: 2.5)], end: (10,0), endAngle: 270, endLength: 5)
 extract E(source: C, parts: [part: ${reverse ? "end..start" : "start..end"}])
-point Join = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: 1)
-point NegativeJoin = tangentOffset(line: E::part, base: (5,7.5), curveSide: @concave, distance: -1)
-const Start: point = tangentOffset(line: E::part, base: (0,0), curveSide: @convex, distance: 1)
+point Join = tangentOffset(line: E.part, base: (5,7.5), curveSide: @concave, distance: 1)
+point NegativeJoin = tangentOffset(line: E.part, base: (5,7.5), curveSide: @concave, distance: -1)
+const Start: point = tangentOffset(line: E.part, base: (0,0), curveSide: @convex, distance: 1)
 point StartResult = from(source: Start)
-point End = tangentOffset(line: E::part, base: (10,0), curveSide: @concave, distance: 1)
-point Interior = tangentOffset(line: E::part, base: (1.5625,5.625), curveSide: @convex, distance: 1)`);
+point End = tangentOffset(line: E.part, base: (10,0), curveSide: @concave, distance: 1)
+point Interior = tangentOffset(line: E.part, base: (1.5625,5.625), curveSide: @convex, distance: 1)`);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
     const geometry = (name: string) => result.computedGeometry.get(fixture.elements.find(e => e.name === name)!.id);
@@ -281,8 +281,8 @@ point Interior = tangentOffset(line: E::part, base: (1.5625,5.625), curveSide: @
       const { fixture, result } = run(`nui 1
 ${source}
 extract E(source: C, parts: [part: start..end])
-point Bad = tangentOffset(line: E::part, base: ${base}, curveSide: @${side}, distance: ${distance})
-const BadPure: point = tangentOffset(line: E::part, base: ${base}, curveSide: @${side}, distance: ${distance})`);
+point Bad = tangentOffset(line: E.part, base: ${base}, curveSide: @${side}, distance: ${distance})
+const BadPure: point = tangentOffset(line: E.part, base: ${base}, curveSide: @${side}, distance: ${distance})`);
       const bad = fixture.elements.find(e => e.name === "Bad")!;
       expect(result.computedGeometry.has(bad.id)).toBe(false);
       expect(result.errors).toHaveLength(1);
@@ -297,8 +297,8 @@ const BadPure: point = tangentOffset(line: E::part, base: ${base}, curveSide: @$
     const { result } = run(`nui 1
 ${curveSideSource}
 extract E(source: C, parts: [part: start..end])
-point Near = tangentOffset(line: E::part, base: (5,7.5009), curveSide: @convex, distance: 0)
-const NearPure: point = tangentOffset(line: E::part, base: (5,7.5009), curveSide: @concave, distance: 0)`);
+point Near = tangentOffset(line: E.part, base: (5,7.5009), curveSide: @convex, distance: 0)
+const NearPure: point = tangentOffset(line: E.part, base: (5,7.5009), curveSide: @concave, distance: 0)`);
     expect(result.errors).toEqual([]); expect(result.geometryValueErrors).toEqual([]);
   });
 });
@@ -312,8 +312,8 @@ describe("unsupported curveSide evaluated geometry controls", () => {
   ])("rejects %s in drawable and pure paths", (_label, source, kind) => {
     const { fixture, result } = run(`nui 1
 ${source}
-point Bad = tangentOffset(line: Unsupported, base: Unsupported.start, curveSide: @convex, distance: 0)
-const BadPure: point = tangentOffset(line: Unsupported, base: Unsupported.start, curveSide: @convex, distance: 0)`);
+point Bad = tangentOffset(line: Unsupported, base: Unsupported#start, curveSide: @convex, distance: 0)
+const BadPure: point = tangentOffset(line: Unsupported, base: Unsupported#start, curveSide: @convex, distance: 0)`);
     const unsupported = result.computedGeometry.get(fixture.elements.find(e => e.name === "Unsupported")!.id);
     expect(unsupported?.kind).toBe(kind);
     if (unsupported?.kind === "offsetLine") {

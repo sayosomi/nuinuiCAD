@@ -28,28 +28,53 @@ type Case = typeof primary[number] & {
 };
 type Range = { from: number; to: number };
 const hash = (source: string) => createHash("sha256").update(source).digest("hex");
+const authoredProjection = (archived: string) => {
+  const canonical = canonicalRegressionSource(archived);
+  const punctuation = [
+    ...[...canonical.matchAll(/\b(?:Left|Right|Front)(::)(?=(?:Tip|Apex)\b)/g)].map(m => ({
+      from: m.index + m[0].length - 2, to: m.index + m[0].length, value: "."
+    })),
+    ...[...canonical.matchAll(/\b(?:Anchor|Origin|Edge|original|Seam|flipped|turned|s|t)(\.)(?=(?:start|[xy])\b)/g)].map(m => ({
+      from: m.index + m[0].length - 1, to: m.index + m[0].length, value: "#"
+    }))
+  ].sort((a, b) => a.from - b.from);
+  const source = punctuation.reduceRight((value, edit) =>
+    value.slice(0, edit.from) + edit.value + value.slice(edit.to), canonical);
+  const project = (offset: number) => offset + punctuation.reduce((delta, edit) =>
+    delta + (offset >= edit.to ? edit.value.length - (edit.to - edit.from) : 0), 0);
+  const ranges = <T extends Range>(archivedRanges: readonly T[]): T[] =>
+    canonicalRegressionRanges(archived, archivedRanges).map((range, index) => {
+      if (punctuation.some(edit => edit.from < range.to && range.from < edit.to)) {
+        throw new Error("Frozen #1450 identifier overlaps a migrated separator");
+      }
+      const from = project(range.from), to = project(range.to), original = archivedRanges[index]!;
+      expect(source.slice(from, to)).toBe(archived.slice(original.from, original.to));
+      return { ...range, from, to };
+    });
+  return { source, ranges };
+};
 const currentCase = (archived: Case): Case => {
-  const source = archived.source;
-  const range = (from: Range) => canonicalRegressionRanges(source, [from])[0]!;
+  const replay = authoredProjection(archived.source);
+  const range = (from: Range) => replay.ranges([from])[0]!;
   const edits = archived.edits.map(edit => edit.expectedText === "@seed"
     ? { ...edit, from: edit.from + 1, expectedText: "seed", newText: edit.newText.replace(": @", ": ") }
     : edit);
   return {
     ...archived,
-    source: canonicalRegressionSource(source),
-    afterSource: canonicalRegressionSource(archived.afterSource),
+    source: replay.source,
+    afterSource: authoredProjection(archived.afterSource).source,
     selection: range({ from: archived.selection, to: archived.selection }).from,
     declaration: range(archived.declaration),
-    references: canonicalRegressionRanges(source, archived.references),
-    edits: canonicalRegressionRanges(source, edits),
-    ...(archived.distractors ? { distractors: canonicalRegressionRanges(source, archived.distractors) } : {}),
+    references: replay.ranges(archived.references),
+    edits: replay.ranges(edits),
+    ...(archived.distractors ? { distractors: replay.ranges(archived.distractors) } : {}),
     ...(archived.dualDeclaration ? { dualDeclaration: range(archived.dualDeclaration) } : {})
   };
 };
 const compile = (row: Case) => {
-  const preparsed = parseDslSnapshot({ normalizedSource: row.source, sourceRevision: row.sourceRevision });
+  const preparsed = parseDslSnapshot({ normalizedSource: row.source, sourceRevision: row.sourceRevision }, true);
   const ids = new Map(preparsed.statements.map((_, index) => [index, `identity:${row.id}:${index}`]));
-  const compiled = compileDslDocument(row.source, { preparsed, assignedStatementIds: ids, assignedElementIds: ids });
+  const compiled = compileDslDocument(row.source, { preparsed, assignedStatementIds: ids, assignedElementIds: ids, stagedRootScalarReferenceRoles: true });
   if (!isLastGoodDslDocument(compiled)) throw new Error(`${row.id}: invalid source`);
   return compiled;
 };
@@ -171,7 +196,7 @@ describe("Issue #1450 frozen cross-feature identities and physical Rename preser
     record.editedSource = edited;
     expect(edited).toBe(row.afterSource);
     const result = compileCanonicalText({
-      sourceText: row.source, docText: row.source, doc: compiled,
+      sourceText: row.source, docText: row.source, doc: compiled, stagedRootScalarReferenceRoles: true,
       diagnostics: compiled.diagnostics, bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? []
     }, edited);
     expect(result.status).not.toBe("fatal");

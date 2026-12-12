@@ -19,8 +19,8 @@ export class AutomationDocument {
     this.state = state;
   }
 
-  static fromSource(sourceText: string): AutomationDocument {
-    const compiled = compileFreshCanonicalText(sourceText);
+  static fromSource(sourceText: string, stagedRootScalarReferenceRoles?: true): AutomationDocument {
+    const compiled = compileFreshCanonicalText(sourceText, stagedRootScalarReferenceRoles);
     return new AutomationDocument({
       ...compiled,
       revision: 0,

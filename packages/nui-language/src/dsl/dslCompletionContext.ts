@@ -40,7 +40,7 @@ import { declaredTypeCompletionContextAt } from "./dslDeclaredTypeCompletionCont
 import { numericLiteralOptionCompletionContextAt } from "./dslNumericTypeOptionsCompletionContext";
 import { propertyScalarValueCompletionContext, type PropertyScalarValueCompletionContext } from "./dslPropertyScalarCompletionContext";
 import { templateHoleContentSpanAt } from "./dslTemplateHoleCompletionContext";
-import { dslModuleCompletionContextAt, dslModuleParameterTypeCompletionContextAt } from "./dslModuleCompletionContext";
+import { authoredModuleMemberCompletionContextAt, dslModuleCompletionContextAt, dslModuleParameterTypeCompletionContextAt } from "./dslModuleCompletionContext";
 import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
 import type { DslSpan } from "./dslTypes";
 import type { ScalarType } from "../scalars/types";
@@ -65,8 +65,14 @@ export type DslCompletionContext =
       elementToken: string;
       tokenStart: number;
       sigil: boolean;
-      expectedScalarType: ScalarType;
+      expectedScalarType: ScalarType | null;
       occurrenceIndex?: string;
+      authoredGeometryMember?: string;
+      authoredGeometryMemberOptional?: true;
+      authoredMemberAccess?: true;
+      authoredGeometryValueType?: "point" | "line" | "path";
+      authoredGeometryArray?: GeometryArrayCompletionContext;
+      authoredGeometrySelectors?: readonly (string | number)[];
       optional?: true;
       expectedGeometryEndpoint?: true;
       expectedGeometryEndpointStageMembers?: readonly string[];
@@ -84,7 +90,7 @@ export type DslCompletionContext =
   | { kind: "moduleParameterType"; from: number; to: number }
   | { kind: "moduleArgumentLabel"; from: number; to: number; argumentIndex: number }
   | { kind: "moduleArgumentValue"; from: number; to: number; argumentIndex: number }
-  | { kind: "moduleQualifiedMember"; from: number; to: number; qualifiedInstanceName: string; argumentIndex?: number; expectedScalarType?: ScalarType; expectedRecordTypeName?: string; expectedGeometryKind?: DslGeometryReferenceKind; geometryArrayContext?: GeometryArrayCompletionContext; targetSyntax?: boolean }
+  | { kind: "moduleQualifiedMember"; from: number; to: number; qualifiedInstanceName: string; authoredModuleMember?: true; argumentIndex?: number; expectedScalarType?: ScalarType; expectedRecordTypeName?: string; expectedGeometryKind?: DslGeometryReferenceKind; geometryArrayContext?: GeometryArrayCompletionContext; targetSyntax?: boolean }
   | { kind: "moduleReference"; from: number; to: number }
   | { kind: "transformationTarget"; from: number; to: number; operation: string; targetList: boolean }
   | { kind: "transformationAs"; from: number; to: number; operation: string }
@@ -155,13 +161,14 @@ const numberFieldCompletionContext = (
   code: string,
   pos: number,
   boundaryStart: number,
-  parameter: DslCompletionParameter
+  parameter: DslCompletionParameter,
+  authoredGeometry?: true
 ): DslCompletionContext => {
   // Construction numeric operands use the shared typed call classifier. Other
   // numeric surfaces retain their existing completion boundary.
-  if (/^\s*(?:point|line|path|curve|arc)\s/.test(code)) {
+  if (/^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
     const expressionSpan = { start: boundaryStart, end: pos };
-    const property = typedGeometryPropertyCompletionContextAt(code, pos, expressionSpan, { kind: "number" });
+    const property = typedGeometryPropertyCompletionContextAt(code, pos, expressionSpan, { kind: "number" }, authoredGeometry);
     if (property) return {
       kind: "elementParameter", ...property, sigil: false, expectedScalarType: { kind: "number" }
     };
@@ -632,7 +639,8 @@ const pointOffsetComponentCompletionAt = (code: string, pos: number): DslComplet
 export const dslCompletionContextAt = (
   lineText: string,
   pos: number,
-  startsInBlockComment = false
+  startsInBlockComment = false,
+  authoredGeometry?: true
 ): DslCompletionContext => {
   const lexedLine = scanDslSource(lineText, { startsInBlockComment }).lines[0]!;
   if (lexedLine.comments.some((comment) => (
@@ -717,12 +725,12 @@ export const dslCompletionContextAt = (
   const moduleParameterTypeContext = dslModuleParameterTypeCompletionContextAt(code, pos);
   if (moduleParameterTypeContext) return moduleParameterTypeContext;
 
-  const moduleContext = dslModuleCompletionContextAt(code, pos);
+  const moduleContext = dslModuleCompletionContextAt(code, pos, authoredGeometry);
   if (moduleContext) return moduleContext;
 
   const qualified = code.slice(0, pos).match(new RegExp(`[^\\s"'#=()[\\]{},;:.]+::[^\\s"'#=()[\\]{},;:.]*$`));
   if (qualified && !qualified[0].startsWith("@") && code[pos - qualified[0].length - 1] !== "@") {
-    const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos);
+    const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos, authoredGeometry);
     const recordDeclarationContext = recordDeclarationInitializerCompletionContextAt(code, pos);
     const header = dslCallCompletionContextAt(code, pos);
     const targetHeader = header?.kind === "transformationTarget" ? header : null;
@@ -744,21 +752,47 @@ export const dslCompletionContextAt = (
   }
 
   const recordInitializerContext = recordDeclarationInitializerCompletionContextAt(code, pos);
-  if (recordInitializerContext) return recordInitializerContext;
+  if (recordInitializerContext) {
+    const member = authoredGeometry ? authoredModuleMemberCompletionContextAt(code, recordInitializerContext.initializerFrom, pos) : null;
+    if (member) return { ...member, expectedRecordTypeName: recordInitializerContext.recordTypeName };
+    return recordInitializerContext;
+  }
 
   const conditionContext = conditionalExpressionCompletionContextAt(code, pos);
   if (conditionContext) return conditionContext;
 
   const callContext = dslCallCompletionContextAt(code, pos);
   if (callContext?.kind === "transformationTarget") return callContext;
-  if (callContext?.kind === "argument" && /^\s*(?:point|line|path|curve|arc)\s/.test(code)) {
+  if (authoredGeometry) {
+    const array = geometryArrayDeclarationCompletionContextAt(code, pos) ?? dslQualifiedGeometryArrayContextAt(lineText, pos);
+    const geometry = array ? null : dslQualifiedGeometryKindAt(lineText, pos);
+    const expected = geometry === "point" ? "point" : geometry === "strictLine" || geometry === "line" ? "line"
+      : geometry === "path" || geometry === "lineReference" ? "path" : undefined;
+    if (array || expected) {
+      const reference = expressionReferenceTokenEndingAt(code, pos, {
+        authoredGeometry, ...(array ? { boundaryStart: array.from } : {})
+      });
+      if (reference?.kind === "elementProperty" && reference.authoredMemberAccess &&
+          !reference.authoredGeometryMember && !reference.optional &&
+          (!array || reference.tokenStart === array.from)) {
+        return {
+          kind: "elementParameter", from: reference.from, to: reference.to, tokenStart: reference.tokenStart,
+          elementToken: reference.elementToken, sigil: false, expectedScalarType: null, authoredMemberAccess: true,
+          ...(expected ? { authoredGeometryValueType: expected } : {}),
+          ...(array ? { authoredGeometryArray: array } : {})
+        };
+      }
+    }
+  }
+
+  if (callContext?.kind === "argument" && /^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
     const metadata = dslCompletionMetadataForType(callContext.spec.elementType);
     const span = dslLineLabeledValueSpans(lineText).find(span => pos >= span.end &&
       /^\s*$/.test(code.slice(span.end, pos)));
     const parameter = span && metadata.parameters.find(parameter =>
       parameter.source === span.source && parameter.key === span.key && parameter.definition.kind === "number");
     if (span && parameter) {
-      const numeric = numberFieldCompletionContext(code, pos, span.start, parameter);
+      const numeric = numberFieldCompletionContext(code, pos, span.start, parameter, authoredGeometry);
       if (numeric) return numeric;
     }
   }
@@ -770,9 +804,22 @@ export const dslCompletionContextAt = (
   const geometryArrayContext = geometryArrayDeclarationCompletionContextAt(code, pos);
   if (geometryArrayContext) return { kind: "geometryArrayValue", ...geometryArrayContext };
 
-  const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos);
+  const typedDeclarationContext = typedDeclarationInitializerCompletionContext(code, pos, authoredGeometry);
   const geometryValueContext = geometryValueInitializerCompletionContextAt(code, pos);
-  if (geometryValueContext) return { kind: "geometryValueInitializer", ...geometryValueContext };
+  if (geometryValueContext) {
+    if (authoredGeometry) {
+      const reference = expressionReferenceTokenEndingAt(code, pos, { boundaryStart: geometryValueContext.from, authoredGeometry });
+      if (reference?.kind === "elementProperty" && reference.authoredMemberAccess &&
+          !reference.authoredGeometryMember && !reference.optional && reference.tokenStart === geometryValueContext.from) {
+        return {
+          kind: "elementParameter", from: reference.from, to: reference.to, tokenStart: reference.tokenStart,
+          elementToken: reference.elementToken, sigil: false, expectedScalarType: null,
+          authoredMemberAccess: true, authoredGeometryValueType: geometryValueContext.declaredType
+        };
+      }
+    }
+    return { kind: "geometryValueInitializer", ...geometryValueContext };
+  }
   if (typedDeclarationContext) {
     if (typedDeclarationContext.geometryProperty) {
       return {
@@ -781,6 +828,13 @@ export const dslCompletionContextAt = (
         to: typedDeclarationContext.geometryProperty.to,
         elementToken: typedDeclarationContext.geometryProperty.elementToken,
         tokenStart: typedDeclarationContext.geometryProperty.tokenStart,
+        ...(typedDeclarationContext.geometryProperty.authoredMemberAccess ? { authoredMemberAccess: true as const } : {}),
+        ...(typedDeclarationContext.geometryProperty.authoredGeometryMember
+          ? { authoredGeometryMember: typedDeclarationContext.geometryProperty.authoredGeometryMember } : {}),
+        ...(typedDeclarationContext.geometryProperty.authoredGeometryMemberOptional
+          ? { authoredGeometryMemberOptional: true as const } : {}),
+        ...(typedDeclarationContext.geometryProperty.authoredGeometrySelectors
+          ? { authoredGeometrySelectors: typedDeclarationContext.geometryProperty.authoredGeometrySelectors } : {}),
         ...(typedDeclarationContext.geometryProperty.optional ? { optional: true as const } : {}),
         sigil: false,
         expectedScalarType: typedDeclarationContext.declaredType,
@@ -844,7 +898,7 @@ export const dslCompletionContextAt = (
       );
       if (context) return { kind: "geometryArrayValue", ...context };
     }
-    if (parameter?.definition.kind === "number" && /^\s*(?:point|line|path|curve|arc)\s/.test(code)) {
+    if (parameter?.definition.kind === "number" && /^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
       return numberFieldCompletionContext(code, pos, pos, parameter);
     }
     if (parameter?.definition.kind === "text") {
@@ -874,7 +928,7 @@ export const dslCompletionContextAt = (
       if (context) return { kind: "geometryArrayValue", ...context };
     }
     if (parameter.definition.kind === "number") {
-      return numberFieldCompletionContext(code, pos, span.start, parameter);
+      return numberFieldCompletionContext(code, pos, span.start, parameter, authoredGeometry);
     }
     if (parameter.definition.kind === "reference") {
       const property = typedGeometryPropertyCompletionContextAt(code, pos, span, null);

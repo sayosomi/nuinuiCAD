@@ -175,7 +175,7 @@ function expectLegacyMirrorDiagnostics(source: string, compiled: ReturnType<type
 
 describe("#1497 sealed affine-copy mathematical conformance", () => {
   it.each(units)("$id compiler/legal production/reference oracle", async unit => {
-    let current = regenerateCanonicalFromModel(emptyDocument(), 1);
+    let current = regenerateCanonicalFromModel(emptyDocument(), 1, true);
     const failures: string[] = [];
     const priorIds = new Map<string, string>();
     for (const checkpoint of [unit, ...(unit.edit ? [{ ...unit, ...unit.edit }] : [])]) {
@@ -185,7 +185,10 @@ describe("#1497 sealed affine-copy mathematical conformance", () => {
       // references. Keep the files and hashes untouched, then project their
       // old reference spelling into the current nui1 form for evaluation.
       const currentSyntaxSource = canonicalNui1References(source);
-      const authoredSource = canonicalRegressionSource(canonicalRegressionSource(source) === source ? currentSyntaxSource : source);
+      const authoredSource = canonicalRegressionSource(canonicalRegressionSource(source) === source ? currentSyntaxSource : source)
+        .replace(/\b(Copies_Copy|Copies_Negative|Copies_Pure)::(Copy|part)\b/g, "$1.$2")
+        .replace(/\b(Pure|Reflected|Copy)\.(start|end)Point\.([xy])\b/g, "$1#$2#$3")
+        .replace(/\b(Pure|Reflected|Copy)\.(start|end|length|startAngleDeg|endAngleDeg)\b/g, "$1#$2");
       const authoredCompiled = compileCanonicalText(current, authoredSource);
       expectLegacyMirrorDiagnostics(currentSyntaxSource, authoredCompiled);
       const controlSource = sourceForNonMirrorControls(authoredSource);

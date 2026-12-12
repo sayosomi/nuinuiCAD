@@ -8,8 +8,8 @@ import { cubicDerivativeAt, cubicPointAt } from "./bezierMath";
 import type { BezierCurveElement, CadElement, ImageElement } from "../types/geometry";
 import { fixtureFromSource, optionsFor } from "../../test/evaluationParitySupport";
 
-const compileAndEvaluate = (source: string) => {
-  const fixture = fixtureFromSource(source);
+const compileAndEvaluate = (source: string, authored?: true) => {
+  const fixture = fixtureFromSource(source, authored);
   expect(fixture.compiled!.diagnostics).toEqual([]);
   return {
     result: evaluateElements(fixture.elements, optionsFor(fixture)),
@@ -1176,9 +1176,9 @@ for i in range(min: 100, max: 300, step: 100) {
 for i in range(min: 0, max: 1, step: 1) {
   point A = coordinate(x: i, y: 0)
   for j in range(min: 0, max: 1, step: 1) {
-    point P = coordinate(x: A.x + 10, y: j)
+    point P = coordinate(x: A#x + 10, y: j)
   }
-}`);
+}`, true);
     expect(result.errors).toEqual([]);
     const outerId = elementId("Outer");
     const innerId = elementId("Inner");
@@ -1235,8 +1235,8 @@ for i in range(min: 0, max: 1, step: 1) {
     const { result, elementId } = compileAndEvaluate(`nui 1
 for i in range(min: 0, max: 1, step: 1) {
   point A = coordinate(x: i, y: 0)
-  point B = coordinate(x: A.x + 10, y: 0)
-}`);
+  point B = coordinate(x: A#x + 10, y: 0)
+}`, true);
     expect(result.errors).toEqual([]);
     const loopId = elementId("Loop");
     const bId = elementId("B");
@@ -1311,10 +1311,10 @@ point Q = coordinate(x: distance(P, R), y: angle(P, R))`);
 point P = coordinate(x: 0, y: 0)
 point R = coordinate(x: 10, y: 0)
 line PR = segment(start: P, end: R)
-point Q = coordinate(x: distance(P, PR.start), y: 0)`);
+point Q = coordinate(x: distance(P, PR#start), y: 0)`, true);
     expect(result.errors).toEqual([]);
     const qId = elementId("Q");
-    // PR.start is exactly P itself, so the distance is 0.
+    // PR#start is exactly P itself, so the distance is 0.
     expect(result.computedGeometry.get(qId)).toMatchObject({ kind: "point", x: 0, y: 0 });
   });
 

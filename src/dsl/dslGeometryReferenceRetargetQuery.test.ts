@@ -13,10 +13,11 @@ import {
 
 const REVISION = 29;
 
-const compileWithIds = (source: string, sourceRevision = REVISION): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = REVISION, authoredRoles?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authoredRoles);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authoredRoles,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `retarget-test:${index}`]))
   });
 };
@@ -26,11 +27,11 @@ const snapshotFor = (source: string, sourceRevision = REVISION, compiled = compi
   semantic: { sourceRevision, sourceText: source, compiled }
 });
 
-const targetAt = (source: string, token: string, occurrence = 0) => {
+const targetAt = (source: string, token: string, occurrence = 0, snapshot = snapshotFor(source)) => {
   let offset = -1;
   for (let index = 0; index <= occurrence; index += 1) offset = source.indexOf(token, offset + 1);
   if (offset < 0) throw new Error(`missing token ${token} occurrence ${occurrence}`);
-  return queryDslGeometryReferenceRetargetTarget(snapshotFor(source), offset + token.length);
+  return queryDslGeometryReferenceRetargetTarget(snapshot, offset + token.length);
 };
 
 const candidateNamed = (target: NonNullable<ReturnType<typeof targetAt>>, name: string): DslGeometryReferenceRetargetCandidate => {
@@ -39,11 +40,11 @@ const candidateNamed = (target: NonNullable<ReturnType<typeof targetAt>>, name: 
   return candidate;
 };
 
-const planFor = (source: string, token: string, candidateName: string, occurrence = 0) => {
-  const target = targetAt(source, token, occurrence);
+const planFor = (source: string, token: string, candidateName: string, occurrence = 0, snapshot = snapshotFor(source)) => {
+  const target = targetAt(source, token, occurrence, snapshot);
   expect(target).not.toBeNull();
   const candidate = candidateNamed(target!, candidateName);
-  return planDslGeometryReferenceRetargetEditsResult(snapshotFor(source), source.indexOf(token, occurrence === 0 ? 0 : source.indexOf(token) + 1) + token.length, candidate.identity);
+  return planDslGeometryReferenceRetargetEditsResult(snapshot, source.indexOf(token, occurrence === 0 ? 0 : source.indexOf(token) + 1) + token.length, candidate.identity);
 };
 
 describe("queryDslGeometryReferenceRetargetTarget", () => {
@@ -171,13 +172,14 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "point Q = coordinate(x: 20, y: 0)",
       "line A = segment(start: P, end: Q)",
       "line B = segment(start: Q, end: P)",
-      "point Use = offset(from: P, dx: A.length, dy: 0)"
+      "point Use = offset(from: P, dx: A#length, dy: 0)"
     ].join("\n");
-    expect(canRetargetGeometryReferenceAtSource(snapshotFor(numericSource), numericSource.indexOf("A.length"))).toBe(true);
-    const numericResult = planFor(numericSource, "dx: A", "B");
+    const staged = snapshotFor(numericSource, REVISION, compileWithIds(numericSource, REVISION, true));
+    expect(canRetargetGeometryReferenceAtSource(staged, numericSource.indexOf("A#length"))).toBe(true);
+    const numericResult = planFor(numericSource, "dx: A", "B", 0, staged);
     expect(numericResult.status).toBe("ok");
     if (numericResult.status === "ok") {
-      expect(numericResult.plan.proposedSource).toContain("dx: B.length");
+      expect(numericResult.plan.proposedSource).toContain("dx: B#length");
       expect(numericResult.plan.edits[0]!.expectedText).toBe("A");
       expect(numericResult.plan.edits[0]!.newText).toBe("B");
     }
@@ -232,17 +234,23 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "  export line B = segment(start: Q, end: P)",
       "}",
       "instance I = M()",
-      "line Use = offset(sources: [I::A], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+      "instance J = M()",
+      "line Use = offset(sources: [I.A], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "point End = offset(from: J.A#end, dx: 1, dy: 0)"
     ].join("\n");
-    expect(canRetargetGeometryReferenceAtSource(snapshotFor(source), source.indexOf("I::A") + 3)).toBe(true);
-    expect(canRetargetGeometryReferenceAtSource(snapshotFor(source), source.indexOf("I::A"))).toBe(false);
-    const target = targetAt(source, "I::A");
+    const staged = snapshotFor(source, REVISION, compileWithIds(source, REVISION, true));
+    expect(canRetargetGeometryReferenceAtSource(staged, source.indexOf("I.A") + 2)).toBe(true);
+    expect(canRetargetGeometryReferenceAtSource(staged, source.indexOf("I.A"))).toBe(false);
+    const target = targetAt(source, "I.A", 0, staged);
     expect(target).not.toBeNull();
     const candidate = candidateNamed(target!, "B");
-    expect(candidate.referencePaths).toEqual(["I::B"]);
-    const result = planDslGeometryReferenceRetargetEditsResult(snapshotFor(source), source.indexOf("I::A") + "I::A".length, candidate.identity);
+    expect(candidate.referencePaths).toEqual(["I.B", "J.B"]);
+    const result = planDslGeometryReferenceRetargetEditsResult(staged, source.indexOf("I.A") + "I.A".length, candidate.identity);
     expect(result.status).toBe("ok");
-    if (result.status === "ok") expect(result.plan.proposedSource).toContain("sources: [I::B]");
+    if (result.status === "ok") {
+      expect(result.plan.proposedSource).toBe(source.replace("sources: [I.A]", "sources: [I.B]").replace("from: J.A#end", "from: J.B#end"));
+      expect(result.plan.edits.map(edit => [edit.expectedText, edit.newText])).toEqual([["I.A", "I.B"], ["J.A", "J.B"]]);
+    }
   });
 
   it("requires one candidate to be reachable and compatible at every occurrence", () => {
@@ -253,9 +261,9 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       "line A = segment(start: P, end: Q)",
       "point B = coordinate(x: 30, y: 0)",
       "line PathUse = offset(sources: [A], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
-      "point PointUse = onLine(from: A.start, distance: 1)"
+      "point PointUse = onLine(from: A#start, distance: 1)"
     ].join("\n");
-    const target = targetAt(source, "sources: [A");
+    const target = targetAt(source, "sources: [A", 0, snapshotFor(source, REVISION, compileWithIds(source, REVISION, true)));
     expect(target).not.toBeNull();
     expect(target!.occurrences).toHaveLength(2);
     expect(target!.candidates.some((candidate) => candidate.name === "B")).toBe(false);
@@ -390,4 +398,35 @@ describe("queryDslGeometryReferenceRetargetTarget", () => {
       rejection: { reason: "candidate-not-found" }
     });
   });
+});
+
+it.each([
+  ["point Probe = offset(from: Old#center, dx: 1, dy: 0)", "#center"],
+  ["point Probe = offset(from: Old#end, dx: 1, dy: 0)", "#end"],
+  ["point Probe = coordinate(x: Old#end#x + 1, y: 0)", "#end#x"]
+] as const)("#2320 retargets the exact ordinary owner without rewriting %s", (statement, selector) => {
+  const source = [
+    "nui 1",
+    "arc Old = arc(center: (7, 8), radius: 4, start: 0, end: 90, direction: @counterclockwise)",
+    "arc New = arc(center: (20, 8), radius: 5, start: 0, end: 90, direction: @counterclockwise)",
+    "line Other = segment(start: (0, 0), end: (5, 0))",
+    statement
+  ].join("\n");
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, true);
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-retarget:${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const snapshot = snapshotFor(source, REVISION, compiled);
+  const from = source.indexOf(`Old${selector}`);
+  expect(canRetargetGeometryReferenceAtSource(snapshot, from + 1)).toBe(true);
+  const target = queryDslGeometryReferenceRetargetTarget(snapshot, from + 1);
+  if (!target) throw new Error("Expected a checked authored retarget site");
+  if (selector === "#center") expect(target.candidates.some(candidate => candidate.name === "Other")).toBe(false);
+  const candidate = candidateNamed(target, "New");
+  const edited = planDslGeometryReferenceRetargetEditsResult(snapshot, from + 1, candidate.identity);
+  expect(edited.status).toBe("ok");
+  if (edited.status !== "ok") throw new Error("Expected authored candidate readback");
+  expect(edited.plan.edits).toEqual([{ from, to: from + 3, expectedText: "Old", newText: "New" }]);
+  expect(edited.plan.proposedSource).toBe(source.replace(`Old${selector}`, `New${selector}`));
+  expect(canRetargetGeometryReferenceAtSource(snapshotFor(source, REVISION + 1, compiled), from + 1)).toBe(false);
 });

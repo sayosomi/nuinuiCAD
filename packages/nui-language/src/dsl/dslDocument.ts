@@ -1,7 +1,7 @@
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
-import { numericGeometryPropertySupportedByStaticTarget } from "../geometry/numericGeometryProperties";
+import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForElementInDocument } from "../geometry/numericGeometryProperties";
 import { documentRecordTypeIdentity } from "./recordSemanticAnalysis";
 import {
   createElementNameContext,
@@ -69,13 +69,15 @@ import {
   buildSourceLexicalNamespaceIndex,
   isSourceStyleSelectorDiagnostic,
   sourceStyleIdentity,
+  resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
-import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
-import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE } from "./moduleSemanticAnalysis";
+import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
+import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
+import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ModuleMaterialization } from "./moduleMaterialization";
@@ -123,7 +125,7 @@ import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredEndpointReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -172,6 +174,7 @@ export type DslDocumentData = {
 
 export type SerializeDslDocumentOptions = {
   headerComment?: string;
+  stagedAuthoredEndpoints?: true;
   /** Keep the supplied element order && legacy ID references instead of nesting blocks. */
   preserveElementOrder?: boolean;
 };
@@ -238,6 +241,8 @@ export type StatementMap = {
 };
 
 export type CompiledDslDocument = {
+  /** Parser mode of this exact Source, even when diagnostics prevent semantic analysis. */
+  stagedRootScalarReferenceRoles?: true;
   document: DslDocumentData | null;
   /**
    * 先頭のversion文だけから決まる。要素文など本文側の他のエラーとは独立。
@@ -349,6 +354,8 @@ export type CompiledDslDocument = {
 
 export type CompileDslDocumentOptions = {
   assignedIntermediateIds?: ReadonlyMap<number, readonly string[]>;
+  /** Internal slice gate for #2320 root scalar declarations; remove at cutover. */
+  stagedRootScalarReferenceRoles?: true;
   /** 文index(全文配列基準)→ 継承させる実行時要素ID(statementReconciler の出力)。 */
   assignedElementIds?: ReadonlyMap<number, ElementId>;
   /** Superset of assignedElementIds; typed declarations require this opaque identity. */
@@ -465,10 +472,10 @@ const resolveElementReferenceToken = (
   });
 };
 
-const serializeSourceOutputLines = (data: DslDocumentData): string[] => {
+const serializeSourceOutputLines = (data: DslDocumentData, stagedAuthoredGeometry?: true): string[] => {
   const nameContext = createElementNameContext(data.elements);
   const numeric = (value: Parameters<typeof formatNumericValueForDsl>[0]) =>
-    formatNumericValueForDsl(value, data.elements, undefined, nameContext);
+    formatNumericValueForDsl(value, data.elements, undefined, nameContext, stagedAuthoredGeometry);
   const lines: string[] = [];
   for (const layout of data.layouts) {
     if (layout.scale === 1) {
@@ -521,11 +528,11 @@ export type SourceOutputBlock = { layoutId: string; lines: string[] };
 /** Structural source-output plan used by the existing statement patch bridge.
  * It preserves source declaration order while keeping output declarations as
  * independent blocks; no runtime preview/export model is involved. */
-export const planSourceOutputSection = (data: DslDocumentData): {
+export const planSourceOutputSection = (data: DslDocumentData, stagedAuthoredGeometry?: true): {
   blocks: SourceOutputBlock[];
   activeSourceOutputLine: string | null;
 } => {
-  const lines = serializeSourceOutputLines(data);
+  const lines = serializeSourceOutputLines(data, stagedAuthoredGeometry);
   const blocks: SourceOutputBlock[] = [];
   let cursor = 0;
   const takeBlock = (matches: (line: string) => boolean, id: string, close: string) => {
@@ -762,6 +769,7 @@ export const serializeDocumentToDsl = (
   majorVersion: DslMajorVersion,
   options: SerializeDslDocumentOptions = {}
 ): string => {
+  options = { ...options, stagedAuthoredEndpoints: true };
   const sourceLayerDeclarations = data.sourceLayerDeclarations ?? [];
   // Flat legacy serialization places children outside their group lexical
   // scope. Preserve layer lookup by serializing grouped documents as nested
@@ -778,12 +786,13 @@ export const serializeDocumentToDsl = (
     ]);
   }
   const refs = preserveElementOrder
-    ? flatRefs(data.geometryInputTargetsByElementId, data.sourceLayerMembershipsByElementId)
+    ? flatRefs(data.geometryInputTargetsByElementId, data.sourceLayerMembershipsByElementId, options.stagedAuthoredEndpoints)
     : documentDslRefs(
         data.elements,
         data.geometryInputTargetsByElementId,
         data.sourceLayerMembershipsByElementId,
-        layerDeclarationsByGroupId
+        layerDeclarationsByGroupId,
+        options.stagedAuthoredEndpoints
       );
   const styleById = new Map(data.modifiers?.map(style => [style.sourceIdentity, style]));
   const rootStyles: DrawingModifierDefinition[] = (data.modifiers ?? []).filter(style => !style.sourceIdentity);
@@ -813,7 +822,7 @@ export const serializeDocumentToDsl = (
       refs,
       data.elements.find((element) => element.id === recipe.targets[0]?.ownerId)
     )),
-    serializeSourceOutputLines(data)
+    serializeSourceOutputLines(data, options.stagedAuthoredEndpoints)
   ];
   return sections
     .filter((section) => section.length > 0)
@@ -1111,9 +1120,12 @@ export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
 ): CompiledDslDocument => {
+  options = { ...options, stagedRootScalarReferenceRoles: true };
   const normalized = source.replace(/\r\n/g, "\n");
   const sourceLines = normalized.split("\n");
-  const authored = options.preparsed ?? parseDslSnapshot({ normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 });
+  const authored = options.preparsed ?? parseDslSnapshot(
+    { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
+  );
   const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
     ? projectSourceWithoutExample(authored)
     : null;
@@ -1145,6 +1157,7 @@ export const compileDslDocument = (
     elements: [],
     mode: "document",
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
     assignedIntermediateIds: options.assignedIntermediateIds,
     assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds,
     majorVersion: versionValidation.majorVersion ?? NEW_DOCUMENT_DSL_MAJOR_VERSION
@@ -1190,6 +1203,8 @@ export const compileDslDocument = (
     if (!ast) return false;
     switch (ast.kind) {
       case "optionalMember": return true;
+      case "referenceAccess": return ast.postfix.some(part => part.kind === "index" ? containsOptionalMember(part.index) : part.optional)
+        || containsOptionalMember(ast.receiver);
       case "unary": return containsOptionalMember(ast.operand);
       case "binary": return containsOptionalMember(ast.left) || containsOptionalMember(ast.right);
       case "group": return containsOptionalMember(ast.expression);
@@ -1203,7 +1218,9 @@ export const compileDslDocument = (
     }
   };
   const hasOptionalMemberStatements = parsed.statements.some((statement) =>
-    statement.kind === "typedDeclaration" && containsOptionalMember(parseScalarExpression(statement.initializer, { start: 0, end: statement.initializer.length }).ast)
+    statement.kind === "typedDeclaration" && containsOptionalMember(parseScalarExpression(statement.initializer, { start: 0, end: statement.initializer.length }, {
+      rolePostfix: options.stagedRootScalarReferenceRoles
+    }).ast)
   );
   const containsCollectionIndex = (ast: ScalarExpressionAst | null): boolean => {
     if (!ast) return false;
@@ -1228,13 +1245,14 @@ export const compileDslDocument = (
     isElementDslStatement(statement) && includeStatement(statement, statementIndex) && statement.attrs.some((attribute) => {
       const sources = [attribute.value, ...splitDslList(attribute.value)];
       return sources.some((source) =>
-        containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }).ast)
+        containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }).ast) ||
+        Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(source)?.occurrenceRange)
       );
     })
   );
   const hasCollectionControlFlowStatements = parsed.statements.some((statement) => {
     if (statement.kind !== "typedDeclaration" || statement.valueType?.kind !== "array") return false;
-    const parsedCollection = parseGeometryArrayExpression(statement.initializer);
+    const parsedCollection = parseGeometryArrayExpression(statement.initializer, undefined, options.stagedRootScalarReferenceRoles);
     return parsedCollection.expression?.kind === "if" || parsedCollection.expression?.kind === "match";
   });
   const hasCompilableGeometryStatements = parsed.statements.some(
@@ -1358,13 +1376,16 @@ export const compileDslDocument = (
     stableStatementIdByIndex && [...graphRoot.statementIdByStatementIndex].every(([index, id]) => stableStatementIdByIndex.get(index) === id)
       ? graphRoot.sourceLexicalNamespace : undefined;
   const initialBaseSourceLexicalNamespace = sourceNamespaceHasCompleteIdentity
-    ? graphNamespace ?? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!)
+    ? graphNamespace ?? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
+        stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
+      })
     : undefined;
   const moduleTransformationStageDeclarationsByOwnerId = initialBaseSourceLexicalNamespace && stableStatementIdByIndex
     ? collectTransformationPrefixDeclarationsForSource({
         statements: parsed.statements,
         stableStatementIdByIndex,
-        sourceNamespace: initialBaseSourceLexicalNamespace
+        sourceNamespace: initialBaseSourceLexicalNamespace,
+        stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
       })
     : new Map<ElementId, readonly import("./transformationRecipes").TransformationStageDeclaration[]>();
   const resolveGeometryArrayStageSelection = initialBaseSourceLexicalNamespace
@@ -1384,6 +1405,7 @@ export const compileDslDocument = (
     : undefined;
   const baseSourceLexicalNamespace = initialBaseSourceLexicalNamespace && resolveGeometryArrayStageSelection
     ? buildSourceLexicalNamespaceIndex(parsed.statements, stableStatementIdByIndex!, {
+        stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles,
         resolveGeometryStageSelection: resolveGeometryArrayStageSelection,
         ...(graphNamespace && options.moduleRuntimeContext ? {
           recordSemanticAnalysis: graphNamespace.recordSemanticAnalysis ?? undefined,
@@ -1508,6 +1530,7 @@ export const compileDslDocument = (
       elements: [],
       mode: "document",
       preparsed: parsed,
+      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
       assignedIntermediateIds: options.assignedIntermediateIds,
       assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds ?? compiled.elementIdsByStatementIndex,
       stableStatementIdByIndex,
@@ -1548,7 +1571,8 @@ export const compileDslDocument = (
       (candidate.fieldPath?.join(".") ?? "") === (declaration.fieldPath?.join(".") ?? "")
     );
     if (!next) continue;
-    const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan);
+    const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan,
+      { rolePostfix: options.stagedRootScalarReferenceRoles });
     if (!parsedNext.ast) continue;
     const collect = (node: ScalarExpressionAst, branchPath: readonly string[]) => {
       if (node.kind === "group") {
@@ -1560,10 +1584,11 @@ export const compileDslDocument = (
         }
       } else if (node.kind === "valueMatch") {
         for (const arm of node.arms) collect(arm.expression, [...branchPath, `match:${arm.label}`]);
-      } else if (node.kind === "call" || node.kind === "collectionIndex" || node.kind === "geometryProperty" || node.kind === "reference") {
+      } else if (node.kind === "call" || node.kind === "collectionIndex" || node.kind === "geometryProperty" || node.kind === "reference" || node.kind === "referenceAccess") {
         // Flattened record carry fields already use the canonical record/carry
         // projection below; the Module geometry resolver sees the record owner.
-        if (declaration.fieldPath && node.kind !== "call" && node.kind !== "collectionIndex") return;
+        if (declaration.fieldPath && node.kind !== "call" && node.kind !== "collectionIndex" &&
+            !(node.kind === "referenceAccess" && node.postfix.some(part => part.kind === "index"))) return;
         geometryCarryNextConstructionRequests.push({
           statementId: geometryCarryNextConstructionId(declaration.bindingId, branchPath),
           statementIndex: next.statementIndex,
@@ -1663,7 +1688,7 @@ export const compileDslDocument = (
       }
     ];
     for (const expressionSource of expressions) {
-      const parsedExpression = parseGeometryArrayExpression(expressionSource.raw);
+      const parsedExpression = parseGeometryArrayExpression(expressionSource.raw, undefined, options.stagedRootScalarReferenceRoles);
       const expressionKind = parsedExpression.expression?.kind;
       const isCollectionControlFlow = expressionKind === "if" || expressionKind === "match" || expressionKind === "coalesce" || expressionKind === "none";
       if (
@@ -1912,7 +1937,7 @@ export const compileDslDocument = (
         }
       }
     }
-    const parsedArray = parseGeometryArrayExpression(raw.trim());
+    const parsedArray = parseGeometryArrayExpression(raw.trim(), undefined, options.stagedRootScalarReferenceRoles);
     if (parsedArray.expression?.kind !== "literal") return null;
     const geometryElementTypeFor = (
       geometryType: "point" | "line" | "path",
@@ -2016,6 +2041,7 @@ export const compileDslDocument = (
   const rejectPreflight = (): CompiledDslDocument => {
     return {
       document: null,
+      ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
       majorVersion: versionValidation.majorVersion,
       statements: parsed.statements,
       statementMap: versionValidation.majorVersion === 1 && parsed.statements.some((statement) => statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "example")
@@ -2042,8 +2068,9 @@ export const compileDslDocument = (
           statementIndex,
           parseDslReferenceToken(node.elementName)
         );
+        const indexedEndpointAxis = node.authoredIndexed ? /^(start|end)\.(x|y)$/.exec(node.property) : null;
         if (
-          (node.property === "length" || node.property === "x" || node.property === "y") &&
+          (node.property === "length" || node.property === "x" || node.property === "y" || indexedEndpointAxis) &&
           node.occurrenceIndex &&
           lookup.kind === "resolved" &&
           lookup.declaration.kind === "typedDeclaration" &&
@@ -2059,10 +2086,10 @@ export const compileDslDocument = (
             isDslArrayValueType(valueType) &&
             isDslGeometryValueType(valueType.elementType) &&
             (valueType.elementType.kind === "point"
-              ? node.property !== "length" && !isDslOptionalValueType(lookup.declaration.statement.valueType)
-              : node.property === "length")
+              ? (node.property === "x" || node.property === "y") && !isDslOptionalValueType(lookup.declaration.statement.valueType)
+              : node.property === "length" || indexedEndpointAxis !== null)
           ) {
-            const pointPath = /^(start|end)\.(x|y)$/.exec(node.property);
+            const pointPath = indexedEndpointAxis;
             const property = pointPath ? pointPath[2]! : node.property;
             const propertyTarget = valueType.elementType.kind === "point"
               ? { kind: "family" as const, family: "point" as const }
@@ -2096,10 +2123,12 @@ export const compileDslDocument = (
           );
           const valueType = dslRequiredValueTypeOf(carry?.valueType);
           const propertyParts = node.property.split(".");
-          const fieldPath = propertyParts.at(-1) === "length" ||
-            ["x", "y", "startAngleDeg", "endAngleDeg"].includes(propertyParts.at(-1) ?? "")
-            ? propertyParts.slice(0, -1)
-            : propertyParts;
+          const fieldPropertyKey = propertyParts.at(-1) ?? "";
+          const fieldEndpointAxis = options.stagedRootScalarReferenceRoles &&
+            /^(start|end)$/.test(propertyParts.at(-2) ?? "") && /^[xy]$/.test(fieldPropertyKey);
+          const fieldPath = fieldEndpointAxis ? propertyParts.slice(0, -2)
+            : ["length", "x", "y", "startAngleDeg", "endAngleDeg"].includes(fieldPropertyKey)
+              ? propertyParts.slice(0, -1) : propertyParts;
           const carryField = fieldPath.length > 0
             ? immutableCarryCompilation?.declarations.find((candidate) =>
                 candidate.ownerStatementIndex === lookup.declaration.statementIndex &&
@@ -2120,6 +2149,10 @@ export const compileDslDocument = (
             const fieldProperty = propertyParts.slice(fieldPath.length).join(".") || node.property;
             const pointPath = /^(start|end)\.(x|y)$/.exec(fieldProperty);
             const property = pointPath?.[2] ?? fieldProperty;
+            if (options.stagedRootScalarReferenceRoles && (isDslOptionalValueType(carryField.valueType) ||
+                (pointPath ? fieldType.kind === "point" : !numericGeometryPropertySupportedByStaticTarget(
+                  { kind: "family", family: fieldType.kind === "point" ? "point" : "genericPath" }, property
+                )))) return null;
             return {
               kind: "geometryCarry" as const,
               bindingId: carryField.bindingId,
@@ -2129,11 +2162,12 @@ export const compileDslDocument = (
               type: { kind: "number" as const }
             };
           }
-          if (carry && valueType && isDslGeometryValueType(valueType)) {
+          if (carry && valueType && isDslGeometryValueType(valueType) &&
+              (!options.stagedRootScalarReferenceRoles || !isDslOptionalValueType(carry.valueType))) {
             const pointPath = /^(start|end)\.(x|y)$/.exec(node.property);
             const property = pointPath?.[2] ?? node.property;
             const valid = valueType.kind === "point"
-              ? property === "x" || property === "y"
+              ? (!options.stagedRootScalarReferenceRoles || !pointPath) && (property === "x" || property === "y")
               : property === "length" || property === "startAngleDeg" || property === "endAngleDeg" || Boolean(pointPath);
             if (valid) {
               return {
@@ -2271,94 +2305,80 @@ export const compileDslDocument = (
     : undefined;
 
   const rootGeometryBuiltinResolver = sourceLexicalNamespace
-    ? ({ statementIndex, node, expectedGeometryType }: {
+    ? ({ statementIndex, node, expectedGeometryType, geometryEndpoint }: {
         statementIndex: number;
         node: Extract<ScalarExpressionAst, { kind: "reference" | "collectionIndex" | "geometryProperty" }>;
         occurrenceIndex: number | null;
         expectedGeometryType: import("./moduleGeometryInterfaces").ModuleGeometryInterfaceType;
-      }) => {
-        if (node.kind === "geometryProperty" && node.occurrenceIndex?.kind === "numberLiteral") {
-          const lookup = resolveSourceLexicalPath(
-            sourceLexicalNamespace,
-            statementIndex,
-            parseDslReferenceToken(node.elementName)
-          );
-          const collection = lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration"
-            ? sourceLexicalNamespace.geometryArraySemanticAnalysis
-              ? collectionValueSemanticForStatement(sourceLexicalNamespace.geometryArraySemanticAnalysis, lookup.declaration.statementIndex)
-              : null
-            : undefined;
-          let value = collection?.value ?? null;
-          const seen = new Set<string>();
-          while (value?.kind === "alias" && !seen.has(value.targetValueId)) {
-            seen.add(value.targetValueId);
-            value = geometryArraySemanticForValueId(value.targetValueId)?.value ?? null;
-          }
-          const index = node.occurrenceIndex.value;
-          if (value?.kind === "literal" && Number.isInteger(index) && index >= 0) {
-            const member = value.members[index];
-            const target = member?.target;
-            if (target?.kind === "geometry") {
-              const statementId = target.statementId;
-              if (isModuleGeometryInterfaceAssignable(target.interfaceType, expectedGeometryType)) {
-                return {
-                  statementId,
-                  statementIndex: target.statementIndex,
-                  geometryType: target.interfaceType,
-                  stagePath: target.stagePath ?? ["final"]
-                };
-              }
+        geometryEndpoint?: boolean;
+      }): ScalarExpressionResolvedGeometryTarget | undefined => {
+        const indexed = node.kind === "collectionIndex"
+          ? { name: node.name, index: node.index, property: undefined }
+          : node.kind === "geometryProperty" && node.occurrenceIndex
+            ? { name: node.elementName, index: node.occurrenceIndex, property: node.property }
+            : null;
+        if (indexed) {
+          const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, parseDslReferenceToken(indexed.name));
+          if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" ||
+              lookup.declaration.statement.kind !== "typedDeclaration") return undefined;
+          const analysis = sourceLexicalNamespace.geometryArraySemanticAnalysis;
+          const valueType = dslRequiredValueTypeOf(lookup.declaration.statement.valueType);
+          const collection = analysis && collectionValueSemanticForStatement(analysis, lookup.declaration.statementIndex);
+          if (!analysis || !collection || !isDslArrayValueType(valueType) ||
+              !isDslGeometryValueType(valueType.elementType)) return undefined;
+
+          const elementType = valueType.elementType.kind;
+          const endpoint = indexed.property === "start" || indexed.property === "end";
+          // Prove the selector against the declared member, not its backing
+          // drawable: a point[] can itself be built from derived points.
+          const pointKey = endpoint && elementType !== "point" && expectedGeometryType === "point" && !geometryEndpoint
+            ? indexed.property : undefined;
+          const endpointCarrier = geometryEndpoint && endpoint && elementType !== "point";
+          if (!pointKey && ((indexed.property && !endpointCarrier) ||
+              !isModuleGeometryInterfaceAssignable(elementType, expectedGeometryType))) return undefined;
+          const geometryType = pointKey ? "point" : elementType;
+          const collectionLength = collectionLengthForValueId(analysis, collection.statementId);
+
+          if (indexed.index.kind === "numberLiteral") {
+            const index = indexed.index.value;
+            if (!Number.isInteger(index) || index < 0 || (collectionLength !== null && index >= collectionLength)) return undefined;
+            let value = collection.value;
+            const seen = new Set<string>();
+            while (value?.kind === "alias" && !seen.has(value.targetValueId)) {
+              seen.add(value.targetValueId);
+              value = geometryArraySemanticForValueId(value.targetValueId)?.value ?? null;
             }
-            if (target?.kind === "geometryValue" && isModuleGeometryInterfaceAssignable(target.interfaceType, expectedGeometryType)) {
-              return {
-                kind: "geometryValue" as const,
-                occurrence: { sourceStatementId: target.statementId, instancePath: [] },
+            const target = value?.kind === "literal" ? value.members[index]?.target : undefined;
+            if (target?.kind === "geometry" || target?.kind === "geometryValue") {
+              const selectedKey = pointKey ?? target.pointKey;
+              const selected = {
                 statementId: target.statementId,
                 statementIndex: target.statementIndex,
-                geometryType: target.interfaceType,
+                geometryType,
+                ...(selectedKey ? { pointKey: selectedKey } : {}),
                 stagePath: target.stagePath ?? ["final"]
               };
+              return target.kind === "geometryValue"
+                ? { ...selected, kind: "geometryValue", occurrence: { sourceStatementId: target.statementId, instancePath: [] } }
+                : selected;
             }
           }
-          return undefined;
-        }
-        if (node.kind === "geometryProperty" && node.occurrenceIndex) {
-          const lookup = resolveSourceLexicalPath(
-            sourceLexicalNamespace,
-            statementIndex,
-            parseDslReferenceToken(node.elementName)
-          );
-          const analysis = sourceLexicalNamespace.geometryArraySemanticAnalysis;
-          const sourceStatement = lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration"
-            ? lookup.declaration.statement as Extract<DslStatement, { kind: "typedDeclaration" }>
-            : null;
-          const valueType = lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration"
-            ? dslRequiredValueTypeOf(sourceStatement?.valueType)
-            : null;
-          const collection = lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration" && analysis
-            ? collectionValueSemanticForStatement(analysis, lookup.declaration.statementIndex)
-            : null;
-          if (
-            lookup.kind === "resolved" &&
-            lookup.declaration.kind === "typedDeclaration" &&
-            analysis && collection && valueType &&
-            isDslArrayValueType(valueType) &&
-            isDslGeometryValueType(valueType.elementType) &&
-            isModuleGeometryInterfaceAssignable(valueType.elementType.kind, expectedGeometryType)
-          ) {
-            geometryCollectionNodeForValueId(collection.statementId);
-            return {
-              kind: "geometryCollectionIndex" as const,
-              statementId: collection.statementId,
-              statementIndex: collection.statementIndex,
-              geometryType: expectedGeometryType,
-              collectionValueId: collection.statementId,
-              collectionLength: collectionLengthForValueId(analysis, collection.statementId),
-              targetSourceOrder: lookup.declaration.statementIndex,
-              index: null
-            };
-          }
-          return undefined;
+
+          // The existing dynamic carrier can select a point member or a
+          // path for a tangent operand, not project a runtime path to a
+          // point. Do not emit a pointKey that the wire cannot represent.
+          if (pointKey) return undefined;
+          geometryCollectionNodeForValueId(collection.statementId);
+          return {
+            kind: "geometryCollectionIndex",
+            statementId: collection.statementId,
+            statementIndex: collection.statementIndex,
+            geometryType: expectedGeometryType,
+            collectionValueId: collection.statementId,
+            collectionLength,
+            targetSourceOrder: lookup.declaration.statementIndex,
+            index: null
+          };
         }
         if (node.kind === "reference") {
           const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, parseDslReferenceToken(node.name));
@@ -2962,7 +2982,8 @@ export const compileDslDocument = (
         (candidate.fieldPath?.join(".") ?? "") === (declaration.fieldPath?.join(".") ?? "")
       );
       if (!next || !includeStatement(parsed.statements[next.statementIndex]!, next.statementIndex)) continue;
-      const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan);
+      const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan,
+        { rolePostfix: options.stagedRootScalarReferenceRoles });
       if (!parsedNext.ast) continue;
       const ownerId = declaration.bindingId;
       const scopeId = sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(next.statementIndex) ??
@@ -3050,6 +3071,7 @@ export const compileDslDocument = (
     if (!initializerSpan) return [];
     return [{
       bindingId: mapped.binderId,
+      sourceAuthoredExpression: "valueForBody" as const,
       raw: statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start),
       span: mapped.bodySpan,
       expectedType: resultElementType
@@ -3500,7 +3522,7 @@ export const compileDslDocument = (
         if (!isDslArrayValueType(source.valueType) || !isDslValueTypeAssignable(source.valueType, valueType)) return null;
         return { valueId, kind: "alias", targetValueId: source.targetValueId };
       }
-      const parsedArray = parseGeometryArrayExpression(trimmed);
+      const parsedArray = parseGeometryArrayExpression(trimmed, undefined, options.stagedRootScalarReferenceRoles);
       if (!parsedArray.expression || parsedArray.expression.kind !== "literal") return null;
       const members: ScalarProgramCollectionMember[] = [];
       for (const member of parsedArray.expression.members) {
@@ -3624,6 +3646,7 @@ export const compileDslDocument = (
       const id = compiled.elementIdsByStatementIndex?.get(statementIndex);
       return id ? compiled.elements.find(element => element.id === id) : undefined;
     },
+    stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
     include: includeStatement
   }) : undefined;
   let scalarAnalysisCompilation = stableStatementIdByIndex
@@ -3637,6 +3660,7 @@ export const compileDslDocument = (
         spans,
         includeStatement,
         sourceNamespace: sourceLexicalNamespace,
+        stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalGeometryResolver: rootGeometryBuiltinResolver,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
         additionalGeometryPropertyResolver: (input) => {
@@ -3729,6 +3753,7 @@ export const compileDslDocument = (
         statements: parsed.statements,
         stableStatementIdByIndex,
         sourceNamespace: sourceLexicalNamespace,
+        stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         spans,
         logicalTextByStatementIndex,
         documentScalarBindings,
@@ -3810,7 +3835,9 @@ export const compileDslDocument = (
         const stagePath = site.reference.target && "stagePath" in site.reference.target
           ? site.reference.target.stagePath
           : undefined;
-        return Boolean(stagePath?.length && !(stagePath.length === 1 && stagePath[0] === "final"));
+        return (options.stagedRootScalarReferenceRoles &&
+            parseDslAuthoredGeometryOperandReference(site.reference.source)?.postfix?.[0]?.kind === "member") ||
+          Boolean(stagePath?.length && !(stagePath.length === 1 && stagePath[0] === "final"));
       })
     )
   );
@@ -3819,7 +3846,8 @@ export const compileDslDocument = (
     [...sourceSemanticCompilation.rootGeometryReferencesByStatementId.values()].some((sites) =>
       sites.some((site) => {
         const parsed = parseDslSourceReference(site.reference.source);
-        return parsed.kind === "valid" && parsed.reference.property?.split(".")[0] === "input";
+        return Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredConstructionInputReference(site.reference.source)) ||
+          (parsed.kind === "valid" && parsed.reference.property?.split(".")[0] === "input");
       })
     )
   );
@@ -3858,7 +3886,15 @@ export const compileDslDocument = (
   const hasComputedRecordMembers = [...sourceLexicalNamespace?.recordSemanticAnalysis?.definitionsByStatementId.values() ?? []]
     .some(definition => definition.computedFields?.length);
   const hasInlinePointOffsets = Boolean(sourceSemanticCompilation?.geometryValues.some(value => value.inlinePointOffset));
-  const moduleSemanticCompilation = hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  const usesAuthoredRecordOrCollection = (site: import("./moduleSemanticTypes").ModuleScalarExpressionSite) =>
+    site.expression.geometryProperties.some(property => property.authoredOrdinaryMember) ||
+    site.expression.references.some(reference => reference.collectionValueId != null);
+  const hasAuthoredOrdinaryMembers = options.stagedRootScalarReferenceRoles && sourceSemanticCompilation && (
+    [...sourceSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(usesAuthoredRecordOrCollection) ||
+    [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
+      sites.some(usesAuthoredRecordOrCollection))
+  );
+  const moduleSemanticCompilation = hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -4052,12 +4088,15 @@ export const compileDslDocument = (
         property.target?.kind === "geometryValueProperty" ||
         property.target?.kind === "recordField" ||
         property.target?.kind === "deferredModuleExportProperty" ||
-        property.target?.kind === "forGroupOccurrenceProperty"
+        property.target?.kind === "forGroupOccurrenceProperty" ||
+        (options.stagedRootScalarReferenceRoles && property.target?.kind === "geometryCollectionIndexProperty")
       ));
     const hasRootElementModuleGeometryPropertyOccurrences = [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()]
-      .some((sites) => sites.some((site) => site.expression.geometryProperties.some((property) =>
-        property.target?.kind === "deferredModuleExportProperty" ||
-        property.target?.kind === "forGroupOccurrenceProperty"
+      .some((sites) => sites.some((site) => (options.stagedRootScalarReferenceRoles && usesAuthoredRecordOrCollection(site)) ||
+        site.expression.geometryProperties.some((property) =>
+        property.authoredOrdinaryMember || property.target?.kind === "deferredModuleExportProperty" ||
+        property.target?.kind === "forGroupOccurrenceProperty" ||
+        (options.stagedRootScalarReferenceRoles && property.target?.kind === "geometryCollectionIndexProperty")
       )));
     const hasRootCollectionLengthOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
       .some((site) => site.expression.geometryProperties.some((property) =>
@@ -4069,8 +4108,13 @@ export const compileDslDocument = (
       .some((site) => site.expression.ast.kind === "collectionIndex" || site.expression.references.some((reference) => reference.collectionValueId !== undefined));
     const hasRootOptionalMemberOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
       .some((site) => (site.expression.optionalMembers?.length ?? 0) > 0);
+    const hasRootAuthoredScalarOccurrences = options.stagedRootScalarReferenceRoles &&
+      ([...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
+        site.expression.references.some(reference => reference.authoredMember)) ||
+       [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
+        sites.some(site => site.expression.references.some(reference => reference.authoredMember))));
     if (
-      usableExportBindingSeeds.length > 0 ||
+      usableExportBindingSeeds.length > 0 || hasRootAuthoredScalarOccurrences ||
       hasRootGeometryRuntimeOccurrences ||
       hasRootElementModuleGeometryPropertyOccurrences ||
       hasRootCollectionLengthOccurrences ||
@@ -4081,17 +4125,20 @@ export const compileDslDocument = (
       hasImmutableCarryCollectionControlFlow
     ) {
       const seedById = new Map(usableExportBindingSeeds.map((seed) => [seed.id, seed] as const));
-      const qualifiedModuleExportFor = (statementIndex: number, path: ReturnType<typeof parseDslReferenceToken>) => {
-        if (path.segments.length !== 2) return null;
-        const instanceLookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, { ...path, segments: path.segments.slice(0, 1) });
-        if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance") return null;
-        const instance = moduleSemanticCompilation.instancesByStatementId.get(instanceLookup.declaration.statementId);
+      const moduleExportOfInstance = (instanceStatementId: string, memberName: string) => {
+        const instance = moduleSemanticCompilation.instancesByStatementId.get(instanceStatementId);
         const definition = instance?.callee
           ? moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
             ?? moduleSemanticCompilation.definitionsByStatementId.get(instance.callee.definitionStatementId)
           : undefined;
-        const exported = definition?.exports.find((entry) => entry.name === path.segments[1]) ?? null;
+        const exported = definition?.exports.find((entry) => entry.name === memberName) ?? null;
         return instance && definition ? { instance, definition, exported } : null;
+      };
+      const qualifiedModuleExportFor = (statementIndex: number, path: ReturnType<typeof parseDslReferenceToken>) => {
+        if (path.segments.length !== 2) return null;
+        const instanceLookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, { ...path, segments: path.segments.slice(0, 1) });
+        return instanceLookup.kind === "resolved" && instanceLookup.declaration.kind === "moduleInstance"
+          ? moduleExportOfInstance(instanceLookup.declaration.statementId, path.segments[1]!) : null;
       };
       const rootRecordFieldContentsForTarget = (
         target: Extract<ModuleScalarSourceTarget, { kind: "recordField" }>
@@ -4118,7 +4165,44 @@ export const compileDslDocument = (
           targetSourceOrder: target.record.instanceStatementIndex
         };
       };
+      const mappedScalarReferencesByStatementIndex = new Map<number, import("./moduleSemanticTypes").ModuleScalarReference[]>();
+      for (const mapped of moduleSemanticCompilation.rootMappedScalarCollectionBodies?.values() ?? []) {
+        const records = mappedScalarReferencesByStatementIndex.get(mapped.statementIndex) ?? [];
+        records.push(...mapped.body.references);
+        mappedScalarReferencesByStatementIndex.set(mapped.statementIndex, records);
+      }
+      const authoredScalarReferences = (statementIndex: number) => {
+        if (!options.stagedRootScalarReferenceRoles) return [];
+        const id = stableStatementIdByIndex.get(statementIndex);
+        const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+        const drawableReferences = id ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id)
+          ?.flatMap(entry => entry.expression.references) : undefined;
+        return [...site?.expression.references ?? [], ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? []]
+          .filter(ref => ref.authoredMember && (ref.resolution === "resolved" || ref.blockedAuthoredMember));
+      };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
+        const reference = authoredScalarReferences(statementIndex).find(ref => ref.name === name);
+        if (reference?.blockedAuthoredMember) return {
+          kind: "blocked", declarationKind: "moduleInstance", ...reference.blockedAuthoredMember
+        };
+        const authored = reference?.target;
+        if (authored?.kind === "deferredModuleScalarExport") {
+          const instance = moduleSemanticCompilation.instancesByStatementId.get(authored.instanceStatementId);
+          const definition = instance?.callee
+            ? moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
+              ?? moduleSemanticCompilation.definitionsByStatementId.get(instance.callee.definitionStatementId)
+            : undefined;
+          const exported = definition?.exports.find(entry => entry.kind === "scalar" &&
+            entry.name === authored.exportName && entry.exportedStatementId === authored.exportedStatementId);
+          const bindingId = instance && definition && exported ? moduleScalarBindingIdFor(
+            moduleRuntimeContext?.runtimePathForInstance([], instance) ?? [instance.statementId],
+            definition.statementId, exported.exportedStatementId
+          ) : null;
+          const seed = bindingId ? seedById.get(bindingId) : undefined;
+          return bindingId && seed ? { kind: "resolved", bindingId, authoredMemberBindingName: seed.name } : {
+            kind: "blocked", reason: "incompatible", declarationKind: "moduleInstance", statementId: authored.instanceStatementId
+          };
+        }
         const input = numericConstructionInputs?.resolver(
           name, statementIndex, sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId
         );
@@ -4129,6 +4213,28 @@ export const compileDslDocument = (
           sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId
         );
         if (carryBinding) return carryBinding;
+        if (options.stagedRootScalarReferenceRoles && geometryArrayModuleOwnerIndexOf(parsed.statements, statementIndex) === null) {
+          const explicit = parseDslAuthoredGeometryOperandReference(name);
+          const member = explicit?.postfix?.length === 1 ? explicit.postfix[0] : undefined;
+          if (explicit && member?.kind === "member" && !member.optional) {
+            // Catalog consumers such as text-template holes do not emit a
+            // separate Module scalar site. Use the exact lexical receiver and
+            // the same materialized public binding, never a legacy path guess.
+            const target = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, explicit.path, { authoredRolePath: true });
+            if (target.kind === "resolved" && target.declaration.kind === "moduleInstance" &&
+                geometryArrayModuleOwnerIndexOf(parsed.statements, target.declaration.statementIndex) === null) {
+              const resolved = moduleExportOfInstance(target.declaration.statementId, member.name);
+              const bindingId = resolved?.exported?.kind === "scalar" ? moduleScalarBindingIdFor(
+                moduleRuntimeContext?.runtimePathForInstance([], resolved.instance) ?? [resolved.instance.statementId],
+                resolved.definition.statementId, resolved.exported.exportedStatementId
+              ) : null;
+              const seed = bindingId ? seedById.get(bindingId) : undefined;
+              return bindingId && seed ? { kind: "resolved", bindingId, authoredMemberBindingName: seed.name } : {
+                kind: "blocked", reason: "incompatible", declarationKind: "moduleInstance", statementId: target.declaration.statementId
+              };
+            }
+          }
+        }
         const parsedSource = parseDslSourceReference(name);
         const path = parsedSource.kind === "valid" ? parsedSource.reference.path : parseDslReferenceToken(name);
         const property = parsedSource.kind === "valid" ? parsedSource.reference.property : null;
@@ -4198,6 +4304,9 @@ export const compileDslDocument = (
             statementId: instanceLookup.declaration.statementId
           };
         }
+        if (options.stagedRootScalarReferenceRoles) return {
+          kind: "blocked", reason: "incompatible", declarationKind: "moduleInstance", statementId: resolved.instance.statementId
+        };
         const instancePath = moduleRuntimeContext
           ? moduleRuntimeContext.runtimePathForInstance([], resolved.instance)
           : [resolved.instance.statementId];
@@ -4234,6 +4343,34 @@ export const compileDslDocument = (
         const property = matched?.property;
         const target = property?.target;
         if (!property?.type || !target) return null;
+        if (node.authoredCollectionMember && target.kind === "geometryCollectionIndexProperty" &&
+            property.resolution === "resolved" && node.occurrenceIndex &&
+            (property.span.start === node.span.start && property.span.end === node.span.end ||
+              matched && property.span.start - matched.site.span.start === node.span.start &&
+                property.span.end - matched.site.span.start === node.span.end)) {
+          // The semantic expression already proved the public instance member.
+          // Keep that collection identity and let the scalar checker lower the
+          // real authored index in its binding scope.
+          return {
+            kind: "geometryCollectionIndex",
+            target: {
+              kind: "geometryCollectionIndex",
+              statementId: target.collectionValueId,
+              statementIndex: target.targetSourceOrder,
+              geometryType: target.elementInterfaceType === "point" ? "point" : "path",
+              collectionValueId: target.collectionValueId,
+              collectionLength: target.collectionLength,
+              targetSourceOrder: target.targetSourceOrder,
+              index: null,
+              ...(target.stagePath ? { stagePath: target.stagePath } : {})
+            },
+            targetSourceOrder: target.targetSourceOrder,
+            declaredMemberGeometryType: target.elementInterfaceType,
+            property: target.property,
+            ...(target.pointKey ? { pointKey: target.pointKey } : {}),
+            type: property.type
+          };
+        }
         if (
           target.kind === "recordField" &&
           (target.record.kind === "deferredModuleRecordExport" || target.record.kind === "recordValue") &&
@@ -4429,7 +4566,53 @@ export const compileDslDocument = (
         spans,
         includeStatement,
         sourceNamespace: sourceLexicalNamespace,
+        stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalOptionalCollectionMatchResolver: rootOptionalCollectionMatchResolver,
+        authoredScalarMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) =>
+          new Map(authoredScalarReferences(statementIndex).map(ref => [ref.span.start, ref])) : undefined,
+        authoredPublicCollections: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          return new Map(site?.expression.references.flatMap(ref => ref.target?.kind === "deferredModuleCollectionExport" &&
+            ref.resolution === "resolved" && ref.authoredCollectionIndexSpan
+            ? [[ref.authoredCollectionIndexSpan.start, ref.authoredCollectionIndexSpan.end] as const] : []) ?? []);
+        } : undefined,
+        authoredOrdinaryMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const value = id ? moduleSemanticCompilation.rootRecordValuesByStatementId.get(id) : undefined;
+          const reads = [
+            ...site?.expression.geometryProperties ?? [],
+            ...value?.fieldExpressions.flatMap(field => field.expression?.geometryProperties ?? []) ?? []
+          ];
+          return new Map(reads.filter(read => read.authoredOrdinaryMember || read.authoredRecordGeometry)
+            .map(read => [read.span.start, { authoredRecordGeometry: read.authoredRecordGeometry, span: read.span, elementName: read.geometryName, elementNameSpan: read.elementNameSpan,
+              property: read.property, propertySpan: read.propertySpan }]));
+        } : undefined,
+        pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          if (!id) return undefined;
+          const site = moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id);
+          const sites = site ? [site] : moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id) ?? [];
+          // The exact public member can be proven before other operands in
+          // this expression acquire their document-construction bindings.
+          return new Map(sites.flatMap(site => site.expression.geometryProperties.flatMap(read =>
+            read.resolution === "deferred" && read.authoredModuleMember && read.type && read.target?.kind === "deferredModuleExportProperty"
+              ? [[read.span.start, { kind: "pendingAuthoredModuleProperty" as const, property: read.property,
+                  type: read.type, targetSourceOrder: read.target.instanceStatementIndex }]]
+              : []
+          )));
+        } : undefined,
+        guardedInitializerMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
+          const id = stableStatementIdByIndex.get(statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          return site?.expression.type ? new Map(site.expression.optionalMembers?.flatMap(member =>
+            member.authoredOperator && member.target && member.memberType &&
+              (member.resolution === "resolved" || member.resolution === "deferred")
+              ? [[member.span.start, { receiverType: member.receiverType, memberType: member.memberType, target: null, pendingRuntimeTarget: true as const }]]
+              : []
+          ) ?? []) : undefined;
+        } : undefined,
         additionalBindings: [
           ...rootValueForBodyBindingSeeds,
           ...iterationRecordFieldBindingSeeds,
@@ -4446,13 +4629,41 @@ export const compileDslDocument = (
           ...geometryCarryControllerInitializers
         ],
         nonProgramBindingIds: unavailableDuringScalarAnalysis,
-        additionalCollectionIndexResolver: rootCollectionIndexResolver,
+        additionalCollectionIndexResolver: (request) => {
+          if (!request.node.authoredMember) return rootCollectionIndexResolver?.(request) ?? null;
+          const id = stableStatementIdByIndex.get(request.statementIndex);
+          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
+          const proof = site?.expression.references.find(reference => reference.nameSpan.start === request.node.nameSpan.start &&
+            reference.nameSpan.end === request.node.nameSpan.end && reference.name === request.node.name &&
+            reference.target?.kind === "deferredModuleCollectionExport" && reference.resolution === "resolved");
+          if (!proof?.collectionValueId || !proof.collectionElementType) return null;
+          return {
+            kind: "resolvedCollectionIndex" as const,
+            collectionValueId: proof.collectionValueId,
+            collectionLength: proof.collectionLength ?? null,
+            targetSourceOrder: proof.targetSourceOrder ?? -1,
+            type: proof.collectionElementType
+          };
+        },
         additionalRecordFieldCollectionIndexResolver: rootRecordFieldCollectionIndexResolver,
         additionalRecordValueResolver: (value) => {
           const reference = value.reference;
           if (!reference || value.typeIdentity === null) return null;
-          const path = parseDslReferenceToken(reference.name);
-          const resolved = qualifiedModuleExportFor(value.statementIndex, path);
+          const expression = moduleSemanticCompilation.rootRecordValuesByStatementId.get(value.statementId)?.valueExpression;
+          const target = expression?.kind === "reference" ? expression.reference.target : null;
+          const resolved = options.stagedRootScalarReferenceRoles
+            ? (() => {
+                if (target?.kind !== "deferredModuleRecordExport") return null;
+                const instance = moduleSemanticCompilation.instancesByStatementId.get(target.instanceStatementId);
+                const definition = instance?.callee
+                  ? moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
+                    ?? moduleSemanticCompilation.definitionsByStatementId.get(instance.callee.definitionStatementId)
+                  : undefined;
+                const exported = definition?.exports.find(entry => entry.kind === "record" &&
+                  entry.name === target.exportName && entry.exportedStatementId === target.exportedStatementId);
+                return instance && exported ? { instance, exported } : null;
+              })()
+            : qualifiedModuleExportFor(value.statementIndex, parseDslReferenceToken(reference.name));
           if (!resolved || resolved.exported?.kind !== "record" || resolved.exported.typeIdentity !== value.typeIdentity) return null;
           const fieldBindingIdsByFieldIndex = new Map<number, BindingId>();
           for (const field of readableRecordFields(resolved.exported.definition)) {
@@ -4683,11 +4894,19 @@ export const compileDslDocument = (
             dependency: { bindingId: lookup.bindingId, name: `${node.elementName}.${node.property}`, span: node.span }
           };
         },
-        additionalGeometryPropertyResolver: (input) =>
-          numericConstructionInputs?.occurrenceProperty(input) ??
-          moduleGeometryPropertyResolver?.(input) ??
-          rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true }) ?? null,
-        additionalGeometryResolver: ({ statementIndex, node, expectedGeometryType }) => {
+        additionalGeometryPropertyResolver: (input) => {
+          const constructionInput = numericConstructionInputs?.occurrenceProperty(input);
+          if (constructionInput) return constructionInput;
+          if (!options.stagedRootScalarReferenceRoles) return moduleGeometryPropertyResolver?.(input) ??
+            rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true }) ?? null;
+          const local = immutableCarryCompilation?.collectionLengthPropertyResolver?.(input) ??
+            rootGeometryValuePropertyResolver?.({ ...input, provisionalQualifiedPoint: true });
+          // The authored proof belongs to the immutable geometry receiver.
+          // A backing endpoint is not a different authored selector.
+          return local?.kind === "geometryValue" ? local : moduleGeometryPropertyResolver?.(input) ?? local ?? null;
+        },
+        additionalGeometryResolver: (input) => {
+          const { statementIndex, node, expectedGeometryType } = input;
           const statementId = stableStatementIdByIndex.get(statementIndex);
           const site = statementId
             ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(statementId)
@@ -4698,7 +4917,7 @@ export const compileDslDocument = (
           const target = occurrence?.reference.target;
           if (!occurrence || !target || (occurrence.reference.resolution !== "resolved" && occurrence.reference.resolution !== "deferred")) {
             return node.kind === "geometryProperty" && node.occurrenceIndex
-              ? rootGeometryBuiltinResolver?.({ statementIndex, node, occurrenceIndex: null, expectedGeometryType })
+              ? rootGeometryBuiltinResolver?.(input)
               : undefined;
           }
           const unwrapped = unwrapModuleGeometrySourceTarget(target);
@@ -4762,12 +4981,7 @@ export const compileDslDocument = (
               unwrapped.target.collectionLength !== null &&
               index.ast.value < unwrapped.target.collectionLength;
             if (staticallyValidIndex && node.kind === "geometryProperty") {
-              const staticTarget = rootGeometryBuiltinResolver?.({
-                statementIndex,
-                node,
-                occurrenceIndex: null,
-                expectedGeometryType
-              });
+              const staticTarget = rootGeometryBuiltinResolver?.(input);
               if (staticTarget) return staticTarget;
             }
             if (
@@ -4854,6 +5068,7 @@ export const compileDslDocument = (
       elements: [],
       mode: "document",
       preparsed: parsed,
+      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
       assignedIntermediateIds: options.assignedIntermediateIds,
       assignedElementIds: options.assignedStatementIds ?? options.assignedElementIds ?? compiled.elementIdsByStatementIndex,
       stableStatementIdByIndex,
@@ -5128,6 +5343,40 @@ export const compileDslDocument = (
       members,
       recipes: compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? []
     });
+  const authoredGeometryForStatement = options.stagedRootScalarReferenceRoles
+    ? (statementIndex: number) => ({
+        resolveAuthoredGeometryReceiver: (receiver: { name: string }, member?: { name: string }) => {
+          const declaration = sourceLexicalNamespace && resolveAuthoredSourceGeometryDeclaration(
+            sourceLexicalNamespace, statementIndex, parseDslReferenceToken(receiver.name), member?.name);
+          return declaration ? propertyBindingElementIds.get(declaration.statementIndex) ?? null : null;
+        }
+      }) : undefined;
+  const authoredPropertyOperand = ({ statementIndex, node }: {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  }): ScalarExpressionResolvedGeometryProperty | null => {
+    if (!options.stagedRootScalarReferenceRoles || !sourceLexicalNamespace || !node.authoredIndexed || !node.occurrenceIndex) return null;
+    const proven = moduleGeometryPropertyResolver?.({ statementIndex, node });
+    if (proven) return proven;
+    if (node.authoredCollectionMember || geometryArrayModuleOwnerIndexOf(parsed.statements, statementIndex) !== null) return null;
+    const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, parseDslReferenceToken(node.elementName),
+      { authoredRolePath: true });
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
+        lookup.declaration.statementIndex >= statementIndex) return null;
+    const owner = lookup.declaration.statementIndex;
+    if (!isMaterializedForGroupTemplate(parsed.statements, owner)) return null;
+    const elementId = propertyBindingElementIds.get(owner);
+    const element = compiled.elements.find(candidate => candidate.id === elementId);
+    const axis = /^(start|end)\.([xy])$/.exec(node.property);
+    const property = axis ? axis[1] + "Point." + axis[2] : node.property;
+    if (!element || !numericGeometryPropertySupportedByStaticTarget(
+      numericGeometryStaticTargetForElementInDocument(element, compiled.elements), property
+    )) return null;
+    return { kind: "forGroupOccurrence", templateElementId: element.id, index: null,
+      property: axis?.[2] ?? property, ...(axis ? { pointKey: axis[1]! } : {}),
+      targetSourceOrder: owner, type: { kind: "number" },
+      stagePath: resolveGeometryStageSelection({ elementId: element.id, useStatementIndex: statementIndex, members: [] }).stagePath };
+  };
   const propertyBindingCompilation = scalarAnalysis
     ? compilePropertyBindings({
         statements: parsed.statements,
@@ -5136,6 +5385,8 @@ export const compileDslDocument = (
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
         spans,
         includeStatement,
+        authoredGeometryForStatement,
+        additionalGeometryPropertyResolver: options.stagedRootScalarReferenceRoles ? authoredPropertyOperand : undefined,
         resolveGeometryStageSelection
       })
     : undefined;
@@ -5146,16 +5397,22 @@ export const compileDslDocument = (
         elements: compiled.elements,
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
         sourceNamespace: sourceLexicalNamespace,
+        stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
         additionalGeometryResolver: rootGeometryBuiltinResolver,
         spans,
         includeStatement,
         layouts: compiled.layouts,
         layoutIdsByStatementIndex: compiled.layoutIdsByStatementIndex,
-        additionalGeometryPropertyResolver: ({ statementIndex, node }) =>
-          numericConstructionInputs?.occurrenceProperty({ statementIndex, node }) ??
-          moduleGeometryPropertyResolver?.({ statementIndex, node }) ??
-          rootGeometryValuePropertyResolver?.({ statementIndex, node }) ??
-          null,
+        additionalGeometryPropertyResolver: (site) => {
+          const input = numericConstructionInputs?.occurrenceProperty(site);
+          if (input) return input;
+          if (!options.stagedRootScalarReferenceRoles) return moduleGeometryPropertyResolver?.(site) ??
+            rootGeometryValuePropertyResolver?.(site) ?? null;
+          const local = rootGeometryValuePropertyResolver?.(site);
+          // A typed point alias owns the property even if its value is backed
+          // by an ordinary drawable. Use the alias proof on the numeric path.
+          return local?.kind === "geometryValue" ? local : moduleGeometryPropertyResolver?.(site) ?? local ?? null;
+        },
         additionalPropertyIssue: numericConstructionInputs?.propertyIssue,
         resolveGeometryStageSelection,
         transformationRecipes: compiled.transformationRecipes,
@@ -5178,6 +5435,7 @@ export const compileDslDocument = (
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
         spans,
         includeStatement,
+        authoredGeometryForStatement,
         additionalGeometryPropertyResolver: ({ statementIndex, node }) =>
           moduleGeometryPropertyResolver?.({ statementIndex, node }) ??
           rootGeometryValuePropertyResolver?.({ statementIndex, node }) ??
@@ -5191,6 +5449,12 @@ export const compileDslDocument = (
   // declarations still needs its text templates scanned for escape/brace
   // structure (only reference resolution itself needs a binding catalog,
   // && gracefully has none here).
+  const authoredTextDeclarations = options.stagedRootScalarReferenceRoles && sourceLexicalNamespace
+    ? new Map(sourceLexicalNamespace.allDeclarations.map(declaration => [declaration.statementId, declaration] as const))
+    : undefined;
+  const authoredTextRuntimeStatements = authoredTextDeclarations && compiled.moduleMaterialization
+    ? new Map(compiled.moduleMaterialization.executionStatements.map(row => [row.runtimeElementId, row] as const))
+    : undefined;
   const textTemplateCompilation = hasCompilableGeometryStatements
     ? compileTextTemplates({
         statements: parsed.statements,
@@ -5199,6 +5463,78 @@ export const compileDslDocument = (
         bindingAnalysis: scalarAnalysis?.bindingAnalysis,
         spans,
         includeStatement,
+        authoredGeometryForStatement: options.stagedRootScalarReferenceRoles
+          ? statementIndex => ({
+              elementIdForStatementIndex: index => compiled.elementIdsByStatementIndex?.get(index),
+              isRuntimeDrawableId: id => authoredTextRuntimeStatements?.has(id) ?? false,
+              builtinContext: authoredTextDeclarations && sourceLexicalNamespace ? {
+                sourceDeclarationsByStatementId: authoredTextDeclarations,
+                resolveSourceGeometryPath: name => {
+                  const authored = parseDslAuthoredGeometryOperandReference(name);
+                  const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
+                  if (authored && member?.kind === "member" && !member.optional) {
+                    const declaration = resolveAuthoredSourceGeometryDeclaration(
+                      sourceLexicalNamespace, statementIndex, authored.path, member.name
+                    );
+                    return declaration ? { kind: "resolved", declaration } : { kind: "undefined" };
+                  }
+                  const lookup = resolveSourceLexicalPath(
+                    sourceLexicalNamespace, statementIndex, parseDslReferenceToken(name), { authoredRolePath: true }
+                  );
+                  return lookup.kind === "external" ? { kind: "undefined" } : lookup;
+                },
+                resolveGeometryStageSelection: ({ statementId, members }) => {
+                  const index = authoredTextDeclarations.get(statementId)?.statementIndex;
+                  const id = index === undefined ? undefined : compiled.elementIdsByStatementIndex?.get(index);
+                  return id ? resolveGeometryStageSelection({ elementId: id, useStatementIndex: statementIndex, members })
+                    : { stagePath: ["final"], propertyPath: members };
+                },
+                additionalGeometryResolver: input => {
+                  const target = rootGeometryBuiltinResolver?.({ ...input, statementIndex });
+                  const node = input.node;
+                  if (target || (node.kind !== "geometryProperty" && node.kind !== "reference") ||
+                      (node.kind === "geometryProperty" && node.occurrenceIndex) || (node.kind === "reference" && node.localArgumentDotSpan)) return target;
+                  const property = node.kind === "geometryProperty" ? node.property : "";
+                  const receiver = parseDslAuthoredGeometryOperandReference(node.kind === "geometryProperty" ? node.elementName : node.name);
+                  const member = receiver?.postfix?.length === 1 ? receiver.postfix[0] : undefined;
+                  if (receiver && member?.kind === "member" && !member.optional) {
+                    const id = compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(
+                      statementIndex, receiver.path, member.name
+                    );
+                    const row = id ? authoredTextRuntimeStatements?.get(id) : undefined;
+                    const geometryType = moduleGeometryInterfaceTypeOfElement(row?.statement);
+                    if (id && row?.statement.kind === "element" && isGeometryDeclarationCategory(row.statement.category) && geometryType) {
+                      const derivedPoint = property && isDerivedPointKeyForGeometryCategory(row.statement.category, property);
+                      const pointKey = derivedPoint && input.expectedGeometryType === "point" ? property : undefined;
+                      // A geometryEndpoint argument retains its path carrier;
+                      // other property operands must actually resolve to a
+                      // supported derived point, never to the bare export.
+                      const endpointCarrier = input.geometryEndpoint && derivedPoint && (property === "start" || property === "end");
+                      if (pointKey || ((!property || endpointCarrier) &&
+                          isModuleGeometryInterfaceAssignable(geometryType, input.expectedGeometryType))) {
+                        return {
+                          kind: "drawable" as const, statementId: id, statementIndex: row.executionUnitStatementIndex,
+                          geometryType: pointKey ? "point" as const : geometryType,
+                          ...(pointKey ? { pointKey } : {}),
+                          stagePath: resolveGeometryStageSelection({ elementId: id, useStatementIndex: statementIndex, members: [] }).stagePath
+                        };
+                      }
+                    }
+                  } else if (node.kind === "geometryProperty" && input.expectedGeometryType === "point" && (node.property === "start" || node.property === "end")) {
+                    const base = rootGeometryBuiltinResolver?.({
+                      ...input, statementIndex, expectedGeometryType: "path"
+                    });
+                    if (base?.kind === "geometryValue") return { ...base, geometryType: "point", pointKey: node.property };
+                  }
+                  return undefined;
+                }
+              } : undefined,
+              resolveReceiver: (receiver, member) => {
+                const declaration = sourceLexicalNamespace && resolveAuthoredSourceGeometryDeclaration(
+                  sourceLexicalNamespace, statementIndex, parseDslReferenceToken(receiver.name), member?.name);
+                return declaration ? compiled.elementIdsByStatementIndex?.get(declaration.statementIndex) ?? null : null;
+              }
+            }) : undefined,
         resolveGeometryStageSelection
       })
     : undefined;
@@ -5210,7 +5546,8 @@ export const compileDslDocument = (
         elements: compiled.elements,
         spans,
         includeStatement,
-        transformationRecipes: compiled.transformationRecipes
+        transformationRecipes: compiled.transformationRecipes,
+        authoredRoles: options.stagedRootScalarReferenceRoles
       })
     : undefined;
   const rootRequiresExecutionOrdering = Boolean(
@@ -5321,6 +5658,24 @@ export const compileDslDocument = (
         ...(moduleScalarCompilation?.controlByScopeId ?? new Map())
       ])
     : undefined;
+  // A flat root of consts and coordinate points may use Module semantic
+  // lowering to prove a point-collection index, without any runtime
+  // Module, mutation or control event requiring a timeline.
+  const declarativeRootPointIndices = Boolean(
+    options.stagedRootScalarReferenceRoles &&
+    moduleScalarCompilation &&
+    !rootRequiresExecutionOrdering &&
+    !(compiled.geometryValueProgram?.length || moduleScalarCompilation.geometryValueProgram.length) &&
+    !(compiled.transformationRecipes?.length || compiled.runtimeTransformationRecipes?.length) &&
+    parsed.statements.every(statement => !statement.enclosing && !statement.opensBlock &&
+      (statement.kind === "version" ||
+        (statement.kind === "typedDeclaration" && !statement.exported) ||
+        (statement.kind === "element" && !statement.exported &&
+          statement.type === "freePoint" && statement.construction === "coordinate"))) &&
+    [...(moduleSemanticCompilation?.rootScalarExpressionsByStatementId.values() ?? [])].some(site =>
+      site.expression.geometryProperties.some(property => property.target?.kind === "geometryCollectionIndexProperty" &&
+        property.target.elementInterfaceType === "point"))
+  );
   const bindingVersionsBase = scalarAnalysis && stableStatementIdByIndex && scalarProgram && bindingControlMetadata &&
     !allDiagnostics.some((diagnostic) => diagnostic.code === "record-constructor-missing-field")
     ? buildBindingVersionGraph({
@@ -5331,7 +5686,7 @@ export const compileDslDocument = (
         // own a canonical event position. Catalog rank is a different order.
         sourceOrderByBindingId: moduleScalarCompilation?.scalarExecutionPositionByBindingId ?? rootScalarExecutionOrder?.sourceOrderByBindingId,
         nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds,
-        requiresExecutionOrdering: moduleScalarCompilation !== undefined || rootRequiresExecutionOrdering
+        requiresExecutionOrdering: (moduleScalarCompilation !== undefined && !declarativeRootPointIndices) || rootRequiresExecutionOrdering
       })
     : undefined;
   const immutableForGroups = new Map<string, import("../scalars/bindingVersions").ImmutableForGroupPlan>();
@@ -5452,9 +5807,12 @@ export const compileDslDocument = (
   const geometryTargetForCarryExpression = (
     raw: string,
     statementIndex: number,
-    carryBindingId: BindingId
+    carryBindingId: BindingId,
+    sourceSpan?: { start: number; end: number }
   ): ScalarExpressionResolvedGeometryTarget | null => {
-    const parsedReference = parseDslSourceReference(raw.trim());
+    const authoredEndpoint = options.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(raw.trim()) : null;
+    const parsedReference = authoredEndpoint ? { kind: "valid" as const, reference: authoredEndpoint }
+      : parseDslSourceReference(raw.trim());
     if (parsedReference.kind !== "valid" || parsedReference.reference.occurrenceIndex !== null) return null;
     const iterationName = parsedReference.reference.path.segments.length === 1
       ? parsedReference.reference.path.segments[0]
@@ -5497,6 +5855,33 @@ export const compileDslDocument = (
     const pointKey = rawPointKey ?? (selectedGeometryProperty === "start" || selectedGeometryProperty === "end"
       ? selectedGeometryProperty
       : undefined);
+    if (options.stagedRootScalarReferenceRoles && pointKey && lookup.kind === "resolved") {
+      const { declaration } = lookup;
+      const receiver = declaration.statement;
+      const receiverType = declaration.kind === "typedDeclaration" && receiver.kind === "typedDeclaration"
+        ? dslRequiredValueTypeOf(receiver.valueType)?.kind
+        : declaration.kind === "carry" && receiver.kind === "element"
+          ? dslRequiredValueTypeOf(receiver.forCarries?.find(candidate => candidate.name === declaration.name)?.valueType)?.kind
+          : declaration.kind === "geometry" && receiver.kind === "element" ? receiver.category : undefined;
+      const pathReceiver = receiverType === "line" || receiverType === "path" || receiverType === "arc" || receiverType === "curve";
+      if (receiverType === "point" || (pathReceiver && !authoredEndpoint)) {
+        const propertySpan = parsedReference.reference.propertyRange;
+        const logicalSpan = sourceSpan && propertySpan ? {
+          start: sourceSpan.start + propertySpan.start, end: sourceSpan.start + propertySpan.end
+        } : sourceSpan;
+        carryCollectionDiagnostics.push({
+          severity: "error",
+          line: parsed.statements[statementIndex]?.line ?? 1,
+          column: (logicalSpan?.start ?? 0) + 1,
+          code: "invalid-source-reference",
+          message: receiverType === "point" ? "点に始点・終点はありません。" : "始点・終点の参照には # を使用してください。",
+          presentation: { key: "diagnostic.invalid-source-reference", parameters: { reference: raw.trim() } },
+          ...(logicalSpan ? { logicalSpan } : {}),
+          statementIndex
+        });
+        return null;
+      }
+    }
     const stagePathFor = (ownerId: ElementId) => stageSelectionFor(ownerId).stagePath;
     const propertyFieldPath = parsedReference.reference.property && !pointKey
       ? [parsedReference.reference.property]
@@ -5538,7 +5923,7 @@ export const compileDslDocument = (
             currentSpan = field.valueSpan;
             const fieldType = field.expectedType;
             if (index === fieldPath.length - 1 && isDslGeometryValueType(dslRequiredValueTypeOf(fieldType))) {
-              return geometryTargetForCarryExpression(currentRaw, lookup.declaration.statementIndex, carryBindingId);
+              return geometryTargetForCarryExpression(currentRaw, lookup.declaration.statementIndex, carryBindingId, currentSpan);
             }
             const nested = dslRequiredValueTypeOf(fieldType);
             if (!nested || nested.kind !== "record") break;
@@ -5609,7 +5994,7 @@ export const compileDslDocument = (
             currentSpan = field.valueSpan;
             const fieldType = field.expectedType;
             if (index === propertyFieldPath.length - 1 && isDslGeometryValueType(dslRequiredValueTypeOf(fieldType))) {
-              return geometryTargetForCarryExpression(currentRaw, lookup.declaration.statementIndex, carryBindingId);
+              return geometryTargetForCarryExpression(currentRaw, lookup.declaration.statementIndex, carryBindingId, currentSpan);
             }
             const nested = dslRequiredValueTypeOf(fieldType);
             if (!nested || nested.kind !== "record") break;
@@ -5718,7 +6103,7 @@ export const compileDslDocument = (
         arms: arms as { label: string; target: ImmutableGeometryCarryTargetPlan }[]
       };
     }
-    if (node.kind === "call" || node.kind === "collectionIndex" || node.kind === "geometryProperty" || node.kind === "reference") {
+    if (node.kind === "call" || node.kind === "collectionIndex" || node.kind === "geometryProperty" || node.kind === "reference" || node.kind === "referenceAccess") {
       const declaredGeometryType = dslRequiredValueTypeOf(declaration.valueType);
       if (!declaredGeometryType || !isDslGeometryValueType(declaredGeometryType)) return null;
       const sourceStatementId = geometryCarryNextConstructionId(declaration.bindingId, branchPath);
@@ -5728,7 +6113,7 @@ export const compileDslDocument = (
           elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map()
         }).find((entry) => entry.sourceStatementId === sourceStatementId)?.construction;
       if (!sourceConstruction) return rootExecutionOrderGeometryTarget(geometryTargetForCarryExpression(
-        controllerRawFor(next.expression, next.expressionSpan, node.span), next.statementIndex, declaration.bindingId
+        controllerRawFor(next.expression, next.expressionSpan, node.span), next.statementIndex, declaration.bindingId, node.span
       ));
       const construction = captureGeometryCarryProgram(
         sourceConstruction, moduleScalarCompilation?.geometryValueProgram ?? compiled.geometryValueProgram ?? [],
@@ -5741,7 +6126,7 @@ export const compileDslDocument = (
         if (construction.target.kind === "forGroupOccurrence" && construction.target.index === null) {
           const target = construction.target;
           const local = geometryTargetForCarryExpression(
-            controllerRawFor(next.expression, next.expressionSpan, node.span), next.statementIndex, declaration.bindingId
+            controllerRawFor(next.expression, next.expressionSpan, node.span), next.statementIndex, declaration.bindingId, node.span
           );
           const owner = compiled.elementIdsByStatementIndex?.get(declaration.ownerStatementIndex);
           if (local && compiled.elements.find(element => element.id === target.templateElementId)?.parentGroupId === owner) {
@@ -5761,7 +6146,7 @@ export const compileDslDocument = (
     }
     const raw = controllerRawFor(next.expression, next.expressionSpan, node.span);
     return rootExecutionOrderGeometryTarget(
-      geometryTargetForCarryExpression(raw, next.statementIndex, declaration.bindingId)
+      geometryTargetForCarryExpression(raw, next.statementIndex, declaration.bindingId, node.span)
     );
   };
   const geometryTargetsInCarryPlan = (
@@ -5804,9 +6189,10 @@ export const compileDslDocument = (
       );
       if (!next) continue;
       const initializerTarget = rootExecutionOrderGeometryTarget(
-        geometryTargetForCarryExpression(declaration.initializer, declaration.ownerStatementIndex, declaration.bindingId)
+        geometryTargetForCarryExpression(declaration.initializer, declaration.ownerStatementIndex, declaration.bindingId, declaration.initializerSpan)
       );
-      const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan);
+      const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan,
+        { rolePostfix: options.stagedRootScalarReferenceRoles });
       const nextPlan = parsedNext.ast
         ? geometryCarryTargetPlanForAst(parsedNext.ast, declaration, next)
         : null;
@@ -6194,6 +6580,7 @@ export const compileDslDocument = (
   if (finalDiagnostics.some((item) => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE && !item.isolatedExtractPart)) {
     return {
       document: null,
+      ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
       majorVersion: versionValidation.majorVersion,
       statements: parsed.statements,
       statementMap: versionValidation.majorVersion === 1 && parsed.statements.some((statement) => statement.kind === "transformation" || statement.kind === "extract")
@@ -6314,6 +6701,7 @@ export const compileDslDocument = (
   return {
     ...(numericConstructionInputReferences.size ? { numericConstructionInputReferences } : {}),
     document,
+    ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
     majorVersion: versionValidation.majorVersion,
     statements: parsed.statements,
     statementMap,

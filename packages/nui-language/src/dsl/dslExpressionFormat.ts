@@ -1,3 +1,11 @@
+import { tokenize } from "../geometry/numericExpressionParser";
+import {
+  isNumericComputedGeometryProperty,
+  numericGeometryPropertySupportedByStaticTarget,
+  numericGeometryStaticTargetForElementInDocument,
+  sourceNumericGeometryPropertySelectors
+} from "../geometry/numericGeometryProperties";
+import { isLineLikeElement } from "../model/pointAnchors";
 import { isNumericExpression } from "../geometry/numericExpressions";
 import { elementNameTokensForContext } from "../model/elementNames";
 import type { ElementNameContext, ElementNameToken } from "../model/elementNames";
@@ -64,20 +72,74 @@ export const shortestDslTokensById = (
   return tokenById;
 };
 
+/** Project the legacy runtime token only after finding its exact model ID.
+ * Never reinterpret an unknown receiver or an unrecognized property. */
+const formatAuthoredGeometryTokens = (
+  expression: string,
+  tokenById: ReadonlyMap<ElementId, string>,
+  elementsById: ReadonlyMap<ElementId, CadElement>,
+  elements: readonly CadElement[]
+): string => {
+  let tokens: ReturnType<typeof tokenize>;
+  try {
+    tokens = tokenize(expression);
+  } catch {
+    return expression;
+  }
+  let result = "";
+  let cursor = 0;
+  for (const token of tokens) {
+    let replacement: string | undefined;
+    if (token.type === "reference" && isNumericComputedGeometryProperty(token.property)) {
+      const owner = elementsById.get(token.elementId);
+      const base = tokenById.get(token.elementId);
+      if (base && owner && numericGeometryPropertySupportedByStaticTarget(
+        numericGeometryStaticTargetForElementInDocument(owner, elements), token.property
+      )) {
+        replacement = base + sourceNumericGeometryPropertySelectors(token.property)
+          .map(selector => typeof selector === "number" ? `[${selector}]` : `#${selector}`).join("");
+      }
+    } else if (token.type === "element") {
+      const endpoint = /^(.*):(start|end)$/.exec(token.elementId);
+      if (endpoint) {
+        const owner = elementsById.get(endpoint[1]!);
+        const base = tokenById.get(endpoint[1]!);
+        if (base && owner && isLineLikeElement(owner)) replacement = `${base}#${endpoint[2]}`;
+      }
+    }
+    if (replacement !== undefined) {
+      result += expression.slice(cursor, token.start) + replacement;
+      cursor = token.end;
+    }
+  }
+  return result + expression.slice(cursor);
+};
+
 export const formatNumericValueForDsl = (
   value: NumericValue,
   elements: CadElement[],
   currentElement?: CadElement,
-  context?: ElementNameContext
+  context?: ElementNameContext,
+  stagedAuthoredGeometry?: true
 ): string => {
   if (!isNumericExpression(value)) return `${value}`;
 
   const tokenById = shortestDslTokensById(elements, currentElement, context);
   const elementsById = context?.elementsById ?? new Map(elements.map((element) => [element.id, element]));
-  return mapOutsideStringLiterals(value.expression, (expression) => expression
+  const formatOperators = (expression: string) => expression
     .replace(/&&/g, " and ")
     .replace(/\|\|/g, " or ")
-    .replace(/!(?!=)/g, "not ")
+    .replace(/!(?!=)/g, "not ");
+  const formatBareArguments = (expression: string) => expression
+    .replace(/(^|[(,]\s*)([\w-]+)(?=\s*[,)])/g, (match, prefix: string, elementId: string) => {
+      const token = elementsById.has(elementId) ? tokenById.get(elementId) : undefined;
+      return token ? `${prefix}${token}` : match;
+    });
+  if (stagedAuthoredGeometry) {
+    return mapOutsideStringLiterals(value.expression, expression =>
+      formatBareArguments(formatOperators(formatAuthoredGeometryTokens(expression, tokenById, elementsById, elements))));
+  }
+  return mapOutsideStringLiterals(value.expression, (expression) => formatBareArguments(formatOperators(expression)
     .replace(/([\w-]+):(\w+)/g, (match, elementId: string, pointKey: string) => {
       const token = elementsById.has(elementId) ? tokenById.get(elementId) : undefined;
       return token ? `${token}:${pointKey}` : match;
@@ -88,9 +150,5 @@ export const formatNumericValueForDsl = (
         const token = elementsById.has(elementId) ? tokenById.get(elementId) : undefined;
         return token ? `${token}.${property}` : match;
       }
-    )
-    .replace(/(^|[(,]\s*)([\w-]+)(?=\s*[,)])/g, (match, prefix: string, elementId: string) => {
-      const token = elementsById.has(elementId) ? tokenById.get(elementId) : undefined;
-      return token ? `${prefix}${token}` : match;
-    }));
+    )));
 };

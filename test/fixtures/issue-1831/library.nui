@@ -1,9 +1,9 @@
 nui 1
 
 export module Triangle(base: point, width: number = 60(step: 0.1)) {
-  point A = coordinate(x: base.x, y: base.y)
-  point B = coordinate(x: base.x + width, y: base.y)
-  point C = coordinate(x: base.x + width / 2, y: base.y + 30)
+  point A = coordinate(x: base#x, y: base#y)
+  point B = coordinate(x: base#x + width, y: base#y)
+  point C = coordinate(x: base#x + width / 2, y: base#y + 30)
   export line AB = segment(start: A, end: B)
   export line BC = segment(start: B, end: C)
   export line CA = segment(start: C, end: A)

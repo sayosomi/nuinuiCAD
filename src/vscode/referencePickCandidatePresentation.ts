@@ -5,8 +5,8 @@ import {
   type ReferencePickCandidateOption,
   type ReferencePickGeometryOption
 } from "../model/referencePickCandidates";
-import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
-import { referencePickReferenceKey, referencePickSourceForReference } from "./referencePickProtocol";
+import { sourceNumericGeometryPropertySelectors, type NumericComputedGeometryProperty } from "../geometry/numericExpressions";
+import { referencePickReferenceKey, referencePickAuthoredText } from "./referencePickProtocol";
 
 export type ReferencePickCandidateMenuHit = {
   candidateElementId: ElementId;
@@ -106,7 +106,10 @@ type BrowseCandidateBranch = {
 
 type BrowseCandidateNode = BrowseCandidateBranch | BrowseCandidateLeaf;
 
-export const referencePickBrowseTree = (hits: readonly ReferencePickCandidateMenuHit[]): BrowseCandidateBranch[] => {
+export const referencePickBrowseTree = (
+  hits: readonly ReferencePickCandidateMenuHit[],
+  stagedAuthoredMembers?: true
+): BrowseCandidateBranch[] => {
   const roots = new Map<string, BrowseCandidateBranch & { candidateElementId: ElementId }>();
   const branches = new Map<string, BrowseCandidateBranch>();
   const occurrencesByDrawable = new Set(hits.filter(({ option }) => option.reference.occurrenceIndex !== undefined)
@@ -114,8 +117,8 @@ export const referencePickBrowseTree = (hits: readonly ReferencePickCandidateMen
 
   for (const hit of hits) {
     const { candidateElementId, option } = hit;
-    const { base, occurrenceIndex } = option.reference;
-    const rootReference = { base, occurrenceIndex };
+    const { base, occurrenceIndex, authoredMember } = option.reference;
+    const rootReference = { base, occurrenceIndex, authoredMember };
     const rootId = JSON.stringify([candidateElementId, referencePickReferenceKey(rootReference)]);
     let root = roots.get(rootId);
     if (!root) {
@@ -123,7 +126,7 @@ export const referencePickBrowseTree = (hits: readonly ReferencePickCandidateMen
         id: rootId,
         kind: "branch",
         candidateElementId,
-        label: referencePickSourceForReference(rootReference),
+        label: referencePickAuthoredText(rootReference, undefined, stagedAuthoredMembers),
         explanation: occurrenceIndex !== undefined ? "individualOccurrence"
           : occurrencesByDrawable.has(JSON.stringify([candidateElementId, base])) ? "allOccurrences" : "sourceGeometry",
         children: []
@@ -135,7 +138,7 @@ export const referencePickBrowseTree = (hits: readonly ReferencePickCandidateMen
       root.children.push({
         id: JSON.stringify([rootId, optionKey]),
         kind: "leaf",
-        label: referencePickSourceForReference(option.reference),
+        label: referencePickAuthoredText(option.reference, undefined, stagedAuthoredMembers),
         hit
       });
       continue;
@@ -143,12 +146,19 @@ export const referencePickBrowseTree = (hits: readonly ReferencePickCandidateMen
     for (const property of option.properties) {
       const path = property.split(".");
       const leafName = path.pop()!;
+      const authoredPath: string[] = [];
+      if (stagedAuthoredMembers) {
+        for (const selector of sourceNumericGeometryPropertySelectors(property)) {
+          if (typeof selector === "number") authoredPath[authoredPath.length - 1] += `[${selector}]`;
+          else authoredPath.push(`#${selector}`);
+        }
+      }
       let parent: BrowseCandidateBranch = root;
-      for (const segment of path) {
+      for (const [index, segment] of path.entries()) {
         const id = JSON.stringify([parent.id, segment]);
         let branch = branches.get(id);
         if (!branch) {
-          branch = { id, kind: "branch", label: segment, children: [] };
+          branch = { id, kind: "branch", label: authoredPath[index] ?? segment, children: [] };
           parent.children.push(branch);
           branches.set(id, branch);
         }
@@ -157,7 +167,7 @@ export const referencePickBrowseTree = (hits: readonly ReferencePickCandidateMen
       parent.children.push({
         id: JSON.stringify([rootId, optionKey, property]),
         kind: "leaf",
-        label: path.length ? `.${leafName}` : leafName,
+        label: authoredPath.at(-1) ?? (path.length ? `.${leafName}` : leafName),
         hit,
         property
       });

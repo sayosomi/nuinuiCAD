@@ -26,9 +26,9 @@ describe("SAY-468 root value-for analysis-only binders over Rust stdio", () => {
   const checkMapFixture = async (
     source: string,
     expected?: number,
-    config: { requireCatalogBinder?: boolean } = {}
+    config: { requireCatalogBinder?: boolean; authored?: true } = {}
   ) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, config.authored);
     const compiled = fixture.compiled?.doc;
     if (!compiled) throw new Error("expected a compiled value-for fixture");
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -301,7 +301,7 @@ describe("SAY-468 root value-for analysis-only binders over Rust stdio", () => {
       "  export const selected: number = mapped[0]",
       "}",
       "instance I = Mapper(items: xs)",
-      "const result: number = I::selected"
-    ].join("\n"), 1, { requireCatalogBinder: false });
+      "const result: number = I.selected"
+    ].join("\n"), 1, { requireCatalogBinder: false, authored: true });
   }, 30000);
 });

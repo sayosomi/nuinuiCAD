@@ -10,6 +10,12 @@ export type DslReferenceRange = {
   end: number;
 };
 
+/** Syntactic postfix roles only. Scope and receiver type determine if
+ * a role is legal; this reader does not guess a member from its spelling. */
+export type DslReferencePostfix =
+  | { kind: "member" | "geometry"; optional: boolean; name: string; markerRange: DslReferenceRange; nameRange: DslReferenceRange }
+  | { kind: "index"; expression: string; range: DslReferenceRange; expressionRange: DslReferenceRange };
+
 export type DslSourceReference = {
   /** The source token without surrounding whitespace. */
   source: string;
@@ -25,6 +31,8 @@ export type DslSourceReference = {
   fullRange: DslReferenceRange;
   pathRange: DslReferenceRange;
   propertyRange: DslReferenceRange | null;
+  /** Source-ordered postfix nodes from the role-aware reader. */
+  postfix?: readonly DslReferencePostfix[];
 };
 
 export type DslSourceReferenceParseError = {
@@ -257,8 +265,63 @@ const sourceReferenceError = (
   message: string
 ): DslSourceReferenceParseError => ({ kind: "invalid", code, range, message });
 
+/** Reads role postfixes; only optional markers may follow whitespace. Expression parsers may own index interiors. */
+export const readDslReferenceRolePostfix = (
+  source: string,
+  start: number,
+  end: number,
+  options: { parseOccurrenceIndex?: boolean; allowIncompleteProperty?: boolean }
+): { kind: "valid"; postfix: DslReferencePostfix[]; end: number } |
+   { kind: "invalid"; error: DslSourceReferenceParseError; end: number } => {
+  const postfix: DslReferencePostfix[] = [];
+  let cursor = start;
+  while (cursor < end) {
+    if (/\s/.test(source[cursor]!)) {
+      let next = cursor + 1;
+      while (next < end && /\s/.test(source[next]!)) next += 1;
+      if (next + 1 >= end || source[next] !== "?" || (source[next + 1] !== "." && source[next + 1] !== "#")) break;
+      cursor = next;
+    }
+    const first = source[cursor];
+    if (first === "[") {
+      if (options.parseOccurrenceIndex === false) break;
+      const parsed = readOccurrenceIndex(source, cursor, end);
+      if (!parsed) {
+        return { kind: "invalid", end, error: sourceReferenceError(
+          "unterminated-index", { start: cursor, end }, "occurrence index を閉じる「]」がありません。") };
+      }
+      const range = { start: cursor, end: parsed.end };
+      if (!parsed.value) {
+        return { kind: "invalid", end: parsed.end, error: sourceReferenceError(
+          "missing-index", range, "occurrence index の式が必要です。") };
+      }
+      postfix.push({ kind: "index", expression: parsed.value, range,
+        expressionRange: { start: parsed.indexStart, end: parsed.indexEnd } });
+      cursor = parsed.end;
+      continue;
+    }
+
+    const guarded = first === "?" && cursor + 1 < end;
+    const marker = guarded ? source[cursor + 1] : first;
+    if (marker !== "." && marker !== "#") break;
+    // '..' belongs to the interval expression, not to the receiver.
+    if (!guarded && marker === "." && cursor + 1 < end && source[cursor + 1] === ".") break;
+    const markerRange = { start: cursor, end: cursor + (guarded ? 2 : 1) };
+    const nameStart = markerRange.end;
+    cursor = nameStart;
+    while (cursor < end && source[cursor] !== "@" && isSourcePathSegmentChar(source[cursor]!)) cursor += 1;
+    if (cursor === nameStart && !(options.allowIncompleteProperty && cursor === end)) {
+      return { kind: "invalid", end: cursor, error: sourceReferenceError(
+        "missing-property", markerRange, `「${source.slice(markerRange.start, markerRange.end)}」の後に参照名が必要です。`) };
+    }
+    postfix.push({ kind: marker === "." ? "member" : "geometry", optional: guarded,
+      name: source.slice(nameStart, cursor), markerRange, nameRange: { start: nameStart, end: cursor } });
+  }
+  return { kind: "valid", postfix, end: cursor };
+};
+
 /** Parses one complete `qualifiedName[.property]` source token. */
-export const parseDslSourceReference = (source: string): DslSourceReferenceParseResult => {
+const parseCompleteSourceReference = (source: string, rolePostfix = false): DslSourceReferenceParseResult => {
   let start = 0;
   while (start < source.length && /\s/.test(source[start])) start += 1;
   let end = source.length;
@@ -267,12 +330,81 @@ export const parseDslSourceReference = (source: string): DslSourceReferenceParse
   if (source[start] === "@") {
     return sourceReferenceError("missing-sigil", { start, end: Math.min(start + 1, end) }, "通常参照に「@」は使えません。");
   }
-  const parsed = parseDslSourceReferenceAt(source, start, end);
+  const parsed = parseDslSourceReferenceAt(source, start, end, { rolePostfix });
   if (parsed.kind === "valid" && parsed.end === end) {
     return { kind: "valid", reference: parsed.reference };
   }
   if (parsed.kind === "invalid") return parsed.error;
   return sourceReferenceError("trailing-junk", { start: parsed.end, end }, "参照の末尾に余分な文字があります。");
+};
+
+export const parseDslSourceReference = (source: string): DslSourceReferenceParseResult => parseCompleteSourceReference(source);
+
+/** Project a path's authored endpoint selector to the existing point-operand
+ * carrier, keeping the lexical path and physical selector ranges separate. */
+const authoredEndpointReference = (
+  reference: DslSourceReference, allowMemberReceiver: boolean, allowCenter = false
+): DslSourceReference | null => {
+  const postfix = reference.postfix;
+  const endpoint = postfix?.at(-1);
+  const indexed = postfix?.length === 2 && postfix[0]?.kind === "index";
+  const member = allowMemberReceiver && postfix?.length === 2 && postfix[0]?.kind === "member" && !postfix[0].optional;
+  if ((postfix?.length !== 1 && !indexed && !member) || endpoint?.kind !== "geometry" || endpoint.optional ||
+      (endpoint.name !== "start" && endpoint.name !== "end" && !(allowCenter && !indexed && endpoint.name === "center"))) return null;
+  return { ...reference, property: endpoint.name, propertyRange: endpoint.nameRange };
+};
+
+export const parseDslAuthoredEndpointReference = (source: string, allowMemberReceiver = false): DslSourceReference | null => {
+  const parsed = parseCompleteSourceReference(source, true);
+  return parsed.kind === "valid" ? authoredEndpointReference(parsed.reference, allowMemberReceiver) : null;
+};
+
+/** Preserve an explicit member receiver independently of endpoint projection.
+ * Geometry and nominal record authority are decided by the consumer. */
+export const parseDslAuthoredGeometryOperandReference = (source: string): DslSourceReference | null => {
+  const parsed = parseCompleteSourceReference(source, true);
+  if (parsed.kind !== "valid") return null;
+  const postfix = parsed.reference.postfix;
+  const member = postfix?.[0];
+  if (member?.kind === "member" && !member.optional) {
+    const index = postfix?.[1];
+    if (index?.kind === "index") {
+      const reference = { ...parsed.reference, occurrenceIndex: index.expression, occurrenceIndexRange: index.expressionRange,
+        occurrenceRange: index.range };
+      if (postfix?.length === 2) return reference;
+      const endpoint = postfix?.[2];
+      if (postfix?.length === 3 && endpoint?.kind === "geometry" && !endpoint.optional &&
+          (endpoint.name === "start" || endpoint.name === "end")) {
+        return { ...reference, property: endpoint.name, propertyRange: endpoint.nameRange };
+      }
+      return null;
+    }
+    if (postfix?.length === 1) return parsed.reference;
+  }
+  return authoredEndpointReference(parsed.reference, true, true);
+};
+
+/** Project only a lexical drawable's construction-input member onto the existing carrier.
+ * Member and optional receivers do not expose private construction inputs. */
+export const parseDslAuthoredConstructionInputReference = (source: string): DslSourceReference | null => {
+  const parsed = parseCompleteSourceReference(source, true);
+  if (parsed.kind !== "valid") return null;
+  const reference = parsed.reference;
+  const selectors = reference.postfix ?? [];
+  const parts = selectors[0]?.kind === "index" ? selectors.slice(1) : selectors;
+  const input = parts[0];
+  const argument = parts[1];
+  if (input?.kind !== "geometry" || input.optional || input.name !== "input" || parts.length > 2 ||
+      (argument && (argument.kind !== "geometry" || argument.optional))) return null;
+  return { ...reference, property: argument ? `input.${argument.name}` : "input",
+    propertyRange: { start: input.nameRange.start, end: argument?.nameRange.end ?? input.nameRange.end } };
+};
+
+/** A writable selector can name a member or its start/end, never a read-only geometry property. */
+export const parseDslAuthoredTransformationTarget = (source: string): DslSourceReference | null => {
+  const reference = parseDslAuthoredGeometryOperandReference(source);
+  return reference?.property === "center" ||
+    (reference?.occurrenceRange && reference.postfix?.[0]?.kind === "member") ? null : reference;
 };
 
 /** Reads a source reference at an absolute source position, stopping at the
@@ -281,7 +413,7 @@ export const parseDslSourceReferenceAt = (
   source: string,
   start: number,
   end = source.length,
-  options: { parseOccurrenceIndex?: boolean; allowIncompleteProperty?: boolean; allowOptionalProperty?: boolean } = {}
+  options: { parseOccurrenceIndex?: boolean; allowIncompleteProperty?: boolean; allowOptionalProperty?: boolean; rolePostfix?: boolean } = {}
 ): { kind: "valid"; reference: DslSourceReference; end: number } | { kind: "invalid"; error: DslSourceReferenceParseError; end: number } => {
   if (source[start] === "@") {
     return { kind: "invalid", end: start + 1, error: sourceReferenceError("missing-sigil", { start, end: start + 1 }, "通常参照に「@」は使えません。") };
@@ -332,6 +464,20 @@ export const parseDslSourceReferenceAt = (
         )
       };
     }
+  }
+  // Migration slice: consumers explicitly request role-preserving syntax
+  // until all source producers and semantic consumers switch together.
+  if (options.rolePostfix) {
+    const suffix = readDslReferenceRolePostfix(source, path.end, end, options);
+    if (suffix.kind === "invalid") return suffix;
+    const first = suffix.postfix[0];
+    const index = first?.kind === "index" ? first : null;
+    return { kind: "valid", end: suffix.end, reference: {
+      source: source.slice(start, suffix.end), path: path.path, pathText: source.slice(pathStart, path.end),
+      occurrenceIndex: index?.expression ?? null, occurrenceIndexRange: index?.expressionRange ?? null,
+      occurrenceRange: index?.range ?? null, property: null, propertyRange: null,
+      pathRange: { start: pathStart, end: path.end }, fullRange: { start, end: suffix.end }, postfix: suffix.postfix
+    } };
   }
   let cursor = path.end;
   let occurrenceIndex: string | null = null;
@@ -424,7 +570,22 @@ export const formatDslReferenceToken = (token: string): string => {
 
 /** Formats a canonical, unsigiled source reference. Invalid source identifiers
  * fail closed instead of being made valid by quoting them. */
-export const formatDslSourceReference = (reference: Pick<DslSourceReference, "path" | "property"> & Partial<Pick<DslSourceReference, "occurrenceIndex">>) => {
+export const formatDslSourceReference = (reference: Pick<DslSourceReference, "path" | "property"> & Partial<Pick<DslSourceReference, "occurrenceIndex" | "postfix">>) => {
+  if (reference.postfix) {
+    const suffix = reference.postfix.map(part => {
+      if (part.kind === "index") {
+        const token = `[${part.expression}]`;
+        const index = readOccurrenceIndex(token, 0, token.length);
+        if (!index?.value || index.end !== token.length) throw new TypeError("source reference index is invalid");
+        return token;
+      }
+      if (!part.name || part.name.includes("@") || [...part.name].some(char => !isSourcePathSegmentChar(char))) {
+        throw new TypeError("source reference member contains an invalid unquoted identifier");
+      }
+      return `${part.optional ? "?" : ""}${part.kind === "member" ? "." : "#"}${part.name}`;
+    }).join("");
+    return formatDslReferencePath(reference.path) + suffix;
+  }
   const property = reference.property ?? "";
   if (property && property.split(".").some((segment) => !segment || segment.includes("@") || [...segment].some((char) => !isPathSegmentChar(char)))) {
     throw new TypeError("source reference property contains an invalid unquoted identifier");

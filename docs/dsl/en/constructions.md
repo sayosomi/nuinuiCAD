@@ -595,8 +595,8 @@ interpreted, and where its restrictions matter.
 
 <!-- dsl-ref:generated:end constructions -->
 
-Transformation headers use bare references for targets: `extend AB.end(...)`,
-`edge [AB.end, CD.start](...)`, `move [AB, CD](...)`,
+Transformation headers use bare references for targets: `extend AB#end(...)`,
+`edge [AB#end, CD#start](...)`, `move [AB, CD](...)`,
 `mirrorMove [AB, CD](...)`, and `reverse AB()`. Headers select drawable owners
 and occurrences. Arguments read the preceding recipe prefix. Public stages,
 transformation `as`, `.base`, `.final` and stage branches are rejected.
@@ -727,7 +727,7 @@ line BC = segment(start: B, end: C)
 point Offset = offset(from: A, dx: 10, dy: 5)
 point Polar = polar(from: A, angle: 90, distance: 20)
 point Mid = between(start: A, end: B, ratio: 0.5)
-point On = onLine(from: AB.start, ratio: 0.5)
+point On = onLine(from: AB#start, ratio: 0.5)
 point Cross = intersection(line1: AB, line2: BC)
 point Tangent = tangentOffset(line: AB, base: A, angle: 90, distance: 10)
 curve Bow = bezier(start: A, end: C, startAngle: 90, startLength: 20, endAngle: 180, endLength: 20)
@@ -820,7 +820,7 @@ the source geometry's supported split rules.
 transformCopy Copied(startPoint: A, endPoint: D, parts: [bottom: Bottom, side: Side])
 ```
 
-Every named part is an independent path. For example, use `Copied::bottom`
+Every named part is an independent path. For example, use `Copied.bottom`
 as the operand to a compatible path command. Omitting `endPoint` uses the
 evaluated `startPoint`. Translation is followed by optional vertical
 reflection, positive scaling and Y-up rotation about the destination.
@@ -869,9 +869,9 @@ lengths are independent millimetre values. Missing, duplicate, unknown or
 mistyped fields are errors. Old colon/semicolon records are rejected, with no
 compatibility parser or automatic migration. `knot` is exclusive to this array
 and adds no general record type or public ID field. Their public computed properties use 1-based current
-traversal indexes: `.intermediatePoints[n].x`, `.y`,
-`.incomingHandleAngleDeg`, `.incomingHandleLength`, `.outgoingHandleAngleDeg`,
-and `.outgoingHandleLength`. The handle values are derived from the current
+traversal indexes: `#intermediatePoints[n]#x`, `#y`,
+`#incomingHandleAngleDeg`, `#incomingHandleLength`, `#outgoingHandleAngleDeg`,
+and `#outgoingHandleLength`. The handle values are derived from the current
 join controls rather than authored metadata; a zero-length handle takes the
 opposite finite direction when possible, while both angles are unavailable
 when both handles are zero.
@@ -892,11 +892,11 @@ start angle, and end angle. Angles are degrees. `direction` may be
 
 **Notes:** `radius` must resolve to a value greater than zero. Zero or negative
 values produce a deterministic geometry evaluation error and no computed arc;
-runtime geometry properties such as `.radius`, `.length`, and endpoint or center
+runtime geometry properties such as `#radius`, `#length`, and endpoint or center
 coordinates are consequently unavailable. Equal start and end angles produce
 zero sweep. An explicitly authored full turn such as `0` to `360` produces a
 full positive or negative turn according to direction. The readable
-`.direction` property is the corresponding choice value; see
+`#direction` property is the corresponding choice value; see
 [Expressions](expressions.md).
 
 ### `through`
@@ -980,7 +980,7 @@ does not turn image data into geometry.
 ## Transformation recipes
 
 Transformations apply ordered operations to drawable owners. `enabled: false`
-skips only that operation. A value reference such as `L` or `L.start` reads
+skips only that operation. A value reference such as `L` or `L#start` reads
 the recipe prefix preceding its source use; arguments inside a recipe observe
 the pre-recipe state, including for coupled operations.
 
@@ -990,11 +990,11 @@ arguments retain the capture. `from(source: saved)` creates an independent
 drawable owner. Const values themselves are not drawn.
 
 Public `as` checkpoints, `.base`, `.final` and named branches are unavailable.
-`Shape.input.source` construction reflection and import `as` are unchanged.
+Use `Shape#input#source` for construction reflection. Import `as` is unchanged.
 
 ### `edge`
 
-**Description:** `edge [A.end, B.start] (...)` trims or joins two
+**Description:** `edge [A#end, B#start] (...)` trims or joins two
 line endpoints at the selected intersection. `index` selects an alternative
 intersection when one is available.
 
@@ -1003,7 +1003,7 @@ intersection must be geometrically valid.
 
 ### `extend`
 
-**Description:** `extend A.end (...)` extends or trims the selected
+**Description:** `extend A#end (...)` extends or trims the selected
 line endpoint toward a point. The point is used as the target on the line or
 its supported extension.
 

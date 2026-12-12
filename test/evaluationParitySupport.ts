@@ -28,8 +28,8 @@ export const parityFixtureNames = (repoRoot: string): string[] =>
 
 export const isCurrentReleaseFixture = (name: string) => name.startsWith("nui1-") && name.endsWith(".nui");
 
-export const fixtureFromSource = (source: string): EvaluationFixture => {
-  const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+export const fixtureFromSource = (source: string, stagedRootScalarReferenceRoles?: true): EvaluationFixture => {
+  const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source, { stagedRootScalarReferenceRoles });
   if (compiled.status === "fatal") throw new Error(`parity source failed to compile: ${JSON.stringify(compiled.diagnostics)}`);
   const doc = compiled.doc;
   return {
@@ -41,7 +41,7 @@ export const fixtureFromSource = (source: string): EvaluationFixture => {
 
 export const readParityFixture = (repoRoot: string, name: string): EvaluationFixture => {
   const source = readFileSync(join(evaluationFixtureDir(repoRoot), name), "utf8");
-  return fixtureFromSource(source);
+  return fixtureFromSource(source, isCurrentReleaseFixture(name) ? true : undefined);
 };
 
 export const optionsFor = (fixture: EvaluationFixture): EvaluateElementsOptions => {

@@ -35,7 +35,8 @@ import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCa
 import type { EvaluationResult } from "../types/geometry";
 import {
   referencePickReferenceKey,
-  referencePickSourceForReference,
+  referencePickAuthoredReferenceKey,
+  referencePickAuthoredText,
   referencePickSeedReferences,
   referencePickTargetMatchesProof,
   isCanonicalReferencePickReference,
@@ -57,6 +58,7 @@ export type VscodeReferencePickCanvasSession = {
   browseCandidates?: readonly ReferencePickCandidate[];
   draft: ReferencePickSession;
   mode?: "target-bound" | "browse";
+  stagedAuthoredMembers?: true;
   snapshot?: VscodeReferencePickSnapshotProvenance;
 };
 
@@ -74,6 +76,7 @@ export type VscodeReferencePickCanvasSessionLike = {
   browseCandidates?: readonly ReferencePickCandidate[];
   draft: ReferencePickSession;
   mode?: "target-bound" | "browse";
+  stagedAuthoredMembers?: true;
   snapshot?: VscodeReferencePickSnapshotProvenance;
 };
 
@@ -395,9 +398,8 @@ const candidateReferenceForSeed = (
   compiled: CompiledDslDocument,
   target: DslReferencePickTarget
 ): CanonicalGeometrySourceReference | null => {
-  const exact = candidateReferences.find((candidate) =>
-    referencePickReferenceKey(candidate) === referencePickReferenceKey(seed)
-  );
+  const seedKey = compiled.stagedRootScalarReferenceRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
+  const exact = candidateReferences.find((candidate) => seedKey(candidate) === seedKey(seed));
   if (exact) return exact;
   if (!isCanonicalReferencePickReference(seed)) return null;
   const seedIdentity = referencePickSourceIdentityAtTarget(compiled, target, seed);
@@ -467,9 +469,10 @@ const mergeBrowseCandidates = (trusted: readonly ReferencePickCandidate[], brows
 const startBrowseSession = (request: VscodeReferencePickStartRequest, canvas: VscodeReferencePickCanvasSnapshot, source: SourceSnapshot, currentCompiled: CompiledDslDocument, allow: (candidate: ReferencePickCandidate) => boolean = () => true): { session: VscodeReferencePickCanvasSession | null; result: VscodeReferencePickResult } => {
   if (!coherentCanvasSnapshot(canvas)) return { session: null, result: { type: "referencePickResult", requestId: request.requestId, documentUri: request.documentUri, documentVersion: request.documentVersion, targetProof: request.targetProof, status: "rejected" } };
   const matchesCurrentSource = canvas.source.normalizedSource === source.normalizedSource && sameSavedCandidateSources(currentCompiled, canvas.compiled);
-  const candidates = referencePickCandidates({ compiled: canvas.compiled, evaluation: canvas.evaluation, target: null }).filter(allow).map(c => ({ ...c, options: c.options.map(o => ({ ...o, authority: { status: "unverified" as const, reason: matchesCurrentSource ? "Browse has no proven destination operand" : canvas.browseOnly ? "Independently compiled unchanged Source prefix; current destination compatibility is unverified" : "Pinned Canvas differs from current Source" } })) }));
+  const stagedAuthoredMembers = canvas.compiled.stagedRootScalarReferenceRoles;
+  const candidates = referencePickCandidates({ compiled: canvas.compiled, evaluation: canvas.evaluation, target: null, stagedAuthoredMembers }).filter(allow).map(c => ({ ...c, options: c.options.map(o => ({ ...o, authority: { status: "unverified" as const, reason: matchesCurrentSource ? "Browse has no proven destination operand" : canvas.browseOnly ? "Independently compiled unchanged Source prefix; current destination compatibility is unverified" : "Pinned Canvas differs from current Source" } })) }));
   const snapshot = { sourceRevision: canvas.source.sourceRevision, matchesCurrentSource, origin: canvas.temporaryExtract ? "temporary-extract" as const : canvas.browseOnly ? "independent-prefix" as const : canvas.compiled === currentCompiled ? "current" as const : "pinned" as const };
-  const session: VscodeReferencePickCanvasSession = { request, target: null, mode: "browse", snapshot, candidates, draft: startReferencePickSession({ expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" }) };
+  const session: VscodeReferencePickCanvasSession = { request, target: null, mode: "browse", snapshot, stagedAuthoredMembers, candidates, draft: startReferencePickSession({ expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" }) };
   return { session, result: { ...resultBase(session), status: "started", sessionMode: "browse", candidateReferences: [], browseReferences: referencePickCandidateReferences(candidates), browseNumericCandidates: uniqueNumericCandidates(candidates), snapshot } };
 };
 
@@ -479,7 +482,7 @@ export const referencePickSelectedText = (session: VscodeReferencePickCanvasSess
   if (!reference || !isCanonicalReferencePickReference(reference)) return null;
   if (!session.candidates.some(c => c.options.some(o => referencePickReferenceKey(o.reference) === referencePickReferenceKey(reference) &&
     (numeric ? o.kind === "numericProperty" && o.properties.includes(numeric.property) : o.kind !== "numericProperty")))) return null;
-  return `${referencePickSourceForReference(reference)}${numeric ? `.${numeric.property}` : ""}`;
+  return referencePickAuthoredText(reference, numeric?.property, session.stagedAuthoredMembers);
 };
 
 export const referencePickDraftIsConfirmed = (session: VscodeReferencePickCanvasSessionLike): boolean => {
@@ -575,7 +578,9 @@ export const startVscodeReferencePickCanvasSession = ({
     ? candidateCompiledForReferencePickTarget(candidateSnapshot.compiled, candidateTarget)
     : compiled;
   const candidateEvaluation = candidateSnapshot?.evaluation ?? evaluation;
-  const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: candidateTarget })
+  const authoredRoles = compiled.stagedRootScalarReferenceRoles;
+  const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
+    target: candidateTarget, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true);
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   const candidateReferenceKeys = new Set(authorizedCandidateReferences.map(referencePickReferenceKey));
@@ -587,7 +592,7 @@ export const startVscodeReferencePickCanvasSession = ({
   if (candidateTarget.role === "numericPropertyBase" && !candidateTarget.numericProperty) {
     return { session: null, result: rejected("rejected") };
   }
-  const authoredSeeds = referencePickSeedReferences(request.targetProof);
+  const authoredSeeds = referencePickSeedReferences(request.targetProof, authoredRoles);
   const canonicalizeSeeds = (seeds: readonly CanonicalGeometrySourceReference[]) =>
     seeds.map((seed) => candidateReferenceForSeed(seed, authorizedCandidateReferences, candidateCompiled, candidateTarget));
   const canonicalAuthoredSeeds = authoredSeeds ? canonicalizeSeeds(authoredSeeds) : null;
@@ -652,24 +657,25 @@ export const startVscodeReferencePickCanvasSession = ({
     seedReferences,
     ...(candidateTarget.numericProperty ? { numericProperty: candidateTarget.numericProperty } : {})
   });
-  const seededDraft = initialNumericDraft
+  const seededDraft = initialNumericDraft && matchingNumericCandidate
     ? seedReferencePickNumericPropertyDraft(
         draft,
         {
           candidateElementId: matchingNumericCandidateElement?.elementId ?? "",
-          reference: initialNumericDraft.reference,
+          reference: matchingNumericCandidate.reference,
           property: initialNumericDraft.property
         },
         matchingNumericCandidate?.properties ?? []
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = temporaryTarget ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null });
+  const browsable = temporaryTarget ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);
   const session: VscodeReferencePickCanvasSession = {
     request,
     target,
     mode: "target-bound",
+    stagedAuthoredMembers: authoredRoles,
     snapshot,
     candidates,
     browseCandidates: presentedCandidates,

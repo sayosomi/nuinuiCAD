@@ -9,10 +9,11 @@ import {
   type DslCompletionQueryResult
 } from "@nuinuicad/nui-language";
 
-const compileWithIds = (source: string, sourceRevision = 1697): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = 1697, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     sourceRevision,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue-1697-completion:${index}`]))
   });
@@ -28,6 +29,14 @@ const queryAt = (
   position,
   semantic: { sourceRevision, compiled }
 });
+
+const compileAuthored = (source: string) => compileWithIds(source, 1697, true);
+const queryAuthored = (source: string, position: number, compiled = compileAuthored(source)) =>
+  queryDslCompletion({
+    source: { normalizedSource: source, sourceRevision: compiled.spans.sourceMap.sourceRevision },
+    position, semantic: { sourceRevision: compiled.spans.sourceMap.sourceRevision, compiled },
+    stagedAuthoredReferenceRoles: true
+  });
 
 const candidate = (result: DslCompletionQueryResult | null, kind: string, label: string) =>
   result?.candidates.find((item) => item.kind === kind && item.label === label);
@@ -128,8 +137,8 @@ describe("Issue #1697 shared completion syntax cutover", () => {
   });
 
   it.each([
-    ["const Read: number = G::Lower.input.dx + 1", "G::Lower.input."],
-    ["point Read = coordinate(x: G::Lower.input.dx, y: 0)", "G::Lower.input.d"]
+    ["const Read: number = G::Lower#input#dx + 1", "G::Lower#input#"],
+    ["point Read = coordinate(x: G::Lower#input#dx, y: 0)", "G::Lower#input#d"]
   ])("inserts an authored numeric member in the exact %s Source", (consumer, prefix) => {
     const source = [
       "nui 1",
@@ -139,14 +148,14 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "}",
       consumer
     ].join("\n");
-    const input = source.indexOf("G::Lower.input.dx") + "G::Lower.input.".length;
+    const input = source.indexOf("G::Lower#input#dx") + "G::Lower#input#".length;
     const cursor = source.indexOf(prefix) + prefix.length;
-    const result = queryAt(source, cursor);
+    const result = queryAuthored(source, cursor);
     const dy = candidate(result, "property", "dy");
     expect(result?.candidates.map((item) => item.label)).toEqual(["dx", "dy"]);
     expect(result?.replacementRange).toEqual({ from: input, to: input + "dx".length });
     expect(dy).toBeDefined();
-    expect(insert(source, result!, dy!)).toBe(source.replace("G::Lower.input.dx", "G::Lower.input.dy"));
+    expect(insert(source, result!, dy!)).toBe(source.replace("G::Lower#input#dx", "G::Lower#input#dy"));
   });
 
   it("inserts a bare geometry array member without accepting a choice marker", () => {
@@ -175,11 +184,11 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "nui 1",
       "point Origin = coordinate(x: 0, y: 0)",
       "point Lower = offset(from: Origin, dx: 5, dy: 0)",
-      "const Read: number = Lower.input.dx"
+      "const Read: number = Lower#input#dx"
     ].join("\n");
-    const start = source.lastIndexOf("Lower.input.dx") + "Lower.".length;
-    const compiled = compileWithIds(source);
-    const result = queryAt(source, start + "in".length, compiled);
+    const start = source.lastIndexOf("Lower#input#dx") + "Lower#".length;
+    const compiled = compileAuthored(source);
+    const result = queryAuthored(source, start + "in".length, compiled);
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(result?.candidates.filter(item => item.authoredNumericInput)).toMatchObject([
       { kind: "property", label: "input", identity: "issue-1697-completion:2:input", authoredNumericInput: "namespace" }
@@ -192,15 +201,15 @@ describe("Issue #1697 shared completion syntax cutover", () => {
 
   it("keeps geometry property replacement member-only across qualified and occurrence paths", () => {
     const paths = [
-      { text: "AB.le", element: "AB", occurrence: undefined },
-      { text: "front::AB.le", element: "front::AB", occurrence: undefined },
-      { text: "::front::AB.le", element: "::front::AB", occurrence: undefined },
-      { text: "Mark[1].le", element: "Mark", occurrence: "1" },
-      { text: "AB.start", element: "AB", occurrence: undefined }
+      { text: "AB#le", element: "AB", occurrence: undefined },
+      { text: "front::AB#le", element: "front::AB", occurrence: undefined },
+      { text: "::front::AB#le", element: "::front::AB", occurrence: undefined },
+      { text: "Mark[1]#le", element: "Mark", occurrence: "1" },
+      { text: "AB#start", element: "AB", occurrence: undefined }
     ];
     for (const entry of paths) {
-      const match = expressionReferenceTokenEndingAt(entry.text, entry.text.length);
-      const memberStart = entry.text.lastIndexOf(".") + 1;
+      const match = expressionReferenceTokenEndingAt(entry.text, entry.text.length, { authoredGeometry: true });
+      const memberStart = entry.text.lastIndexOf("#") + 1;
       expect(match).toMatchObject({
         kind: "elementProperty",
         tokenStart: 0,
@@ -212,25 +221,25 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       });
       expect(entry.text.slice(match!.from, match!.to)).toBe(entry.text.slice(memberStart));
     }
-    expect(expressionReferenceTokenEndingAt("1.23", 4)).toBeNull();
-    expect(expressionReferenceTokenEndingAt("@AB.le", 6)).toBeNull();
-    expect(expressionReferenceTokenEndingAt("@width", 6)).toBeNull();
-    const invalidQuotedPath = "\"unfinished path::AB.le";
-    expect(expressionReferenceTokenEndingAt(invalidQuotedPath, invalidQuotedPath.length)).toBeNull();
+    expect(expressionReferenceTokenEndingAt("1.23", 4, { authoredGeometry: true })).toBeNull();
+    expect(expressionReferenceTokenEndingAt("@AB#le", 6, { authoredGeometry: true })).toBeNull();
+    expect(expressionReferenceTokenEndingAt("@width", 6, { authoredGeometry: true })).toBeNull();
+    const invalidQuotedPath = "\"unfinished path::AB#le";
+    expect(expressionReferenceTokenEndingAt(invalidQuotedPath, invalidQuotedPath.length, { authoredGeometry: true })).toBeNull();
 
     const source = [
       "nui 1",
       "line AB = segment(start: (0, 0), end: (30, 0))",
-      "const measured: number = AB.le"
+      "const measured: number = AB#le"
     ].join("\n");
     const cursor = source.length;
-    const result = queryAt(source, cursor);
+    const result = queryAuthored(source, cursor);
     const length = candidate(result, "property", "length");
     expect(result?.replacementRange).toEqual({ from: cursor - 2, to: cursor });
     expect(length?.identity).toBeTruthy();
     const completed = insert(source, result!, length!);
-    expect(completed).toBe(source.replace("AB.le", "AB.length"));
-    expect(compileWithIds(completed).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(completed).toBe(source.replace("AB#le", "AB#length"));
+    expect(compileAuthored(completed).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
   it("queries numeric geometry properties through relative, absolute, and occurrence references", () => {
@@ -239,24 +248,55 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "group front {",
       "  line AB = segment(start: (0, 0), end: (30, 0))",
       "}",
-      "const relativeLength: number = front::AB.length",
-      "const absoluteLength: number = ::front::AB.length",
+      "const relativeLength: number = front::AB#length",
+      "const absoluteLength: number = ::front::AB#length",
       "for i in range(min: 0, max: 2, step: 1) {",
       "  line Mark = segment(start: (0, 0), end: (10, 0))",
-      "  const occurrenceLength: number = Mark[1].length",
+      "  const occurrenceLength: number = Mark[1]#length",
       "}"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileAuthored(source);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
-    for (const reference of ["front::AB.length", "::front::AB.length", "Mark[1].length"]) {
+    for (const reference of ["front::AB#length", "::front::AB#length", "Mark[1]#length"]) {
       const cursor = source.indexOf(reference) + reference.length;
-      const result = queryAt(source, cursor, compiled);
+      const result = queryAuthored(source, cursor, compiled);
       const length = candidate(result, "property", "length");
       expect(length?.identity).toBeTruthy();
       expect(dslCompletionInsertionTextFor(length!, result!.category, result!.replacementRange, source)).toBe("length");
       expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("length");
     }
+  });
+
+  it("offers indexed geometry properties only for the current lexical collection or occurrence", () => {
+    const fixture = `nui 1
+line A = segment(start: (0, 0), end: (10, 0))
+const Paths: line[] = [A]
+for i in range(min: 0, max: 2, step: 1) {
+  line Mark = segment(start: (i, 0), end: (10, 0))
+  const fromMark: number = Mark[1]#le
+}
+const fromPaths: number = Paths[0]#le`;
+    const offers = (source: string, token: string) => {
+      const at = source.indexOf(token) + token.length;
+      const result = queryAuthored(source, at);
+      return { result, length: candidate(result, "property", "length") };
+    };
+    for (const token of ["Mark[1]#le", "Paths[0]#le"]) {
+      const { result, length } = offers(fixture, token);
+      const start = fixture.indexOf(token) + token.length - 2;
+      expect(result?.replacementRange).toEqual({ from: start, to: start + 2 });
+      expect(length?.identity).toContain(":occurrence:");
+      expect(insert(fixture, result!, length!)).toBe(fixture.replace(token, token + "ngth"));
+    }
+    for (const token of ["Paths[1]#le", "Paths[-1]#le", "Paths[true]#le", "A[0]#le"]) {
+      expect(offers(fixture.replace("Paths[0]#le", token), token).length).toBeUndefined();
+    }
+    const shadowed = fixture + "\nline Mark = segment(start: (0, 0), end: (1, 0))\nconst outside: number = Mark[0]#le";
+    expect(offers(shadowed, "Mark[0]#le").length).toBeUndefined();
+    const stale = compileAuthored(fixture);
+    const dirty = fixture.replace("Paths[0]#le", "A[0]#le");
+    expect(candidate(queryAuthored(dirty, dirty.length, stale), "property", "length")).toBeUndefined();
   });
 
   it("uses bare canonical spellings for construction, list, layer, target, and Module candidates", () => {
@@ -278,29 +318,29 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "}",
       "print Output(layout: Layout, layers: [Pat], paper: a4, overlap: 0)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileAuthored(source);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const sourceValueCursor = source.indexOf("start: A") + "start: A".length;
-    const construction = queryAt(source, sourceValueCursor, compiled);
+    const construction = queryAuthored(source, sourceValueCursor, compiled);
     const pointA = candidate(construction, "geometry", "A");
     expect(pointA?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(pointA!, construction!.category, construction!.replacementRange, source)).toBe("A");
 
     const arrayCursor = source.indexOf("sources: [L") + "sources: [L".length;
-    const arrayQuery = queryAt(source, arrayCursor, compiled);
+    const arrayQuery = queryAuthored(source, arrayCursor, compiled);
     const lineL = candidate(arrayQuery, "geometry", "L");
     expect(lineL?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(lineL!, arrayQuery!.category, arrayQuery!.replacementRange, source)).toBe("L");
 
     const choiceCursor = source.indexOf("@left", source.indexOf("line Offset")) + "@left".length;
-    const choiceQuery = queryAt(source, choiceCursor, compiled);
+    const choiceQuery = queryAuthored(source, choiceCursor, compiled);
     const leftOption = candidate(choiceQuery, "literal", "left");
     expect(leftOption).toMatchObject({ identity: "left", sourceText: "@left" });
     expect(dslCompletionInsertionTextFor(leftOption!, choiceQuery!.category, choiceQuery!.replacementRange, source)).toBe("left");
 
     const moduleWidthCursor = source.indexOf("= width", source.indexOf("module Maker")) + "= width".length;
-    const moduleWidthQuery = queryAt(source, moduleWidthCursor, compiled);
+    const moduleWidthQuery = queryAuthored(source, moduleWidthCursor, compiled);
     const moduleWidth = candidate(moduleWidthQuery, "binding", "width");
     expect(moduleWidth?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(moduleWidth!, moduleWidthQuery!.category, moduleWidthQuery!.replacementRange, source)).toBe("width");
@@ -313,7 +353,7 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "instance Use = Shorthand()"
     ].join("\n");
     const shorthandCursor = shorthandSource.indexOf("Shorthand()") + "Shorthand(".length;
-    const shorthandQuery = queryAt(shorthandSource, shorthandCursor);
+    const shorthandQuery = queryAuthored(shorthandSource, shorthandCursor);
     const shorthand = candidate(shorthandQuery, "literal", "width");
     const named = candidate(shorthandQuery, "argumentName", "width");
     expect(shorthand?.identity).toContain("module-argument-shorthand:");
@@ -321,20 +361,20 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     expect(dslCompletionInsertionTextFor(named!, shorthandQuery!.category, shorthandQuery!.replacementRange, shorthandSource)).toBe("width: ");
 
     const targetCursor = source.indexOf("reverse L") + "reverse L".length;
-    const targetQuery = queryAt(source, targetCursor, compiled);
+    const targetQuery = queryAuthored(source, targetCursor, compiled);
     const targetA = candidate(targetQuery, "geometry", "L");
     expect(targetQuery?.category).toBe("transformationTarget");
     expect(targetA?.sourceText).toBe("L");
     expect(dslCompletionInsertionTextFor(targetA!, targetQuery!.category, targetQuery!.replacementRange, source)).toBe("L");
 
     const layerCursor = source.indexOf("in Pat") + "in Pat".length;
-    const layerQuery = queryAt(source, layerCursor, compiled);
+    const layerQuery = queryAuthored(source, layerCursor, compiled);
     const layer = candidate(layerQuery, "layer", "Pat");
     expect(layer?.sourceText).toBe("Pat");
     expect(dslCompletionInsertionTextFor(layer!, layerQuery!.category, layerQuery!.replacementRange, source)).toBe("Pat");
 
     const printCursor = source.indexOf("layers: [Pat") + "layers: [Pat".length;
-    const printQuery = queryAt(source, printCursor, compiled);
+    const printQuery = queryAuthored(source, printCursor, compiled);
     expect(candidate(printQuery, "layer", "Pat")?.sourceText).toBe("Pat");
   });
 
@@ -347,36 +387,36 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "  export line outline = segment(start: (0, 0), end: (10, 0))",
       "  export const copy: Piece = Piece(width: 4, label: \"seam\")",
       "  export const measure: number = 8",
-      "  const pathLength: number = path.length",
+      "  const pathLength: number = path#length",
       "}",
       "instance Use = Maker(path: L, input: Piece(width: 4, label: \"seam\"))",
-      "const copiedWidth: number = Use::copy.width",
-      "const outlineCopy: path = Use::outline",
-      "const measuredCopy: number = Use::measure"
+      "const copiedWidth: number = Use.copy.width",
+      "const outlineCopy: path = Use.outline",
+      "const measuredCopy: number = Use.measure"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileAuthored(source);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
-    const moduleParameterCursor = source.indexOf("path.length") + "path.length".length;
-    const moduleParameterQuery = queryAt(source, moduleParameterCursor, compiled);
+    const moduleParameterCursor = source.indexOf("path#length") + "path#length".length;
+    const moduleParameterQuery = queryAuthored(source, moduleParameterCursor, compiled);
     const pathLength = candidate(moduleParameterQuery, "property", "length");
     expect(pathLength?.identity).toContain("module-parameter:");
     expect(dslCompletionInsertionTextFor(pathLength!, moduleParameterQuery!.category, moduleParameterQuery!.replacementRange, source)).toBe("length");
 
-    const recordCursor = source.indexOf("Use::copy.width") + "Use::copy.width".length;
-    const recordQuery = queryAt(source, recordCursor, compiled);
+    const recordCursor = source.indexOf("Use.copy.width") + "Use.copy.width".length;
+    const recordQuery = queryAuthored(source, recordCursor, compiled);
     const recordWidth = candidate(recordQuery, "property", "width");
     expect(recordWidth?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(recordWidth!, recordQuery!.category, recordQuery!.replacementRange, source)).toBe("width");
 
-    const qualifiedGeometryCursor = source.indexOf("Use::outline") + "Use::".length;
-    const qualifiedGeometryQuery = queryAt(source, qualifiedGeometryCursor, compiled);
+    const qualifiedGeometryCursor = source.indexOf("Use.outline") + "Use.".length;
+    const qualifiedGeometryQuery = queryAuthored(source, qualifiedGeometryCursor, compiled);
     const outline = candidate(qualifiedGeometryQuery, "geometry", "outline");
     expect(outline?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(outline!, qualifiedGeometryQuery!.category, qualifiedGeometryQuery!.replacementRange, source)).toBe("outline");
 
-    const qualifiedScalarCursor = source.indexOf("Use::measure") + "Use::".length + 2;
-    const qualifiedScalarQuery = queryAt(source, qualifiedScalarCursor, compiled);
+    const qualifiedScalarCursor = source.indexOf("Use.measure") + "Use.".length + 2;
+    const qualifiedScalarQuery = queryAuthored(source, qualifiedScalarCursor, compiled);
     const measure = candidate(qualifiedScalarQuery, "binding", "measure");
     expect(measure?.identity).toBeTruthy();
     expect(dslCompletionInsertionTextFor(measure!, qualifiedScalarQuery!.category, qualifiedScalarQuery!.replacementRange, source)).toBe("measure");
@@ -415,7 +455,7 @@ describe("Issue #1697 shared completion syntax cutover", () => {
       "module Consumer(value: number) {",
       "}",
       "instance Use = Producer()",
-      "instance Outer = Consumer(value: Use::mea)"
+      "instance Outer = Consumer(value: Use.mea)"
     ].join("\n");
     const qualifiedCompiled = compileWithIds(qualifiedSource);
     expect(qualifiedCompiled.moduleSemanticAnalysis).toBeDefined();
@@ -423,13 +463,13 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     const qualifiedQuery = queryAt(qualifiedSource, qualifiedCursor, qualifiedCompiled);
     expect(qualifiedQuery?.context.kind).toBe("moduleQualifiedMember");
     expect(qualifiedQuery?.replacementRange).toEqual({
-      from: qualifiedSource.lastIndexOf("Use::") + "Use::".length,
+      from: qualifiedSource.lastIndexOf("Use.") + "Use.".length,
       to: qualifiedCursor
     });
     const measureCandidate = candidate(qualifiedQuery, "binding", "measure");
     expect(measureCandidate?.identity).toBeTruthy();
 
-    const completedQualifiedSource = qualifiedSource.replace("Use::mea", "Use::measure");
+    const completedQualifiedSource = qualifiedSource.replace("Use.mea", "Use.measure");
     const completedQualified = queryAt(
       completedQualifiedSource,
       completedQualifiedSource.length - 1,
@@ -439,8 +479,8 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     expect(candidate(completedQualified, "binding", "measure")?.identity).toBe(measureCandidate?.identity);
 
     for (const sigilledSource of [
-      qualifiedSource.replace("Use::mea", "@Use::mea"),
-      qualifiedSource.replace("Use::mea", "@Use::measure")
+      qualifiedSource.replace("Use.mea", "@Use.mea"),
+      qualifiedSource.replace("Use.mea", "@Use.measure")
     ]) {
       const sigilledCompiled = compileWithIds(sigilledSource);
       expect(sigilledCompiled.moduleSemanticAnalysis).toBeDefined();
@@ -450,8 +490,8 @@ describe("Issue #1697 shared completion syntax cutover", () => {
     }
 
     const generalSource = qualifiedSource.replace(
-      "instance Outer = Consumer(value: Use::mea)",
-      "const copied: number = @Use::mea"
+      "instance Outer = Consumer(value: Use.mea)",
+      "const copied: number = @Use.mea"
     );
     const generalQuery = queryAt(generalSource, generalSource.length, compileWithIds(generalSource));
     expect(generalQuery?.context.kind).not.toBe("moduleQualifiedMember");

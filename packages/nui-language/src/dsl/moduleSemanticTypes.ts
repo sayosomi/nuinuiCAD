@@ -473,7 +473,10 @@ export type ModuleSourceTarget = ModuleScalarSourceTarget | ModuleGeometrySource
 
 export type ModuleScalarReference = {
   name: string;
+  authoredMember?: true;
+  blockedAuthoredMember?: { statementId: string; reason: "private" | "incompatible" };
   /** Exact identifier token, excluding `@`, from the scalar AST. */
+  authoredCollectionIndexSpan?: DslSpan;
   nameSpan: DslSpan;
   span: DslSpan;
   target: ModuleSourceTarget | null;
@@ -490,6 +493,7 @@ export type ModuleScalarReference = {
 
 export type ModuleScalarExpressionSemantic = {
   ast: ScalarExpressionAst;
+  authoredReferenceRoles?: true;
   /** Compile-only earlier argument references, keyed by primary use offset. */
   localArgumentOccurrences?: ReadonlyMap<number, ModuleScalarExpressionSemantic>;
   checkedBezierArgument?: import("../scalars/typedExpressionAst").TypedScalarExpression;
@@ -505,6 +509,7 @@ export type ModuleOptionalMemberReference = {
   receiverSpan: DslSpan;
   member: string;
   memberSpan: DslSpan;
+  authoredOperator?: true;
   receiverType: DslValueType | null;
   memberType: ScalarExpressionType | null;
   target: ModuleGeometryPropertySourceTarget | ModuleRecordFieldSourceTarget | null;
@@ -610,6 +615,9 @@ export type ModuleGeometryBuiltinArgumentSemantic = {
 };
 
 export type ModuleGeometryPropertyReference = {
+  authoredModuleMember?: true;
+  authoredOrdinaryMember?: true;
+  authoredRecordGeometry?: true;
   geometryName: string;
   property: string;
   /** Exact tokens supplied by the scalar tokenizer. `span` includes `@` && the property path. */
@@ -1201,12 +1209,15 @@ export type ModuleCallEdge = {
 };
 
 export type ModuleSemanticAnalysis = {
+  stagedRootScalarReferenceRoles?: true;
   documentId?: DocumentId;
   source?: DocumentSourceIdentity;
   definitions: readonly ModuleDefinitionSemantic[];
   instances: readonly ModuleInstanceSemantic[];
   definitionsByStatementId: ReadonlyMap<StatementIdentity, ModuleDefinitionSemantic>;
   instancesByStatementId: ReadonlyMap<StatementIdentity, ModuleInstanceSemantic>;
+  /** Exact authored scalar-expression occurrences in root value-for bodies. */
+  rootMappedScalarCollectionBodies?: ReadonlyMap<string, ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number]>;
   /** Root-document and Module-owned nominal-record collection maps. */
   mappedRecordCollectionBodies: readonly NonNullable<ModuleDefinitionSemantic["mappedRecordCollectionBodies"]>[number][];
   callEdges: readonly ModuleCallEdge[];
@@ -1238,6 +1249,7 @@ export type ModuleSemanticAnalysis = {
 };
 
 export type ModuleSemanticAnalysisInput = {
+  stagedRootScalarReferenceRoles?: true;
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, StatementIdentity>;
   sourceNamespace: import("./sourceLexicalNamespaceIndex").SourceLexicalNamespaceIndex;

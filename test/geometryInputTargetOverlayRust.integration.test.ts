@@ -45,11 +45,11 @@ line Use = segment(start: Mark[0], end: pts[0])`,
     source: `nui 1
 const seed: point[] = [(6, 7), (8, 9)]
 for i in range(min: 0, max: 1, step: 1) carry pts: point[] = seed {
-  const shifted: point[] = for p in pts { coordinate(x: p.x + 1, y: p.y + 2) }
+  const shifted: point[] = for p in pts { coordinate(x: p#x + 1, y: p#y + 2) }
   line Edge = segment(start: (0,0), end: (i + 2, 5))
   next pts = shifted
 }
-line Use = segment(start: pts[1], end: Edge[1].end)`,
+line Use = segment(start: pts[1], end: Edge[1]#end)`,
     start: { x: 10, y: 13 },
     end: { x: 3, y: 5 }
   }
@@ -65,7 +65,7 @@ describe("SAY-509 geometry input target overlays through persistent Rust stdio",
   afterAll(() => rustStdio?.dispose());
 
   it.each(reproductions)("preserves $name in the TypeScript and Rust evaluators", async (reproduction) => {
-    const fixture = fixtureFromSource(reproduction.source);
+    const fixture = fixtureFromSource(reproduction.source, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const options = optionsFor(fixture);

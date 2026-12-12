@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, planDslRenameEditsResult, queryDslSourceValueStep } from "@nuinuicad/nui-language";
-import { applyLineSplices, buildSourceSemanticRenameSplices, compileCanonicalText, planExtractModule, planInlineModule, type LastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, buildSourceSemanticRenameSplices, compileCanonicalText, planExtractModule, planInlineModule, regenerateCanonicalFromModel, type LastGoodDslDocument, type LineSplice } from "@nuinuicad/nui-language/document";
 import { registerSourceEditSession } from "../src/editor/sourceEditSession";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
@@ -19,12 +19,19 @@ import { reducers } from "./fixtures/issue-1464/reducers";
 import { extensions } from "./fixtures/issue-1464/extensions";
 import { references, type ReferenceOracle } from "./fixtures/issue-1464/references";
 import freeze from "./fixtures/issue-1464/freeze.json";
+import authoredReferenceSources from "./fixtures/issue-1464/authored-reference-sources.json";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
 const records: Array<Record<string, unknown>> = [];
 const state = () => useCadDocumentStore.getState();
 const sourceSnapshot = () => ({ normalizedSource: state().sourceText.replace(/\r\n/g,"\n"), sourceRevision: state().doc.statementMap.sourceRevision });
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const authoredFixtureSource = (archived: string): string => {
+  const authored = (authoredReferenceSources as Readonly<Record<string, { source: string; sha256: string } | undefined>>)[hash(archived)];
+  if (!authored) return canonicalRegressionSource(archived);
+  expect(hash(authored.source)).toBe(authored.sha256);
+  return authored.source;
+};
 const statementPath = (doc: LastGoodDslDocument, index: number): string => {
   const s = doc.statements[index];
   if (!s) throw new Error(`missing statement ${index}`);
@@ -101,7 +108,12 @@ const assertReferences = (expected: ReferenceOracle[]) => {
     expect(target,`reference ${reference.from} -> ${reference.to}`).not.toHaveLength(0);
     if(reference.via) {
       const viaId=statementId(reference.via);
-      expect(candidates.some(o=>ownerId(o)===viaId && target.some(t=>source.slice(o.to,t.from)==="::")),`qualified route ${reference.via} -> ${reference.to}`).toBe(true);
+      // The frozen owner path moves under the generated group on inline;
+      // before inline it points inside the separate Module definition.
+      const inlined = reference.to.startsWith(reference.via + "::");
+      expect(state().doc.statements[statementAt(reference.via)]?.kind).toBe(inlined ? "group" : "moduleInstance");
+      const delimiter = inlined ? "::" : ".";
+      expect(candidates.some(o=>ownerId(o)===viaId && target.some(t=>source.slice(o.to,t.from)===delimiter)),`qualified route ${reference.via} -> ${reference.to}`).toBe(true);
     }
   }
 };
@@ -370,8 +382,11 @@ describe("Issue #1464 frozen composite transformations", () => {
     const record: Record<string,unknown> = { id:row.id, source:row.source, sourceSha256:hash(row.source), hypothesis:row.hypothesis, frozenOracle:row.oracle, frozenActions:row.actions, steps:[], disposition:"BLOCKED" };
     records.push(record);
     useCadUiStore.setState(initialCadUiState());
-    useCadDocumentStore.setState(initialCadDocumentState());
-    const canonical = canonicalRegressionSource(row.source);
+    const seed = initialCadDocumentState();
+    useCadDocumentStore.setState({
+      ...seed, ...regenerateCanonicalFromModel(seed.doc.document, seed.doc.majorVersion, true)
+    });
+    const canonical = authoredFixtureSource(row.source);
     // X04 keeps its sealed source, actions and numerical oracle. Only its
     // active replay spelling changes at the removed type/suffix boundary.
     const source = row.id === "X04"
@@ -526,7 +541,7 @@ describe("Issue #1464 frozen composite transformations", () => {
           atomic(before,true); clean(); oracle={...oracle,...action.oracle}; scalars={...scalars,...action.scalars};
         } else if (action.kind==="append") {
           const n=state().sourceText.replace(/\r\n/g,"\n").split("\n").length;
-          commit([{startLine:n+1,endLine:n,replacementLines:canonicalRegressionSource(action.text).split("\n")}]); oracle={...oracle,...action.oracle};
+          commit([{startLine:n+1,endLine:n,replacementLines:authoredFixtureSource(action.text).split("\n")}]); oracle={...oracle,...action.oracle};
         } else if (action.kind==="bake" || action.kind==="staleBake" || action.kind==="history") {
           step.operation = "duplicateAsSnapshot";
           const invocation = snapshotInvocation(action.target, evaluated.payload);
@@ -558,7 +573,7 @@ describe("Issue #1464 frozen composite transformations", () => {
           step.snapshotGeneratedElementIds = [committedSnapshot.rootId, committedSnapshot.childId];
         }
         clean();
-        for (const text of row.protected??[]) expect(state().sourceText).toContain(canonicalRegressionSource(text));
+        for (const text of row.protected??[]) expect(state().sourceText).toContain(authoredFixtureSource(text));
         expect(state().sourceText).toContain("// untouched mission sentinel");
         expect(state().sourceText).toContain("// untouched final sentinel");
         step.sourceAfter=state().sourceText; step.revisionAfter=state().doc.statementMap.sourceRevision;

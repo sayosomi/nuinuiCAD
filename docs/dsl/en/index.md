@@ -18,9 +18,12 @@ and the geometry and output declarations that are currently available. The
   Visible values evaluate and draw, hidden values evaluate and can be
   referenced but do not draw, and disabled values do not evaluate or become
   available to later references.
-- Ordinary references use bare names. Qualified module values use `::`, and
-  geometry properties use `.`. Choice values use `@option` while option names
-  in `choice(...)` declarations remain unprefixed.
+- Ordinary references use bare names. Use `::` to traverse lexical namespaces
+  (Groups and import aliases), `.` for public Module exports, named generated
+  parts, record fields, and collection members, and `#` for geometry
+  properties. For example, `Front::Sleeve.hem#length` reads the length of a
+  public Module edge. Choice values use `@option`; option names in
+  `choice(...)` declarations remain unprefixed.
 - Arguments are normally written as `name: value`, separated by commas. A
   trailing comma is accepted in multiline calls. The generated catalogs on
   the construction and builtin pages own exact signatures and parameter

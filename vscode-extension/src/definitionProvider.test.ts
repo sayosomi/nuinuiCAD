@@ -114,8 +114,10 @@ const documentFor = (
   };
 };
 
-const definitionFor = (source: string, line: number, character: number, document = documentFor(source)) => {
-  const session = createLanguageAnalysisSession(source);
+const definitionFor = (
+  source: string, line: number, character: number, document = documentFor(source), authored?: true
+) => {
+  const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: authored });
   const provider = createNuiDefinitionProvider(() => session);
   return provider.provideDefinition(
     document as vscode.TextDocument,
@@ -183,7 +185,7 @@ describe("VS Code native nui definition provider", () => {
       "group front {",
       "  line edge = segment(start: (0, 0), end: (10, 0))",
       "}",
-      "const length: number = ::front::edge.length"
+      "const length: number = ::front::edge#length"
     ].join("\r\n");
     const start = "const length: number = ::".length;
     const expected = [
@@ -191,7 +193,7 @@ describe("VS Code native nui definition provider", () => {
       { from: start + "front::".length, name: "edge", targetLine: 2, targetColumn: "  line ".length }
     ];
     for (const { from, name, targetLine, targetColumn } of expected) {
-      const links = definitionFor(source, 4, from);
+      const links = definitionFor(source, 4, from, undefined, true);
       expect.soft(links).toHaveLength(1);
       expect.soft(links?.[0]?.originSelectionRange).toEqual(new vscode.Range(
         new vscode.Position(4, from), new vscode.Position(4, from + name.length)
@@ -309,11 +311,11 @@ describe("VS Code native nui definition provider", () => {
       "  export point Public = coordinate(x: 0, y: 0)",
       "}",
       "instance Source = Producer()",
-      "point Use = offset(from: Source::Public, dx: 1, dy: 0)"
+      "point Use = offset(from: Source.Public, dx: 1, dy: 0)"
     ].join("\n");
     const referenceLine = source.split("\n")[5]!;
     const memberOffset = referenceLine.indexOf("Public");
-    const links = definitionFor(source, 5, memberOffset + "Public".length);
+    const links = definitionFor(source, 5, memberOffset + "Public".length, undefined, true);
 
     expect(links).toHaveLength(1);
     expect(links?.[0]?.originSelectionRange).toMatchObject({
@@ -333,18 +335,18 @@ describe("VS Code native nui definition provider", () => {
       "  line original = segment(start: (0,0), end: (80,0))",
       "  extract Extract(source: original, parts: [side_line: start..end])",
       "}",
-      "line Use = segment(start: face::Extract::side_line.start, end: (100,0))"
+      "line Use = segment(start: face::Extract.side_line#start, end: (100,0))"
     ].join("\n");
     const host = createVscodeModuleMultiDocumentHost();
     const hostDefinition = vi.spyOn(host, "provideDefinition");
     definitionProviderMocks.multiDocumentHost = host;
-    const session = createLanguageAnalysisSession(source);
+    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const definition = vi.spyOn(session, "definition");
     const provider = createNuiDefinitionProvider(() => session);
     const document = documentFor(source);
     definitionProviderMocks.textDocuments = [document];
     const referenceLine = source.split("\n")[5]!;
-    const position = new vscode.Position(5, referenceLine.indexOf(".start") + 2);
+    const position = new vscode.Position(5, referenceLine.indexOf("#start") + 2);
     host.start();
     let links: vscode.DefinitionLink[] | undefined;
     let hostResult: Awaited<ReturnType<typeof host.provideDefinition>>;
@@ -369,8 +371,8 @@ describe("VS Code native nui definition provider", () => {
     expect(links).toHaveLength(1);
     expect(links?.[0]?.targetUri.toString()).toBe("file:///tmp/pattern.nui");
     expect(links?.[0]?.originSelectionRange).toMatchObject({
-      start: { line: 5, character: referenceLine.indexOf(".start") + 1 },
-      end: { line: 5, character: referenceLine.indexOf(".start") + 1 + "start".length }
+      start: { line: 5, character: referenceLine.indexOf("#start") + 1 },
+      end: { line: 5, character: referenceLine.indexOf("#start") + 1 + "start".length }
     });
     expect(links?.[0]?.targetSelectionRange).toMatchObject({
       start: { line: 3, character: memberStart },
@@ -451,7 +453,7 @@ describe("VS Code native nui definition provider", () => {
   });
 
   it("#2208 does not reuse the Module export target after its live reference token changes", () => {
-    const reference = "const Read: number = I::Public";
+    const reference = "const Read: number = I.Public";
     const before = [
       "nui 1",
       "module M(width: number) {",
@@ -460,8 +462,8 @@ describe("VS Code native nui definition provider", () => {
       "instance I = M(width: 10)",
       reference
     ].join("\n");
-    const after = before.replace("I::Public", "I::Replaced");
-    const session = createLanguageAnalysisSession(before);
+    const after = before.replace("I.Public", "I.Replaced");
+    const session = createLanguageAnalysisSession(before, { stagedRootScalarReferenceRoles: true });
     const provider = createNuiDefinitionProvider(() => session);
     const find = (source: string, column: number) => provider.provideDefinition(
       documentFor(source) as vscode.TextDocument,
@@ -480,7 +482,7 @@ describe("VS Code native nui definition provider", () => {
   });
 
   it("#2208 does not reuse the Module geometry export after its live member is replaced", () => {
-    const reference = "point X = offset(from: I::Public, dx: 1, dy: 0)";
+    const reference = "point X = offset(from: I.Public, dx: 1, dy: 0)";
     const before = [
       "nui 1",
       "module M() {",
@@ -489,9 +491,9 @@ describe("VS Code native nui definition provider", () => {
       "instance I = M()",
       reference
     ].join("\n");
-    const after = before.replace("I::Public", "I::Replaced");
+    const after = before.replace("I.Public", "I.Replaced");
     const member = reference.indexOf("Public");
-    const session = createLanguageAnalysisSession(before);
+    const session = createLanguageAnalysisSession(before, { stagedRootScalarReferenceRoles: true });
     const provider = createNuiDefinitionProvider(() => session);
     const find = (source: string, token: string, dirty: boolean) => provider.provideDefinition(
       { ...documentFor(source), version: dirty ? 2 : 1, isDirty: dirty } as vscode.TextDocument,

@@ -90,7 +90,7 @@ function curveChecks(g: Geometry, arc: Geometry, oracle: NonNullable<Unit["curve
 }
 describe("#1513 independently sealed corner transaction matrix", () => {
   it.each(units)("$id canonical source -> persistent Rust / TS -> independent oracle", async unit => {
-    let current=regenerateCanonicalFromModel(emptyDocument(),1);
+    let current=regenerateCanonicalFromModel(emptyDocument(),1,true);
     const failures: string[]=[];
     const priorIds=new Map<string,Map<string,string>>();
     for (const checkpoint of [unit,...(unit.revisions ?? [])]) {

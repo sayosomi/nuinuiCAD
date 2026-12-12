@@ -496,11 +496,11 @@ export const extractNuiExamples = (document: string, source: string): DslExample
 };
 
 const compileReferenceExample = (source: string): ReturnType<typeof compileDslDocument> => {
-  const firstAttempt = compileDslDocument(source);
+  const firstAttempt = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
   const assignedStatementIds = new Map(
     firstAttempt.statements.map((_, index) => [index, `dsl-reference-example:${index}`] as const),
   );
-  return compileDslDocument(source, { assignedStatementIds });
+  return compileDslDocument(source, { assignedStatementIds, stagedRootScalarReferenceRoles: true });
 };
 
 export const validateExpectedDiagnosticSet = (

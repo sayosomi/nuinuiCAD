@@ -1,6 +1,6 @@
 import { parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import type { DslSpan } from "./dslTypes";
-import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredGuardedScalarAccess, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { typecheckScalarExpression } from "../scalars/expressionTypecheck";
 import { getBuiltinFunctionDefinition, type BuiltinFunctionName } from "../scalars/builtinFunctions";
@@ -39,11 +39,28 @@ export type ModuleGeometryPropertyReferenceInput = {
   occurrenceIndex?: ScalarExpressionAst;
   occurrenceIndexSpan?: DslSpan;
   occurrenceRange?: DslSpan;
+  authoredIndexed?: true;
+  authoredCollectionMember?: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>["authoredCollectionMember"];
   /** Optional chaining may traverse the one general optional wrapper while
    * ordinary `.` access remains non-unwrapping. */
   allowOptionalTraversal?: boolean;
   collectionMatchBinders?: readonly ModuleCollectionMatchBinder[];
 };
+
+type AuthoredCollectionMember = NonNullable<Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"]>;
+
+type ResolveAuthoredScalarMember = (
+  receiver: Extract<ScalarExpressionAst, { kind: "reference" }>,
+  member: { name: string; nameRange: DslSpan },
+  span: DslSpan
+) => ModuleScalarReferenceResolution | null;
+
+type ResolveAuthoredModuleGeometryProperty = (
+  access: Extract<ScalarExpressionAst, { kind: "referenceAccess" }>
+) => {
+  node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  resolution: ModuleGeometryPropertyReferenceResolution;
+} | null;
 
 export type ModuleOptionalMemberReferenceInput = {
   member: string;
@@ -51,6 +68,7 @@ export type ModuleOptionalMemberReferenceInput = {
   span: DslSpan;
   receiverSpan: DslSpan;
   memberSpan: DslSpan;
+  authoredOperator?: Pick<NonNullable<ReturnType<typeof projectAuthoredGuardedScalarAccess>>, "role" | "endpoint" | "recordGeometry" | "publicRecordPath"> & { span: DslSpan };
 };
 
 export type ModuleScalarLocalDiagnostic = {
@@ -66,6 +84,7 @@ export type ModuleScalarReferenceResolution = {
   target: ModuleSourceTarget | null;
   type: ScalarExpressionType | null;
   resolution: ModuleScalarReference["resolution"];
+  blockedAuthoredMember?: ModuleScalarReference["blockedAuthoredMember"];
   diagnostic?: ModuleScalarLocalDiagnostic;
 };
 
@@ -90,6 +109,9 @@ export type ModuleCollectionMatchBinder = {
 };
 
 export type ModuleGeometryPropertyReferenceResolution = {
+  authoredModuleMember?: true;
+  authoredOrdinaryMember?: true;
+  authoredRecordGeometry?: true;
   target: ModuleGeometryPropertySourceTarget | ModuleRecordFieldSourceTarget | null;
   type: ScalarExpressionType | null;
   resolution: ModuleGeometryPropertyReference["resolution"];
@@ -226,6 +248,9 @@ const resolveAndTypecheck = ({
   resolveOptionalCollectionMatch,
   resolveBareReference,
   resolveGeometryProperty,
+  resolveAuthoredGeometryProperty,
+  resolveAuthoredScalarMember,
+  canResolveAuthoredCollectionIndex,
   resolveOptionalMember,
   resolveGeometryBuiltin,
   earlierCallArguments
@@ -234,10 +259,13 @@ const resolveAndTypecheck = ({
   sourceText?: string;
   expectedType: ScalarExpressionType | null;
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
-  resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget }) => ModuleCollectionIndexReferenceResolution;
+  resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }) => ModuleCollectionIndexReferenceResolution;
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
+  resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
+  resolveAuthoredScalarMember?: ResolveAuthoredScalarMember;
+  canResolveAuthoredCollectionIndex?: (member: AuthoredCollectionMember) => boolean;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
   earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
@@ -255,21 +283,110 @@ const resolveAndTypecheck = ({
   const optionalCollectionMatchesBySpanStart = new Map<number, ModuleOptionalCollectionMatchResolution>();
   let invalidGeometryProperty = false;
 
-  const resolveNodeReference = (node: Extract<ScalarExpressionAst, { kind: "reference" }>): ScalarExpressionType | null => {
+  const resolveNodeReference = (
+    node: Extract<ScalarExpressionAst, { kind: "reference" }>, authored?: ModuleScalarReferenceResolution
+  ): ScalarExpressionType | null => {
     const found = { name: node.name, span: node.span };
-    const resolution = resolveReference(found);
-    resolvedReferences.push({ ...found, nameSpan: node.nameSpan, target: resolution.target, resolution: resolution.resolution });
+    const resolution = authored ?? resolveReference(found);
+    resolvedReferences.push({ ...found, nameSpan: node.nameSpan, target: resolution.target, resolution: resolution.resolution,
+      ...(authored ? { authoredMember: true as const } : {}),
+      ...(authored?.blockedAuthoredMember ? { blockedAuthoredMember: authored.blockedAuthoredMember } : {}) });
+
     if (resolution.diagnostic) diagnostics.push(resolution.diagnostic);
     resolvedTypes.push({ kind: "resolvedType", bindingId: null, type: resolution.target ? scalarTypeFromTarget(resolution.target, resolution) : null });
     return resolution.target ? scalarTypeFromTarget(resolution.target, resolution) : null;
   };
 
+  const resolveOptional = (
+    node: Extract<ScalarExpressionAst, { kind: "optionalMember" }>,
+    authoredOperator?: ModuleOptionalMemberReferenceInput["authoredOperator"]
+  ): boolean => {
+    const resolution = resolveOptionalMember?.({
+      member: node.member, receiver: node.receiver, span: node.span,
+      receiverSpan: node.receiver.span, memberSpan: node.memberSpan, authoredOperator
+    });
+    if (!resolution) return false;
+    optionalMembers.push(authoredOperator ? { ...resolution, authoredOperator: true } : resolution);
+    optionalMemberReferences.set(node.span.start, {
+      receiverType: resolution.receiverType,
+      memberType: resolution.memberType,
+      target: null
+    });
+    return true;
+  };
+
   const resolve = (
     node: ScalarExpressionAst,
     boundNames: ReadonlySet<string> = new Set(),
-    collectionMatchBinders: ReadonlyMap<string, ModuleCollectionMatchBinder> = new Map()
+    collectionMatchBinders: ReadonlyMap<string, ModuleCollectionMatchBinder> = new Map(),
+    authoredResolution?: ModuleGeometryPropertyReferenceResolution
   ): ScalarExpressionAst => {
     switch (node.kind) {
+      case "referenceAccess": {
+        const collectionIndex = projectAuthoredCollectionIndex(node) ?? projectAuthoredPublicCollectionIndex(node);
+        if (collectionIndex && (!collectionIndex.authoredMember ||
+            !boundNames.has(collectionIndex.authoredMember.receiver.name) && canResolveAuthoredCollectionIndex?.(collectionIndex.authoredMember))) {
+          return resolve(collectionIndex, boundNames, collectionMatchBinders);
+        }
+        const recordFieldIndex = projectAuthoredRecordFieldCollectionIndex(node);
+        if (recordFieldIndex) return resolve(recordFieldIndex, boundNames, collectionMatchBinders);
+        const member = node.postfix[0];
+        if (node.postfix.length === 1 && member?.kind === "member" && !member.optional &&
+            node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan && !boundNames.has(node.receiver.name)) {
+          const resolution = resolveAuthoredScalarMember?.(node.receiver, member, node.span);
+          if (resolution) {
+            const reference = {
+              kind: "reference" as const, name: `${node.receiver.name}.${member.name}`, span: node.span,
+              nameSpan: { start: node.receiver.nameSpan.start, end: member.nameRange.end }
+            };
+            resolveNodeReference(reference, resolution);
+            return reference;
+          }
+        }
+        if (node.postfix.length === 1 && member?.kind === "member" && !member.optional && member.name === "length" &&
+            node.receiver.kind === "reference" && collectionMatchBinders.has(node.receiver.name) && resolveGeometryProperty) {
+          // A matched collection is required in this arm. Its local binder
+          // owns .length; an outer declaration with the same name cannot.
+          const projected = {
+            kind: "geometryProperty" as const, span: node.span, elementName: node.receiver.name,
+            elementNameSpan: node.receiver.nameSpan, property: member.name, propertySpan: member.nameRange
+          };
+          const resolution = resolveGeometryProperty({ ...projected, collectionMatchBinders: [...collectionMatchBinders.values()] });
+          if (resolution.target?.kind === "collectionValueLength") {
+            return resolve(projected, boundNames, collectionMatchBinders, { ...resolution, authoredOrdinaryMember: true });
+          }
+        }
+        const guarded = projectAuthoredGuardedScalarAccess(node);
+        if (guarded && resolveOptional(guarded.access, {
+          role: guarded.role, span: guarded.access.operatorSpan, endpoint: guarded.endpoint, recordGeometry: guarded.recordGeometry, publicRecordPath: guarded.publicRecordPath
+        })) return guarded.access;
+        const constructionInput = projectAuthoredConstructionInput(node);
+        if (constructionInput && resolveGeometryProperty) {
+          return resolve(constructionInput, boundNames, collectionMatchBinders);
+        }
+        const indexed = projectAuthoredIndexedGeometryProperty(node);
+        if (indexed && resolveGeometryProperty &&
+            (!indexed.authoredCollectionMember || !boundNames.has(indexed.authoredCollectionMember.receiver.name))) {
+          const resolution = resolveGeometryProperty({
+            ...indexed, collectionMatchBinders: [...collectionMatchBinders.values()]
+          });
+          if (resolution.target?.kind === "geometryCollectionIndexProperty" ||
+              (resolution.target?.kind === "forGroupOccurrenceProperty" && resolution.target.index !== null) ||
+              resolution.diagnostic?.code === "module-unknown-geometry-property") {
+            return resolve(indexed, boundNames, collectionMatchBinders, resolution);
+          }
+        }
+        const projected = resolveAuthoredGeometryProperty?.(node);
+        if (!projected) {
+          diagnostics.push(localIssue("module-geometry-property-reference", node.span, "図形属性と受け手が一致しません。"));
+          if (indexed?.occurrenceIndex) {
+            const index = resolve(indexed.occurrenceIndex, boundNames, collectionMatchBinders);
+            return { ...node, postfix: node.postfix.map((part, i) => i === 0 && part.kind === "index" ? { ...part, index } : part) };
+          }
+          return node;
+        }
+        return resolve(projected.node, boundNames, collectionMatchBinders, projected.resolution);
+      }
       case "pointOffset": // Geometry-only parser output is rejected by scalar type checking.
       case "numberLiteral":
       case "stringLiteral":
@@ -348,7 +465,7 @@ const resolveAndTypecheck = ({
         }
         const base = { name: node.name, span: { start: node.span.start, end: node.nameSpan.end + 1 } };
         const resolution = resolveCollectionIndex
-          ? resolveCollectionIndex(base)
+          ? resolveCollectionIndex({ ...base, authoredMember: node.authoredMember })
           : {
               ...resolveReference(base),
               collectionValueId: null,
@@ -358,6 +475,7 @@ const resolveAndTypecheck = ({
         resolvedReferences.push({
           ...base,
           nameSpan: node.nameSpan,
+          ...(node.authoredMember ? { authoredCollectionIndexSpan: node.span } : {}),
           target: resolution.target,
           resolution: resolution.resolution,
           collectionValueId: resolution.collectionValueId,
@@ -503,7 +621,7 @@ const resolveAndTypecheck = ({
                 diagnostics.push(localIssue(
                   "builtin-geometry-argument-invalid",
                   sourceArgument.span,
-                  `組み込み関数「${definition.name}」の引数は、geometryの .start または .end endpointである必要があります。`,
+                  `組み込み関数「${definition.name}」の引数には図形の始点または終点を明示してください。`,
                   {
                     presentation: {
                       key: "diagnostic.builtin-geometry-argument-invalid-endpoint",
@@ -550,26 +668,11 @@ const resolveAndTypecheck = ({
           })
         };
       }
-      case "optionalMember": {
-        const resolution = resolveOptionalMember?.({
-          member: node.member,
-          receiver: node.receiver,
-          span: node.span,
-          receiverSpan: node.receiver.span,
-          memberSpan: node.memberSpan
-        });
-        if (resolution) {
-          optionalMembers.push(resolution);
-          optionalMemberReferences.set(node.span.start, {
-            receiverType: resolution.receiverType,
-            memberType: resolution.memberType,
-            target: null
-          });
-        }
+      case "optionalMember":
+        resolveOptional(node);
         return node;
-      }
       case "geometryProperty":
-        if (!resolveGeometryProperty) {
+        if (!resolveGeometryProperty && !authoredResolution) {
           diagnostics.push(localIssue("module-geometry-property-reference", node.span, "module の scalar expression では geometry property を解決できません。"));
           geometryProperties.push({ geometryName: node.elementName, property: node.property, elementNameSpan: node.elementNameSpan, propertySpan: node.propertySpan, span: node.span, target: null, type: null, resolution: "invalid" });
           geometryPropertyReferences.set(node.span.start, null);
@@ -577,7 +680,7 @@ const resolveAndTypecheck = ({
           return node;
         }
         {
-          const resolution = resolveGeometryProperty({
+          const resolution = authoredResolution ?? resolveGeometryProperty!({
             elementName: node.elementName,
             property: node.property,
             elementNameSpan: node.elementNameSpan,
@@ -604,7 +707,10 @@ const resolveAndTypecheck = ({
             span: node.span,
             target: resolution.target,
             type: resolution.type,
-            resolution: resolution.resolution
+            resolution: resolution.resolution,
+            ...(resolution.authoredModuleMember ? { authoredModuleMember: true as const } : {}),
+            ...(resolution.authoredOrdinaryMember ? { authoredOrdinaryMember: true as const } : {}),
+            ...(resolution.authoredRecordGeometry ? { authoredRecordGeometry: true as const } : {})
           });
           if (resolution.target?.kind === "recordField" || resolution.target?.kind === "constructionInputScalarSlot") {
             const target: ModuleSourceTarget = resolution.target.kind === "constructionInputScalarSlot"
@@ -914,12 +1020,16 @@ const typecheckGeometryTarget = (
 export const parseAndCheckModuleScalarExpression = ({
   raw,
   span,
+  rolePostfix,
   expectedType,
   resolveReference,
   resolveCollectionIndex,
   resolveOptionalCollectionMatch,
   resolveBareReference,
   resolveGeometryProperty,
+  resolveAuthoredGeometryProperty,
+  resolveAuthoredScalarMember,
+  canResolveAuthoredCollectionIndex,
   resolveOptionalMember,
   resolveGeometryBuiltin,
   earlierCallArguments,
@@ -927,19 +1037,24 @@ export const parseAndCheckModuleScalarExpression = ({
 }: {
   raw: string;
   span: DslSpan;
+  rolePostfix?: true;
   expectedType: ScalarExpressionType | null;
   resolveReference: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution;
-  resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget }) => ModuleCollectionIndexReferenceResolution;
+  resolveCollectionIndex?: (reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }) => ModuleCollectionIndexReferenceResolution;
   resolveOptionalCollectionMatch?: (reference: { name: string; span: DslSpan }) => ModuleOptionalCollectionMatchResolution | null;
   resolveBareReference?: (reference: { name: string; span: DslSpan }) => ModuleScalarReferenceResolution | null;
   resolveGeometryProperty?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution;
+  resolveAuthoredGeometryProperty?: ResolveAuthoredModuleGeometryProperty;
+  resolveAuthoredScalarMember?: ResolveAuthoredScalarMember;
+  canResolveAuthoredCollectionIndex?: (member: AuthoredCollectionMember) => boolean;
   resolveOptionalMember?: (reference: ModuleOptionalMemberReferenceInput) => ModuleOptionalMemberReference;
   resolveGeometryBuiltin?: ModuleGeometryBuiltinReferenceResolver;
   earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>;
   diagnostics: ModuleScalarLocalDiagnostic[];
 }): ModuleScalarExpressionSemantic | null => {
   const sourceText = `${" ".repeat(span.start)}${raw}`;
-  const parsed = earlierCallArguments ? parseCallLocalArgumentExpression(sourceText, span) : parseScalarExpression(sourceText, span);
+  const parsed = earlierCallArguments ? parseCallLocalArgumentExpression(sourceText, span, rolePostfix)
+    : parseScalarExpression(sourceText, span, { rolePostfix });
   if (!parsed.ast) {
     diagnostics.push(...parsed.diagnostics.map((item) => localIssue(item.code === "local-argument-nested-call" ? item.code : `module-${item.code}`, item.span, item.message)));
     return null;
@@ -953,10 +1068,13 @@ export const parseAndCheckModuleScalarExpression = ({
     resolveOptionalCollectionMatch,
     resolveBareReference,
     resolveGeometryProperty,
+    resolveAuthoredGeometryProperty,
+    resolveAuthoredScalarMember,
+    canResolveAuthoredCollectionIndex,
     resolveOptionalMember,
     resolveGeometryBuiltin,
     earlierCallArguments
   });
   diagnostics.push(...checked.diagnostics);
-  return checked.semantic;
+  return rolePostfix && checked.semantic ? { ...checked.semantic, authoredReferenceRoles: true } : checked.semantic;
 };

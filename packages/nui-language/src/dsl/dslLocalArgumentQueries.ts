@@ -41,8 +41,8 @@ export const mayHaveDslLocalArgumentAt = (text: string, position: number) => {
   return before < 0 || !/[A-Za-z0-9_?.\])]/.test(text[before]!);
 };
 
-const localReferences = (source: string, span: DslSpan) => {
-  const { ast } = parseCallLocalArgumentExpression(source, span);
+const localReferences = (source: string, span: DslSpan, rolePostfix?: true) => {
+  const { ast } = parseCallLocalArgumentExpression(source, span, rolePostfix);
   return ast ? collectScalarExpressionReferences(ast, { includeCallLocalArguments: true })
     .filter(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument) : [];
 };
@@ -166,7 +166,9 @@ const enclosingArgument = (source: SourceSnapshot, position: number, compiled?: 
 };
 
 /** Incomplete prefixes are parsed only in a disposable in-memory operand slot. */
-export const queryDslLocalArgumentCompletion = (source: SourceSnapshot, position: number, compiled?: CompiledDslDocument) => {
+export const queryDslLocalArgumentCompletion = (
+  source: SourceSnapshot, position: number, compiled?: CompiledDslDocument, rolePostfix?: true
+) => {
   if (dotBeforeToken(source.normalizedSource, position) < 0) return null;
   const context = enclosingArgument(source, position, compiled);
   if (!context) return null;
@@ -178,7 +180,7 @@ export const queryDslLocalArgumentCompletion = (source: SourceSnapshot, position
   const end = caret + suffix.length;
   const placeholder = ".localArgumentCompletionHole";
   const replaced = text.slice(0, start) + placeholder + text.slice(end);
-  const refs = localReferences(replaced, { start: active.valueSpan.start, end: active.valueSpan.end + placeholder.length - (end - start) });
+  const refs = localReferences(replaced, { start: active.valueSpan.start, end: active.valueSpan.end + placeholder.length - (end - start) }, rolePostfix);
   if (!refs.some(ref => ref.span.start === start && ref.span.end === start + placeholder.length)) return null;
   const range = physical({ start, end });
   if (!range) return null;
@@ -198,7 +200,9 @@ export const queryDslLocalArgumentUse = (source: SourceSnapshot, position: numbe
   const { text, active, prior, physical, call } = context;
   // The label text (not its leading dot) owns the target. Project all proven
   // candidates before applying the shared inside/terminal/tie relation.
-  const candidates = localReferences(text, active.valueSpan).flatMap(ref => {
+  const rolePostfix = compiled.stagedRootScalarReferenceRoles ??
+    (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const candidates = localReferences(text, active.valueSpan, rolePostfix).flatMap(ref => {
     const keySpan = prior.find(arg => arg.key === ref.name)?.keySpan;
     const span = physical({ start: ref.span.start + 1, end: ref.span.end });
     const declarationRange = keySpan && physical(keySpan);

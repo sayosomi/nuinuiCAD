@@ -25,6 +25,7 @@ import {
   removeVscodeReferencePickCanvasDraft,
   referencePickCanvasResultMatchesSession,
   referencePickHoverForCanvasOption,
+  referencePickSelectedText,
   selectVscodeReferencePickCanvasDraft,
   selectVscodeReferencePickCanvasNumericProperty,
   startVscodeReferencePickCanvasSession,
@@ -47,9 +48,10 @@ const compile = (
   source: string,
   sourceRevision = HOST_REVISION,
   statementIdPrefix = "host-pick",
-  previous?: CompiledDslDocument
+  previous?: CompiledDslDocument,
+  authored?: true
 ): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   let nextId = 0;
   const reconciled = reconcileStatements({
     oldStatements: previous?.statements ?? [],
@@ -64,10 +66,14 @@ const compile = (
   });
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds
   });
 };
+
+const compileStaged = (source: string, revision = HOST_REVISION, prefix?: string) =>
+  compile(source, revision, prefix, undefined, true);
 
 const evaluate = (compiled: CompiledDslDocument): EvaluationResult => {
   if (!compiled.document || !compiled.statementMap) throw new Error("fixture did not compile");
@@ -76,8 +82,7 @@ const evaluate = (compiled: CompiledDslDocument): EvaluationResult => {
   }));
 };
 
-const setup = (source: string, fragment: string) => {
-  const compiled = compile(source);
+const setup = (source: string, fragment: string, compiled = compile(source)) => {
   if (!compiled.document || !compiled.statementMap) throw new Error("fixture did not compile");
   const start = source.indexOf(fragment);
   const labelSeparator = fragment.indexOf(": ");
@@ -128,12 +133,13 @@ const dualAuthorityFixture = (
   currentSource: string,
   canvasSource: string,
   normalizedSourceOffset: number,
-  reconcileFromCanvas = false
+  reconcileFromCanvas = false,
+  authored?: true
 ) => {
-  const canvasCompiled = compile(canvasSource, CANVAS_REVISION, "shared-pick");
+  const canvasCompiled = compile(canvasSource, CANVAS_REVISION, "shared-pick", undefined, authored);
   const currentCompiled = reconcileFromCanvas
-    ? compile(currentSource, HOST_REVISION, "inserted-pick", canvasCompiled)
-    : compile(currentSource, HOST_REVISION, "shared-pick");
+    ? compile(currentSource, HOST_REVISION, "inserted-pick", canvasCompiled, authored)
+    : compile(currentSource, HOST_REVISION, "shared-pick", undefined, authored);
   const target = queryDslReferencePickTarget({
     source: { normalizedSource: currentSource, sourceRevision: HOST_REVISION },
     position: normalizedSourceOffset,
@@ -355,14 +361,15 @@ instance First = lib::Maker()
 instance Second = lib::Maker()
 group Outer {
   group Inner {
-    line Qualified = segment(start: ::First::P, end: (20, 0))
-    line Short = segment(start: First::P, end: (30, 0))
-    line Distinct = segment(start: ::Second::P, end: (40, 0))
+    line Qualified = segment(start: ::First.P, end: (20, 0))
+    line Short = segment(start: First.P, end: (30, 0))
+    line Distinct = segment(start: ::Second.P, end: (40, 0))
   }
 }
 `;
     const libraryUri = "file:///library.nui";
     const graph = await buildMultiDocumentImportGraph({
+      stagedAuthoredEndpoint: true,
       root: {
         kind: "root-current",
         documentId: documentIdFromHost(DOCUMENT_URI),
@@ -390,12 +397,13 @@ export module Maker() {
       },
       declarationContributors: [moduleDeclarationContributor]
     });
-    const analysis = analyzeMultiDocumentModuleSemantics(graph);
+    const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
     const moduleRuntimeContext = createModuleRuntimeContext(graph, analysis);
     const rootNode = graph.nodes.get(graph.rootDocumentId);
     if (!rootNode) throw new Error("missing Module alias root source");
     const compiled = compileDslDocument(source, {
       preparsed: rootNode.artifact.parsed,
+      stagedRootScalarReferenceRoles: true,
       sourceRevision: HOST_REVISION,
       assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
       moduleRuntimeContext
@@ -419,7 +427,7 @@ export module Maker() {
       if (!target) throw new Error(`missing imported Module target for ${token}`);
       const targetProof = referencePickTargetProofFor(source, target);
       if (!targetProof) throw new Error(`missing imported Module proof for ${token}`);
-      const seeds = referencePickSeedReferences(targetProof);
+      const seeds = referencePickSeedReferences(targetProof, true);
       if (!seeds) throw new Error(`Source protocol rejected imported Module seed ${token}`);
       const request: VscodeReferencePickStartRequest & {
         targetProof: NonNullable<VscodeReferencePickStartRequest["targetProof"]>;
@@ -432,7 +440,7 @@ export module Maker() {
         targetProof,
         initialDraftReferences: seeds
       };
-      const candidates = referencePickCandidates({ compiled, evaluation, target });
+      const candidates = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true });
       const started = startVscodeReferencePickCanvasSession({
         request,
         authoritativeDocumentUri: DOCUMENT_URI,
@@ -445,19 +453,19 @@ export module Maker() {
       return { target, targetProof, seeds, candidates, started };
     };
 
-    const qualified = startAt("::First::P");
-    const short = startAt("First::P");
-    const distinct = startAt("::Second::P");
+    const qualified = startAt("::First.P");
+    const short = startAt("First.P");
+    const distinct = startAt("::Second.P");
     const moduleExportTargetFor = (target: typeof qualified.target, sourceText: string) =>
       compiled.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId
         .get(target.sourceAnchor.statementId)
         ?.find((site) => site.reference.source === sourceText)?.reference.target;
-    const qualifiedExport = moduleExportTargetFor(qualified.target, "::First::P");
-    const shortExport = moduleExportTargetFor(short.target, "First::P");
-    const distinctExport = moduleExportTargetFor(distinct.target, "::Second::P");
-    const qualifiedIdentity = referencePickSourceIdentityAtTarget(compiled, qualified.target, { base: "::First::P" });
-    const shortIdentity = referencePickSourceIdentityAtTarget(compiled, short.target, { base: "First::P" });
-    const distinctIdentity = referencePickSourceIdentityAtTarget(compiled, qualified.target, { base: "Second::P" });
+    const qualifiedExport = moduleExportTargetFor(qualified.target, "::First.P");
+    const shortExport = moduleExportTargetFor(short.target, "First.P");
+    const distinctExport = moduleExportTargetFor(distinct.target, "::Second.P");
+    const qualifiedIdentity = referencePickSourceIdentityAtTarget(compiled, qualified.target, qualified.seeds[0]!);
+    const shortIdentity = referencePickSourceIdentityAtTarget(compiled, short.target, short.seeds[0]!);
+    const distinctIdentity = referencePickSourceIdentityAtTarget(compiled, qualified.target, distinct.seeds[0]!);
 
     if (!qualifiedExport || qualifiedExport.kind !== "deferredModuleExport" ||
         !shortExport || shortExport.kind !== "deferredModuleExport" ||
@@ -478,25 +486,27 @@ export module Maker() {
         ? compiled.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId)
         : undefined;
     };
-    const firstOrigin = materializedCandidateFor(qualified, "First::P");
-    const secondOrigin = materializedCandidateFor(qualified, "Second::P");
+    const first = { base: "First::P", authoredMember: { receiver: "First", name: "P" } };
+    const second = { base: "Second::P", authoredMember: { receiver: "Second", name: "P" } };
+    const firstOrigin = materializedCandidateFor(qualified, first.base);
+    const secondOrigin = materializedCandidateFor(qualified, second.base);
     expect(firstOrigin?.instancePath).toContain(qualifiedExport.instanceStatementId);
     expect(secondOrigin?.instancePath).toContain(distinctExport.instanceStatementId);
     expect(firstOrigin?.instancePath).not.toEqual(secondOrigin?.instancePath);
 
-    expect(qualified.targetProof.oldText).toBe("::First::P");
-    expect(short.targetProof.oldText).toBe("First::P");
+    expect(qualified.targetProof.oldText).toBe("::First.P");
+    expect(short.targetProof.oldText).toBe("First.P");
     expect(qualifiedIdentity).not.toBeNull();
     expect(shortIdentity).toEqual(qualifiedIdentity);
     expect(distinctIdentity).not.toEqual(qualifiedIdentity);
-    expect(qualified.candidates.flatMap((candidate) => candidate.options.map((option) => option.reference.base)))
-      .toEqual(expect.arrayContaining(["First::P", "Second::P"]));
+    expect(qualified.candidates.flatMap((candidate) => candidate.options.map((option) => option.reference)))
+      .toEqual(expect.arrayContaining([first, second]));
     expect(qualified.started.result.status).toBe("started");
-    expect(qualified.started.session?.draft.draftReferences).toEqual([{ base: "First::P" }]);
+    expect(qualified.started.session?.draft.draftReferences).toEqual([first]);
     expect(short.started.result.status).toBe("started");
-    expect(short.started.session?.draft.draftReferences).toEqual([{ base: "First::P" }]);
+    expect(short.started.session?.draft.draftReferences).toEqual([first]);
     expect(distinct.started.result.status).toBe("started");
-    expect(distinct.started.session?.draft.draftReferences).toEqual([{ base: "Second::P" }]);
+    expect(distinct.started.session?.draft.draftReferences).toEqual([second]);
 
     if (!qualified.started.session || qualified.started.result.status !== "started") {
       throw new Error("imported Module alias did not start");
@@ -513,9 +523,9 @@ export module Maker() {
       allowedCandidateReferences: qualified.started.result.candidateReferences,
       allowedNumericCandidates: qualified.started.result.numericCandidates
     });
-    expect(confirmed.result.references).toEqual([{ base: "First::P" }]);
-    expect(edit).toMatchObject({ range: qualified.targetProof.range, replacement: "First::P" });
-    expect(source.slice(qualified.targetProof.range.from, qualified.targetProof.range.to)).toBe("::First::P");
+    expect(confirmed.result.references).toEqual([first]);
+    expect(edit).toMatchObject({ range: qualified.targetProof.range, replacement: "First.P" });
+    expect(source.slice(qualified.targetProof.range.from, qualified.targetProof.range.to)).toBe("::First.P");
   });
 
   it("keeps target-bound seeds distinct under lexical shadowing", () => {
@@ -823,13 +833,13 @@ line H = segment(start: ${reference}, end: (10, 20))
     const canvasSource = `nui 1
 line L = segment(start: (0, 0), end: (100, 0))
 move L(from: (0, 0), to: (10, 0))
-point P = from(source: L.end)
+point P = from(source: L#end)
 reverse L()`;
     for (const currentSource of [
       canvasSource.replace("to: (10, 0)", "to: (20, 0)"),
-      canvasSource.replace("point P = from(source: L.end)\nreverse L()", "reverse L()\npoint P = from(source: L.end)")
+      canvasSource.replace("point P = from(source: L#end)\nreverse L()", "reverse L()\npoint P = from(source: L#end)")
     ]) {
-      const fixture = dualAuthorityFixture(currentSource, canvasSource, currentSource.indexOf("L.end") + 1, true);
+      const fixture = dualAuthorityFixture(currentSource, canvasSource, currentSource.indexOf("L#end") + 1, true, true);
       expect(startWithCanvasSnapshot(fixture).result.status).toBe("stale");
     }
   });
@@ -837,10 +847,10 @@ reverse L()`;
   it("retains pinned value picking when only the target reference is being edited (#1567)", () => {
     const canvasSource = `nui 1
 line L = segment(start: (0, 0), end: (100, 0))
-point P = from(source: L.end)
+point P = from(source: L#end)
 reverse L()`;
-    const currentSource = canvasSource.replace("source: L.end", "source: ");
-    const fixture = dualAuthorityFixture(currentSource, canvasSource, currentSource.indexOf("source: ") + "source: ".length, true);
+    const currentSource = canvasSource.replace("source: L#end", "source: ");
+    const fixture = dualAuthorityFixture(currentSource, canvasSource, currentSource.indexOf("source: ") + "source: ".length, true, true);
     const started = startWithCanvasSnapshot(fixture);
     expect(started.result.status).toBe("started");
     expect(started.session?.candidates.flatMap(candidate => candidate.options))
@@ -856,11 +866,11 @@ reverse L()`;
     ].join("\n");
     const declarationCanvasSource = declarationSource.replace(
       "const X: number = ",
-      "const X: number = Base.length"
+      "const X: number = Base#length"
     );
     const declarationPosition = declarationSource.length;
     const declaration = startWithCanvasSnapshot(
-      dualAuthorityFixture(declarationSource, declarationCanvasSource, declarationPosition)
+      dualAuthorityFixture(declarationSource, declarationCanvasSource, declarationPosition, false, true)
     );
     expect(declaration.result.status).toBe("started");
     if (declaration.result.status !== "started") return;
@@ -874,10 +884,10 @@ reverse L()`;
       "line Base = segment(start: A, end: B)",
       "point P = coordinate(x: 0, y: )"
     ].join("\n");
-    const coordinateCanvasSource = coordinateSource.replace("y: )", "y: Base.length)");
+    const coordinateCanvasSource = coordinateSource.replace("y: )", "y: Base#length)");
     const coordinatePosition = coordinateSource.indexOf("y: )") + "y: ".length;
     const coordinate = startWithCanvasSnapshot(
-      dualAuthorityFixture(coordinateSource, coordinateCanvasSource, coordinatePosition)
+      dualAuthorityFixture(coordinateSource, coordinateCanvasSource, coordinatePosition, false, true)
     );
     expect(coordinate.result.status).toBe("started");
     if (coordinate.result.status !== "started") return;
@@ -891,9 +901,9 @@ reverse L()`;
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const host = setup(source, "Base.length");
+    const host = setup(source, "Base#length", compileStaged(source));
     const started = startSession({
       source,
       ...host,
@@ -948,16 +958,16 @@ reverse L()`;
     const currentPosition = currentSource.length;
     const missingTargetCanvasSource = currentSource.slice(0, currentSource.lastIndexOf("\n"));
     const unmappable = startWithCanvasSnapshot(
-      dualAuthorityFixture(currentSource, missingTargetCanvasSource, currentPosition)
+      dualAuthorityFixture(currentSource, missingTargetCanvasSource, currentPosition, false, true)
     );
     expect(unmappable.session).toBeNull();
     expect(unmappable.result.status).toBe("stale");
 
     const candidateSource = currentSource.replace(
       "const X: number = ",
-      "const X: number = Base.length"
+      "const X: number = Base#length"
     );
-    const staleFixture = dualAuthorityFixture(currentSource, candidateSource, currentPosition);
+    const staleFixture = dualAuthorityFixture(currentSource, candidateSource, currentPosition, false, true);
     const staleSnapshot = {
       ...staleFixture.canvasSnapshot,
       source: {
@@ -1525,9 +1535,9 @@ reverse L()`;
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 20, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const setupResult = setup(source, "Base.length");
+    const setupResult = setup(source, "Base#length", compileStaged(source));
     const started = startSession({ source, ...setupResult });
     if (!started.session) throw new Error("session did not start");
     const candidate = started.session.candidates.find((item) => item.options.some((option) =>
@@ -1583,9 +1593,9 @@ reverse L()`;
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
       "arc Arc = arc(center: A, radius: 10, start: 0, end: 90)",
-      "point P = offset(from: A, dx: Arc.radius, dy: 0)"
+      "point P = offset(from: A, dx: Arc#radius, dy: 0)"
     ].join("\n");
-    const setupResult = setup(source, "Arc.radius");
+    const setupResult = setup(source, "Arc#radius", compileStaged(source));
     const started = startSession({ source, ...setupResult });
     if (!started.session || started.result.status !== "started") throw new Error("session did not start");
     const base = started.result.numericCandidates?.find((candidate) => candidate.reference.base === "Base");
@@ -1632,9 +1642,9 @@ reverse L()`;
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
       "arc Arc = arc(center: A, radius: 10, start: 0, end: 90)",
-      "point P = offset(from: A, dx: Arc.radius, dy: 0)"
+      "point P = offset(from: A, dx: Arc#radius, dy: 0)"
     ].join("\n");
-    const setupResult = setup(source, "Arc.radius");
+    const setupResult = setup(source, "Arc#radius", compileStaged(source));
     const started = startSession({ source, ...setupResult });
     if (!started.session) throw new Error("session did not start");
     const base = started.session.candidates.find((candidate) => candidate.options.some((option) => option.reference.base === "Base"));
@@ -1668,8 +1678,8 @@ group Lines {
       upper: Cut40..,
     ],
   )
-  move E::upper(from: (0, 0), to: (0, 10))
-  path Downstream = from(source: E::upper)
+  move E.upper(from: (0, 0), to: (0, 10))
+  path Downstream = from(source: E.upper)
   const Branch: number = if (true) {
     1
   } else {
@@ -1685,7 +1695,7 @@ group Curves {
 group Labels {
   point LabelAnchor = coordinate(x: 10, y: -10)
 }`;
-  const currentCompiled = compile(sourceText, HOST_REVISION, "nested-extract");
+  const currentCompiled = compileStaged(sourceText, HOST_REVISION, "nested-extract");
   const source = { normalizedSource: sourceText, sourceRevision: HOST_REVISION };
   const normalizedSourceOffset = sourceText.indexOf("upper: Cut40..,") + "upper: Cut40..".length;
   const target = queryDslReferencePickTarget({
@@ -1773,8 +1783,8 @@ group Labels {
   const committed = sourceText.slice(0, edit.range.from) + edit.replacement + sourceText.slice(edit.range.to);
   expect(committed).toBe(sourceText.replace("upper: Cut40..,", "upper: Cut40..Cut100,"));
   expect(committed).toContain("lower: start..Cut40,");
-  expect(committed).toContain("move E::upper(from: (0, 0), to: (0, 10))");
-  expect(committed).toContain("path Downstream = from(source: E::upper)");
+  expect(committed).toContain("move E.upper(from: (0, 0), to: (0, 10))");
+  expect(committed).toContain("path Downstream = from(source: E.upper)");
 
   const undone = committed.slice(0, edit.range.from) + committed.slice(edit.range.from + edit.replacement.length);
   expect(undone).toBe(sourceText);
@@ -1798,12 +1808,12 @@ it.each(['no target', 'incomplete offset', 'extract source', 'extract left', 'mu
   expect(compiled.spans.sourceMap.source).toBe(text);
 });
 
-it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point.%s and preserves one operand (nested=%s)", (property, nested) => {
+it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point#%s and preserves one operand (nested=%s)", (property, nested) => {
   const points = 'point tip = coordinate(x: 10, y: 20)\npoint other = coordinate(x: 40, y: 50)';
   const source = nested
-    ? `nui 1\nrecord seamSize(box: number)\nconst S: seamSize = seamSize(box: 6.3)\ngroup ear {\n${points}\ngroup box {\nconst bottom_y: number = tip.${property} - S.box\n}\n}`
-    : `nui 1\n${points}\nconst bottom_y: number = tip.${property} - 6.3`;
-  const input = setup(source, `tip.${property}`);
+    ? `nui 1\nrecord seamSize(box: number)\nconst S: seamSize = seamSize(box: 6.3)\ngroup ear {\n${points}\ngroup box {\nconst bottom_y: number = tip#${property} - S.box\n}\n}`
+    : `nui 1\n${points}\nconst bottom_y: number = tip#${property} - 6.3`;
+  const input = setup(source, `tip#${property}`, compileStaged(source));
   expect(input.compiled.diagnostics.filter(d => d.severity === 'error')).toEqual([]);
   expect(input.evaluation.errors).toEqual([]);
   const started = startSession({ source, ...input, request: { ...input.request, initialNumericPropertyDraft: { reference: { base: 'tip' }, property } } });
@@ -1819,18 +1829,21 @@ it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point.
   expect(confirmed).toMatchObject({ status: 'confirmed', resultKind: 'numericProperty', reference: { base: 'other' }, property });
   if (confirmed.resultKind !== 'numericProperty' || started.result.status !== 'started') throw new Error('numeric result missing');
   const plan = planVscodeReferencePickSourceEdit({ source: { normalizedSource: source, sourceRevision: HOST_REVISION }, compiled: input.compiled, normalizedSourceOffset: input.request.normalizedSourceOffset, targetProof: input.request.targetProof, references: [], allowedCandidateReferences: started.result.candidateReferences, allowedNumericCandidates: started.result.numericCandidates, numericProperty: { reference: confirmed.reference, property: confirmed.property } })!;
-  expect(source.slice(0, plan.range.from) + plan.replacement + source.slice(plan.range.to)).toBe(source.replace(`tip.${property}`, `other.${property}`));
+  expect(source.slice(0, plan.range.from) + plan.replacement + source.slice(plan.range.to)).toBe(source.replace(`tip#${property}`, `other#${property}`));
 });
 
 it("#1760 confirms a bound endpoint with the normal Canvas Pick session and guarded Source edit", () => {
-  const source = pickExample;
-  const fixture = setup(source, "from: first.start");
+  const source = pickExample
+    .replace("first.start", "first#start")
+    .replace("first.length", "first#length")
+    .replace("Sample::BC", "Sample.BC");
+  const fixture = setup(source, "from: first#start", compileStaged(source));
   const started = startSession({ ...fixture, source });
   if (started.result.status !== "started" || !started.session) throw new Error("reference pick did not start");
   const trial = fixture.compiled.document!.elements.find(element => element.name === "Trial")!;
   const candidate = started.session.candidates.find(item => item.elementId === trial.id);
   const option = candidate?.options.find(item => item.kind === "point" && item.reference.base === "second" && item.reference.pointKey === "end");
-  if (!candidate || !option) throw new Error("missing second.end");
+  if (!candidate || !option) throw new Error("missing second#end");
   const selected = selectVscodeReferencePickCanvasDraft(started.session, referencePickHoverForCanvasOption(candidate, option));
   const result = confirmVscodeReferencePickCanvasSession(selected).result;
   if (result?.resultKind !== "geometry") throw new Error("missing confirmed endpoint");
@@ -1842,10 +1855,10 @@ it("#1760 confirms a bound endpoint with the normal Canvas Pick session and guar
     references: result.references,
     allowedCandidateReferences: started.result.candidateReferences
   });
-  expect(edit?.replacement).toBe("second.end");
-  expect(source.slice(edit!.range.from, edit!.range.to)).toBe("first.start");
+  expect(edit?.replacement).toBe("second#end");
+  expect(source.slice(edit!.range.from, edit!.range.to)).toBe("first#start");
   const revised = source.slice(0, edit!.range.from) + edit!.replacement + source.slice(edit!.range.to);
-  const compiled = compile(revised);
+  const compiled = compileStaged(revised);
   expect(compiled.diagnostics).toEqual([]);
   const evaluation = evaluate(compiled);
   expect(evaluation.errors).toEqual([]);
@@ -1875,13 +1888,13 @@ group Face {
     ? `line ${shadow ? "Ear" : "EarCopy"} = segment(start: A, end: B)`
     : `line ${shadow ? "Ear" : "EarCopy"} = segment(start: (0, 70), end: (30, 70))
   transformCopy Copied(startPoint: A, endPoint: B, parts: [Part: Base], mirrorX: true)
-  path Result = from(source: Copied::Part)`}
+  path Result = from(source: Copied.Part)`}
 }`;
     return { text, fragment };
   };
 
   const setupPoint = (text: string, fragment: string) => {
-    const compiled = compile(text);
+    const compiled = compileStaged(text);
     const normalizedSourceOffset = text.indexOf(fragment) + fragment.indexOf(": ") + 2;
     const source = { normalizedSource: text, sourceRevision: HOST_REVISION };
     const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset,
@@ -1918,7 +1931,7 @@ group Face {
     const abs = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, { absolute: true, segments: ["Ear", "Notch"] });
     expect(abs).toMatchObject({ kind: "resolved", declaration: { statementId: rootNotch!.statementId } });
     const manualText = text.slice(0, anchor) + "::Ear::Notch" + text.slice(anchor + 1);
-    const manual = compile(manualText, HOST_REVISION + 1, "host-pick", compiled);
+    const manual = compile(manualText, HOST_REVISION + 1, "host-pick", compiled, true);
     expect(manual.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const manualEvaluation = evaluate(manual);
     expect(manualEvaluation.errors).toEqual([]);
@@ -1960,11 +1973,67 @@ group Face {
       references: confirmed.references, allowedCandidateReferences: started.result.candidateReferences
     });
     expect(edit).toMatchObject({ range: { from: anchor, to: anchor + 1 }, replacement: "::Ear::Notch" });
-    const edited = compile(text.slice(0, edit!.range.from) + edit!.replacement + text.slice(edit!.range.to), HOST_REVISION + 1, "host-pick", compiled);
+    const edited = compile(text.slice(0, edit!.range.from) + edit!.replacement + text.slice(edit!.range.to), HOST_REVISION + 1, "host-pick", compiled, true);
     expect(edited.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     expect(evaluate(edited).computedGeometry.get(targetElementId)).toEqual(manualEvaluation.computedGeometry.get(targetElementId));
 
     const absoluteSeed = startSession({ ...setupPoint(manualText, fragment.replace(": A", ": ::Ear::Notch")), source: manualText });
     expect(absoluteSeed.session?.draft.draftReferences).toEqual([{ base: "::Ear::Notch" }]);
   });
+});
+
+it("#2320 preserves an authored transformation seed and writes the published public member", () => {
+  const source = [
+    "nui 1", "module Maker() {",
+    "  export line Edge = segment(start: (0, 5), end: (10, 5))",
+    "  line Private = segment(start: (0, 10), end: (10, 10))", "}",
+    "instance Use = Maker()", "line A = segment(start: (0, 0), end: (20, 0))",
+    "extend A#end(to: (25, 0))"
+  ].join("\n");
+  const compileAuthored = (normalizedSource: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource, sourceRevision: HOST_REVISION }, true);
+    return compileDslDocument(normalizedSource, {
+      preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `writable-pick:${index}`]))
+    });
+  };
+  const fixture = setup(source, "A#end", compileAuthored(source));
+  const started = startSession({ source, ...fixture });
+  expect(started.result.status).toBe("started");
+  if (started.result.status !== "started") throw new Error("expected a live Pick session");
+  expect(started.session?.draft.draftReferences).toContainEqual({ base: "A", pointKey: "end" });
+  const member = { base: "Use::Edge", authoredMember: { receiver: "Use", name: "Edge" }, pointKey: "end" };
+  expect(started.result.candidateReferences).toContainEqual(member);
+  expect(started.result.candidateReferences.some(reference => reference.base.includes("Private"))).toBe(false);
+  const plan = planVscodeReferencePickSourceEdit({
+    source: { normalizedSource: source, sourceRevision: HOST_REVISION }, compiled: fixture.compiled,
+    targetProof: fixture.request.targetProof, normalizedSourceOffset: fixture.request.normalizedSourceOffset,
+    allowedCandidateReferences: started.result.candidateReferences, references: [{ base: member.base, pointKey: "end" }]
+  });
+  expect(plan?.replacement).toBe("Use.Edge#end");
+  const patched = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);
+  const resolved = compileAuthored(patched);
+  expect(resolved.diagnostics).toEqual([]);
+  expect(resolved.runtimeTransformationRecipes?.[0]?.targets[0]?.ownerId)
+    .toBe(resolved.document?.elements.find(element => element.name === "Edge")?.id);
+  const reopened = startSession({ source: patched, ...setup(patched, "Use.Edge#end", resolved) });
+  expect(reopened.result.status).toBe("started");
+  expect(reopened.session?.draft.draftReferences).toEqual([member]);
+  expect(referencePickSelectedText(reopened.session!)).toBe("Use.Edge#end");
+
+  const browsing = startSession({ source: patched, ...setup(patched, "Use.Edge#end", resolved),
+    request: { ...fixture.request, mode: "browse" }
+  });
+  expect(browsing.result.status).toBe("started");
+  const selected = browsing.session?.candidates.flatMap(candidate => candidate.options)
+    .find(option => option.reference.base === "Use::Edge" && option.reference.pointKey === "end");
+  expect(selected?.reference).toEqual(member);
+
+  const numericSource = patched + "\npoint Numeric = coordinate(x: Use.Edge#length, y: 15)";
+  const numeric = setup(numericSource, "Use.Edge#length", compileAuthored(numericSource));
+  const seeded = startSession({ source: numericSource, ...numeric, request: {
+    ...numeric.request, initialNumericPropertyDraft: { reference: { base: "Use::Edge" }, property: "length" }
+  } });
+  expect(seeded.result.status).toBe("started");
+  expect(referencePickSelectedText(seeded.session!)).toBe("Use.Edge#length");
 });

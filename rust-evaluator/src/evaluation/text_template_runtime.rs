@@ -21,9 +21,10 @@ use serde_json::{json, Value};
 
 use super::numeric_expression::numeric_value;
 use super::scalars::{
-    evaluate_text_template_segments, NumericExpressionHoleEvaluator, ScalarDocumentBindingResolver,
-    ScalarEvaluation, ScalarEvaluationEnvironment, ScalarType, TextTemplateHoleOrigin,
-    ValidatedTextTemplate,
+    evaluate_text_template_segments, resolve_geometry_builtin_target, GeometryBuiltinRuntimeError,
+    GeometryBuiltinRuntimeTarget, NumericExpressionHoleEvaluator, ScalarDocumentBindingResolver,
+    ScalarEvaluation, ScalarEvaluationEnvironment, ScalarExpressionResolvedGeometryTarget,
+    ScalarType, TextTemplateHoleOrigin, TypedBuiltinArgument, ValidatedTextTemplate,
 };
 use super::text_evaluator::{normalize_text_expression, text_number};
 use super::types::{element_id, element_name, find_element_name, DependencyError, EvaluationState};
@@ -83,6 +84,35 @@ impl ScalarEvaluationEnvironment for TextTemplateRuntimeContext<'_> {
             .resolver
             .expect("scalar binding resolver must exist when typed text evaluation reaches a binding reference");
         resolver.resolve_binding(binding_id, self.state)
+    }
+
+    fn lookup_geometry_builtin_target(
+        &self,
+        target: &ScalarExpressionResolvedGeometryTarget,
+    ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+        if let Some(resolver) = self.resolver {
+            super::scalar_expression_runtime::resolve_for_group_geometry_builtin_target(
+                self.state,
+                resolver,
+                f64::INFINITY,
+                target,
+            )
+        } else {
+            resolve_geometry_builtin_target(self.state, f64::INFINITY, target)
+        }
+    }
+
+    fn lookup_geometry_collection_endpoint_target(
+        &self,
+        argument: &TypedBuiltinArgument,
+        index: f64,
+    ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+        let resolver = self
+            .resolver
+            .ok_or(GeometryBuiltinRuntimeError::CollectionIndexUnavailable)?;
+        super::scalar_expression_runtime::resolve_geometry_collection_endpoint_target(
+            self.state, resolver, argument, index, None,
+        )
     }
 
     fn lookup_geometry_property_at_stage(

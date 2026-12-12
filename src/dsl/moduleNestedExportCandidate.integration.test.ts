@@ -4,12 +4,14 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { evaluateElements } from "../geometry/evaluate";
 import { pickCandidates } from "../model/pickCandidates";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
+import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
 
 const compileSource = (source: string) => {
-  const parsed = parseDsl(source);
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `nested-export:${index}`] as const))
   });
 };
@@ -30,14 +32,14 @@ const source = [
   "module B() {",
   "  instance C1 = C()",
   "  line BUse = segment(start: (0, 0), end: (5, 0))",
-  "  transformCopy Copies_Forwarded(startPoint: C1::Out.start, endPoint: C1::Out.end, scale: 1, angleDeg: 0, mirrorX: false, visible: false, parts: [part: C1::Out])",
-  "  export path Forwarded = from(source: Copies_Forwarded::part)",
+  "  transformCopy Copies_Forwarded(startPoint: C1.Out#start, endPoint: C1.Out#end, scale: 1, angleDeg: 0, mirrorX: false, visible: false, parts: [part: C1.Out])",
+  "  export path Forwarded = from(source: Copies_Forwarded.part)",
   "}",
   "module A() {",
   "  instance B1 = B()",
   "  line AUse = segment(start: (0, 0), end: (5, 0))",
-  "  transformCopy Copies_ForwardedAgain(startPoint: B1::Forwarded.start, endPoint: B1::Forwarded.end, scale: 1, angleDeg: 0, mirrorX: false, visible: false, parts: [part: B1::Forwarded])",
-  "  export path ForwardedAgain = from(source: Copies_ForwardedAgain::part)",
+  "  transformCopy Copies_ForwardedAgain(startPoint: B1.Forwarded#start, endPoint: B1.Forwarded#end, scale: 1, angleDeg: 0, mirrorX: false, visible: false, parts: [part: B1.Forwarded])",
+  "  export path ForwardedAgain = from(source: Copies_ForwardedAgain.part)",
   "}",
   "instance Root = A()",
   "line RootUse = segment(start: (0, 0), end: (5, 0))"
@@ -80,7 +82,8 @@ describe("multi-level Module export candidate visibility", () => {
       moduleMaterialization: compiled.moduleMaterialization,
       moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
       sourceLexicalNamespace: compiled.sourceLexicalNamespace,
-      statementInfoByElementId: compiled.statementMap!.byElementId
+      statementInfoByElementId: compiled.statementMap!.byElementId,
+      stagedAuthoredMembers: true as const
     };
     const sourceReferencesFor = (targetElementId: string) => pickCandidates(elements, result, {
       activePointPickTarget: null,
@@ -91,22 +94,23 @@ describe("multi-level Module export candidate visibility", () => {
       referenceElements: elements,
       moduleSemanticContext: context
     }).flatMap((candidate) => candidate.options.flatMap((option) =>
-      option.kind === "line" && option.sourceReference ? [option.sourceReference.base] : []
+      option.kind === "line" && option.sourceReference
+        ? [referencePickAuthoredText(option.sourceReference, undefined, true)] : []
     ));
 
     const bReferences = sourceReferencesFor(bUse.id);
-    expect(bReferences).toContain("C1::Out");
-    expect(bReferences).not.toContain("B1::Forwarded");
+    expect(bReferences).toContain("C1.Out");
+    expect(bReferences).not.toContain("B1.Forwarded");
 
     const aReferences = sourceReferencesFor(aUse.id);
-    expect(aReferences).toContain("B1::Forwarded");
-    expect(aReferences).not.toContain("C1::Out");
-    expect(aReferences).not.toContain("B1::C1::Out");
+    expect(aReferences).toContain("B1.Forwarded");
+    expect(aReferences).not.toContain("C1.Out");
+    expect(aReferences).not.toContain("B1.C1.Out");
 
     const rootReferences = sourceReferencesFor(rootUse.id);
-    expect(rootReferences).toContain("Root::ForwardedAgain");
-    expect(rootReferences).not.toContain("B1::Forwarded");
-    expect(rootReferences).not.toContain("C1::Out");
+    expect(rootReferences).toContain("Root.ForwardedAgain");
+    expect(rootReferences).not.toContain("B1.Forwarded");
+    expect(rootReferences).not.toContain("C1.Out");
     expect(rootReferences).not.toContain("module-runtime:");
     expect(cOut.id).toMatch(/^module-runtime:/);
 

@@ -25,9 +25,12 @@ and the geometry and output declarations that are currently available. The
   Visible values evaluate and draw, hidden values evaluate and can be
   referenced but do not draw, and disabled values do not evaluate or become
   available to later references.
-- Ordinary references use bare names. Qualified module values use `::`, and
-  geometry properties use `.`. Choice values use `@option` while option names
-  in `choice(...)` declarations remain unprefixed.
+- Ordinary references use bare names. Use `::` to traverse lexical namespaces
+  (Groups and import aliases), `.` for public Module exports, named generated
+  parts, record fields, and collection members, and `#` for geometry
+  properties. For example, `Front::Sleeve.hem#length` reads the length of a
+  public Module edge. Choice values use `@option`; option names in
+  `choice(...)` declarations remain unprefixed.
 - Arguments are normally written as `name: value`, separated by commas. A
   trailing comma is accepted in multiline calls. The generated catalogs on
   the construction and builtin pages own exact signatures and parameter
@@ -80,12 +83,21 @@ come before it. Names follow the DSL identifier grammar, including non-ASCII
 names. Identifiers are always unquoted; quoted identifiers, including names
 with spaces, are not valid. Operator characters (`+ - * / % ^ < > = ! & | ?`)
 are not part of an authored name. Double-quoted string values and quoted import paths
-remain strings. Ordinary references use bare names: `Front` names a
-declaration, `Front::Hem` selects a module export, `Line[0]` selects an explicit
-generated occurrence, and `Line[0].length` reads a property from that
-occurrence. Choice literals use `@option`; `choice(left, right)` declarations
-keep their option names unprefixed. See [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md) for the
-rules that make a reference available.
+remain strings. Ordinary references use bare names, with role-specific
+selectors after a name:
+
+| Selector | Meaning | Example |
+| --- | --- | --- |
+| `::` | Traverse a lexical namespace such as a Group or an import alias | `Front::Sleeve` |
+| `.` | Select a public Module export, named generated part, record field or collection member | `Front::Sleeve.hem`, `Copy.side`, `paths.length` |
+| `#` | Read a geometry attribute or derived point | `Line[0]#length`, `Line#start#x` |
+| `?.` / `?#` | Perform an ordinary member or geometry read through an optional receiver | `R?.outline?#length` |
+
+`Line[0]` selects a zero-based generated occurrence. A color literal such as
+`#ff00ff` is recognized only in a color value position, not after a geometry
+receiver. Choice literals use `@option`; declarations such as
+`choice(left, right)` leave their option names unprefixed. See
+[Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md) for the rules that make a reference available.
 
 ## Statement spellings
 
@@ -432,7 +444,7 @@ const broadEdge: path = segment(start: originPoint, end: (10, 0))
 const polarPoint: point = polar(from: originPoint, angle: 90, distance: 20)
 const middlePoint: point = between(start: originPoint, end: (10, 0), ratio: 0.5)
 const polarLine: line = polar(start: polarPoint, angle: 30, length: 100)
-const fromEnd: point = onLine(from: polarLine.end, distance: 25)
+const fromEnd: point = onLine(from: polarLine#end, distance: 25)
 const polarPath: path = polarLine
 const roundedEdge: path = arc(center: originPoint, radius: 10, start: 0, end: 90)
 const throughEdge: path = through(point1: originPoint, point2: (10, 10), point3: (20, 0))
@@ -533,7 +545,7 @@ branch does not evaluate an invalid dependency.
 
 Geometry members in `line[]` and `path[]` capture their initializer's preceding
 recipe prefix, retaining their source interface and occurrence identity.
-Endpoint references such as `L.start` are derived points and belong in
+Endpoint references such as `L#start` are derived points and belong in
 `point[]`. Obsolete stage paths and other geometry properties are rejected.
 
 ```text
@@ -681,14 +693,15 @@ geometry, nominal-record, and one-dimensional collection values.
 
 ### Optional member access
 
-Use `?.` to read an existing member or property through an optional value:
+Use `?.` for an ordinary Record or collection member, and `?#` for a
+geometry property, when the receiver is optional:
 
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
 const present: path = polyline(points: [(0, 0), (10, 0)], closed: false)
 const outline: path? = present
-const outlineLength: number? = outline?.length
+const outlineLength: number? = outline?#length
 ```
 
 For an optional receiver `T?` and an ordinary member result `U`, the result is
@@ -696,10 +709,11 @@ For an optional receiver `T?` and an ordinary member result `U`, the result is
 member read; a present receiver reads the same member or property as ordinary
 access. If that result is already optional, propagation is flattened to the
 same single `U?` layer. Optional chaining does not unwrap a value for ordinary
-`.` access, and it does not create members that the underlying value does not
+`.` or `#` access, and it does not create members that the underlying value does not
 already expose. This includes existing nominal record fields, geometry
 properties, and collection properties such as `length`; for example,
-`piece.outline?.length` chains through an optional `outline` field.
+`piece.outline?#length` first reads the Record field with `.`, then reads
+the optional geometry's length with `?#`.
 
 The canonical lowercase numeric constant `pi` is available wherever a number
 operand is valid. It follows the ordinary number-literal path; `PI` is not an
@@ -712,9 +726,11 @@ input to `sqrt`, and a non-integral real result such as `(-1) ^ 0.5`.
 
 ## References and properties
 
-A bare `name` reads a declaration in the current scope. `instance::name`
-reads an exported module value, and `value.property` reads a property that
-the referenced value publishes. Collection values expose the read-only numeric
+A bare `name` reads a declaration in the current scope. `Group::name`
+traverses a lexical Group, and `lib::name` selects an imported declaration.
+`instance.name` reads a Module export, `Copy.Part` selects a named part,
+and `value.member` reads an ordinary Record or collection member.
+`geometry#property` reads a geometry attribute. Collection values expose the read-only numeric
 property `length`; it counts authored members, including duplicates, after
 whole-value aliases are resolved. Reads resolve to the selected immutable value
 or captured prefix. Hidden geometry remains readable; disabled, failed, or unavailable
@@ -729,7 +745,7 @@ zero-based occurrence suffix after the resolved source reference:
 `Mark[0]` or `Mark[i]`. The bracket expression is a typed numeric scalar;
 it must be finite, integral, non-negative, in range, and available at the
 reference position. A property follows the occurrence suffix, for example
-`Mark[1].length`. The brackets are not part of a qualified `::` path and are
+`Mark[1]#length`. The brackets are not part of a qualified `::` path and are
 never recovered from a generated runtime id. A source/template drawable has
 one ordered occurrence collection across its materialized loop instances;
 nested loops retain their occurrence paths. Bare `Mark` is valid only when
@@ -801,7 +817,7 @@ the declared interface remains `point`, `line`, or `path`:
 nui 1
 point A = coordinate(x: 0, y: 0)
 point B = offset(from: A, dx: 10, dy: 0)
-point C = offset(from: B.input.from, dx: 5, dy: 0)
+point C = offset(from: B#input#from, dx: 5, dy: 0)
 ```
 
 An explicitly supplied numeric argument can also be read as a `number`:
@@ -810,23 +826,23 @@ An explicitly supplied numeric argument can also be read as a `number`:
 ```nui
 nui 1
 line Center = segment(start: (0, 0), end: (100, 0))
-point Lower = onLine(from: Center.end, distance: 5)
-point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)
+point Lower = onLine(from: Center#end, distance: 5)
+point Upper = onLine(from: Center#end, distance: Lower#input#distance + 28)
 ```
 
 Here `Upper` uses a distance of 33. Editing the original `distance: 5` to
 `distance: 10` changes that to 38, without editing `Upper`. The same rule
 works for an authored formula: it is evaluated using the original author's
-scope and dependencies. `Lower.input.distance` is not `Lower.distance`, and
+scope and dependencies. `Lower#input#distance` is not `Lower#distance`, and
 does not depend on `Lower` being visible or enabled or on its final geometry.
 
 Write an index to identify a supported generated occurrence, for example
-`Mark[0].input.dx` when `Mark` explicitly supplies `dx`. The owner is resolved
+`Mark[0]#input#dx` when `Mark` explicitly supplies `dx`. The owner is resolved
 lexically before the argument name is checked. Inside a Module, ordinary
 drawable inputs can be used within that Module's scope; exporting the drawable
 does not expose its construction inputs to the caller.
 
-`B.input` is incomplete. An unknown argument, an argument of an unsupported
+`B#input` is incomplete. An unknown argument, an argument of an unsupported
 type, and an omitted numeric argument are distinct errors. Boolean, string,
 choice, collection, record, transformation, gate, and style inputs are not
 reflected, and omitted numeric defaults are never exposed. The usual
@@ -838,22 +854,21 @@ argument.
 ## Geometry and collection properties
 
 Only numeric computed properties and schema-declared choice properties are
-available as scalar reads. A line can expose measurements such as `.length`,
-while an arc's `.direction` is a choice whose exact type is documented by the
+available as scalar reads. A line can expose measurements such as `#length`,
+while an arc's `#direction` is a choice whose exact type is documented by the
 construction. Bezier intermediate points use 1-based current traversal
-indexes: each proven index exposes `.x`, `.y`, `.incomingHandleAngleDeg`,
-`.incomingHandleLength`, `.outgoingHandleAngleDeg`, and
-`.outgoingHandleLength`. These handle values come from the current evaluated
+indexes: each proven index exposes `#x`, `#y`, `#incomingHandleAngleDeg`,
+`#incomingHandleLength`, `#outgoingHandleAngleDeg`, and
+`#outgoingHandleLength`. These handle values come from the current evaluated
 cubic controls at the join, in Y-up degrees and millimetres; a zero-length
 handle uses the opposite finite direction when available, and both angles are
 unavailable when both handles are zero. String and boolean element properties
 are not general scalar geometry-property reads. A property must also be valid
 for the value's interface and available at the read position.
 
-Line and path values, including named `transformCopy` members
-results, expose endpoint coordinates as `.startPoint.x`, `.startPoint.y`,
-`.endPoint.x`, and `.endPoint.y` alongside `.length`, `.startAngleDeg`, and
-`.endAngleDeg`.
+Line and path values, including named `transformCopy` parts, expose
+endpoint coordinates as `#start#x`, `#start#y`, `#end#x`, and `#end#y`
+alongside `#length`, `#startAngleDeg`, and `#endAngleDeg`.
 
 For every implemented one-dimensional collection type (`number[]`, `string[]`,
 `boolean[]`, `choice(...)[]`, `point[]`, `line[]`, `path[]`, and nominal-record
@@ -911,7 +926,7 @@ boolean. Booleans render as lowercase `true` or `false` inside a template;
 that rendering rule is local to templates and is not a general implicit
 conversion. A choice must first be converted with `string(...)`.
 Typed boolean holes can compare available geometry properties directly, such
-as `${Arc.direction == @clockwise}`; the result renders as `true` or `false`.
+as `${Arc#direction == @clockwise}`; the result renders as `true` or `false`.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -919,7 +934,7 @@ nui 1
 point A = coordinate(x: 0, y: 0)
 point B = coordinate(x: 100, y: 0)
 line AB = segment(start: A, end: B)
-const length: number = AB.length
+const length: number = AB#length
 const twice: number = length * 2
 text note = label(text: "length=${length}", anchor: A, size: 3)
 ```
@@ -969,10 +984,10 @@ extract E in finished(
     upper: Cut..end,
   ],
 )
-move E::upper(from: (0, 0), to: (0, 20))
+move E.upper(from: (0, 0), to: (0, 20))
 ```
 
-Use `E::lower` and `E::upper` to reference the parts. `E` itself has no
+Use `E.lower` and `E.upper` to reference the parts. `E` itself has no
 drawable geometry, and the original `L` remains independently visible and
 exportable. Use Canvas layer toggles to hide drafting geometry while editing;
 choose explicit output layers in SVG/Print separately.
@@ -1905,8 +1920,8 @@ interpreted, and where its restrictions matter.
 
 <!-- dsl-ref:generated:end constructions -->
 
-Transformation headers use bare references for targets: `extend AB.end(...)`,
-`edge [AB.end, CD.start](...)`, `move [AB, CD](...)`,
+Transformation headers use bare references for targets: `extend AB#end(...)`,
+`edge [AB#end, CD#start](...)`, `move [AB, CD](...)`,
 `mirrorMove [AB, CD](...)`, and `reverse AB()`. Headers select drawable owners
 and occurrences. Arguments read the preceding recipe prefix. Public stages,
 transformation `as`, `.base`, `.final` and stage branches are rejected.
@@ -2037,7 +2052,7 @@ line BC = segment(start: B, end: C)
 point Offset = offset(from: A, dx: 10, dy: 5)
 point Polar = polar(from: A, angle: 90, distance: 20)
 point Mid = between(start: A, end: B, ratio: 0.5)
-point On = onLine(from: AB.start, ratio: 0.5)
+point On = onLine(from: AB#start, ratio: 0.5)
 point Cross = intersection(line1: AB, line2: BC)
 point Tangent = tangentOffset(line: AB, base: A, angle: 90, distance: 10)
 curve Bow = bezier(start: A, end: C, startAngle: 90, startLength: 20, endAngle: 180, endLength: 20)
@@ -2130,7 +2145,7 @@ the source geometry's supported split rules.
 transformCopy Copied(startPoint: A, endPoint: D, parts: [bottom: Bottom, side: Side])
 ```
 
-Every named part is an independent path. For example, use `Copied::bottom`
+Every named part is an independent path. For example, use `Copied.bottom`
 as the operand to a compatible path command. Omitting `endPoint` uses the
 evaluated `startPoint`. Translation is followed by optional vertical
 reflection, positive scaling and Y-up rotation about the destination.
@@ -2179,9 +2194,9 @@ lengths are independent millimetre values. Missing, duplicate, unknown or
 mistyped fields are errors. Old colon/semicolon records are rejected, with no
 compatibility parser or automatic migration. `knot` is exclusive to this array
 and adds no general record type or public ID field. Their public computed properties use 1-based current
-traversal indexes: `.intermediatePoints[n].x`, `.y`,
-`.incomingHandleAngleDeg`, `.incomingHandleLength`, `.outgoingHandleAngleDeg`,
-and `.outgoingHandleLength`. The handle values are derived from the current
+traversal indexes: `#intermediatePoints[n]#x`, `#y`,
+`#incomingHandleAngleDeg`, `#incomingHandleLength`, `#outgoingHandleAngleDeg`,
+and `#outgoingHandleLength`. The handle values are derived from the current
 join controls rather than authored metadata; a zero-length handle takes the
 opposite finite direction when possible, while both angles are unavailable
 when both handles are zero.
@@ -2202,11 +2217,11 @@ start angle, and end angle. Angles are degrees. `direction` may be
 
 **Notes:** `radius` must resolve to a value greater than zero. Zero or negative
 values produce a deterministic geometry evaluation error and no computed arc;
-runtime geometry properties such as `.radius`, `.length`, and endpoint or center
+runtime geometry properties such as `#radius`, `#length`, and endpoint or center
 coordinates are consequently unavailable. Equal start and end angles produce
 zero sweep. An explicitly authored full turn such as `0` to `360` produces a
 full positive or negative turn according to direction. The readable
-`.direction` property is the corresponding choice value; see
+`#direction` property is the corresponding choice value; see
 [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md).
 
 ### `through`
@@ -2290,7 +2305,7 @@ does not turn image data into geometry.
 ## Transformation recipes
 
 Transformations apply ordered operations to drawable owners. `enabled: false`
-skips only that operation. A value reference such as `L` or `L.start` reads
+skips only that operation. A value reference such as `L` or `L#start` reads
 the recipe prefix preceding its source use; arguments inside a recipe observe
 the pre-recipe state, including for coupled operations.
 
@@ -2300,11 +2315,11 @@ arguments retain the capture. `from(source: saved)` creates an independent
 drawable owner. Const values themselves are not drawn.
 
 Public `as` checkpoints, `.base`, `.final` and named branches are unavailable.
-`Shape.input.source` construction reflection and import `as` are unchanged.
+Use `Shape#input#source` for construction reflection. Import `as` is unchanged.
 
 ### `edge`
 
-**Description:** `edge [A.end, B.start] (...)` trims or joins two
+**Description:** `edge [A#end, B#start] (...)` trims or joins two
 line endpoints at the selected intersection. `index` selects an alternative
 intersection when one is available.
 
@@ -2313,7 +2328,7 @@ intersection must be geometrically valid.
 
 ### `extend`
 
-**Description:** `extend A.end (...)` extends or trims the selected
+**Description:** `extend A#end (...)` extends or trims the selected
 line endpoint toward a point. The point is used as the target on the line or
 its supported extension.
 
@@ -2374,7 +2389,7 @@ reached through a qualified namespace path such as `Front::Hem`, subject to
 the usual lexical and activity rules. `if` and `for` create unnamed
 lexical scopes; their children have no user-visible `::` path and follow the
 normal block-scope rules. Modules are closed scopes: callers can reach only
-declarations marked `export`, through an instance path such as `front::Hem`.
+declarations marked `export`, through an instance path such as `front.Hem`.
 
 ```text
 group Front {
@@ -2455,7 +2470,7 @@ materialized during the iteration may feed a `next` expression.
 Drawable declarations inside a `for` create ordered runtime occurrences under
 their source/template declaration. Use `Name[index]` to address one
 occurrence, where `index` is a finite, integral, non-negative numeric
-expression; `Name[index].property` reads a property from that occurrence.
+expression; `Name[index]#length` reads the length of a line-like occurrence.
 Nested statement-for expansions preserve the complete occurrence path. A bare
 `Name` is accepted only when exactly one occurrence is available and otherwise
 reports an unavailable/ambiguous occurrence rather than choosing zero.
@@ -2531,7 +2546,7 @@ own arguments. The trial instance is excluded from Output Preview, SVG, and PDF.
 
 Reference Pick uses the Source location where the reference will be written.
 Inside `Seam`, pick the displayed edge as `Edge`. Inside the example, pick
-the same exported edge as `Sample::Edge`. Inside a Module, a picked input
+the same exported edge as `Sample.Edge`. Inside a Module, a picked input
 can refer to the parameter that receives it. If more than one parameter
 receives the same geometry, choose the intended parameter.
 
@@ -2598,10 +2613,10 @@ errors.
 
 Module bodies can export geometry, collections, scalar values, and records.
 Exports are private to the instance until explicitly declared with `export`.
-An external reference uses `instance::export`; an exported record field can
-then be read with `.`, for example `front::measure.height`. When the instance
+An external reference uses `instance.export`; an exported record field can
+then be read with `.`, for example `front.measure.height`. When the instance
 is inside an ordinary group, include that namespace prefix, for example
-`Pieces::front::measure.height`; the record retains its original nominal type.
+`Pieces::front.measure.height`; the record retains its original nominal type.
 A module instance
 may carry direct `enabled` and `visible` options. `enabled: false` prevents
 the instance body from evaluating/materializing; `visible: false` evaluates the
@@ -3397,7 +3412,7 @@ The measurement builtins use the geometry interfaces described in
   infinite extension of a strict line, not the finite segment. A line whose
   length is at most `1e-9` mm is invalid.
 - `lineAngle(first, second)` requires two explicit geometry endpoints such as
-  `lineAngle(CurveA.end, CurveB.start)`. It returns the directionless
+  `lineAngle(CurveA#end, CurveB#start)`. It returns the directionless
   smaller angle between their endpoint tangents, in the inclusive range
   `0..90` degrees. Line and path geometry are supported. Reversing either
   tangent or swapping the arguments does not change the result. An endpoint

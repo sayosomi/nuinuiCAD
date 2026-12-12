@@ -60,7 +60,7 @@ describe("SAY-482 Module collection statement-for sources through persistent Rus
           " export const output: number = a",
           "}",
           "instance A = M(items: [2])",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 1 }
       },
@@ -76,8 +76,8 @@ describe("SAY-482 Module collection statement-for sources through persistent Rus
           "}",
           "instance A = M(items: [10, 11])",
           "instance B = M(items: [20, 21, 22])",
-          "const countA: number = A::output",
-          "const countB: number = B::output"
+          "const countA: number = A.output",
+          "const countB: number = B.output"
         ].join("\n"),
         expected: { countA: 2, countB: 3 }
       },
@@ -92,7 +92,7 @@ describe("SAY-482 Module collection statement-for sources through persistent Rus
           " export const output: number = count",
           "}",
           "instance A = M(items: [])",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 7 }
       },
@@ -108,7 +108,7 @@ describe("SAY-482 Module collection statement-for sources through persistent Rus
           " export const output: number = total",
           "}",
           "instance A = M(items: [2, 3])",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 5 }
       },
@@ -124,14 +124,14 @@ describe("SAY-482 Module collection statement-for sources through persistent Rus
           " export const output: number = total",
           "}",
           "instance A = M()",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 5 }
       }
     ];
 
     for (const testCase of cases) {
-      const fixture = fixtureFromSource(testCase.source);
+      const fixture = fixtureFromSource(testCase.source, true);
       expect(fixture.compiled!.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), testCase.name).toEqual([]);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture), testCase.name).toBe(true);

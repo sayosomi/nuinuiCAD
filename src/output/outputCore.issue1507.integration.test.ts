@@ -260,11 +260,13 @@ describe("#1507 frozen source revisions through persistent Rust to physical arti
     const initialArtifacts = new Map<string, unknown>();
     for (const [index, cp] of unit.checkpoints.entries()) {
       const printOracle = projectedOracles.get(cp)!;
-      const source = scopedStyleRegressionSource(cp.source);
+      // The archived point binder is the only receiver whose delimiter changed.
+      // Collection length, sealed sources, and all physical oracles stay intact.
+      const source = scopedStyleRegressionSource(cp.source).replace(/\bpt\.([xy])\b/g, "pt#$1");
       const record: Record<string, unknown> = { id: unit.id, index, sourceSha256: sha(source), archivedSourceSha256: cp.sha256, oracleSha256: cp.oracleSha256, results: [], compilations: [], runtimes: [] };
       observations.push(record);
-      current = current ? compileCanonicalText(current, source) : compileFreshCanonicalText(source);
-      const fresh = compileFreshCanonicalText(source);
+      current = current ? compileCanonicalText(current, source) : compileFreshCanonicalText(source, true);
+      const fresh = compileFreshCanonicalText(source, true);
       for (const [mode, c] of [["incremental", current], ["fresh", fresh]] as const) {
         (record.compilations as unknown[]).push({ mode, status: c.status, diagnostics: c.diagnostics, bindingIssueDiagnostics: c.bindingIssueDiagnostics });
         try {

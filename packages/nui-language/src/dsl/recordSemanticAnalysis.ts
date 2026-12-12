@@ -1,10 +1,10 @@
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 import type { DslDiagnostic, DslDiagnosticPresentation, DslRecordField, DslRecordTypeReference, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
-import { parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { SourceLexicalLookupWithExternal, SourceLexicalExternalNamespaceMember } from "./sourceLexicalNamespaceIndex";
 import { isBareDslIdentifierChar } from "./dslTokens";
-import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, type ScalarExpressionAst } from "../scalars/expressionAst";
 import type { ScalarExpressionType } from "../scalars/types";
 import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForModuleInterface } from "../geometry/numericGeometryProperties";
 import { dslValueTypeWithRecordIdentity, isDslRecordValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
@@ -102,6 +102,7 @@ export type RecordValueReferenceSemantic = {
   name: string;
   span: DslSpan;
   targetTypeIdentity: RecordTypeIdentity | null;
+  deferredAuthoredModuleExport?: true;
   valueType?: DslValueType;
   /** Alias proven non-optional inside its owning some arm. */
   optionalMatchBinder?: true;
@@ -200,10 +201,12 @@ export type RecordSemanticAnalysisInput = {
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, string>;
   resolveDeclaration: (statementIndex: number, name: string) => SourceLexicalLookupWithExternal;
+  resolveAuthoredInstanceStatementIndex?: (statementIndex: number, receiver: string) => number | null;
   identityForDefinition?: (statementId: string) => string;
   externalDefinitions?: ReadonlyMap<string, RecordDefinitionSemantic>;
   resolveExternalDefinition?: (member: SourceLexicalExternalNamespaceMember) => RecordDefinitionSemantic | null;
   deferImportedTypes?: boolean;
+  stagedAuthoredEndpoint?: true;
 };
 
 const projectSpan = (statement: DslStatement, span: DslSpan): DslPhysicalSpan | null => {
@@ -569,14 +572,36 @@ const analyzeRecordValueLeaf = ({
   diagnostics: DslDiagnostic[];
 }): RecordValueLeafAnalysis => {
   const paddedInitializer = `${" ".repeat(initializerSpan.start)}${initializer}`;
-  const parsedScalar = parseScalarExpression(paddedInitializer, initializerSpan);
-  if (parsedScalar.ast?.kind === "collectionIndex") {
-    return { constructor: null, reference: null, collectionIndex: parsedScalar.ast };
+  const parsedScalar = parseScalarExpression(paddedInitializer, initializerSpan, { rolePostfix: input.stagedAuthoredEndpoint });
+  const publicIndex = parsedScalar.ast?.kind === "referenceAccess" ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) : null;
+  const publicReceiver = publicIndex?.authoredMember?.receiver;
+  const instanceIndex = publicReceiver
+    ? input.resolveAuthoredInstanceStatementIndex?.(statementIndex, publicReceiver.name) ?? null
+    : null;
+  // A Record field can have the same spelling as a public Module collection.
+  // Only a lexical instance in this owner can defer its indexed export proof.
+  const indexed = instanceIndex !== null && moduleOwnerIndexOf(statements, instanceIndex) === moduleOwnerIndexOf(statements, statementIndex)
+    ? publicIndex
+    : parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
+      : parsedScalar.ast?.kind === "referenceAccess" ? projectAuthoredCollectionIndex(parsedScalar.ast) : null;
+  if (indexed) {
+    return { constructor: null, reference: null, collectionIndex: indexed };
   }
 
+  if (input.stagedAuthoredEndpoint) {
+    const authored = parseDslAuthoredGeometryOperandReference(initializer);
+    const member = authored?.postfix?.[0];
+    if (authored && !authored.path.absolute && authored.postfix?.length === 1 && member?.kind === "member" && !member.optional) {
+      // The lexical pass does not own Module public materialization or the
+      // export type. Retain the exact authored spelling for that owner.
+      return { constructor: null, collectionIndex: null, reference: {
+        name: initializer.trim(), span: referenceSpan(initializer, initializerSpan), targetTypeIdentity: null, deferredAuthoredModuleExport: true
+      } };
+    }
+  }
   if (parsedScalar.ast?.kind === "reference") {
-    const parsedReference = parseDslSourceReference(initializer);
     const span = referenceSpan(initializer, initializerSpan);
+    const parsedReference = parseDslSourceReference(initializer);
     if (
       parsedReference.kind !== "valid" ||
       parsedReference.reference.path.absolute ||
@@ -864,7 +889,9 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
     let valueExpression: RecordValueExpressionSemantic | null = null;
     if (initializerSpan) {
       const paddedInitializer = `${" ".repeat(initializerSpan.start)}${statement.initializer}`;
-      const parsed = parseScalarExpression(paddedInitializer, initializerSpan, { allowOpaqueNamedCalls: true });
+      const parsed = parseScalarExpression(paddedInitializer, initializerSpan, {
+        allowOpaqueNamedCalls: true, rolePostfix: input.stagedAuthoredEndpoint
+      });
       const dynamicCandidate = /^(?:if\s*\(|match\b|none\s*$)/.test(statement.initializer.trim()) || parsed.ast?.kind === "binary" && parsed.ast.operator === "??";
       if (dynamicCandidate) {
         for (const parseDiagnostic of parsed.diagnostics) {
@@ -873,7 +900,7 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
         const parseExpression = (node: ScalarExpressionAst, recordBinders: ReadonlyMap<string, RecordValueReferenceSemantic> = new Map()): RecordValueExpressionSemantic | null => {
           const raw = paddedInitializer.slice(node.span.start, node.span.end);
           if (node.kind === "valueIf") {
-            const condition = parseScalarExpression(paddedInitializer, node.condition.span);
+            const condition = parseScalarExpression(paddedInitializer, node.condition.span, { rolePostfix: input.stagedAuthoredEndpoint });
             for (const error of condition.diagnostics) diagnostics.push(diagnostic(statement, error.span, error.code, error.message));
             if (!condition.ast) return null;
             return {
@@ -886,31 +913,37 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             };
           }
           if (node.kind === "valueMatch") {
-            const scrutinee = parseScalarExpression(paddedInitializer, node.scrutinee.span);
+            const scrutinee = parseScalarExpression(paddedInitializer, node.scrutinee.span, { rolePostfix: input.stagedAuthoredEndpoint });
             for (const error of scrutinee.diagnostics) diagnostics.push(diagnostic(statement, error.span, error.code, error.message));
             if (!scrutinee.ast) return null;
             const noneArm = node.arms.find(arm => !arm.choiceMarker && arm.label === "none" && !arm.binder);
             const someArm = node.arms.find(arm => !arm.choiceMarker && arm.label === "some" && arm.binder);
             // A record binder aliases the resolved whole scrutinee only in
             // its selected some arm. It never becomes a scalar binding.
-            const scrutineeLeaf = (noneArm || someArm) && node.scrutinee.kind === "reference" ? analyzeRecordValueLeaf({
+            const authoredMember = node.scrutinee.kind === "referenceAccess" && node.scrutinee.receiver.kind === "reference" &&
+              !node.scrutinee.receiver.localArgumentDotSpan && node.scrutinee.postfix.length === 1 &&
+              node.scrutinee.postfix[0]?.kind === "member" && !node.scrutinee.postfix[0].optional;
+            const scrutineeLeaf = (noneArm || someArm) && (node.scrutinee.kind === "reference" || authoredMember) ? analyzeRecordValueLeaf({
               statements, stableStatementIdByIndex, input, definitionsByStatementIndex, valuesByStatementIndex,
               moduleParameterTypeByDefinitionAndIndex, statement, statementIndex,
               initializer: paddedInitializer.slice(node.scrutinee.span.start, node.scrutinee.span.end),
               initializerSpan: node.scrutinee.span, expectedTypeReference: { ...typeReference, typeIdentity: null }, diagnostics: []
             }) : null;
-            const indexedScrutinee = (noneArm || someArm) && node.scrutinee.kind === "collectionIndex"
-              ? { name: paddedInitializer.slice(node.scrutinee.span.start, node.scrutinee.span.end), span: node.scrutinee.span, targetTypeIdentity: null }
+            const indexExpression = scrutinee.ast.kind === "collectionIndex" ? scrutinee.ast
+              : scrutinee.ast.kind === "referenceAccess" ? projectAuthoredCollectionIndex(scrutinee.ast) : null;
+            const indexedScrutinee = (noneArm || someArm) && indexExpression
+              ? { name: paddedInitializer.slice(indexExpression.span.start, indexExpression.span.end), span: indexExpression.span, targetTypeIdentity: null }
               : null;
             const optionalRecord = indexedScrutinee ? { reference: indexedScrutinee, valueType: undefined } : scrutineeLeaf?.reference && (isDslOptionalValueType(scrutineeLeaf.reference.valueType) ||
               // Qualified exports are resolved by the Module semantic owner.
               // Retain the arm binder until that owner checks its exact type.
-              !scrutineeLeaf.reference.targetTypeIdentity && scrutineeLeaf.reference.name.includes("::"))
+              !scrutineeLeaf.reference.targetTypeIdentity &&
+                (scrutineeLeaf.reference.deferredAuthoredModuleExport || scrutineeLeaf.reference.name.includes("::")))
               ? { reference: scrutineeLeaf.reference, valueType: scrutineeLeaf.reference.valueType } : null;
             return {
               kind: "match",
               span: node.span,
-              scrutinee: scrutinee.ast,
+              scrutinee: indexExpression ?? scrutinee.ast,
               ...(optionalRecord ? { optionalRecordMatch: true as const } : {}),
               arms: node.arms.map((arm) => ({
                 label: arm.label,

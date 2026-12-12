@@ -1,4 +1,4 @@
-import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredConstructionInput, type ScalarExpressionAst } from "../scalars/expressionAst";
 import type { AdditionalRecordScalarPropertyResolution, RecordScalarPropertyIssue } from "../scalars/recordScalarLowering";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionResolvedGeometryProperty } from "../scalars/typedExpressionAst";
@@ -21,7 +21,8 @@ export const isRootNumericConstructionInputBinding = (id: string): boolean => id
 /** The lexical/frame owner proof shared by document lowering and completion. */
 export const createOrdinaryConstructionInputOwnerResolver = (
   statements: readonly DslStatement[],
-  namespace: SourceLexicalNamespaceIndex
+  namespace: SourceLexicalNamespaceIndex,
+  authoredRolePath?: true
 ) => {
   const { scopeIndex } = namespace;
   const rootScopeId = scopeIndex.rootScopeId;
@@ -68,7 +69,7 @@ export const createOrdinaryConstructionInputOwnerResolver = (
     const use = inputScopeFor(index);
     if (!use || (indexed && use.frameId !== null)) return null;
     const path = parseDslReferenceToken(elementName);
-    const lookup = resolveSourceLexicalPath(namespace, index, path);
+    const lookup = resolveSourceLexicalPath(namespace, index, path, { authoredRolePath });
     const candidates = indexed && lookup.kind === "undefined" && path.segments.length === 1
       ? indexedForGroupTemplateDeclarationsAt(namespace, statements, index, path.segments[0]!, null).declarations
       : [];
@@ -84,14 +85,15 @@ export const createOrdinaryConstructionInputOwnerResolver = (
  * The declaration owns the initializer and lexical scope; the consuming
  * expression references the slot through the existing binding graph. */
 export const rootNumericConstructionInputs = ({
-  statements, namespace, elementForStatement, include
+  statements, namespace, elementForStatement, include, stagedRootScalarReferenceRoles
 }: {
   statements: readonly DslStatement[];
   namespace: SourceLexicalNamespaceIndex;
   elementForStatement: (index: number) => CadElement | undefined;
   include: (statement: DslStatement, index: number) => boolean;
+  stagedRootScalarReferenceRoles?: true;
 }) => {
-  const resolveOwner = createOrdinaryConstructionInputOwnerResolver(statements, namespace);
+  const resolveOwner = createOrdinaryConstructionInputOwnerResolver(statements, namespace, stagedRootScalarReferenceRoles);
   let requiresControlExecution = false;
   const bindingSeeds = new Map<string, BindingSeed>();
   const elementByStatement = new Map<number, CadElement | undefined>();
@@ -124,9 +126,10 @@ export const rootNumericConstructionInputs = ({
   const idFor = (owner: NonNullable<ReturnType<typeof resolve>>, parameterKey: string) =>
     numericConstructionInputBindingIdFor(owner.slotOwnerId, parameterKey);
 
+  const inputMarker = stagedRootScalarReferenceRoles ? "#input#" : ".input.";
   const recognize = (expression: string, index: number, start: number | undefined) => {
-    if (!expression.includes(".input.")) return;
-    const { ast } = parseScalarExpression(expression, { start: 0, end: expression.length });
+    if (!expression.includes(inputMarker)) return;
+    const { ast } = parseScalarExpression(expression, { start: 0, end: expression.length }, { rolePostfix: stagedRootScalarReferenceRoles });
     const add = (node: PropertySite["node"]) => {
       const owner = resolve(node.elementName, node.property, node.occurrenceIndex !== undefined, index);
       if (owner?.metadata.kind !== "number" || !owner.metadata.authored?.source) return;
@@ -148,10 +151,22 @@ export const rootNumericConstructionInputs = ({
         declaredType: { kind: "number" }, declarationVersionId: id,
         resolutionMode: "preResolvedOnly", catalogOrder: "source"
       });
-      initializers.set(id, { bindingId: id, raw: owner.metadata.authored.source, span: owner.metadata.authored.sourceSpan });
+      initializers.set(id, {
+        bindingId: id, raw: owner.metadata.authored.source, span: owner.metadata.authored.sourceSpan,
+        sourceAuthoredExpression: stagedRootScalarReferenceRoles ? "numericConstructionInput" : undefined
+      });
     };
     const visit = (node: ScalarExpressionAst): void => {
       switch (node.kind) {
+        case "referenceAccess": {
+          const projected = projectAuthoredConstructionInput(node);
+          if (projected) add(projected);
+          // The outer access may be a collection read or another role.
+          // Its index expressions still own independent input reads.
+          visit(node.receiver);
+          for (const postfix of node.postfix) if (postfix.kind === "index") visit(postfix.index);
+          break;
+        }
         case "geometryProperty": add(node); if (node.occurrenceIndex) visit(node.occurrenceIndex); break;
         case "collectionIndex": visit(node.index); break;
         case "recordFieldCollectionIndex": visit(node.receiver); visit(node.index); break;
@@ -173,7 +188,7 @@ export const rootNumericConstructionInputs = ({
     if (!include(statement, index)) return;
     if (statement.kind === "element") {
       for (const attr of statement.attrs) {
-        if (attr.value.includes(".input.") && constructionInputMetadata(statement, attr.key, schemaElementFor(index)).kind === "number") {
+        if (attr.value.includes(inputMarker) && constructionInputMetadata(statement, attr.key, schemaElementFor(index)).kind === "number") {
           recognize(attr.value, index, attr.valueStart);
         }
       }
@@ -226,7 +241,8 @@ export const rootNumericConstructionInputs = ({
     if (metadata.kind === "geometry" || (metadata.kind === "number" && metadata.authored !== undefined)) return null;
     const code = metadata.kind === "number" ? "construction-input-omitted" : metadata.kind === "unknown"
       ? "construction-input-unknown" : "construction-input-unsupported";
-    const target = `${node.elementName}.input.${argument}`;
+    const target = stagedRootScalarReferenceRoles
+      ? `${node.elementName}#input#${argument}` : `${node.elementName}.input.${argument}`;
     const message = code === "construction-input-omitted" ? `構築引数「${target}」は明示的に指定されていません。`
       : code === "construction-input-unknown" ? `構築引数「${target}」は存在しません。`
       : `構築引数「${target}」は数値の構築入力として参照できません。`;

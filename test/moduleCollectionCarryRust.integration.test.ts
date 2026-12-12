@@ -51,7 +51,7 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
           "  export const output: number = a[0]",
           "}",
           "instance A = M()",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 1 }
       },
@@ -66,7 +66,7 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
           "  export const output: number = a[0]",
           "}",
           "instance A = M(items: [1])",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 1 }
       },
@@ -82,7 +82,7 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
           "  export const output: number = a[0]",
           "}",
           "instance A = M(items: [1])",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 1 }
       },
@@ -98,7 +98,7 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
           "  export const output: number = a[1]",
           "}",
           "instance A = M(items: initial)",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 6 }
       },
@@ -116,10 +116,10 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
           "}",
           "instance A = M(items: [10, 11])",
           "instance B = M(items: longer)",
-          "const firstA: number = A::first",
-          "const countA: number = A::itemCount",
-          "const firstB: number = B::first",
-          "const countB: number = B::itemCount"
+          "const firstA: number = A.first",
+          "const countA: number = A.itemCount",
+          "const firstB: number = B.first",
+          "const countB: number = B.itemCount"
         ].join("\n"),
         expected: { firstA: 10, countA: 2, firstB: 20, countB: 3 }
       },
@@ -135,7 +135,7 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
           "  export const output: number = a[0]",
           "}",
           "instance A = M()",
-          "const result: number = A::output"
+          "const result: number = A.output"
         ].join("\n"),
         expected: { result: 2 }
       },
@@ -154,15 +154,15 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
           "  export const itemCount: number = leftItems.length",
           "}",
           "instance RenamedInstance = CollectionBox()",
-          "const result: number = RenamedInstance::selected",
-          "const count: number = RenamedInstance::itemCount"
+          "const result: number = RenamedInstance.selected",
+          "const count: number = RenamedInstance.itemCount"
         ].join("\n"),
         expected: { result: 22, count: 3 }
       }
     ];
 
     for (const testCase of cases) {
-      const fixture = fixtureFromSource(testCase.source);
+      const fixture = fixtureFromSource(testCase.source, true);
       expect(fixture.compiled!.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), testCase.name).toEqual([]);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture), testCase.name).toBe(true);
@@ -201,10 +201,10 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
       "}"
     ];
     const values = [
-      "const presentFirst: number = Present::first",
-      "const presentLength: number = Present::length",
-      "const absentFirst: number = Absent::first",
-      "const absentLength: number = Absent::length"
+      "const presentFirst: number = Present.first",
+      "const presentLength: number = Present.length",
+      "const absentFirst: number = Absent.first",
+      "const absentLength: number = Absent.length"
     ];
     const document = (instances: string[], outputs: string[]) => [
       "nui 1",
@@ -242,8 +242,8 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
         source: document(
           ["instance Absent = Select(p: none, items: [9, 8])"],
           [
-            "const absentFirst: number = Absent::first",
-            "const absentLength: number = Absent::length"
+            "const absentFirst: number = Absent.first",
+            "const absentLength: number = Absent.length"
           ]
         )
           .replace(
@@ -256,7 +256,7 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
     ];
 
     for (const testCase of cases) {
-      const fixture = fixtureFromSource(testCase.source);
+      const fixture = fixtureFromSource(testCase.source, true);
       expect(fixture.compiled!.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), testCase.name).toEqual([]);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture), testCase.name).toBe(true);
@@ -290,9 +290,9 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
       "}",
       "instance A = Scan(items: [7, none])",
       "instance B = Scan(items: [none, 7])",
-      "point Absent = coordinate(x: A::result, y: 0)",
-      "point Present = coordinate(x: B::result, y: 10)"
-    ].join("\n"));
+      "point Absent = coordinate(x: A.result, y: 0)",
+      "point Present = coordinate(x: B.result, y: 10)"
+    ].join("\n"), true);
     expect(fixture.compiled?.doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
@@ -308,6 +308,32 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
       const points = [...result.computedGeometry.values()];
       expect(points.find(geometry => geometry.name === "Absent")).toMatchObject({ kind: "point", x: -11, y: 0 });
       expect(points.find(geometry => geometry.name === "Present")).toMatchObject({ kind: "point", x: 7, y: 10 });
+    }
+  }, 60_000);
+
+  it("reads authored immutable and drawable Module exports through their canonical carriers", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Provider() {",
+      "  export const Published: point = coordinate(x: 11, y: 23)",
+      "  export line Edge = segment(start: (0, 0), end: (9, 12))",
+      "}",
+      "instance Source = Provider()",
+      "point Qualified = coordinate(x: Source.Published#x, y: Source.Published#y)",
+      "point Length = coordinate(x: Source.Edge#length, y: 0)"
+    ].join("\n"), true);
+    expect(fixture.compiled?.doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const points = [...result.computedGeometry.values()].filter(geometry => geometry.kind === "point");
+      expect(points.find(geometry => geometry.name === "Qualified")).toMatchObject({ kind: "point", x: 11, y: 23 });
+      expect(points.find(geometry => geometry.name === "Length")).toMatchObject({ kind: "point", x: 15, y: 0 });
     }
   }, 60_000);
 });

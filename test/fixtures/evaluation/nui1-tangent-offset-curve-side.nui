@@ -42,7 +42,7 @@ curve TrimCurve = bezier(
   endAngle: 270,
   endLength: 10,
 )
-extend TrimCurve.end (to: TrimBase)
+extend TrimCurve#end (to: TrimBase)
 point TrimOffset = tangentOffset(line: TrimCurve, base: TrimBase, curveSide: @convex, distance: 1)
 
 point ExtendA = coordinate(x: 0, y: 0)
@@ -56,5 +56,5 @@ curve ExtendCurve = bezier(
   endAngle: 270,
   endLength: 10,
 )
-extend ExtendCurve.start (to: ExtendBase)
+extend ExtendCurve#start (to: ExtendBase)
 point ExtendOffset = tangentOffset(line: ExtendCurve, base: ExtendBase, curveSide: @convex, distance: 1)

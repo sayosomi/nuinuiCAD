@@ -18,10 +18,11 @@ import { resolveReferencesAtSites, type SiteReferenceRequest } from "./bindingRe
 import { parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
 import { propertyBindingOccurrenceKey } from "./propertyBindingCompiler";
-import { collectReferences, unresolvedReferenceMessage } from "./typedDeclarationAnalysis";
+import { unresolvedReferenceMessage } from "./typedDeclarationAnalysis";
 import type { TypedScalarExpression, ScalarExpressionResolvedGeometryProperty } from "./typedExpressionAst";
 import type { ScalarExpressionAst } from "./expressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
+import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
 import { createElementNameContext } from "../model/elementNames";
 import { prepareRecordScalarExpressionFromCatalog } from "./recordScalarLowering";
@@ -37,6 +38,8 @@ export type CompileConditionalGroupConditionsInput = {
   bindingAnalysis: BindingAnalysis;
   spans: DiagnosticSpanContext;
   includeStatement?: DslStatementInclusion;
+  authoredGeometryForStatement?: (statementIndex: number) =>
+    Pick<NonNullable<Parameters<typeof resolveGeometryPropertyMetadata>[3]>, "resolveAuthoredGeometryReceiver">;
   additionalGeometryPropertyResolver?: (input: {
     statementIndex: number;
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
@@ -82,6 +85,7 @@ export const compileConditionalGroupConditions = ({
   bindingAnalysis,
   spans,
   includeStatement,
+  authoredGeometryForStatement,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection
 }: CompileConditionalGroupConditionsInput): ConditionalGroupConditionCompilation => {
@@ -102,11 +106,12 @@ export const compileConditionalGroupConditions = ({
     if (!attr) return;
 
     const span: DslSpan = { start: attr.valueStart, end: attr.valueEnd };
-    const parsed = parseScalarExpression(" ".repeat(attr.valueStart) + attr.value, span);
+    const authored = Boolean(authoredGeometryForStatement);
+    const parsed = parseScalarExpression(" ".repeat(attr.valueStart) + attr.value, span, { rolePostfix: authored });
     if (!parsed.ast) return; // Not scalar-expression syntax: numeric evaluation owns it.
     const ast = parsed.ast;
 
-    const references = collectReferences(ast);
+    const references = collectScalarExpressionReferences(ast, { authoredReceiversAreBoundSeparately: authored });
     const occurrenceKey = propertyBindingOccurrenceKey(statementIndex, "condition");
     const scopeId = bindingAnalysis.catalog.scopeIndex.scopeOfStatement.get(statementIndex)
       ?? bindingAnalysis.catalog.scopeIndex.rootScopeId;
@@ -149,6 +154,7 @@ export const compileConditionalGroupConditions = ({
       ast,
       statementIndex,
       catalog: bindingAnalysis.catalog,
+      resolveAuthoredRecordMembers: authored,
       referenceResolutions: references.map((_, index) => resolutionAt(index)!)
     });
     if (prepared.issues.length > 0) {
@@ -167,6 +173,11 @@ export const compileConditionalGroupConditions = ({
         currentElement: element,
         nameContext,
         currentSourceOrder: statementIndex,
+        ...(authored ? authoredGeometryForStatement?.(statementIndex) : undefined),
+        // Conditions use the dependency graph, so a lexically proven later
+        // receiver is valid; its branch guard still governs the edge.
+        allowLaterAuthoredGeometryReceiver: authored ? true : undefined,
+        allowDirectAuthoredCollectionLength: authored ? true : undefined,
         additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
           ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex, node })
           : undefined,

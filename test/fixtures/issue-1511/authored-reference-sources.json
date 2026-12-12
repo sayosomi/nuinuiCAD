@@ -1,0 +1,170 @@
+{
+  "415a5d1be5c8193470898ec6c64fd456ecd93fe69b32e956431ffc8a7bb4994d": {
+    "sha256": "fe7d56461daa37f6faf83ba10b436215c0d3ce2d8ef8f4aea5ba196b24433fec",
+    "source": "nui 1\n// #1511 E1: frozen independently before product execution\nline A = segment(start: (3, 7), end: (27, 25))\nline B = segment(start: (83, 23), end: (79, 31))\nedge [A#end, B#end](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "bb1b613dbd28d6c57dc00e1a475be1ce96b15411d184124503487c2e747c4669": {
+    "sha256": "58c3bc0d96b9aa35534553d262a64ee9bd11ee5f19e4477e869d1672de9edfe8",
+    "source": "nui 1\n// #1511 E2: frozen independently before product execution\nline A = segment(start: (0, 0), end: (100, 50))\nline B = segment(start: (0, 50), end: (100, 0))\nedge [A#end, B#start](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "d7ae473281e4ddabdb186544bb355dd470550500be9701373c6e52dfc2691315": {
+    "sha256": "97d93376f21ddb29b2d9cc2e5827283bae04726eeaa2a50ec5d6e2e3abcb5981",
+    "source": "nui 1\n// #1511 E2-reverse: frozen independently before product execution\nline A = segment(start: (100, 50), end: (0, 0))\nline B = segment(start: (100, 0), end: (0, 50))\nedge [A#start, B#end](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "456e523f6e10c7b5c288412b944308bfeeb01159e80f4c948ca434c101c877fb": {
+    "sha256": "41faa1ffffd318e62678163748f05b1b068ca9f7629ebd1ef81273766f86830f",
+    "source": "nui 1\n// #1511 E3: frozen independently before product execution\nline A = segment(start: (0, 0), end: (80, 0))\nline B = segment(start: (0, 7), end: (80, 7))\nedge [A#end, B#start](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "8028eb48ff607259b3dbbad8f21b4ec9b5b949b26864414dea36c94e3b0c389a": {
+    "sha256": "6bc0f4c565f18d66aab5c3997dbae54eabf64909e4ed56307795be9cc0016004",
+    "source": "nui 1\n// #1511 E3-same: frozen independently before product execution\nline A = segment(start: (0, 0), end: (80, 0))\nline B = segment(start: (30, -20), end: (30, 20))\nedge [A#end, A#start](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "3b9647cd5dfbf32e80d5bafdc69168f163753a75f2303c4505c42b368512435b": {
+    "sha256": "5d6588be093e0404f440aaa75ce6f740d2a33653d605dfaa5da309baa8700eaf",
+    "source": "nui 1\n// #1511 E3-index: frozen independently before product execution\nline A = segment(start: (0, 0), end: (80, 0))\nline B = segment(start: (30, -20), end: (30, 20))\nedge [A#end, B#start](index: 2)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "8a4b670e77399c2ad657ff092332eaed8bf055b83375ee7d041c259d9e48112f": {
+    "sha256": "8ae8e2ac2e4b01e1cfecf6ea32c2ca098586a342464ba59b44213862b5187cee",
+    "source": "nui 1\n// #1511 E3-valid: frozen independently before product execution\nline A = segment(start: (0, 0), end: (80, 0))\nline B = segment(start: (30, -20), end: (30, 20))\nedge [A#end, B#start](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "fde35cb8a730a6aa8c42986f3b422f673e2682fb369d24fb7b3a966585c7c57b": {
+    "sha256": "f7bd1098e75513d18e2b9714ac8eaee5e0c4e2149739245c0ef6c5863d95c575",
+    "source": "nui 1\n// #1511 E4: frozen independently before product execution\nline A = segment(start: (0, 0), end: (80, 0))\nconst A_base: line = A\nline B = segment(start: (30, -20), end: (30, 20))\nextend A#end(to: (100, 0))\nconst A_First: line = A\nline A_First_branch = from(source: A_First, visible: false)\nedge [A_First_branch#end, B#start](index: 0)\nconst A_First_Joined: line = A_First_branch\nconst B_Joined: line = B\nconst Original: line = A_base\nconst Checkpoint: line = A_First\nconst Branch: line = A_First_Joined\nconst RootFinal: line = A\nconst BStage: line = B_Joined\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "4f8f5e2061e3cbb1285988117d790fd714f4d9e1833873a55268f583df772e96": {
+    "sha256": "11c1e8d578d3e69b2be70730b3d07650cbac582ab1e9fdc102f0420016697c4a",
+    "source": "nui 1\n// #1511 T1: frozen independently before product execution\nline A = segment(start: (3, 7), end: (99, 79))\nextend A#end(to: (51, 43))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "f037049873f1c132e68b4c1baec0874e543cd06d850dcf12179a73ab849cc22a": {
+    "sha256": "42492605b51f2804740bc962665f2c97db099ec5420eb0273322797f3d685e9d",
+    "source": "nui 1\n// #1511 T1-end-out: frozen independently before product execution\nline A = segment(start: (3, 7), end: (99, 79))\nextend A#end(to: (131, 103))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "a5f6ce492569a63d3a620a61169e033ef51162eff8add4b0692a3bf95bde2460": {
+    "sha256": "cbdaf8f9f7465a64c1a61797ee679f68376db63d95dafe841ba82315226cee7a",
+    "source": "nui 1\n// #1511 T1-start-in: frozen independently before product execution\nline A = segment(start: (3, 7), end: (99, 79))\nextend A#start(to: (35, 31))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "b9879192f005faa244c7a9bcab3aa61c5a86ffef9b8b69e1e4ad6953c61188d9": {
+    "sha256": "d96002b2ab357e9a6ba01a86cebf63e9d208e9dcf866c86cdc9a2cbcc6e6b786",
+    "source": "nui 1\n// #1511 T1-start-out: frozen independently before product execution\nline A = segment(start: (3, 7), end: (99, 79))\nextend A#start(to: (-29, -17))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "c4db429e3e222f6001ac975c4b1236939993b394c6b45380cf7b50477bbcfd1c": {
+    "sha256": "e7f22139706dfcb259c7c153346e7d669bb7af3d2732643dec10a1e9fd8de4ac",
+    "source": "nui 1\n// #1511 T2: frozen independently before product execution\nline A = segment(start: (3, 7), end: (99, 79))\nextend A#end(to: (51, 45))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "12e49f6eb63fc41a199df9c64233ff005a078da985e015ebd1700a5d8568dabd": {
+    "sha256": "ac7d42a63a1ea6c574ac50074e1867c6d7c4d03887e88c9fe3e71602ae68ff5b",
+    "source": "nui 1\n// #1511 T2-zero: frozen independently before product execution\nline A = segment(start: (3, 7), end: (99, 79))\nextend A#end(to: (3, 7))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "cac6d6d59d986a13837ba618296bffc405d48bb2b7be7f237fa8da7dd5a7cc51": {
+    "sha256": "389d4c3315b960d1a83abc4f329fee766e3c28f6f00f0c06dca4006d32e7a36f",
+    "source": "nui 1\n// #1511 T2-valid: frozen independently before product execution\nline A = segment(start: (3, 7), end: (99, 79))\nextend A#end(to: (51, 43))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "e45a03dc6c60806d0e4a6d9d919176c6aa6eb8789c0e8b8dc52ed7a2a140d4fc": {
+    "sha256": "b0b2097a8f51a682db3f2b0d523ab0d718c4fb9c1fafb34e498a835033866c4d",
+    "source": "nui 1\n// #1511 T3: frozen independently before product execution\nline Lead = segment(start: (-25, 0), end: (0, 0))\narc Bend = arc(center: (0, 30), radius: 30, start: 270, end: 360, direction: @counterclockwise)\nline Tail = segment(start: (30, 30), end: (30, 100))\nline A = join(paths: [Lead, Bend, Tail], closed: false)\nextend A#end(to: (30, 63))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "b7c33882fee753a5eb68a66b8e74c063afcb3ec9945a7ef46c4a4abefd50d492": {
+    "sha256": "2854c5118b944f5f92af23e848555c0f27e8b8224def50584d9338dce2a9ddec",
+    "source": "nui 1\n// #1511 T3-extend: frozen independently before product execution\nline Lead = segment(start: (-25, 0), end: (0, 0))\narc Bend = arc(center: (0, 30), radius: 30, start: 270, end: 360, direction: @counterclockwise)\nline Tail = segment(start: (30, 30), end: (30, 100))\nline A = join(paths: [Lead, Bend, Tail], closed: false)\nextend A#end(to: (30, 137))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "d2a9a3a1c2caffa44f10c66ba072a416804f052c7863e56eda5a3b5642cde277": {
+    "sha256": "6df9e9fddfe97bc25634b44eb91f4002689020907d073d61b610de60ffe5a247",
+    "source": "nui 1\n// #1511 T4: frozen independently before product execution\nline A = segment(start: (99, 79), end: (3, 7))\nextend A#start(to: (1000, 2000), enabled: false)\nconst A_Bypass: line = A\nextend A#end(to: (-29, -17))\nconst Disabled: line = A_Bypass\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "34be2faf39df065efa81fb52f978c4422f9c85f2d902a998f355cf132d086bd9": {
+    "sha256": "d6c37612005204e5a76a0af8d11600aec7c74d58fb4657622896ae2b4f23da6c",
+    "source": "nui 1\n// #1511 A1: frozen independently before product execution\narc A = arc(center: (11, -9), radius: 43, start: 317, end: 349, direction: @counterclockwise)\nextend A#end(to: (14.74769693814931, 33.83637201794506))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "4adb5108c3ee0a0f885307ba5a622778b5321e36f54af54b55daa2fd63e38f69": {
+    "sha256": "b866dcb223e36df90c760e33eea0b55f334cad08eb093a80bc1b2d9997063db0",
+    "source": "nui 1\n// #1511 A2: frozen independently before product execution\narc A = arc(center: (11, -9), radius: 43, start: 85, end: 317, direction: @clockwise)\nextend A#start(to: (38.639867216521196, 23.939911054116052))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "d8490fb6dd7b349429e7a0c2d60691911af8218cdb14326f771c4b9af62e863f": {
+    "sha256": "66fb52a7c99136c3a24ce4663cd5ced122b4738226df898b8baab28cd4e4f361",
+    "source": "nui 1\n// #1511 A2-trim-end: frozen independently before product execution\narc A = arc(center: (11, -9), radius: 43, start: 85, end: 317, direction: @clockwise)\nextend A#end(to: (53.973805561821116, -7.499321641792458))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "fd03cc48e0a69f064f5f401a3b64c5052508ec8ffcc6e5a41f4fc4c77c890574": {
+    "sha256": "e636d29dd3b4659deb1688791161f321eb601367e8b3b44b3481f11193556918",
+    "source": "nui 1\n// #1511 A2-extend-start: frozen independently before product execution\narc A = arc(center: (11, -9), radius: 43, start: 85, end: 317, direction: @clockwise)\nextend A#start(to: (-21.452511949579197, 19.210538246591813))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "357a09b4baebdbeac43f72adc72989d4a20bace95f22cdd623b30bd0b36eda64": {
+    "sha256": "cfac8c7dea946f15c356fc8bf2656e15ec70cd26ac4e19e7f1302082a3b30878",
+    "source": "nui 1\n// #1511 A3: frozen independently before product execution\narc A = arc(center: (0, 0), radius: 50, start: 10, end: 300, direction: @counterclockwise)\nline B = segment(start: (30, 10), end: (30, 20))\nedge [A#end, B#end](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "53ff6e670f64b65ef1f5505586d2d7f5cacfd335cb91de4b0b8e204090ea24e6": {
+    "sha256": "c9b9c317c0841ef001d0273b8b0c07f09c34a688ad4185e50752405ea7058761",
+    "source": "nui 1\n// #1511 A4: frozen independently before product execution\narc A = arc(center: (0, 0), radius: 50, start: 280, end: 440, direction: @counterclockwise)\narc B = arc(center: (60, 0), radius: 50, start: 100, end: 260, direction: @counterclockwise)\nedge [A#end, B#start](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "1a6029d38efc587ac6eb2586c450dc66e1c1f22cac73cd15e5347cd524d1de05": {
+    "sha256": "3a5fe4b9258f0c414b692ea952e4aa8d9323c2bbf9f1b294bb31cb1fbba03370",
+    "source": "nui 1\n// #1511 A4-index1: frozen independently before product execution\narc A = arc(center: (0, 0), radius: 50, start: 280, end: 440, direction: @counterclockwise)\narc B = arc(center: (60, 0), radius: 50, start: 100, end: 260, direction: @counterclockwise)\nedge [A#end, B#start](index: 1)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "a7752d8f03ccbccb422023ddeb5fbc8181d73750730e05f75e3c495de3ba5820": {
+    "sha256": "da879648d80f32c62dae16e06108af5f956635902909a97455c920efa576c9d1",
+    "source": "nui 1\n// #1511 B1: frozen independently before product execution\ncurve A = bezier(start: (4, -7), end: (143, 26), startAngle: 76.56181184164936, startLength: 116.18089343777659, endAngle: 56.309932474020215, endLength: 100.9554357129917)\nextend A#end(to: (44.544887480999996, 31.198354775000002))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "ef311ba4b0d6bce604a86a4f0b09f3f4e9a626c54746407fab6adf441d895cc7": {
+    "sha256": "2c2b707d0cb33dd509e264644c00410382ec7eb457bc8f32417135829e25e0dd",
+    "source": "nui 1\n// #1511 B2: frozen independently before product execution\ncurve A = bezier(start: (-9, 13), end: (161, 21), startAngle: 72.95096902789018, startLength: 78.44743462982075, endAngle: 48.69138598645128, endLength: 87.86353054595519)\nextend A#end(to: (190, 54))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "f9a13cc8d116d641d99d1054f3c612b23d6e77181574e917312e0f538cb230ee": {
+    "sha256": "f350fdaddfd920d31cf6a8c0a97e509f880cb01fceeb91a247c3e7e428cdb531",
+    "source": "nui 1\n// #1511 B2-reversed: frozen independently before product execution\ncurve A = bezier(start: (161, 21), end: (-9, 13), startAngle: 228.69138598645128, startLength: 87.86353054595519, endAngle: 252.95096902789018, endLength: 78.44743462982075)\nextend A#start(to: (190, 54))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "549e267d1bb3e47301aec5e6b09b4d01831ce6ee45da5397a1b8f156ec334607": {
+    "sha256": "cc13d92815c3ce7d6c763d1ffa48c91acc536b85a0db62ca54e934f8a53e4350",
+    "source": "nui 1\n// #1511 B3: frozen independently before product execution\npoint Join = coordinate(x: 65, y: 30)\ncurve A = bezier(start: (0, 0), end: (157, 12), startAngle: 66.03751102542182, startLength: 49.24428900898052, endAngle: 46.24536426676835, endLength: 65.06919393998976, intermediates: [knot(point: Join, angle: 0, incoming: 20, outgoing: 25)])\ncurve Neighbor = bezier(start: (-9, 13), end: (161, 21), startAngle: 72.95096902789018, startLength: 78.44743462982075, endAngle: 48.69138598645128, endLength: 87.86353054595519)\nextend A#end(to: (96.27144892199999, 9.207809468999997))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "c855979a35dddd23f7f241a4221ca9891c7de506c949dbbafd15cfc0bf385705": {
+    "sha256": "50779741abc62e1c9e760ba8a757a4a870a01e5cb844f802550eefa2161138fe",
+    "source": "nui 1\n// #1511 B4: frozen independently before product execution\ncurve A = bezier(start: (6, 50.4), end: (126, 86.4), startAngle: 290.32313682966293, startLength: 115.16944039110375, endAngle: 73.14160123226172, endLength: 137.92751719653333)\nline B = segment(start: (-10, 0), end: (145, 0))\nedge [A#end, B#start](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "8bc1d93512e2929079b4973a17e609144c0973474468869ee91710b6f7c312bf": {
+    "sha256": "f4dbc2793166340036da8d62cd219304a555d0628086f64bc26ca22a1f98ead9",
+    "source": "nui 1\n// #1511 B4-index1: frozen independently before product execution\ncurve A = bezier(start: (6, 50.4), end: (126, 86.4), startAngle: 290.32313682966293, startLength: 115.16944039110375, endAngle: 73.14160123226172, endLength: 137.92751719653333)\nline B = segment(start: (-10, 0), end: (145, 0))\nedge [A#end, B#start](index: 1)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "cb39355dc4e342339ece10a9f2b2bd44a88374a1c79d1a5f7b5d85c25fecf819": {
+    "sha256": "cf386abc843b97d6f010f480eb24578da1e90f47931b85b0fa70c4c307c7f10b",
+    "source": "nui 1\n// #1511 M1: frozen independently before product execution\ncurve A = bezier(start: (0, 0), end: (100, 0), startAngle: 90.0, startLength: 60.0, endAngle: 270.0, endLength: 40.0)\nline B = segment(start: (50, -10), end: (50, 10))\nextend A#end(to: (100, -24))\nconst A_Extended: path = A\nedge [A#end, B#end](index: 0)\nconst A_Joined: path = A\nconst B_Joined: line = B\nconst First: path = A_Extended\nconst Second: path = A_Joined\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "0d3c6f634e96dc9b8bf5c76c71be9644582f2b9c3a22bf42f2fef051d5fd68ed": {
+    "sha256": "26b219955705e8f426af2b6097cb9e21ff7459efdfecc6930e7a14be8c0eefe9",
+    "source": "nui 1\n// #1511 M2: frozen independently before product execution\nline A = segment(start: (0, 0), end: (80, 0))\nline B = segment(start: (30, -20), end: (30, 20))\nedge [A#end, B#start](index: 0)\nline A_Joined = from(source: A, visible: false)\nline B_Joined = from(source: B, visible: false)\nextend A#end(to: (900, 800), enabled: false)\nline A_Bypass = from(source: A, visible: false)\nline A_Joined_branch = from(source: A_Joined, visible: false)\nextend A_Joined_branch#end(to: (47, 0))\nline A_Joined_Branch = from(source: A_Joined_branch, visible: false)\nextend A#end(to: (61, 0))\nconst Checkpoint: line = A_Joined\nconst Branched: line = A_Joined_Branch\nconst Disabled: line = A_Bypass\npoint ReadBranch = onLine(from: A_Joined_Branch#end, distance: 9)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "81fd7636d54d44515b19ee92f14e10e19cf7d2b449de19ca74f17b0bf5838cc0": {
+    "sha256": "e236670f2dd75f23c88fc0debf01ee1788a64089ff1b5430cf87da0a75aa72b0",
+    "source": "nui 1\n// #1511 M3: frozen independently before product execution\nmodule Panel(dx: number, dy: number, width: number) {\nexport line A = segment(start: (dx, dy), end: (dx + width, dy))\nexport line B = segment(start: (dx + width + 17, dy - 20), end: (dx + width + 17, dy + 20))\nextend A#end(to: (dx + width + 9, dy))\nedge [A#end, B#start](index: 0)\nexport point Station = onLine(from: A#end, distance: 13)\n}\ninstance First = Panel(dx: 7, dy: -4, width: 83)\ninstance Second = Panel(dx: -19, dy: 23, width: 137)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "21a35cf22759e9fd16a7dee3383b821e5bb85229bac97c4d7e47287099462cee": {
+    "sha256": "a157436e879e86e99145f9a97d2b4b7008e6d52c28343c663ae104dc9e20efee",
+    "source": "nui 1\n// #1511 M4: frozen independently before product execution\nconst Width: number = 123\ngroup Front {\nline Seam = segment(start: (10, -20), end: (10 + Width, -20))\nline Side = segment(start: (10 + Width + 17, -91), end: (10 + Width + 17, 19))\nextend Seam#end(to: (10 + Width + 9, -20))\nedge [Seam#end, Side#start](index: 0)\npoint Notch = onLine(from: Seam#end, distance: 13)\n}\ngroup Back {\nline Seam = segment(start: (180, -70), end: (180, -163))\npoint Notch = onLine(from: Seam#end, distance: 21)\n}\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "141c1890169d73e46e23071c84de22bd12cce50857195f4118723bea53793802": {
+    "sha256": "c49690f1b8b5e107fa86dc3b0e75c1b5dd7010551e824427e85edbcc89de240c",
+    "source": "nui 1\n// #1511 M4-V1: frozen independently before product execution\nconst Width: number = 151\ngroup Front {\nline Seam = segment(start: (10, -20), end: (10 + Width, -20))\nline Side = segment(start: (10 + Width + 17, -91), end: (10 + Width + 17, 19))\nextend Seam#end(to: (10 + Width + 9, -20))\nedge [Seam#end, Side#start](index: 0)\npoint Notch = onLine(from: Seam#end, distance: 13)\n}\ngroup Back {\nline Seam = segment(start: (180, -70), end: (180, -163))\npoint Notch = onLine(from: Seam#end, distance: 21)\n}\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "2946434fcf40dd079851d51831e207bc2c1fdc5fe325f5380aa5df62cc07c056": {
+    "sha256": "0bd51a39d9a06b13425bbae6ea39351ff4c2e7c7aa707a055edef3c9a96003a7",
+    "source": "nui 1\n// #1511 M4-V2: frozen independently before product execution\nconst Width: number = 97\ngroup Front {\nline Seam = segment(start: (10, -20), end: (10 + Width, -20))\nline Side = segment(start: (10 + Width + 17, -91), end: (10 + Width + 17, 19))\nextend Seam#end(to: (10 + Width + 9, -20))\nedge [Seam#end, Side#start](index: 0)\npoint Notch = onLine(from: Seam#end, distance: 13)\n}\ngroup Back {\nline Seam = segment(start: (180, -70), end: (180, -163))\npoint Notch = onLine(from: Seam#end, distance: 21)\n}\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "39ad8644f978ab99ae8b063a1539687f6494d44af664d844edb2bf6763c47924": {
+    "sha256": "61bdd63025af4fd86e172a208f75afc8c284c1d569c575de7a85dd9fd2318809",
+    "source": "nui 1\n// #1511 X1: frozen independently before product execution\nline A = segment(start: (30, 10), end: (30, 20))\narc B = arc(center: (0, 0), radius: 50, start: 10, end: 300, direction: @counterclockwise)\nedge [A#end, B#end](index: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "bc4f9d2a84d41611f9384105855d93caa61c3b168f0fc6fbd569ecd95ee2534e": {
+    "sha256": "2211dcd9f57417e5fb031bd7a4ff04f06bca67ed01db08f9d09dc6e324e325a4",
+    "source": "nui 1\n// #1511 X2: frozen independently before product execution\nline Lead = segment(start: (-25, 0), end: (0, 0))\narc Bend = arc(center: (0, 30), radius: 30, start: 270, end: 360, direction: @counterclockwise)\nline A = join(paths: [Lead, Bend], closed: false)\nextend A#end(to: (17.633557568774187, 5.729490168751575))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "e1b06a6ac4a4919dfa1992f5dc8821e303f4e5d6a48a02a7ab8a5fbce8a197ad": {
+    "sha256": "5821283aabc0eaf2d8341fc184c308c6bce0dd31ec03681d93c7b549891c5117",
+    "source": "nui 1\n// #1511 X2-tangent: frozen independently before product execution\nline Lead = segment(start: (-25, 0), end: (0, 0))\narc Bend = arc(center: (0, 30), radius: 30, start: 270, end: 360, direction: @counterclockwise)\nline A = join(paths: [Lead, Bend], closed: false)\nextend A#end(to: (30, 67))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "a16e8d12c74a9024f0bc80fd7df8165c85365cd701590f187510bfc32ba2bc4f": {
+    "sha256": "5f555e91f17e1c8039d0a29e6199ee2356b391232fb933512156a0f4e676839d",
+    "source": "nui 1\n// #1511 X3: frozen independently before product execution\nline Lead = segment(start: (-25, 0), end: (0, 0))\ncurve Tail = bezier(start: (0, 0), end: (100, 0), startAngle: 90.0, startLength: 40.0, endAngle: 296.565051177078, endLength: 44.721359549995796)\nline A = join(paths: [Lead, Tail], closed: false)\nextend A#end(to: (25.764580000000002, 27.972))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  },
+  "4675ad4835154f97ac7796a64dacfac29a7d1d42a446032813fc127411ebf030": {
+    "sha256": "89563b0fd0142aadfdd8849012a853ddf1c108a207811931aceafba1d736afc9",
+    "source": "nui 1\n// #1511 X3-tangent: frozen independently before product execution\nline Lead = segment(start: (-25, 0), end: (0, 0))\ncurve Tail = bezier(start: (0, 0), end: (100, 0), startAngle: 90.0, startLength: 40.0, endAngle: 296.565051177078, endLength: 44.721359549995796)\nline A = join(paths: [Lead, Tail], closed: false)\nextend A#end(to: (110, -20))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+  }
+}

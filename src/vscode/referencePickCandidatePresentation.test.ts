@@ -187,6 +187,30 @@ for i in range(min: 0, max: 1, step: 1, showGenerated: true) {
 
 
 describe("Browse candidate tree presentation", () => {
+  it("#2320 presents source delimiters without changing drawable or property keys", () => {
+    const reference = { base: "Use::Edge", authoredMember: { receiver: "Use", name: "Edge" }, occurrenceIndex: 4 };
+    const hits = [{
+      candidateElementId: "edge-instance",
+      option: {
+        kind: "numericProperty",
+        label: "Edge",
+        reference,
+        subgeometry: { kind: "body" },
+        properties: ["startPoint.x", "intermediatePoints[2].y"]
+      } satisfies ReferencePickNumericPropertyOption
+    }];
+    const [legacy] = referencePickBrowseTree(hits);
+    const [authored] = referencePickBrowseTree(hits, true);
+    expect(authored).toMatchObject({
+      id: legacy!.id,
+      label: "Use.Edge[4]",
+      children: [
+        { id: legacy!.children[0]!.id, label: "#start", children: [{ label: "#x", property: "startPoint.x" }] },
+        { id: legacy!.children[1]!.id, label: "#intermediatePoints[2]", children: [{ label: "#y", property: "intermediatePoints[2].y" }] }
+      ]
+    });
+  });
+
   it("keeps distinct drawable and occurrence identities, ordered leaves, and indexed properties", () => {
     const occurrence = geometryOption("module::Curve", undefined, 4);
     const allOccurrences = geometryOption("module::Curve");

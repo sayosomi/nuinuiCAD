@@ -156,10 +156,10 @@ describe("benchmark fixture metadata", () => {
     );
     expect(() => assertBenchmarkFixtureManifest(manifest)).not.toThrow();
     expect(manifest.fixtures.map((fixture) => fixture.id)).toEqual([
-      "interactive-medium-v3",
-      "interactive-large-v3",
-      "dependency-chain-250-v2",
-      "dependency-chain-1000-v2"
+      "interactive-medium-v4",
+      "interactive-large-v4",
+      "dependency-chain-250-v3",
+      "dependency-chain-1000-v3"
     ]);
 
     for (const fixture of manifest.fixtures) {
@@ -186,14 +186,24 @@ describe("benchmark fixture metadata", () => {
       expect(Number(max) + 1).toBe(fixture.workload.forGroupIterations);
     }
 
-    expect(manifest.fixtures.find((fixture) => fixture.id === "interactive-medium-v3")?.anchors.dependentElementPath)
+    expect(manifest.fixtures.find((fixture) => fixture.id === "interactive-medium-v4")?.anchors.dependentElementPath)
       .toBe("Benchmark::DependentOffset");
-    expect(manifest.fixtures.find((fixture) => fixture.id === "interactive-large-v3")?.anchors.dependentElementPath)
+    expect(manifest.fixtures.find((fixture) => fixture.id === "interactive-large-v4")?.anchors.dependentElementPath)
       .toBe("Benchmark::DependentOffset");
-    expect(manifest.fixtures.find((fixture) => fixture.id === "dependency-chain-250-v2")?.anchors.dependentElementPath)
+    expect(manifest.fixtures.find((fixture) => fixture.id === "dependency-chain-250-v3")?.anchors.dependentElementPath)
       .toBe("P0249");
-    expect(manifest.fixtures.find((fixture) => fixture.id === "dependency-chain-1000-v2")?.anchors.dependentElementPath)
+    expect(manifest.fixtures.find((fixture) => fixture.id === "dependency-chain-1000-v3")?.anchors.dependentElementPath)
       .toBe("P0999");
+  });
+
+  it.each([
+    ["interactive-medium-v3.nui", "sha256:74dca7bf6d55fc3db8552e9d62fedb2614cc825056c42ee924bfeea83e3d0f3a"],
+    ["interactive-large-v3.nui", "sha256:dea6d97deb3c5ba1124b2d31df14eb8e2fdba6360f60b4635f23d697209726fa"],
+    ["dependency-chain-250-v2.nui", "sha256:7afb075f37772cafff7f6d37fcc6c83e4ecec098bfb70238a110555c997e67e5"],
+    ["dependency-chain-1000-v2.nui", "sha256:1b0539242deefd67fbab5b0504633533721cd3e73d7c51362bfcaafd06a88e0e"],
+  ])("preserves the superseded workload bytes for %s", (file, hash) => {
+    const source = readFileSync(resolve("performance/fixtures", file), "utf8");
+    expect(sha256(source)).toBe(hash);
   });
 
   it("preserves historical interactive v1 fixture identities", () => {

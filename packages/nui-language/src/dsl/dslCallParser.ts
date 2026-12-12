@@ -16,7 +16,7 @@ import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
 import type { DslAttribute, DslDiagnosticPresentation, DslForCarryClause, DslSpan } from "./dslTypes";
 import { parseDslDeclaredValueType } from "./dslTypeParser";
 import { isBareDslName, unquoteDslString } from "./dslTokens";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 
 export type DslCallDiagnostic = { message: string; span: DslSpan; code?: string; presentation?: DslDiagnosticPresentation };
 
@@ -93,7 +93,7 @@ export type ParseDslConstructionInvocationOptions = {
   spec?: import("./dslConstructions").DslConstructionSpec;
 };
 
-export type ParseDslCallOptions = { opensBlock?: boolean; requireStyleName?: boolean };
+export type ParseDslCallOptions = { opensBlock?: boolean; requireStyleName?: boolean; stagedAuthoredEndpoint?: true };
 
 export const CONSTRUCTION_CATEGORY_MISMATCH_CODE = "construction-category-mismatch";
 
@@ -782,6 +782,7 @@ const parseTransformationStatement = (
   }
 
   for (const target of targets) {
+    if (options.stagedAuthoredEndpoint && parseDslAuthoredTransformationTarget(target.source)) continue;
     const parsed = parseDslSourceReference(target.source);
     if (parsed.kind !== "valid") {
       diagnostic(

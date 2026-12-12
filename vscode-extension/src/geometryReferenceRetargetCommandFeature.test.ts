@@ -284,7 +284,7 @@ describe("VS Code geometry-reference retarget feature", () => {
     const library = "nui 1\nexport module Marker(base: point) {\n  export point Tip = offset(from: base, dx: 10, dy: 0)\n}\n";
     const source = sourceWithReplacement()
       .replace("nui 1", 'nui 1\nimport "./library.nui" as lib')
-      + "\ninstance M = lib::Marker(base: A)\npoint Foreign = offset(from: M::Tip, dx: 5, dy: 0)";
+      + "\ninstance M = lib::Marker(base: A)\npoint Foreign = offset(from: M.Tip, dx: 5, dy: 0)";
     const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
     const root = {
       kind: "root-current" as const,
@@ -300,18 +300,20 @@ describe("VS Code geometry-reference retarget feature", () => {
     };
     const graph = await buildMultiDocumentImportGraph({
       root,
+      stagedAuthoredEndpoint: true,
       declarationContributors: [moduleDeclarationContributor],
       loader: { loadSavedDependency: async (id, path) => id === root.documentId && path === "./library.nui"
         ? { status: "loaded", snapshot: dependency }
         : { status: "failed", reason: "missing" } }
     });
     expect(graph.valid).toBe(true);
-    const runtime = nuiLanguage.createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+    const runtime = nuiLanguage.createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
     expect(runtime.valid).toBe(true);
     const artifact = graph.nodes.get(root.documentId)?.artifact;
     if (!artifact) throw new Error("Expected root artifact");
     const compiled = nuiLanguage.compileDslDocument(source, {
       preparsed: artifact.parsed,
+      stagedRootScalarReferenceRoles: true,
       assignedStatementIds: artifact.statementIdByStatementIndex,
       moduleRuntimeContext: runtime,
       sourceRevision: root.sourceRevision
@@ -322,7 +324,7 @@ describe("VS Code geometry-reference retarget feature", () => {
     const { feature, command } = await registerFor(fixture);
     try {
       await command();
-      fixture.setSelectionOffset(source.indexOf("M::Tip") + "M::".length);
+      fixture.setSelectionOffset(source.indexOf("M.Tip") + "M.".length);
       await command();
       expect(mocks.showErrorMessage).toHaveBeenCalledTimes(2);
       expect(mocks.showQuickPick).not.toHaveBeenCalled();

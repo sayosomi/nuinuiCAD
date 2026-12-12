@@ -201,7 +201,8 @@ const projectMove = (
   const normalizedSource = projectedLines.join("\n");
   if (applyLineSplices(source.normalizedSource, splices) !== normalizedSource) return null;
   const candidateSource = { ...source, normalizedSource };
-  const parsed = parseDslSnapshot(candidateSource);
+  const authoredRoles = compiled.stagedRootScalarReferenceRoles;
+  const parsed = parseDslSnapshot(candidateSource, authoredRoles);
   if (parsed.diagnostics.length || parsed.statements.length !== compiled.statements.length) return null;
 
   // Each candidate physical statement start maps through a carried line to
@@ -252,7 +253,7 @@ const projectMove = (
     for (const [index, id] of inverse.assignedIds)
       if (ids.get(index) !== id) return null;
   }
-  const candidate = compileDslDocument(normalizedSource, { sourceRevision: source.sourceRevision, assignedStatementIds: assigned, preparsed: parsed });
+  const candidate = compileDslDocument(normalizedSource, { sourceRevision: source.sourceRevision, assignedStatementIds: assigned, preparsed: parsed, stagedRootScalarReferenceRoles: authoredRoles });
   if (!discoveryOnly && !cleanSource(candidateSource, candidate)) return null;
   const moved = candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
   if (!discoveryOnly && (moved === undefined || candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId ||
@@ -304,7 +305,10 @@ const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSeman
     const receiver = readDslReferencePathSegments(source, whole.from, whole.to);
     if (receiver.kind !== "valid") continue;
     const suffix = source.slice(receiver.end, whole.to);
-    const argument = /^\.input\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(suffix)?.[1];
+    const inputSuffix = compiled.stagedRootScalarReferenceRoles
+      ? /^#input#([A-Za-z_][A-Za-z0-9_]*)$/u
+      : /^\.input\.([A-Za-z_][A-Za-z0-9_]*)$/u;
+    const argument = inputSuffix.exec(suffix)?.[1];
     if (!argument) continue;
     const argumentStart = whole.to - argument.length;
     const site = compiled.numericConstructionInputReferences?.get(argumentStart);

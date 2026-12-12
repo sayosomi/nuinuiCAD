@@ -23,7 +23,7 @@ export type BindingCatalogOrder = "source" | "append";
  * specialization. A blocked result means a source declaration exists but it
  * is not a scalar binding for this consumer. */
 export type SourceNamespaceBindingLookup = (
-  | { kind: "resolved"; bindingId: BindingId }
+  | { kind: "resolved"; bindingId: BindingId; authoredMemberBindingName?: string; declarationKind?: "recordValue" }
   | {
       kind: "blocked";
       reason: "forward" | "ambiguous" | "incompatible" | "invalidTraversal" | "private";

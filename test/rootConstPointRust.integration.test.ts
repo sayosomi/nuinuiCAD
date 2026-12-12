@@ -45,7 +45,7 @@ const variants = [
   ["coordinate-literal", "const P: point = coordinate(x: 27.9375, y: 20)"],
   ["coordinate-arithmetic", "const P: point = coordinate(x: 20 + 7.9375, y: 20)"],
   ["coordinate-binding", "const qx: number = 27.9375\nconst P: point = coordinate(x: qx, y: 20)"],
-  ["coordinate-property", "const P: point = coordinate(x: E.x + 17.9375, y: 20)"],
+  ["coordinate-property", "const P: point = coordinate(x: E#x + 17.9375, y: 20)"],
   ["polar-pure", "const Q: point = coordinate(x: 10, y: 20)\nconst P: point = polar(from: Q, angle: 0, distance: 17.9375)"],
   ["alias-pure", "const Q: point = coordinate(x: 27.9375, y: 20)\nconst P: point = Q"],
   ["alias-drawable", "point Q = coordinate(x: 27.9375, y: 20)\nconst P: point = Q"],
@@ -57,14 +57,14 @@ const variants = [
 ];
 const consumers = {
   segment: "line Probe = segment(start: E, end: P)",
-  property: "point Probe = coordinate(x: P.x, y: P.y)",
-  "lifted-property": "const px: number = P.x\nconst py: number = P.y\npoint Probe = coordinate(x: px, y: py)"
+  property: "point Probe = coordinate(x: P#x, y: P#y)",
+  "lifted-property": "const px: number = P#x\nconst py: number = P#y\npoint Probe = coordinate(x: px, y: py)"
 } as const;
 type Consumer = keyof typeof consumers;
 
 // Match the VS Code root compiler, including documents with no imports/Modules.
 const compileRoot = async (source: string, graphBacked: boolean, canonical?: LastGoodDslDocument, savedLibrary?: string): Promise<LastGoodDslDocument> => {
-  if (!graphBacked) return canonical ?? fixtureFromSource(source).compiled!.doc;
+  if (!graphBacked) return canonical ?? fixtureFromSource(source, true).compiled!.doc;
   const root = {
     kind: "root-current" as const,
     documentId: documentIdFromHost("file:///tmp/issue1541.nui"),
@@ -73,6 +73,7 @@ const compileRoot = async (source: string, graphBacked: boolean, canonical?: Las
   };
   const graph = await buildMultiDocumentImportGraph({
     root,
+    stagedAuthoredEndpoint: true,
     rootStatementIdByStatementIndex: canonical?.statementMap?.statementIdByStatementIndex,
     loader: { loadSavedDependency: async (_importer, path) => savedLibrary && path === "./offset-lib.nui"
       ? { status: "loaded", snapshot: {
@@ -83,12 +84,13 @@ const compileRoot = async (source: string, graphBacked: boolean, canonical?: Las
       : { status: "failed", reason: "missing" } },
     declarationContributors: [moduleDeclarationContributor]
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
   const context = createModuleRuntimeContext(graph, analysis);
   expect(graph.valid && analysis.valid && context.valid).toBe(true);
   const artifact = graph.nodes.get(root.documentId)!.artifact;
   const compiled = compileDslDocument(source, {
     preparsed: artifact.parsed,
+    stagedRootScalarReferenceRoles: true,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: artifact.statementIdByStatementIndex,
     moduleRuntimeContext: context
@@ -250,7 +252,7 @@ describe("Issue #1541 root immutable point production", () => {
       "}",
       "point Origin = coordinate(x: 100, y: 50)",
       "instance Use = M(Origin: Origin + (0, 2), Shift: 5)",
-      "point Probe = from(source: Use::Result)"
+      "point Probe = from(source: Use.Result)"
     ].join("\n");
     for (const graphBacked of [false, true]) {
       const compiled = await compileRoot(source, graphBacked);
@@ -345,7 +347,7 @@ describe("Issue #1541 root immutable point production", () => {
       'import "./offset-lib.nui" as lib',
       "point Origin = coordinate(x: 100, y: 50)",
       "instance Use = lib::M(Origin: Origin - (10, -10))",
-      "const Shifted: point = Use::Result + (1, 1)",
+      "const Shifted: point = Use.Result + (1, 1)",
       "point Probe = from(source: Shifted)"
     ].join("\n");
     const compiled = await compileRoot(source, true, undefined, library);
@@ -441,7 +443,7 @@ const P: point = polar(
 ${consumer === "segment" ? `line ProbeLine = segment(
   start: E,
   end: P
-)` : "const px: number = P.x\nconst py: number = P.y\npoint Probe = coordinate(x: px, y: py)"}`;
+)` : "const px: number = P#x\nconst py: number = P#y\npoint Probe = coordinate(x: px, y: py)"}`;
     const compiled = await compileRoot(source, graphBacked);
     const dartWarnings = analyzeDslLintDiagnostics(compiled).filter(d => d.presentation?.parameters?.name === "dart_width");
     expect(dartWarnings).toHaveLength(dynamic ? 0 : 1);
@@ -468,10 +470,10 @@ const P: point = polar(from: E, angle: 0, distance: dart_width)
 const Fixed: point = polar(from: E, angle: 0, distance: 17.9375)
 const Alias: point = P
 line Probe = segment(start: E, end: Alias)
-point Properties = coordinate(x: Alias.x, y: Alias.y)
-point FixedProperties = coordinate(x: Fixed.x, y: Fixed.y)`;
+point Properties = coordinate(x: Alias#x, y: Alias#y)
+point FixedProperties = coordinate(x: Fixed#x, y: Fixed#y)`;
       if (document) document.replaceSource(source);
-      else document = AutomationDocument.fromSource(source);
+      else document = AutomationDocument.fromSource(source, true);
       const compiled = await compileRoot(source, graphBacked, document.getState().doc);
       const currentOccurrences = compiled.geometryValueProgram!.map(entry => geometryValueOccurrenceKey(entry.occurrence));
       if (occurrences) expect(currentOccurrences).toEqual(occurrences);
@@ -493,7 +495,7 @@ point FixedProperties = coordinate(x: Fixed.x, y: Fixed.y)`;
   it.each([false, true])("uses dependency order for forward scalar and geometry aliases (graph=%s)", async graphBacked => {
     const source = `nui 1
 line Probe = segment(start: E, end: Alias)
-point Properties = coordinate(x: Alias.x, y: Alias.y)
+point Properties = coordinate(x: Alias#x, y: Alias#y)
 const Alias: point = P
 const P: point = coordinate(x: qx, y: 20)
 const qx: number = 27.9375
@@ -527,9 +529,10 @@ line Probe = segment(start: (10, 20), end: P)`, graphBacked);
     ["geometry cycle", "const P: point = Q\nconst Q: point = P", "dependency-cycle"]
   ])("retains compile diagnostics for %s", (_, producer, code) => {
     const source = `nui 1\n${producer}\nline Probe = segment(start: (10, 20), end: P)`;
-    const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 });
+    const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
     const compiled = compileDslDocument(source, {
       preparsed: parsed,
+      stagedRootScalarReferenceRoles: true,
       assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `invalid1541:${index}`]))
     });
     expect(compiled.diagnostics.some(d => d.severity === "error" && d.code?.includes(code))).toBe(true);

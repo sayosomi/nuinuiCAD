@@ -27,7 +27,7 @@ import {
   type NameIndex,
 } from "./dslReferences";
 import type { RuntimeGeometryInputTarget } from "./moduleGeometryRuntimeLowering";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { unquoteDslString } from "./dslTokens";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
@@ -130,6 +130,7 @@ export type DslPointReferenceListResolver = (
 ) => readonly NonNullable<ReturnType<typeof resolveAnchorFromDsl>>[] | RuntimeGeometryInputTarget | null;
 
 export type DslGeometryResolverOverrides = {
+  stagedRootScalarReferenceRoles?: true;
   assignedIntermediateIds?: readonly string[];
   resolveId?: DslIdResolver;
   resolveAnchor?: DslAnchorResolver;
@@ -329,7 +330,9 @@ export const applyArgs = (
       }
       return referenceAnchor(source.trim());
     }
-    const resolved = resolveAnchor(source, resolvers.index, resolvers.line, diagnostics, numeric, next, actualSpan);
+    const resolved = resolveAnchor(source, resolvers.index, resolvers.line, diagnostics, numeric, next, actualSpan,
+      resolvers.stagedRootScalarReferenceRoles
+        ? parseDslAuthoredConstructionInputReference(source) ?? parseDslAuthoredGeometryOperandReference(source) : null);
     if (isDeferredGeometryInputTarget(resolved)) {
       resolvers.recordGeometryInputTarget?.(next.id, parameterKey ?? "", resolved);
       return referenceAnchor(source.trim());
@@ -402,7 +405,13 @@ export const applyArgs = (
       // geometry interface analysis. Do not let the legacy ElementId lookup
       // turn an optional, broad-path, or forward source into an unrelated
       // invalid-source-reference diagnostic before that authority runs.
-      if (materializationSource(parameterKey)) return source.trim();
+      const authoredPostfix = resolvers.stagedRootScalarReferenceRoles
+        ? parseDslAuthoredGeometryOperandReference(source)?.postfix : undefined;
+      // An authored `.center` may be a line export, not a derived point.
+      // Preserve the member token for the role-specific semantic resolver.
+      if (materializationSource(parameterKey) ||
+          (resolvers.stagedRootScalarReferenceRoles && parseDslAuthoredConstructionInputReference(source)) ||
+          (authoredPostfix?.some(part => part.kind === "member" || part.kind === "geometry"))) return source.trim();
       const resolvedId = resolveId(source, resolvers.index, resolvers.line, diagnostics, next, sourceSpan);
       const target = resolvers.index.elementsById.get(resolvedId);
       if (rejectMirrorCopyPreviewReference(target?.id ?? null, sourceSpan)) return "";
@@ -525,7 +534,8 @@ export const applyArgs = (
     // compiler. Keep incomplete && unresolved reference text available to
     // the normal source-editing path; only reference-free ASTs are safe to
     // classify at this point.
-    if (source.includes("@") || !isScalarExpressionCandidateSource(source)) return false;
+    const stagedRoleCandidate = resolvers.stagedRootScalarReferenceRoles && source.includes("#");
+    if (source.includes("@") || (!stagedRoleCandidate && !isScalarExpressionCandidateSource(source))) return false;
     // A complete drawable decimal can contain an exponent sign without
     // becoming scalar arithmetic. Preserve the old unsigned mantissa/option
     // admission here; a leading sign still belongs to the scalar route.
@@ -542,7 +552,7 @@ export const applyArgs = (
     // such as `line:start` endpoint spellings.
     if (isScalarNamedCallCandidateSource(source)) return false;
     const span = { start: 0, end: source.length };
-    const parsed = parseScalarExpression(source, span);
+    const parsed = parseScalarExpression(source, span, { rolePostfix: stagedRoleCandidate });
     if (!parsed.ast) {
       const issue = parsed.diagnostics[0];
       // An unfinished arithmetic field stays in the model so both
@@ -663,7 +673,7 @@ export const applyArgs = (
         ) {
           break;
         }
-        const inspected = value.includes(".") ? parseCallLocalArgumentExpression(value) : null;
+        const inspected = value.includes(".") ? parseCallLocalArgumentExpression(value, undefined, resolvers.stagedRootScalarReferenceRoles) : null;
         const usesLocalArgument = inspected && containsCallLocalArgument(inspected);
         const admitsLocalArgument = usesLocalArgument && scanned.key &&
           (localArgumentSlots ??= geometryLocalArgumentParameters(spec, next)).get(scanned.key) === parameterKey;
@@ -700,14 +710,14 @@ export const applyArgs = (
           );
           if (lowered) {
             if (rejectImmutableMutationTarget(lowered, parameterKey, scanned.valueSpan)) {
-              next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan));
+              next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan, resolvers.stagedRootScalarReferenceRoles));
               break;
             }
             if (lineConsumerPolicy(parameterKey) === "readOnly") {
               resolvers.recordGeometryInputTarget?.(next.id, parameterKey, lowered);
             }
           }
-          next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan));
+          next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan, resolvers.stagedRootScalarReferenceRoles));
         }
         break;
       case "lineReference":

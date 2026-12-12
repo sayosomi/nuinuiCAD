@@ -314,6 +314,7 @@ export const compileImmutableCarries = ({
           bindingId,
           raw: carry.initializer,
           span: carry.initializerSpan,
+          sourceAuthoredExpression: "scalarCarry",
           expectedType: scalarType
         });
       }
@@ -444,7 +445,13 @@ export const compileImmutableCarries = ({
       resolutionMode: "preResolvedOnly",
       catalogOrder: "append"
     });
-    initializers.push({ bindingId: nextBindingId, raw: statement.expression, span: statement.expressionSpan, expectedType: scalarType });
+    initializers.push({
+      bindingId: nextBindingId,
+      raw: statement.expression,
+      span: statement.expressionSpan,
+      sourceAuthoredExpression: "scalarCarry",
+      expectedType: scalarType
+    });
     const carry: ImmutableCarryInput = {
       bindingId: carryBindingId,
       nextBindingId,

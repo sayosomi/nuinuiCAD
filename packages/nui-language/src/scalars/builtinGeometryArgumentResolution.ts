@@ -21,8 +21,8 @@ import type { TransformationStageSelection } from "../dsl/transformationRecipes"
 /** Lightweight admission check using the shared tokenizer and signature
  * catalog. Numeric model spelling may still contain legacy property tokens,
  * so this does not require a successful typed parse before compiler admission. */
-export const hasGeometryBuiltinCall = (source: string): boolean => {
-  const { tokens } = tokenizeScalarExpression(source, { start: 0, end: source.length });
+export const hasGeometryBuiltinCall = (source: string, rolePostfix?: true): boolean => {
+  const { tokens } = tokenizeScalarExpression(source, { start: 0, end: source.length }, { rolePostfix });
   return tokens.some((token, index) => token.kind === "literal" && token.literal.kind === "choice" &&
     tokens[index + 1]?.kind === "leftParen" &&
     getBuiltinFunctionDefinition(token.literal.raw)?.signatures.some(signature =>
@@ -56,6 +56,8 @@ export type ResolveBuiltinGeometryArgumentsInput = {
    * but are not geometry arguments themselves. */
   readonly collectionIndexBaseReferenceOccurrenceIndexes?: ReadonlySet<number>;
   readonly sourceDeclarationsByStatementId: ReadonlyMap<string, SourceLexicalDeclaration>;
+  /** The template reference collector walks authored postfix index expressions. */
+  readonly collectAuthoredAccessIndices?: true;
   /** Root source lexical lookup for a geometry property base name. This is
    * deliberately separate from scalar reference occurrences: a
    * geometryProperty never becomes a fake scalar reference. */
@@ -68,9 +70,10 @@ export type ResolveBuiltinGeometryArgumentsInput = {
   /** Module semantic analysis may claim an already-resolved qualified geometry
    * occurrence before the ordinary source namespace lookup runs. */
   readonly additionalGeometryResolver?: (input: {
-      readonly node: Extract<ScalarExpressionAst, { kind: "reference" | "collectionIndex" | "geometryProperty" }>;
+    readonly node: Extract<ScalarExpressionAst, { kind: "reference" | "collectionIndex" | "geometryProperty" }>;
     readonly occurrenceIndex: number | null;
-      readonly expectedGeometryType: ModuleGeometryInterfaceType;
+    readonly expectedGeometryType: ModuleGeometryInterfaceType;
+    readonly geometryEndpoint?: true;
   }) => ScalarExpressionResolvedGeometryTarget | undefined;
 };
 
@@ -138,6 +141,7 @@ export const resolveBuiltinGeometryArguments = ({
   collectionIndexBaseReferenceOccurrenceIndexes,
   optionalCollectionMatchReferenceStarts,
   sourceDeclarationsByStatementId,
+  collectAuthoredAccessIndices,
   additionalGeometryResolver,
   resolveSourceGeometryPath,
   resolveGeometryStageSelection
@@ -368,7 +372,7 @@ export const resolveBuiltinGeometryArguments = ({
       issues.push({
         code: "builtin-geometry-argument-invalid",
         span,
-        message: `組み込み関数「${builtinName}」の引数は、geometryの .start または .end endpointである必要があります。`,
+        message: `組み込み関数「${builtinName}」の引数には図形の始点または終点を明示してください。`,
         occurrenceIndex: null,
         presentation: {
           key: "diagnostic.builtin-geometry-argument-invalid-endpoint",
@@ -404,7 +408,7 @@ export const resolveBuiltinGeometryArguments = ({
 
     const stageMembers = members.slice(0, -1);
     let target: ScalarExpressionResolvedGeometryTarget | null = null;
-    const additionalTarget = additionalGeometryResolver?.({ node, occurrenceIndex: null, expectedGeometryType: "path" });
+    const additionalTarget = additionalGeometryResolver?.({ node, occurrenceIndex: null, expectedGeometryType: "path", geometryEndpoint: true });
     if (additionalTarget !== undefined) {
       if (isModuleGeometryInterfaceAssignable(additionalTarget.geometryType, "path") && !additionalTarget.pointKey) {
         target = additionalTarget;
@@ -470,6 +474,11 @@ export const resolveBuiltinGeometryArguments = ({
         return;
       case "geometryProperty":
         if (node.occurrenceIndex) visit(node.occurrenceIndex, boundNames);
+        return;
+      case "referenceAccess":
+        if (collectAuthoredAccessIndices) {
+          for (const part of node.postfix) if (part.kind === "index") visit(part.index, boundNames);
+        }
         return;
       case "recordFieldCollectionIndex":
         if (node.receiver.occurrenceIndex) visit(node.receiver.occurrenceIndex, boundNames);

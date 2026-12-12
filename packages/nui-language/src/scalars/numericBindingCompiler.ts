@@ -1,3 +1,5 @@
+import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "../dsl/moduleSemanticAnalysis";
+import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForElementInDocument } from "../geometry/numericGeometryProperties";
 import { bezierKnotScalarArguments, parseBezierKnots } from "../dsl/dslBezierKnots";
 import { constructionFor } from "../dsl/dslConstructions";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "./callLocalArgumentReferences";
@@ -44,7 +46,7 @@ import { prepareRecordScalarExpressionFromCatalog, type RecordScalarPropertyIssu
 import { isRootNumericConstructionInputBinding } from "../dsl/rootNumericConstructionInputs";
 import { scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput } from "./builtinGeometryArgumentResolution";
-import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
+import { resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import { isGeometryDeclarationCategory } from "../dsl/dslConstructions";
 
@@ -192,7 +194,7 @@ const diagnosticAt = (
 // occurrence receives its canonical resolution exactly once.
 const referencesIn = (ast: ScalarExpressionAst | null, source: string, outer: DslSpan): CandidateReference[] => {
   if (!ast) return [];
-  return collectScalarExpressionReferences(ast, { includeLocalBindings: true })
+  return collectScalarExpressionReferences(ast, { includeLocalBindings: true, authoredReceiversAreBoundSeparately: true })
     .filter((reference) => reference.localBindingName === undefined)
     .map((reference) => {
       // The shared collector's legacy collection-index span included the `@`
@@ -363,13 +365,15 @@ const attributeValueSpan = (statement: DslStatement, attrKey: string): DslSpan |
 export const compileNumericBindings = ({
   statements, elementIdByStatementIndex, elements, bindingAnalysis, spans,
   layouts, layoutIdsByStatementIndex, includeStatement, additionalGeometryPropertyResolver, additionalPropertyIssue,
-  resolveGeometryStageSelection, transformationRecipes, materializedNumericBindings, sourceNamespace, additionalGeometryResolver
+  resolveGeometryStageSelection, transformationRecipes, materializedNumericBindings, sourceNamespace, additionalGeometryResolver,
+  stagedRootScalarReferenceRoles
 }: {
   statements: readonly DslStatement[];
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
   elements: readonly CadElement[];
   bindingAnalysis: BindingAnalysis;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  stagedRootScalarReferenceRoles?: true;
   additionalGeometryResolver?: (input: Parameters<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>[0] & {
     statementIndex: number;
   }) => ReturnType<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>;
@@ -421,8 +425,8 @@ export const compileNumericBindings = ({
     if (value === undefined || (!isNumericExpression(value) && !localArgumentSources) || !valueSpan) return;
     const source = logicalText.slice(valueSpan.start, valueSpan.end);
     const scalarParseResult = localArgumentSources
-      ? parseCallLocalArgumentExpression(source)
-      : parseScalarExpression(source, { start: 0, end: source.length });
+      ? parseCallLocalArgumentExpression(source, undefined, stagedRootScalarReferenceRoles)
+      : parseScalarExpression(source, { start: 0, end: source.length }, { rolePostfix: stagedRootScalarReferenceRoles });
     const refs = referencesIn(scalarParseResult.ast, source, valueSpan);
     candidates.push({
       key,
@@ -460,13 +464,13 @@ export const compileNumericBindings = ({
         ? statement.payloadSpans.intermediates : undefined;
       const knots = bezierList ? parseBezierKnots(logical.logicalText, bezierList).knots : [];
       const knotUsesParent = knots.some(knot => bezierKnotScalarArguments(knot.args)
-        .some(arg => hasBezierParentLocalArgument(arg.value)));
+        .some(arg => hasBezierParentLocalArgument(arg.value, stagedRootScalarReferenceRoles)));
       const priorParentKeys = new Map<string, string>();
       const construction = statement.kind === "element" ? constructionFor(statement.category, statement.construction) : null;
       if (statement.kind === "element" && construction) {
         const localArgumentSlots = geometryLocalArgumentParameters(construction, element);
         const slots = statement.attrs.filter(arg => localArgumentSlots.has(arg.key));
-        if (knotUsesParent || slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+        if (knotUsesParent || slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles)))) {
           const priorParentSlots = new Set(bezierList ? bezierPriorParentSlots(slots, bezierList.start, arg => arg.valueStart) : []);
           const seen = new Map<string, string>();
           const unique = new Set(slots.filter(arg => slots.filter(other => other.key === arg.key).length === 1).map(arg => arg.key));
@@ -486,7 +490,7 @@ export const compileNumericBindings = ({
       if (statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve") {
         for (const [index, knot] of knots.entries()) {
           const slots = bezierKnotScalarArguments(knot.args);
-          if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) continue;
+          if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles)))) continue;
           const seen = new Map(priorParentKeys);
           for (const slot of slots) {
             if (slots.filter(other => other.key === slot.key).length !== 1) continue;
@@ -774,6 +778,7 @@ export const compileNumericBindings = ({
           statementIndex: candidate.statementIndex,
           catalog: bindingAnalysis.catalog,
           referenceResolutions: scalarTypecheckReferences,
+          resolveAuthoredRecordMembers: stagedRootScalarReferenceRoles,
           additionalPropertyIssue: additionalPropertyIssue
             ? node => additionalPropertyIssue({ statementIndex: candidate.statementIndex, node })
             : undefined
@@ -797,16 +802,60 @@ export const compileNumericBindings = ({
             currentElement: candidate.elementId ? byId.get(candidate.elementId) : undefined,
             nameContext,
             currentSourceOrder: candidate.statementIndex,
+            allowLaterAuthoredGeometryReceiver: stagedRootScalarReferenceRoles,
+            allowDirectAuthoredCollectionLength: stagedRootScalarReferenceRoles,
+            resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
+              ? (receiver, member) => {
+                  const declaration = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, candidate.statementIndex,
+                    parseDslReferenceToken(receiver.name), member?.name);
+                  return declaration ? elementIdByStatementIndex.get(declaration.statementIndex) ?? null : null;
+                }
+              : undefined,
             skipPropertySpanStarts: new Set([
               ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
               ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
             ]),
-            additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
-              ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex: candidate.statementIndex, node })
-              : undefined,
+            additionalGeometryPropertyResolver: ({ node }) => {
+              const resolved = additionalGeometryPropertyResolver?.({ statementIndex: candidate.statementIndex, node });
+              if (resolved || !sourceNamespace || !stagedRootScalarReferenceRoles || !node.authoredIndexed || !node.occurrenceIndex ||
+                  !["layout", "place", "print", "svg"].includes(candidate.statement.kind)) return resolved ?? null;
+              // Output statements do not publish Module scalar sites. Reuse
+              // the same declaration authority as the indexed drawable path
+              // without inferring a template from its display name or id.
+              const path = parseDslReferenceToken(node.elementName);
+              const lookup = resolveSourceLexicalPath(sourceNamespace, candidate.statementIndex, path, { authoredRolePath: true });
+              const bare = lookup.kind === "undefined" && !path.absolute && path.segments.length === 1
+                ? indexedForGroupTemplateDeclarationsAt(sourceNamespace, statements, candidate.statementIndex, path.segments[0]!, null).declarations
+                : [];
+              const declaration = lookup.kind === "resolved" ? lookup.declaration : bare.length === 1 ? bare[0] : undefined;
+              if (!declaration || declaration.kind !== "geometry" || declaration.statementIndex >= candidate.statementIndex ||
+                  moduleOwnerIndexOf(statements, declaration.statementIndex) !== null ||
+                  !isMaterializedForGroupTemplate(statements, declaration.statementIndex)) return null;
+              const target = byId.get(elementIdByStatementIndex.get(declaration.statementIndex) ?? "");
+              const axis = /^(start|end)\.(x|y)$/.exec(node.property);
+              const property = axis ? `${axis[1]}Point.${axis[2]}` : node.property;
+              if (!target || !numericGeometryPropertySupportedByStaticTarget(
+                numericGeometryStaticTargetForElementInDocument(target, elements), property
+              )) return null;
+              return {
+                kind: "forGroupOccurrence", templateElementId: target.id, index: null,
+                targetSourceOrder: declaration.statementIndex, type: { kind: "number" },
+                property: axis?.[2] ?? property, ...(axis ? { pointKey: axis[1]! } : {}),
+                stagePath: resolveGeometryStageSelection?.({ elementId: target.id,
+                  useStatementIndex: candidate.statementIndex, members: [] }).stagePath ?? ["final"]
+              };
+            },
             resolveStageSelection: resolveGeometryStageSelection
           }
         );
+        if (stagedRootScalarReferenceRoles && geometryPropertyResolution.issues.length) {
+          diagnostics.push(...geometryPropertyResolution.issues.map(issue => diagnosticAt(
+            spans, candidate.statement,
+            { start: candidate.valueSpan.start + issue.span.start, end: candidate.valueSpan.start + issue.span.end },
+            NUMERIC_BINDING_UNRESOLVED_CODE, issue.message, issue.presentation
+          )));
+          continue;
+        }
         const hasGeometryProperty = geometryPropertyResolution.geometryPropertyReferences.size > 0;
         // Preserve the established source-splice route for mixed scalar
         // expressions: adding a canonical iteration occurrence must not move
@@ -957,7 +1006,8 @@ export const compileNumericBindings = ({
       references.sort((a, b) => a.span.start - b.span.start);
     }
     if (!rejected && (references.length || typedExpression)) {
-      if (candidate.transformationIdentity && references.length === 0) continue;
+      if (candidate.transformationIdentity && references.length === 0 &&
+          !(stagedRootScalarReferenceRoles && typedExpression && candidate.source.includes("#"))) continue;
       const binding: CompiledNumericBinding = {
         parameterKey: candidate.parameterKey,
         expression: candidate.expression,

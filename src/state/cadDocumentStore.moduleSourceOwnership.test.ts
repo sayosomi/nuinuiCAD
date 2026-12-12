@@ -19,7 +19,7 @@ const geometryParameterModuleSource = [
   "line Base = segment(start: (0, 0), end: (10, 0))",
   "arc A = arc(center: (0, 0), radius: 5, start: 0, end: 90)",
   "module M(path: path, side: choice(right, left) = @left) {",
-  "  point P = onLine(from: path.end, ratio: 0.5)",
+  "  point P = onLine(from: path#end, ratio: 0.5)",
   "  line Copy = offset(",
   "    sources: [path],",
   "    distance: 1,",
@@ -92,7 +92,8 @@ const bezierModuleSource = [
   "instance Second = M(origin: (40, 20))"
 ].join("\n");
 
-const seed = (source: string) => {
+const seed = (source: string, authored?: true) => {
+  if (authored) useCadDocumentStore.setState({ stagedRootScalarReferenceRoles: authored });
   useCadDocumentStore.getState().commitText(source, "test");
   useCadDocumentStore.setState({ past: [], future: [] });
 };
@@ -155,7 +156,7 @@ describe("module source-owned model mutation", () => {
   });
 
   it("patches only a literal line parameter while preserving a lowered geometry parameter reference", () => {
-    seed(geometryParameterModuleSource);
+    seed(geometryParameterModuleSource, true);
     const baseInstance = elementNamed("BaseInstance")!;
     const arcInstance = elementNamed("ArcInstance")!;
     const baseCopy = elementNamed("Copy", baseInstance.id) as Extract<CadElement, { type: "offsetLine" }>;
@@ -169,7 +170,7 @@ describe("module source-owned model mutation", () => {
     expect(state.sourceText).toContain("side: side");
     expect(state.sourceText).not.toContain("sources: [Base]");
     expect(state.sourceText).not.toContain("sources: [A]");
-    expect(state.sourceText).toContain("distance: 7");
+    expect(state.sourceText).toBe(geometryParameterModuleSource.replace("distance: 1", "distance: 7"));
     expect(state.sourceText).toContain("instance BaseInstance = M(path: Base)");
     expect(state.sourceText).toContain("instance ArcInstance = M(path: A)");
     expect(state.sourceText.match(/line Copy/g)).toHaveLength(1);
@@ -300,7 +301,7 @@ describe("module source-owned model mutation", () => {
   });
 
   it("rejects a module geometry reference change without flattening source", () => {
-    seed(geometryParameterModuleSource);
+    seed(geometryParameterModuleSource, true);
     const before = useCadDocumentStore.getState().sourceText;
     const first = elementNamed("BaseInstance")!;
     const copy = elementNamed("Copy", first.id)!;

@@ -1494,13 +1494,13 @@ group Outer {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const propertyOffset = numericSource.indexOf("Base.length");
+    const propertyOffset = numericSource.indexOf("Base#length");
     const editor = createEditorForSource(numericSource, propertyOffset + 1);
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
-    const languageSession = createLanguageAnalysisSession(numericSource);
+    const languageSession = createLanguageAnalysisSession(numericSource, { stagedRootScalarReferenceRoles: true });
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
@@ -1518,7 +1518,7 @@ group Outer {
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
       normalizedSourceOffset: propertyOffset,
       initialNumericPropertyDraft: { reference: { base: "Base" }, property: "length" },
-      expectedTargetProof: expect.objectContaining({ oldText: "Base.length" })
+      expectedTargetProof: expect.objectContaining({ oldText: "Base#length" })
     }));
     expect(bridge.start).toHaveBeenCalledTimes(1);
     feature.dispose();

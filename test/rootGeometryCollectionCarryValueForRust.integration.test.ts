@@ -54,7 +54,7 @@ describe("root geometry collection carry value-for through persistent Rust", () 
       "  next points = mapped",
       "}",
       "line Selected = segment(start: points[0], end: (4, 5))"
-    ].join("\n"));
+    ].join("\n"), true);
     const { typescript, rust, options } = await evaluateBoth(fixture);
 
     expect(typescript.errors).toEqual([]);
@@ -91,14 +91,14 @@ describe("root geometry collection carry value-for through persistent Rust", () 
       "const first: point[] = [(1, 2)]",
       "const second: point[] = [(10, 20)]",
       "for i in range(min: 0, max: 1, step: 1) carry a: point[] = first carry b: point[] = second carry steady: point[] = first {",
-      "  const mapped: point[] = for item in b { coordinate(x: item.x + 1, y: item.y) }",
+      "  const mapped: point[] = for item in b { coordinate(x: item#x + 1, y: item#y) }",
       "  next a = mapped",
       "  next b = a",
       "  next steady = steady",
       "}",
       "line Selected = segment(start: a[0], end: b[0])",
       "line Steady = segment(start: steady[0], end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const { typescript, rust } = await evaluateBoth(fixture);
 
     expect(typescript.errors).toEqual([]);
@@ -126,7 +126,7 @@ describe("root geometry collection carry value-for through persistent Rust", () 
       "  next paths = mapped",
       "}",
       "line Selected = offset(sources: [paths[0]], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
-    ].join("\n"));
+    ].join("\n"), true);
     const { typescript, rust } = await evaluateBoth(fixture);
 
     expect(typescript.errors).toEqual([]);
@@ -146,16 +146,16 @@ describe("root geometry collection carry value-for through persistent Rust", () 
       "  point Initial = coordinate(x: dx, y: 2)",
       "  const initial: point[] = [Initial]",
       "  for i in range(min: 0, max: 0, step: 1) carry points: point[] = initial {",
-      "    const mapped: point[] = for item in points { coordinate(x: item.x + 1, y: item.y) }",
+      "    const mapped: point[] = for item in points { coordinate(x: item#x + 1, y: item#y) }",
       "    next points = mapped",
       "  }",
       "  export const result: point[] = for item in points { item }",
       "}",
       "instance A = Shift(dx: 1)",
       "instance B = Shift(dx: 10)",
-      "line UseA = segment(start: A::result[0], end: (0, 0))",
-      "line UseB = segment(start: B::result[0], end: (0, 0))"
-    ].join("\n"));
+      "line UseA = segment(start: A.result[0], end: (0, 0))",
+      "line UseB = segment(start: B.result[0], end: (0, 0))"
+    ].join("\n"), true);
     const { typescript, rust } = await evaluateBoth(fixture);
 
     expect(typescript.errors).toEqual([]);
@@ -173,11 +173,11 @@ describe("root geometry collection carry value-for through persistent Rust", () 
       "point Invalid = coordinate(x: 0, y: 4)",
       "const initial: point[] = [Valid, Invalid]",
       "for i in range(min: 0, max: 0, step: 1) carry points: point[] = initial {",
-      "  const mapped: point[] = for item in points { coordinate(x: 1 / item.x, y: item.y) }",
+      "  const mapped: point[] = for item in points { coordinate(x: 1 / item#x, y: item#y) }",
       "  next points = mapped",
       "}",
       `line Selected = segment(start: points[${index}], end: (0, 0))`
-    ].join("\n"));
+    ].join("\n"), true);
 
     const validFixture = fixtureForIndex(0);
     const selectedElement = validFixture.elements.find((candidate) => candidate.name === "Selected");
@@ -228,11 +228,11 @@ describe("root geometry collection carry value-for through persistent Rust", () 
       "const chooseMapped: boolean = true",
       "const initial: point[] = if (chooseMapped) { mappedInitial } else { [B] }",
       "for i in range(min: 0, max: 0, step: 1) carry points: point[] = initial {",
-      "  const mapped: point[] = for item in points { coordinate(x: item.x + 1, y: item.y + 2) }",
+      "  const mapped: point[] = for item in points { coordinate(x: item#x + 1, y: item#y + 2) }",
       "  next points = mapped",
       "}",
       "line Selected = segment(start: points[0], end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const { typescript, rust } = await evaluateBoth(fixture);
 
     expect(typescript.errors).toEqual([]);
@@ -255,7 +255,7 @@ describe("root geometry collection carry value-for through persistent Rust", () 
       "  next points = mapped",
       "}",
       "line Selected = segment(start: points[0], end: (4, 5))"
-    ].join("\n"));
+    ].join("\n"), true);
     const node = [...optionsFor(fixture).geometryCollectionNodesByValueId!.values()]
       .find((candidate) => candidate.kind === "geometryValueMap");
     if (!node || node.kind !== "geometryValueMap") throw new Error("compiler omitted geometry map node");

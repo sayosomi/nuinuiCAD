@@ -4,7 +4,7 @@ import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor
 } from "./languageAnalysisSession";
-import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { referencePickTargetProofFor } from "../../src/vscode/referencePickProtocol";
 import { referencePickHoverForCanvasOption, startVscodeReferencePickCanvasSession, selectVscodeReferencePickCanvasDraft, confirmVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
@@ -353,7 +353,7 @@ curve C = bezier(start: A, end: B, intermediates: [
     bridge.dispose();
   });
   it("replaces a fixed generated endpoint with another exact occurrence through the Source bridge", async () => {
-    const reference = "G[1].end";
+    const reference = "G[1]#end";
     const source = `nui 1
 for j in range(min: 0, max: 1, step: 1, showGenerated: true) {
   line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
@@ -363,9 +363,10 @@ line H = segment(start: ${reference}, end: (10, 20))
     const document = createDocument(source);
     const editor = createEditor(document);
     mocks.textDocuments = [document];
-    const languageSession = createLanguageAnalysisSession(source);
+    const languageSession = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const bridge = createVscodeReferencePickSourceBridge({
       editor: editor as never,
+      stagedAuthoredGeometry: true,
       languageAnalysisSession: languageSession,
       requestId: 1559,
       normalizedSourceOffset: source.indexOf(reference) + 1,
@@ -431,10 +432,10 @@ line H = segment(start: ${reference}, end: (10, 20))
     if (!confirmed) throw new Error("Canvas did not confirm the selected generated endpoint");
 
     expect(await bridge.handleResult(confirmed)).toBe("applied");
-    expect(document.getText()).toBe(source.replace(reference, "G[0].end"));
+    expect(document.getText()).toBe(source.replace(reference, "G[0]#end"));
     expect(bridge.appliedHandoff()?.references).toEqual([{ base: "G", occurrenceIndex: 0, pointKey: "end" }]);
     expect(mocks.executeCommand).toHaveBeenCalledTimes(1);
-    expect(mocks.executeCommand.mock.calls[0]?.[1]).toMatchObject({ snippet: "G[0].end" });
+    expect(mocks.executeCommand.mock.calls[0]?.[1]).toMatchObject({ snippet: "G[0]#end" });
     bridge.dispose();
   });
   it.each(["\n", "\r\n"].flatMap(eol =>
@@ -456,7 +457,7 @@ line H = segment(start: ${reference}, end: (10, 20))
     const document = createDocument(lines.join(eol));
     const editor = createEditor(document);
     mocks.textDocuments = [document];
-    const session = createLanguageAnalysisSession(source);
+    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const sourceSnapshot = { normalizedSource: source, sourceRevision: session.getSourceRevision() };
     const semantic = currentCompiledSemanticSnapshotFor(session, sourceSnapshot);
     const compiled = semantic?.compiled;
@@ -465,7 +466,8 @@ line H = segment(start: ${reference}, end: (10, 20))
     const target = queryDslReferencePickTarget({ source: sourceSnapshot, position: source.indexOf("\n\n") + 1, semantic });
     if (!target) throw new Error("missing target on blank line");
     const bridge = createVscodeReferencePickSourceBridge({
-      editor: editor as never, languageAnalysisSession: session, requestId: 1820,
+      editor: editor as never,
+      stagedAuthoredGeometry: true, languageAnalysisSession: session, requestId: 1820,
       normalizedSourceOffset: target.range.from, expectedTargetProof: referencePickTargetProofFor(source, target),
       postMessage: vi.fn()
     });
@@ -644,16 +646,17 @@ line H = segment(start: ${reference}, end: (10, 20))
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
     const document = createDocument(source);
     const editor = createEditor(document);
     mocks.textDocuments = [document];
     const bridge = createVscodeReferencePickSourceBridge({
       editor: editor as never,
-      languageAnalysisSession: createLanguageAnalysisSession(source),
+      stagedAuthoredGeometry: true,
+      languageAnalysisSession: createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true }),
       requestId: 22,
-      normalizedSourceOffset: source.indexOf("Base.length") + 1,
+      normalizedSourceOffset: source.indexOf("Base#length") + 1,
       initialNumericPropertyDraft: { reference: { base: "Base" }, property: "length" },
       postMessage: vi.fn()
     });
@@ -728,7 +731,8 @@ line H = segment(start: ${reference}, end: (10, 20))
     const position = source.indexOf("20") + 1;
     const bridge = createVscodeReferencePickSourceBridge({
       editor: editor as never,
-      languageAnalysisSession: createLanguageAnalysisSession(source),
+      stagedAuthoredGeometry: true,
+      languageAnalysisSession: createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true }),
       requestId: 21,
       normalizedSourceOffset: position,
       postMessage
@@ -761,11 +765,11 @@ line H = segment(start: ${reference}, end: (10, 20))
     expect(editor.edit).not.toHaveBeenCalled();
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       "editor.action.insertSnippet",
-      expect.objectContaining({ snippet: "Base.length" })
+      expect.objectContaining({ snippet: "Base#length" })
     );
-    expect(document.getText()).toContain("dx: Base.length");
+    expect(document.getText()).toContain("dx: Base#length");
     expect(mocks.showTextDocument.mock.calls[1]?.[1]).toMatchObject({
-      selection: { start: { line: 4, character: source.split("\n")[4]!.indexOf("20") + "Base.length".length } }
+      selection: { start: { line: 4, character: source.split("\n")[4]!.indexOf("20") + "Base#length".length } }
     });
   });
 
@@ -885,6 +889,100 @@ it.each(['insert', 'replace', 'cancel', 'version', 'range', 'uri', 'focus', 'clo
     expect(result).toBe(outcome === 'cancel' || outcome === 'copy' ? 'active' : outcome === 'unknown' ? 'rejected' : 'stale');
     if (outcome === 'copy') expect(mocks.writeText).toHaveBeenCalledWith('A');
   }
+  bridge.dispose();
+});
+
+it.each([
+  [{ base: "A", pointKey: "start" }, undefined, "A#start"],
+  [{ base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" }, pointKey: "end" }, undefined, "G::I.Out#end"],
+  [{ base: "Parts::Bit", authoredMember: { receiver: "Parts", name: "Bit" }, pointKey: "start" }, undefined, "Parts.Bit#start"],
+  [{ base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" } }, "endPoint.x", "G::I.Out#end#x"]
+] as const)("uses the published authored reference for Browse copy and one confirmed Source edit: %o", async (reference, property, expected) => {
+  const source = "nui 1\r\n// value: placeholder\r\n// retained";
+  const document = createDocument(source);
+  const editor = createEditor(document);
+  const from = source.indexOf("placeholder");
+  const to = from + "placeholder".length;
+  editor.selection = { start: document.positionAt(from), end: document.positionAt(to), active: document.positionAt(to) };
+  mocks.textDocuments = [document];
+  const bridge = createVscodeReferencePickSourceBridge({ editor: editor as never,
+    languageAnalysisSession: createLanguageAnalysisSession(source), requestId: 1593, normalizedSourceOffset: from,
+    browse: true, postMessage: vi.fn() });
+  const request = bridge.start()!;
+  const base = { type: "referencePickResult" as const, requestId: request.requestId, documentUri: request.documentUri,
+    documentVersion: request.documentVersion, targetProof: request.targetProof };
+  expect(await bridge.handleResult({ ...base, status: "started", sessionMode: "browse", candidateReferences: [],
+    browseReferences: [reference], browseNumericCandidates: property ? [{ reference, properties: [property] }] : [] })).toBe("started");
+  const chosen = { ...base, reference: { base: reference.base, ...("pointKey" in reference ? { pointKey: reference.pointKey } : {}) }, property };
+  expect(await bridge.handleResult({ ...chosen, status: "copy", property: "startPoint.x" })).toBe("rejected");
+  expect(mocks.writeText).not.toHaveBeenCalled();
+  expect(await bridge.handleResult({ ...chosen, status: "copy" })).toBe("active");
+  expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith(expected);
+  expect(document.getText()).toBe(source);
+  mocks.showInformationMessage.mockImplementation(async (message, _options, action) => {
+    expect(message).toContain(`Insert text: ${JSON.stringify(expected)}`);
+    expect(document.getText()).toBe(source);
+    return action;
+  });
+  expect(await bridge.handleResult({ ...chosen, status: "explicit-edit" })).toBe("applied");
+  expect(document.getText()).toBe(source.replace("placeholder", expected));
+  expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+  expect(editor.undo()).toBe(true);
+  expect(document.getText()).toBe(source);
+  bridge.dispose();
+});
+
+it("#2320 writes the exact published numeric candidate into the authored target", async () => {
+  const normalized = [
+    "nui 1",
+    "module Make() {",
+    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "}",
+    "instance Use = Make()",
+    "line Base = segment(start: (0, 0), end: (4, 0))",
+    "point Result = coordinate(x: Base#length + 2, y: 0)"
+  ].join("\n");
+  const source = normalized.replace(/\n/g, "\r\n");
+  const document = createDocument(source);
+  const editor = createEditor(document);
+  mocks.textDocuments = [document];
+  const session = createLanguageAnalysisSession(source);
+  const sourceRevision = session.getSourceRevision();
+  const compile = (text: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource: text, sourceRevision });
+    return compileDslDocument(text, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-native-pick:${index}`])) });
+  };
+  const compiled = compile(normalized);
+  expect(compiled.diagnostics).toEqual([]);
+  const documentUri = document.uri.toString();
+  const bridge = createVscodeReferencePickSourceBridge({ editor: editor as never,
+    languageAnalysisSession: session, requestId: 1842, normalizedSourceOffset: normalized.indexOf("#length") + 2,
+    semanticSnapshot: { sourceDocumentUri: documentUri, rootDocumentId: documentUri, graphRevision: 1,
+      documentVersion: document.version, sourceText: normalized, sourceRevision, compiled },
+    validateSemanticSnapshot: async () => true, postMessage: vi.fn() });
+  const request = bridge.start();
+  expect(request?.targetProof?.oldText).toBe("Base#length");
+  if (!request) throw new Error("Expected an exact authored pick request");
+  const base = { type: "referencePickResult" as const, requestId: request.requestId, documentUri: request.documentUri,
+    documentVersion: request.documentVersion, targetProof: request.targetProof };
+  const reference = { base: "Use::Edge", authoredMember: { receiver: "Use", name: "Edge" } };
+  expect(await bridge.handleResult({ ...base, status: "started", candidateReferences: [reference],
+    numericCandidates: [{ reference, properties: ["endPoint.x"] }] })).toBe("started");
+  expect(await bridge.handleResult({ ...base, status: "confirmed", resultKind: "numericProperty",
+    reference: { base: "Use::Edge" }, property: "endPoint.x" })).toBe("applied");
+  const expected = source.replace("Base#length", "Use.Edge#end#x");
+  expect(document.getText()).toBe(expected);
+  expect(mocks.executeCommand).toHaveBeenCalledExactlyOnceWith("editor.action.insertSnippet",
+    expect.objectContaining({ snippet: "Use.Edge#end#x" }));
+  const after = compile(expected.replace(/\r\n/g, "\n"));
+  expect(after.diagnostics).toEqual([]);
+  const evaluated = evaluateElementsReference(after.document!.elements, buildEvaluationOptions({
+    compiledDocument: after as LastGoodDslDocument, evaluationLimitIndex: undefined
+  }));
+  const result = after.document!.elements.find(element => element.name === "Result")!;
+  expect(evaluated.errors).toEqual([]);
+  expect(evaluated.computedGeometry.get(result.id)).toMatchObject({ kind: "point", x: 14, y: 0 });
   bridge.dispose();
 });
 

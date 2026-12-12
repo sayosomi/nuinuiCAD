@@ -1,11 +1,12 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
 import { loadFreshNuiDocumentSnapshot } from "../src/documentSnapshot";
 import { evaluateNuiDocument } from "../src/documentEvaluation";
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 
 const temporaryDirectories: string[] = [];
 
@@ -108,6 +109,73 @@ describe("document_evaluate", () => {
 
     expect(result).toMatchObject({ status: "stale", rustEligible: true });
     expect(result.evaluation).toBeUndefined();
+  });
+
+  it("evaluates an exact file-backed Module endpoint with the production default in Rust", async () => {
+    const source = [
+      "nui 1",
+      "module Panel(width: number) {",
+      "  export line Edge = segment(start: (0, 0), end: (width, 4))",
+      "}",
+      "instance First = Panel(width: 3)",
+      "instance Second = Panel(width: 12)",
+      "point A = coordinate(x: First.Edge#length, y: First.Edge#end#y)",
+      "point B = coordinate(x: Second.Edge#end#x, y: Second.Edge#length)"
+    ].join("\r\n");
+    const filePath = await writeFixture(source);
+    const snapshot = await loadFreshNuiDocumentSnapshot(filePath, "document_evaluate");
+    expect(snapshot.compileStatus).toBe("valid");
+    const desiredIds = ["A", "B"].map(name => {
+      const element = snapshot.currentCompiled.document!.elements.find(element => element.name === name);
+      if (!element) throw new Error(`missing current authored geometry ${name}`);
+      return element.id;
+    });
+    const prebuiltBinaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+      throw new Error("rustStdioParityBinaryPath was not provided as a non-empty path");
+    }
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+    try {
+      const transport = vi.fn(rust.evaluateInput);
+      const result = await evaluateNuiDocument(filePath, { requestedElementIds: desiredIds }, {
+        transport
+      });
+      expect(result).toMatchObject({ status: "evaluated", compileStatus: "valid", rustEligible: true, sourceIdentity: snapshot.sourceIdentity });
+      expect(result.evaluation?.errors).toEqual([]);
+      const geometry = result.evaluation?.computedGeometry;
+      expect(geometry).toHaveLength(2);
+      expect(geometry?.[0]).toMatchObject({ kind: "point", elementId: desiredIds[0], x: 5, y: 4 });
+      expect(geometry?.[1]).toMatchObject({ kind: "point", elementId: desiredIds[1], x: 12 });
+      expect(geometry?.[1]?.kind === "point" && geometry[1].y).toBeCloseTo(Math.hypot(12, 4), 10);
+      expect(transport).toHaveBeenCalledOnce();
+      // The default file-backed route must refuse the old spelling before
+      // handing anything to the evaluation transport.
+      for (const old of ["First::Edge#length", "First.Edge.length"]) {
+        const legacyPath = await writeFixture(source.replace("First.Edge#length", old));
+        const refused = await evaluateNuiDocument(legacyPath, {}, { transport });
+        expect(refused, old).toMatchObject({ compileStatus: "fatal" });
+        expect(refused.evaluation, old).toBeUndefined();
+      }
+      expect(transport).toHaveBeenCalledOnce();
+    } finally { rust.dispose(); }
+  });
+
+  it("rejects an authored result when same-length Source bytes change during evaluation", async () => {
+    const source = "nui 1\nline Edge = segment(start: (0, 0), end: (10, 0))\nconst metric: number = Edge#length";
+    const filePath = await writeFixture(source);
+    const load = vi.fn(loadFreshNuiDocumentSnapshot);
+    const transport = vi.fn(async (input: EvaluateDocumentInput) => {
+      await writeFile(filePath, source.replace("(10, 0)", "(20, 0)"), "utf8");
+      return payloadFor(input);
+    });
+    const result = await evaluateNuiDocument(filePath, { includeEvaluatedElementIds: true }, {
+      loadSnapshot: load, transport, stagedRootScalarReferenceRoles: true
+    });
+
+    expect(result).toMatchObject({ status: "stale", compileStatus: "valid", rustEligible: true });
+    expect(result.evaluation).toBeUndefined();
+    expect(transport).toHaveBeenCalledOnce();
+    expect(load.mock.calls.map(call => call.slice(1))).toEqual([["document_evaluate", true], ["document_evaluate", true]]);
   });
 
   it("filters requested geometry while preserving structured errors and warnings", async () => {

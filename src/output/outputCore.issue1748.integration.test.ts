@@ -302,7 +302,7 @@ describe("#1796 source paint and semantic closed fill", () => {
         'import "./piece.nui" as piece',
         "group Placed {",
         "  instance Panel = piece::Piece()",
-        `  line Reflected = mirrorCopy(axis1: (${x}, 0), axis2: (${x}, 100), baseLines: [Panel::Ear])`,
+        `  line Reflected = mirrorCopy(axis1: (${x}, 0), axis2: (${x}, 100), baseLines: [Panel.Ear])`,
         "}",
         "layout L {",
         "  place Placed(at: (0, 0))",
@@ -312,6 +312,7 @@ describe("#1796 source paint and semantic closed fill", () => {
       const documentId = documentIdFromHost("file:///mirror-copy/root.nui");
       const graph = await buildMultiDocumentImportGraph({
         root: { kind: "root-current", documentId, normalizedSource: root, sourceRevision: revision },
+        stagedAuthoredEndpoint: true,
         declarationContributors: [moduleDeclarationContributor],
         loader: {
           loadSavedDependency: async () => ({
@@ -328,9 +329,10 @@ describe("#1796 source paint and semantic closed fill", () => {
       const artifact = graph.nodes.get(documentId)!.artifact;
       const compiled = compileDslDocument(root, {
         preparsed: artifact.parsed,
+        stagedRootScalarReferenceRoles: true,
         assignedStatementIds: artifact.statementIdByStatementIndex,
         sourceRevision: revision,
-        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
       });
       expect(graph.valid).toBe(true);
       expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);

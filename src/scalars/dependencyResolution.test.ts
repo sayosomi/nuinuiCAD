@@ -8,8 +8,8 @@ import type { ScalarEvaluation } from "@nuinuicad/nui-language";
 import { canonicalRegressionSource } from "../../test/canonicalRegressionSource";
 import reducer from "../../test/fixtures/issue-1474/continuation-2/R1-oracle.json";
 
-const compiledProgram = (lines: string[]) => {
-  const result = compileFreshCanonicalText(["nui 1", ...lines].join("\n"));
+const compiledProgram = (lines: string[], authored?: true) => {
+  const result = compileFreshCanonicalText(["nui 1", ...lines].join("\n"), authored);
   expect(result.status, JSON.stringify(result.diagnostics)).not.toBe("fatal");
   const compiled = result.doc;
   expect(compiled.diagnostics).toEqual([]);
@@ -110,9 +110,9 @@ describe("dependency resolution native stack safety", () => {
   it("retries transient geometry values after progress and retains source-specific lookup context", () => {
     const { program, id } = compiledProgram([
       "line Base = segment(start: (0, 0), end: (17, 0))",
-      "const length: number = Base.length",
+      "const length: number = Base#length",
       "const result: number = length + length"
-    ]);
+    ], true);
     let ready = false;
     const orders: number[] = [];
     const lookup = vi.fn((_reference, sourceOrder: number): ScalarEvaluation => {

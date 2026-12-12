@@ -26,6 +26,7 @@ import {
 } from "../model/pickCandidates";
 import {
   pointAnchorForSourceReference,
+  sourceReferenceBaseText,
   sourceReferenceText
 } from "../model/moduleSemanticCandidateBoundary";
 import { findPickOptionByRef, type PickRef } from "../model/pickReferences";
@@ -64,7 +65,9 @@ const activePickTarget = () => {
 const sourceReferenceValue = sourceReferenceText;
 
 const endpointForSourceReference = (sourceReference: CommandContext["pickedPointSourceReference"]) => {
-  const lineId = sourceReferenceValue(sourceReference ?? null);
+  const lineId = sourceReference?.authoredMember
+    ? sourceReferenceBaseText(sourceReference)
+    : sourceReferenceValue(sourceReference ?? null);
   const pointKey = sourceReference?.pointKey;
   if (!lineId || (pointKey !== "start" && pointKey !== "end")) return null;
   return { lineId, endpointKey: pointKey as "start" | "end" };
@@ -483,6 +486,7 @@ export const activePickCandidates = (currentEvaluation?: EvaluationResult) => {
     activeLinePickTarget,
     pickModeDraft: pickModeSession?.draft,
     moduleSemanticContext: {
+      stagedAuthoredMembers: (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
       moduleMaterialization: doc.moduleMaterialization,
       moduleSemanticAnalysis: doc.moduleSemanticAnalysis,
       sourceLexicalNamespace: doc.sourceLexicalNamespace,
@@ -923,12 +927,7 @@ export const applyPickedPoint = (context?: CommandContext) => {
           ? setParameterValue(
               element,
               activePointPickTarget.parameterKey,
-              context?.pickedPointSourceReference
-                ? {
-                    ...endpoint,
-                    lineId: sourceReferenceValue(context.pickedPointSourceReference) ?? endpoint.lineId
-                  }
-                : endpoint
+              endpoint
             )
           : element
       )

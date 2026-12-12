@@ -124,6 +124,7 @@ export const queryDslTypoSuggestions = ({
   let completion = queryDslCompletion({
     source,
     position: diagnosticRange.to,
+    rankTransformationOwnerTypo: diagnostic.code === "unresolved-transformation-target" ? true : undefined,
     semantic
   });
 

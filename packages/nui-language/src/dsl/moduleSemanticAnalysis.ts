@@ -16,11 +16,13 @@ import {
 import {
   resolveSourceLexicalDeclaration,
   resolveSourceLexicalPath,
+  resolveSourceGeneratedPart,
   resolveSourceLexicalPathFromDeclaration,
   sourceNamespaceScopeIdForDeclaration,
   type SourceLexicalDeclaration,
   type SourceLexicalLookup,
-  type SourceLexicalNamespaceIndex
+  type SourceLexicalNamespaceIndex,
+  resolveAuthoredSourceGeometryDeclaration,
 } from "./sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticRelatedInformation, DslDiagnosticPresentation, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
 import {
@@ -36,10 +38,10 @@ import {
 } from "./moduleScalarExpression";
 import { moduleCallEdges, moduleRecursionCycles } from "./moduleCallGraph";
 import { analyzeModuleBody } from "./moduleBodySemantic";
-import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
-import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredOrdinaryMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { validateChoiceMatchExhaustiveness, validateOptionalMatchExhaustiveness } from "../scalars/expressionTypecheck";
 import { optionalMatchBinderId } from "../scalars/optionalMatchBinder";
@@ -59,6 +61,7 @@ import {
   numericGeometryPropertySupportedByStaticTarget,
   numericGeometryStaticTargetForConstruction,
   numericGeometryStaticTargetForModuleInterface,
+  sourceNumericGeometryPropertyForStaticTarget,
   type NumericGeometryStaticTarget
 } from "../geometry/numericGeometryProperties";
 import { isDerivedPointKeyForGeometryCategory, isKnownDerivedPointKey, isLineEndpointPointKey } from "../model/pointAnchors";
@@ -561,7 +564,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   let suppressScalarRecordFieldDiagnostics = false;
   const addLocal = (statementIndex: number, local: LocalDiagnostic) => {
     if (suppressLocalDiagnostics && local.code !== "module-collection-index-type" &&
-      local.code !== EXAMPLE_OCCURRENCE_INACCESSIBLE &&
+      local.code !== EXAMPLE_OCCURRENCE_INACCESSIBLE && local.code !== "geometry-member-requires-dot" &&
       !local.code.startsWith("module-record-") && local.code !== "module-optional-value-required") return;
     const bucket = localDiagnosticsByStatement.get(statementIndex) ?? [];
     bucket.push(local);
@@ -930,12 +933,50 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return { kind: "undefined", instanceName, instanceSpan, exportName, memberSpan, relatedSources: [] };
   };
 
+  const resolveAuthoredInstanceExport = (
+    statementIndex: number,
+    ownerIndex: number | null,
+    receiver: { name: string; nameSpan: DslSpan },
+    member: { name: string; nameRange: DslSpan }
+  ): Extract<QualifiedModuleExportLookup, { kind: "deferred" }> | null => {
+    const path = parseDslReferenceToken(receiver.name);
+    const lookup = ownerIndex === null
+      ? resolveSourceLexicalPath(sourceNamespace, statementIndex, path, { authoredRolePath: true })
+      : resolveModuleLexicalPath(statementIndex, ownerIndex, path);
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance" ||
+        moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
+    const instanceName = path.segments.at(-1)!;
+    return {
+      kind: "deferred", instance: lookup.declaration, instanceName,
+      instanceSpan: { start: receiver.nameSpan.end - instanceName.length, end: receiver.nameSpan.end },
+      exportName: member.name, memberSpan: member.nameRange
+    };
+  };
+
+  // The authored member resolver never returns a usable outer instance.
+  // Preserve the exact capture diagnostic instead of treating it as an
+  // unknown public member or falling back to a generated-part lookup.
+  const authoredInstanceOuterCapture = (
+    statementIndex: number, ownerIndex: number | null, receiver: string, memberSpan: DslSpan
+  ): LocalDiagnostic | null => {
+    if (ownerIndex === null) return null;
+    const lookup = resolveModuleLexicalPath(statementIndex, ownerIndex, parseDslReferenceToken(receiver));
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance" ||
+        moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex) return null;
+    return issue("module-outer-capture", memberSpan,
+      "module body から outer module instance「" + receiver + "」を暗黙 capture できません。", {
+        relatedSources: relatedForDeclaration(lookup.declaration),
+        presentation: { key: "diagnostic.module-outer-capture", parameters: { name: receiver } }
+      });
+  };
+
   const resolveSourceScalar = (
     statementIndex: number,
     ownerIndex: number | null,
     name: string,
     boundaryOwnerIndex: number | null = ownerIndex,
-    referenceSpan: DslSpan = { start: 0, end: name.length }
+    referenceSpan: DslSpan = { start: 0, end: name.length },
+    authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): ReferenceResolution => {
     // Scalar AST reference spans include the leading `@`, while the
     // qualified-module resolver's source spans are defined over the path
@@ -943,10 +984,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // editor consumers can use them without reconstructing `instance::member`.
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const referenceTextStart = referenceSpan.end - referenceSpan.start === name.length + 1 ? 1 : 0;
-    const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart);
+    const qualified = authoredExport ?? resolveQualifiedModuleExport(lookupIndex, ownerIndex, name, referenceSpan, referenceTextStart);
     if (qualified?.kind === "deferred") {
       const scalarExport = qualifiedScalarExportFor(qualified);
       if (scalarExport?.kind === "scalar") {
+        if (input.stagedRootScalarReferenceRoles && !authoredExport) {
+          return {
+            target: null, type: null, resolution: "invalid",
+            diagnostic: issue("module-instance-member-requires-dot", qualified.memberSpan,
+              "Module instance の公開スカラーには . を使用してください。")
+          };
+        }
         return {
           target: {
             kind: "deferredModuleScalarExport",
@@ -1203,7 +1251,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const resolveCollectionIndex = (
     statementIndex: number,
     ownerIndex: number | null,
-    reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget }
+    reference: { name: string; span: DslSpan; recordField?: ModuleRecordFieldSourceTarget; authoredMember?: Extract<ScalarExpressionAst, { kind: "collectionIndex" }>["authoredMember"] }
   ): ModuleCollectionIndexReferenceResolution => {
     const invalid = (
       target: ModuleScalarSourceTarget | null,
@@ -1307,12 +1355,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
 
-    const qualified = path.segments.length > 1
+    const authored = reference.authoredMember;
+    const explicit = authored ? resolveAuthoredInstanceExport(statementIndex, ownerIndex, authored.receiver, authored.member) : null;
+    if (authored && !explicit) {
+      return invalid(null, "invalid", "module-undefined-instance-reference", "公開 collection の Module instance を解決できません。", authored.receiver.nameSpan);
+    }
+    const qualified = explicit ?? (path.segments.length > 1
       ? resolveQualifiedModuleExport(statementIndex, ownerIndex, reference.name, reference.span, reference.span.end - reference.span.start === reference.name.length + 1 ? 1 : 0)
-      : null;
+      : null);
     if (qualified?.kind === "deferred") {
       const exported = qualifiedCollectionExportFor(qualified);
       if (exported?.kind === "collection") {
+        if (input.stagedRootScalarReferenceRoles && !explicit) return invalid(null, "invalid", "module-instance-member-requires-dot",
+          "Module instance の公開 collection には . を使用してください。", qualified.memberSpan);
+        if (explicit && isDslOptionalValueType(exported.declaredValueType)) return invalid(null, "invalid", "module-optional-value-required",
+          "optional collection は使用前に optional value を解決してください。", qualified.memberSpan);
         const target: ModuleScalarSourceTarget = {
           kind: "deferredModuleCollectionExport",
           instanceStatementId: qualified.instance.statementId,
@@ -1640,6 +1697,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
   };
 
+  const isOrdinaryRecordRead = (target: ModuleRecordFieldSourceTarget) =>
+    !target.property || (target.property === "length" && isDslArrayValueType(dslRequiredValueTypeOf(target.valueType)));
+
   const analyzeExpression = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -1651,13 +1711,22 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     geometryPropertyResolver?: (reference: ModuleGeometryPropertyReferenceInput) => ModuleGeometryPropertyReferenceResolution,
     geometryBuiltinResolver?: ModuleGeometryBuiltinReferenceResolver,
     expectedTypeRelatedSources: readonly DiagnosticRelatedSource[] = [],
-    earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>
+    earlierCallArguments?: ReadonlyMap<string, ModuleScalarExpressionSemantic>,
+    authoredValueForBinder?: { name: string; onRejectedMember: (span: DslSpan) => void }
   ) => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const local: LocalDiagnostic[] = [];
+    const isMappedBinder = (name: string, span: DslSpan) => {
+      if (!authoredValueForBinder) return false;
+      const path = parseDslReferenceToken(name);
+      if (path.absolute || path.segments[0] !== authoredValueForBinder.name) return false;
+      authoredValueForBinder.onRejectedMember(span);
+      return true;
+    };
     const semantic = parseAndCheckModuleScalarExpression({
       raw,
       span,
+      rolePostfix: input.stagedRootScalarReferenceRoles,
       expectedType,
       resolveReference: (reference) => {
         const resolution = resolver(reference);
@@ -1677,6 +1746,337 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ),
       resolveBareReference: bareResolver,
       resolveGeometryProperty: geometryPropertyResolver,
+      canResolveAuthoredCollectionIndex: input.stagedRootScalarReferenceRoles ? ({ receiver, member }) =>
+        !isMappedBinder(receiver.name, receiver.nameSpan) && resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member) !== null : undefined,
+      resolveAuthoredScalarMember: input.stagedRootScalarReferenceRoles ? (receiver, member, span) => {
+        if (isMappedBinder(receiver.name, receiver.nameSpan)) return null;
+        const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member);
+        if (!qualified) {
+          if (ownerIndex === null) return null;
+          const lookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, parseDslReferenceToken(receiver.name));
+          if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance" ||
+              moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex) return null;
+          return {
+            target: null, type: null, resolution: "outerCapture",
+            diagnostic: issue("module-outer-capture", member.nameRange,
+              `module body から outer module instance「${receiver.name}」を暗黙 capture できません。`, {
+                relatedSources: relatedForDeclaration(lookup.declaration),
+                presentation: { key: "diagnostic.module-outer-capture", parameters: { name: receiver.name } }
+              })
+          };
+        }
+        const resolution = resolveSourceScalar(statementIndex, ownerIndex, `${receiver.name}.${member.name}`, ownerIndex, span, qualified);
+        return resolution.target ? resolution : { ...resolution, blockedAuthoredMember: {
+          statementId: qualified.instance.statementId,
+          reason: resolution.diagnostic?.code === "module-private-member" ? "private" : "incompatible"
+        } };
+      } : undefined,
+      resolveAuthoredGeometryProperty: input.stagedRootScalarReferenceRoles
+        ? access => {
+            const receiver = access.receiver;
+            if (receiver.kind !== "reference" || receiver.localArgumentDotSpan) return null;
+            const indexedField = projectAuthoredPublicRecordCollectionField(access);
+            if (indexedField && !isMappedBinder(receiver.name, receiver.nameSpan)) {
+              const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, indexedField.member);
+              if (qualified) {
+                const node = indexedField.field;
+                const resolution = resolveGeometryProperty(statementIndex, ownerIndex, node, qualified);
+                const target = resolution.target;
+                return target?.kind === "recordField" && isOrdinaryRecordRead(target)
+                  ? { node, resolution: { ...resolution, authoredOrdinaryMember: true } }
+                  : null;
+              }
+            }
+            const ordinary = projectAuthoredOrdinaryMember(access);
+            if (ordinary) {
+              // A lexical :: path may find a real nominal Record, but it
+              // cannot stand in for the public member of a Module instance.
+              const qualifiedRecord = receiver.name.includes("::") && !isMappedBinder(receiver.name, receiver.nameSpan)
+                ? recordSourceLookup(lookupIndex, ownerIndex, receiver.name, receiver.nameSpan)
+                : null;
+              if (qualifiedRecord?.kind === "record" && qualifiedRecord.target.kind === "deferredModuleRecordExport") {
+                return { node: ordinary, resolution: { target: null, type: null, resolution: "invalid",
+                  diagnostic: issue("module-instance-member-requires-dot", qualifiedRecord.target.memberSpan,
+                    "Module instance の公開 Record には . を使用してください。") } };
+              }
+              const [first, second] = access.postfix;
+              if (first?.kind === "member" && second?.kind === "member") {
+                const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, first);
+                if (!qualified && !isMappedBinder(receiver.name, receiver.nameSpan)) {
+                  const capture = authoredInstanceOuterCapture(lookupIndex, ownerIndex, receiver.name, first.nameRange);
+                  if (capture) return { node: ordinary, resolution: {
+                    target: null, type: null, resolution: "outerCapture", diagnostic: capture
+                  } };
+                }
+                if (qualified) {
+                  const property = ordinary.property.slice(first.name.length + 1);
+                  const base = `${receiver.name}.${first.name}`;
+                  const baseSpan = { start: receiver.nameSpan.start, end: first.nameRange.end };
+                  if (access.postfix.length === 2 && second.name === "length") {
+                    const node = { ...ordinary, elementName: base, elementNameSpan: baseSpan,
+                      property: "length", propertySpan: second.nameRange };
+                    const resolution = resolveGeometryProperty(statementIndex, ownerIndex, node, qualified);
+                    if (resolution.target?.kind === "deferredModuleCollectionExportLength" || resolution.diagnostic) {
+                      return { node, resolution: { ...resolution, authoredOrdinaryMember: true } };
+                    }
+                  }
+                  const record = recordSourceLookup(lookupIndex, ownerIndex, base, baseSpan, qualified);
+                  if (record.kind !== "record" || isDslOptionalValueType(record.valueType)) return null;
+                  const node = { ...ordinary, elementName: base, elementNameSpan: baseSpan,
+                    property, propertySpan: { start: second.nameRange.start, end: ordinary.propertySpan.end } };
+                  const target = recordFieldTargetFor(record, node);
+                  if (!target?.type || !isOrdinaryRecordRead(target)) return null;
+                  return { node, resolution: { target, type: target.type, resolution: "resolved", authoredOrdinaryMember: true } };
+                }
+              }
+              const resolution = geometryPropertyResolver?.(ordinary);
+              const target = resolution?.target;
+              if (resolution?.diagnostic && (resolution.diagnostic.code === "module-record-field-unknown" ||
+                  (resolution.diagnostic.code === "module-optional-value-required" && target?.kind === "recordField"))) {
+                return { node: ordinary, resolution: { ...resolution, authoredOrdinaryMember: true } };
+              }
+              return resolution && target && (
+                (target.kind === "recordField" && target.record.kind !== "deferredModuleRecordExport" && isOrdinaryRecordRead(target)) || target.kind === "collectionValueLength" ||
+                target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength"
+              ) ? { node: ordinary, resolution: { ...resolution, authoredOrdinaryMember: true } } : null;
+            }
+            // A Record field is an ordinary member even when its value is
+            // geometry. Prove the field and any literal collection selection
+            // before interpreting the remaining selectors as geometry.
+            const geometryStart = access.postfix.findIndex(part => part.kind === "geometry");
+            const fieldStart = access.postfix[0];
+            if (fieldStart?.kind === "member" && geometryStart > 0 && !isMappedBinder(receiver.name, receiver.nameSpan)) {
+              const record = recordSourceLookup(lookupIndex, ownerIndex, receiver.name, receiver.nameSpan);
+              if (record.kind === "record" && record.target.kind !== "deferredModuleRecordExport") {
+                if (isDslOptionalValueType(record.valueType)) return null;
+                let fieldPath = "";
+                let hasFieldIndex = false;
+                for (const part of access.postfix.slice(0, geometryStart)) {
+                  if (part.kind === "member" && !part.optional) fieldPath += (fieldPath ? "." : "") + part.name;
+                  else if (fieldPath && !hasFieldIndex && part.kind === "index" && part.index.kind === "numberLiteral" &&
+                      Number.isSafeInteger(part.index.value) && part.index.value >= 0) {
+                    hasFieldIndex = true;
+                    fieldPath += `[${part.index.value}]`;
+                  } else return null;
+                }
+                const field = recordMemberFor(record, fieldPath);
+                if (!field || !isDslGeometryValueType(field.valueType)) return null;
+                const geometryParts = access.postfix.slice(geometryStart);
+                const selectors: Array<string | number> = [];
+                for (const part of geometryParts) {
+                  if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+                  else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
+                  else return null;
+                }
+                const property = sourceNumericGeometryPropertyForStaticTarget(
+                  numericGeometryStaticTargetForModuleInterface(field.valueType.kind), selectors);
+                if (!property) return null;
+                const node = {
+                  kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                  elementNameSpan: receiver.nameSpan, property: `${fieldPath}.${property}`,
+                  propertySpan: { start: fieldStart.nameRange.start, end: access.span.end }
+                };
+                const target = recordFieldTargetFor(record, node);
+                return target?.type ? { node, resolution: { target, type: target.type, resolution: "resolved", authoredRecordGeometry: true } } : null;
+              }
+            }
+            const path = parseDslReferenceToken(receiver.name);
+            const head = access.postfix[0];
+            const publicMember = head?.kind === "member" && !head.optional ? head : undefined;
+            const propertyParts = publicMember ? access.postfix.slice(1) : access.postfix;
+            const propertyStart = propertyParts[0];
+            if (propertyStart?.kind !== "geometry") return null;
+            const selectors: Array<string | number> = [];
+            for (const part of propertyParts) {
+              if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+              else if (part.kind === "index" && part.index.kind === "numberLiteral") selectors.push(part.index.value);
+              else return null;
+            }
+            const choiceProperty = selectors.length === 1 && typeof selectors[0] === "string" ? selectors[0] : undefined;
+            const unsupportedOnKnownGeometry = () => {
+              if (!choiceProperty) return null;
+              const propertySpan = propertyStart.nameRange;
+              return {
+                node: { kind: "geometryProperty" as const, span: access.span,
+                  elementName: publicMember ? `${receiver.name}.${publicMember.name}` : receiver.name,
+                  elementNameSpan: publicMember ? { start: receiver.nameSpan.start, end: publicMember.nameRange.end } : receiver.nameSpan,
+                  property: choiceProperty, propertySpan },
+                resolution: {
+                  target: null, type: null, resolution: "invalid" as const,
+                  diagnostic: issue("module-unknown-geometry-property", propertySpan,
+                    `geometry property「${choiceProperty}」を解決できません。`,
+                    { presentation: { key: "diagnostic.module-unknown-geometry-property", parameters: { property: choiceProperty } } })
+                }
+              };
+            };
+            if (!publicMember && activeGeometryValueBinder && !path.absolute && path.segments.length === 1 &&
+                path.segments[0] === activeGeometryValueBinder.name) {
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(activeGeometryValueBinder.sourceElementType), selectors);
+              if (!property) return null;
+              const node = {
+                kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property: property.replace(/^(start|end)Point\.([xy])$/, "$1.$2"),
+                propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+              };
+              const resolution = geometryPropertyResolver?.(node);
+              return resolution?.target?.kind === "geometryValueForBinder" &&
+                resolution.target.binderId === activeGeometryValueBinder.binderId ? { node, resolution } : null;
+            }
+            const lookup = ownerIndex === null
+              ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
+              : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+            if (publicMember && lookup.kind === "resolved" && lookup.declaration.kind === "extract") {
+              const selected = resolveSourceGeneratedPart(sourceNamespace, lookup.declaration, publicMember.name);
+              if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry" ||
+                  selected.declaration.statement.kind !== "element" || selected.declaration.statementIndex >= lookupIndex ||
+                  moduleOwnerIndexOf(statements, selected.declaration.statementIndex) !== ownerIndex) return null;
+              const declaration = selected.declaration;
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryTargetForSourceStatement(declaration.statementIndex, ownerIndex, selected.declaration.statement), selectors);
+              const target = property ? declarationGeometryPropertyTarget(declaration, stableStatementIdByIndex, property) : null;
+              if (!property || !target) return null;
+              const stagePath = input.resolveGeometryStageSelection?.({
+                useStatementIndex: statementIndex, statementId: declaration.statementId, members: []
+              }).stagePath ?? ["final"];
+              return {
+                node: {
+                  kind: "geometryProperty", span: access.span, elementName: `${receiver.name}.${publicMember.name}`,
+                  elementNameSpan: { start: receiver.nameSpan.start, end: publicMember.nameRange.end }, property,
+                  propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+                },
+                resolution: { target: { ...target, stagePath }, type: { kind: "number" }, resolution: "resolved" }
+              };
+            }
+            if (publicMember) {
+              const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, publicMember);
+              if (!qualified) {
+                const capture = authoredInstanceOuterCapture(lookupIndex, ownerIndex, receiver.name, publicMember.nameRange);
+                return capture ? {
+                  node: { kind: "geometryProperty", span: access.span, elementName: receiver.name + "." + publicMember.name,
+                    elementNameSpan: { start: receiver.nameSpan.start, end: publicMember.nameRange.end },
+                    property: choiceProperty ?? selectors.join("."), propertySpan: { start: propertyStart.nameRange.start, end: access.span.end } },
+                  resolution: { target: null, type: null, resolution: "outerCapture", diagnostic: capture }
+                } : null;
+              }
+              const exported = qualifiedScalarExportFor(qualified);
+              if (exported?.kind !== "geometry") return null;
+              const foreign = exported.exportedIdentity && exported.exportedIdentity.documentId !== input.documentId;
+              const numericTarget = exported.category && !foreign
+                ? numericGeometryTargetForExport(exported.category, statements[exported.exportedStatementIndex])
+                : numericGeometryStaticTargetForModuleInterface(exported.interfaceType);
+              const numeric = sourceNumericGeometryPropertyForStaticTarget(numericTarget, selectors);
+              const choice = !foreign && choiceProperty
+                ? choiceGeometryPropertyTypeForStatement(statements[exported.exportedStatementIndex], choiceProperty)
+                : null;
+              const property = numeric ?? (choice ? choiceProperty : undefined);
+              const type: ScalarType | null = numeric ? { kind: "number" } : choice;
+              if (!property || !type) return unsupportedOnKnownGeometry();
+              return {
+                node: {
+                  kind: "geometryProperty", span: access.span, elementName: `${receiver.name}.${publicMember.name}`,
+                  elementNameSpan: { start: receiver.nameSpan.start, end: publicMember.nameRange.end },
+                  property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+                },
+                resolution: {
+                  type, resolution: "deferred", authoredModuleMember: true, target: {
+                    kind: "deferredModuleExportProperty", instanceStatementId: qualified.instance.statementId,
+                    instanceStatementIndex: qualified.instance.statementIndex, instanceName: qualified.instanceName, exportName: qualified.exportName,
+                    property, ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
+                    referenceSpan: access.span, instanceSpan: qualified.instanceSpan, memberSpan: qualified.memberSpan
+                  }
+                }
+              };
+            }
+            if (lookup.kind === "iteration" && !path.absolute && path.segments.length === 1 &&
+                lookup.valueType && isDslGeometryValueType(lookup.valueType)) {
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(lookup.valueType.kind), selectors);
+              if (!property) return unsupportedOnKnownGeometry();
+              const node = {
+                kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property: property.replace(/^(start|end)Point\.([xy])$/, "$1.$2"),
+                propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+              };
+              const resolution = geometryPropertyResolver?.(node);
+              const target = resolution?.target;
+              return resolution && target?.kind === "geometryValueForBinder" &&
+                target.binderId === `binding:iteration:${lookup.statementId}` &&
+                target.statementId === lookup.statementId && target.statementIndex === lookup.statementIndex
+                ? { node, resolution } : null;
+            }
+            if (lookup.kind === "parameter") {
+              const interfaceType = moduleGeometryInterfaceTypeOf(lookup.parameter.parameter.type);
+              if (!interfaceType) return null;
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(interfaceType), selectors);
+              if (!property) return unsupportedOnKnownGeometry();
+              const node = {
+                kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+              };
+              const resolution = geometryPropertyResolver?.(node);
+              return resolution?.target?.kind === "parameterProperty" ? { node, resolution } : null;
+            }
+            if (lookup.kind === "resolved" && lookup.declaration.kind === "carry" &&
+                lookup.declaration.statement.kind === "element" &&
+                moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex) {
+              const carry = lookup.declaration.statement.forCarries?.find(entry => entry.name === lookup.declaration.name);
+              if (!carry || !isDslGeometryValueType(carry.valueType)) return null;
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(carry.valueType.kind), selectors);
+              if (!property) return unsupportedOnKnownGeometry();
+              // Schema admission uses the model property; the dependency
+              // must still identify the exact carried endpoint and its axis.
+              const axis = /^(start|end)Point\.([xy])$/.exec(property);
+              const node = { kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property: axis ? `${axis[1]}.${axis[2]}` : property,
+                propertySpan: { start: propertyStart.nameRange.start, end: access.span.end } };
+              const resolution = geometryPropertyResolver?.(node);
+              return resolution?.target?.kind === "geometryCarry" && resolution.target.statementId === lookup.declaration.statementId
+                ? { node, resolution } : null;
+            }
+            if (lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration" &&
+                lookup.declaration.statement.kind === "typedDeclaration" &&
+                moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex) {
+              const valueType = lookup.declaration.statement.valueType;
+              if (!isDslGeometryValueType(valueType)) return null;
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(valueType.kind), selectors);
+              if (!property) return unsupportedOnKnownGeometry();
+              const node = {
+                kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+              };
+              const resolution = geometryPropertyResolver?.(node);
+              return resolution?.target && resolution.resolution === "resolved" && resolution.type?.kind === "number"
+                ? { node, resolution } : null;
+            }
+            if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
+                lookup.declaration.statement.kind !== "element" || lookup.declaration.statement.extractPart ||
+                moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) !== ownerIndex) return null;
+            const sourceGeometry = lookup.declaration.statement;
+            if (!isGeometryDeclarationCategory(sourceGeometry.category)) return null;
+            const property = sourceNumericGeometryPropertyForStaticTarget(
+              numericGeometryTargetForSourceStatement(lookup.declaration.statementIndex, ownerIndex, sourceGeometry), selectors
+            ) ?? (choiceProperty && choiceGeometryPropertyTypeForStatement(sourceGeometry, choiceProperty) ? choiceProperty : undefined);
+            if (!property) return unsupportedOnKnownGeometry();
+            const node = {
+              kind: "geometryProperty" as const, span: access.span,
+              elementName: receiver.name, elementNameSpan: receiver.nameSpan,
+              property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+            };
+            const resolution = geometryPropertyResolver?.(node);
+            const target = resolution?.target;
+            // An unindexed drawable in the same frame can resolve to the
+            // current occurrence. Retain that owner instead of demanding a
+            // static element property or substituting a concrete ordinal.
+            return resolution && target &&
+              (target.kind === "sourceGeometryProperty" || (target.kind === "forGroupOccurrenceProperty" && target.index === null)) &&
+              target.statementId === lookup.declaration.statementId && target.statementIndex === lookup.declaration.statementIndex
+              ? { node, resolution } : null;
+          }
+        : undefined,
       resolveOptionalMember: optionalMemberResolver.current
         ? (reference) => optionalMemberResolver.current!(statementIndex, ownerIndex, reference)
         : undefined,
@@ -1972,7 +2372,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     statementIndex: number,
     ownerIndex: number | null,
     base: string,
-    span: DslSpan
+    span: DslSpan,
+    authoredExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): RecordSourceLookup {
     if (!recordAnalysis) return { kind: "notRecord" };
     const matchBinding = [...activeRecordMatchBindings].reverse().find(binding => binding.name === base);
@@ -1992,9 +2393,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const path = parseDslReferenceToken(base);
-    const qualified = path.segments.length > 1
+    const qualified = authoredExport ?? (path.segments.length > 1
       ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, span)
-      : null;
+      : null);
     if (qualified?.kind === "deferred") {
       const exported = qualifiedRecordExportFor(qualified);
       if (exported?.kind === "record") {
@@ -2389,11 +2790,25 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return semantic(activeGeometryValueBinder, "resolved");
       }
     }
+    const authoredInput = input.stagedRootScalarReferenceRoles ? parseDslAuthoredConstructionInputReference(trimmed) : null;
+    const authoredOperand = input.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(trimmed) : null;
+    const indexedEndpoint = authoredOperand?.occurrenceRange ? authoredOperand.property : null;
+    const indexedEnd = indexedEndpoint ? authoredOperand!.occurrenceRange!.end : null;
+    const authoredIndexedMember = authoredOperand?.occurrenceRange != null && authoredOperand.postfix?.[0]?.kind === "member";
+    const authoredIndexedOwner = authoredIndexedMember && authoredOperand
+      ? recordSourceLookup(lookupIndex, ownerIndex, authoredOperand.pathText, {
+          start: semanticSpan.start + authoredOperand.pathRange.start,
+          end: semanticSpan.start + authoredOperand.pathRange.end
+        }) : null;
+    const indexedNominalField = authoredIndexedOwner?.kind === "record";
+    const parserOptions = authoredIndexedMember ? { rolePostfix: true as const } : undefined;
     const parsedScalar = logicalSource
-      ? parseScalarExpression(logicalSource, semanticSpan)
-      : parseScalarExpression(trimmed, { start: 0, end: trimmed.length });
-    if (parsedScalar.ast?.kind === "collectionIndex") {
-      const node = parsedScalar.ast;
+      ? parseScalarExpression(logicalSource, indexedEnd === null ? semanticSpan : { start: semanticSpan.start, end: semanticSpan.start + indexedEnd }, parserOptions)
+      : parseScalarExpression(trimmed, { start: 0, end: indexedEnd ?? trimmed.length }, parserOptions);
+    const node = parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
+      : authoredIndexedMember && !indexedNominalField && parsedScalar.ast?.kind === "referenceAccess"
+        ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) : null;
+    if (node) {
       const base = node.name;
       const baseSpan = logicalSource
         ? node.nameSpan
@@ -2401,10 +2816,29 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       referenceNameSpan = baseSpan;
       const collectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
       const path = parseDslReferenceToken(base);
-      const qualified = path.segments.length > 1
-        ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan)
-        : null;
+      const physicalSpan = (span: DslSpan) => logicalSource ? span
+        : { start: semanticSpan.start + span.start, end: semanticSpan.start + span.end };
+      const member = node.authoredMember;
+      const qualified = member
+        ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
+          { name: member.receiver.name, nameSpan: physicalSpan(member.receiver.nameSpan) },
+          { name: member.member.name, nameRange: physicalSpan(member.member.nameRange) })
+        : path.segments.length > 1 && !indexedEndpoint
+          ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan) : null;
+      if (member && !qualified) {
+        const capture = authoredInstanceOuterCapture(
+          lookupIndex, ownerIndex, member.receiver.name, physicalSpan(member.member.nameRange)
+        );
+        if (capture) { addLocal(statementIndex, capture); return semantic(null, "outerCapture"); }
+        addLocal(statementIndex, issue("module-geometry-reference", baseSpan, "Module instance の公開 collection を解決できません。"));
+        return semantic(null, "invalid");
+      }
       const deferredQualified = qualified?.kind === "deferred" ? qualified : null;
+      if (input.stagedRootScalarReferenceRoles && deferredQualified && !member) {
+        addLocal(statementIndex, issue("module-instance-member-requires-dot", deferredQualified.memberSpan,
+          "Module instance の公開 collection には . を使用してください。"));
+        return semantic(null, "invalid");
+      }
       const collection = deferredQualified
         ? qualifiedCollectionExportFor(deferredQualified)
         : null;
@@ -2449,9 +2883,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           : null
         : null;
       const expectedInterfaceType = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
-      const compatible = elementType !== null && (expected === "point"
-        ? elementType === "point"
-        : isModuleGeometryInterfaceAssignable(elementType, expectedInterfaceType));
+      const compatible = elementType !== null && (indexedEndpoint
+        ? expected === "point" && isModuleGeometryInterfaceAssignable(elementType, "path")
+        : expected === "point" ? elementType === "point" : isModuleGeometryInterfaceAssignable(elementType, expectedInterfaceType));
       const indexSource = logicalSource ?? trimmed;
       const indexSpan = node.index.span;
       const indexSemantic = analyzeExpression(
@@ -2502,7 +2936,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
         const sourceTarget = declarationGeometryTarget(occurrenceDeclaration, stableStatementIdByIndex);
         const actualInterfaceType = moduleGeometryInterfaceTypeOfElement(occurrenceDeclaration.statement);
-        if (!sourceTarget || !actualInterfaceType || !isModuleGeometryInterfaceAssignable(actualInterfaceType, expectedInterfaceType)) {
+        if (!sourceTarget || !actualInterfaceType || !(indexedEndpoint ? expected === "point" && isModuleGeometryInterfaceAssignable(actualInterfaceType, "path")
+          : isModuleGeometryInterfaceAssignable(actualInterfaceType, expectedInterfaceType))) {
           addLocal(statementIndex, issue("module-geometry-type-mismatch", baseSpan, `geometry reference「${base}」の型が一致しません(期待: ${expectedDiagnosticType})。`, {
             relatedSources: expectedRelatedSources.length ? expectedRelatedSources : declarationRelated,
             presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: base } }
@@ -2526,7 +2961,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           occurrenceIndexSpan: logicalSource
             ? node.index.span
             : { start: semanticSpan.start + node.index.span.start, end: semanticSpan.start + node.index.span.end },
-          occurrenceRange: { start: baseSpan.end, end: semanticSpan.end },
+          occurrenceRange: { start: baseSpan.end, end: indexedEnd === null ? semanticSpan.end : semanticSpan.start + indexedEnd },
+          ...(indexedEndpoint ? { pointKey: indexedEndpoint } : {}),
           ...(input.documentId ? { identity: qualifySemanticIdentity(input.documentId, sourceTarget.statementId) } : {})
         };
         return semantic(target, "resolved", null, expected === "point" ? "pointReference" : role);
@@ -2558,6 +2994,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         expectedGeometryKind: expected === "point" ? "point" : "line",
         expectedInterfaceType,
         index: indexSemantic,
+        ...(indexedEndpoint ? { pointKey: indexedEndpoint } : {}),
         source: base,
         referenceSpan: semanticSpan,
         nameSpan: baseSpan
@@ -2587,7 +3024,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ));
       return semantic(null, "invalid");
     }
-    const parsedReference = parseDslSourceReference(trimmed);
+    const authored = authoredInput ?? authoredOperand;
+    const parsedReference = authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(trimmed);
     if (parsedReference.kind !== "valid") {
       const relativeSpan = parsedReference.range;
       const invalidSpan = {
@@ -2608,6 +3046,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
     referenceNameSpan = baseSpan;
     const inputMembers = pointKey?.split(".") ?? [];
+    if (input.stagedRootScalarReferenceRoles && inputMembers[0] === "input" && !authoredInput) {
+      addLocal(statementIndex, issue("invalid-source-reference", semanticSpan,
+        "construction input は #input#argument で指定してください。", {
+          presentation: { key: "diagnostic.invalid-source-reference", parameters: { reference: trimmed } }
+        }));
+      return semantic(null, "invalid");
+    }
     const inputArgument = inputMembers[0] === "input" && inputMembers.length === 2 ? inputMembers[1] : null;
     const inputMemberSpan = reference.propertyRange
       ? {
@@ -2621,9 +3066,60 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           end: semanticSpan.start + reference.propertyRange.end
         }
       : inputMemberSpan;
-    const record = recordSourceLookup(lookupIndex, ownerIndex, base, baseSpan);
+    const authoredMember = authoredOperand?.postfix?.[0];
+    // A Module export can itself be a Record containing geometry. The
+    // first ordinary member proves the export; the rest are nominal fields.
+    const structured = input.stagedRootScalarReferenceRoles && trimmed.includes(".")
+      ? parseDslSourceReferenceAt(trimmed, 0, trimmed.length, { rolePostfix: true }) : null;
+    const recordMembers = (structured?.kind === "valid" && structured.end === trimmed.length ? structured.reference.postfix : null) ?? [];
+    const recordExportMember = recordMembers[0];
+    const recordMemberPath = (members: typeof recordMembers): string | null => {
+      let result = "";
+      let mayIndex = false;
+      for (const part of members) {
+        if (part.kind === "member" && !part.optional) {
+          result += (result ? "." : "") + part.name;
+          mayIndex = true;
+        } else if (part.kind === "index" && mayIndex && /^\d+$/.test(part.expression.trim()) &&
+            Number.isSafeInteger(Number(part.expression))) {
+          result += `[${Number(part.expression)}]`;
+          mayIndex = false;
+        } else return null;
+      }
+      return result || null;
+    };
+    const exportedRecordFieldPath = recordMemberPath(recordMembers.slice(1));
+    const recordExport = recordExportMember?.kind === "member" && !recordExportMember.optional && exportedRecordFieldPath
+      ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex, { name: base, nameSpan: baseSpan }, {
+          name: recordExportMember.name, nameRange: {
+            start: semanticSpan.start + recordExportMember.nameRange.start, end: semanticSpan.start + recordExportMember.nameRange.end
+          }
+        }) : null;
+    const recordBase = recordExport ? `${base}.${recordExport.exportName}` : base;
+    const recordBaseSpan = recordExport ? { start: baseSpan.start, end: recordExport.memberSpan.end } : baseSpan;
+    const fieldPath = recordExport ? exportedRecordFieldPath : recordMemberPath(recordMembers);
+    const recordField = fieldPath ? recordMembers[recordExport ? 1 : 0] : undefined;
+    const recordProperty = fieldPath ??
+      (authoredMember?.kind === "member" && !pointKey ? authoredMember.name : reference.property);
+    const recordPropertyRange = recordField?.kind === "member" ? { start: recordField.nameRange.start, end: trimmed.length }
+      : authoredMember?.kind === "member" && !pointKey ? authoredMember.nameRange : reference.propertyRange;
+    const record = authoredOperand && pointKey ? { kind: "notRecord" as const }
+      : recordSourceLookup(lookupIndex, ownerIndex, recordBase, recordBaseSpan, recordExport ?? undefined);
     if (record.kind === "record") {
-      const member = recordMemberFor(record, reference.property ?? "");
+      if (input.stagedRootScalarReferenceRoles && record.target.kind === "deferredModuleRecordExport" && !recordExport) {
+        addLocal(statementIndex, issue("module-instance-member-requires-dot", record.target.memberSpan,
+          "Module instance の公開 Record には . を使用してください。"));
+        return semantic(null, "invalid", null, role);
+      }
+      if (recordExport) {
+        if (isDslOptionalValueType(record.valueType)) {
+          addLocal(statementIndex, issue("module-optional-value-required", recordBaseSpan,
+            "optional Record は明示的に解決してから参照してください。"));
+          return semantic(null, "invalid", null, role);
+        }
+        referenceNameSpan = recordBaseSpan;
+      }
+      const member = recordMemberFor(record, recordProperty ?? "");
       const memberRequiredValueType = member ? dslRequiredValueTypeOf(member.valueType) : null;
       if (member && memberRequiredValueType && isDslGeometryValueType(memberRequiredValueType)) {
         const pointKey = member.property;
@@ -2633,8 +3129,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         if (!compatible) {
           addLocal(statementIndex, issue(
             "module-geometry-type-mismatch",
-            reference.propertyRange ? { start: semanticSpan.start + reference.propertyRange.start, end: semanticSpan.start + reference.propertyRange.end } : baseSpan,
-            `record field「${base}.${reference.property ?? ""}」の geometry 型が一致しません。`,
+            recordPropertyRange ? { start: semanticSpan.start + recordPropertyRange.start, end: semanticSpan.start + recordPropertyRange.end } : baseSpan,
+            `record field「${base}.${recordProperty ?? ""}」の geometry 型が一致しません。`,
             { presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: base } } }
           ));
           return semantic(null, "invalid", null, role);
@@ -2654,8 +3150,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       addLocal(statementIndex, issue(
         "module-record-value-in-geometry",
         baseSpan,
-        `record member「${base}.${reference.property ?? ""}」は geometry ではありません。`,
-        { presentation: { key: "diagnostic.module-record-value-in-geometry", parameters: { name: reference.property ?? base } } }
+        `record member「${base}.${recordProperty ?? ""}」は geometry ではありません。`,
+        { presentation: { key: "diagnostic.module-record-value-in-geometry", parameters: { name: recordProperty ?? base } } }
       ));
       return semantic(null, "invalid", null, role);
     }
@@ -2680,7 +3176,54 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // path already proven to name ordinary source geometry.
     const rootedGeometry = absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
       ? absoluteLookup : null;
-    const qualified = rootedGeometry ? null : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start);
+    const memberExport = authoredMember?.kind === "member"
+      ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex, { name: base, nameSpan: baseSpan }, {
+          name: authoredMember.name,
+          nameRange: { start: semanticSpan.start + authoredMember.nameRange.start, end: semanticSpan.start + authoredMember.nameRange.end }
+        })
+      : null;
+    const generatedPart = authoredMember?.kind === "member" && !memberExport
+      ? resolveAuthoredSourceGeometryDeclaration(sourceNamespace, lookupIndex, path, authoredMember.name)
+      : null;
+    if (authoredMember?.kind === "member" && !memberExport && !generatedPart) {
+      const capture = authoredInstanceOuterCapture(lookupIndex, ownerIndex, base, {
+        start: semanticSpan.start + authoredMember.nameRange.start, end: semanticSpan.start + authoredMember.nameRange.end
+      });
+      if (capture) { addLocal(statementIndex, capture); return semantic(null, "outerCapture", null, derivedRole); }
+      const receiver = resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true });
+      if (receiver.kind === "resolved" && receiver.declaration.kind === "extract") {
+        const part = resolveSourceGeneratedPart(sourceNamespace, receiver.declaration, authoredMember.name);
+        if (part.kind === "undefined" || part.kind === "ambiguous") {
+          const name = `${base}.${authoredMember.name}`;
+          const nameSpan = { start: baseSpan.start, end: semanticSpan.start + authoredMember.nameRange.end };
+          const code = part.kind === "undefined" ? "module-undefined-geometry-reference" : "module-ambiguous-geometry-reference";
+          addLocal(statementIndex, issue(code, nameSpan, part.kind === "undefined"
+            ? `未定義のgeometry「${name}」を参照しています。`
+            : `geometry「${name}」を一意に解決できません。`, {
+              presentation: { key: `diagnostic.${code}`, parameters: { name } }
+            }));
+          return semantic(null, part.kind === "undefined" ? "undefined" : "invalid", null, derivedRole);
+        }
+      }
+      addLocal(statementIndex, issue("invalid-source-reference", baseSpan,
+        "geometry の member 参照には公開された instance geometry または名前付き生成部品が必要です。"));
+      return semantic(null, "invalid", null, derivedRole);
+    }
+    if (generatedPart && authoredMember?.kind === "member") {
+      referenceNameSpan = { start: semanticSpan.start + authoredMember.nameRange.start, end: semanticSpan.start + authoredMember.nameRange.end };
+    }
+    const qualified = memberExport ?? (rootedGeometry || authoredOperand ? null
+      : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start));
+    const rejectLexicalMember = () => {
+      const markerEnd = baseSpan.end - path.segments.at(-1)!.length;
+      const marker = { start: markerEnd - 2, end: markerEnd };
+      addLocal(statementIndex, issue("geometry-member-requires-dot", marker,
+        "公開された instance geometry または名前付き生成部品には . を使用してください。"));
+      return semantic(null, "invalid", null, derivedRole);
+    };
+    const legacyBareMember = input.stagedRootScalarReferenceRoles && !authoredOperand &&
+      !pointKey && reference.occurrenceIndex === null && path.segments.length > 1;
+    if (legacyBareMember && qualified?.kind === "deferred") return rejectLexicalMember();
     if (qualified?.kind === "deferred") {
       if (inputMembers[0] === "input") {
         addLocal(statementIndex, issue(
@@ -2692,6 +3235,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return semantic(null, "invalid", null, derivedRole);
       }
       const exported = qualifiedScalarExportFor(qualified);
+      // A saved graph finalizes missing/private exports at the exact
+      // source owner, including when a separate layout/Style error exists.
+      // Keep early shape validation only for the standalone compile.
+      if (memberExport && !input.documentId &&
+          instances.some(instance => instance.statementId === qualified.instance.statementId && instance.callee)) {
+        if (exported?.kind !== "geometry") {
+          addLocal(statementIndex, issue(exported?.kind === "private" ? "module-private-member" : "module-undefined-export",
+            qualified.memberSpan, `公開 geometry「${qualified.exportName}」を解決できません。`));
+          return semantic(null, "invalid", null, derivedRole);
+        }
+        const expectedInterface = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
+        if (!pointKey && !isModuleGeometryInterfaceAssignable(exported.interfaceType, expectedInterface)) {
+          return rejectAccessor(`geometry export「${qualified.exportName}」は期待された ${expectedInterface} 型ではありません。`);
+        }
+      }
       if (pointKey && exported?.kind === "geometry") {
         const members = pointKey.split(".");
         const stageSelection = input.resolveGeometryStageSelection?.({
@@ -2781,11 +3339,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, qualified.kind === "forward" ? "forward" : qualified.kind === "undefined" ? "undefined" : qualified.kind === "outerCapture" ? "outerCapture" : "invalid", null, derivedRole);
     }
     const overlayLookup = rootedGeometry ?? resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
-    const lexicalLookup = rootedGeometry ?? (overlayLookup.kind === "iteration"
+    const lexicalLookup = (generatedPart ? { kind: "resolved" as const, declaration: generatedPart } : rootedGeometry) ?? (overlayLookup.kind === "iteration"
       ? overlayLookup
       : ownerIndex === null
         ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, base)
         : overlayLookup);
+    if (lexicalLookup.kind === "resolved" && lexicalLookup.declaration.statement.kind === "element" &&
+        lexicalLookup.declaration.statement.extractPart) {
+      const legacyPartHead = input.stagedRootScalarReferenceRoles && authoredMember?.kind !== "member" && path.segments.length > 1
+        ? resolveAuthoredSourceGeometryDeclaration(sourceNamespace, lookupIndex,
+            { ...path, segments: path.segments.slice(0, -1) }, path.segments.at(-1)!)
+        : null;
+      if (legacyBareMember || legacyPartHead?.statementId === lexicalLookup.declaration.statementId) return rejectLexicalMember();
+    }
     const occurrenceCandidates = reference.occurrenceIndex !== null && inputMembers[0] !== "input" &&
       !path.absolute && path.segments.length === 1 && lexicalLookup.kind === "undefined"
       ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)
@@ -3002,7 +3568,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(pointTarget, "resolved", null, derivedRole, actualValueType ?? undefined);
     }
     if (lookup.kind === "undefined") {
-      addLocal(statementIndex, issue("module-undefined-geometry-reference", baseSpan, `未定義のgeometry「${base}」を参照しています。`, { presentation: { key: "diagnostic.module-undefined-geometry-reference", parameters: { name: base } } }));
+      // For an ordinary segment's simple missing endpoint, the drawable
+      // compiler owns the exact dangling anchor and warning. No semantic
+      // target is granted, and qualified/indexed/member references stay fatal.
+      const danglingSegmentEndpoint = Boolean(authoredOperand && ownerIndex === null &&
+        statement?.kind === "element" && statement.type === "line" && statement.construction === "segment" &&
+        role === "pointReference" && !path.absolute && path.segments.length === 1 &&
+        reference.occurrenceIndex === null && authoredOperand.postfix?.length === 1 &&
+        (pointKey === "start" || pointKey === "end"));
+      if (!danglingSegmentEndpoint) addLocal(statementIndex, issue("module-undefined-geometry-reference", baseSpan, `未定義のgeometry「${base}」を参照しています。`, { presentation: { key: "diagnostic.module-undefined-geometry-reference", parameters: { name: base } } }));
       return semantic(null, "undefined", null, derivedRole);
     }
     if (lookup.kind === "iteration") {
@@ -3408,12 +3982,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const bezierKnots = invocation.construction === "bezier" && intermediatesArgument
       ? parseBezierKnots(source, intermediatesArgument.valueSpan).knots : [];
     const knotsUseParent = bezierKnots.some(knot => bezierKnotScalarArguments(knot.args)
-      .some(arg => hasBezierParentLocalArgument(arg.value)));
+      .some(arg => hasBezierParentLocalArgument(arg.value, input.stagedRootScalarReferenceRoles)));
     const spec = invocation.category ? constructionFor(invocation.category, invocation.construction) : null;
     if (spec && invocation.args.some(arg => arg.value.includes("."))) {
       const slots = geometryLocalArgumentParameters(spec);
       const authored = invocation.args.filter(arg => arg.key && slots.has(arg.key));
-      if (knotsUseParent || authored.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+      if (knotsUseParent || authored.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, input.stagedRootScalarReferenceRoles)))) {
         const earlier = new Map<string, ModuleScalarExpressionSemantic>();
         for (const arg of authored) {
           if (!arg.key || authored.filter(other => other.key === arg.key).length !== 1) continue;
@@ -3456,7 +4030,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (!candidate) return { members, collection: null };
       const listSpan = candidate.valueSpan;
       const listSource = source.slice(listSpan.start, listSpan.end);
-      const parsed = parseGeometryArrayExpression(listSource);
+      const parsed = parseGeometryArrayExpression(listSource, undefined, input.stagedRootScalarReferenceRoles);
       for (const diagnostic of parsed.diagnostics) {
         addLocal(statementIndex, issue(
           diagnostic.code,
@@ -4028,7 +4602,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         const record = knot.span;
         const slots = bezierKnotScalarArguments(knot.args);
         const checked = new Map<string, ModuleScalarExpressionSemantic | null>();
-        if (slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+        if (slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, input.stagedRootScalarReferenceRoles)))) {
           const earlier = new Map(priorParent);
           for (const { key, valueSpan } of slots) {
             if (slots.filter(other => other.key === key).length !== 1) continue;
@@ -4126,7 +4700,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     addDiagnostic: (diagnostic: ModuleScalarLocalDiagnostic) => void;
   }): ModuleGeometryValueExpressionSemantic | null => {
     const raw = source.slice(node.span.start, node.span.end);
+    const isAuthoredGeometryReference = (candidate: ScalarExpressionAst): boolean =>
+      candidate.kind === "referenceAccess" && Boolean(
+        parseDslAuthoredGeometryOperandReference(source.slice(candidate.span.start, candidate.span.end)) ||
+        projectAuthoredCollectionIndex(candidate)
+      );
     switch (node.kind) {
+      case "referenceAccess":
+        if (!isAuthoredGeometryReference(node)) {
+          addDiagnostic(issue("geometry-value-reference-required", node.span,
+            "geometry value の分岐結果には既存の bare geometry reference または対応する construction を指定してください。", {
+              presentation: { key: "diagnostic.geometry-value-reference-required" }
+            }));
+          return null;
+        }
+        return { kind: "reference", span: node.span, reference: resolveReference(raw, node.span, { expectedValueType, requireOptional }) };
       case "reference":
       case "geometryProperty":
       case "collectionIndex":
@@ -4149,7 +4737,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
         let fromNode = node.from;
         while (fromNode.kind === "group") fromNode = fromNode.expression;
-        if (fromNode.kind !== "reference" && fromNode.kind !== "geometryProperty" && fromNode.kind !== "collectionIndex") {
+        if (fromNode.kind !== "reference" && fromNode.kind !== "geometryProperty" && fromNode.kind !== "collectionIndex" &&
+            !isAuthoredGeometryReference(fromNode)) {
           addDiagnostic(issue("geometry-value-reference-required", fromNode.span, "座標オフセットの左辺には point 値への参照が必要です。", {
             presentation: { key: "diagnostic.geometry-value-reference-required" }
           }));
@@ -4489,7 +5078,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     options: Parameters<typeof resolveGeometry>[5] = {}
   ) => {
     const previous = suppressLocalDiagnostics;
-    suppressLocalDiagnostics = true;
+    suppressLocalDiagnostics = previous || !(input.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(rawValue));
     try {
       return resolveGeometry(statementIndex, null, rawValue, span, expected, options);
     } finally {
@@ -4545,7 +5134,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const resolveGeometryProperty = (
     statementIndex: number,
     ownerIndex: number | null,
-    reference: ModuleGeometryPropertyReferenceInput
+    reference: ModuleGeometryPropertyReferenceInput,
+    authoredCollectionExport?: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): ModuleGeometryPropertyReferenceResolution => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const collectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
@@ -4614,7 +5204,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         )
       };
     }
+    const authoredCollection = reference.authoredCollectionMember;
+    const authoredIndexedExport = (() => {
+      if (!authoredCollection) return null;
+      const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, authoredCollection.receiver, authoredCollection.member);
+      const exported = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
+      return exported?.kind === "collection" ? exported : null;
+    })();
+    // A member-shaped index can also be a Record field. A speculative
+    // public-instance probe must leave that receiver to the authored resolver.
+    if (authoredCollection && !authoredIndexedExport) return { target: null, type: null, resolution: "invalid" };
     const occurrenceCollectionType = (() => {
+      if (authoredIndexedExport) return authoredIndexedExport.valueType;
       const path = parseDslReferenceToken(reference.elementName);
       if (path.segments.length > 1) {
         const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
@@ -4639,8 +5240,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const occurrenceMember = isDslArrayValueType(occurrenceCollectionType) &&
       isDslGeometryValueType(occurrenceCollectionType.elementType) ? occurrenceCollectionType.elementType.kind : null;
     const pointOccurrence = occurrenceMember === "point";
+    const indexedEndpointAxis = reference.authoredIndexed ? /^(start|end)\.(x|y)$/.exec(reference.property) : null;
     if (reference.occurrenceIndex && collectionAnalysis && occurrenceMember &&
-        (pointOccurrence ? (reference.property === "x" || reference.property === "y") : reference.property === "length")) {
+        (pointOccurrence ? (reference.property === "x" || reference.property === "y") : reference.property === "length" || indexedEndpointAxis !== null)) {
       const source = input.logicalTextByStatementIndex?.get(statementIndex);
       const indexEnd = reference.occurrenceRange?.end ?? reference.occurrenceIndexSpan?.end;
       if (source && indexEnd !== undefined) {
@@ -4651,7 +5253,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           role: pointOccurrence ? "pointReference" : "lineReference"
         });
         if (selected.target?.kind === "collectionIndex" && selected.resolution === "resolved") {
-          const pointPath = /^(start|end)\.(x|y)$/.exec(reference.property);
+          const pointPath = indexedEndpointAxis;
           const property = pointPath ? pointPath[2]! : reference.property;
           const pointKey = pointPath?.[1];
           const type = pointPath || numericGeometryPropertySupportedByStaticTarget(
@@ -4699,10 +5301,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     if (reference.property === "length" && !reference.occurrenceIndex && collectionAnalysis) {
-      const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
+      const qualified = authoredCollectionExport ?? resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
       if (qualified?.kind === "deferred") {
         const exported = qualifiedCollectionExportFor(qualified);
         if (exported?.kind === "collection") {
+          if (input.stagedRootScalarReferenceRoles && !authoredCollectionExport) return {
+            target: null, type: null, resolution: "invalid",
+            diagnostic: issue("module-instance-member-requires-dot", qualified.memberSpan,
+              "Module instance の公開 collection には . を使用してください。")
+          };
           if (isDslOptionalValueType(exported.declaredValueType) && !reference.allowOptionalTraversal) return {
             target: null, type: null, resolution: "invalid",
             diagnostic: issue("module-optional-value-required", reference.span, "optional collection は使用前に optional value を解決してください。",
@@ -4743,6 +5350,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           resolution: qualified.kind === "forward" ? "forward" : qualified.kind === "undefined" ? "undefined" : qualified.kind === "outerCapture" ? "outerCapture" : "invalid"
         };
       }
+
+      if (authoredCollectionExport) return { target: null, type: null, resolution: "invalid" };
 
       const path = parseDslReferenceToken(reference.elementName);
       const lookup = ownerIndex === null
@@ -4851,9 +5460,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // property fallback gets a chance to report a misleading element error.
     if (reference.occurrenceIndex && collectionAnalysis) {
       const collectionPath = parseDslReferenceToken(reference.elementName);
-      const qualified = collectionPath.segments.length > 1
+      const qualified = authoredCollectionExport ?? (collectionPath.segments.length > 1
         ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan)
-        : null;
+        : null);
       const qualifiedCollection = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
       const lookup = !qualified
         ? ownerIndex === null
@@ -5349,6 +5958,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   optionalMemberResolver.current = (statementIndex, ownerIndex, reference) => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
+    if (input.stagedRootScalarReferenceRoles && reference.receiver.kind === "reference") {
+      const record = recordSourceLookup(lookupIndex, ownerIndex, reference.receiver.name, reference.receiver.nameSpan);
+      if (record.kind === "record" && record.target.kind === "deferredModuleRecordExport" && !record.optionalMatchBinder) {
+        addLocal(statementIndex, issue("module-instance-member-requires-dot", record.target.memberSpan,
+          "Module instance の公開 Record には . を使用してください。"));
+        return {
+          span: reference.span, receiverSpan: reference.receiverSpan, member: reference.member, memberSpan: reference.memberSpan,
+          receiverType: null, memberType: null, target: null, resolution: "invalid"
+        };
+      }
+    }
     const valueTypeForName = (name: string, span: DslSpan): DslValueType | null => {
       const record = recordSourceLookup(lookupIndex, ownerIndex, name, span);
       if (record.kind === "record") {
@@ -5384,8 +6004,31 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return null;
     };
 
-    const receiverType = reference.receiver.kind === "geometryProperty"
+    const authoredReceiver = reference.authoredOperator?.role === "member" && reference.receiver.kind === "geometryProperty"
+      ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
+          { name: reference.receiver.elementName, nameSpan: reference.receiver.elementNameSpan },
+          { name: reference.receiver.property, nameRange: reference.receiver.propertySpan })
+      : null;
+    const authoredCollection = authoredReceiver?.kind === "deferred" ? qualifiedCollectionExportFor(authoredReceiver) : null;
+    const authoredRecord = authoredReceiver?.kind === "deferred" && reference.receiver.kind === "geometryProperty"
+      ? recordSourceLookup(lookupIndex, ownerIndex, `${reference.receiver.elementName}.${reference.receiver.property}`, reference.receiver.span, authoredReceiver)
+      : null;
+    const publicRecordPath = reference.authoredOperator?.publicRecordPath;
+    const nestedAuthoredReceiver = publicRecordPath && authoredRecord?.kind === "record" &&
+      isDslRecordValueType(authoredRecord.valueType)
+      ? recordMemberFor(authoredRecord, publicRecordPath.join("."))
+      : null;
+    let receiverType = publicRecordPath ? nestedAuthoredReceiver?.valueType ?? null
+      : authoredCollection?.kind === "collection" ? authoredCollection.declaredValueType ?? authoredCollection.valueType
+      : authoredRecord?.kind === "record" ? authoredRecord.valueType ?? null
+      : reference.receiver.kind === "geometryProperty"
       ? (() => {
+          if (reference.authoredOperator?.role === "geometry") {
+            // A required Record can expose an optional geometry field. The
+            // geometry guard does not also unwrap an optional Record receiver.
+            const container = valueTypeForName(reference.receiver.elementName, reference.receiver.elementNameSpan);
+            if (!isDslRecordValueType(container)) return null;
+          }
           const base = resolveGeometryProperty(statementIndex, ownerIndex, {
             elementName: reference.receiver.elementName,
             property: reference.receiver.property,
@@ -5413,6 +6056,53 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         "optional member access の receiver は optional value (T?) である必要があります。",
         { presentation: { key: "diagnostic.optional-member-non-optional-receiver" } }
       ));
+    }
+
+    if (reference.authoredOperator && receiverType && isDslOptionalValueType(receiverType)) {
+      const required = dslRequiredValueTypeOf(receiverType);
+      const { endpoint, recordGeometry } = reference.authoredOperator;
+      let admitted: boolean;
+      if (recordGeometry) {
+        admitted = false;
+        // The first guard must belong to a nominal record. Resolve its
+        // selected field before checking the second guard against its own
+        // geometry type. The record guard also lifts a required field once.
+        if (isDslRecordValueType(required) && reference.receiver.kind === "reference") {
+          const field = resolveGeometryProperty(statementIndex, ownerIndex, {
+            elementName: reference.receiver.name, property: recordGeometry.field,
+            elementNameSpan: reference.receiver.nameSpan, propertySpan: recordGeometry.fieldSpan,
+            span: { start: reference.receiver.span.start, end: recordGeometry.fieldSpan.end },
+            allowOptionalTraversal: true
+          }).target;
+          const fieldValueType = field?.kind === "recordField" ? field.valueType : null;
+          const fieldGeometry = dslRequiredValueTypeOf(fieldValueType);
+          if (isDslGeometryValueType(fieldGeometry) && sourceNumericGeometryPropertyForStaticTarget(
+            numericGeometryStaticTargetForModuleInterface(fieldGeometry.kind), [recordGeometry.property]
+          )) {
+            receiverType = { kind: "optional", valueType: fieldGeometry };
+            admitted = true;
+          }
+        }
+      } else {
+        admitted = reference.authoredOperator.role === "geometry"
+          ? isDslGeometryValueType(required) && (!endpoint || Boolean(sourceNumericGeometryPropertyForStaticTarget(
+              numericGeometryStaticTargetForModuleInterface(required.kind), [endpoint.name, endpoint.axis]
+            )))
+          : isDslRecordValueType(required) || isDslArrayValueType(required);
+      }
+      if (!admitted) {
+        addLocal(statementIndex, issue(
+          "module-optional-member-reference",
+          reference.authoredOperator.span,
+          "optional member access の区切りと receiver の型が一致しません。",
+          { presentation: { key: "diagnostic.module-optional-member-reference" } }
+        ));
+        return {
+          span: reference.span, receiverSpan: reference.receiverSpan,
+          member: reference.member, memberSpan: reference.memberSpan,
+          receiverType, memberType: null, target: null, resolution: "invalid"
+        };
+      }
     }
 
     const memberInput = reference.receiver.kind === "reference"
@@ -5461,7 +6151,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
 
-    const resolved = resolveGeometryProperty(statementIndex, ownerIndex, memberInput);
+    const resolved = !publicRecordPath && authoredCollection?.kind === "collection" && authoredReceiver?.kind === "deferred"
+      ? resolveGeometryProperty(statementIndex, ownerIndex, { ...memberInput, property: reference.member, propertySpan: reference.memberSpan }, authoredReceiver)
+      : authoredRecord?.kind === "record"
+      ? (() => {
+          const target = isDslOptionalValueType(receiverType) ? recordFieldTargetFor(authoredRecord, {
+            ...memberInput, property: publicRecordPath ? [...publicRecordPath, reference.member].join(".") : reference.member, propertySpan: reference.memberSpan
+          }) : null;
+          return { target, type: target?.type ?? null, resolution: target ? "resolved" as const : "invalid" as const,
+            diagnostic: !target && isDslOptionalValueType(receiverType)
+              ? issue("module-record-field-unknown", reference.memberSpan, `Record field「${reference.member}」を解決できません。`)
+              : undefined };
+        })()
+      : resolveGeometryProperty(statementIndex, ownerIndex, memberInput);
     const memberType = resolved.target?.kind === "recordField" ? resolved.target.type : resolved.type;
     if (resolved.diagnostic) addLocal(statementIndex, resolved.diagnostic);
     if (receiverType === null && !resolved.diagnostic) {
@@ -5599,20 +6301,31 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return invalid("invalid", "record Module parameter の nominal type を解決できません。");
     }
     const trimmed = raw.trim();
-    const parsedScalar = input.logicalTextByStatementIndex?.get(statementIndex)
-      ? parseScalarExpression(input.logicalTextByStatementIndex.get(statementIndex)!, span)
-      : parseScalarExpression(trimmed, { start: 0, end: trimmed.length });
-    if (parsedScalar.ast?.kind === "collectionIndex") {
-      const node = parsedScalar.ast;
+    const logicalSource = input.logicalTextByStatementIndex?.get(statementIndex);
+    const recordIndexParserOptions = { rolePostfix: input.stagedRootScalarReferenceRoles };
+    const parsedScalar = logicalSource
+      ? parseScalarExpression(logicalSource, span, recordIndexParserOptions)
+      : parseScalarExpression(trimmed, { start: 0, end: trimmed.length }, recordIndexParserOptions);
+    const node = parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
+      : parsedScalar.ast?.kind === "referenceAccess"
+        ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) ?? projectAuthoredCollectionIndex(parsedScalar.ast)
+        : null;
+    if (node) {
       const base = node.name;
       const baseSpan = input.logicalTextByStatementIndex?.get(statementIndex)
         ? node.nameSpan
         : { start: span.start + node.nameSpan.start, end: span.start + node.nameSpan.end };
       const path = parseDslReferenceToken(base);
-      const qualified = path.segments.length > 1
-        ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, baseSpan)
-        : null;
+      const physicalSpan = (range: DslSpan) => logicalSource ? range : { start: span.start + range.start, end: span.start + range.end };
+      const authored = node.authoredMember;
+      const qualified = authored ? resolveAuthoredInstanceExport(statementIndex, ownerIndex,
+        { name: authored.receiver.name, nameSpan: physicalSpan(authored.receiver.nameSpan) },
+        { name: authored.member.name, nameRange: physicalSpan(authored.member.nameRange) })
+        : path.segments.length > 1 ? resolveQualifiedModuleExport(statementIndex, ownerIndex, base, baseSpan) : null;
       const deferredQualified = qualified?.kind === "deferred" ? qualified : null;
+      if ((authored && !deferredQualified) || (input.stagedRootScalarReferenceRoles && deferredQualified && !authored)) {
+        return invalid("invalid", "公開 Record collection の member を . で指定してください。", baseSpan);
+      }
       const exported = deferredQualified ? qualifiedCollectionExportFor(deferredQualified) : null;
       const parameter = path.segments.length === 1 && !path.absolute
         ? moduleParameterByName(statements, stableStatementIdByIndex, statementIndex, path.segments[0]!)
@@ -5788,13 +6501,25 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         resolution: "resolved"
       };
     }
-    const parsed = parseDslSourceReference(trimmed);
+    const authored = input.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(trimmed) : null;
+    const member = authored?.postfix?.[0];
+    const authoredMember = authored && authored.postfix?.length === 1 && member?.kind === "member" ? member : null;
+    const parsed = authoredMember && authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(trimmed);
     if (parsed.kind === "valid" && parsed.reference.property === null) {
       const baseSpan = {
         start: span.start + parsed.reference.pathRange.start,
         end: span.start + parsed.reference.pathRange.end
       };
-      const resolved = recordSourceLookup(statementIndex, ownerIndex, parsed.reference.pathText, baseSpan);
+      const qualified = authoredMember ? resolveAuthoredInstanceExport(statementIndex, ownerIndex,
+        { name: parsed.reference.pathText, nameSpan: baseSpan },
+        { name: authoredMember.name, nameRange: { start: span.start + authoredMember.nameRange.start, end: span.start + authoredMember.nameRange.end } }) : null;
+      if (authoredMember && !qualified) return invalid("invalid", "Record の公開メンバーを解決できません。");
+      const base = authoredMember ? `${parsed.reference.pathText}.${authoredMember.name}` : parsed.reference.pathText;
+      const resolved = recordSourceLookup(statementIndex, ownerIndex, base, baseSpan, qualified ?? undefined);
+      if (input.stagedRootScalarReferenceRoles && !authoredMember &&
+          resolved.kind === "record" && resolved.target.kind === "deferredModuleRecordExport" && !resolved.optionalMatchBinder) {
+        return invalid("invalid", "Module instance の公開 Record には . を使用してください。");
+      }
       if (resolved.kind === "record") {
         if (resolved.typeIdentity !== expectedTypeIdentity) {
           return invalid(
@@ -5806,6 +6531,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               : [],
             { key: "diagnostic.module-record-invalid-reference", parameters: { name: parsed.reference.pathText } }
             );
+        }
+        if (authoredMember && !allowOptionalReference && isDslOptionalValueType(resolved.valueType)) {
+          return invalid("invalid", "optional Record は明示的に解決してから参照してください。");
         }
         const resolvedRecordParameter = resolved.target.kind === "recordParameter" ? resolved.target : null;
         if (
@@ -5992,8 +6720,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (isDslGeometryValueType(requiredExpectedType)) {
       const source = input.logicalTextByStatementIndex?.get(statementIndex);
       const parsed = source
-        ? parseScalarExpression(source, valueSpan, { allowOpaqueNamedCalls: true })
-        : parseScalarExpression(rawValue, { start: 0, end: rawValue.length }, { allowOpaqueNamedCalls: true });
+        ? parseScalarExpression(source, valueSpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles })
+        : parseScalarExpression(rawValue, { start: 0, end: rawValue.length }, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
       const geometryType = requiredExpectedType.kind === "point" ? "point" : "line";
       const expectedInterfaceType = requiredExpectedType.kind;
       const geometryExpression = parsed.ast && (parsed.ast.kind === "noneLiteral" || parsed.ast.kind === "valueIf" || parsed.ast.kind === "valueMatch")
@@ -6067,7 +6795,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const logicalSource = input.logicalTextByStatementIndex?.get(statementIndex);
       const source = logicalSource ?? rawValue;
       const span = logicalSource ? valueSpan : { start: 0, end: rawValue.length };
-      const parsed = parseGeometryArrayExpression(source, span);
+      const parsed = parseGeometryArrayExpression(source, span, input.stagedRootScalarReferenceRoles);
       for (const diagnostic of parsed.diagnostics) {
         addLocal(statementIndex, issue(diagnostic.code, diagnostic.span, diagnostic.message));
       }
@@ -6236,7 +6964,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // Whole records already use singleton collection descriptors. Reuse the
     // generic optional-length presence signal without turning a record into
     // a scalar or evaluating any of its fields.
-    const recordMatch = expression.optionalRecordMatch && expression.scrutinee.kind === "reference"
+    const authoredRecordScrutinee = expression.optionalRecordMatch && expression.scrutinee.kind === "referenceAccess" &&
+      expression.scrutinee.receiver.kind === "reference" && !expression.scrutinee.receiver.localArgumentDotSpan &&
+      expression.scrutinee.postfix.length === 1 && expression.scrutinee.postfix[0]?.kind === "member" &&
+      !expression.scrutinee.postfix[0].optional ? (() => {
+        const { receiver, postfix, span } = expression.scrutinee;
+        const member = postfix[0]!;
+        if (receiver.kind !== "reference" || member.kind !== "member") return null;
+        const qualified = resolveAuthoredInstanceExport(statementIndex, ownerIndex, receiver, member);
+        if (qualified?.kind !== "deferred") return null;
+        return recordSourceLookup(statementIndex, ownerIndex, `${receiver.name}.${member.name}`, span, qualified);
+      })() : null;
+    const recordMatch: RecordSourceLookup | null = authoredRecordScrutinee ?? (expression.optionalRecordMatch && expression.scrutinee.kind === "reference"
       ? recordSourceLookup(statementIndex, ownerIndex, expression.scrutinee.name, expression.scrutinee.span)
       : expression.optionalRecordMatch && expression.scrutinee.kind === "collectionIndex"
         ? (() => {
@@ -6250,7 +6989,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             const definition = recordDefinitionFor(type.identity);
             return reference.target && definition ? { kind: "record" as const, target: reference.target, typeIdentity: type.identity, definition, valueType } : null;
           })()
-        : null;
+        : null);
+    if (input.stagedRootScalarReferenceRoles && expression.scrutinee.kind === "reference" &&
+        recordMatch?.kind === "record" && recordMatch.target.kind === "deferredModuleRecordExport" && !recordMatch.optionalMatchBinder) {
+      addLocal(statementIndex, issue("module-instance-member-requires-dot", recordMatch.target.memberSpan,
+        "Module instance の公開 Record には . を使用してください。"));
+      return null;
+    }
     const recordMatchValueId = recordMatch?.kind === "record" && recordMatch.target.kind === "recordValue"
       ? recordValueCollectionIdFor([], recordMatch.target.statementId)
       : recordMatch?.kind === "record" && recordMatch.target.kind === "recordParameter"
@@ -6261,9 +7006,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             ? indexedRecordValueCollectionIdFor(recordMatch.target.collectionValueId, recordMatch.target.index.ast) : null;
     const recordMatchType = recordMatch?.kind === "record" ? { kind: "record" as const, name: recordMatch.definition.name, identity: recordMatch.typeIdentity } : null;
     const recordScrutinee: ModuleScalarExpressionSemantic | null = recordMatchValueId && recordMatchType && isDslOptionalValueType(recordMatch?.kind === "record" ? recordMatch.valueType : null) ? {
-      ast: expression.scrutinee.kind === "collectionIndex" ? { kind: "reference", span: expression.scrutinee.span, nameSpan: expression.scrutinee.nameSpan, name: expression.scrutinee.name } : expression.scrutinee,
+      ast: expression.scrutinee.kind === "collectionIndex" ? { kind: "reference", span: expression.scrutinee.span, nameSpan: expression.scrutinee.nameSpan, name: expression.scrutinee.name }
+        : expression.scrutinee.kind === "referenceAccess" ? { kind: "reference", span: expression.scrutinee.span, nameSpan: expression.scrutinee.span,
+          name: source.slice(expression.scrutinee.span.start, expression.scrutinee.span.end) } : expression.scrutinee,
       type: { kind: "optional", valueType: recordMatchType },
-      references: [{ name: expression.scrutinee.kind === "reference" ? expression.scrutinee.name : "", span: expression.scrutinee.span,
+      references: [{ name: expression.scrutinee.kind === "reference" ? expression.scrutinee.name
+        : expression.scrutinee.kind === "referenceAccess" ? source.slice(expression.scrutinee.span.start, expression.scrutinee.span.end) : "", span: expression.scrutinee.span,
         nameSpan: expression.scrutinee.kind === "reference" ? expression.scrutinee.nameSpan : expression.scrutinee.span, target: null, resolution: "resolved",
         optionalCollectionMatch: { kind: "resolvedOptionalCollectionMatch", type: { kind: "optional", valueType: recordMatchType },
           valueType: { kind: "array", elementType: recordMatchType }, collectionValueId: recordMatchValueId, collectionLength: 1, targetSourceOrder: -1 } }],
@@ -6525,7 +7273,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const initializerSpan = statement.payloadSpans.initializer;
     if (!sourceDefinition || !resultDefinition || !initializerSpan) return null;
     const source = `${" ".repeat(initializerSpan.start)}${statement.initializer}`;
-    const parsed = parseScalarExpression(source, mapped.bodySpan, { allowOpaqueNamedCalls: true });
+    const parsed = parseScalarExpression(source, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
     for (const parserDiagnostic of parsed.diagnostics) {
       addLocal(value.statementIndex, parserDiagnostic);
     }
@@ -6594,6 +7342,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const rootElementScalarExpressionsByStatementId = new Map<StatementIdentity, ModuleScalarExpressionSite[]>();
   const rootParentReferencesByStatementId = new Map<StatementIdentity, ModuleParentReferenceSite>();
   const rootRecordValuesByStatementId = new Map<StatementIdentity, ModuleRecordValueSemantic>();
+  const rootMappedScalarCollectionBodies = new Map<string, ModuleDefinitionSemantic["mappedScalarCollectionBodies"][number]>();
   const rootMappedRecordCollectionBodies: ModuleSemanticAnalysis["mappedRecordCollectionBodies"][number][] = [];
   for (const value of recordAnalysis?.valuesByStatementId.values() ?? []) {
     if (moduleOwnerIndexOf(statements, value.statementIndex) !== null || !value.typeIdentity) continue;
@@ -6607,7 +7356,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const previousSuppressScalarRecordFieldDiagnostics: boolean = suppressScalarRecordFieldDiagnostics;
     const inlineCollection = value.inlineCollectionMember ? sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(value.inlineCollectionMember.collectionStatementId) : null;
     const lazyInlineRecord = Boolean(inlineCollection && isDslOptionalValueType(inlineCollection.valueType.elementType));
-    suppressLocalDiagnostics = !lazyInlineRecord && !hasGeneralizedFields && !(value.valueExpression?.kind === "match" && value.valueExpression.optionalRecordMatch);
+    const stagedQualifiedReference = input.stagedRootScalarReferenceRoles && value.reference &&
+      (value.reference.deferredAuthoredModuleExport || parseDslReferenceToken(value.reference.name).segments.length > 1);
+    suppressLocalDiagnostics = !stagedQualifiedReference && !lazyInlineRecord && !hasGeneralizedFields && !(value.valueExpression?.kind === "match" && value.valueExpression.optionalRecordMatch);
     suppressScalarRecordFieldDiagnostics = !lazyInlineRecord && hasGeneralizedFields;
     let valueExpression: ModuleRecordValueExpressionSemantic | null = null;
     try {
@@ -6722,7 +7473,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const offsetCandidate = geometryInterfaceType === "point" && isPointOffsetPairCandidateSource(initializerText);
       const dynamicCandidate = /^(?:if\s*\(|match\b)/.test(initializerText) || initializerText.includes("??") || initializerText === "none" || offsetCandidate;
       const parsedExpression = dynamicCandidate
-        ? parseScalarExpression(logicalSource, initializerSpan, { allowOpaqueNamedCalls: true, allowPointOffsetPair: offsetCandidate })
+        ? parseScalarExpression(logicalSource, initializerSpan, { allowOpaqueNamedCalls: true, allowPointOffsetPair: offsetCandidate, rolePostfix: input.stagedRootScalarReferenceRoles })
         : { ast: null, diagnostics: [] };
       if (dynamicCandidate) {
         for (const diagnostic of parsedExpression.diagnostics) {
@@ -6811,7 +7562,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       } else {
         const parsedReference = parseDslSourceReference(statement.initializer.trim());
         const parsedCollectionIndex = parseScalarExpression(`${" ".repeat(initializerSpan.start)}${statement.initializer}`, initializerSpan).ast?.kind === "collectionIndex";
-        if (parsedReference.kind !== "valid" && !parsedCollectionIndex) {
+        const parsedAuthored = input.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(statement.initializer.trim());
+        if (parsedReference.kind !== "valid" && !parsedCollectionIndex && !parsedAuthored) {
         addLocal(statementIndex, issue(
           "geometry-value-reference-required",
           initializerSpan,
@@ -7014,7 +7766,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         span: reference.span
       }) ?? resolveSourceScalar(request.statementIndex, null, reference.name, null, reference.span)
     };
-    const initializer = parseDslSourceReference(raw.trim()).kind === "valid"
+    const initializer = (input.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(raw.trim()) ||
+      parseDslSourceReference(raw.trim()).kind === "valid")
       ? resolveGeometry(request.statementIndex, null, raw, request.span,
           request.expectedInterfaceType === "point" ? "point" : "line", {
             ...options,
@@ -7108,7 +7861,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const knots = rootSource && knotList ? parseBezierKnots(rootSource, knotList).knots : [];
     const priorParent = new Map<string, ModuleScalarExpressionSemantic>();
     if (rootSource && knotList && knots.some(knot => bezierKnotScalarArguments(knot.args)
-      .some(arg => hasBezierParentLocalArgument(arg.value)))) {
+      .some(arg => hasBezierParentLocalArgument(arg.value, input.stagedRootScalarReferenceRoles)))) {
       // This secondary typing pass must give the knot the same authored parent
       // scope as the canonical numeric compiler, without emitting parent sites twice.
       const earliestDiagnostics = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
@@ -7142,7 +7895,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }> = arg.special === "intermediates" && source
         ? knots.flatMap((knot, recordIndex) => {
             const slots = bezierKnotScalarArguments(knot.args);
-            const earlier = slots.some(slot => containsCallLocalArgument(parseCallLocalArgumentExpression(slot.value)))
+            const earlier = slots.some(slot => containsCallLocalArgument(parseCallLocalArgumentExpression(slot.value, undefined, input.stagedRootScalarReferenceRoles)))
               ? new Map(priorParent) : null;
             return slots.filter(slot => slots.filter(other => other.key === slot.key).length === 1).map(slot => ({
               parameterKey: 'intermediates:' + recordIndex + ':' + slot.parameter,
@@ -7190,8 +7943,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           // Collection typing belongs to this canonical expression pass. Ordinary
           // unresolved scalar names still receive the numeric compiler's diagnostic.
           const retained = arg.special === "intermediates" ? added : expression?.geometryBuiltinArguments.length || expression?.optionalMembers?.length ? added
-            : expression?.references.some(reference => reference.collectionValueId !== undefined)
-              ? added.filter(diagnostic => diagnostic.code !== "module-undefined-reference") : [];
+            : expression?.references.some(reference => reference.authoredMember) ? added
+              : expression?.references.some(reference => reference.collectionValueId !== undefined)
+                ? added.filter(diagnostic => diagnostic.code !== "module-undefined-reference")
+                : added.filter(diagnostic => diagnostic.code === "module-instance-member-requires-dot");
           if (retained.length > 0) diagnostics.push(...retained);
           if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
         }
@@ -7199,7 +7954,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         // cannot type its document-owned input. The runtime overlay must
         // still resolve the exact input slot and typecheck the whole tree.
         if (expression && (expression.type?.kind === "number" ||
-            (raw.includes(".input.") && expression.geometryProperties.some(property =>
+            (raw.includes(input.stagedRootScalarReferenceRoles ? "#input#" : ".input.") && expression.geometryProperties.some(property =>
               property.target?.kind === "deferredModuleExportProperty")))) {
           scalarSites.push({ parameterKey, span: valueSpan, expression });
         }
@@ -7261,6 +8016,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : resolveRootGeometry(statementIndex, rawValue, span, referenceExpected, referenceOptions);
       const sitesFor = (reference: ModuleGeometryReferenceSemantic, parameterKey: string | null, span: DslSpan) => sites.push({ parameterKey, span, reference });
       const referenceKind = (value: string): "module" | "ordinary" | "skip" => {
+        if (input.stagedRootScalarReferenceRoles && parseDslAuthoredConstructionInputReference(value)) return "module";
+        if (input.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(value)) return "ordinary";
         const parsedReference = parseDslSourceReference(value);
         if (parsedReference.kind === "valid" && parsedReference.reference.property?.split(".")[0] === "input") return "module";
         const parsedScalar = parseScalarExpression(value, { start: 0, end: value.length });
@@ -7309,6 +8066,22 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               continue;
             }
           }
+          const authoredListOperand = input.stagedRootScalarReferenceRoles && elementType !== "symmetricCopyLine"
+            ? parseDslAuthoredGeometryOperandReference(token.trim())
+            : null;
+          if (authoredListOperand?.postfix?.length === 1 && authoredListOperand.postfix[0]?.kind === "member") {
+            // A canonical public collection is the list operand, not a
+            // single geometry export. Keep all other target roles unchanged.
+            const collection = collectionReferenceSemantic(statementIndex, null, token, tokenSpan, {
+              kind: "array",
+              elementType: memberValueType && isDslGeometryValueType(memberValueType) ? memberValueType : { kind: "path" }
+            });
+            if (collection) {
+              sitesFor(geometryReference(token, tokenSpan, "line", null, "resolved", null,
+                "lineReferenceList", tokenSpan, collection.valueType), parameterKey, tokenSpan);
+              continue;
+            }
+          }
           const kind = referenceKind(token);
           if (kind === "module") sitesFor(resolveGeometry(statementIndex, null, token, tokenSpan, expected, { expectedValueType: memberValueType ?? undefined, role: "lineReferenceList" }), parameterKey, tokenSpan);
           else if (kind === "ordinary") sitesFor(resolveOrdinaryRootGeometry(token, tokenSpan, expected, { role: "lineReferenceList" }), parameterKey, tokenSpan);
@@ -7349,7 +8122,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // already-resolved parameter type in the caller's lexical environment.
     const literal = preanalyzedLiteral ?? (() => {
       if (isDslGeometryValueType(expectedType.elementType)) return null;
-      const parsed = parseGeometryArrayExpression(source);
+      const parsed = parseGeometryArrayExpression(source, undefined, input.stagedRootScalarReferenceRoles);
       if (parsed.expression?.kind !== "literal") return null;
       const resolved = sourceNamespace.geometryArraySemanticAnalysis?.resolveGenericArrayExpressionAt({
         statementIndex, statementId: statementIdAt(stableStatementIdByIndex, statementIndex),
@@ -7379,6 +8152,23 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expectedType: import("./dslValueTypes").DslArrayValueType,
     allowOptionalReference = false
   ): Extract<ModuleArgumentSemantic, { kind: "collection" }> | null {
+    const text = source.trim();
+    const authored = input.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(text) : null;
+    const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
+    if (authored && member?.kind === "member") {
+      const baseStart = span.start + Math.max(0, source.indexOf(text));
+      const exact = (range: DslSpan) => ({ start: baseStart + range.start, end: baseStart + range.end });
+      const qualified = resolveAuthoredInstanceExport(statementIndex, ownerIndex,
+        { name: authored.pathText, nameSpan: exact(authored.pathRange) },
+        { name: member.name, nameRange: exact(member.nameRange) });
+      const exported = qualified ? qualifiedCollectionExportFor(qualified) : null;
+      return qualified && exported?.kind === "collection" &&
+        (!isDslOptionalValueType(exported.declaredValueType) || allowOptionalReference) &&
+        isDslNonArrayValueTypeAssignable(exported.valueType.elementType, expectedType.elementType)
+        ? { kind: "collection", source, span, valueType: exported.valueType,
+            targetValueId: geometryArrayDeferredModuleExportId(qualified.instance.statementId, qualified.exportName) }
+        : null;
+    }
     const parsed = parseDslSourceReference(source.trim());
     if (parsed.kind !== "valid" || parsed.reference.property || parsed.reference.occurrenceIndex !== null) return null;
     const path = parseDslReferenceToken(parsed.reference.pathText);
@@ -7401,7 +8191,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const lookup = resolveSourceLexicalPath(sourceNamespace, statementIndex, path);
-    if (lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
+    if (!input.stagedRootScalarReferenceRoles && lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
       const qualified = resolveQualifiedModuleExport(statementIndex, ownerIndex, parsed.reference.pathText, span, parsed.reference.pathRange.start);
       if (qualified?.kind === "deferred") {
         const exported = qualifiedCollectionExportFor(qualified);
@@ -7745,8 +8535,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const diagnostics = localDiagnosticsByStatement.get(statementIndex);
     if (diagnostics && diagnostics.length > diagnosticsBefore) {
       const added = diagnostics.splice(diagnosticsBefore);
-      const retained = expression?.optionalMembers?.length ? added
-        : added.filter(diagnostic => diagnostic.code === "module-optional-value-required");
+      const retainAuthoredBuiltinDiagnostics = input.stagedRootScalarReferenceRoles &&
+        expression?.geometryBuiltinArguments.some(argument => argument.reference.resolution === "invalid");
+      const retained = expression?.optionalMembers?.length || expression?.references.some(reference => reference.authoredMember) ||
+        retainAuthoredBuiltinDiagnostics ? added
+        : added.filter(diagnostic => diagnostic.code === "module-optional-value-required" || diagnostic.code === "module-instance-member-requires-dot" ||
+          (diagnostic.code === "module-record-field-unknown" && expression?.geometryProperties.some(property => property.authoredOrdinaryMember)) ||
+          // An exact authored collection index identifies this private export.
+          // The ordinary scalar pass may reject the access but cannot recover
+          // the Module's private declaration or the precise member span.
+          (diagnostic.code === "module-private-member" && expression?.references.some(reference =>
+            reference.authoredCollectionIndexSpan && reference.resolution === "invalid" &&
+            diagnostic.span.start >= reference.nameSpan.start && diagnostic.span.end === reference.nameSpan.end)));
       if (retained.length > 0) diagnostics.push(...retained);
       if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
     }
@@ -7944,6 +8744,56 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   }
 
+  if (input.stagedRootScalarReferenceRoles) {
+    for (const value of sourceNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
+      if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
+      const statement = statements[value.statementIndex];
+      if (statement?.kind !== "typedDeclaration" || !statement.payloadSpans.initializer) continue;
+      const initializerStart = statement.payloadSpans.initializer.start;
+      const collect = (candidate: DslArraySemanticValue<GenericArraySourceTarget>) => {
+        if (candidate.kind === "if") { collect(candidate.thenValue); collect(candidate.elseValue); return; }
+        if (candidate.kind === "match") { for (const arm of candidate.arms) collect(arm.value); return; }
+        if (candidate.kind === "coalesce") { collect(candidate.right); return; }
+        if (candidate.kind !== "map") return;
+        const mapped = candidate;
+        if (mapped.sourceElementType.kind === "record" || mapped.resultElementType.kind === "record") return;
+        const sourceElementType = scalarTypeOfDslValueType(mapped.sourceElementType);
+        const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
+        if (!sourceElementType || !resultElementType) return;
+        const raw = statement.initializer.slice(mapped.bodySpan.start - initializerStart, mapped.bodySpan.end - initializerStart);
+        // Maps without a member operator need only the existing typed pass.
+        if (!raw.includes(".")) return;
+        const previous = suppressLocalDiagnostics;
+        const shadowedMembers = new Map<number, DslSpan>();
+        suppressLocalDiagnostics = true; // The canonical root typed initializer reports body diagnostics.
+        try {
+          const body = analyzeExpression(value.statementIndex, null, raw, mapped.bodySpan, resultElementType, reference => {
+            if (reference.name === mapped.binder) {
+              return {
+                target: { kind: "valueForBinder", binderId: mapped.binderId, statementId: value.statementId,
+                  statementIndex: value.statementIndex, name: mapped.binder, sourceElementType },
+                type: sourceElementType, resolution: "resolved"
+              };
+            }
+            return resolveSourceScalar(value.statementIndex, null, reference.name, null, reference.span);
+          }, undefined, ref => resolveGeometryProperty(value.statementIndex, null, ref),
+          undefined, [], undefined, { name: mapped.binder, onRejectedMember: span => { shadowedMembers.set(span.start, span); } });
+          if (body?.references.some(ref => ref.authoredMember && ref.resolution === "resolved")) {
+            rootMappedScalarCollectionBodies.set(mapped.binderId, {
+              statementId: value.statementId, statementIndex: value.statementIndex, binderId: mapped.binderId,
+              sourceElementType: mapped.sourceElementType, resultElementType: mapped.resultElementType, body
+            });
+          }
+        } finally { suppressLocalDiagnostics = previous; }
+        for (const span of shadowedMembers.values()) {
+          addLocal(value.statementIndex, issue("module-geometry-property-reference", span,
+            "scalar value-for binder は Module の公開メンバーを持ちません。"));
+        }
+      };
+      collect(value.value);
+    }
+  }
+
   const analyzeRootCollectionControlFlow = (
     value: DslArraySemanticValue<unknown> | GeometryArraySemanticValue<unknown>,
     statementIndex: number,
@@ -8002,7 +8852,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const mapped = value.value;
     const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
     const bodySource = `${" ".repeat(mapped.bodySpan.start)}${bodyRaw}`;
-    const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true });
+    const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
     for (const parserDiagnostic of parsedBody.diagnostics) addLocal(value.statementIndex, issue(parserDiagnostic.code, parserDiagnostic.span, parserDiagnostic.message));
     if (!parsedBody.ast) continue;
     const binder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> = {
@@ -8275,7 +9125,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       for (const mapped of geometryMappedValuesOf(value.value)) {
       const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
       const bodySource = `${" ".repeat(mapped.bodySpan.start)}${bodyRaw}`;
-      const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true });
+      const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
       for (const parserDiagnostic of parsedBody.diagnostics) addLocal(value.statementIndex, issue(parserDiagnostic.code, parserDiagnostic.span, parserDiagnostic.message));
       if (!parsedBody.ast) continue;
       const binder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> = {
@@ -8654,6 +9504,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const geometryValues = [...geometryValuesByStatementIndex.values(), ...inlinePointOffsetValues.values()].sort((left, right) => left.statementIndex - right.statementIndex);
   const geometryValuesByStatementId = new Map(geometryValues.map((value) => [value.statementId, value] as const));
   const result: ModuleSemanticAnalysis = {
+    ...(input.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true } : {}),
     ...(input.documentId ? { documentId: input.documentId } : {}),
     ...(input.source ? { source: input.source } : {}),
     definitions: semanticDefinitions,
@@ -8661,6 +9512,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     definitionsByStatementId,
     instancesByStatementId,
     mappedRecordCollectionBodies: rootMappedRecordCollectionBodies,
+    ...(rootMappedScalarCollectionBodies.size ? { rootMappedScalarCollectionBodies } : {}),
     ...(numericConstructionInputSites.length ? { numericConstructionInputSites } : {}),
     callEdges,
     rootScalarExpressionsByStatementId,
@@ -9020,6 +9872,10 @@ export const decorateDocumentQualifiedModuleSemantics = (
     rootRecordValuesByStatementId,
     ...(analysis.recordDefaults ? { recordDefaults: new Map([...analysis.recordDefaults].map(([key, definition]) =>
       [key, { ...definition, value: mapRecordFieldValueExpression(definition.value) }])) } : {}),
+    ...(analysis.rootMappedScalarCollectionBodies ? {
+      rootMappedScalarCollectionBodies: new Map([...analysis.rootMappedScalarCollectionBodies].map(([id, mapped]) =>
+        [id, { ...mapped, body: mapExpression(mapped.body) }]))
+    } : {}),
     mappedRecordCollectionBodies: analysis.mappedRecordCollectionBodies.map((mapped) => ({
       ...mapped,
       expression: mapRecordValueExpression(mapped.expression),

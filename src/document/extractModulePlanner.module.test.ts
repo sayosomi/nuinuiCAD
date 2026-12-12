@@ -7,11 +7,12 @@ import { applyLineSplices } from "@nuinuicad/nui-language/document";
 
 const REVISION = 98;
 
-const compileCurrent = (source: string, idPrefix = "extract-module"): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+const compileCurrent = (source: string, idPrefix = "extract-module", authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, authored);
   const ids = new Map(parsed.statements.map((_, index) => [index, `${idPrefix}:${index}`]));
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     sourceRevision: REVISION,
     assignedElementIds: ids,
     assignedStatementIds: ids
@@ -31,9 +32,9 @@ const statementIdAt = (compiled: CompiledDslDocument, index: number): string => 
 const planAt = (
   source: string,
   index: number,
-  names: { moduleName?: string; instanceName?: string } = {}
+  names: { moduleName?: string; instanceName?: string; authored?: true } = {}
 ) => {
-  const compiled = compileCurrent(source);
+  const compiled = compileCurrent(source, undefined, names.authored);
   return {
     compiled,
     result: planExtractModule({
@@ -241,9 +242,9 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
       "  export const value: number = 1",
       "}",
       "instance Use = M()",
-      "const outside: number = Use::value"
+      "const outside: number = Use.value"
     ].join("\n");
-    expectRejectedWithoutPatch(planAt(instanceSource, 4).result, "unsafe-rewrite");
+    expectRejectedWithoutPatch(planAt(instanceSource, 4, { authored: true }).result, "unrepresentable-export");
   });
 
   it("rejects generated names colliding with moved Module declarations", () => {

@@ -18,6 +18,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
+import type { EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput";
 import { createRustStdioParityClient, normalizeParityPayload } from "./evaluationParitySupport";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,8 +34,8 @@ let rust: ReturnType<typeof createRustStdioParityClient> | undefined;
 beforeAll(() => { rust = createRustStdioParityClient(repoRoot); }, 120_000);
 afterAll(() => rust?.dispose());
 
-const idsFor = (source: string, label: string) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+const idsFor = (source: string, label: string, authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 }, authored);
   return new Map(parsed.statements.map((_, index) => [index, `issue1718:${label}:${index}`]));
 };
 
@@ -46,18 +47,48 @@ const scalar = (compiled: ReturnType<typeof compileDslDocument>, payload: Evalua
   return evaluationPayloadToResult(payload).computedScalarBindings?.get(binding.id);
 };
 
+const authoredPreparedInput = (archived: string): string => {
+  const input = JSON.parse(archived) as EvaluateDocumentInput;
+  const initializer = input.bindingVersions?.versions.find(version => version.bindingId === "binding:issue1718:root:6")?.initializer;
+  assert.ok(initializer?.kind === "reference");
+  expect(initializer).toMatchObject({
+    name: "Body::measured",
+    span: { start: 26, end: 40 },
+    nameSpan: { start: 26, end: 40 }
+  });
+  const edges = input.scalarExpressionPayload?.conditionalDependencyGraph?.edges.filter(edge =>
+    edge.kind === "initializer" && edge.from.kind === "binding" && edge.from.id === "binding:issue1718:root:6"
+  );
+  expect(edges).toHaveLength(1);
+  const edge = edges?.[0];
+  assert.ok(edge?.span);
+  expect(edge.span).toEqual({ start: 26, end: 40 });
+  initializer.name = "Body.measured";
+  initializer.span.end -= 1;
+  initializer.nameSpan.end -= 1;
+  edge.span.end -= 1;
+  return `${JSON.stringify(input, null, 2)}\n`;
+};
+
 it("reaches Rust controller candidates from a saved-import source and preserves the independent oracle", async () => {
-  const rootSource = readFileSync(rootPath, "utf8");
-  const librarySource = readFileSync(libraryPath, "utf8");
+  const archivedRoot = readFileSync(rootPath, "utf8");
+  const archivedLibrary = readFileSync(libraryPath, "utf8");
+  const authored = captureFixture ? undefined : true;
+  expect(archivedRoot.split("Anchor.x")).toHaveLength(248);
+  const rootSource = authored
+    ? archivedRoot.replace("Body::measured", "Body.measured").replaceAll("Anchor.x", "Anchor#x")
+    : archivedRoot;
+  const librarySource = authored ? archivedLibrary.replace("Outline.length", "Outline#length") : archivedLibrary;
   expect(rootSource.split("\n")).toHaveLength(2001);
 
   const rootId = documentIdFromHost("/issue-1718/root.nui");
   const libraryId = documentIdFromHost("/issue-1718/library.nui");
-  const rootStatementIds = idsFor(rootSource, "root");
-  const libraryStatementIds = idsFor(librarySource, "library");
+  const rootStatementIds = idsFor(rootSource, "root", authored);
+  const libraryStatementIds = idsFor(librarySource, "library", authored);
   const graph = await buildMultiDocumentImportGraph({
     root: { kind: "root-current", documentId: rootId, normalizedSource: rootSource, sourceRevision: 1 },
     rootStatementIdByStatementIndex: rootStatementIds,
+    stagedAuthoredEndpoint: authored,
     loader: {
       async loadSavedDependency(importer, relativePath) {
         const dependencyPath = posix.normalize(posix.join(posix.dirname(importer), relativePath));
@@ -73,7 +104,7 @@ it("reaches Rust controller candidates from a saved-import source and preserves 
     savedDependencyStatementIdsForDocument: () => libraryStatementIds,
     declarationContributors: [moduleDeclarationContributor]
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authored });
   const moduleContext = createModuleRuntimeContext(graph, analysis);
   expect(graph.valid, JSON.stringify({
     graphDiagnostics: graph.diagnostics,
@@ -93,6 +124,7 @@ it("reaches Rust controller candidates from a saved-import source and preserves 
   const rootArtifact = graph.nodes.get(rootId)!.artifact;
   const compiled = compileDslDocument(rootSource, {
     preparsed: rootArtifact.parsed,
+    stagedRootScalarReferenceRoles: authored,
     sourceRevision: 1,
     assignedStatementIds: rootArtifact.statementIdByStatementIndex,
     moduleRuntimeContext: moduleContext
@@ -115,7 +147,9 @@ it("reaches Rust controller candidates from a saved-import source and preserves 
 
   const preparedText = `${JSON.stringify(prepared.input, null, 2)}\n`;
   if (captureFixture) writeFileSync(preparedPath, preparedText);
-  else expect(readFileSync(preparedPath, "utf8")).toBe(preparedText);
+  const archivedPreparedText = readFileSync(preparedPath, "utf8");
+  const expectedPreparedText = authored ? authoredPreparedInput(archivedPreparedText) : archivedPreparedText;
+  expect(preparedText).toBe(expectedPreparedText);
 
   const reference = evaluateElementsReferencePayload(compiled.document.elements, options);
   const production = await rust!.evaluateInput(prepared.input) as EvaluationPayload;
@@ -167,7 +201,15 @@ it("reaches Rust controller candidates from a saved-import source and preserves 
   if (captureFixture) writeFileSync(oraclePath, `${JSON.stringify(actualOracle, null, 2)}\n`);
   else {
     const oracle = JSON.parse(readFileSync(oraclePath, "utf8")) as typeof actualOracle;
-    expect(actualOracle).toEqual(oracle);
+    expect(sha256(archivedRoot)).toBe(oracle.rootSourceSha256);
+    expect(sha256(archivedLibrary)).toBe(oracle.librarySourceSha256);
+    expect(sha256(archivedPreparedText)).toBe(oracle.preparedRustInputSha256);
+    expect(actualOracle).toEqual({
+      ...oracle,
+      rootSourceSha256: sha256(rootSource),
+      librarySourceSha256: sha256(librarySource),
+      preparedRustInputSha256: sha256(expectedPreparedText)
+    });
   }
   console.info(`#1718 source-backed evidence ${JSON.stringify(actualOracle)}`);
 });

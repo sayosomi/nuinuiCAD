@@ -231,18 +231,18 @@ describe("VS Code Refactor Code Action provider", () => {
   it.each([
     ["root", [
       "point Base = coordinate(x: 10, y: 20)",
-      "point Target = coordinate(x: Base.x + 3, y: Base.y + 4)"
+      "point Target = coordinate(x: Base#x + 3, y: Base#y + 4)"
     ], 2, 8],
     ["Module", [
       "module M(Base: point) {",
-      "  export point Target = coordinate(x: Base.x + 3, y: Base.y + 4)",
+      "  export point Target = coordinate(x: Base#x + 3, y: Base#y + 4)",
       "}", "instance One = M(Base: (10, 20))"
     ], 2, 17]
   ] as const)("offers XY without angle-distance for a relative %s coordinate on explicit native Refactor",
   async (_scope, rows, line, column) => {
     const lines = ["nui 1", ...rows];
     const rawSource = lines.join("\n");
-    const compiled = nuiLanguage.compileDslDocument(rawSource);
+    const compiled = nuiLanguage.compileDslDocument(rawSource, { stagedRootScalarReferenceRoles: true });
     const source = { normalizedSource: rawSource, sourceRevision: compiled.spans.sourceMap.sourceRevision };
     const document = documentFor();
     document.getText = () => rawSource;

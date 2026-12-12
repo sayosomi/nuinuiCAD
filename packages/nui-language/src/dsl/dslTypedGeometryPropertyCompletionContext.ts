@@ -14,6 +14,10 @@ export type TypedGeometryPropertyCompletionContext = {
   elementToken: string;
   occurrenceIndex?: string;
   optional?: true;
+  authoredGeometryMember?: string;
+  authoredGeometryMemberOptional?: true;
+  authoredMemberAccess?: true;
+  authoredGeometrySelectors?: readonly (string | number)[];
   expectedGeometryEndpoint?: true;
   expectedGeometryEndpointStageMembers?: readonly string[];
 };
@@ -22,14 +26,15 @@ export const typedGeometryPropertyCompletionContextAt = (
   text: string,
   pos: number,
   expressionSpan: DslSpan,
-  expectedType: ScalarType | null
+  expectedType: ScalarType | null,
+  authoredGeometry?: true
 ): TypedGeometryPropertyCompletionContext | null => {
-  const reference = expressionReferenceTokenEndingAt(text, pos, { boundaryStart: expressionSpan.start });
+  const reference = expressionReferenceTokenEndingAt(text, pos, { boundaryStart: expressionSpan.start, authoredGeometry });
   if (!reference || reference.kind !== "elementProperty") return null;
 
   // The prefix before this `Element.` must be an operand position. This
   // prevents completion from masking a missing operator such as `1 AB.`.
-  const prefix = scalarExpressionCompletionContextAt(text, reference.tokenStart, expressionSpan, expectedType);
+  const prefix = scalarExpressionCompletionContextAt(text, reference.tokenStart, expressionSpan, expectedType, authoredGeometry);
   if (!prefix || prefix.kind !== "operand") return null;
 
   const endpointStageSeparator = prefix.expectedGeometryEndpoint ? reference.query.lastIndexOf(".") : -1;
@@ -45,6 +50,10 @@ export const typedGeometryPropertyCompletionContextAt = (
     to: endpointStageMembers ? pos : reference.to,
     tokenStart: reference.tokenStart,
     elementToken: reference.elementToken,
+    ...(reference.authoredMemberAccess ? { authoredMemberAccess: true as const } : {}),
+    ...(reference.authoredGeometryMember ? { authoredGeometryMember: reference.authoredGeometryMember } : {}),
+    ...(reference.authoredGeometryMemberOptional ? { authoredGeometryMemberOptional: true as const } : {}),
+    ...(reference.authoredGeometrySelectors ? { authoredGeometrySelectors: reference.authoredGeometrySelectors } : {}),
     ...(reference.optional ? { optional: true as const } : {}),
     ...(reference.occurrenceIndex !== undefined ? { occurrenceIndex: reference.occurrenceIndex } : {}),
     ...(prefix.expectedGeometryEndpoint ? { expectedGeometryEndpoint: true as const } : {}),

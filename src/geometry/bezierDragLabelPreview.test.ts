@@ -9,7 +9,7 @@ const bezier = (length = 25) =>
 const label = (name: string, text: string) =>
   `text ${name} = label(text: "${text}", anchor: (0, -20), size: 3)`;
 const fixture = (source: string) => {
-  const f = fixtureFromSource("nui 1\n" + source);
+  const f = fixtureFromSource("nui 1\n" + source, true);
   const doc = f.compiled!.doc;
   const evaluated = evaluateElements(f.elements, buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: undefined }));
   expect(evaluated.errors).toEqual([]);
@@ -24,15 +24,15 @@ describe("#1705 Bezier drag label plan", () => {
     const { doc, evaluation, textIds, elements } = fixture([
       "group Other {",
       bezier(40),
-      label("OtherText", "other=${Bend.length}"),
+      label("OtherText", "other=${Bend#length}"),
       "}",
       "group Subject {",
       bezier(),
-      "const Current: number = Bend.length",
+      "const Current: number = Bend#length",
       "const Target: number = 120",
-      label("Direct", "direct=${Bend.length}"),
+      label("Direct", "direct=${Bend#length}"),
       label("Alias", "alias=${Current} target=${Target}"),
-      label("Unproved", "direct=${Bend.length} complex=${Current + 1}"),
+      label("Unproved", "direct=${Bend#length} complex=${Current + 1}"),
       label("Unaffected", "target=${Target}"),
       "}"
     ].join("\n"));
@@ -60,9 +60,9 @@ describe("#1705 Bezier drag label plan", () => {
     "fails closed on a reason-bearing %s despite identical retained formal text", failure => {
       const { doc, evaluation, textIds, elements } = fixture([
         bezier(),
-        "const Current: number = Bend.length",
+        "const Current: number = Bend#length",
         "const Target: number = 120",
-        label("Metrics", "direct=${Bend.length} alias=${Current} target=${Target}")
+        label("Metrics", "direct=${Bend#length} alias=${Current} target=${Target}")
       ].join("\n"));
       const owner = elements.find(element => element.name === "Bend")!;
       const metrics = elements.find(element => element.name === "Metrics")!;
@@ -92,9 +92,9 @@ describe("#1705 Bezier drag label plan", () => {
   it("keeps both source-position readings formal across a real transformation stage", () => {
     const { doc, evaluation, textIds, elements } = fixture([
       bezier(),
-      label("Before", "before=${Bend.length}"),
+      label("Before", "before=${Bend#length}"),
       "move Bend(from: (0, 0), to: (10, 0), scale: 2)",
-      label("After", "after=${Bend.length}")
+      label("After", "after=${Bend#length}")
     ].join("\n"));
     const owner = elements.find(element => element.name === "Bend")!;
     const before = elements.find(element => element.name === "Before")!;
@@ -110,7 +110,7 @@ describe("#1705 Bezier drag label plan", () => {
       "for i in range(min: 0, max: Stop, step: 1) {",
       "  point A = coordinate(x: i * 10, y: 0)",
       "  curve Bend = bezier(start: A, end: (100, 0), startAngle: 0, startLength: 25, endAngle: 0, endLength: 20)",
-      '  text Run = label(text: "generated=${Bend.length}", anchor: (0, -20), size: 3)',
+      '  text Run = label(text: "generated=${Bend#length}", anchor: (0, -20), size: 3)',
       "}"
     ].join("\n"));
     const template = elements.find(element => element.name === "Bend")!;

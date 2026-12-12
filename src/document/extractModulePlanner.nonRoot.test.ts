@@ -7,10 +7,11 @@ import { applyLineSplices } from "@nuinuicad/nui-language/document";
 const REVISION = 170;
 
 const compileCurrent = (source: string, idPrefix = "extract-non-root"): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, true);
   const ids = new Map(parsed.statements.map((_, index) => [index, `${idPrefix}:${index}`]));
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     sourceRevision: REVISION,
     assignedElementIds: ids,
     assignedStatementIds: ids
@@ -70,7 +71,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
       "group Pocket {",
       "  const length: number = 10",
       "  line AB = segment(start: Root, end: (length, 0))",
-      "  point After = offset(from: AB.start, dx: 1, dy: 0)",
+      "  point After = offset(from: AB#start, dx: 1, dy: 0)",
       "}"
     ].join("\n");
 
@@ -92,7 +93,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
       "    export line AB = segment(start: Root, end: (length, 0))",
       "  }",
       "  instance Part = Extracted(Root: Root, length: length)",
-      "  point After = offset(from: Part::AB.start, dx: 1, dy: 0)",
+      "  point After = offset(from: Part.AB#start, dx: 1, dy: 0)",
       "}"
     ].join("\n"));
   });
@@ -290,7 +291,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
       "    export const inside: number = 1",
       "  }",
       "  instance Part = Extracted()",
-      "  const after: number = Part::inside + 1",
+      "  const after: number = Part.inside + 1",
       "}"
     ].join("\n"));
   });
@@ -309,7 +310,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
     if (result.status !== "planned") return;
     expect(result.exports.map((entry) => entry.name)).toEqual(["inside"]);
     expect(applyLineSplices(source, result.splices)).toContain(
-      "point after = offset(from: Part::inside, dx: 1, dy: 0)"
+      "point after = offset(from: Part.inside, dx: 1, dy: 0)"
     );
   });
 
@@ -328,7 +329,7 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
     if (result.status !== "planned") return;
     expect(result.exports.map((entry) => entry.name)).toEqual(["inside"]);
     expect(applyLineSplices(source, result.splices)).toContain(
-      "const after: path[] = Part::inside"
+      "const after: path[] = Part.inside"
     );
   });
 

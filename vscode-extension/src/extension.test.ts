@@ -46,6 +46,7 @@ import {
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { LEGACY_CANVAS_THEME } from "../../src/components/canvasTheme";
 import {
@@ -302,6 +303,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const copyCompilerTrace = vi.hoisted(() => ({ host: 0, webview: 0 }));
+const copyTestReferenceRoles = vi.hoisted(() => ({ staged: false }));
 
 const observationInstrumentation = vi.hoisted(() => ({
   diagnosticCallSites: [] as string[],
@@ -342,7 +344,9 @@ vi.mock("@nuinuicad/nui-language/document", async (importOriginal) => {
     ...actual,
     compileFreshCanonicalText: (...args: Parameters<typeof actual.compileFreshCanonicalText>) => {
       copyCompilerTrace.webview += 1;
-      return actual.compileFreshCanonicalText(...args);
+      return copyTestReferenceRoles.staged
+        ? actual.compileFreshCanonicalText(args[0], true)
+        : actual.compileFreshCanonicalText(...args);
     }
   };
 });
@@ -351,8 +355,8 @@ vi.mock("./languageAnalysisSession", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./languageAnalysisSession")>();
   return {
     ...actual,
-    createLanguageAnalysisSession: (sourceText: string) => {
-      const session = actual.createLanguageAnalysisSession(sourceText);
+    createLanguageAnalysisSession: (...args: Parameters<typeof actual.createLanguageAnalysisSession>) => {
+      const session = actual.createLanguageAnalysisSession(...args);
       observationInstrumentation.languageSessions.push(session);
       const getDiagnostics = session.getDiagnostics.bind(session);
       session.getDiagnostics = () => {
@@ -836,7 +840,8 @@ const issue1654GraphSnapshotFor = async (
   sourceText = document.getText(),
   documentVersion = document.version,
   graphRevision = 41,
-  dependencySource = issue1654ProbeSource
+  dependencySource = issue1654ProbeSource,
+  authored?: true
 ) => {
   const root: RootCurrentSourceSnapshot = {
     kind: "root-current",
@@ -858,9 +863,9 @@ const issue1654GraphSnapshotFor = async (
           ? { status: "loaded", snapshot: dependency }
           : { status: "failed", reason: "missing" }
     },
-    declarationContributors: [moduleDeclarationContributor]
+    declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: authored
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authored });
   const moduleRuntimeContext = createModuleRuntimeContext(graph, analysis);
   const rootNode = graph.nodes.get(root.documentId);
   if (!rootNode) throw new Error("missing #1654 imported graph root");
@@ -868,10 +873,11 @@ const issue1654GraphSnapshotFor = async (
     preparsed: rootNode.artifact.parsed,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
-    moduleRuntimeContext
+    moduleRuntimeContext,
+    stagedRootScalarReferenceRoles: authored
   });
   if (!graph.valid || !analysis.valid || !moduleRuntimeContext.valid || compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
-    throw new Error("invalid #1654 imported Module graph snapshot");
+    throw new Error(`invalid #1654 imported Module graph snapshot: ${JSON.stringify({ graph: graph.diagnostics, analysis: analysis.diagnostics, compiled: compiled.diagnostics })}`);
   }
   return {
     documentVersion,
@@ -2612,7 +2618,7 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     { gesture: "button overlap", useEnter: false, overlap: true },
-    { gesture: "button chooses Use.end instead of coincident Base", useEnter: false, overlap: true, derived: true },
+    { gesture: "button chooses Use#end instead of coincident Base", useEnter: false, overlap: true, derived: true },
     { gesture: "Enter overlap", useEnter: true, overlap: true },
     { gesture: "Enter single control", useEnter: true, overlap: false },
     { gesture: "Enter new Canvas", useEnter: true, overlap: true, newlyOpened: true },
@@ -2664,7 +2670,8 @@ describe("VS Code production document lifecycle", () => {
       emitDocumentChange(doc, undefined, replacements);
       return true;
     });
-    const host = createVscodeModuleMultiDocumentHost();
+    const registry = derived ? createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true }) : undefined;
+    const host = createVscodeModuleMultiDocumentHost(registry, derived ? true : undefined);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const previousApi = vscodeWebviewApi();
@@ -2688,7 +2695,9 @@ describe("VS Code production document lifecycle", () => {
     try {
       await writeFile(path, source);
       mocks.evaluateRust = rust.evaluateInput;
-      setup(false, editor, [doc], undefined, () => host.start());
+      copyTestReferenceRoles.staged = derived === true;
+      setup(false, editor, [doc], undefined, () => { registry?.start(); host.start(); },
+        (context, focus) => { if (registry) context.subscriptions.push(registry); activate(context, focus, registry); });
       const command = commandHandlerFor(polar
         ? "nuinuiCAD.convertPointToAngleDistanceOffset" : "nuinuiCAD.convertPointToXYOffset")!;
       mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) => items.find(item => item.kind === "canvas"));
@@ -3006,7 +3015,7 @@ describe("VS Code production document lifecycle", () => {
       expect(writes, confirmation).toHaveLength(1);
       expect(writes[0]).toMatchObject({ expectedDocumentVersion: 1, coordinatePointConversionRequestId: start?.requestId });
       if (derived) {
-        expect(writes[0]!.sourceText).toMatch(/point Other = offset\(\s*from: Use\.end,\s*dx: 6,\s*dy: 8/);
+        expect(writes[0]!.sourceText).toMatch(/point Other = offset\(\s*from: Use#end,\s*dx: 6,\s*dy: 8/);
       } else if (polar) {
         expect(writes[0]!.sourceText).toMatch(/point Target = polar\(\s*from: Base,\s*angle: 53\.130102[0-9]*,\s*distance: 5/);
       } else {
@@ -3014,7 +3023,7 @@ describe("VS Code production document lifecycle", () => {
       }
       await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1));
       expect(doc.getText()).toBe(writes[0]!.sourceText);
-      const compiled = compileDslDocument(doc.getText());
+      const compiled = compileDslDocument(doc.getText(), { stagedRootScalarReferenceRoles: derived ? true : undefined });
       expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
       const target = compiled.document.elements.find(element => element.name === targetName)!;
       const geometry = evaluateElementsReference(compiled.document.elements,
@@ -3042,10 +3051,12 @@ describe("VS Code production document lifecycle", () => {
         expect(editor.edit).toHaveBeenCalledTimes(1);
       }
     } finally {
+      copyTestReferenceRoles.staged = false;
       mounted?.unmount();
       await Promise.allSettled([...jobs]);
       panel?.dispose();
       host.dispose();
+      registry?.dispose();
       await rust.dispose();
       if (previousApi) setVscodeWebviewApi(previousApi);
       documentFocus?.mockRestore();
@@ -3128,7 +3139,14 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", library.split("\n").slice(1).join("\n").replace("export module", "module"),
       "instance Root = M(y: 0)", ""
     ].join("\n") : ["nui 1", "line Straight = segment(start: (0, 0), end: (10, 0))", ...ordinaryProbeLines, ""].join("\n");
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
+    const publicSpellings: Readonly<Record<string, string>> = {
+      "Root::Out": "Root.Out", "G1::I::Out": "G1::I.Out", "G2::I::Out": "G2::I.Out",
+      "Root::Edge": "Root.Edge", "G1::I::Edge": "G1::I.Edge", "G2::I::Edge": "G2::I.Edge"
+    };
+    const displayed = (literal: string) => publicSpellings[literal] ?? literal;
+    const copied = (literal: string) => displayed(literal) + "#start";
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const evaluate = vi.fn(rust.evaluateInput);
@@ -3226,7 +3244,13 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       mocks.evaluateRust = evaluate;
       mocks.writeReferenceClipboard.mockClear();
-      setup(false, editor, [document], undefined, () => graphHost.start());
+      copyTestReferenceRoles.staged = true;
+      setup(false, editor, [document], undefined,
+        () => { registry.start(); graphHost.start(); },
+        (context, focus) => {
+          context.subscriptions.push(registry);
+          activate(context, focus, registry);
+        });
       panel = openPanelFor(editor);
       const handle = messageHandlerFor(panel);
       const toHost: VscodeToExtensionMessage[] = [];
@@ -3456,7 +3480,7 @@ describe("VS Code production document lifecycle", () => {
       const openAndChoose = async (literal: string, context?: object) => {
         await act(async () => { await (context ? command(context) : command()); });
         const popup = await screen.findByRole("tree", { name: "Copy Reference" });
-        const leaf = await findCopyReferenceLeaf(popup, literal, "start");
+        const leaf = await findCopyReferenceLeaf(popup, displayed(literal), "start");
         await act(async () => { fireEvent.click(leaf); });
       };
       const select = async (id: string) => {
@@ -3483,7 +3507,7 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
         await act(async () => { await command({ canvasCopyShortcut: true }); await Promise.all([...pending]); });
         await vi.waitFor(() => expect(mocks.writeReferenceClipboard)
-          .toHaveBeenCalledExactlyOnceWith("[Root::Out, G1::I::Out, G2::I::Out]"));
+          .toHaveBeenCalledExactlyOnceWith("[Root.Out, G1::I.Out, G2::I.Out]"));
         expect(counts()).toEqual(beforeCopy);
         beforeQueries = selectedQuery.mock.calls.length;
         mocks.writeReferenceClipboard.mockClear();
@@ -4124,7 +4148,7 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { for (const result of results!) postToView(result); });
         await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
         await openAndChoose("Straight", publicBinding.args as object | undefined);
-        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Straight.start"));
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(copied("Straight")));
         await act(async () => { await commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); await Promise.all([...pending]); });
         await showEmptyNotice("explicit clear", en);
 
@@ -4171,7 +4195,7 @@ describe("VS Code production document lifecycle", () => {
           expect(context).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanCopyReference": true });
           if (generated) expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
           await openAndChoose(subject.literal, context);
-          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${subject.literal}.start`));
+          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(copied(subject.literal)));
           await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
           if (subject === subjects[0]) {
             firstProof = outgoingProofs().findLast(m => m.identity?.runtimeElementId === subject.id);
@@ -4214,7 +4238,7 @@ describe("VS Code production document lifecycle", () => {
             expect(after, "equivalent visibility must not retire or recompute selected proof").toEqual(before);
           }
         }
-        expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [`${literal}.start`]));
+        expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [copied(literal)]));
         expect(selectedQuery.mock.calls.slice(beforeQueries).map(([input]) => input.selectedElementId))
           .toEqual(subjects.map(subject => subject.id));
         if (isReplayFixture && firstProof && subjects.length > 1) {
@@ -4694,7 +4718,7 @@ describe("VS Code production document lifecycle", () => {
         expect(navigationEffects()).toEqual(beforeFocus);
         expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeCancel);
         await openAndChoose(name);
-        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${name}.start`));
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(copied(name)));
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeFocus.writes + 1);
         holdRefusalCheck = false;
         await assertExactDefinition(generated ? "Over =" : "OB =");
@@ -4782,7 +4806,7 @@ describe("VS Code production document lifecycle", () => {
             expect(toView.slice(receivedCount)).toContainEqual(expect.objectContaining({
               type: "canvasReferenceCopyProofResult", generation: replacedGeneration,
               leaves: expect.arrayContaining([expect.objectContaining({
-                sourceText: wrongReference === "ordinal" ? "Mark[1].start" : "DifferentMark[2].start"
+                sourceText: wrongReference === "ordinal" ? copied("Mark[1]") : copied("DifferentMark[2]")
               })])
             }));
           });
@@ -4810,7 +4834,7 @@ describe("VS Code production document lifecycle", () => {
         await select(last.id);
         await openAndChoose(last.literal);
         await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written + 1));
-        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith("Mark[2].start");
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(copied("Mark[2]"));
       }
       if (generated && imported) {
         const last = subjects.at(-1)!;
@@ -4992,7 +5016,7 @@ describe("VS Code production document lifecycle", () => {
               const found = currentProof();
               expect(toView.slice(afterEditViewOffset)).toContainEqual(expect.objectContaining({
                 type: "canvasReferenceCopyProofResult", generation: found.generation,
-                leaves: expect.arrayContaining([expect.objectContaining({ sourceText: `${current.literal}.start` })])
+                leaves: expect.arrayContaining([expect.objectContaining({ sourceText: copied(current.literal) })])
               }));
               return found;
             });
@@ -5019,18 +5043,25 @@ describe("VS Code production document lifecycle", () => {
               expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
               expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
               heldProofResults = undefined;
-              await act(async () => { postToView(result!); });
+              // Resume normal delivery, including a same-document proof that
+              // may have superseded the held generation during the redraw.
+              await act(async () => { for (const queued of held) postToView(queued); });
             }
 
             phase = "accepted by Webview";
             await vi.waitFor(() => {
-              expect(currentProof().generation).toBe(proof.generation);
-              expect(deliveredProofGenerations.slice(afterEditDeliveryOffset)).toContain(proof.generation);
+              const latest = currentProof();
+              expect(latest.generation).toBeGreaterThanOrEqual(proof.generation);
+              expect(toView.slice(afterEditViewOffset)).toContainEqual(expect.objectContaining({
+                type: "canvasReferenceCopyProofResult", generation: latest.generation,
+                leaves: expect.arrayContaining([expect.objectContaining({ sourceText: copied(current.literal) })])
+              }));
+              expect(deliveredProofGenerations.slice(afterEditDeliveryOffset)).toContain(latest.generation);
               // Resample the Webview's public context, not the previous menu's dataset.
               fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
               expect(JSON.parse(viewport.dataset.vscodeContext!)).toMatchObject({
                 "nuinuiCAD.canvasCanCopyReference": true,
-                "nuinuiCAD.canvasReferenceCopyGeneration": proof.generation
+                "nuinuiCAD.canvasReferenceCopyGeneration": latest.generation
               });
             });
             phase = "current clipboard write";
@@ -5038,7 +5069,7 @@ describe("VS Code production document lifecycle", () => {
             written += 1;
             await vi.waitFor(() => {
               expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
-              expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${current.literal}.start`);
+              expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(copied(current.literal));
               expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
             });
             phase = "hold confirmation for saved-graph invalidation";
@@ -5314,6 +5345,7 @@ describe("VS Code production document lifecycle", () => {
       }
       expect(errors).toEqual([]);
     } finally {
+      copyTestReferenceRoles.staged = false;
       stopUiObservation?.();
       mounted?.unmount();
       setVscodeWebviewApi(previousApi ?? { postMessage: () => undefined });
@@ -5329,6 +5361,7 @@ describe("VS Code production document lifecycle", () => {
       additionalBatchQuery?.mockRestore();
       graphObserver.dispose();
       graphHost.dispose();
+      registry.dispose();
       rust.dispose();
       await rm(folder, { recursive: true, force: true });
     }
@@ -5977,7 +6010,8 @@ describe("VS Code production document lifecycle", () => {
     const libraryPath = join(directory, "library.nui");
     const source = 'nui 1\nimport "./library.nui" as lib\ninstance Root = lib::M()\npoint A = coordinate(x: 0, y: 0)\npoint B = offset(from: A, dx: 10, dy: 0)\n\n';
     const library = "nui 1\nexport module M() {\n  export line Out = segment(start: (0, 0), end: (10, 0))\n}\n";
-    const host = createVscodeModuleMultiDocumentHost();
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
@@ -5998,7 +6032,8 @@ describe("VS Code production document lifecycle", () => {
       };
       select(source.length);
       mocks.evaluateRust = evaluate;
-      setup(false, editor, [document], undefined, () => host.start());
+      setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
       const canvas = panel = openPanelFor(editor);
       let acceptsGraph: boolean | Promise<boolean> = true;
@@ -6041,7 +6076,7 @@ describe("VS Code production document lifecycle", () => {
         expect(request.mode).toBe(mode);
         expect(request.graphSnapshot?.graphRevision).toBe(expectedRevision);
         if (mode === "browse") {
-          expect(request.graphSnapshot?.result.browseReferences).toContainEqual({ base: "Root::Out" });
+          expect(request.graphSnapshot?.result.browseReferences).toContainEqual({ base: "Root::Out", authoredMember: { receiver: "Root", name: "Out" } });
         } else {
           expect(request.graphSnapshot?.result.candidateReferences).toContainEqual({ base: "A" });
         }
@@ -6194,6 +6229,7 @@ describe("VS Code production document lifecycle", () => {
       joinGraphRequest.mockRestore();
       panel?.dispose();
       host.dispose();
+      registry.dispose();
       rust.dispose();
       await rm(directory, { recursive: true, force: true });
     }
@@ -6209,7 +6245,7 @@ describe("VS Code production document lifecycle", () => {
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
       "group G2 {", "  instance I = lib::M(y: 40)", "}", ""
     ].join("\n");
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const graphHost = createVscodeModuleMultiDocumentHost(undefined, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const evaluate = vi.fn(rust.evaluateInput);
@@ -6276,9 +6312,9 @@ describe("VS Code production document lifecycle", () => {
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing selected proof");
       expect(proof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
-        "G2::I::Out", "G2::I::Out.start", "G2::I::Out.length", "G2::I::Out.startPoint.x"
+        "G2::I.Out", "G2::I.Out#start", "G2::I.Out#length", "G2::I.Out#start#x"
       ]));
-      expect(proof.leaves.every(leaf => leaf.sourceText.startsWith("G2::I::Out"))).toBe(true);
+      expect(proof.leaves.every(leaf => leaf.sourceText.startsWith("G2::I.Out"))).toBe(true);
       const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
       await command({
         webviewSection: "element", "nuinuiCAD.canvasReferenceCopyGeneration": 0,
@@ -6289,12 +6325,12 @@ describe("VS Code production document lifecycle", () => {
       await command();
       const open = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
       if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing native copy invocation");
-      const leafKey = proof.leaves.find(leaf => leaf.sourceText === "G2::I::Out.startPoint.x")!.key;
+      const leafKey = proof.leaves.find(leaf => leaf.sourceText === "G2::I.Out#start#x")!.key;
       await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
       expect(messages().at(-1)).toMatchObject({ type: "canvasReferenceCopyConfirm", requestId: open.requestId, leafKey });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("G2::I::Out.startPoint.x");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("G2::I.Out#start#x");
       const rootLine = lines.find(geometry => geometry.kind === "line" && geometry.start.y === 0)!;
       const rootOrigin = origins.get(rootLine.elementId)!;
       const openedCount = messages().filter(message => message.type === "canvasReferenceCopyOpen").length;
@@ -6342,11 +6378,12 @@ describe("VS Code production document lifecycle", () => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
-    const source = issue1743Stage8.replace("(120, 0)", "(120, 40)");
-    const broken = source.replace("Visible.start", "Missing");
+    const source = issue1743Stage8.replace("Visible.start", "Visible#start").replace("(120, 0)", "(120, 40)");
+    const broken = source.replace("Visible#start", "Missing");
     const library = issue1743MiniLib.replace("dy: 0", "dy: 20")
       .replace("  export point Tip =", "  layer imported_markers\n  export point Tip in imported_markers =");
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
@@ -6389,7 +6426,8 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(doc);
       mocks.evaluateRust = rust.evaluateInput;
       mocks.writeReferenceClipboard.mockClear();
-      setup(false, editor, [doc], undefined, () => graphHost.start());
+      setup(false, editor, [doc], undefined, () => { registry.start(); graphHost.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       panel = openPanelFor(editor);
       const handle = messageHandlerFor(panel);
       const requests: VscodeToExtensionMessage[] = [];
@@ -6491,7 +6529,7 @@ describe("VS Code production document lifecycle", () => {
         "nuinuiCAD.canvasHasSelection": false, "nuinuiCAD.canvasCanSelectInstance": false });
       await open(context);
       await chooseReference("Visible", "start");
-      await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start"));
+      await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start"));
 
       await open();
       await chooseReference("Visible", "start");
@@ -6507,8 +6545,8 @@ describe("VS Code production document lifecycle", () => {
       await click(10, 20);
       await assertSelection(tip, "after selecting the imported point");
       await open();
-      await chooseReference("N::Tip", "Body");
-      await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["Visible.start"], ["Visible.start"], ["N::Tip"]]));
+      await chooseReference("N.Tip", "Body");
+      await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["Visible#start"], ["Visible#start"], ["N.Tip"]]));
 
       // This layer is declared and used only by the saved imported Module.
       // Hiding it retires a live native invocation, not the entire stale frame.
@@ -6623,8 +6661,9 @@ describe("VS Code production document lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-copy-")));
     const rootPath = join(directory, "stage8.nui");
     const libraryPath = join(directory, "mini_lib.nui");
-    const source = issue1743Stage8 + "\nline Hidden = segment(start: Base, end: (30, 10), visible: false)\n";
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const source = issue1743Stage8.replace("Visible.start", "Visible#start") + "\nline Hidden = segment(start: Base, end: (30, 10), visible: false)\n";
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const evaluate = vi.fn(rust.evaluateInput);
@@ -6644,7 +6683,8 @@ describe("VS Code production document lifecycle", () => {
         staleCanvasReferenceContinuityFor: vi.fn(candidate => graphHost.staleCanvasReferenceContinuityFor(candidate)),
         verifySavedPickGraph: vi.fn((candidate, snapshot) => graphHost.verifySavedPickGraph(candidate, snapshot))
       };
-      setup(false, editor, [document], undefined, () => graphHost.start());
+      setup(false, editor, [document], undefined, () => { registry.start(); graphHost.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       panel = openPanelFor(editor);
       panel.webview.postMessage.mockResolvedValue(true);
       const canvas = panel;
@@ -6662,7 +6702,7 @@ describe("VS Code production document lifecycle", () => {
         return found;
       });
       await publicationFor(false);
-      const broken = source.replace("Visible.start", "Missing");
+      const broken = source.replace("Visible#start", "Missing");
       document.setSourceText(broken);
       document.version += 1;
       document.isDirty = true;
@@ -6732,7 +6772,7 @@ describe("VS Code production document lifecycle", () => {
       const proof = await proofFor(4);
       expect(proof).toMatchObject({ unverified: true });
       if (proof?.type !== "canvasReferenceCopyProofResult") throw Error("missing stale proof");
-      const leaf = proof.leaves.find(item => item.sourceText === "N::Tip");
+      const leaf = proof.leaves.find(item => item.sourceText === "N.Tip");
       expect(leaf).toBeDefined();
       await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
       const open = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
@@ -6741,7 +6781,7 @@ describe("VS Code production document lifecycle", () => {
       expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey: leaf!.key });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey: leaf!.key });
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("N::Tip");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("N.Tip");
       expect(evaluate).toHaveBeenCalledTimes(5);
       const acceptedCount = messages().filter(message => message.type === "canvasReferenceCopyOpen").length;
       // New proof generations cannot smuggle arbitrary Webview leaves or the
@@ -6763,7 +6803,7 @@ describe("VS Code production document lifecycle", () => {
             sourceStatementId: row.owner.sourceStatementId, instancePath: row.owner.instancePath
           } };
         };
-        const sentinel = () => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N::Tip"]]);
+        const sentinel = () => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N.Tip"]]);
         for (const [index, refused] of [
           selection("Hidden"),
           { ...identity, runtimeElementId: "not-an-old-evaluation-member" },
@@ -6812,7 +6852,7 @@ describe("VS Code production document lifecycle", () => {
         const visibleProof = await proofFor(2, replacementIdentity);
         expect(visibleProof).toMatchObject({ unverified: true });
         if (visibleProof?.type !== "canvasReferenceCopyProofResult") throw Error("missing visible proof");
-        const visibleLeaf = visibleProof.leaves.find(item => item.sourceText === "Visible.start");
+        const visibleLeaf = visibleProof.leaves.find(item => item.sourceText === "Visible#start");
         expect(visibleLeaf).toBeDefined();
         await command();
         const visibleOpen = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
@@ -6821,7 +6861,7 @@ describe("VS Code production document lifecycle", () => {
         sentinel();
         await handle({ ...visibleOpen, type: "canvasReferenceCopyConfirmed", leafKey: visibleLeaf!.key });
         await handle({ ...visibleOpen, type: "canvasReferenceCopyConfirmed", leafKey: visibleLeaf!.key });
-        expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N::Tip"], ["Visible.start"]]);
+        expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N.Tip"], ["Visible#start"]]);
         return;
       }
 
@@ -6876,15 +6916,16 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it.each(["start", "end"] as const)("#1743 target-bound repairs current partial Missing.%s through the registered command", async key => {
+  it.each(["start", "end"] as const)("#1743 target-bound repairs current partial Missing#%s through the registered command", async key => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-target-")));
     const rootPath = join(directory, "stage8.nui");
     const libraryPath = join(directory, "mini_lib.nui");
-    const repaired = issue1743Stage8.replace("segment(start: Base", "segment(start: (35, 0)");
-    const source = repaired.replace("Visible.start", `Missing.${key}`);
-    const operandFrom = source.indexOf(`Missing.${key}`);
-    const operandTo = operandFrom + `Missing.${key}`.length;
-    const host = createVscodeModuleMultiDocumentHost();
+    const repaired = issue1743Stage8.replace("Visible.start", "Visible#start").replace("segment(start: Base", "segment(start: (35, 0)");
+    const source = repaired.replace("Visible#start", `Missing#${key}`);
+    const operandFrom = source.indexOf(`Missing#${key}`);
+    const operandTo = operandFrom + `Missing#${key}`.length;
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
@@ -6920,7 +6961,9 @@ describe("VS Code production document lifecycle", () => {
       };
       selectOperand();
       mocks.evaluateRust = vi.fn(rust.evaluateInput);
-      setup(false, editor, [doc], undefined, () => host.start());
+      copyTestReferenceRoles.staged = true;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
       const snippets: { from: number; to: number; text: string }[] = [];
       const applySource = (text: string, reason?: number) => {
@@ -7017,7 +7060,7 @@ describe("VS Code production document lifecycle", () => {
         expect(request.initialDraftReferences).toBeUndefined();
         expect(request.targetProof).toMatchObject({
           role: "geometry", expectedGeometryInterface: "point", multiplicity: "single",
-          range: { from: operandFrom, to: operandTo }, oldText: `Missing.${key}`
+          range: { from: operandFrom, to: operandTo }, oldText: `Missing#${key}`
         });
         expect(request.graphSnapshot!.graphRevision).toBe(expectedGraphRevision);
         expect(request.graphSnapshot!.session.draft.draftReferences).toEqual([]);
@@ -7082,7 +7125,7 @@ describe("VS Code production document lifecycle", () => {
         type: "referencePickResult", status: "confirmed", requestId: accepted.requestId,
         references: [{ base: "Visible", pointKey: "start" }]
       }));
-      expect(snippets).toEqual([{ from: operandFrom, to: operandTo, text: "Visible.start" }]);
+      expect(snippets).toEqual([{ from: operandFrom, to: operandTo, text: "Visible#start" }]);
       const recovered = await publicationFor(false);
       const recovery = await rust.evaluateInput(recovered.canvasRuntime!.preparedRustEvaluation.input);
       expect(recovery.errors).toEqual([]);
@@ -7125,7 +7168,7 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
         type: "canvasFrameDrawn", documentVersion: doc.version
       })));
-      const bare = repaired.replace("Visible.start", "Missing");
+      const bare = repaired.replace("Visible#start", "Missing");
       await act(async () => applySource(bare));
       const stale = await vi.waitFor(() => {
         const row = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
@@ -7171,7 +7214,9 @@ describe("VS Code production document lifecycle", () => {
       mounted?.unmount();
       setVscodeWebviewApi(previousApi);
       panel?.dispose();
+      copyTestReferenceRoles.staged = false;
       host.dispose();
+      registry.dispose();
       rust.dispose();
       await Promise.allSettled(pending);
       restore.forEach(spy => spy.mockRestore());
@@ -7181,18 +7226,20 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 35_000);
 
-  it.each(["start", "end"] as const)("#1743 keeps healthy current-partial Missing.%s references on the ordinary native copy path", async missingKey => {
+  it.each(["start", "end"] as const)("#1743 keeps healthy current-partial Missing#%s references on the ordinary native copy path", async missingKey => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-partial-")));
     const rootPath = join(directory, "stage8.nui");
-    const source = issue1743Stage8.replace("Visible.start", `Missing.${missingKey}`);
-    const host = createVscodeModuleMultiDocumentHost();
+    const healthySource = issue1743Stage8.replace("Visible.start", "Visible#start");
+    const source = healthySource.replace("Visible#start", `Missing#${missingKey}`);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     let panel: TestPanel | undefined;
     try {
-      await writeFile(rootPath, issue1743Stage8);
+      await writeFile(rootPath, healthySource);
       await writeFile(join(directory, "mini_lib.nui"), issue1743MiniLib);
-      const doc = documentFor(rootPath, `file://${rootPath}`, issue1743Stage8);
+      const doc = documentFor(rootPath, `file://${rootPath}`, healthySource);
       doc.languageId = "nui";
       const editor = editorFor(doc);
       mocks.evaluateRust = rust.evaluateInput;
@@ -7204,7 +7251,8 @@ describe("VS Code production document lifecycle", () => {
         recordCanvasEvaluationShapes: vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload)),
         isCanvasGraphCommitAuthorityCurrent: vi.fn((candidate, authority) => host.isCanvasGraphCommitAuthorityCurrent(candidate, authority))
       };
-      setup(false, editor, [doc], undefined, () => host.start());
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       panel = openPanelFor(editor);
       panel.webview.postMessage.mockResolvedValue(true);
       const canvas = panel;
@@ -7250,15 +7298,15 @@ describe("VS Code production document lifecycle", () => {
       const proof = messages().findLast(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw Error("missing normal partial proof");
       expect(proof.unverified).toBeUndefined();
-      expect(proof.leaves.map(leaf => leaf.sourceText)).toContain("Visible.start");
+      expect(proof.leaves.map(leaf => leaf.sourceText)).toContain("Visible#start");
       const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
       await command();
       const open = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
       if (open?.type !== "canvasReferenceCopyOpen") throw Error("missing native invocation");
-      const leafKey = proof.leaves.find(leaf => leaf.sourceText === "Visible.start")!.key;
+      const leafKey = proof.leaves.find(leaf => leaf.sourceText === "Visible#start")!.key;
       await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start");
       const probe = input.elements.find(element => element.name === "Probe")!;
       const partialRustResponse = messages().findLast(message => message.type === "rustEvaluationResponse" && message.id === 44);
       expect(partialRustResponse).toMatchObject({
@@ -7273,7 +7321,7 @@ describe("VS Code production document lifecycle", () => {
       expect(messages()).toContainEqual({ type: "canvasReferenceCopyProofResult", generation: 2, leaves: [] });
       await command();
       expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(1);
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start");
       // The retained error shape is real and visible to the renderer, but
       // cannot be retagged with the last-good identity and copied as stale.
       await handle({ type: "canvasReferenceCopyProof", generation: 3, incarnationId, identity: {
@@ -7287,7 +7335,7 @@ describe("VS Code production document lifecycle", () => {
       expect(messages()).toContainEqual({ type: "canvasReferenceCopyProofResult", generation: 3, leaves: [] });
       await command();
       expect(messages().filter(message => message.type === "canvasReferenceCopyOpen")).toHaveLength(1);
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start");
     } finally {
       panel?.dispose();
       host.dispose();
@@ -7301,16 +7349,17 @@ describe("VS Code production document lifecycle", () => {
     const rootPath = join(directory, "root.nui");
     const dependencyPath = join(directory, "marker.nui");
     const dependencySource = (x: number) => `nui 1\nexport module Marker() {\n  export point Tip = coordinate(x: ${x}, y: 0)\n}\n`;
-    const dependentStatement = "line Dependent = segment(start: C::bad.end, end: (0, 80))";
+    const dependentStatement = "line Dependent = segment(start: C.bad#end, end: (0, 80))";
     const source = [
       "nui 1", 'import "./marker.nui" as lib', "instance N = lib::Marker()",
       "line L = segment(start: (0, 0), end: (100, 0))",
       "extract E(source: L, parts: [whole: start..end])",
-      "transformCopy C(", "  startPoint: (0, 0),", "  parts: [good: E::whole, bad: E::Missing]", ")",
+      "transformCopy C(", "  startPoint: (0, 0),", "  parts: [good: E.whole, bad: E.Missing]", ")",
       dependentStatement, ""
     ].join("\n");
-    const validSource = source.replace("E::Missing", "E::whole");
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const validSource = source.replace("E.Missing", "E.whole");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     let releasePublicationProof: (() => void) | undefined;
@@ -7330,7 +7379,8 @@ describe("VS Code production document lifecycle", () => {
       const document = documentFor(rootPath, `file://${rootPath}`, validSource);
       document.languageId = "nui";
       const editor = editorFor(document);
-      setup(false, editor, [document], undefined, () => graphHost.start());
+      setup(false, editor, [document], undefined, () => { registry.start(); graphHost.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       let panel = openPanelFor(editor);
       let handle = messageHandlerFor(panel);
       let forgedCommitEditedWhileGraphWasPending = false;
@@ -7451,7 +7501,7 @@ describe("VS Code production document lifecycle", () => {
         keys: [...collection.entries.keys()], rows: collection.entries.get(document.uri.toString()),
         state: graphHost.diagnosticsStateFor(document as unknown as import("vscode").TextDocument).status,
         listeners: mocks.multiDocumentDiagnosticsListeners.length
-      })).toEqual(["E::Missing"]);
+      })).toEqual(["E.Missing"]);
       const report = await evaluate(first, 10);
       const retained = responseFor(10)?.retainedErrorGeometry;
       expect(retained?.map(shape => shape.name).sort()).toEqual(["Dependent", "bad"]);
@@ -7460,7 +7510,7 @@ describe("VS Code production document lifecycle", () => {
       expect((responseFor(10)?.payload as Awaited<ReturnType<typeof rust.evaluateInput>>).computedGeometry
         .every(shape => !failedIds.has(shape.elementId))).toBe(true);
       await handle(report);
-      expect(errorTexts().sort(), JSON.stringify(report.runtimeGeometry)).toEqual(["E::Missing", dependentStatement].sort());
+      expect(errorTexts().sort(), JSON.stringify(report.runtimeGeometry)).toEqual(["E.Missing", dependentStatement].sort());
 
       const firstCanvas = panel;
       const firstCanvasHandler = handle;
@@ -7489,9 +7539,9 @@ describe("VS Code production document lifecycle", () => {
       refreshDiagnostics();
       expect(document.version).toBe(report.documentVersion);
       expect(latest()?.graph.rootSource.sourceRevision).toBe(report.graphIdentity.sourceRevision);
-      expect(errorTexts()).toEqual(["E::Missing"]);
+      expect(errorTexts()).toEqual(["E.Missing"]);
       await handle(report);
-      expect(errorTexts()).toEqual(["E::Missing"]);
+      expect(errorTexts()).toEqual(["E.Missing"]);
 
       (panel as unknown as { dispose(): void }).dispose();
       panel = openPanelFor(editor);
@@ -7508,12 +7558,12 @@ describe("VS Code production document lifecycle", () => {
         current: latest()?.canvasRuntime?.preparedRustEvaluation.input.elements.map(({ id, name }) => [id, name])
       })).toEqual(retained);
       await handle(current);
-      expect(errorTexts().sort()).toEqual(["E::Missing", dependentStatement].sort());
+      expect(errorTexts().sort()).toEqual(["E.Missing", dependentStatement].sort());
       await handle({ ...report, runtimeGeometry: { errors: [], geometryValueErrors: [] } });
       await handle({ type: "runtimeDiagnosticsPublication", documentVersion: document.version, diagnostics: [] });
-      expect(errorTexts().sort()).toEqual(["E::Missing", dependentStatement].sort());
+      expect(errorTexts().sort()).toEqual(["E.Missing", dependentStatement].sort());
 
-      const invalidAgain = await advance(source.replace("E::Missing", "E::StillMissing"));
+      const invalidAgain = await advance(source.replace("E.Missing", "E.StillMissing"));
       await evaluate(invalidAgain, 12);
       expect(responseFor(12)?.retainedErrorGeometry).toEqual(retained);
       const repaired = await advance(validSource.replace("(100, 0)", "(120, 0)"));
@@ -8154,12 +8204,12 @@ describe("VS Code production document lifecycle", () => {
       "point After = offset(from: Inside, dx: 3, dy: 4)"
     ] : [
       "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
-      "instance Copy = Stamp()", "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+      "instance Copy = Stamp()", "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)"
     ]).join(newline);
     const expected = (extract ? [
       "nui 1", "point Base = coordinate(x: 10, y: 20)", "module PartModule(Base: point) {",
       "  export point Inside = offset(from: Base, dx: 1, dy: 2)", "}",
-      "instance Part = PartModule(Base: Base)", "point After = offset(from: Part::Inside, dx: 3, dy: 4)"
+      "instance Part = PartModule(Base: Base)", "point After = offset(from: Part.Inside, dx: 3, dy: 4)"
     ] : [
       "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
       "group Copy {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
@@ -8171,7 +8221,7 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     const caret = document.positionAt(source.indexOf(extract ? "point Inside" : "instance Copy") + 2);
     editor.selection = { start: caret, end: caret, active: caret, anchor: caret };
-    setup(false, editor, [document]);
+    setupAuthoredNativeGraph(editor, document);
     mocks.showInputBox.mockResolvedValue("Part");
     mocks.showQuickPick.mockResolvedValue({ label: "Use module name: PartModule" });
     editor.edit.mockImplementationOnce(async (run: (builder: TestEditor["editBuilder"]) => void) => {
@@ -8222,7 +8272,7 @@ describe("VS Code production document lifecycle", () => {
     const source = [
       "nui 1", 'import "./library.nui" as lib',
       "point A = coordinate(x: 0, y: 0)", "instance M = lib::Marker(base: A)",
-      "point Read = offset(from: M::Tip, dx: 3, dy: 0)"
+      "point Read = offset(from: M.Tip, dx: 3, dy: 0)"
     ].join("\n");
     const otherSource = "nui 1\npoint Unrelated = coordinate(x: 7, y: 8)";
     const document = documentFor(root, `file://${root}`, source);
@@ -8231,7 +8281,8 @@ describe("VS Code production document lifecycle", () => {
     const otherPath = join(directory, "elsewhere", "main.nui");
     const other = documentFor(otherPath, `file://${otherPath}`, otherSource);
     const otherEditor = editorFor(other);
-    const host = createVscodeModuleMultiDocumentHost();
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const textDocument = document as unknown as vscode.TextDocument;
     const runOnCurrent = async (libraryBytes: string) => {
       for (const command of ["nuinuiCAD.inlineModuleInstance", "nuinuiCAD.extractModule"]) {
@@ -8255,12 +8306,13 @@ describe("VS Code production document lifecycle", () => {
     try {
       await writeFile(root, source);
       await writeFile(library, marker);
-      setup(false, editor, [document, other], undefined, () => host.start());
+      setup(false, editor, [document, other], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.visibleTextEditors = [editor, otherEditor];
       await vi.waitFor(() => expect(host.diagnosticsStateFor(textDocument)).toMatchObject({
         status: "current", owner: "multi-document", snapshot: { diagnostics: [] }
       }));
-      const tip = document.positionAt(source.indexOf("M::Tip") + "M::".length);
+      const tip = document.positionAt(source.indexOf("M.Tip") + "M.".length);
       expect(await host.provideDefinition(textDocument, tip)).toMatchObject({
         handled: true, value: [{ targetUri: { fsPath: library } }]
       });
@@ -10276,12 +10328,17 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", 'import "./probe.nui" as probe',
       "group G {",
       "  instance dart_center = probe::DartCenter()",
-      "  line copied = mirrorCopy(axis1: (0, 0), axis2: (20, 0), baseLines: [dart_center::center])",
+      "  line copied = mirrorCopy(axis1: (0, 0), axis2: (20, 0), baseLines: [dart_center.center])",
       "}"
     ].join("\n");
     const populated = `${noOutputs}\nlayout L {\n  place G(at: (0, 0))\n}\nsvg Probe(layout: L, layers: [default], margin: 1)`;
     const document = documentFor("/tmp/import-output-roundtrip.nui", "file:///tmp/import-output-roundtrip.nui", noOutputs);
     document.languageId = "nui";
+    for (const spelling of ["dart_center.unknown", "dart_center.center#start", "dart_center::center"]) {
+      await expect(issue1654GraphSnapshotFor(document,
+        noOutputs.replace("dart_center.center", spelling), document.version, 1, dependency, true))
+        .rejects.toThrow(/invalid #1654 imported Module graph snapshot/);
+    }
     const editor = editorFor(document);
     const uri = document.uri.toString();
     let diagnosticState: VscodeMultiDocumentDiagnosticsState = { status: "building", documentVersion: 1, rootGeneration: 1 };
@@ -10290,7 +10347,7 @@ describe("VS Code production document lifecycle", () => {
       publishVscodeMultiDocumentGraphPublication(uri, publication);
     };
     const publishCurrent = async (revision: number, saved = dependency) => {
-      const semantic = await issue1654GraphSnapshotFor(document, document.getText(), document.version, revision, saved);
+      const semantic = await issue1654GraphSnapshotFor(document, document.getText(), document.version, revision, saved, true);
       const { compiled } = semantic;
       const graph = compiled.moduleRuntimeContext!.graph;
       const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: revision });
@@ -11343,7 +11400,8 @@ describe("VS Code production document lifecycle", () => {
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
       const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
       mocks.evaluateRust = rust.evaluateInput;
-      setup(false, editor, [document]);
+      copyTestReferenceRoles.staged = true;
+      setupAuthoredNativeGraph(editor, document);
       const panel = openOutputPreviewPanelFor(editor);
       const deliver = rawMessageHandlerFor(panel);
       let holdReady = false;
@@ -11391,7 +11449,7 @@ describe("VS Code production document lifecycle", () => {
           document.isDirty = true;
           document.setSourceText(scenario === "formal edit"
             ? source.replace("(10, 0)", "(20, 0)")
-            : source.replace("start: (60, 1)", "start: Missing.start"));
+            : source.replace("start: (60, 1)", "start: Missing#start"));
           act(() => emitDocumentChange(document));
           await screen.findByText("Save the Source before exporting.");
           if (scenario === "example-only error") {
@@ -11401,7 +11459,7 @@ describe("VS Code production document lifecycle", () => {
                 code: "undefined-geometry-reference",
                 message: expect.stringContaining("Missing"),
                 range: expect.objectContaining({
-                  start: expect.objectContaining({ line: document.getText().split("\n").findIndex(line => line.includes("Missing.start")) })
+                  start: expect.objectContaining({ line: document.getText().split("\n").findIndex(line => line.includes("Missing#start")) })
                 })
               })])
             ));
@@ -11468,6 +11526,7 @@ describe("VS Code production document lifecycle", () => {
         await Promise.all([...pending]);
         expect(bridgeErrors).toEqual([]);
       } finally {
+        copyTestReferenceRoles.staged = false;
         mounted.unmount();
         rust.dispose();
       }
@@ -12972,7 +13031,8 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it("#2028 R2 keeps the imported graph and live providers healthy through save, Canvas close, and Source reopen", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "nui-2028-"));
+    // Match canonical saved-graph and surface URIs on Macs where TMPDIR is a symlink.
+    const directory = await mkdtemp(join(realpathSync(tmpdir()), "nui-2028-"));
     const rootPath = join(directory, "main.nui");
     const libPath = join(directory, "library.nui");
     const source = [
@@ -12989,8 +13049,10 @@ describe("VS Code production document lifecycle", () => {
     const editorA = editorFor(a), editorB = editorFor(b);
     let hover: vscode.HoverProvider | undefined;
     mocks.registerHoverProvider = (_selector, provider) => { hover = provider; return disposable(); };
-    const host = createVscodeModuleMultiDocumentHost();
-    const context = setup(false, editorA, [a, b], undefined, () => host.start());
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const context = setup(false, editorA, [a, b], undefined, () => { registry.start(); host.start(); },
+      (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
     const observations: string[] = [];
     const phases = observeVscodeMultiDocumentGraphPhases(event => {
       if (event.documentUri === a.uri.toString()) observations.push(event.name);
@@ -14932,7 +14994,9 @@ describe("VS Code production document lifecycle", () => {
     document.languageId = "nui";
     const editor = editorFor(document);
     editor.selection.active = { line: 3, character: source.split("\n")[3]!.indexOf("Target") };
-    setup(false, editor, [document]);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    setup(false, editor, [document], undefined, () => registry.start(),
+      (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
     mocks.showQuickPick.mockResolvedValue(undefined);
 
     commandHandlerFor("nuinuiCAD.convertPointToXYOffset")?.();
@@ -14941,7 +15005,7 @@ describe("VS Code production document lifecycle", () => {
     const items = mocks.showQuickPick.mock.calls[0]?.[0] as Array<{ label: string; kind?: string; detail?: string }>;
     expect(items.find((item) => item.kind === "canvas")?.label).toContain("Canvas");
     expect(items.filter((item) => item.kind === "base").map((item) => item.label)).toEqual(
-      expect.arrayContaining(["Base", "Guide.start", "Guide.end"])
+      expect.arrayContaining(["Base", "Guide#start", "Guide#end"])
     );
     expect(items.filter((item) => item.kind === "base").every((item) => item.detail?.includes(item.label))).toBe(true);
   });
@@ -17751,7 +17815,7 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       "",
       "instance M = lib::Sample()",
       "",
-      `line Preview = segment(start: M::${exportName}.start, end: (30, 10))`,
+      `line Preview = segment(start: M.${exportName}#start, end: (30, 10))`,
       "",
       "point Q = coordinate(x: 10, y: 0)",
       "",
@@ -17766,7 +17830,8 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     await writeFile(libraryPath, librarySource);
     let sourceText = rootSourceFor("A::P");
     const root = documentFor(rootPath, `file://${rootPath}`, sourceText);
-    const host = createVscodeModuleMultiDocumentHost();
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     mocks.multiDocumentHost = {
       diagnosticsStateFor: vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as import("vscode").TextDocument)),
       onDiagnosticsChanged: vi.fn()
@@ -17806,7 +17871,8 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     };
 
     try {
-      context = setup(false, null, [root], undefined, () => host.start());
+      context = setup(false, null, [root], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       const initial = await currentStateFor(1);
       publishCurrent();
       expect(initial.snapshot.diagnostics).toEqual([]);
@@ -18187,7 +18253,7 @@ describe("VS Code native completion lifecycle", () => {
     const registration = mocks.completionRegistrations[0]!;
 
     expect(registration.selector).toEqual({ language: "nui", scheme: "file" });
-    expect(registration.triggerCharacters).toEqual(["@", ".", ":", "=", "(", ",", "[", "{"]);
+    expect(registration.triggerCharacters).toEqual(["@", ".", ":", "=", "(", ",", "[", "{", "#"]);
     expect(context.subscriptions).toContain(registration.disposable);
   });
 
@@ -19824,7 +19890,8 @@ it("#2038 settles cold imported bare-Missing Canvas progress and draws on repair
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2038-cold-"));
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-  const graphHost = createVscodeModuleMultiDocumentHost();
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
   const previousApi = vscodeWebviewApi();
   const pending = new Set<Promise<void>>();
   const bridgeErrors: unknown[] = [];
@@ -19857,9 +19924,9 @@ it("#2038 settles cold imported bare-Missing Canvas progress and draws on repair
       "point Base = coordinate(x: 0, y: 0)",
       "instance N = lib::Marker(origin: Base)",
       "line Visible = segment(start: Base, end: (80, 0))",
-      "line Probe = segment(start: Visible.start, end: (120, 0))"
+      "line Probe = segment(start: Visible#start, end: (120, 0))"
     ].join("\n");
-    const invalidSource = validSource.replace("start: Visible.start", "start: Missing");
+    const invalidSource = validSource.replace("start: Visible#start", "start: Missing");
     const path = join(folder, "stage8.nui");
     await writeFile(path, invalidSource);
     await writeFile(join(folder, "mini_lib.nui"), [
@@ -19870,7 +19937,8 @@ it("#2038 settles cold imported bare-Missing Canvas progress and draws on repair
     doc.languageId = "nui";
     const editor = editorFor(doc);
     mocks.evaluateRust = rust.evaluateInput;
-    setup(false, editor, [doc], undefined, () => graphHost.start());
+    setup(false, editor, [doc], undefined, () => { registry.start(); graphHost.start(); },
+      (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
     mocks.showTextDocument.mockResolvedValue(editor);
     mocks.writeReferenceClipboard.mockClear();
     const panel = openPanelFor(editor);
@@ -21264,7 +21332,7 @@ it.each(
     materialization: "point Probe = from(source: $)"
   };
   const reference = family === "offset" ? "AB" : "B";
-  const property = family === "offset" ? ".end" : "";
+  const property = family === "offset" ? "#end" : "";
   const from = direction === "shorten" ? `::Front::${reference}` : reference;
   const to = direction === "shorten" ? reference : `::Front::${reference}`;
   const template = [
@@ -21291,7 +21359,7 @@ it.each(
     const editor = editorFor(doc);
     editor.selection = { start: at, end: at, anchor: at, active: at };
     editor.selections = [editor.selection];
-    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    context = setupAuthoredNativeGraph(editor, doc);
     const native = doc as unknown as vscode.TextDocument;
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
@@ -21320,6 +21388,17 @@ it.each(
   }
 });
 
+const setupAuthoredNativeGraph = (editor: TestEditor, document: TestDocument) => {
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
+  return setup(false, editor, [document], undefined,
+    () => { registry.start(); graphHost.start(); },
+    (context, focus) => {
+      context.subscriptions.push(registry, graphHost);
+      activate(context, focus, registry);
+    });
+};
+
 it("#2171 shows only the selected public scalar or authored argument through native saved graph and real Rust", async () => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2171-native-")));
   const path = join(folder, "root.nui");
@@ -21338,8 +21417,8 @@ it("#2171 shows only the selected public scalar or authored argument through nat
     "nui 1", 'import "./library.nui" as lib', 'import "./other.nui" as other', "const caller: number = 10",
     'instance First = lib::Sample(value: abs(caller - 20), flag: false, word: "")',
     "instance Second(visible: false) = other::Sample(value: 19)", "instance Default = lib::Sample()",
-    "const Number: number = First::answer + Second::answer",
-    "const Status: boolean = First::active", "const Caption: string = First::label",
+    "const Number: number = First.answer + Second.answer",
+    "const Status: boolean = First.active", "const Caption: string = First.label",
     "instance Ordered = lib::Geometry(value: spreadAngle(length: 20, spread: 10))",
     "instance Reordered = lib::Geometry(value: spreadAngle(spread: 10, length: 20))"
   ];
@@ -21383,7 +21462,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
       pickers.push(picker);
       return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
     };
-    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    setupAuthoredNativeGraph(editor, document);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
     const nativeDoc = document as unknown as vscode.TextDocument;
     await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
@@ -21405,12 +21484,12 @@ it("#2171 shows only the selected public scalar or authored argument through nat
       await picker.accept?.();
     };
     for (const [line, name, result, expr, copy] of [
-      [7, "First::answer", "11", "First::answer", "11"],
-      [7, "Second::answer", "21", "Second::answer", "21"],
+      [7, "First.answer", "11", "First.answer", "11"],
+      [7, "Second.answer", "21", "Second.answer", "21"],
       [4, "abs", "10", "abs(caller - 20)", "10"],
       [4, "-", "-10", "caller - 20", "-10"],
-      [8, "First::active", "false", "First::active", "false"],
-      [9, "First::label", '""', "First::label", ""]
+      [8, "First.active", "false", "First.active", "false"],
+      [9, "First.label", '""', "First.label", ""]
     ] as const) {
       const picker = await show(line, name);
       expect(picker.items).toEqual([expect.objectContaining({ label: result, description: `= ${expr}` })]);
@@ -21432,7 +21511,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
       .toEqual([expect.objectContaining({ label: "10", description: "= 10" })]);
     for (const malformed of ["duplicate", "missing", "null-geometry"] as const) {
       corruption = malformed;
-      const picker = await show(7, "First::answer");
+      const picker = await show(7, "First.answer");
       expect.soft(picker.items[0]?.label, malformed).toBe("Close");
       if (picker.items[0]?.label === "Close") await choose(picker);
     }
@@ -21442,7 +21521,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
     await choose(invalid);
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(6);
     corruption = undefined;
-    const fresh = await show(7, "Second::answer");
+    const fresh = await show(7, "Second.answer");
     expect(fresh.items[0]?.label).toBe("21");
     await writeFile(otherDependency, library.replace("value + 1", "value + 12"));
     await choose(fresh);
@@ -21464,8 +21543,8 @@ it.each(["round trip", "pending dependency"] as const)(
     "nui 1", 'import "./library.nui" as lib',
     "instance First = lib::Marker(Base: (20, 20))",
     "instance Second = lib::Marker(Base: (55, 37))",
-    "point Target = coordinate(x: Second::Anchor.x - 10, y: Second::Anchor.y + 4)",
-    "line Witness = segment(start: First::Anchor, end: Target)"
+    "point Target = coordinate(x: Second.Anchor#x - 10, y: Second.Anchor#y + 4)",
+    "line Witness = segment(start: First.Anchor, end: Target)"
   ].join("\n");
   const document = documentFor(path, `file://${path}`, source);
   document.languageId = "nui";
@@ -21496,10 +21575,10 @@ it.each(["round trip", "pending dependency"] as const)(
     await writeFile(path, source);
     await writeFile(libraryPath, [
       "nui 1", "export module Marker(Base: point) {",
-      "  export point Anchor = coordinate(x: Base.x, y: Base.y)", "}"
+      "  export point Anchor = coordinate(x: Base#x, y: Base#y)", "}"
     ].join("\n"));
     mocks.evaluateRust = input => rust.evaluateInput(input);
-    context = setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    context = setupAuthoredNativeGraph(editor, document);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
       status: "current", owner: "multi-document", documentVersion: 1
@@ -21535,7 +21614,7 @@ it.each(["round trip", "pending dependency"] as const)(
         host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> },
         "savedFileChanged"
       );
-      await writeFile(libraryPath, "nui 1\nexport module Marker(Base: point) {\n  export point Other = coordinate(x: Base.x, y: Base.y)\n}\n");
+      await writeFile(libraryPath, "nui 1\nexport module Marker(Base: point) {\n  export point Other = coordinate(x: Base#x, y: Base#y)\n}\n");
       let release!: () => void;
       const gate = new Promise<void>(resolve => { release = resolve; });
       readSavedFile.mockImplementationOnce(async uri => {
@@ -21574,7 +21653,7 @@ it.each(["round trip", "pending dependency"] as const)(
       ({ from: document.offsetAt(range.start), to: document.offsetAt(range.end), replacement }))
       .sort((a, b) => b.from - a.from)
       .reduce((raw, { from, to, replacement }) => raw.slice(0, from) + replacement + raw.slice(to), source);
-    expect(rewritten).toContain("offset(from: Second::Anchor, dx: -10, dy: 4)");
+    expect(rewritten).toContain("offset(from: Second.Anchor, dx: -10, dy: 4)");
     document.setSourceText(rewritten);
     document.version++;
     selectTarget(rewritten);
@@ -21593,7 +21672,7 @@ it.each(["round trip", "pending dependency"] as const)(
     expect(editor.edit).toHaveBeenCalledTimes(2);
     expect(editor.edit).toHaveBeenLastCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
     expect(editor.editBuilder.replace.mock.calls.some(([, replacement]) =>
-      typeof replacement === "string" && replacement.includes("Second::Anchor.x - 10"))).toBe(true);
+      typeof replacement === "string" && replacement.includes("Second.Anchor#x - 10"))).toBe(true);
   } finally {
     setDslCompilerEntryObserverForTest();
     readSavedFile.mockRestore();

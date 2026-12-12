@@ -13,6 +13,7 @@ import {
 import { queryDslReferences } from "./dslReferencesQuery";
 import {
   formatDslReferencePath,
+  parseDslAuthoredGeometryOperandReference,
   parseDslSourceReferenceAt,
   readDslReferencePathSegments,
   type DslReferencePath
@@ -33,7 +34,8 @@ import {
 import {
   numericGeometryPropertySupportedByStaticTarget,
   numericGeometryStaticTargetForConstruction,
-  numericGeometryStaticTargetForModuleInterface
+  numericGeometryStaticTargetForModuleInterface,
+  sourceNumericGeometryPropertyFromSelectors
 } from "../geometry/numericGeometryProperties";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -163,6 +165,7 @@ type ModuleSemanticParameter = ModuleDefinitionSemantic["parameters"][number];
 
 type ParsedOccurrence = DslGeometryReferenceRetargetOccurrence & {
   semanticOccurrence: DslSemanticOccurrence;
+  authoredModuleReceiver?: { instanceStatementId: string; source: string };
 };
 
 type CandidateResolution = {
@@ -446,6 +449,12 @@ const resolveCandidatePath = (
   if (!sourceNamespace || !statementIds) return null;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const overlays = moduleParameterOverlaysFor(analysis);
+  const existingReceiver = occurrence.authoredModuleReceiver;
+  if (existingReceiver && "declaration" in candidate) {
+    const sameInstance = candidate.moduleExportAliases.find(alias =>
+      alias.instanceStatementId === existingReceiver.instanceStatementId && alias.ownerModuleDefinitionIndex === occurrenceOwner);
+    if (sameInstance) return { path: `${existingReceiver.source}.${sameInstance.exportName}` };
+  }
   if (candidate.ownerModuleDefinitionIndex === occurrenceOwner) {
     for (const path of candidatePathOptionsFor(compiled, candidate)) {
       const lookup = occurrenceOwner === null
@@ -467,7 +476,10 @@ const resolveCandidatePath = (
   if ("declaration" in candidate) {
     for (const alias of candidate.moduleExportAliases) {
       if (moduleExportAliasResolvesToCandidate(compiled, occurrence, alias, candidate)) {
-        return { path: formatDslReferencePath({ absolute: false, segments: [alias.instanceName, alias.exportName] }) };
+        const authored = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+        return { path: authored
+          ? `${formatDslReferencePath({ absolute: false, segments: [alias.instanceName] })}.${alias.exportName}`
+          : formatDslReferencePath({ absolute: false, segments: [alias.instanceName, alias.exportName] }) };
       }
     }
   }
@@ -547,25 +559,74 @@ const parseOccurrence = (
     end = commas[nextComma] ?? end;
   }
   while (start < end && /\s/.test(text[start]!)) start += 1;
-  const parsed = parseDslSourceReferenceAt(text, start, end);
+  const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const parsed = parseDslSourceReferenceAt(text, start, end, { rolePostfix: authoredRoles });
   if (parsed.kind !== "valid") return null;
+  let property = parsed.reference.property;
+  const firstPostfix = authoredRoles ? parsed.reference.postfix?.[0] : undefined;
+  const member = firstPostfix?.kind === "member" && !firstPostfix.optional ? firstPostfix : undefined;
+  let authoredModuleReceiver: ParsedOccurrence["authoredModuleReceiver"];
+  if (member) {
+    // The user's caret must identify the exported declaration, not its
+    // instance receiver. This is the same local public identity used for
+    // candidate lookup; don't guess a member from an arbitrary dotted token.
+    const namespace = compiled.sourceLexicalNamespace;
+    const analysis = compiled.moduleSemanticAnalysis;
+    const ids = compiled.statementMap?.statementIdByStatementIndex;
+    if (!namespace || !analysis || !ids ||
+        member.nameRange.start !== occurrence.from || member.nameRange.end !== occurrence.to) return null;
+    const moduleOwner = moduleOwnerIndexOf(compiled.statements, statementIndex);
+    const lookup = moduleOwner === null
+      ? resolveSourceLexicalPath(namespace, statementIndex, parsed.reference.path, { authoredRolePath: true })
+      : resolveModuleLexicalPath({
+          sourceNamespace: namespace, stableStatementIdByIndex: ids, parameterOverlays: moduleParameterOverlaysFor(analysis)
+        }, statementIndex, parsed.reference.path);
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance") return null;
+    const instance = analysis.instancesByStatementId.get(lookup.declaration.statementId);
+    const exported = instance?.callee
+      ? analysis.definitionsByStatementId.get(instance.callee.definitionStatementId)?.exports.find(entry =>
+          entry.kind === "geometry" && entry.name === member.name
+        )
+      : undefined;
+    const identity = exported && semanticIdentityForModuleTarget(compiled, {
+      kind: "moduleSource", statementId: exported.exportedStatementId
+    });
+    if (!instance || !identity || dslSemanticIdentityKey(identity) !== dslSemanticIdentityKey(occurrence.identity)) return null;
+    authoredModuleReceiver = { instanceStatementId: instance.statementId, source: parsed.reference.pathText };
+  }
+  if (authoredRoles && parsed.reference.postfix?.length) {
+    const postfix = member ? parsed.reference.postfix.slice(1) : parsed.reference.postfix;
+    if (!member && firstPostfix?.kind === "member") return null;
+    if (pickTarget.role === "numericPropertyBase") {
+      const selectors = postfix[0]?.kind === "index" ? postfix.slice(1) : postfix;
+      const parts = selectors.flatMap<string | number>(part => part.kind === "geometry" && !part.optional
+        ? [part.name] : part.kind === "index" && /^[1-9]\d*$/.test(part.expression) ? [Number(part.expression)] : []);
+      if (parts.length !== selectors.length) return null;
+      property = sourceNumericGeometryPropertyFromSelectors(parts);
+      if (property === null) return null;
+    } else if (postfix.some(part => part.kind !== "index")) {
+      property = parseDslAuthoredGeometryOperandReference(text.slice(start, parsed.end))?.property ?? null;
+      if (property === null) return null;
+    }
+  }
   const ranges = readDslReferencePathSegments(
     source.normalizedSource,
     parsed.reference.pathRange.start,
     parsed.reference.pathRange.end
   );
   if (ranges.kind !== "valid" || ranges.segments.length !== parsed.reference.path.segments.length) return null;
-  const finalSegment = ranges.segments.at(-1);
+  const finalSegment = member?.nameRange ?? ranges.segments.at(-1);
   if (!finalSegment || finalSegment.start !== occurrence.from || finalSegment.end !== occurrence.to) return null;
   if (pickTarget.sourceAnchor.statementIndex !== statementIndex) return null;
   return {
     semanticOccurrence: occurrence,
+    ...(authoredModuleReceiver ? { authoredModuleReceiver } : {}),
     semanticRange: { from: occurrence.from, to: occurrence.to },
-    pathRange: { from: parsed.reference.pathRange.start, to: parsed.reference.pathRange.end },
+    pathRange: { from: parsed.reference.pathRange.start, to: member?.nameRange.end ?? parsed.reference.pathRange.end },
     statementIndex,
     expectedGeometryInterface: pickTarget.expectedGeometryInterface,
     role: pickTarget.role,
-    property: parsed.reference.property,
+    property,
   };
 };
 
@@ -797,10 +858,12 @@ const proposedSourceIsVerified = (
   const statementMap = exact.compiled.statementMap;
   if (!statementMap) return false;
   let after: CompiledDslDocument;
+  const authoredRoles = (exact.compiled.moduleSemanticAnalysis ?? exact.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   try {
-    const parsed = parseDslSnapshot({ normalizedSource: proposedSource, sourceRevision: exact.source.sourceRevision });
+    const parsed = parseDslSnapshot({ normalizedSource: proposedSource, sourceRevision: exact.source.sourceRevision }, authoredRoles);
     after = compileDslDocument(proposedSource, {
       preparsed: parsed,
+      stagedRootScalarReferenceRoles: authoredRoles,
       sourceRevision: exact.source.sourceRevision,
       assignedElementIds: statementMap.elementIdByStatementIndex,
       assignedStatementIds: statementMap.statementIdByStatementIndex
@@ -849,17 +912,18 @@ const proposedSourceIsVerified = (
   for (const edit of edits) {
     const afterRange = mappedRangeAfterEdits(edit, edits);
     if (!afterRange || proposedSource.slice(afterRange.from, afterRange.to) !== edit.newText) return false;
-    const parsedReference = parseDslSourceReferenceAt(proposedSource, afterRange.from);
-    if (parsedReference.kind !== "valid" ||
-        parsedReference.reference.pathRange.start !== afterRange.from ||
-        parsedReference.reference.pathRange.end !== afterRange.to) return false;
+    const parsedReference = parseDslSourceReferenceAt(proposedSource, afterRange.from, proposedSource.length, { rolePostfix: authoredRoles });
+    if (parsedReference.kind !== "valid" || parsedReference.reference.pathRange.start !== afterRange.from) return false;
+    const postfix = authoredRoles ? parsedReference.reference.postfix?.[0] : undefined;
+    const memberRange = postfix?.kind === "member" && !postfix.optional ? postfix.nameRange : undefined;
+    if ((memberRange?.end ?? parsedReference.reference.pathRange.end) !== afterRange.to) return false;
     const ranges = readDslReferencePathSegments(
       proposedSource,
       parsedReference.reference.pathRange.start,
       parsedReference.reference.pathRange.end
     );
     if (ranges.kind !== "valid") return false;
-    const finalSegment = ranges.segments.at(-1);
+    const finalSegment = memberRange ?? ranges.segments.at(-1);
     if (!finalSegment) return false;
     const occurrence = afterIndex.occurrences.find((candidateOccurrence) =>
       candidateOccurrence.kind === "reference" &&

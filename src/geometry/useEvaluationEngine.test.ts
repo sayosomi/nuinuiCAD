@@ -104,7 +104,7 @@ point B = coordinate(x: 100, y: 0)`,
       source: `nui 1
 line L = segment(start: (0, 0), end: (100, 0))
 point Mid = coordinate(x: 50, y: 0)
-extend L.end(to: Mid)`,
+extend L#end(to: Mid)`,
       hasBindingVersions: false
     },
     {
@@ -116,7 +116,7 @@ point B = coordinate(x: 100, y: 0)`,
       hasBindingVersions: true
     }
   ])("forwards sourceStatementIndices for the $name fixture", async ({ source, hasBindingVersions }) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     if (!fixture.compiled) throw new Error("expected a compiler-produced fixture");
     expect(fixture.compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 

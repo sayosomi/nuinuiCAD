@@ -16,7 +16,7 @@ const scalarValueExpression = (element: CadElement, parameterKey: string): Extra
 const semanticReferencesUsedByAst = (semantic: ModuleScalarExpressionSemantic) => {
   const astReferences = collectScalarExpressionReferences(semantic.ast);
   return semantic.references.filter((reference) =>
-    astReferences.some((astReference) => astReference.span.start === reference.span.start)
+    reference.authoredMember || astReferences.some((astReference) => astReference.span.start === reference.span.start)
   );
 };
 
@@ -62,17 +62,65 @@ export const numericSourceForModuleValue = (
     site.expression.geometryProperties.some(({ target }) => target?.kind === "constructionInputScalarSlot" ||
       (target?.kind === "forGroupOccurrenceProperty" && target.numericInputParameterKey !== undefined));
 
-  const { tokens } = tokenizeScalarExpression(value.expression, { start: 0, end: value.expression.length });
+  const { tokens } = tokenizeScalarExpression(value.expression, { start: 0, end: value.expression.length },
+    { rolePostfix: site.expression.authoredReferenceRoles });
   const matches = tokens.filter((token) => token.kind === "reference");
   const references = semanticReferencesUsedByAst(site.expression);
 
   const compiledReferences: CompiledNumericBindingReference[] = [];
   const usedMatchIndexes = new Set<number>();
   for (const reference of references) {
+    if (reference.authoredCollectionIndexSpan && reference.target?.kind === "deferredModuleCollectionExport") {
+      // The collection operand is a typed dependency, not a scalar binding
+      // or a legacy token to splice; the index's own bindings are still visited.
+      if (loweredExpression?.type?.kind !== "number") return undefined;
+      continue;
+    }
+    if (site.expression.geometryProperties.some(read => (read.authoredOrdinaryMember ||
+        (read.authoredRecordGeometry && read.resolution === "resolved" && read.target?.kind === "recordField" &&
+          reference.target?.kind === "recordField" && read.target.property === reference.target.property)) &&
+        read.span.start === reference.span.start && read.span.end === reference.span.end)) {
+      // The typed operand owns the exact Record field, including a geometry
+      // read through it. Its normalized name is not a legacy token to splice.
+      if (loweredExpression?.type?.kind !== "number") return undefined;
+      continue;
+    }
+    if (reference.authoredMember) {
+      // This member is an already-lowered binding dependency, never a
+      // legacy token eligible for numeric string splicing.
+      const target = reference.target;
+      const binding = target?.kind === "deferredModuleScalarExport"
+        ? bindingForTarget(target, reference.name, reference.span.start) : undefined;
+      if (!binding || binding.kind !== "typed" || loweredExpression?.type?.kind !== "number") return undefined;
+      compiledReferences.push({
+        bindingId: binding.id, name: reference.name, span: reference.span, nameSpan: reference.nameSpan, physicalNameSpan: null,
+        expressionStart: null, expressionEnd: null,
+        site: { scopeId: "module-runtime", statementIndex: reference.span.start }
+      });
+      continue;
+    }
     const matchIndex = matches.findIndex((candidate, index) =>
       !usedMatchIndexes.has(index) && candidate.name === reference.name
     );
-    if (matchIndex < 0) return undefined;
+    if (matchIndex < 0) {
+      // The semantic slot has a normalized reference name, which is not a
+      // literal token in authored #input# source. Retain only its exact typed
+      // dependency; never splice the normalized name into the source.
+      const slot = hasTypedNumericInputSlot ? site.expression.geometryProperties.find(property =>
+        property.resolution === "resolved" && property.target?.kind === "constructionInputScalarSlot" &&
+        property.span.start === reference.span.start && property.span.end === reference.span.end
+      )?.target : undefined;
+      if (slot?.kind !== "constructionInputScalarSlot" ||
+          reference.target?.kind !== "moduleLocal" || reference.target.statementId !== slot.statementId) return undefined;
+      const binding = bindingForTarget(reference.target, reference.name, reference.span.start);
+      if (!binding || binding.kind !== "typed") return undefined;
+      compiledReferences.push({
+        bindingId: binding.id, name: reference.name, span: reference.span, nameSpan: reference.nameSpan, physicalNameSpan: null,
+        expressionStart: null, expressionEnd: null,
+        site: { scopeId: "module-runtime", statementIndex: reference.span.start }
+      });
+      continue;
+    }
     usedMatchIndexes.add(matchIndex);
     const match = matches[matchIndex];
     if (!match) return undefined;

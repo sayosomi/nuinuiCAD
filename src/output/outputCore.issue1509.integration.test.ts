@@ -24,6 +24,9 @@ import { canonicalRegressionSource } from "../../test/canonicalRegressionSource"
 
 const fixturePath = "test/fixtures/issue-1509/manifest.json";
 const manifest = JSON.parse(readFileSync(fixturePath, "utf8")) as { base: string; units: Unit[]; extensions: Unit[]; reducers: Unit[] };
+// The archived bytes and independent geometry/file oracles stay fixed.
+const authoredContourSource = (archive: string) =>
+  canonicalRegressionSource(archive).replaceAll("onLine(from: Contour.start,", "onLine(from: Contour#start,");
 const sha = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
 const units = [...manifest.units, ...manifest.extensions, ...manifest.reducers];
 const fixedOriginOracle = (oracle: Oracle): Oracle => {
@@ -262,10 +265,10 @@ describe("#1509 frozen curved-contour revisions through real persistent Rust and
     let current:TextCompileResult|undefined;const failures:string[]=[],initial=new Map<string,unknown>();let ids:Map<string,string>|undefined;
     for(const [index,cp] of unit.checkpoints.entries()) {
       const printOracle=projectedOracles.get(cp)!;
-      const source = canonicalRegressionSource(cp.source);
+      const source = authoredContourSource(cp.source);
       const record:Record<string,unknown>={id:unit.id,index,sourceSha256:sha(source),archivedSourceSha256:cp.sha256,checks:[],compilations:[]};observations.push(record);
-      current=current?compileCanonicalText(current,source):compileFreshCanonicalText(source);
-      const fresh=compileFreshCanonicalText(source);const crossCompile=new Map<string,unknown>();
+      current=current?compileCanonicalText(current,source):compileFreshCanonicalText(source, true);
+      const fresh=compileFreshCanonicalText(source, true);const crossCompile=new Map<string,unknown>();
       for(const [mode,c] of [["incremental",current],["fresh",fresh]] as const) {
         (record.compilations as unknown[]).push({mode,status:c.status,diagnostics:c.diagnostics,bindings:c.bindingIssueDiagnostics,revision:c.currentCompiled.spans.sourceMap.sourceRevision});
         try {
@@ -312,11 +315,11 @@ describe("#1509 frozen curved-contour revisions through real persistent Rust and
   },120000);
   it.each(["zero-radius", "off-curve-tip"])("%s current revision is an explicit error, never a normal export",async kind => {
     const baseline=manifest.units[0].checkpoints[0];
-    const baselineSource=canonicalRegressionSource(baseline.source);
+    const baselineSource=authoredContourSource(baseline.source);
     const source=kind === "zero-radius" ? baselineSource.replace("const radius: number = 30","const radius: number = 0") : baselineSource.replace("base: Station1","base: (900, 900)");
     expect(source).not.toBe(baselineSource);
-    const previous=compileFreshCanonicalText(baselineSource);
-    for(const [mode,c] of [["incremental",compileCanonicalText(previous,source)],["fresh",compileFreshCanonicalText(source)]] as const) {
+    const previous=compileFreshCanonicalText(baselineSource, true);
+    for(const [mode,c] of [["incremental",compileCanonicalText(previous,source)],["fresh",compileFreshCanonicalText(source, true)]] as const) {
       expect(c.status).toBe("valid");expect(c.docText).toBe(source);expect(c.sourceText).toBe(source);
       expect(c.currentCompiled.spans.sourceMap.sourceRevision).toBe(c.doc.statementMap.sourceRevision);
       if(validateOnly) continue;

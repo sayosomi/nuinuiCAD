@@ -9,19 +9,21 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   geometryValueOccurrenceKey,
-  propertyBindingOccurrenceKey,
   resolveTypedDependencyGraphRuntime,
   sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
 import type { GeometryInputTarget } from "../types/geometry";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "../scalars/forGroupMutationControl";
 
-const compileWithIds = (source: string, prefix = "task7") => {
-  const parsed = parseDsl(source);
+const compileWithIds = (source: string, prefix = "task7", authored?: true) => {
+  const parsed = authored
+    ? parseDslSnapshot({ normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: 0 }, true)
+    : parseDsl(source);
   return compileDslDocument(source, {
     preparsed: parsed,
+    ...(authored ? { stagedRootScalarReferenceRoles: authored } : {}),
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `${prefix}:${index}`] as const))
   });
 };
@@ -312,10 +314,10 @@ describe("module geometry runtime", () => {
       "  const Selected: line = L_base",
       "  line AliasOffset = offset(sources: [Selected], distance: 2, side: @left)",
       "  line UnselectedOffset = offset(sources: [L], distance: 2, side: @left)",
-      "  point Start = offset(from: L.start, dx: 0, dy: 0)",
+      "  point Start = offset(from: L#start, dx: 0, dy: 0)",
       "}",
       "instance I = M()"
-    ].join("\n"), "say454-module-offset-stages");
+    ].join("\n"), "say454-module-offset-stages", true);
     expectValid(compiled);
 
     const lineId = named(compiled, "L").id;
@@ -510,11 +512,11 @@ describe("module geometry runtime", () => {
         `  for i in empty carry p: ${testCase.geometryType} = input {`,
         "    next p = p",
         "  }",
-        `  export const output: number = p.${testCase.property}`,
+        `  export const output: number = p#${testCase.property}`,
         "}",
         "instance A = M(input: seed)",
-        "const result: number = A::output"
-      ].join("\n"), `module-pure-carry-${testCase.name}`);
+        "const result: number = A.output"
+      ].join("\n"), `module-pure-carry-${testCase.name}`, true);
       expectValid(compiled);
 
       const loop = compiled.document!.elements.find((element) => element.type === "forGroup");
@@ -562,7 +564,7 @@ describe("module geometry runtime", () => {
       const producer = geometryType === "line"
         ? "  const L: line = segment(start: (11, 23), end: (41, 63))"
         : "  const L: path = polyline(points: [(11, 23), (41, 63)], closed: false)";
-      const consumer = "  line Use = segment(start: L.start, end: L.end)";
+      const consumer = "  line Use = segment(start: L#start, end: L#end)";
       const body = producerFirst ? [producer, consumer] : [consumer, producer];
       const compiled = compileWithIds([
         "nui 1",
@@ -570,7 +572,7 @@ describe("module geometry runtime", () => {
         ...body,
         "}",
         "instance I = M()"
-      ].join("\n"), name);
+      ].join("\n"), name, true);
       expectValid(compiled);
       expect(compiled.diagnostics.filter((diagnostic) => diagnostic.code === "undefined-geometry-reference")).toEqual([]);
 
@@ -614,10 +616,10 @@ describe("module geometry runtime", () => {
       "nui 1",
       "module M() {",
       "  line L = segment(start: (11, 23), end: (41, 63))",
-      "  line Use = segment(start: L.start, end: L.end)",
+      "  line Use = segment(start: L#start, end: L#end)",
       "}",
       "instance I = M()"
-    ].join("\n"), "module-drawable-line-endpoint-control");
+    ].join("\n"), "module-drawable-line-endpoint-control", true);
     expectValid(drawable);
     const drawableUse = named(drawable, "Use");
     const drawableLine = named(drawable, "L");
@@ -648,11 +650,11 @@ describe("module geometry runtime", () => {
       "  instance Source = Producer()",
       "  point LocalUse = offset(from: Local, dx: 1, dy: 2)",
       "  point ParameterUse = offset(from: anchor, dx: 1, dy: 2)",
-      "  point ExportUse = offset(from: Source::Published, dx: 1, dy: 2)",
+      "  point ExportUse = offset(from: Source.Published, dx: 1, dy: 2)",
       "}",
       "instance First = M(anchor: Seed, x: 3)",
       "instance Second = M(anchor: Seed, x: 10)"
-    ].join("\n"), "module-pure-value-routes");
+    ].join("\n"), "module-pure-value-routes", true);
     expectValid(compiled);
 
     const instance = (name: string) => named(compiled, name);
@@ -761,16 +763,17 @@ describe("module geometry runtime", () => {
   });
 
   it("resolves a direct geometry collection parameter as a Module loop source", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4)]",
       "module M(items: point[]) {",
       "  for item in items {",
-      "    point Mark = coordinate(x: item.x, y: item.y)",
+      "    point Mark = coordinate(x: item#x, y: item#y)",
       "  }",
       "}",
       "instance Use = M(items: points)"
-    ].join("\n"), "module-geometry-parameter-collection-for-group");
+    ].join("\n");
+    const compiled = compileWithIds(source, "module-geometry-parameter-collection-for-group", true);
     expectValid(compiled);
     const loop = compiled.document!.elements.find((element) => element.type === "forGroup");
     expect(loop).toMatchObject({
@@ -784,6 +787,18 @@ describe("module geometry runtime", () => {
     const result = evaluateCompiled(compiled);
     expect(result.errors).toEqual([]);
     expect(result.forGroupGeneratedRows?.filter((row) => row.forGroupId === loop.id)).toHaveLength(2);
+    expect([...result.computedGeometry.values()].filter((geometry) => geometry.kind === "point")
+      .map((geometry) => [geometry.x, geometry.y])).toEqual([[1, 2], [3, 4]]);
+    for (const invalid of [
+      source.replace("item#x", "item.x"),
+      source.replace("item#x", "item#length"),
+      source.replace("item#x", "::item#x"),
+      source.replace("  }\n}", "  }\n  point Outside = coordinate(x: item#x, y: 0)\n}")
+    ]) {
+      const rejected = compileWithIds(invalid, "module-geometry-iteration-invalid", true);
+      expect(rejected.document).toBeNull();
+      expect(errorsOf(rejected).length).toBeGreaterThan(0);
+    }
   });
 
   it("selects conditional geometry collections for length, indexed, and whole-list consumers", () => {
@@ -796,7 +811,7 @@ describe("module geometry runtime", () => {
       "const count: number = selected.length",
       "line Use = segment(start: selected[0], end: selected[0])",
       "line Outline = polyline(points: selected, closed: false)"
-    ].join("\n"), "conditional-geometry-consumers");
+    ].join("\n"), "conditional-geometry-consumers", true);
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
     expect(result.errors).toEqual([]);
@@ -847,9 +862,9 @@ describe("module geometry runtime", () => {
       "  instance Nested = Inner(p: p)",
       "}",
       "instance Actual = Outer(p: Base)",
-      "instance Derived = Inner(p: Guide.start)",
+      "instance Derived = Inner(p: Guide#start)",
       "instance Coordinate = Inner(p: (7, 8))"
-    ].join("\n"));
+    ].join("\n"), "task7", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -869,9 +884,9 @@ describe("module geometry runtime", () => {
       "line U = segment(start: (2, 0), end: (22, 0))",
       "const U_base: line = U",
       "module M(g: line) {",
-      "  point P = onLine(from: g.start, ratio: 0.5)",
-      "  point EndP = onLine(from: g.end, ratio: 0.25)",
-      "  const V: point = onLine(from: g.start, ratio: 0.5)",
+      "  point P = onLine(from: g#start, ratio: 0.5)",
+      "  point EndP = onLine(from: g#end, ratio: 0.25)",
+      "  const V: point = onLine(from: g#start, ratio: 0.5)",
       "  point ValueUse = offset(from: V, dx: 0, dy: 0)",
       "  line Material = from(source: g)",
       "}",
@@ -879,9 +894,9 @@ describe("module geometry runtime", () => {
       "instance Final = M(g: L)",
       "instance UnmovedBase = M(g: U_base)",
       "instance UnmovedFinal = M(g: U)",
-      "point RootBase = onLine(from: L_base.start, ratio: 0.5)",
-      "point RootFinal = onLine(from: L.start, ratio: 0.5)"
-    ].join("\n"), "say455-online-endpoint-stage");
+      "point RootBase = onLine(from: L_base#start, ratio: 0.5)",
+      "point RootFinal = onLine(from: L#start, ratio: 0.5)"
+    ].join("\n"), "say455-online-endpoint-stage", true);
     expectValid(compiled);
 
     const result = evaluateElements(compiled.document!.elements, buildEvaluationOptions({
@@ -961,12 +976,12 @@ describe("module geometry runtime", () => {
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "arc A = arc(center: (0, 0), radius: 5, start: 0, end: 90)",
       "module M(path: path) {",
-      "  point P = onLine(from: path.end, ratio: 0.5)",
+      "  point P = onLine(from: path#end, ratio: 0.5)",
       "  line Copy = offset(sources: [path], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
       "}",
       "instance BaseInstance = M(path: Base)",
       "instance ArcInstance = M(path: A)"
-    ].join("\n"));
+    ].join("\n"), "task7", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1062,13 +1077,13 @@ describe("module geometry runtime", () => {
       "module Broad(input: path) {",
       "}",
       "instance Source = Producer()",
-      "instance StraightLine = Strict(input: Source::Straight)",
-      "instance StraightPath = Broad(input: Source::Straight)",
-      "instance ArcPath = Broad(input: Source::Arc)",
-      "instance BezierPath = Broad(input: Source::Bezier)",
-      "instance ArcLine = Strict(input: Source::Arc)",
-      "instance BezierLine = Strict(input: Source::Bezier)"
-    ].join("\n"));
+      "instance StraightLine = Strict(input: Source.Straight)",
+      "instance StraightPath = Broad(input: Source.Straight)",
+      "instance ArcPath = Broad(input: Source.Arc)",
+      "instance BezierPath = Broad(input: Source.Bezier)",
+      "instance ArcLine = Strict(input: Source.Arc)",
+      "instance BezierLine = Strict(input: Source.Bezier)"
+    ].join("\n"), "task7", true);
 
     expect(errorsOf(compiled)).toHaveLength(2);
     expect(errorsOf(compiled)).toEqual(expect.arrayContaining([
@@ -1084,12 +1099,12 @@ describe("module geometry runtime", () => {
       "}",
       "module Outer() {",
       "  instance Child = Inner()",
-      "  export line L = segment(start: Child::P, end: (10, 4))",
+      "  export line L = segment(start: Child.P, end: (10, 4))",
       "}",
       "instance First = Outer()",
       "instance Second = Outer()",
-      "point Root = offset(from: First::L.start, dx: 1, dy: 1)"
-    ].join("\n"));
+      "point Root = offset(from: First.L#start, dx: 1, dy: 1)"
+    ].join("\n"), "task7", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1108,14 +1123,14 @@ describe("module geometry runtime", () => {
       "point Base = coordinate(x: 10, y: 20)",
       "line Guide = segment(start: (0, 0), end: (12, 0))",
       "module M(p: point, path: line) {",
-      "  const px: number = p.x",
-      "  const py: number = p.y",
-      "  const length: number = path.length",
+      "  const px: number = p#x",
+      "  const py: number = p#y",
+      "  const length: number = path#length",
       "  point Result = coordinate(x: px + length, y: py)",
       "}",
       "instance Actual = M(p: Base, path: Guide)",
-      "instance Derived = M(p: Guide.start, path: Guide)"
-    ].join("\n"));
+      "instance Derived = M(p: Guide#start, path: Guide)"
+    ].join("\n"), "task7", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1137,11 +1152,11 @@ describe("module geometry runtime", () => {
       "}",
       "module Outer() {",
       "  instance Child = Inner()",
-      "  const length: number = Child::L.length",
+      "  const length: number = Child.L#length",
       "  point Result = coordinate(x: length, y: 0)",
       "}",
       "instance X = Outer()"
-    ].join("\n"));
+    ].join("\n"), "task7", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1159,15 +1174,15 @@ describe("module geometry runtime", () => {
       "}",
       "module Outer() {",
       "  instance Child = Inner()",
-      "  const px: number = Child::P.x",
-      "  const py: number = Child::P.y",
+      "  const px: number = Child.P#x",
+      "  const py: number = Child.P#y",
       "  point PointProperty = coordinate(x: px, y: py)",
-      "  point LineStart = offset(from: Child::L.start, dx: 0, dy: 0)",
-      "  point LineEnd = offset(from: Child::L.end, dx: 0, dy: 0)",
-      "  point ArcCenter = offset(from: Child::A.center, dx: 0, dy: 0)",
+      "  point LineStart = offset(from: Child.L#start, dx: 0, dy: 0)",
+      "  point LineEnd = offset(from: Child.L#end, dx: 0, dy: 0)",
+      "  point ArcCenter = offset(from: Child.A#center, dx: 0, dy: 0)",
       "}",
       "instance X = Outer()"
-    ].join("\n"));
+    ].join("\n"), "task7", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1179,9 +1194,9 @@ describe("module geometry runtime", () => {
   });
 
   it.each([
-    ["ordinary line center", "export line L = segment(start: (0, 0), end: (10, 0))", "X::L.center"],
-    ["curve center", "export curve C = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 2, endAngle: 180, endLength: 2)", "X::C.center"],
-    ["point start", "export point P = coordinate(x: 3, y: 4)", "X::P.start"]
+    ["ordinary line center", "export line L = segment(start: (0, 0), end: (10, 0))", "X.L#center"],
+    ["curve center", "export curve C = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 2, endAngle: 180, endLength: 2)", "X.C#center"],
+    ["point start", "export point P = coordinate(x: 3, y: 4)", "X.P#start"]
   ])("rejects invalid exported derived point accessor: %s", (_label, exported, reference) => {
     const compiled = compileWithIds([
       "nui 1",
@@ -1190,7 +1205,7 @@ describe("module geometry runtime", () => {
       "}",
       "instance X = M()",
       `point Root = offset(from: ${reference}, dx: 1, dy: 1)`
-    ].join("\n"));
+    ].join("\n"), "task7", true);
 
     expect(compiled.document).toBeNull();
     expect(errorsOf(compiled)).toEqual(expect.arrayContaining([
@@ -1223,39 +1238,39 @@ describe("module geometry runtime", () => {
       "  export const Selected: line = L_shifted",
       "}",
       "instance I = Producer()",
-      "line PlainLine = from(source: I::L)",
-      "line BaseLine = from(source: I::L_base)",
-      "line FinalLine = from(source: I::L)",
-      "line NamedLine = from(source: I::L_shifted)",
-      "path BasePath = from(source: I::P_base)",
-      "path FinalPath = from(source: I::P)",
-      "path NamedPath = from(source: I::P_pathShifted)",
-      "line SelectedLine = from(source: I::Selected)",
-      "point Start = offset(from: I::L.start, dx: 0, dy: 0)",
-      "point End = offset(from: I::L.end, dx: 0, dy: 0)",
-      "point SelectedStart = offset(from: I::Selected.start, dx: 0, dy: 0)",
-      "point SelectedEnd = offset(from: I::Selected.end, dx: 0, dy: 0)",
+      "line PlainLine = from(source: I.L)",
+      "line BaseLine = from(source: I.L_base)",
+      "line FinalLine = from(source: I.L)",
+      "line NamedLine = from(source: I.L_shifted)",
+      "path BasePath = from(source: I.P_base)",
+      "path FinalPath = from(source: I.P)",
+      "path NamedPath = from(source: I.P_pathShifted)",
+      "line SelectedLine = from(source: I.Selected)",
+      "point Start = offset(from: I.L#start, dx: 0, dy: 0)",
+      "point End = offset(from: I.L#end, dx: 0, dy: 0)",
+      "point SelectedStart = offset(from: I.Selected#start, dx: 0, dy: 0)",
+      "point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)",
       "line Caller = segment(start: (0, 0), end: (9, 12))",
-      "move Caller(from: I::L.start, to: I::L.end)",
+      "move Caller(from: I.L#start, to: I.L#end)",
       "const Caller_viaExport: line = Caller"
-    ].join("\n"), "say453-qualified-stage");
+    ].join("\n"), "say453-qualified-stage", true);
     expectValid(compiled);
 
     const analysis = compiled.moduleSemanticAnalysis!;
     const rootReferences = [...analysis.rootGeometryReferencesByStatementId.values()].flat().map((site) => site.reference);
     const referenceFor = (source: string) => rootReferences.find((reference) => reference.source === source);
     for (const member of ["L_base", "L", "L_shifted", "P_base", "P", "P_pathShifted"]) {
-      expect(referenceFor(`I::${member}`)?.target).toMatchObject({ kind: "deferredModuleExport", exportName: member });
-      expect(referenceFor(`I::${member}`)?.target).not.toHaveProperty("pointKey");
+      expect(referenceFor(`I.${member}`)?.target).toMatchObject({ kind: "deferredModuleExport", exportName: member });
+      expect(referenceFor(`I.${member}`)?.target).not.toHaveProperty("pointKey");
     }
-    expect(referenceFor("I::L.start")).toMatchObject({ role: "derivedPoint", target: { pointKey: "start" } });
-    expect(referenceFor("I::L.start")?.target).not.toHaveProperty("stagePath");
-    expect(referenceFor("I::L.end")).toMatchObject({ role: "derivedPoint", target: { pointKey: "end" } });
-    expect(referenceFor("I::L.end")?.target).not.toHaveProperty("stagePath");
-    expect(referenceFor("I::Selected.start")).toMatchObject({ role: "derivedPoint", target: { pointKey: "start" } });
-    expect(referenceFor("I::Selected.start")?.target).not.toHaveProperty("stagePath");
-    expect(referenceFor("I::Selected.end")).toMatchObject({ role: "derivedPoint", target: { pointKey: "end" } });
-    expect(referenceFor("I::Selected.end")?.target).not.toHaveProperty("stagePath");
+    expect(referenceFor("I.L#start")).toMatchObject({ role: "derivedPoint", target: { pointKey: "start" } });
+    expect(referenceFor("I.L#start")?.target).not.toHaveProperty("stagePath");
+    expect(referenceFor("I.L#end")).toMatchObject({ role: "derivedPoint", target: { pointKey: "end" } });
+    expect(referenceFor("I.L#end")?.target).not.toHaveProperty("stagePath");
+    expect(referenceFor("I.Selected#start")).toMatchObject({ role: "derivedPoint", target: { pointKey: "start" } });
+    expect(referenceFor("I.Selected#start")?.target).not.toHaveProperty("stagePath");
+    expect(referenceFor("I.Selected#end")).toMatchObject({ role: "derivedPoint", target: { pointKey: "end" } });
+    expect(referenceFor("I.Selected#end")?.target).not.toHaveProperty("stagePath");
 
     const result = evaluateElements(compiled.document!.elements, buildEvaluationOptions({
       compiledDocument: compiled as LastGoodDslDocument,
@@ -1334,14 +1349,14 @@ describe("module geometry runtime", () => {
       `instance ${instanceName} = ${moduleName}()`,
       ...(aliasFirst
         ? [
-            `const Alias: point = ${instanceName}::Published`,
-            `point Qualified = coordinate(x: ${instanceName}::Published.x, y: ${instanceName}::Published.y)`,
-            "point Aliased = coordinate(x: Alias.x, y: Alias.y)"
+            `const Alias: point = ${instanceName}.Published`,
+            `point Qualified = coordinate(x: ${instanceName}.Published#x, y: ${instanceName}.Published#y)`,
+            "point Aliased = coordinate(x: Alias#x, y: Alias#y)"
           ]
         : [
-            `point Qualified = coordinate(x: ${instanceName}::Published.x, y: ${instanceName}::Published.y)`,
-            `const Alias: point = ${instanceName}::Published`,
-            "point Aliased = coordinate(x: Alias.x, y: Alias.y)"
+            `point Qualified = coordinate(x: ${instanceName}.Published#x, y: ${instanceName}.Published#y)`,
+            `const Alias: point = ${instanceName}.Published`,
+            "point Aliased = coordinate(x: Alias#x, y: Alias#y)"
           ])
     ].join("\n");
     const variants = [
@@ -1350,13 +1365,17 @@ describe("module geometry runtime", () => {
     ] as const;
 
     for (const [index, variant] of variants.entries()) {
-      const compiled = compileWithIds(sourceFor(variant), `say445-module-${index}`);
+      const compiled = compileWithIds(sourceFor(variant), `say445-module-${index}`, true);
       expectValid(compiled);
       const qualified = named(compiled, "Qualified");
       const qualifiedIndex = [...(compiled.statementMap?.elementIdByStatementIndex ?? [])]
         .find(([, elementId]) => elementId === qualified.id)?.[0] ?? -1;
+      expect(qualifiedIndex).toBeGreaterThanOrEqual(0);
       for (const property of ["x", "y"] as const) {
-        const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(qualifiedIndex, property));
+        const matching = compiled.materializedNumericBindings?.filter(({ elementId, binding }) =>
+          elementId === qualified.id && binding.parameterKey === property);
+        expect(matching).toHaveLength(1);
+        const binding = matching?.[0]?.binding;
         expect(binding, JSON.stringify({ qualifiedIndex, numericBindingKeys: [...(compiled.numericBindings?.keys() ?? [])] })).toBeDefined();
         expect(binding?.references).toEqual([]);
         expect(binding?.typedExpression).toMatchObject({
@@ -1395,15 +1414,18 @@ describe("module geometry runtime", () => {
       "  export line B = segment(start: (0, 0), end: (9, 12))",
       "}",
       "instance I = M()",
-      "point P = coordinate(x: I::B.length, y: 0)"
-    ].join("\n"), "say451-qualified-length");
+      "point P = coordinate(x: I.B#length, y: 0)"
+    ].join("\n"), "say451-qualified-length", true);
     expectValid(compiled);
 
     const caller = named(compiled, "P");
     const callerIndex = [...(compiled.statementMap?.elementIdByStatementIndex ?? [])]
       .find(([, elementId]) => elementId === caller.id)?.[0];
     if (callerIndex === undefined) throw new Error("missing SAY-451 caller statement index");
-    const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(callerIndex, "x"));
+    const matching = compiled.materializedNumericBindings?.filter(({ elementId, binding }) =>
+      elementId === caller.id && binding.parameterKey === "x");
+    expect(matching).toHaveLength(1);
+    const binding = matching?.[0]?.binding;
     const callerStatementId = compiled.statementMap?.statementIdByStatementIndex?.get(callerIndex);
     const callerSites = callerStatementId
       ? compiled.moduleSemanticAnalysis?.rootElementScalarExpressionsByStatementId.get(callerStatementId)
@@ -1487,8 +1509,8 @@ describe("module geometry runtime", () => {
       "  point Private = coordinate(x: 1, y: 2)",
       "}",
       "instance X = M()",
-      "point Root = offset(from: X::Private, dx: 1, dy: 1)"
-    ].join("\n"));
+      "point Root = offset(from: X.Private, dx: 1, dy: 1)"
+    ].join("\n"), "task7", true);
     expect(privateMember.document).toBeNull();
     expect(errorsOf(privateMember).some((diagnostic) => diagnostic.code === "module-private-member")).toBe(true);
 
@@ -1498,8 +1520,8 @@ describe("module geometry runtime", () => {
       "  export point Public = coordinate(x: 1, y: 2)",
       "}",
       "instance X = M()",
-      "point Root = offset(from: X::Missing, dx: 1, dy: 1)"
-    ].join("\n"));
+      "point Root = offset(from: X.Missing, dx: 1, dy: 1)"
+    ].join("\n"), "task7", true);
     expect(errorsOf(undefinedMember).some((diagnostic) => diagnostic.code === "module-undefined-export")).toBe(true);
 
     const mismatch = compileWithIds([
@@ -1508,8 +1530,8 @@ describe("module geometry runtime", () => {
       "  export line Public = segment(start: (0, 0), end: (1, 0))",
       "}",
       "instance X = M()",
-      "point Root = offset(from: X::Public, dx: 1, dy: 1)"
-    ].join("\n"));
+      "point Root = offset(from: X.Public, dx: 1, dy: 1)"
+    ].join("\n"), "task7", true);
     expect(errorsOf(mismatch).some((diagnostic) => diagnostic.code === "module-geometry-type-mismatch")).toBe(true);
   });
 
@@ -1519,12 +1541,12 @@ describe("module geometry runtime", () => {
       "module DefinitionOnly(path: line) {",
       "  reverse path ()",
       "}"
-    ].join("\n"));
+    ].join("\n"), "task7", true);
     expect(errorsOf(uninstantiated).some((diagnostic) => diagnostic.code === "module-geometry-parameter-mutation")).toBe(true);
 
     for (const mutation of [
-      "edge [path.start, path.end] ()",
-      "extend path.start (to: input)",
+      "edge [path#start, path#end] ()",
+      "extend path#start (to: input)",
       "move path (from: input, to: input)",
       "mirrorMove path (axis1: input, axis2: input)",
       "reverse path ()"
@@ -1537,18 +1559,18 @@ describe("module geometry runtime", () => {
         "}",
         "line Base = segment(start: (0, 0), end: (10, 0))",
         "instance X = M(path: Base, input: Input)"
-      ].join("\n"));
+      ].join("\n"), "task7", true);
       expect(errorsOf(compiled).some((diagnostic) => diagnostic.code === "module-geometry-parameter-mutation")).toBe(true);
     }
 
     const allowed = compileWithIds([
       "nui 1",
       "module M(path: line) {",
-      "  transformCopy Copies_Copy(startPoint: path.start, endPoint: path.end, scale: 1, angleDeg: 0, mirrorX: false, parts: [Copy: path])",
+      "  transformCopy Copies_Copy(startPoint: path#start, endPoint: path#end, scale: 1, angleDeg: 0, mirrorX: false, parts: [Copy: path])",
       "}",
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "instance X = M(path: Base)"
-    ].join("\n"));
+    ].join("\n"), "task7", true);
     expect(errorsOf(allowed)).toEqual([]);
   });
 });

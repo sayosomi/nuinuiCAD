@@ -18,9 +18,9 @@ line Reversed = segment(
 reverse Reversed ()
 
 point ForwardStart = from(
-  source: Forward.start,
+  source: Forward#start,
 )
 
 point ReversedStart = from(
-  source: Reversed.start,
+  source: Reversed#start,
 )

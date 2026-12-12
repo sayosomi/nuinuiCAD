@@ -3,13 +3,15 @@ import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-lan
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
   queryDslDefinition,
+  queryDslReferences,
   type DslDefinitionQueryResult
 } from "@nuinuicad/nui-language";
 
-const compileWithIds = (source: string, sourceRevision = 7): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = 7, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `definition-test:${index}`]))
   });
 };
@@ -18,9 +20,10 @@ const exactQuery = (
   source: string,
   token: string,
   sourceRevision = 7,
-  offset = token.length
+  offset = token.length,
+  authored?: true
 ): DslDefinitionQueryResult | null => {
-  const compiled = compileWithIds(source, sourceRevision);
+  const compiled = compileWithIds(source, sourceRevision, authored);
   const position = source.indexOf(token) + offset;
   return queryDslDefinition({
     source: { normalizedSource: source, sourceRevision },
@@ -74,9 +77,9 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4)]",
-      "const mapped: point[] = for item in points { coordinate(x: item.x, y: item.y) }"
+      "const mapped: point[] = for item in points { coordinate(x: item#x, y: item#y) }"
     ].join("\n");
-    const result = exactQuery(source, "item.x", 7, "item".length);
+    const result = exactQuery(source, "item#x", 7, "item".length, true);
     expect(result).not.toBeNull();
     expect(sourceSlice(source, result!.referenceRange)).toBe("item");
     expect(sourceSlice(source, result!.declarationRange)).toBe("item");
@@ -140,13 +143,13 @@ describe("queryDslDefinition", () => {
       "  export const value: number = offset",
       "}",
       "instance A = Config(offset: 5)",
-      "const mapped: number[] = for x in values { x + A::value }"
+      "const mapped: number[] = for x in values { x + A.value }"
     ].join("\n");
-    const referenceStart = source.indexOf("A::value");
+    const referenceStart = source.indexOf("A.value");
     const result = queryDslDefinition({
       source: { normalizedSource: source, sourceRevision: 7 },
-      position: referenceStart + "A::value".length,
-      semantic: { sourceRevision: 7, compiled: compileWithIds(source) }
+      position: referenceStart + "A.value".length,
+      semantic: { sourceRevision: 7, compiled: compileWithIds(source, 7, true) }
     });
     expect(result).not.toBeNull();
     expect(sourceSlice(source, result!.referenceRange)).toBe("value");
@@ -467,9 +470,11 @@ describe("queryDslDefinition", () => {
       "  export const output: Pair = copy",
       "}",
       "instance Use = Inner(input: input)",
-      "const exported: number = Use::output.x"
+      "const exported: number = Use.output.x",
+      "const whole: Pair = Use.output",
+      "const wholeX: number = whole.x"
     ].join("\n");
-    const query = (needle: string, offset = needle.length) => exactQuery(source, needle, 7, offset);
+    const query = (needle: string, offset = needle.length) => exactQuery(source, needle, 7, offset, true);
 
     const type = query("Pair(x: 1", "Pair".length);
     expect(type && sourceSlice(source, type.declarationRange)).toBe("Pair");
@@ -484,9 +489,45 @@ describe("queryDslDefinition", () => {
     expect(parameter && sourceSlice(source, parameter.declarationRange)).toBe("input");
     expect(parameter?.declarationRange.from).toBe(source.indexOf("input: Pair", source.indexOf("module Inner")));
 
-    const qualifiedField = query("const exported: number = Use::output.x");
+    const qualifiedField = query("const exported: number = Use.output.x");
     expect(qualifiedField && sourceSlice(source, qualifiedField.declarationRange)).toBe("x");
     expect(qualifiedField?.declarationRange.from).toBe(source.indexOf("x: number"));
+    expect(qualifiedField && sourceSlice(source, qualifiedField.referenceRange)).toBe("x");
+    const instance = query("Use.output.x", "Use".length - 1);
+    const member = query("Use.output.x", "Use.output".length - 1);
+    expect(instance?.declarationRange.from).toBe(source.indexOf("instance Use") + "instance ".length);
+    expect(member?.declarationRange.from).toBe(source.indexOf("const output") + "const ".length);
+
+    const whole = "const whole: Pair = Use.output";
+    const aliasMember = query(whole, whole.length - 1);
+    expect(aliasMember?.declarationRange).toEqual(member?.declarationRange);
+    expect(aliasMember?.referenceRange).toEqual({
+      from: source.indexOf(whole) + whole.indexOf("output"),
+      to: source.indexOf(whole) + whole.length
+    });
+  });
+
+  it("navigates the exact instance and public collection slot for an authored index", () => {
+    const source = [
+      "nui 1",
+      "module Provider() {",
+      "  export const entries: number[] = [7, 9]",
+      "}",
+      "instance Chosen = Provider()",
+      "const offset: number = 1",
+      "const result: number = Chosen.entries[offset]"
+    ].join("\n");
+    const use = "Chosen.entries[offset]";
+    const instance = exactQuery(source, use, 7, 2, true);
+    const member = exactQuery(source, use, 7, 9, true);
+    const index = exactQuery(source, use, 7, 17, true);
+    expect(instance?.declarationRange.from).toBe(source.indexOf("instance Chosen") + "instance ".length);
+    expect(member?.declarationRange.from).toBe(source.indexOf("const entries") + "const ".length);
+    expect(index?.declarationRange.from).toBe(source.indexOf("const offset") + "const ".length);
+    expect(member?.referenceRange).toEqual({
+      from: source.indexOf(use) + "Chosen.".length,
+      to: source.indexOf(use) + "Chosen.entries".length
+    });
   });
 
   it("resolves optional record receivers and members through their existing identities", () => {
@@ -532,13 +573,13 @@ describe("queryDslDefinition", () => {
       "  export point Public = coordinate(x: 0, y: 0)",
       "}",
       "instance Source = Producer()",
-      "point Use = offset(from: Source::Public, dx: 1, dy: 0)"
+      "point Use = offset(from: Source.Public, dx: 1, dy: 0)"
     ].join("\n");
-    const memberOffset = source.indexOf("Public", source.indexOf("Source::"));
+    const memberOffset = source.indexOf("Public", source.indexOf("Source."));
     const result = queryDslDefinition({
       source: { normalizedSource: source, sourceRevision: 7 },
       position: memberOffset + "Public".length,
-      semantic: { sourceRevision: 7, compiled: compileWithIds(source) }
+      semantic: { sourceRevision: 7, compiled: compileWithIds(source, 7, true) }
     });
 
     expect(result).not.toBeNull();
@@ -612,9 +653,9 @@ describe("queryDslDefinition", () => {
       "point Start = coordinate(x: 0, y: 0)",
       "point End = coordinate(x: 10, y: 0)",
       "line Base = segment(start: Start, end: End)",
-      "const width: number = abs(Base.length)"
+      "const width: number = abs(Base#length)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, 7, true);
     const query = (position: number) => queryDslDefinition({
       source: { normalizedSource: source, sourceRevision: 7 },
       position,
@@ -623,15 +664,15 @@ describe("queryDslDefinition", () => {
 
     expect(query(source.indexOf("abs") + 1)).toBeNull();
     expect(query(source.indexOf("length"))).toBeNull();
-    const base = query(source.indexOf("Base.length") + "Base".length);
+    const base = query(source.indexOf("Base#length") + "Base".length);
     expect(base).not.toBeNull();
     const baseDeclaration = source.indexOf("line Base") + "line ".length;
     expect(base!.declarationRange).toEqual({ from: baseDeclaration, to: baseDeclaration + "Base".length });
-    expect(exactQuery(source.replace("Base.length", "::Base.length"), "::Base.length", 7, 3)?.declarationRange)
+    expect(exactQuery(source.replace("Base#length", "::Base#length"), "::Base#length", 7, 3, true)?.declarationRange)
       .toEqual(base!.declarationRange);
-    const unresolved = source.replace("Base.length", "Missing.length");
-    expect(exactQuery(unresolved, "Missing.length", 7, 1)).toBeNull();
-    expect(exactQuery(unresolved, "Missing.length")).toBeNull();
+    const unresolved = source.replace("Base#length", "Missing#length");
+    expect(exactQuery(unresolved, "Missing#length", 7, 1, true)).toBeNull();
+    expect(exactQuery(unresolved, "Missing#length", 7, "Missing#length".length, true)).toBeNull();
   });
 
   it("resolves a qualified choice geometry property from its element path only", () => {
@@ -640,15 +681,15 @@ describe("queryDslDefinition", () => {
       "group Outer {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "}",
-      "const direction: choice(counterclockwise, clockwise) = Outer::A.direction"
+      "const direction: choice(counterclockwise, clockwise) = Outer::A#direction"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, 7, true);
     const query = (position: number) => queryDslDefinition({
       source: { normalizedSource: source, sourceRevision: 7 },
       position,
       semantic: { sourceRevision: 7, compiled }
     });
-    const referenceStart = source.indexOf("Outer::A.direction");
+    const referenceStart = source.indexOf("Outer::A#direction");
     const declarationStart = source.indexOf("arc A = arc") + "arc ".length;
     const declarationRange = { from: declarationStart, to: declarationStart + "A".length };
     const groupStart = source.indexOf("group Outer") + "group ".length;
@@ -656,7 +697,7 @@ describe("queryDslDefinition", () => {
       { token: "Outer", position: referenceStart + 1, declaration: { from: groupStart, to: groupStart + "Outer".length } },
       { token: "A", position: referenceStart + "Outer::".length, declaration: declarationRange },
       { token: "A", position: referenceStart + "Outer::A".length, declaration: declarationRange },
-      { token: "direction", position: referenceStart + "Outer::A.".length + 4, declaration: declarationRange },
+      { token: "direction", position: referenceStart + "Outer::A#".length + 4, declaration: declarationRange },
       { token: "direction", position: source.length, declaration: declarationRange }
     ];
 
@@ -674,18 +715,18 @@ describe("queryDslDefinition", () => {
       "arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "module M(direction: choice(counterclockwise, clockwise)) {",
       "  arc Local = arc(center: (0, 0), radius: 20, start: 10, end: 90, direction: @clockwise)",
-      "  const inside: choice(counterclockwise, clockwise) = Local.direction",
+      "  const inside: choice(counterclockwise, clockwise) = Local#direction",
       "}",
-      "instance Use = M(direction: A.direction)"
+      "instance Use = M(direction: A#direction)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, 7, true);
     const query = (position: number) => queryDslDefinition({
       source: { normalizedSource: source, sourceRevision: 7 },
       position,
       semantic: { sourceRevision: 7, compiled }
     });
-    const argumentStart = source.indexOf("A.direction");
-    const bodyStart = source.indexOf("Local.direction");
+    const argumentStart = source.indexOf("A#direction");
+    const bodyStart = source.indexOf("Local#direction");
     const argument = query(argumentStart + 1);
     const body = query(bodyStart + 2);
 
@@ -695,8 +736,8 @@ describe("queryDslDefinition", () => {
     expect(body).not.toBeNull();
     expect(sourceSlice(source, body!.referenceRange)).toBe("Local");
     expect(sourceSlice(source, body!.declarationRange)).toBe("Local");
-    expect(query(argumentStart + "A.".length + 1)).toBeNull();
-    expect(query(bodyStart + "Local.".length + 1)).toBeNull();
+    expect(query(argumentStart + "A#".length + 1)).toBeNull();
+    expect(query(bodyStart + "Local#".length + 1)).toBeNull();
   });
 
   it("preserves exact Japanese and UTF-16 offsets", () => {
@@ -785,4 +826,81 @@ describe("queryDslDefinition", () => {
     expect(originPoint && sourceSlice(source, originPoint.referenceRange)).toBe("Origin");
     expect(originPoint && sourceSlice(source, originPoint.declarationRange)).toBe("Origin");
   });
+});
+
+it("#2320 separates a Module member, its receiver, and its computed selector in native definition", () => {
+  const source = [
+    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
+    "line Q = segment(start: (0, 0), end: M.Edge#end)"
+  ].join("\n");
+  const sourceRevision = 7;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `authored-definition-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const declaration = source.indexOf("Edge", source.indexOf(" export line"));
+  const groupUse = source.indexOf("G::Edge#length") + 3;
+  const groupDeclaration = source.indexOf("Edge");
+  const current = { normalizedSource: source, sourceRevision };
+  const semantic = { sourceRevision, compiled };
+  expect(queryDslDefinition({ source: current, semantic, position: groupUse + 1 }))
+    .toEqual({ referenceRange: { from: groupUse, to: groupUse + 4 },
+      declarationRange: { from: groupDeclaration, to: groupDeclaration + 4 } });
+  expect(queryDslDefinition({ source: { ...current, sourceRevision: sourceRevision + 1 }, semantic,
+    position: source.indexOf("M.Edge#length") + 3 })).toBeNull();
+  for (const expression of ["M.Edge#length", "M.Edge#end"]) {
+    const start = source.indexOf(expression);
+    const find = (rel: number) => queryDslDefinition({ source: { normalizedSource: source, sourceRevision },
+      position: start + rel, semantic: { sourceRevision, compiled } });
+    expect(find(3)).toEqual({ referenceRange: { from: start + 2, to: start + 6 },
+      declarationRange: { from: declaration, to: declaration + 4 } });
+    const receiver = source.indexOf("M = Maker");
+    expect(find(0)).toEqual({ referenceRange: { from: start, to: start + 1 },
+      declarationRange: { from: receiver, to: receiver + 1 } });
+    expect(find(8)).toBeNull();
+    const usages = queryDslReferences({ source: { normalizedSource: source, sourceRevision },
+      position: start + 3, semantic: { sourceRevision, compiled } });
+    expect(usages).toEqual({
+      declarationRange: { from: declaration, to: declaration + 4 },
+      referenceRanges: ["M.Edge#length", "M.Edge#end"].map(text => {
+        const start = source.indexOf(text) + 2;
+        return { from: start, to: start + 4 };
+      })
+    });
+  }
+});
+
+
+it("#2320 gives writable member targets separate exact receiver and member definitions", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "instance M = Maker()", "group G {",
+    "  line Edge = segment(start: (0, 0), end: (18, 0))",
+    "  extract Cut(source: Edge, parts: [Part: start..end])", "}",
+    "extend M.Edge#end(to: (15, 0))", "reverse G::Cut.Part()"
+  ].join("\n");
+  const sourceRevision = 19;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `writable-definition-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  const find = (at: number) => queryDslDefinition({ source: { normalizedSource: source, sourceRevision },
+    semantic: { sourceRevision, compiled }, position: at });
+  for (const [token, offset, name, authoredDeclaration] of [
+    ["M.Edge#end", 0, "M", "M = Maker"],
+    ["M.Edge#end", 2, "Edge", "Edge = segment"],
+    ["G::Cut.Part", 0, "G", "G {"],
+    ["G::Cut.Part", 3, "Cut", "Cut(source:"],
+    ["G::Cut.Part", 7, "Part", "Part: start"]
+  ] as const) {
+    const from = source.indexOf(token) + offset;
+    const declaration = source.indexOf(authoredDeclaration);
+    expect(find(from + (name.length > 1 ? 1 : 0))).toEqual({
+      referenceRange: { from, to: from + name.length },
+      declarationRange: { from: declaration, to: declaration + name.length }
+    });
+  }
+  expect(find(source.indexOf("M.Edge#end") + 8)).toBeNull();
 });

@@ -249,3 +249,26 @@ describe("compileConditionalGroupConditions: fail-closed diagnostics once classi
     expect(diagnostics[0].code).toBe(CONDITIONAL_GROUP_CONDITION_INVALID_CODE);
   });
 });
+
+it.each([
+  ["enabled && Edge#length > 0", true],
+  ["enabled && Edge.length > 0", false],
+  ["config.amount > Edge#length", true],
+  ["config.amount > 5", true],
+  ["items.length > 0", true],
+  ["config#amount > Edge#length", false]
+] as const)("#2320 enforces canonical roles in source-authored Boolean conditions: %s", (condition, valid) => {
+  const source = [
+    "nui 1", "const enabled: boolean = true",
+    "line Edge = segment(start: (0, 0), end: (3, 4))",
+    "record Config(amount: number)", "const config: Config = Config(amount: 7)", "const items: number[] = [1, 2]",
+    `if (${condition}) {`, "  point P = coordinate(x: 0, y: 0)", "}"
+  ].join("\n");
+  const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+  const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+  if (valid) expect(errors).toEqual([]);
+  else {
+    expect(compiled.status).toBe("fatal");
+    expect(errors.length).toBeGreaterThan(0);
+  }
+});

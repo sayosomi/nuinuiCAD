@@ -12,7 +12,7 @@ curve Curve = bezier(
   endLength: 4,
   intermediates: [knot(point: C, angle: 45, incoming: 3, outgoing: 4)],
 )
-const incomingAngle: number = Curve.intermediatePoints[1].incomingHandleAngleDeg
-const incomingLength: number = Curve.intermediatePoints[1].incomingHandleLength
-const outgoingAngle: number = Curve.intermediatePoints[1].outgoingHandleAngleDeg
-const outgoingLength: number = Curve.intermediatePoints[1].outgoingHandleLength
+const incomingAngle: number = Curve#intermediatePoints[1]#incomingHandleAngleDeg
+const incomingLength: number = Curve#intermediatePoints[1]#incomingHandleLength
+const outgoingAngle: number = Curve#intermediatePoints[1]#outgoingHandleAngleDeg
+const outgoingLength: number = Curve#intermediatePoints[1]#outgoingHandleLength

@@ -14,7 +14,7 @@ export type OpenDocumentAnalysisRegistry = ReturnType<typeof createOpenDocumentA
 
 /** Own the local compiler and runtime diagnostic sidecar for one open lifetime.
  * Graph consumers still own their independent saved/dirty graph artifacts. */
-export const createOpenDocumentAnalysisRegistry = () => {
+export const createOpenDocumentAnalysisRegistry = (options?: Parameters<typeof createLanguageAnalysisSession>[1]) => {
   const entries = new Map<vscode.TextDocument, Entry>();
   const closed = new WeakSet<vscode.TextDocument>();
   let disposed = false;
@@ -91,7 +91,7 @@ export const createOpenDocumentAnalysisRegistry = () => {
         session.replaceSource(rawSource);
         next = session;
       } else {
-        next = createLanguageAnalysisSession(rawSource);
+        next = createLanguageAnalysisSession(rawSource, options);
       }
     } catch (error) {
       if (entries.get(document) === entry) {

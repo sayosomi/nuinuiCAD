@@ -11,8 +11,8 @@ import { evaluateWithRustFixture, fixtureFromSource, normalizeParityPayload, opt
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const parity = import.meta.env.VITE_RUN_RUST_PARITY === "1";
-const run = (source: string) => {
-  const fixture = fixtureFromSource(source.startsWith("nui 1") ? source : `nui 1\n${source}`);
+const run = (source: string, stagedRootScalarReferenceRoles: true = true) => {
+  const fixture = fixtureFromSource(source.startsWith("nui 1") ? source : `nui 1\n${source}`, stagedRootScalarReferenceRoles);
   expect(fixture.compiled!.diagnostics).toEqual([]);
   const payload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
   if (parity) expect(normalizeParityPayload(evaluateWithRustFixture(repoRoot, fixture))).toEqual(normalizeParityPayload(payload));
@@ -55,7 +55,7 @@ line Mixed = join(paths:[L,A,B], closed:false)`);
 
   it("existing pure Bezier endpoints resolve to typed point operands", () => {
     const { result, named } = run(`const C: path = bezier(start:(0,0), startAngle:90, startLength:40, end:(100,0), endAngle:270, endLength:40)
-const chord: number = distance(C.start,C.end)
+const chord: number = distance(C#start,C#end)
 point Control = coordinate(x:chord,y:0)`);
     expect(result.errors).toEqual([]);
     expect(named("Control")).toMatchObject({ x:100 });
@@ -66,7 +66,7 @@ point Control = coordinate(x:chord,y:0)`);
 const points: point[] = [(15.625,22.5),(84.375,22.5)]
 const index: number = 1
 const d: number = pathDistance(point2:points[index], point1:points[0], path:C)
-point Result = coordinate(x:d,y:pathDistance(path:C, point1:C.start, point2:C.start))`);
+point Result = coordinate(x:d,y:pathDistance(path:C, point1:C#start, point2:C#start))`);
     expect(result.errors).toEqual([]);
     expect(named("Result")).toMatchObject({ x:expect.closeTo(71.03548120464426,1), y:0 });
   }, 30000);
@@ -86,9 +86,9 @@ point Result = coordinate(x: d, y: pathDistance(point2: B, path: A, point1: C))`
     [90, "clockwise", 15 * Math.PI], [270, "clockwise", 5 * Math.PI]
   ])("measures the analytic %s° arc in direction %s", (end, direction, length) => {
     const { result, named } = run(`arc A = arc(center: (0,0), radius:10, start:0, end:${end}, direction:@${direction})
-const d: number = pathDistance(path:A, point1:A.start, point2:A.end)
+const d: number = pathDistance(path:A, point1:A#start, point2:A#end)
 reverse A()
-point Result = coordinate(x:d, y:pathDistance(path:A, point1:A.start, point2:A.end))`);
+point Result = coordinate(x:d, y:pathDistance(path:A, point1:A#start, point2:A#end))`);
     expect(result.errors).toEqual([]);
     expect(named("Result")).toMatchObject({ x:expect.closeTo(length, 9), y:expect.closeTo(length, 9) });
     expect(length).not.toBeCloseTo(Math.sqrt(200), 5);
@@ -109,7 +109,7 @@ point B = coordinate(x:30, y:0)
 point C = coordinate(x:0, y:0)
 point D = coordinate(x:0, y:20)
 point Result = coordinate(x:pathDistance(path:A, point1:B, point2:C), y:pathDistance(path:A, point1:C, point2:B))
-point Seam = coordinate(x:pathDistance(path:A, point1:A.start, point2:A.end), y:pathDistance(path:A, point1:B, point2:B))
+point Seam = coordinate(x:pathDistance(path:A, point1:A#start, point2:A#end), y:pathDistance(path:A, point1:B, point2:B))
 point Half = coordinate(x:pathDistance(path:A, point1:B, point2:D), y:0)`);
     expect(result.errors).toEqual([]);
     expect(named("Result")).toMatchObject({ x:30, y:30 });
@@ -120,11 +120,11 @@ point Half = coordinate(x:pathDistance(path:A, point1:B, point2:D), y:0)`);
   it("supports a closed full circle and a closed joined path", () => {
     const { result, named } = run(`arc Circle = arc(center:(0,0), radius:10, start:0, end:360, direction:@counterclockwise)
 point Top = coordinate(x:0, y:10)
-point Result = coordinate(x:pathDistance(path:Circle, point1:Circle.start, point2:Top), y:pathDistance(path:Circle, point1:Circle.start, point2:Circle.end))
+point Result = coordinate(x:pathDistance(path:Circle, point1:Circle#start, point2:Top), y:pathDistance(path:Circle, point1:Circle#start, point2:Circle#end))
 line First = segment(start:(0,0), end:(30,0))
 line Rest = polyline(points:[(30,0),(30,20),(0,20),(0,0)], closed:false)
 line Loop = join(paths:[First,Rest], closed:true)
-point Joined = coordinate(x:pathDistance(path:Loop, point1:First.end, point2:Rest.end), y:0)`);
+point Joined = coordinate(x:pathDistance(path:Loop, point1:First#end, point2:Rest#end), y:0)`);
     expect(result.errors).toEqual([]);
     expect(named("Result")).toMatchObject({ x:expect.closeTo(5*Math.PI, 9), y:0 });
     expect(named("Joined")).toMatchObject({ x:30 });
@@ -152,14 +152,14 @@ point Result = coordinate(x:pathDistance(path:A, point1:B, point2:C), y:pathDist
   it("measures multiple Bezier segments at their knot and mixed line/arc/Bezier joins", () => {
     const { result, named } = run(`point Mid = coordinate(x:40, y:30)
 curve Wave = bezier(start:(0,0), startAngle:30, startLength:25, end:(100,0), endAngle:300, endLength:20, intermediates:[knot(point:Mid, angle:0, incoming:15, outgoing:15)])
-const left: number = pathDistance(path:Wave, point1:Wave.start, point2:Mid)
-const right: number = pathDistance(path:Wave, point1:Mid, point2:Wave.end)
-point Knot = coordinate(x:left + right, y:Wave.length)
+const left: number = pathDistance(path:Wave, point1:Wave#start, point2:Mid)
+const right: number = pathDistance(path:Wave, point1:Mid, point2:Wave#end)
+point Knot = coordinate(x:left + right, y:Wave#length)
 line L = segment(start:(-10,0), end:(0,0))
 arc A = arc(center:(0,10), radius:10, start:270, end:360, direction:@counterclockwise)
 curve B = bezier(start:(10,10), startAngle:0, startLength:3, end:(20,10), endAngle:0, endLength:3)
 line Mixed = join(paths:[L,A,B], closed:false)
-point Result = coordinate(x:pathDistance(path:Mixed, point1:L.start, point2:B.end), y:pathDistance(path:Mixed, point1:L.end, point2:A.end))`);
+point Result = coordinate(x:pathDistance(path:Mixed, point1:L#start, point2:B#end), y:pathDistance(path:Mixed, point1:L#end, point2:A#end))`);
     expect(result.errors).toEqual([]);
     const knot = named("Knot"); if (knot?.kind !== "point") throw new Error("missing knot");
     expect(knot.x).toBeCloseTo(knot.y, 9);
@@ -174,13 +174,13 @@ point C = coordinate(x:70, y:0)
 const before: number = pathDistance(path:L, point1:B, point2:C)
 move L(from:(0,0), to:(0,10))
 reverse L()
-const after: number = pathDistance(path:L, point1:L.start, point2:L.end)
+const after: number = pathDistance(path:L, point1:L#start, point2:L#end)
 line O = offset(sources:[L], distance:5)
 extract E(source:frozen, parts:[part:B..C])
 point Result = coordinate(x:before, y:after)
-point Derived = coordinate(x:pathDistance(path:O, point1:O.start, point2:O.end), y:pathDistance(path:E::part, point1:E::part.start, point2:E::part.end))
-extend L.end(to:(-20,10))
-point Extended = coordinate(x:pathDistance(path:L, point1:L.start, point2:L.end), y:pathDistance(path:frozen, point1:B, point2:C))`);
+point Derived = coordinate(x:pathDistance(path:O, point1:O#start, point2:O#end), y:pathDistance(path:E.part, point1:E.part#start, point2:E.part#end))
+extend L#end(to:(-20,10))
+point Extended = coordinate(x:pathDistance(path:L, point1:L#start, point2:L#end), y:pathDistance(path:frozen, point1:B, point2:C))`);
     expect(result.errors).toEqual([]);
     expect(named("Result")).toMatchObject({ x:50, y:100 });
     expect(named("Derived")).toMatchObject({ x:100, y:50 });
@@ -188,7 +188,7 @@ point Extended = coordinate(x:pathDistance(path:L, point1:L.start, point2:L.end)
   }, 30000);
 
   it("accepts onLine/intersection origins, forward dependencies, Module and collection values", () => {
-    const { result, named } = run(`point Result = coordinate(x:measured, y:One::d)
+    const { result, named } = run(`point Result = coordinate(x:measured, y:One.d)
 module Measure(p:path, a:point, b:point) {
   export const d: number = pathDistance(point2:b, path:p, point1:a)
 }
@@ -209,7 +209,7 @@ instance One = Measure(p:L, a:B, b:C)`);
 const B: point = coordinate(x:${bx}, y:${by})
 const C: point = coordinate(x:${cx}, y:${cy})
 const bad: number = pathDistance(path:L, point1:B, point2:C)
-point Control = coordinate(x:pathDistance(path:L, point1:L.start, point2:L.end), y:0)`);
+point Control = coordinate(x:pathDistance(path:L, point1:L#start, point2:L#end), y:0)`);
     expect(scalar("bad")).toMatchObject({ status:"error", issueCode:`evaluation-path-distance-off-source-${boundary}` });
     expect(named("Control")).toMatchObject({ x:100 });
   }, 30000);
@@ -238,7 +238,7 @@ line L = segment(start:(0,0),end:(100,0))
 const points: point[] = [(20,0),(70,0),(80,0)]
 instance One = Measure(p:L, points:points, pick:1)
 instance Two = Measure(p:L, points:points, pick:2)
-point Result = coordinate(x:One::d,y:Two::d)`);
+point Result = coordinate(x:One.d,y:Two.d)`);
     expect(result.errors).toEqual([]);
     expect(named("Result")).toMatchObject({ x:50, y:60 });
   }, 30000);
@@ -248,7 +248,7 @@ point Result = coordinate(x:One::d,y:Two::d)`);
 point P = coordinate(x:0,y:0)
 const bad: number = pathDistance(path:Loop,point1:P,point2:P)
 line L = segment(start:(0,10),end:(100,10))
-point Control = coordinate(x:pathDistance(path:L,point1:L.start,point2:L.start),y:pathDistance(path:L,point1:L.start,point2:L.end))`);
+point Control = coordinate(x:pathDistance(path:L,point1:L#start,point2:L#start),y:pathDistance(path:L,point1:L#start,point2:L#end))`);
     expect(scalar("bad")).toMatchObject({status:"error",issueCode:"evaluation-path-distance-ambiguous-station-point1"});
     expect(named("Control")).toMatchObject({x:0,y:100});
   }, 30000);
@@ -267,8 +267,8 @@ point Control = coordinate(x:10,y:0)`);
   it.each(["1 / 0", `${largeFiniteNumber} * ${largeFiniteNumber}`])("preserves dependency failure for nonfinite point input %s", expression => {
     const { scalar, named } = run(`line L = segment(start:(0,0),end:(100,0))
 point P = coordinate(x:${expression},y:0)
-const bad: number = pathDistance(path:L,point1:P,point2:L.end)
-point Control = coordinate(x:pathDistance(path:L,point1:L.start,point2:L.end),y:0)`);
+const bad: number = pathDistance(path:L,point1:P,point2:L#end)
+point Control = coordinate(x:pathDistance(path:L,point1:L#start,point2:L#end),y:0)`);
     expect(scalar("bad")).toMatchObject({status:"error",issueCode:"evaluation-geometry-builtin-unavailable"});
     expect(named("Control")).toMatchObject({x:100});
   }, 30000);
@@ -299,7 +299,7 @@ point Result = coordinate(x:d,y:0)`);
   it("demands only selected members, reuses repeated reads, and preserves dynamic indexes", () => {
     const { result, named } = run(`line L = segment(start:(0,0),end:(100,0))
 const seeds: point[] = [(0,0),(20,0),(70,0)]
-const points: point[] = for p in seeds { offset(from:p,dx:0 / p.x,dy:0) }
+const points: point[] = for p in seeds { offset(from:p,dx:0 / p#x,dy:0) }
 const pick: number = if (true) { 2 } else { 1 / 0 }
 const d: number = pathDistance(path:L,point1:points[1],point2:points[pick])
 const repeated: number = distance(points[1],points[1])
@@ -313,7 +313,7 @@ point Result = coordinate(x:d,y:repeated)`);
   it("keeps a selected mapped failure bounded and leaves valid members available", () => {
     const { result, scalar, named } = run(`line L = segment(start:(0,0),end:(100,0))
 const seeds: point[] = [(0,0),(20,0),(70,0)]
-const points: point[] = for p in seeds { between(start:(0,0),end:p,distance:p.x) }
+const points: point[] = for p in seeds { between(start:(0,0),end:p,distance:p#x) }
 const bad: number = pathDistance(path:L,point1:points[0],point2:points[1])
 const again: number = distance(points[0],points[0])
 const healthy: number = distance(points[1],points[2])
@@ -328,11 +328,11 @@ point Control = coordinate(x:healthy,y:0)`);
     const { result, named } = run(`line Axis = segment(start:(0,0),end:(100,0))
 const seeds: point[] = [(20,0),(70,0)]
 const points: point[] = for p in seeds { offset(from:p,dx:0,dy:0) }
-const lines: line[] = for p in seeds { segment(start:p,end:(p.x + 10,0)) }
+const lines: line[] = for p in seeds { segment(start:p,end:(p#x + 10,0)) }
 const d: number = distance(points[0],points[1])
 const a: number = angle(points[0],points[1])
 const l: number = lineDistance(points[0],lines[1])
-const la: number = lineAngle(lines[0].start,Axis.start)
+const la: number = lineAngle(lines[0]#start,Axis#start)
 point Result = coordinate(x:d + l,y:a + la)`);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
@@ -350,14 +350,14 @@ point Result = coordinate(x:pathDistance(path:L,point1:points[0],point2:points[1
 
   it("keeps mapped occurrences and binder sources distinct across Module instances", () => {
     const { result, named } = run(`module Measure(path:path,seeds:point[],shift:number,pick:number) {
-  const points: point[] = for p in seeds { offset(from:p,dx:shift + 0 / p.x,dy:0) }
+  const points: point[] = for p in seeds { offset(from:p,dx:shift + 0 / p#x,dy:0) }
   export const d: number = pathDistance(path:path,point1:points[1],point2:points[pick])
 }
 line L = segment(start:(0,0),end:(100,0))
 const seeds: point[] = [(0,0),(20,0),(70,0),(80,0)]
 instance One = Measure(path:L,seeds:seeds,shift:0,pick:2)
 instance Two = Measure(path:L,seeds:seeds,shift:10,pick:3)
-point Result = coordinate(x:One::d,y:Two::d)`);
+point Result = coordinate(x:One.d,y:Two.d)`);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
     expect(result.computedGeometryValues?.size).toBe(4);
@@ -367,7 +367,7 @@ point Result = coordinate(x:One::d,y:Two::d)`);
   it("does not activate dormant if, match or coalesce operands while resuming", () => {
     const { result, named } = run(`line L = segment(start:(0,0),end:(100,0))
 const seeds: point[] = [(0,0),(20,0),(70,0)]
-const points: point[] = for p in seeds { offset(from:p,dx:0 / p.x,dy:0) }
+const points: point[] = for p in seeds { offset(from:p,dx:0 / p#x,dy:0) }
 const present: number? = 2
 const selected: number = if (true) { pathDistance(path:L,point1:points[1],point2:points[2]) } else { distance(points[0],points[0]) }
 const matched: number = match present { none => distance(points[0],points[0]) some pick => distance(points[1],points[2]) }
@@ -381,7 +381,7 @@ point Result = coordinate(x:selected + matched,y:coalesced)`);
 
   it("materializes only the selected prerequisite in nested mapped collections", () => {
     const { result, named } = run(`const seeds: point[] = [(0,0),(20,0),(70,0)]
-const first: point[] = for p in seeds { offset(from:p,dx:0 / p.x,dy:0) }
+const first: point[] = for p in seeds { offset(from:p,dx:0 / p#x,dy:0) }
 const second: point[] = for p in first { offset(from:p,dx:10,dy:0) }
 const d: number = distance(second[1],second[2])
 point Result = coordinate(x:d,y:distance(second[1],seeds[1]))`);
@@ -396,7 +396,7 @@ point Result = coordinate(x:d,y:distance(second[1],seeds[1]))`);
 const seeds: point[] = [(0,0),(20,0)]
 const steps: number[] = [0,1]
 for i in steps {
-  const points: point[] = for p in seeds { offset(from:p,dx:i + 0 / p.x,dy:0) }
+  const points: point[] = for p in seeds { offset(from:p,dx:i + 0 / p#x,dy:0) }
   const d: number = distance(points[1],Origin)
   point Result = coordinate(x:d,y:0)
 }`);
@@ -415,14 +415,14 @@ for i in steps {
 const initial: point[] = [(1,2)]
 for i in range(min:0,max:1,step:1) carry a: point[] = initial {
   for j in range(min:0,max:0,step:1) carry b: point[] = a {
-    const mapped: point[] = for p in b { coordinate(x:p.x + 1,y:p.y) }
+    const mapped: point[] = for p in b { coordinate(x:p#x + 1,y:p#y) }
     next b = mapped
   }
   const d: number = distance(b[0],Origin)
   point Observe = coordinate(x:d,y:0)
   next a = b
 }
-point Result = coordinate(x:Observe[1].x,y:0)`);
+point Result = coordinate(x:Observe[1]#x,y:0)`);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
     const templateId = fixture.elements.find(element => element.name === "Observe")!.id;
@@ -451,27 +451,103 @@ const bad: number = pathDistance(path:L,point1:points[0],point2:points[pick])`);
   }, 30000);
 
   it("uses the captured prefix when a later move depends on the measurement", () => {
-    const { result, named } = run(`line L = segment(start:(0,0),end:(100,0))
-const d: number = pathDistance(path:L,point1:L.start,point2:L.end)
-point Result = coordinate(x:pathDistance(path:L,point1:L.start,point2:L.end),y:d)
-move L(from:(0,0),to:(Result.x,0))`);
+    const { fixture, result, named } = run(`line L = segment(start:(0,0),end:(100,0))
+const d: number = pathDistance(path:L,point1:L#start,point2:L#end)
+point Result = coordinate(x:pathDistance(path:L,point1:L#start,point2:L#end),y:d)
+move L(from:(0,0),to:(Result#x,0))`);
     expect(result.errors).toEqual([]);
     expect(named("Result")).toMatchObject({x:100,y:100});
     expect(named("L")).toMatchObject({start:{x:100,y:0},end:{x:200,y:0}});
+    const resultId = fixture.elements.find(element => element.name === "Result")!.id;
+    const doc = fixture.compiled!.doc;
+    const recipe = doc.transformationRecipes!.find(entry => entry.construction === "move")!;
+    const position = doc.transformationNumericBindings!.find(entry => entry.recipeId === recipe.id && entry.parameterPath === "endPoint.x");
+    expect(position?.binding.typedExpression).toMatchObject({ kind: "geometryProperty", elementId: resultId, property: "x" });
+    expect(doc.typedDependencyGraph?.transformationPlans.find(plan => plan.recipeId === recipe.id)?.argumentDependencies)
+      .toEqual([{ ownerId: resultId, stagePath: ["final"] }]);
   }, 30000);
+
+  it("uses the typed authored recipe dependency without a typed declaration", () => {
+    const { result, named } = run(`point Basis = coordinate(x:13,y:5)
+line L = segment(start:(0,0),end:(100,0))
+move L(from:(0,0),to:(Basis#x,0))`);
+    expect(result.errors).toEqual([]);
+    expect(named("L")).toMatchObject({ start: { x: 13, y: 0 }, end: { x: 113, y: 0 } });
+  }, 30000);
+
+  it("keeps an authored recipe property on its exact captured geometry stage", () => {
+    const { fixture, result, named } = run(`line Drive = segment(start:(0,0),end:(10,0))
+line L = segment(start:(0,0),end:(100,0))
+move Drive(from:(0,0),to:(20,0))
+move L(from:(0,0),to:(Drive#end#x,0))
+move Drive(from:(0,0),to:(17,0))`);
+    expect(result.errors).toEqual([]);
+    expect(named("L")).toMatchObject({ start: { x: 30, y: 0 }, end: { x: 130, y: 0 } });
+    expect(named("Drive")).toMatchObject({ start: { x: 37, y: 0 }, end: { x: 47, y: 0 } });
+    const doc = fixture.compiled!.doc;
+    const drive = fixture.elements.find(element => element.name === "Drive")!.id;
+    const recipe = doc.transformationRecipes!.find(entry => entry.sourceStatementIndex === 4)!;
+    const position = doc.transformationNumericBindings!.find(entry => entry.recipeId === recipe.id && entry.parameterPath === "endPoint.x");
+    const node = position?.binding.typedExpression;
+    expect(node).toMatchObject({ kind: "geometryProperty", elementId: drive, property: "endPoint.x" });
+    if (node?.kind !== "geometryProperty") throw new Error("missing typed source property");
+    expect(node.stagePath).not.toEqual(["final"]);
+    expect(doc.typedDependencyGraph?.transformationPlans.find(plan => plan.recipeId === recipe.id)?.argumentDependencies)
+      .toEqual([{ ownerId: drive, stagePath: node.stagePath }]);
+  }, 30000);
+
+  it("does not turn guarded recipe properties into eager drawable prerequisites", () => {
+    const { fixture, result, named } = run(`const use: boolean = true
+point Basis = coordinate(x:13,y:5)
+point Dormant = coordinate(x:44,y:4,enabled:false)
+line L = segment(start:(0,0),end:(100,0))
+move L(from:(0,0),to:(if (use) { Basis#x } else { Dormant#x },0))`);
+    expect(result.errors).toEqual([]);
+    expect(named("L")).toMatchObject({ start: { x: 13, y: 0 }, end: { x: 113, y: 0 } });
+    expect(fixture.compiled!.doc.typedDependencyGraph?.transformationPlans[0]?.argumentDependencies).toEqual([]);
+  }, 30000);
+
+  it.each(["Basis.x", "L#x"])("does not admit an invalid authored recipe property %s", spelling => {
+    const source = ["nui 1", "point Basis = coordinate(x:13,y:5)",
+      "line L = segment(start:(0,0),end:(100,0))", `move L(from:(0,0),to:(${spelling},0))`].join("\n");
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source, {
+      stagedRootScalarReferenceRoles: true
+    });
+    expect(compiled.status).toBe("fatal");
+  });
 
   it("retains dependency-cycle and lexical-scope failures", () => {
     for (const source of [
-      `nui 1\nline L = segment(start:(0,0),end:(100,0))\npoint P = coordinate(x:pathDistance(path:L,point1:P,point2:L.end),y:0)`,
-      `nui 1\nline L = segment(start:(0,0),end:(100,0))\ngroup G {\n  point P = coordinate(x:20,y:0)\n}\nconst d: number = pathDistance(path:L,point1:P,point2:L.end)`
+      `nui 1\nline L = segment(start:(0,0),end:(100,0))\npoint P = coordinate(x:pathDistance(path:L,point1:P,point2:L#end),y:0)`,
+      `nui 1\nline L = segment(start:(0,0),end:(100,0))\ngroup G {\n  point P = coordinate(x:20,y:0)\n}\nconst d: number = pathDistance(path:L,point1:P,point2:L#end)`
     ]) {
-      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(),1),source);
+      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(),1),source, { stagedRootScalarReferenceRoles: true });
       expect(compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
     }
   });
 
+  it("#2320 retains a Module-local map binder and rejects its old or unsupported selectors", () => {
+    const authored = [
+      "nui 1",
+      "module Make() {",
+      "  const seeds: point[] = [(0, 1), (5, 2)]",
+      "  const mapped: point[] = for p in seeds { offset(from: p, dx: 10 / p#x, dy: 0) }",
+      "  export point Result = from(source: mapped[1])",
+      "}",
+      "instance Use = Make()"
+    ].join("\n");
+    const { result, named } = run(authored, true);
+    expect(result.errors).toEqual([]);
+    expect(named("Result")).toMatchObject({ kind: "point", x: 7, y: 2 });
+    for (const selector of ["p.x", "p#length"]) {
+      const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+      const bad = compileCanonicalText(baseline, authored.replace("p#x", selector), { stagedRootScalarReferenceRoles: true });
+      expect(bad.status).toBe("fatal");
+    }
+  }, 30000);
+
   it.each(["measurements", "errors"])("executes the reusable Human fixture %s", name => {
-    const { result, scalar } = run(readFileSync(join(repoRoot,"docs/testing/path-distance",`${name}.nui`),"utf8"));
+    const { result, scalar } = run(readFileSync(join(repoRoot,"docs/testing/path-distance",`${name}.nui`),"utf8"), true);
     expect(result.errors).toEqual([]);
     if (name === "measurements") {
       for (const [binding,value] of [["openDistance",50],["swapped",50],["arcDistance",5*Math.PI],["closedDistance",30],["seamDistance",0],["mappedDistance",50],["mappedRepeated",0]] as const) {
@@ -491,7 +567,7 @@ move L(from:(0,0),to:(Result.x,0))`);
     "pathDistance(path:L, point1:1, point2:P)", "pathDistance(L, point1:P, point2:P)",
     "pathDistance(path:L, point1:Missing, point2:P)"
   ])("rejects invalid language input: %s", call => {
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(),1), `nui 1\nline L = segment(start:(0,0), end:(100,0))\npoint P = coordinate(x:20,y:0)\nconst d: number = ${call}`);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(),1), `nui 1\nline L = segment(start:(0,0), end:(100,0))\npoint P = coordinate(x:20,y:0)\nconst d: number = ${call}`, { stagedRootScalarReferenceRoles: true });
     expect(compiled.status).toBe("fatal");
     expect(compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
   });

@@ -10,7 +10,7 @@ import { projectIncompleteReferencePickCandidate, projectIndependentReferencePic
 
 const base = "nui 1\nline A = segment(start: (0, 0), end: (20, 0))";
 const fixture = (text = `${base}\nreverse ()`) => {
-  const compiled = compileFreshCanonicalText(text).currentCompiled;
+  const compiled = compileFreshCanonicalText(text, true).currentCompiled;
   const source = { normalizedSource: text, sourceRevision: compiled.spans.sourceMap.sourceRevision };
   const normalizedSourceOffset = text.lastIndexOf("reverse ") + "reverse ".length;
   const target = queryDslReferencePickTarget({
@@ -40,8 +40,8 @@ group Lines {
       upper: Cut40..,
     ],
   )
-  move E::upper(from: (0, 0), to: (0, 10))
-  path Downstream = from(source: E::upper)
+  move E.upper(from: (0, 0), to: (0, 10))
+  path Downstream = from(source: E.upper)
   if (true) {
     point BranchThen = coordinate(x: 30, y: 30)
   } else {
@@ -59,7 +59,7 @@ group Labels {
 }`;
 
 const nestedGroupExtractInput = () => {
-  const compiled = compileFreshCanonicalText(nestedGroupExtractText).currentCompiled;
+  const compiled = compileFreshCanonicalText(nestedGroupExtractText, true).currentCompiled;
   const source = { normalizedSource: nestedGroupExtractText, sourceRevision: compiled.spans.sourceMap.sourceRevision };
   const normalizedSourceOffset = nestedGroupExtractText.indexOf("upper: Cut40..,") + "upper: Cut40..".length;
   const target = queryDslReferencePickTarget({
@@ -190,7 +190,7 @@ describe("bounded incomplete-target candidate projection", () => {
 
   it("projects an incomplete extract boundary in the middle without losing later source identities", () => {
     const text = `${base}\npoint Cut = coordinate(x: 10, y: 0)\nextract E(source: A, parts: [lower: start..Cut, upper: Cut..])\nline Later = segment(start: (50,0), end: (60,0))`;
-    const compiled = compileFreshCanonicalText(text).currentCompiled;
+    const compiled = compileFreshCanonicalText(text, true).currentCompiled;
     const source = { normalizedSource: text, sourceRevision: compiled.spans.sourceMap.sourceRevision };
     const normalizedSourceOffset = text.indexOf("Cut..]") + "Cut..".length;
     const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset, semantic: { sourceRevision: source.sourceRevision, compiled } })!;
@@ -282,14 +282,14 @@ line Base = segment(start: (0, 0), end: (200, 0))
 point Cut40 = coordinate(x: 40, y: 0)
 point Cut100 = coordinate(x: 100, y: 0)
 extract F(source: Base, parts: [whole: start..end])
-path FromF = from(source: F::whole)
+path FromF = from(source: F.whole)
 extract E(
   source: Base,
   parts: [lower: start..Cut40, upper: Cut40..,],
 )
-${withMove ? 'move E::upper(from: (0, 0), to: (0, 10))' : ''}
-path Dependent = from(source: E::upper)`;
-  const compiled = compileFreshCanonicalText(text).currentCompiled;
+${withMove ? 'move E.upper(from: (0, 0), to: (0, 10))' : ''}
+path Dependent = from(source: E.upper)`;
+  const compiled = compileFreshCanonicalText(text, true).currentCompiled;
   const source = { normalizedSource: text, sourceRevision: compiled.spans.sourceMap.sourceRevision };
   const normalizedSourceOffset = text.indexOf("Cut40..,") + "Cut40..".length;
   const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset, semantic: { sourceRevision: source.sourceRevision, compiled } })!;
@@ -308,8 +308,8 @@ path Dependent = from(source: E::upper)`;
 });
 
 it.each(['source: , parts: [a: start..end]', 'source: Base, parts: [a: ..end]', 'source: Base, parts: [a: .., b: ..]'])("grounds incomplete extract Browse in unchanged independent prefix: %s", args => {
-  const text = `${base}\nextract E(${args})\nmove E::a(from: (0,0), to: (0,10))`;
-  const compiled = compileFreshCanonicalText(text).currentCompiled;
+  const text = `${base}\nextract E(${args})\nmove E.a(from: (0,0), to: (0,10))`;
+  const compiled = compileFreshCanonicalText(text, true).currentCompiled;
   const candidate = projectIndependentReferencePickBrowseCandidate({ source: { normalizedSource: text, sourceRevision: compiled.spans.sourceMap.sourceRevision }, compiled });
   expect(candidate).not.toBeNull();
   expect(candidate!.spans.sourceMap.source).toBe(base + '\n');
@@ -318,8 +318,8 @@ it.each(['source: , parts: [a: start..end]', 'source: Base, parts: [a: ..end]', 
 });
 
 it.each(['upstream', 'downstream', 'completion', 'missing-id', 'duplicate-id', 'inverse-id', 'owner', 'scope', 'part-index', 'part-name', 'element-map', 'element-owner', 'revision', 'fingerprint', 'multiple-holes'])("keeps the scoped extract proof closed for %s", mutation => {
-  const text = `${base}\npoint Cut = coordinate(x: 10, y: 0)\nextract E(source: A, parts: [lower: start..Cut, upper: Cut..])\nmove E::upper(from: (0,0), to: (0,10))`;
-  const compiled = compileFreshCanonicalText(text).currentCompiled;
+  const text = `${base}\npoint Cut = coordinate(x: 10, y: 0)\nextract E(source: A, parts: [lower: start..Cut, upper: Cut..])\nmove E.upper(from: (0,0), to: (0,10))`;
+  const compiled = compileFreshCanonicalText(text, true).currentCompiled;
   const source = { normalizedSource: text, sourceRevision: compiled.spans.sourceMap.sourceRevision };
   const position = text.indexOf('Cut..]') + 'Cut..'.length;
   const target = queryDslReferencePickTarget({ source, position, semantic: { sourceRevision: source.sourceRevision, compiled } })!;

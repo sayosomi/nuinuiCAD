@@ -211,9 +211,9 @@ export type StaleCanvasReferenceProof =
   | { status: "unverified"; leaves: readonly CanvasReferenceCopyLeaf[] }
   | { status: "refused"; reason: Refusal };
 
-const safeSelectedIdentity = (compiled: CompiledDslDocument, elementId: ElementId) => {
+const safeSelectedIdentity = (compiled: CompiledDslDocument, elementId: ElementId, authoredRoles?: true) => {
   try {
-    return referencePickIdentityForSelectedElement(compiled, elementId);
+    return referencePickIdentityForSelectedElement(compiled, elementId, authoredRoles);
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
     // Permissive editing snapshots can contain names the canonical reference
@@ -248,18 +248,23 @@ export const proveStaleCanvasReference = ({
   }
   const element = currentDocument.elements.find(candidate => candidate.id === elementId);
   if (!element || element.visible === false || element.enabled === false) return refuse("contradicted-reference");
-  const oldIdentity = safeSelectedIdentity(old.compiled, elementId);
-  const nextIdentity = safeSelectedIdentity(current.compiled, elementId);
+  const authoredRoles = old.compiled.stagedRootScalarReferenceRoles;
+  const nextAuthoredRoles = current.compiled.stagedRootScalarReferenceRoles;
+  if (authoredRoles !== nextAuthoredRoles) return refuse("contradicted-reference");
+  const oldIdentity = safeSelectedIdentity(old.compiled, elementId, authoredRoles);
+  const nextIdentity = safeSelectedIdentity(current.compiled, elementId, authoredRoles);
   if (!oldIdentity || !nextIdentity ||
       oldIdentity.actualGeometryInterface !== nextIdentity.actualGeometryInterface ||
       oldIdentity.reference.base !== nextIdentity.reference.base ||
+      oldIdentity.reference.authoredMember?.receiver !== nextIdentity.reference.authoredMember?.receiver ||
+      oldIdentity.reference.authoredMember?.name !== nextIdentity.reference.authoredMember?.name ||
       !hasUnchangedStaleReferenceDependencies(old, current, elementId)) return refuse("contradicted-reference");
   const oldCandidate = referencePickCandidateForSelectedElement({
     compiled: old.compiled, evaluation: accepted.evaluation, selectedElementId: elementId,
-    canvasEligibleElementIds: oldCanvasEligibleElementIds
+    canvasEligibleElementIds: oldCanvasEligibleElementIds, stagedAuthoredMembers: authoredRoles
   });
   if (!oldCandidate) return refuse("old-evaluation");
-  const leaves = canvasReferenceCopyLeavesForCandidate(oldCandidate);
+  const leaves = canvasReferenceCopyLeavesForCandidate(oldCandidate, authoredRoles);
   if (!continuity.isCurrent()) return refuse("stale-proof");
   return leaves.length ? { status: "unverified", leaves } : refuse("contradicted-reference");
 };

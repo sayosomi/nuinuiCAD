@@ -4,7 +4,7 @@ import { dslElementParameterCompletionOptions } from "./dslElementParameterCompl
 import type { ComputedGeometry, ComputedLine, ComputedPoint, ElementId } from "../types/geometry";
 
 const identities = (source: string) => {
-  const compiled = compileDslDocument(source);
+  const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
   expect(compiled.document).not.toBeNull();
   expect(compiled.statementMap).not.toBeNull();
   return {
@@ -151,15 +151,15 @@ describe("dslElementParameterCompletionOptions", () => {
       "  point C = coordinate(x: 0, y: 0)",
       "}",
       "layout Layout1 (",
-      "  scale: 1+AB.length",
+      "  scale: 1+AB#length",
       ") {",
-      "  place G(at: (0, 0), angle: 0+AB.length, mirror: false)",
+      "  place G(at: (0, 0), angle: 0+AB#length, mirror: false)",
       "}"
     ].join("\n");
     const { elements, ids } = identities(source);
     const abId = ids.get(4)!;
     const computedGeometry = new Map<ElementId, ComputedGeometry>([[abId, lineGeometry(abId)]]);
-    // Line 9: "  scale: 1+AB.length" - physically after layout's own
+    // Line 9: "  scale: 1+AB#length" - physically after layout's own
     // opening line (8) but still part of the same statement's continuation,
     // which is exactly the shape dslScopeBeforeParsedLine reports as an
     // enclosing layout BlockFrame.
@@ -188,7 +188,7 @@ describe("dslElementParameterCompletionOptions", () => {
       "layout Layout1 (",
       "  scale: 1",
       ") {",
-      "  place G(at: (0, 0), angle: 0+AB.length, mirror: false)",
+      "  place G(at: (0, 0), angle: 0+AB#length, mirror: false)",
       "}"
     ].join("\n");
     const { elements, ids } = identities(source);
@@ -196,7 +196,7 @@ describe("dslElementParameterCompletionOptions", () => {
     const computedGeometry = new Map<ElementId, ComputedGeometry>([[abId, lineGeometry(abId)]]);
     const options = dslElementParameterCompletionOptions({
       source,
-      cursorLine: 11, // "  place G(at: (0, 0), angle: 0+AB.length, mirror: false)"
+      cursorLine: 11, // "  place G(at: (0, 0), angle: 0+AB#length, mirror: false)"
       statementElementIds: ids,
       elements,
       elementToken: "AB",

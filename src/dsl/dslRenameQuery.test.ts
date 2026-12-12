@@ -22,17 +22,18 @@ import {
 import type { DependencySavedSourceSnapshot } from "@nuinuicad/nui-language/workspace";
 import { moduleSemanticStableFingerprint, validateRenameReferenceStability } from "@nuinuicad/nui-language/document";
 
-const compile = (source: string, sourceRevision = 7): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compile = (source: string, sourceRevision = 7, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `rename-test:${index}`]))
   });
 };
 
-const snapshot = (source: string, sourceRevision = 7): DslRenameSnapshot => ({
+const snapshot = (source: string, sourceRevision = 7, authored?: true): DslRenameSnapshot => ({
   source: { normalizedSource: source, sourceRevision },
-  semantic: { sourceRevision, compiled: compile(source, sourceRevision) }
+  semantic: { sourceRevision, compiled: compile(source, sourceRevision, authored) }
 });
 
 const at = (source: string, token: string, offset = 0) => source.indexOf(token) + offset;
@@ -907,14 +908,14 @@ describe("host-neutral DSL rename query", () => {
     const source = [
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4)]",
-      "const mapped: point[] = for item in points { coordinate(x: item.x, y: item.y) }"
+      "const mapped: point[] = for item in points { coordinate(x: item#x, y: item#y) }"
     ].join("\n");
-    const plan = planDslRenameEditsResult(snapshot(source), at(source, "item.x") + 1, "pointValue");
+    const plan = planDslRenameEditsResult(snapshot(source, 7, true), at(source, "item#x") + 1, "pointValue");
     expect(plan.status).toBe("ok");
     if (plan.status !== "ok") return;
     expect(plan.plan.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["item", "item", "item"]);
     expect(plan.plan.edits.every((edit) => edit.newText === "pointValue")).toBe(true);
-    expect(compile(applyEdits(source, plan.plan.edits)).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    expect(compile(applyEdits(source, plan.plan.edits), 7, true).diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
   it("renames a nominal-record value-for binder and its field references only within the mapped body", () => {
@@ -1011,9 +1012,9 @@ describe("host-neutral DSL rename query", () => {
       "nui 1",
       "point other = coordinate(x: 9, y: 9)",
       "const points: point[] = [(1, 2), (3, 4)]",
-      "const mapped: point[] = for item in points { coordinate(x: other.x, y: item.y) }"
+      "const mapped: point[] = for item in points { coordinate(x: other#x, y: item#y) }"
     ].join("\n");
-    const plan = planDslRenameEditsResult(snapshot(source), at(source, "item in"), "other");
+    const plan = planDslRenameEditsResult(snapshot(source, 7, true), at(source, "item in"), "other");
     expect(plan.status).toBe("rejected");
     if (plan.status !== "rejected") return;
     expect(plan.rejection).toMatchObject({
@@ -1316,14 +1317,14 @@ describe("host-neutral DSL rename query", () => {
       "  y: 0,",
       ")",
       "point B = coordinate(",
-      "  x: A.x + 10,",
+      "  x: A#x + 10,",
       "  y: 0,",
       ")",
       "point ACopy = coordinate(x: 2, y: 0)",
       'text Label = label(text: "A", anchor: none, size: 3)'
     ].join("\n");
-    const referenceStart = at(source, "A.x");
-    const before = snapshot(source);
+    const referenceStart = at(source, "A#x");
+    const before = snapshot(source, 7, true);
     const target = queryDslRenameTarget(before, referenceStart);
     expect(target).toEqual({
       sourceRevision: 7,
@@ -1345,8 +1346,8 @@ describe("host-neutral DSL rename query", () => {
     expect(plan?.edits.every((edit) => edit.from > source.indexOf("// A"))).toBe(true);
     expect(source.slice(plan!.edits[0].from, plan!.edits[0].to)).toBe("A");
     const renamed = applyEdits(source, plan!.edits);
-    expect(renamed).toBe(source.replace("point A =", "point Renamed =").replace("A.x", "Renamed.x"));
-    const after = compile(renamed);
+    expect(renamed).toBe(source.replace("point A =", "point Renamed =").replace("A#x", "Renamed#x"));
+    const after = compile(renamed, 7, true);
     expect(after.diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
     expect(after.statementMap?.statementIdByStatementIndex).toEqual(before.semantic?.compiled?.statementMap?.statementIdByStatementIndex);
     expect(after.statementMap?.elementIdByStatementIndex).toEqual(before.semantic?.compiled?.statementMap?.elementIdByStatementIndex);
@@ -1363,12 +1364,12 @@ describe("host-neutral DSL rename query", () => {
       "  )",
       "}",
       "point B = coordinate(",
-      "  x: Group::A.x + 10,",
+      "  x: Group::A#x + 10,",
       "  y: 0,",
       ")"
     ].join("\n");
-    const baseSnapshot = snapshot(source);
-    const referenceStart = at(source, "Group::A.x");
+    const baseSnapshot = snapshot(source, 7, true);
+    const referenceStart = at(source, "Group::A#x");
     const group = queryDslRenameTarget(baseSnapshot, referenceStart);
     const elementStart = referenceStart + "Group::".length;
     const element = queryDslRenameTarget(baseSnapshot, elementStart);
@@ -1385,8 +1386,27 @@ describe("host-neutral DSL rename query", () => {
     expect(elementPlan).not.toBeNull();
     expect(elementPlan?.edits.map((edit) => edit.expectedText)).toEqual(["A", "A"]);
     for (const plan of [groupPlan!, elementPlan!]) {
-      expect(compile(applyEdits(source, plan.edits)).diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+      expect(compile(applyEdits(source, plan.edits), 7, true).diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
     }
+  });
+
+  it("compares canonical authored geometry dependencies even when the values are equal", () => {
+    const source = [
+      "nui 1", "point A = coordinate(x: 4, y: 0)",
+      "point B = coordinate(x: 4, y: 0)", "point Use = coordinate(x: A#x, y: 0)"
+    ].join("\n");
+    const before = compile(source, 7, true);
+    const accepted = compile(source.replace("point A", "point Renamed").replace("A#x", "Renamed#x"), 7, true);
+    const changed = compile(source.replace("A#x", "B#x"), 7, true);
+    expect(validateRenameReferenceStability({ before, after: accepted })).toEqual({ verdict: "ok" });
+    expect(validateRenameReferenceStability({ before, after: changed })).toMatchObject({
+      verdict: "rejected", reason: "resolution-change", detail: {
+        changes: [expect.objectContaining({ line: 4, form: "expression",
+          before: expect.objectContaining({ elementId: "rename-test:1" }),
+          after: expect.objectContaining({ elementId: "rename-test:2" })
+        })]
+      }
+    });
   });
 
   it("renames the element path of a qualified choice geometry property", () => {
@@ -1395,10 +1415,10 @@ describe("host-neutral DSL rename query", () => {
       "group Outer {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "}",
-      "const direction: choice(counterclockwise, clockwise) = Outer::A.direction"
+      "const direction: choice(counterclockwise, clockwise) = Outer::A#direction"
     ].join("\n");
-    const baseSnapshot = snapshot(source);
-    const referenceStart = at(source, "Outer::A.direction");
+    const baseSnapshot = snapshot(source, 7, true);
+    const referenceStart = at(source, "Outer::A#direction");
     const elementStart = referenceStart + "Outer::".length;
     const target = queryDslRenameTarget(baseSnapshot, elementStart);
     const plan = planDslRenameEdits(baseSnapshot, elementStart, "RenamedArc");
@@ -1408,8 +1428,8 @@ describe("host-neutral DSL rename query", () => {
     expect(plan).not.toBeNull();
     expect(plan?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["A", "A"]);
     expect(plan?.edits.every((edit) => source.slice(edit.from, edit.to) !== "direction")).toBe(true);
-    expect(applyEdits(source, plan!.edits)).toContain("Outer::RenamedArc.direction");
-    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "Outer::A.".length + 1)).toBeNull();
+    expect(applyEdits(source, plan!.edits)).toContain("Outer::RenamedArc#direction");
+    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "Outer::A#".length + 1)).toBeNull();
   });
 
   it("rejects semantic fallback renames that capture an ordinary reference", () => {
@@ -1420,10 +1440,10 @@ describe("host-neutral DSL rename query", () => {
       "  arc Taken = arc(center: (0, 0), radius: 20, start: 10, end: 90, direction: @clockwise)",
       "  line Use = offset(sources: [A], distance: 5, side: @right, closed: false, suppressTrimWarnings: false)",
       "}",
-      "const direction: choice(counterclockwise, clockwise) = A.direction"
+      "const direction: choice(counterclockwise, clockwise) = A#direction"
     ].join("\n");
-    const referenceStart = at(source, "A.direction");
-    const result = planDslRenameEditsResult(snapshot(source), referenceStart, "Taken");
+    const referenceStart = at(source, "A#direction");
+    const result = planDslRenameEditsResult(snapshot(source, 7, true), referenceStart, "Taken");
 
     expect(result).toEqual({
       status: "rejected",
@@ -1451,19 +1471,19 @@ describe("host-neutral DSL rename query", () => {
       "  end: B,",
       ")",
       "point Use = coordinate(",
-      "  x: AB.startPoint.x + 1,",
+      "  x: AB#start#x + 1,",
       "  y: 0,",
       ")"
     ].join("\n");
-    const baseSnapshot = snapshot(source);
-    const referenceStart = at(source, "AB.startPoint.x");
+    const baseSnapshot = snapshot(source, 7, true);
+    const referenceStart = at(source, "AB#start#x");
     expect(queryDslRenameTarget(baseSnapshot, referenceStart)?.oldName).toBe("AB");
-    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "AB.".length)).toBeNull();
-    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "AB.startPoint.".length)).toBeNull();
+    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "AB#".length)).toBeNull();
+    expect(queryDslRenameTarget(baseSnapshot, referenceStart + "AB#start#".length)).toBeNull();
     const plan = planDslRenameEdits(baseSnapshot, referenceStart, "RenamedLine");
     expect(plan).not.toBeNull();
     expect(plan?.edits.map((edit) => edit.expectedText)).toEqual(["AB", "AB"]);
-    expect(compile(applyEdits(source, plan!.edits)).diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
+    expect(compile(applyEdits(source, plan!.edits), 7, true).diagnostics.filter(({ severity }) => severity === "error")).toEqual([]);
   });
 
   it("starts rename from layout and place numeric geometry properties", () => {
@@ -1476,22 +1496,22 @@ describe("host-neutral DSL rename query", () => {
       "group G {",
       "}",
       "layout Sheet(",
-      "  scale: 1+A.x,",
+      "  scale: 1+A#x,",
       ") {",
       "  place G(",
-      "    at: (3+A.x, 4+A.x),",
-      "    angle: 5+A.x,",
+      "    at: (3+A#x, 4+A#x),",
+      "    angle: 5+A#x,",
       "    mirror: false,",
       "  )",
       "}"
     ].join("\n");
-    const scaleReference = source.indexOf("A.x", source.indexOf("scale:"));
-    const placeReference = source.indexOf("A.x", source.indexOf("place"));
-    const xReference = source.indexOf("3+A.x") + "3+".length;
-    const yReference = source.indexOf("4+A.x") + "4+".length;
-    const angleReference = source.indexOf("A.x", source.indexOf("angle:"));
+    const scaleReference = source.indexOf("A#x", source.indexOf("scale:"));
+    const placeReference = source.indexOf("A#x", source.indexOf("place"));
+    const xReference = source.indexOf("3+A#x") + "3+".length;
+    const yReference = source.indexOf("4+A#x") + "4+".length;
+    const angleReference = source.indexOf("A#x", source.indexOf("angle:"));
     for (const referenceStart of [scaleReference, placeReference, xReference, yReference, angleReference]) {
-      expect(queryDslRenameTarget(snapshot(source), referenceStart)?.oldName).toBe("A");
+      expect(queryDslRenameTarget(snapshot(source, 7, true), referenceStart)?.oldName).toBe("A");
     }
   });
 
@@ -1524,9 +1544,9 @@ describe("host-neutral DSL rename query", () => {
       "  export const output: Pair = copy",
       "}",
       "instance Use = Inner(input)",
-      "const exported: number = Use::output.x"
+      "const exported: number = Use.output.x"
     ].join("\n");
-    const current = snapshot(source);
+    const current = snapshot(source, 7, true);
 
     const typePlan = planDslRenameEdits(current, at(source, "record Pair") + "record ".length, "Duo");
     expect(typePlan).not.toBeNull();
@@ -1545,6 +1565,9 @@ describe("host-neutral DSL rename query", () => {
     expect(fieldPlan).not.toBeNull();
     expect(fieldPlan?.edits.every((edit) => source.slice(edit.from, edit.to) === "x")).toBe(true);
     expect(fieldPlan?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["x", "x", "x", "x"]);
+    const afterField = applyEdits(source, fieldPlan!.edits);
+    expect(afterField).toContain("Use.output.amount");
+    expect(compile(afterField, 8, true).diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
 
     const parameterOffset = source.indexOf("input", source.indexOf("module Inner"));
     const parameterPlan = planDslRenameEdits(current, parameterOffset + 1, "source");
@@ -1675,13 +1698,13 @@ describe("host-neutral DSL rename query", () => {
       "const result: number = width + 5",
       "point 前身頃 = coordinate(x: 0, y: 0)",
       "point 使用点 = offset(from: 前身頃, dx: 10, dy: 0)",
-      "const 前身頃X: number = 前身頃.x",
+      "const 前身頃X: number = 前身頃#x",
       "module Measure(input: point) {",
       "  point P = offset(from: input, dx: 10, dy: 0)",
       "}",
       "instance Call = Measure(input: 前身頃)"
     ].join("\n");
-    const baseSnapshot = snapshot(source);
+    const baseSnapshot = snapshot(source, 7, true);
     const declarationOffset = at(source, "前身頃 =");
     const referenceOffset = at(source, "from: 前身頃") + "from: ".length;
 
@@ -1698,7 +1721,7 @@ describe("host-neutral DSL rename query", () => {
     ]);
     expect(declarationPlan?.edits.map((edit) => edit.newText)).toEqual(["後身頃", "後身頃", "後身頃", "後身頃"]);
     expect(referencePlan?.edits).toEqual(declarationPlan?.edits);
-    expect(declarationPlan?.edits.every((edit) => !source.slice(edit.from, edit.to).includes(".x"))).toBe(true);
+    expect(declarationPlan?.edits.every((edit) => !source.slice(edit.from, edit.to).includes("#x"))).toBe(true);
 
     const widthPlan = planDslRenameEdits(baseSnapshot, at(source, "= width") + "= ".length, "renamedWidth");
     expect(widthPlan?.edits.map((edit) => source.slice(edit.from, edit.to))).toEqual(["width", "width"]);
@@ -1937,4 +1960,74 @@ describe("#1678 same-call references follow declaration-wide Rename", () => {
     if (body.includes("if (")) expect(after).toContain("if (.length > 0)");
     expect(compile(after).diagnostics).toEqual([]);
   });
+});
+
+it("#2320 renames an authored public geometry member without touching same-named lexical geometry", () => {
+  const source = [
+    "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
+    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
+    "line Q = segment(start: (0, 0), end: M.Edge#end)"
+  ].join("\n");
+  const sourceRevision = 7;
+  const compileAuthored = (text: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource: text, sourceRevision });
+    return compileDslDocument(text, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-rename-${index}`])) });
+  };
+  const compiled = compileAuthored(source);
+  expect(compiled.diagnostics).toEqual([]);
+  const caret = at(source, "M.Edge#length", 4);
+  const before = { source: { normalizedSource: source, sourceRevision }, semantic: { sourceRevision, compiled } };
+  expect(planDslRenameEditsResult(before, caret, "Edge")).toMatchObject({ status: "ok", plan: { edits: [] } });
+  expect(planDslRenameEditsResult({ ...before, source: { ...before.source, sourceRevision: sourceRevision + 1 } },
+    caret, "Boundary").status).toBe("rejected");
+  const plan = planDslRenameEditsResult(before, caret, "Boundary");
+  expect(plan.status).toBe("ok");
+  if (plan.status !== "ok") throw new Error("Expected a complete authored rename plan");
+  expect(plan.plan.edits).toHaveLength(3);
+  const next = applyEdits(source, plan.plan.edits);
+  expect(next).toBe(source.replace("export line Edge", "export line Boundary").replaceAll("M.Edge#", "M.Boundary#"));
+  const after = compileAuthored(next);
+  expect(after.diagnostics).toEqual([]);
+  expect(moduleSemanticStableFingerprint(after)).toBe(moduleSemanticStableFingerprint(compiled));
+});
+
+it("#2320 preserves root element identity and authored endpoint/property selectors through F2 planning", () => {
+  const source = [
+    "nui 1",
+    "// preserve this comment",
+    "line L = segment(start: (0, 0), end: (3, 4))",
+    "point Start = offset(from: L#start, dx: 1, dy: 0)",
+    "point End = offset(from: L#end, dx: 2, dy: 0)",
+    "point Measure = coordinate(x: L#length, y: 0)",
+    "group Shadow {",
+    "  line L = segment(start: (0, 0), end: (10, 0))",
+    "  point Other = coordinate(x: L#length, y: 0)",
+    "}"
+  ].join("\n");
+  const before = snapshot(source, 7, true);
+  const plan = planDslRenameEditsResult(before, at(source, "line L", 5), "Seam");
+  if (plan.status !== "ok") throw new Error(JSON.stringify(plan));
+  expect(plan.plan.edits.map(edit => source.slice(edit.from, edit.to))).toEqual(["L", "L", "L", "L"]);
+  const next = applyEdits(source, plan.plan.edits);
+  expect(next).toBe(source
+    .replace("line L = segment(start: (0, 0), end: (3, 4))", "line Seam = segment(start: (0, 0), end: (3, 4))")
+    .replace("from: L#start", "from: Seam#start")
+    .replace("from: L#end", "from: Seam#end")
+    .replace("point Measure = coordinate(x: L#length", "point Measure = coordinate(x: Seam#length"));
+  const compiledBefore = compile(source, 7, true);
+  const compiledAfter = compile(next, 8, true);
+  expect(compiledAfter.diagnostics).toEqual([]);
+  expect(validateRenameReferenceStability({ before: compiledBefore, after: compiledAfter })).toEqual({ verdict: "ok" });
+  expect(compiledAfter.document?.elements.find(element => element.name === "Seam")?.id)
+    .toBe(compiledBefore.document?.elements.find(element => element.name === "L")?.id);
+  const exact = compiledAfter as LastGoodDslDocument;
+  const result = evaluateElements(exact.document.elements, buildEvaluationOptions({ compiledDocument: exact, evaluationLimitIndex: exact.document.evaluationLimitIndex }));
+  expect(result.errors).toEqual([]);
+  const geometry = (name: string) => result.computedGeometry.get(exact.document.elements.find(element => element.name === name)!.id);
+  expect(geometry("Start")).toMatchObject({ kind: "point", x: 1, y: 0 });
+  expect(geometry("End")).toMatchObject({ kind: "point", x: 5, y: 4 });
+  expect(geometry("Measure")).toMatchObject({ kind: "point", x: 5, y: 0 });
+  expect(geometry("Other")).toMatchObject({ kind: "point", x: 10, y: 0 });
 });

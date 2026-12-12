@@ -7,16 +7,17 @@ import { planVscodeReferencePickSourceEdit, planVscodeReferencePickExplicitEdit 
 
 const REVISION = 82;
 
-const compile = (source: string, sourceRevision = REVISION): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compile = (source: string, sourceRevision = REVISION, authoredRoles?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authoredRoles);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authoredRoles,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `pick-edit:${index}`]))
   });
 };
 
-const fixture = (source: string, fragment: string, cursorOffset = 0) => {
-  const compiled = compile(source);
+const fixture = (source: string, fragment: string, cursorOffset = 0, authoredRoles?: true) => {
+  const compiled = compile(source, REVISION, authoredRoles);
   const fragmentStart = source.indexOf(fragment);
   if (fragmentStart < 0) throw new Error(`missing fragment: ${fragment}`);
   const position = fragmentStart + cursorOffset;
@@ -127,34 +128,34 @@ describe("planVscodeReferencePickSourceEdit", () => {
     expect(planVscodeReferencePickSourceEdit({ ...input, references: [{ base: "B" }] })?.replacement).toBe("[B]");
   });
   it("replaces the whole ordered edge target and enforces cardinality and exact proof", () => {
-    const source = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nline B = segment(start: (10, -10), end: (10, 10))\nedge [A.end, B.start] as kept(index: 0) // retained";
-    const { compiled, position, proof } = fixture(source, "[A.end, B.start]", 1);
+    const source = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nline B = segment(start: (10, -10), end: (10, 10))\nedge [A#end, B#start](index: 0) // retained";
+    const { compiled, position, proof } = fixture(source, "[A#end, B#start]", 1, true);
     const references = [{ base: "B", pointKey: "start" }, { base: "A", pointKey: "end" }];
     const input = { source: { normalizedSource: source, sourceRevision: REVISION }, compiled,
       normalizedSourceOffset: position, targetProof: proof, references, allowedCandidateReferences: references };
     const plan = planVscodeReferencePickSourceEdit(input)!;
-    expect(source.slice(plan.range.from, plan.range.to)).toBe("[A.end, B.start]");
-    expect(plan.replacement).toBe("[B.start, A.end]");
+    expect(source.slice(plan.range.from, plan.range.to)).toBe("[A#end, B#start]");
+    expect(plan.replacement).toBe("[B#start, A#end]");
     expect(source.slice(0, plan.range.from) + plan.replacement + source.slice(plan.range.to))
-      .toContain("edge [B.start, A.end] as kept(index: 0) // retained");
+      .toContain("edge [B#start, A#end](index: 0) // retained");
     expect(planVscodeReferencePickSourceEdit({ ...input, references: references.slice(0, 1) })).toBeNull();
     expect(planVscodeReferencePickSourceEdit({ ...input, references: [] })).toBeNull();
     expect(planVscodeReferencePickSourceEdit({ ...input, targetProof: { ...proof, selectionCount: { min: 1 } } })).toBeNull();
     expect(planVscodeReferencePickSourceEdit({ ...input, source: { ...input.source, sourceRevision: REVISION + 1 } })).toBeNull();
   });
 
-  it("inserts an empty target before as without concatenating the stage and supports branch candidates", () => {
-    const source = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nreverse as kept() // retained";
-    const compiled = compile(source);
-    const position = source.indexOf("as kept");
-    const target = queryDslReferencePickTarget({ source: { normalizedSource: source, sourceRevision: REVISION }, position,
-      semantic: { sourceRevision: REVISION, sourceText: source, compiled } })!;
-    const proof = referencePickTargetProofFor(source, target)!;
+  it("inserts a bare target into an empty header without touching comments", () => {
+    const source = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\nreverse () // retained";
+    const { compiled, position, proof } = fixture(source, "reverse ()", "reverse ".length, true);
+    const refs = [{ base: "A" }];
     const plan = planVscodeReferencePickSourceEdit({ source: { normalizedSource: source, sourceRevision: REVISION }, compiled,
-      normalizedSourceOffset: position, targetProof: proof, references: [{ base: "A", pointKey: "base" }],
-      allowedCandidateReferences: [{ base: "A", pointKey: "base" }] })!;
+      normalizedSourceOffset: position, targetProof: proof, references: refs, allowedCandidateReferences: refs })!;
     expect(source.slice(0, plan.range.from) + plan.replacement + source.slice(plan.range.to))
-      .toContain("reverse A.base as kept() // retained");
+      .toContain("reverse A() // retained");
+    const retired = source.replace("reverse ()", "reverse A as kept()");
+    expect(compile(retired, REVISION, true).diagnostics).toContainEqual(
+      expect.objectContaining({ code: "malformed-transformation-target" })
+    );
   });
   it("revalidates the exact target and replaces a complete numeric property operand", () => {
     const source = [
@@ -163,9 +164,9 @@ describe("planVscodeReferencePickSourceEdit", () => {
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
       "line Other = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const { compiled, position, proof } = fixture(source, "Base.length");
+    const { compiled, position, proof } = fixture(source, "Base#length", 0, true);
     const plan = planVscodeReferencePickSourceEdit({
       source: { normalizedSource: source, sourceRevision: REVISION },
       compiled,
@@ -182,13 +183,13 @@ describe("planVscodeReferencePickSourceEdit", () => {
 
     expect(plan).not.toBeNull();
     expect(plan?.range).toEqual({
-      from: source.indexOf("Base.length"),
-      to: source.indexOf("Base.length") + "Base.length".length
+      from: source.indexOf("Base#length"),
+      to: source.indexOf("Base#length") + "Base#length".length
     });
     const next = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);
-    expect(next).toContain("dx: Other.length");
-    expect(next).not.toContain("Base.length");
-    expect(plan?.caretNormalizedOffset).toBe(plan!.range.from + "Other.length".length);
+    expect(next).toContain("dx: Other#length");
+    expect(next).not.toContain("Base#length");
+    expect(plan?.caretNormalizedOffset).toBe(plan!.range.from + "Other#length".length);
   });
 
   it("replaces a reference list as one canonical edit and permits removing every draft item", () => {
@@ -258,7 +259,7 @@ describe("planVscodeReferencePickSourceEdit", () => {
       "line Base = segment(start: A, end: B)",
       "point P = offset(from: A, dx: 20, dy: 0)"
     ].join("\n");
-    const { compiled, position, proof } = fixture(source, "20", 1);
+    const { compiled, position, proof } = fixture(source, "20", 1, true);
     const plan = planVscodeReferencePickSourceEdit({
       source: { normalizedSource: source, sourceRevision: REVISION },
       compiled,
@@ -269,9 +270,9 @@ describe("planVscodeReferencePickSourceEdit", () => {
       numericProperty: { reference: { base: "Base" }, property: "length" },
       allowedNumericCandidates: [{ reference: { base: "Base" }, properties: ["length"] }]
     });
-    expect(plan).toMatchObject({ replacement: "Base.length" });
+    expect(plan).toMatchObject({ replacement: "Base#length" });
     expect(source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to))
-      .toContain("dx: Base.length");
+      .toContain("dx: Base#length");
   });
 
   it("inserts complete numeric property expressions for empty declaration and coordinate operands", () => {
@@ -283,7 +284,7 @@ describe("planVscodeReferencePickSourceEdit", () => {
       "const X: number = ",
       "point P = coordinate(x: 0, y: )"
     ].join("\n");
-    const compiled = compile(source);
+    const compiled = compile(source, REVISION, true);
     const numericCandidate = { reference: { base: "Base" }, properties: ["length"] as const };
 
     const planFor = (position: number) => {
@@ -311,16 +312,16 @@ describe("planVscodeReferencePickSourceEdit", () => {
     const declarationPlan = planFor(declarationPosition);
     expect(declarationPlan).toMatchObject({
       range: { from: declarationPosition, to: declarationPosition },
-      replacement: "Base.length",
-      caretNormalizedOffset: declarationPosition + "Base.length".length
+      replacement: "Base#length",
+      caretNormalizedOffset: declarationPosition + "Base#length".length
     });
 
     const coordinatePosition = source.indexOf("y: )") + "y: ".length;
     const coordinatePlan = planFor(coordinatePosition);
     expect(coordinatePlan).toMatchObject({
       range: { from: coordinatePosition, to: coordinatePosition },
-      replacement: "Base.length",
-      caretNormalizedOffset: coordinatePosition + "Base.length".length
+      replacement: "Base#length",
+      caretNormalizedOffset: coordinatePosition + "Base#length".length
     });
   });
 
@@ -330,9 +331,9 @@ describe("planVscodeReferencePickSourceEdit", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const { compiled, position, proof } = fixture(source, "Base.length");
+    const { compiled, position, proof } = fixture(source, "Base#length", 0, true);
     const planFor = (reference: { base: string; pointKey?: string }, property: string) =>
       planVscodeReferencePickSourceEdit({
         source: { normalizedSource: source, sourceRevision: REVISION },
@@ -355,8 +356,8 @@ describe("planVscodeReferencePickSourceEdit", () => {
 it.each(["valid", "version", "uri", "negative", "reversed", "outside", "fraction", "old-text", "replacement", "non-reference"])("explicit text-edit proof validates %s independently of DSL semantics", kind => {
   const source = "nui 1\nextract E(source: , parts: [a: ..])";
   const at = source.indexOf("source: ") + "source: ".length;
-  const proof = { documentUri: "file:///pick.nui", documentVersion: 3, range: { from: at, to: at }, oldText: "", replacement: "A.y" };
-  const current = { documentUri: proof.documentUri, documentVersion: 3, source, canonicalText: "A.y" };
+  const proof = { documentUri: "file:///pick.nui", documentVersion: 3, range: { from: at, to: at }, oldText: "", replacement: "A#y" };
+  const current = { documentUri: proof.documentUri, documentVersion: 3, source, canonicalText: "A#y" };
   if (kind === "version") current.documentVersion++;
   if (kind === "uri") current.documentUri = "file:///other.nui";
   if (kind === "negative") proof.range.from = -1;
@@ -367,6 +368,143 @@ it.each(["valid", "version", "uri", "negative", "reversed", "outside", "fraction
   if (kind === "replacement") current.canonicalText = "B";
   if (kind === "non-reference") proof.replacement = current.canonicalText = "arbitrary text";
   const plan = planVscodeReferencePickExplicitEdit(proof, current);
-  if (kind === "valid") expect(plan).toMatchObject({ range: proof.range, replacement: "A.y" });
+  if (kind === "valid") expect(plan).toMatchObject({ range: proof.range, replacement: "A#y" });
   else expect(plan).toBeNull();
+});
+
+it.each(["A#start", "G::I.Edge#end", "Parts.Bit#start", "G::I.Edge#end#x"])(
+  "keeps full authored spelling in an exact explicit edit: %s",
+  replacement => {
+    const source = "nui 1\n";
+    const proof = { documentUri: "file:///pick.nui", documentVersion: 3,
+      range: { from: source.length, to: source.length }, oldText: "", replacement };
+    const current = { documentUri: proof.documentUri, documentVersion: 3, source, canonicalText: replacement };
+    expect(planVscodeReferencePickExplicitEdit(proof, current)).toEqual({
+      range: proof.range, replacement, caretNormalizedOffset: source.length + replacement.length
+    });
+    const trailing = replacement + " extra";
+    expect(planVscodeReferencePickExplicitEdit({ ...proof, replacement: trailing }, { ...current, canonicalText: trailing })).toBeNull();
+  }
+);
+
+it.each([
+  ["line Result = segment(start: Base#start, end: (30, 0))", "Base#start", "start", "Use.Edge#start"],
+  ["path Result = from(source: Base)", "source: Base", undefined, "Use.Edge"],
+  ["line Result = offset(sources: [Base], distance: 1, side: @right, closed: false)", "[Base]", undefined, "[Use.Edge]"]
+] as const)("#2320 retains published authored geometry identity when editing %s", (statement, sourceSlot, pointKey, replacement) => {
+  const text = [
+    "nui 1",
+    "module Make() {",
+    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "}",
+    "instance Use = Make()",
+    "line Base = segment(start: (0, 0), end: (4, 0))",
+    statement
+  ].join("\n");
+  const source = { normalizedSource: text, sourceRevision: REVISION };
+  const compileAuthored = (normalizedSource: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource, sourceRevision: REVISION });
+    return compileDslDocument(normalizedSource, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-geometry-edit:${index}`])) });
+  };
+  const compiled = compileAuthored(text);
+  expect(compiled.diagnostics).toEqual([]);
+  const offset = text.indexOf(sourceSlot) + (sourceSlot.startsWith("source: ") ? "source: ".length : 2);
+  const target = queryDslReferencePickTarget({ source, position: offset, semantic: { sourceRevision: REVISION, compiled } });
+  if (!target) throw new Error("Expected an authored Pick target");
+  const proof = referencePickTargetProofFor(text, target);
+  const confirmed = { base: "Use::Edge", ...(pointKey ? { pointKey } : {}) };
+  const published = { ...confirmed, authoredMember: { receiver: "Use", name: "Edge" } };
+  const plan = planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
+    normalizedSourceOffset: offset, references: [confirmed], allowedCandidateReferences: [published] });
+  expect(plan?.replacement).toBe(replacement);
+  const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
+  expect(compileAuthored(patched).diagnostics).toEqual([]);
+});
+
+it.each([
+  ["line Result = offset(sources: [\n    Use.Edge, // keep this exact comment\n    Base,\n  ], distance: 1, side: @right, closed: false)", "Use.Edge, //", "[\n    Use.Edge, // keep this exact comment\n    Other,\n  ]"],
+  ["extend Base#end(to: Other#end)", "Base#end", "Other#start"]
+] as const)("#2320 preserves authored seeds while editing %s", (statement, sourceSlot, replacement) => {
+  const text = [
+    "nui 1",
+    "module Make() {",
+    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "}",
+    "instance Use = Make()",
+    "line Base = segment(start: (0, 0), end: (4, 0))",
+    "line Other = segment(start: (4, 0), end: (8, 0))",
+    statement
+  ].join("\n");
+  const source = { normalizedSource: text, sourceRevision: REVISION };
+  const compileAuthored = (normalizedSource: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource, sourceRevision: REVISION }, true);
+    return compileDslDocument(normalizedSource, { preparsed, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-seed-edit:${index}`])) });
+  };
+  const compiled = compileAuthored(text);
+  expect(compiled.diagnostics).toEqual([]);
+  const offset = text.indexOf(sourceSlot) + 2;
+  const target = queryDslReferencePickTarget({ source, position: offset, semantic: { sourceRevision: REVISION, compiled } });
+  if (!target) throw new Error("Expected a current authored seed target");
+  const proof = referencePickTargetProofFor(text, target);
+  const member = { base: "Use::Edge", authoredMember: { receiver: "Use", name: "Edge" } };
+  const transformation = statement.startsWith("extend ");
+  const old = transformation ? [{ base: "Base", pointKey: "end" }] : [member, { base: "Base" }];
+  const references = transformation ? [{ base: "Other", pointKey: "start" }] : [member, { base: "Other" }];
+  expect(referencePickSeedReferences(proof, true)).toEqual(old);
+  const plan = planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
+    normalizedSourceOffset: offset, references, allowedCandidateReferences: [...old, ...references] });
+  expect(plan?.replacement).toBe(replacement);
+  const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
+  expect(compileAuthored(patched).diagnostics).toEqual([]);
+});
+
+it.each([
+  [{ base: "I::Edge", authoredMember: { receiver: "I", name: "Edge" } }, "I.Edge", "I::Edge"],
+  [{ base: "G::Edge" }, "G::Edge", "G.Edge"],
+  [{ base: "E::Whole", authoredMember: { receiver: "E", name: "Whole" } }, "E.Whole", "E::Whole"]
+] as const)("#2320 does not retain a wrong-role multiline seed when explicitly selecting %s", (canonical, allowedText, wrongText) => {
+  const head = [
+    "nui 1", "line A = segment(start: (0, 0), end: (4, 0))", "line B = segment(start: (4, 0), end: (8, 0))",
+    "group G {", "  line Edge = segment(start: (8, 0), end: (12, 0))", "}",
+    "module Make() {", "  export line Edge = segment(start: (8, 0), end: (12, 0))", "}",
+    "instance I = Make()", "extract E(source: A, parts: [Whole: start..end])"
+  ].join("\n");
+  const ordinary = { base: "B" };
+  for (const spelling of [wrongText, allowedText]) {
+    const text = head + `\nline J = join(paths: [\n    ${spelling}, // keep this\n    B,\n  ], closed: false) // outside`;
+    const source = { normalizedSource: text, sourceRevision: REVISION };
+    const { compiled, proof } = fixture(text, spelling + ", //");
+    if (spelling === wrongText) {
+      const seeds = referencePickSeedReferences(proof, true);
+      expect(seeds).toHaveLength(2);
+      expect(planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
+        normalizedSourceOffset: proof.range.from, references: seeds!, allowedCandidateReferences: [ordinary] })).toBeNull();
+    }
+    const plan = planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
+      normalizedSourceOffset: proof.range.from, references: [canonical, ordinary], allowedCandidateReferences: [canonical, ordinary] });
+    expect(plan?.range).toEqual(proof.range);
+    expect(plan?.replacement).toBe(`[\n    ${allowedText}, // keep this\n    B,\n  ]`);
+    const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
+    expect(patched).toBe(text.replace(spelling + ", //", allowedText + ", //"));
+  }
+});
+
+it("#2320 preserves a proved indexed collection seed that is not a published bare candidate", () => {
+  const list = "[\n    paths[0], // keep occurrence\n    B,\n  ]";
+  const text = [
+    "nui 1", "line A = segment(start: (0, 0), end: (4, 0))",
+    "line B = segment(start: (4, 0), end: (8, 0))",
+    "const paths: path[] = [A]", `line J = join(paths: ${list}, closed: false)`
+  ].join("\n");
+  const { compiled, proof } = fixture(text, "paths[0], //");
+  expect(compiled.diagnostics).toEqual([]);
+  const plan = planVscodeReferencePickSourceEdit({
+    source: { normalizedSource: text, sourceRevision: REVISION }, compiled, targetProof: proof,
+    normalizedSourceOffset: proof.range.from, references: [{ base: "paths", occurrenceIndex: 0 }, { base: "B" }],
+    allowedCandidateReferences: [{ base: "B" }]
+  });
+  expect(plan?.range).toEqual(proof.range);
+  expect(plan?.replacement).toBe(list);
 });

@@ -58,23 +58,22 @@ describe("module materialization blocking regressions", () => {
     expect(bQ).toMatchObject({ fromPoint: { mode: "reference", pointId: bP.id } });
     expect(aQ).not.toMatchObject({ fromPoint: { pointId: bP.id } });
 
-    const caller = compileDslDocument([
+    const source = [
       "nui 1",
       "module M() {",
       "  point P = coordinate(x: 10, y: 20)",
       "}",
       "instance A = M()",
-      "point Q = offset(from: A::P, dx: 1, dy: 2)"
-    ].join("\n"), { assignedStatementIds: stableIdsFor([
-      "nui 1",
-      "module M() {",
-      "  point P = coordinate(x: 10, y: 20)",
-      "}",
-      "instance A = M()",
-      "point Q = offset(from: A::P, dx: 1, dy: 2)"
-    ].join("\n")) });
+      "point Q = offset(from: A.P, dx: 1, dy: 2)"
+    ].join("\n");
+    const compileCaller = (text: string) => compileDslDocument(text, {
+      assignedStatementIds: stableIdsFor(text),
+      stagedRootScalarReferenceRoles: true
+    });
+    const caller = compileCaller(source);
     expect(caller.document).toBeNull();
     expect(caller.diagnostics.some((diagnostic) => diagnostic.code === "module-private-member")).toBe(true);
+    expect(compileCaller(source.replace("A.P", "A::P")).document).toBeNull();
   });
 
   it("retains ordinary group qualified lookup while nested module refs stay local", () => {

@@ -1,3 +1,4 @@
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
@@ -1041,6 +1042,58 @@ const lowerScalarPropertyAst = (
   );
   const visit = (node: ModuleScalarExpressionSemantic["ast"]): ModuleScalarExpressionSemantic["ast"] => {
     switch (node.kind) {
+      case "referenceAccess": {
+        const collectionIndex = projectAuthoredCollectionIndex(node);
+        if (collectionIndex) return visit(collectionIndex);
+        const publicIndex = projectAuthoredPublicCollectionIndex(node);
+        if (publicIndex && semantic.references.some(reference => reference.target?.kind === "deferredModuleCollectionExport" &&
+          reference.authoredCollectionIndexSpan?.start === node.span.start &&
+          reference.authoredCollectionIndexSpan.end === node.span.end)) return visit(publicIndex);
+        const recordIndex = projectAuthoredRecordFieldCollectionIndex(node);
+        if (recordIndex && semantic.references.some(reference => reference.target?.kind === "recordField" &&
+          reference.span.start === recordIndex.receiver.span.start && reference.span.end === recordIndex.receiver.span.end)) {
+          return visit(recordIndex);
+        }
+        const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
+        if (reference) return { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span };
+        const input = projectAuthoredConstructionInput(node);
+        // The exact root slot is owned by document construction analysis.
+        // Module semantic metadata alone may not carry that slot.
+        if (input && rootInputTarget && (input.occurrenceIndex
+            ? rootInputTarget.indexed(input)
+            : rootInputTarget.unindexed(input.elementName, input.property))) return visit(input);
+        if (input && semantic.geometryProperties.some(property => property.resolution === "resolved" &&
+          (property.target?.kind === "constructionInputScalarSlot" ||
+            (property.target?.kind === "forGroupOccurrenceProperty" && property.target.numericInputParameterKey !== undefined)) &&
+          property.span.start === node.span.start && property.span.end === node.span.end)) return visit(input);
+        const indexed = projectAuthoredIndexedGeometryProperty(node);
+        if (indexed && semantic.geometryProperties.some(property => (property.target?.kind === "geometryCollectionIndexProperty" ||
+            (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index !== null)) &&
+          property.span.start === node.span.start && property.span.end === node.span.end)) return visit(indexed);
+        const sourceProperty = semantic.geometryProperties.find(property =>
+          ((property.resolution === "resolved" &&
+            (property.target?.kind === "sourceGeometryProperty" ||
+             (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index === null))) ||
+           (property.resolution === "deferred" && property.authoredModuleMember && property.target?.kind === "deferredModuleExportProperty")) &&
+          property.span.start === node.span.start && property.span.end === node.span.end);
+        if (sourceProperty) return {
+          kind: "geometryProperty", span: sourceProperty.span, elementName: sourceProperty.geometryName,
+          elementNameSpan: sourceProperty.elementNameSpan, property: sourceProperty.property,
+          propertySpan: sourceProperty.propertySpan
+        };
+        const recordGeometry = semantic.geometryProperties.find(property => property.authoredRecordGeometry &&
+          property.span.start === node.span.start && property.span.end === node.span.end);
+        if (recordGeometry) return {
+          kind: "geometryProperty", span: recordGeometry.span, elementName: recordGeometry.geometryName,
+          elementNameSpan: recordGeometry.elementNameSpan, property: recordGeometry.property,
+          propertySpan: recordGeometry.propertySpan
+        };
+        const ordinary = projectAuthoredPublicRecordCollectionField(node)?.field ?? projectAuthoredOrdinaryMember(node);
+        const proof = semantic.geometryProperties.find(property => property.authoredOrdinaryMember &&
+          property.span.start === node.span.start && property.span.end === node.span.end);
+        return ordinary && proof ? visit({ ...ordinary, elementName: proof.geometryName, elementNameSpan: proof.elementNameSpan,
+          property: proof.property, propertySpan: proof.propertySpan }) : node;
+      }
       case "geometryProperty": {
         // Keep the exact source binding chosen by the document compiler
         // alongside any Module properties or builtins in the same expression.
@@ -1340,8 +1393,11 @@ export const lowerExpression = (
     target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget
   ) => { collectionValueId: string; targetSourceOrder: number } | undefined,
   rootInputTarget?: RootNumericInputSlotTargets,
-  capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map()
-): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true } => {
+  capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map(),
+  absentOptionalGeometryParameter?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "parameterProperty" }>) => boolean
+): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true;
+  unavailableAuthoredGuards?: readonly { start: number; end: number }[];
+  unavailableAuthoredProperties?: readonly { start: number; end: number }[] } => {
   const rootInputReferences = new Map<number, ModuleScalarReference>();
   const indexedRootInputs = new Map<number, ScalarExpressionResolvedGeometryProperty>();
   const runtimeAst = lowerScalarPropertyAst(
@@ -1649,10 +1705,14 @@ export const lowerExpression = (
         }
       }
     }
+    const provenAbsent = optionalMember.authoredOperator && memberType !== null &&
+      optionalMember.resolution === "resolved" && target?.kind === "parameterProperty" &&
+      absentOptionalGeometryParameter?.(target);
     optionalMemberReferences.set(optionalMember.span.start, {
       receiverType: optionalMember.receiverType,
       memberType,
-      target: optionalTarget
+      target: optionalTarget,
+      ...(provenAbsent ? { provenAbsent: true as const } : {})
     });
   }
   for (const property of semantic.geometryProperties) {
@@ -2258,8 +2318,19 @@ export const lowerExpression = (
     }
   }
   const lowered = lowerGeometryProperties(checked.typed);
+  const unavailableAuthoredProperties = semantic.geometryProperties.filter(property =>
+    property.authoredModuleMember && (!geometryPropertyReferences.get(property.span.start) ||
+      checked.diagnostics.some(diagnostic => diagnostic.span.start >= property.span.start && diagnostic.span.end <= property.span.end))
+  ).map(property => property.span);
+  const unavailableAuthoredGuards = (semantic.optionalMembers ?? []).filter(guard =>
+    guard.authoredOperator && ((!optionalMemberReferences.get(guard.span.start)?.target &&
+      !optionalMemberReferences.get(guard.span.start)?.provenAbsent) ||
+      checked.diagnostics.some(diagnostic => diagnostic.span.start >= guard.span.start && diagnostic.span.end <= guard.span.end))
+  ).map(guard => guard.span);
   return {
     expression: lowered.node,
+    ...(unavailableAuthoredGuards.length ? { unavailableAuthoredGuards } : {}),
+    ...(unavailableAuthoredProperties.length ? { unavailableAuthoredProperties } : {}),
     ...(rootInputReferences.size || indexedRootInputs.size ? { hasRootNumericInputSlot: true as const } : {}),
     references: [...initializerReferences, ...lowered.references.map((reference, index) => ({
       ...reference,
@@ -4757,7 +4828,10 @@ export const compileModuleScalarRuntime = ({
           return;
         }
         const requiredFieldType = dslRequiredValueTypeOf(recordCollectionTarget.valueType) ?? recordCollectionTarget.valueType;
-        if (expression.ast.kind === "recordFieldCollectionIndex" && isDslArrayValueType(requiredFieldType)) {
+        const recordFieldIndex = expression.ast.kind === "referenceAccess"
+          ? projectAuthoredRecordFieldCollectionIndex(expression.ast)
+          : expression.ast.kind === "recordFieldCollectionIndex" ? expression.ast : null;
+        if (recordFieldIndex && isDslArrayValueType(requiredFieldType)) {
           const recordCollection = recordCollectionTarget.record;
           const occurrence = recordCollection.index.ast;
           const contextAnalysis = context
@@ -6602,7 +6676,9 @@ export const compileModuleScalarRuntime = ({
         resolvedGeometryType,
         loweredIndex,
         sourceTarget.collectionValueId,
-        sourceTarget.targetSourceOrder
+        moduleSemanticAnalysis.stagedRootScalarReferenceRoles && sourceTarget.targetSourceOrder >= 0
+          ? executionPositionForValue([], sourceTarget.targetSourceOrder)
+          : sourceTarget.targetSourceOrder
       );
       if (!lowered) {
         recordUnresolvedGeometryEndpoint(occurrence, rootGeometryEndpointOwnerFor(occurrence));
@@ -6679,6 +6755,23 @@ export const compileModuleScalarRuntime = ({
       ...(resolvedStagePath ? { stagePath: resolvedStagePath } : {})
     };
   };
+  const unavailableAuthoredReadDiagnostics: DslDiagnostic[] = [];
+  const reportUnavailableAuthoredReads = (
+    owner: { line: number; rootStatementIndex?: number },
+    result: Pick<ReturnType<typeof lowerExpression>, "unavailableAuthoredGuards" | "unavailableAuthoredProperties">
+  ) => {
+    const report = (spans: readonly { start: number; end: number }[], code: string, message: string) => {
+      for (const span of spans) unavailableAuthoredReadDiagnostics.push({
+        severity: "error", line: owner.line, column: span.start + 1, code, message,
+        ...(owner.rootStatementIndex === undefined ? {} : { logicalSpan: span, statementIndex: owner.rootStatementIndex })
+      });
+    };
+    report(result.unavailableAuthoredGuards ?? [], "module-optional-member-reference",
+      "optional member access を実行可能な参照先に解決できません。");
+    report(result.unavailableAuthoredProperties ?? [], "module-geometry-property-reference",
+      "公開図形属性を実行可能な参照先に解決できません。");
+  };
+  const rootAuthoredReadOwner = (statementIndex: number) => ({ line: statements[statementIndex]?.line ?? 1, rootStatementIndex: statementIndex });
   const moduleInitializers = new Map<BindingId, TypedScalarExpression>();
   const moduleCarryNextExpressions = new Map<BindingId, TypedScalarExpression>();
   const moduleReferences: InitializerReference[] = [];
@@ -6693,8 +6786,18 @@ export const compileModuleScalarRuntime = ({
       (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
       (valueId) => collectionValueIdFor(valueId, context),
       (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-      (target) => recordParameterCollectionForTargetContext(target, context)
+      (target) => recordParameterCollectionForTargetContext(target, context),
+      undefined,
+      undefined,
+      (target) => {
+        if (target.definitionStatementId !== context.definition.statementId) return false;
+        const binding = context.instance.parameterBindings.find(candidate => candidate.parameterIndex === target.parameterIndex);
+        return Boolean(binding && isDslOptionalValueType(binding.parameterValueType) &&
+          isDslGeometryValueType(dslRequiredValueTypeOf(binding.parameterValueType)) &&
+          (binding.state === "omitted" || binding.value?.kind === "none"));
+      }
     );
+    reportUnavailableAuthoredReads({ line: statements[context.instance.statementIndex]?.line ?? 1 }, lowered);
     moduleInitializers.set(ownerBindingId, lowered.expression);
     for (const reference of lowered.references) moduleReferences.push({ ...reference, fromBindingId: ownerBindingId });
   };
@@ -7244,12 +7347,13 @@ export const compileModuleScalarRuntime = ({
         target?.kind === "geometryCollectionIndexProperty" &&
         target.elementInterfaceType === "point" && parseGeometryArrayDeferredModuleExportId(target.collectionValueId) !== null);
       const existingOverlay = indexedExportedPoint || constructionMeasurement || site.expression.optionalMembers?.length ||
-        site.expression.references.some(reference => reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
+        site.expression.geometryProperties.some(property => property.authoredModuleMember || property.authoredOrdinaryMember) ||
+        site.expression.references.some(reference => reference.authoredMember || reference.collectionValueId !== undefined || reference.target?.kind === "recordField") ||
         site.expression.geometryProperties.some(property => property.target?.kind === "recordField");
       if (!site.parameterKey || (!mixedModuleProperty && !existingOverlay)) continue;
       const lowered = lowerExpression(
         site.expression,
-        (target, _name, targetStatementIndex) => rootBindingForTarget(target, targetStatementIndex),
+        (target) => rootBindingForTarget(target, statementIndex),
         bindingsById,
         rootGeometryPropertyFor,
         rootCollectionLengthFor,
@@ -7259,13 +7363,14 @@ export const compileModuleScalarRuntime = ({
         undefined,
         rootInputForStatement(statementIndex)
       );
+      reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), lowered);
       // Preserve ordinary drawable lowering unless the canonical document
       // input proof and the Module property must be composed in one tree.
       if (!existingOverlay && (!lowered.hasRootNumericInputSlot || lowered.expression.type?.kind !== "number")) continue;
       const numeric = numericSourceForModuleSite(
         element,
         lowered.hasRootNumericInputSlot ? { ...site, expression: { ...site.expression, type: lowered.expression.type } } : site,
-        (target, _name, targetStatementIndex) => rootBindingForTarget(target, targetStatementIndex),
+        (target) => rootBindingForTarget(target, statementIndex),
         lowered.expression
       );
       if (numeric) materializedNumericBindings.push({
@@ -7699,8 +7804,15 @@ export const compileModuleScalarRuntime = ({
           (target) => recordParameterCollectionForTargetContext(target, null),
           rootInputForStatement(statementIndex)
         );
+        reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), lowered);
         initializers.set(bindingId, lowered.expression);
       } else {
+        // A provisional front-end check must never become an executable
+        // fallback if this route cannot replace it with a canonical target.
+        if (semanticSite) reportUnavailableAuthoredReads(rootAuthoredReadOwner(statementIndex), {
+          unavailableAuthoredGuards: (semanticSite.expression.optionalMembers ?? []).filter(guard => guard.authoredOperator).map(guard => guard.span),
+          unavailableAuthoredProperties: semanticSite.expression.geometryProperties.filter(property => property.authoredModuleMember).map(property => property.span)
+        });
         initializers.set(bindingId, remapTypedExpressionCollectionValueIds(
           remapTypedExpressionSourceOrders(initializer, (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue([], sourceOrder) : sourceOrder),
           (valueId) => collectionValueIdFor(valueId, null)
@@ -8038,34 +8150,6 @@ export const compileModuleScalarRuntime = ({
     return scrutinee && arms.length === expression.arms.length ? { kind: "match", scrutinee: remapTypedExpressionCollectionValueIds(optionalCollectionMatchPresenceProjection(scrutinee),
       id => collectionValueIdFor(id, context ?? null)), arms } : undefined;
   };
-
-  const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
-  const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
-    const target = lowerGeometryInputTarget(request.target, true);
-    return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
-  });
-  const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
-  for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
-    const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
-    const consumedByModule = moduleMaterialization.originByRuntimeElementId.get(elementId)?.kind === "moduleBody";
-    for (const [parameterKey, source] of sources) {
-      if (isTargetList(source)) {
-        const lowered = source.flatMap((item) => {
-          const target = lowerGeometryInputTarget(item, consumedByModule);
-          return target ? [target] : [];
-        });
-        if (lowered.length === source.length) targets.set(parameterKey, lowered);
-      } else {
-        const lowered = lowerGeometryInputTarget(source, consumedByModule);
-        if (lowered) targets.set(parameterKey, lowered);
-      }
-    }
-    if (targets.size > 0) geometryInputTargetsByRuntimeElementId.set(elementId, targets);
-  }
-  for (const [elementId, targets] of moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId ?? []) {
-    if (geometryInputTargetsByRuntimeElementId.has(elementId)) continue;
-    geometryInputTargetsByRuntimeElementId.set(elementId, targets);
-  }
 
   const appendRecordGeometryValuePrograms = ({
     recordTarget,
@@ -8507,6 +8591,36 @@ export const compileModuleScalarRuntime = ({
       });
     });
   };
+
+  // A drawable input can lower a mapped geometry construction immediately.
+  // Initialize every construction lowering helper before visiting inputs.
+  const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
+  const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
+    const target = lowerGeometryInputTarget(request.target, true);
+    return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
+  });
+  const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
+  for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
+    const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
+    const consumedByModule = moduleMaterialization.originByRuntimeElementId.get(elementId)?.kind === "moduleBody";
+    for (const [parameterKey, source] of sources) {
+      if (isTargetList(source)) {
+        const lowered = source.flatMap((item) => {
+          const target = lowerGeometryInputTarget(item, consumedByModule);
+          return target ? [target] : [];
+        });
+        if (lowered.length === source.length) targets.set(parameterKey, lowered);
+      } else {
+        const lowered = lowerGeometryInputTarget(source, consumedByModule);
+        if (lowered) targets.set(parameterKey, lowered);
+      }
+    }
+    if (targets.size > 0) geometryInputTargetsByRuntimeElementId.set(elementId, targets);
+  }
+  for (const [elementId, targets] of moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId ?? []) {
+    if (geometryInputTargetsByRuntimeElementId.has(elementId)) continue;
+    geometryInputTargetsByRuntimeElementId.set(elementId, targets);
+  }
 
   for (const value of moduleSemanticAnalysis.geometryValues) {
     if (value.ownerModuleDefinitionStatementId !== null) continue;
@@ -9386,7 +9500,7 @@ export const compileModuleScalarRuntime = ({
     scalarExecutionPositionByRuntimeElementId.set(entry.runtimeElementId, lastScalarExecutionPosition);
   }
 
-  const diagnostics: DslDiagnostic[] = recordDefaultDiagnostics.concat([...unresolvedGeometryEndpointArguments.values()].map(({ occurrence, owner }) => {
+  const diagnostics: DslDiagnostic[] = recordDefaultDiagnostics.concat(unavailableAuthoredReadDiagnostics, [...unresolvedGeometryEndpointArguments.values()].map(({ occurrence, owner }) => {
     const statement = owner?.documentStatementIndex === undefined
       ? undefined
       : moduleRuntimeContext?.documentFor(owner.documentId)?.statements[owner.documentStatementIndex] ??

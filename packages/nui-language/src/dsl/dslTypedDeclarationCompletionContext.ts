@@ -62,7 +62,8 @@ const initializerSpanIncludingEmpty = (logicalText: string, existing: DslSpan | 
  */
 export const typedDeclarationInitializerCompletionContext = (
   logicalText: string,
-  pos: number
+  pos: number,
+  authoredGeometry?: true
 ): TypedDeclarationInitializerCompletionContext | null => {
   const { statement } = parseDslTypedDeclarationStatement(logicalText);
   const valueSpan = initializerSpanIncludingEmpty(logicalText, statement?.payloadSpans.initializer);
@@ -78,7 +79,7 @@ export const typedDeclarationInitializerCompletionContext = (
         end: parsed.expression.bodySpan.end + valueSpan.start
       };
       if (pos >= bodySpan.start && pos <= bodySpan.end) {
-        const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, bodySpan, arrayElementType);
+        const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, bodySpan, arrayElementType, authoredGeometry);
         if (positionContext) return { declaredType: arrayElementType, positionContext };
       }
     }
@@ -87,7 +88,7 @@ export const typedDeclarationInitializerCompletionContext = (
   if (!statement || declaredType === null) return null;
   const span = valueSpan;
   if (!span || pos < span.start || pos > span.end) return null;
-  const geometryProperty = typedGeometryPropertyCompletionContextAt(logicalText, pos, span, declaredType);
+  const geometryProperty = typedGeometryPropertyCompletionContextAt(logicalText, pos, span, declaredType, authoredGeometry);
   if (geometryProperty) {
     return {
       declaredType,
@@ -101,7 +102,7 @@ export const typedDeclarationInitializerCompletionContext = (
       }
     };
   }
-  const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, span, declaredType);
+  const positionContext = scalarExpressionCompletionContextAt(logicalText, pos, span, declaredType, authoredGeometry);
   if (!positionContext) return null;
   return { declaredType, positionContext };
 };

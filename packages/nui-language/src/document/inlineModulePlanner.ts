@@ -25,6 +25,7 @@ import {
 import { parseDslSnapshot } from "../dsl/dslParser";
 import {
   formatDslSourceReference,
+  parseDslAuthoredGeometryOperandReference,
   parseDslSourceReference,
   parseDslSourceReferenceAt,
   readDslReferencePathSegments
@@ -43,6 +44,7 @@ import type {
 } from "../dsl/moduleSemanticTypes";
 import type { ModuleGeometryInterfaceType } from "../dsl/moduleGeometryInterfaces";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { isNumericComputedGeometryProperty, sourceNumericGeometryPropertySelectors } from "../geometry/numericGeometryProperties";
 import type { ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "../scalars/typedExpressionAst";
 import { DSL_INDENT, formatDslName } from "../dsl/dslTokens";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
@@ -1404,13 +1406,21 @@ const geometrySubstitutionFor = (
   if (!bodyRange || bodyRange.from >= bodyRange.to) {
     return { kind: "unsafe", message: "Module body geometry reference の exact physical source span を解決できません。" };
   }
-  let propertySuffix = property === null ? "" : `.${property}`;
+  const authored = semanticAnalysisFor(compiled)?.stagedRootScalarReferenceRoles;
+  const canonicalProperty = property?.replace(/^(start|end)\.([xy])$/, "$1Point.$2");
+  const selectors = canonicalProperty && isNumericComputedGeometryProperty(canonicalProperty)
+    ? sourceNumericGeometryPropertySelectors(canonicalProperty) : property ? [property] : [];
+  let propertySuffix = property === null ? "" : authored
+    ? selectors.map(selector => typeof selector === "number" ? `[${selector}]` : `#${selector}`).join("")
+    : `.${property}`;
   if (siteKind === "direct") {
-    const parsed = parseDslSourceReference(source.slice(bodyRange.from, bodyRange.to));
+    const text = source.slice(bodyRange.from, bodyRange.to);
+    const endpoint = authored ? parseDslAuthoredGeometryOperandReference(text) : null;
+    const parsed = endpoint ? { kind: "valid" as const, reference: endpoint } : parseDslSourceReference(text);
     if (parsed.kind !== "valid") {
       return { kind: "unsafe", message: "Module body geometry reference の source form を検証できません。" };
     }
-    propertySuffix = parsed.reference.property ? `.${parsed.reference.property}` : "";
+    propertySuffix = parsed.reference.property ? `${authored ? "#" : "."}${parsed.reference.property}` : "";
   }
   if (propertySuffix && parameter.argumentReference.coordinate !== null) {
     return {
@@ -2072,7 +2082,8 @@ const sourceReferenceRangeForOccurrence = (
   source: string,
   occurrences: readonly DslSemanticOccurrence[],
   occurrence: DslSemanticOccurrence,
-  range: { from: number; to: number }
+  range: { from: number; to: number },
+  authored?: true
 ): { from: number; to: number } | null => {
   let firstFrom = occurrence.from;
   let cursor = occurrence.from;
@@ -2081,8 +2092,10 @@ const sourceReferenceRangeForOccurrence = (
     for (const candidate of occurrences) {
       if (
         candidate.kind === "reference" &&
-        candidate.to + 2 === cursor &&
-        source.slice(candidate.to, cursor) === "::" &&
+        ((candidate.to + 2 === cursor && source.slice(candidate.to, cursor) === "::") ||
+          (authored && cursor === occurrence.from && candidate.to + 1 === cursor && source[candidate.to] === "." &&
+            candidate.identity.kind === "module" && candidate.identity.target.kind === "moduleInstance" &&
+            occurrence.identity.kind === "module" && occurrence.identity.target.kind === "moduleSource")) &&
         candidate.from >= range.from &&
         candidate.to <= range.to &&
         (!prior || candidate.from > prior.from)
@@ -2094,7 +2107,7 @@ const sourceReferenceRangeForOccurrence = (
   }
   const referenceFrom = source.slice(firstFrom - 2, firstFrom) === "::" ? firstFrom - 2 : firstFrom;
   if (referenceFrom < range.from) return null;
-  const parsed = parseDslSourceReferenceAt(source, referenceFrom, range.to);
+  const parsed = parseDslSourceReferenceAt(source, referenceFrom, range.to, { rolePostfix: authored });
   if (parsed.kind !== "valid" || parsed.reference.fullRange.start < range.from || parsed.end > range.to) return null;
   return { from: parsed.reference.fullRange.start, to: parsed.end };
 };
@@ -2105,11 +2118,16 @@ const finalReferenceOccurrencesForRange = (
   index: DslSemanticOccurrenceIndex,
   range: { from: number; to: number }
 ): ReferenceOccurrence[] => {
+  const authoredRoles = semanticAnalysisFor(compiled)?.stagedRootScalarReferenceRoles;
+  const members = new Set(index.occurrences.flatMap(occurrence => occurrence.kind === "reference" &&
+    occurrence.identity.kind === "module" && occurrence.identity.target.kind === "moduleSource" ? [occurrence.from] : []));
   const references = index.occurrences.filter((occurrence) =>
     occurrence.kind === "reference" &&
     occurrence.from >= range.from &&
     occurrence.to <= range.to &&
-    source.slice(occurrence.to, occurrence.to + 2) !== "::"
+    source.slice(occurrence.to, occurrence.to + 2) !== "::" &&
+    !(authoredRoles && occurrence.identity.kind === "module" && occurrence.identity.target.kind === "moduleInstance" &&
+      source[occurrence.to] === "." && members.has(occurrence.to + 1))
   );
   const seen = new Set<string>();
   const result: ReferenceOccurrence[] = [];
@@ -2117,7 +2135,7 @@ const finalReferenceOccurrencesForRange = (
     const preferred = dslSemanticReferenceOccurrenceAt(compiled, index, occurrence.from);
     const authored = preferred?.kind === "reference" && preferred.from === occurrence.from && preferred.to === occurrence.to
       ? preferred : occurrence;
-    const sourceRange = sourceReferenceRangeForOccurrence(source, index.occurrences, authored, range);
+    const sourceRange = sourceReferenceRangeForOccurrence(source, index.occurrences, authored, range, authoredRoles);
     if (!sourceRange) continue;
     const key = `${sourceRange.from}:${sourceRange.to}`;
     if (seen.has(key)) continue;
@@ -2282,8 +2300,9 @@ const occurrenceIsQualifiedTargetMember = (
   statementOccurrences: readonly DslSemanticOccurrence[],
   targetStatementIds: ReadonlySet<StatementIdentity>
 ): StatementIdentity | null => {
-  if (occurrence.kind !== "reference" || occurrence.identity.kind !== "module") return null;
-  if (occurrence.identity.target.kind !== "moduleSource") return null;
+  if (occurrence.kind !== "reference") return null;
+  const identity = occurrence.identity;
+  if (identity.kind !== "recordValue" && (identity.kind !== "module" || identity.target.kind !== "moduleSource")) return null;
   for (const prior of statementOccurrences) {
     if (
       prior.kind !== "reference" ||
@@ -2291,7 +2310,7 @@ const occurrenceIsQualifiedTargetMember = (
       prior.identity.target.kind !== "moduleInstance" ||
       !targetStatementIds.has(prior.identity.target.statementId) ||
       prior.to > occurrence.from ||
-      source.slice(prior.to, occurrence.from) !== "::"
+      (source.slice(prior.to, occurrence.from) !== "::" && source.slice(prior.to, occurrence.from) !== ".")
     ) continue;
     return prior.identity.target.statementId;
   }
@@ -2625,11 +2644,16 @@ const moduleSourceIdentityForReference = (
   expectedArrayType: GeometryArrayType | null = null
 ): DslSemanticIdentity | null => {
   const namespace = compiled.sourceLexicalNamespace;
-  const parsed = parseDslSourceReference(sourceReference);
-  if (!namespace || parsed.kind !== "valid") return null;
+  if (!namespace) return null;
+  const authored = semanticAnalysisFor(compiled)?.stagedRootScalarReferenceRoles;
+  const candidate = authored ? parseDslAuthoredGeometryOperandReference(sourceReference) : null;
+  const member = candidate?.postfix?.length === 1 && candidate.postfix[0]?.kind === "member"
+    ? candidate.postfix[0] : null;
+  const parsed = member && candidate ? { kind: "valid" as const, reference: candidate } : parseDslSourceReference(sourceReference);
+  if (parsed.kind !== "valid") return null;
   const path = parsed.reference.path;
-  const lookup = resolveSourceLexicalPath(namespace, statementIndex, path);
-  if (lookup.kind === "resolved") {
+  const lookup = resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: authored });
+  if (!member && lookup.kind === "resolved") {
     if (expectedArrayType) {
       const value = namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId);
       if (!value || !isGeometryArrayTypeAssignable(value.type, expectedArrayType)) return null;
@@ -2639,11 +2663,10 @@ const moduleSourceIdentityForReference = (
       statementId: lookup.declaration.statementId
     });
   }
-  if (
-    lookup.kind !== "invalidTraversal" ||
-    lookup.declaration.kind !== "moduleInstance" ||
-    path.segments.length !== 2
-  ) return null;
+  if (member ? lookup.kind !== "resolved" : authored || lookup.kind !== "invalidTraversal" || path.segments.length !== 2) return null;
+  if (lookup.kind !== "resolved" && lookup.kind !== "invalidTraversal") return null;
+  if (lookup.declaration.kind !== "moduleInstance") return null;
+  const memberName = member?.name ?? path.segments[1];
   const analysis = semanticAnalysisFor(compiled);
   const instance = analysis?.instancesByStatementId.get(lookup.declaration.statementId);
   const arrayAnalysis = namespace.geometryArraySemanticAnalysis;
@@ -2651,7 +2674,7 @@ const moduleSourceIdentityForReference = (
     ? arrayAnalysis.values.find((candidate) =>
         candidate.ownerModuleDefinitionStatementIndex === instance.callee?.definitionStatementIndex &&
         candidate.exported &&
-        candidate.name === path.segments[1] &&
+        candidate.name === memberName &&
         (!expectedArrayType || isGeometryArrayTypeAssignable(candidate.type, expectedArrayType))
       )
     : undefined;
@@ -2664,7 +2687,7 @@ const moduleSourceIdentityForReference = (
   if (expectedArrayType) return null;
   const exported = instance?.callee
     ? analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId)?.exports.find((candidate) =>
-        candidate.name === path.segments[1]
+        candidate.name === memberName
       )
     : undefined;
   return exported
@@ -2789,7 +2812,10 @@ const lexicalGeometryOwnerForSource = (
   sourceReference: string
 ): StatementIdentity | null => {
   const namespace = compiled.sourceLexicalNamespace;
-  const parsed = parseDslSourceReference(sourceReference);
+  const authored = semanticAnalysisFor(compiled)?.stagedRootScalarReferenceRoles;
+  const endpoint = authored ? parseDslAuthoredGeometryOperandReference(sourceReference) : null;
+  if (endpoint?.postfix?.[0]?.kind === "member") return null;
+  const parsed = endpoint ? { kind: "valid" as const, reference: endpoint } : parseDslSourceReference(sourceReference);
   if (!namespace || parsed.kind !== "valid") return null;
   const resolved = resolveSourceLexicalPath(namespace, statementIndex, parsed.reference.path);
   return resolved.kind === "resolved" ? resolved.declaration.statementId : null;
@@ -3082,7 +3108,8 @@ const verifyCopiedBodyOwners = (
       const statement = compiled.statements[oldBodyIndex];
       if (!statement || occurrence.from < statement.documentRange.from || occurrence.to > statement.documentRange.to) return false;
       const occurrenceRange = occurrence.kind === "reference"
-        ? sourceReferenceRangeForOccurrence(source, beforeIndex.occurrences, occurrence, statement.documentRange) ?? { from: occurrence.from, to: occurrence.to }
+        ? sourceReferenceRangeForOccurrence(source, beforeIndex.occurrences, occurrence, statement.documentRange,
+          semanticAnalysisFor(compiled)?.stagedRootScalarReferenceRoles) ?? { from: occurrence.from, to: occurrence.to }
         : { from: occurrence.from, to: occurrence.to };
       if (!occurrenceRange) return false;
       return !geometrySubstitutions.some((substitution) =>
@@ -3147,7 +3174,8 @@ const verifyCopiedBodyOwners = (
           nextCompiled.spans.sourceMap.source,
           afterIndex.occurrences,
           occurrence,
-          nextCompiled.statements[nextBodyIndex]!.documentRange
+          nextCompiled.statements[nextBodyIndex]!.documentRange,
+          semanticAnalysisFor(nextCompiled)?.stagedRootScalarReferenceRoles
         );
         return range === null || !generatedGeometryRanges.has(`${range.from}:${range.to}`);
       },
@@ -3632,6 +3660,59 @@ const buildInlineSplices = (
   return splices;
 };
 
+const authoredInlineMemberSplices = (
+  source: string,
+  starts: readonly number[],
+  compiled: CompiledDslDocument,
+  entries: readonly InlineEntry[],
+  inlineSplices: readonly LineSplice[]
+): readonly LineSplice[] | null => {
+  const selected = new Map(entries.map(entry => [entry.target.statementId, entry] as const));
+  const references = createDslSemanticOccurrenceIndex(compiled).occurrences.filter(occurrence => occurrence.kind === "reference");
+  const memberOccurrencesAt = new Map<number, typeof references>();
+  for (const occurrence of references) {
+    const identity = occurrence.identity;
+    if (identity.kind !== "recordValue" && (identity.kind !== "module" || identity.target.kind !== "moduleSource")) continue;
+    const matches = memberOccurrencesAt.get(occurrence.from) ?? [];
+    matches.push(occurrence);
+    memberOccurrencesAt.set(occurrence.from, matches);
+  }
+  const replacementsByLine = new Map<number, AbsoluteReplacement[]>();
+  const seen = new Set<number>();
+  for (const occurrence of references) {
+    const target = occurrence.identity.kind === "module" ? occurrence.identity.target : null;
+    const entry = target?.kind === "moduleInstance" ? selected.get(target.statementId) : undefined;
+    if (!entry || source[occurrence.to] !== "." || seen.has(occurrence.to)) continue;
+    // Public local Records are indexed as recordValue rather than
+    // moduleSource. Prove the exact member occurrence and its export in
+    // the selected receiver's definition, not just the authored name.
+    const members = memberOccurrencesAt.get(occurrence.to + 1) ?? [];
+    const matchingExports = entry.definition.exports.filter(exported => members.some(member => {
+      const identity = member.identity;
+      if (source.slice(member.from, member.to) !== exported.name) return false;
+      return identity.kind === "recordValue"
+        ? exported.kind === "record" && identity.statementId === exported.exportedStatementId
+        : identity.kind === "module" && identity.target.kind === "moduleSource" &&
+          identity.target.statementId === exported.exportedStatementId;
+    }));
+    if (matchingExports.length !== 1) return null;
+    const line = starts.findIndex((start, index) =>
+      start <= occurrence.to && (index === starts.length - 1 || occurrence.to < starts[index + 1]!)) + 1;
+    if (line === 0 || inlineSplices.some(splice => splice.startLine <= line && line <= splice.endLine)) return null;
+    seen.add(occurrence.to);
+    const replacements = replacementsByLine.get(line) ?? [];
+    replacements.push({ from: occurrence.to, to: occurrence.to + 1, text: "::" });
+    replacementsByLine.set(line, replacements);
+  }
+  const result: LineSplice[] = [];
+  for (const [line, replacements] of replacementsByLine) {
+    const next = applyAbsoluteReplacements(source, starts[line - 1]!, lineEndOffset(source, starts, line), replacements);
+    if (next === null) return null;
+    result.push({ startLine: line, endLine: line, replacementLines: [next] });
+  }
+  return result;
+};
+
 /** Plan a safe, host-neutral Module inline mutation with scalar, singular geometry, and geometry-array parameter lowering. */
 const inlineSourceSnapshot = (snapshot: SourceSnapshot, compiled: CompiledDslDocument) => {
   const statementMap = compiled.statementMap;
@@ -3672,6 +3753,7 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     );
   }
   const { source, statementMap, analysis } = admission;
+  const authoredRoles = analysis.stagedRootScalarReferenceRoles;
   if (input.targets.length === 0) {
     return reject("invalid-target", "Inline Module には1件以上の document-qualified target が必要です。");
   }
@@ -3900,6 +3982,9 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     splices = [...rebuiltSplices];
   }
 
+  const memberSplices = authoredRoles ? authoredInlineMemberSplices(source, starts, compiled, inlined, splices) : [];
+  if (!memberSplices) return reject("unsafe-rewrite", "公開 instance member を生成 Group の lexical path に安全に置換できません。");
+  splices = [...splices, ...memberSplices].sort((left, right) => left.startLine - right.startLine);
   try {
     applyLineSplices(source, splices);
   } catch (error) {
@@ -3919,7 +4004,7 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
   const nextRevision = snapshot.sourceRevision + 1;
   const compileCandidate = (sourceText: string): CompiledDslDocument | null => {
     try {
-    const parsed = parseDslSnapshot({ normalizedSource: sourceText, sourceRevision: nextRevision });
+    const parsed = parseDslSnapshot({ normalizedSource: sourceText, sourceRevision: nextRevision }, authoredRoles);
     const reconciled = reconcileStatements({
       oldStatements: compiled.statements,
       oldLines: compiled.sourceLines,
@@ -3931,6 +4016,7 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     return dslDocument.compileDslDocument(sourceText, {
       preparsed: parsed,
       sourceRevision: nextRevision,
+      stagedRootScalarReferenceRoles: authoredRoles,
       assignedElementIds: reconciled.assignedIds,
       assignedStatementIds: reconciled.assignedIds
     });
@@ -3970,7 +4056,7 @@ export const planInlineModule = (input: InlineModulePlanInput): InlineModulePlan
     activeEntries = rewrittenEntries;
     const rebuiltSplices = buildInlineSplices(source, starts, compiled, activeEntries);
     if ("status" in rebuiltSplices) return rebuiltSplices;
-    splices = [...rebuiltSplices];
+    splices = [...rebuiltSplices, ...memberSplices].sort((left, right) => left.startLine - right.startLine);
     try {
       candidateSource = applyLineSplices(source, splices);
     } catch (error) {

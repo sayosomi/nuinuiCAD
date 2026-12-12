@@ -1,5 +1,5 @@
 import { createDslSemanticOccurrenceIndex, dslSemanticDeclarationRange, planDslRenameEditsResult } from "@nuinuicad/nui-language";
-import { analyzeRename, applyLineSplices, buildExactRenameSplices, buildTextPatch, type RenameAnalysisRejected } from "@nuinuicad/nui-language/document";
+import { analyzeRename, applyLineSplices, buildExactRenameSplices, buildTextPatch, UnappliedTextPatchError, type RenameAnalysisRejected } from "@nuinuicad/nui-language/document";
 import { shadowAssertEnabled } from "../document/shadowTextAssert";
 import { sourceEditSession } from "../editor/sourceEditSession";
 import { useCadDocumentStore } from "../state/cadDocumentStore";
@@ -52,27 +52,32 @@ export const renameElementWithPropagation = (elementId: ElementId, requestedName
   }
 
   const before = useCadDocumentStore.getState();
-  const analysis = analyzeRename({
+  const target = before.elements.find((element) => element.id === elementId);
+  const authoredNamed = before.doc.stagedRootScalarReferenceRoles === true && Boolean(target?.name);
+  // Authored property references live in canonical Source, not in the legacy
+  // model serializer's logical references. Use the same exact rename plan as F2.
+  const analysis = authoredNamed ? null : analyzeRename({
     sourceText: before.sourceText,
     compiled: before.doc,
     targetElementId: elementId,
     newName: requestedName
   });
-  if (analysis.verdict === "rejected") {
+  if (analysis?.verdict === "rejected") {
     useCadUiStore.getState().setCommandErrorMessage(analysisError(analysis));
     return false;
   }
-  const target = before.elements.find((element) => element.id === elementId)!;
-  if (analysis.newName === target.name) {
+  if (!target) {
+    useCadUiStore.getState().setCommandErrorMessage("リネーム対象の要素が見つかりません。");
+    return false;
+  }
+  if (analysis && analysis.newName === target.name) {
     useCadUiStore.getState().setCommandErrorMessage(null);
     return true;
   }
 
-  const elements = before.elements.map((element) =>
-    element.id === elementId ? { ...element, name: analysis.newName } : element
-  );
+  const newName = analysis?.newName ?? requestedName.trim();
   let result;
-  let expectedPatchedLines = analysis.expectedPatchedLines;
+  let expectedPatchedLines = analysis?.expectedPatchedLines ?? [];
   if (target.name) {
     const compiled = before.doc;
     const sourceRevision = compiled.spans.sourceMap.sourceRevision;
@@ -80,14 +85,19 @@ export const renameElementWithPropagation = (elementId: ElementId, requestedName
     const plan = range && planDslRenameEditsResult({
       source: { normalizedSource: before.sourceText, sourceRevision },
       semantic: { sourceRevision, compiled }
-    }, range.from, analysis.newName);
+    }, range.from, newName);
     if (!plan || plan.status !== "ok") {
       const rejection = plan?.rejection;
-      const message = rejection?.reason === "reference-resolution-change"
-        ? rejection.family === "element" && rejection.line
-          ? `${rejection.line}行目の参照先が変わるため、リネームできません。`
-          : "参照先が変わるため、リネームできません。"
-        : "リネームを安全に適用できません。";
+      let message = "リネームを安全に適用できません。";
+      if (rejection?.reason === "reference-resolution-change") {
+        const line = rejection.family === "element" ? rejection.line : undefined;
+        message = `${line ? `${line}行目の` : ""}参照先が変わるため、リネームできません。`;
+      } else if (authoredNamed && rejection?.reason === "invalid-name") {
+        message = rejection.message;
+      } else if (authoredNamed && rejection?.reason === "same-scope-collision") {
+        const line = rejection.conflictingLine;
+        message = `${line ? `${line}行目の` : ""}「${rejection.conflictingName}」と同じ名前は使えません。`;
+      }
       useCadUiStore.getState().setCommandErrorMessage(message);
       return false;
     }
@@ -96,12 +106,31 @@ export const renameElementWithPropagation = (elementId: ElementId, requestedName
       useCadUiStore.getState().setCommandErrorMessage("リネームを安全に適用できません。");
       return false;
     }
-    const modelSplices = buildTextPatch({ old: compiled, newDocument: { ...compiled.document, elements } });
-    const modelPatchMatches = applyLineSplices(before.sourceText, modelSplices) ===
-      applyLineSplices(before.sourceText, exact.splices);
-    if (!modelPatchMatches) expectedPatchedLines = exact.splices.map(splice => splice.startLine);
-    result = before.commitLineSplices(modelPatchMatches ? modelSplices : exact.splices);
+    if (exact.splices.length === 0) {
+      useCadUiStore.getState().setCommandErrorMessage(null);
+      return true;
+    }
+    const elements = before.elements.map(element => element.id === elementId ? { ...element, name: newName } : element);
+    let modelSplices;
+    try {
+      modelSplices = buildTextPatch({ old: compiled, newDocument: { ...compiled.document, elements } });
+    } catch (error) {
+      if (!authoredNamed || !(error instanceof UnappliedTextPatchError)) throw error;
+      // An exact authored plan does not require a model projection.
+    }
+    if (modelSplices && applyLineSplices(before.sourceText, modelSplices) ===
+      applyLineSplices(before.sourceText, exact.splices)) {
+      if (authoredNamed) {
+        expectedPatchedLines = modelSplices.flatMap(splice =>
+          Array.from({ length: splice.endLine - splice.startLine + 1 }, (_, index) => splice.startLine + index));
+      }
+      result = before.commitLineSplices(modelSplices);
+    } else {
+      expectedPatchedLines = exact.splices.map(splice => splice.startLine);
+      result = before.commitLineSplices(exact.splices);
+    }
   } else {
+    const elements = before.elements.map(element => element.id === elementId ? { ...element, name: newName } : element);
     result = before.commitDocumentChange({ elements });
   }
   if (result.status === "rejected") {

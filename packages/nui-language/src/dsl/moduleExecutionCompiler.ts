@@ -209,6 +209,7 @@ export const compileMaterializedExecution = ({
       context.majorVersion,
       {
         ...moduleGeometryRuntime?.resolversByRuntimeElementId.get(entry.runtimeElementId),
+        stagedRootScalarReferenceRoles: context.stagedRootScalarReferenceRoles,
         assignedIntermediateIds: !entry.origin?.sourceDocumentId || entry.origin.sourceDocumentId === context.moduleRuntimeContext?.rootDocumentId
           ? context.assignedIntermediateIds?.get(entry.sourceStatementIndex) : undefined
       },

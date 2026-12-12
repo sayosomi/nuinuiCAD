@@ -13,7 +13,7 @@ import {
 
 const compileSource = (lines: string[]) => {
   const source = lines.join("\n");
-  const compiled = compileFreshCanonicalText(source);
+  const compiled = compileFreshCanonicalText(source, true);
   if (compiled.status === "fatal") throw new Error(JSON.stringify(compiled.diagnostics));
   return {
     source,
@@ -103,8 +103,8 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
     const { source, compiled, snapshot } = compileSource([
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
-      "line B = segment(start: A.start, end: A.end)",
-      "const width: number = A.length"
+      "line B = segment(start: A#start, end: A#end)",
+      "const width: number = A#length"
     ]);
     const query = (token: string, offset = 1) => queryDslOutputPreviewRevealSourceTarget({
       source: snapshot,
@@ -112,11 +112,11 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
       position: positionOf(source, token, offset)
     });
 
-    expect(query("A.start")).toMatchObject({
+    expect(query("A#start")).toMatchObject({
       status: "resolved",
       target: { kind: "semantic", semantic: { kind: "geometry-reference" } }
     });
-    expect(query("A.length", 3)).toMatchObject({
+    expect(query("A#length", 3)).toMatchObject({
       status: "resolved",
       target: { kind: "semantic", semantic: { kind: "geometry-property" } }
     });
@@ -146,7 +146,7 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
       "nui 1",
       "group G {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
-      "  line B = segment(start: A.start, end: A.end)",
+      "  line B = segment(start: A#start, end: A#end)",
       "  group N {",
       "    point P = coordinate(x: 1, y: 1)",
       "  }",
@@ -181,7 +181,7 @@ describe("queryDslOutputPreviewRevealSourceTarget", () => {
     expect(available("point P")).toBe(true);
     expect(available("group U")).toBe(false);
     expect(available("point X")).toBe(false);
-    expect(available("A.start")).toBe(true);
+    expect(available("A#start")).toBe(true);
     expect(available("X")).toBe(false);
 
     const placeTarget = targetAt(source, compiled, snapshot, "place G", 2);

@@ -39,38 +39,38 @@ const sourceFor = (branchFlag: boolean) => [
   "const paths: path[] = [A, B]",
   "const index: number = 1",
   "const count: number = paths.length",
-  "const first: number = paths[0].length",
-  "const second: number = paths[1].length",
-  "const dynamic: number = paths[index].length",
+  "const first: number = paths[0]#length",
+  "const second: number = paths[1]#length",
+  "const dynamic: number = paths[index]#length",
   "const selected: path = paths[0]",
-  "const selectedLength: number = selected.length",
+  "const selectedLength: number = selected#length",
   "line Curve = polyline(points: [(0, 0), (30, 0), (30, 40)], closed: false)",
   "const curvePaths: path[] = [Curve]",
-  "const indexedCurveLength: number = curvePaths[0].length",
+  "const indexedCurveLength: number = curvePaths[0]#length",
   `const takeBoth: boolean = ${branchFlag}`,
   "const selectedMany: path[] = if (takeBoth) { [A, B] } else { [A] }",
   "const manyCount: number = selectedMany.length",
-  "const manySecond: number = if (takeBoth) { selectedMany[1].length } else { 7 }",
+  "const manySecond: number = if (takeBoth) { selectedMany[1]#length } else { 7 }",
   "const takeOne: boolean = false",
   "const selectedOne: path[] = if (takeOne) { [A, B] } else { [A] }",
   "const oneCount: number = selectedOne.length",
-  "const oneFirst: number = selectedOne[0].length",
+  "const oneFirst: number = selectedOne[0]#length",
   "module Measure(paths: path[], index: number) {",
   "  export const count: number = paths.length",
-  "  export const selected: number = paths[index].length",
+  "  export const selected: number = paths[index]#length",
   "}",
   "instance First = Measure(paths: [A, B], index: 0)",
   "instance Second = Measure(paths: [A, B], index: 1)",
   "instance Curved = Measure(paths: [Curve], index: 0)",
-  "const moduleFirst: number = First::selected",
-  "const moduleSecond: number = Second::selected",
-  "const moduleCount: number = Second::count",
-  "const moduleCurve: number = Curved::selected"
+  "const moduleFirst: number = First.selected",
+  "const moduleSecond: number = Second.selected",
+  "const moduleCount: number = Second.count",
+  "const moduleCurve: number = Curved.selected"
 ].join("\n");
 
 const compileSource = (source: string) => compileCanonicalText(
   regenerateCanonicalFromModel(emptyDocument(), 1),
-  source
+  source, { stagedRootScalarReferenceRoles: true }
 );
 
 describe("Issue #1817 indexed geometry collection properties through production Rust", () => {
@@ -83,7 +83,7 @@ describe("Issue #1817 indexed geometry collection properties through production 
   afterAll(() => client?.dispose());
 
   it.each([true, false])("selects path properties from root and per-instance Module collections (branch %s)", async (branchFlag) => {
-    const fixture: EvaluationFixture = fixtureFromSource(sourceFor(branchFlag));
+    const fixture: EvaluationFixture = fixtureFromSource(sourceFor(branchFlag), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
@@ -152,8 +152,8 @@ describe("Issue #1817 indexed geometry collection properties through production 
       "line B = segment(start: (50, 0), end: (50, 30))",
       "const paths: path[] = [A, B]",
       `const index: number = ${index}`,
-      "const selectedLength: number = paths[index].length"
-    ].join("\n"));
+      "const selectedLength: number = paths[index]#length"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
@@ -180,28 +180,28 @@ describe("Issue #1817 indexed geometry collection properties through production 
       "line B = segment(start: (50, 0), end: (50, 30))",
       "const lines: line[] = [A, B]",
       "const covariantPaths: path[] = lines",
-      "const covarianceSecond: number = covariantPaths[1].length",
+      "const covarianceSecond: number = covariantPaths[1]#length",
       "module Measure(input: line[], pick: number, maybeLines: line[]?, maybePaths: path[]?, rows: Pair[]) {",
       "  const localPaths: path[] = input",
-      "  export const localSelected: number = localPaths[pick].length",
+      "  export const localSelected: number = localPaths[pick]#length",
       "  export const paths: path[] = localPaths",
-      "  export const lineMatch: number = match maybeLines { none => 7 some selected => selected[pick].length }",
-      "  export const pathMatch: number = match maybePaths { none => 8 some selected => selected[pick].length }",
+      "  export const lineMatch: number = match maybeLines { none => 7 some selected => selected[pick]#length }",
+      "  export const pathMatch: number = match maybePaths { none => 8 some selected => selected[pick]#length }",
       "  export const recordTag: number = rows[1].tag",
       "  export const recordField: number = rows[1].xs[1]",
       "}",
       "instance Use = Measure(input: lines, pick: 1, maybeLines: lines, maybePaths: lines, rows: rows)",
       "instance Empty = Measure(input: lines, pick: 3, maybeLines: none, maybePaths: none, rows: rows)",
-      "const moduleLocal: number = Use::localSelected",
-      "const qualifiedExport: number = Use::paths[0].length",
-      "const matchedLine: number = Use::lineMatch",
-      "const matchedPath: number = Use::pathMatch",
-      "const matchedNoneLine: number = Empty::lineMatch",
-      "const matchedNonePath: number = Empty::pathMatch",
-      "const recordTag: number = Use::recordTag",
-      "const recordField: number = Use::recordField",
+      "const moduleLocal: number = Use.localSelected",
+      "const qualifiedExport: number = Use.paths[0]#length",
+      "const matchedLine: number = Use.lineMatch",
+      "const matchedPath: number = Use.pathMatch",
+      "const matchedNoneLine: number = Empty.lineMatch",
+      "const matchedNonePath: number = Empty.pathMatch",
+      "const recordTag: number = Use.recordTag",
+      "const recordField: number = Use.recordField",
       "const wholeLength: number = covariantPaths.length"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
@@ -245,7 +245,7 @@ describe("Issue #1817 indexed geometry collection properties through production 
     const compilerCases = [
       ["covarianceSecond", "covariantPaths", "path"],
       ["localSelected", "localPaths", "path"],
-      ["qualifiedExport", "Use::paths", "path"],
+      ["qualifiedExport", "Use.paths", "path"],
       ["lineMatch", "selected", "line"],
       ["pathMatch", "selected", "path"]
     ] as const;
@@ -274,7 +274,7 @@ describe("Issue #1817 indexed geometry collection properties through production 
     const invalidPointLength = compileSource([
       "nui 1",
       "const points: point[] = [(0, 0), (3, 4)]",
-      "const invalid: number = points[0].length"
+      "const invalid: number = points[0]#length"
     ].join("\n"));
     expect(invalidPointLength.status).toBe("fatal");
     expect(invalidPointLength.diagnostics.filter((diagnostic) => diagnostic.severity === "error").map((diagnostic) => diagnostic.code))
@@ -283,7 +283,7 @@ describe("Issue #1817 indexed geometry collection properties through production 
     const invalidMatchAngle = compileSource([
       "nui 1",
       "module Measure(values: path[]?) {",
-      "  export const angle: number = match values { none => 0 some selected => selected[0].startAngleDeg }",
+      "  export const angle: number = match values { none => 0 some selected => selected[0]#startAngleDeg }",
       "}",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "instance Use = Measure(values: [A])"
@@ -331,14 +331,19 @@ describe("Issue #2304 indexed point collection properties through production Rus
     expect(new Set(collectionIds).size).toBe(1);
   };
 
-  const verify = async (lines: string[], x: number, y: number, scalar?: Readonly<Record<string, number>>, expectPointArguments = false) => {
-    const fixture = fixtureFromSource(lines.join("\n"));
+  const verify = async (lines: string[], x: number, y: number, scalar?: Readonly<Record<string, number>>, expectPointArguments = false,
+    authoredRoles = true, declarativeOrder?: readonly string[]) => {
+    const fixture = fixtureFromSource(lines.join("\n"), authoredRoles ? true : undefined);
     expect(fixture.compiled?.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     const target = fixture.elements.find((element) => element.name === "Target");
     expect(target).toBeDefined();
     const options = optionsFor(fixture);
     const input = buildRustEvaluationInput(fixture.elements, options);
     if (expectPointArguments) checkPointArguments(input, options, target!.id);
+    if (declarativeOrder) {
+      expect(input.scalarProgram).toBeDefined();
+      expect(input.bindingVersions).toBeUndefined();
+    }
     const payloads = [
       ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
       ["Rust", await client.evaluateInput(input)]
@@ -347,6 +352,10 @@ describe("Issue #2304 indexed point collection properties through production Rus
       const result = evaluationPayloadToResult(payload);
       expect.soft(result.errors, engine).toEqual([]);
       expect.soft(result.computedGeometry.get(target!.id), engine).toMatchObject({ kind: "point", x, y });
+      if (declarativeOrder) {
+        expect([...result.computedGeometry.values()].map(geometry => geometry.name), engine).toEqual(declarativeOrder);
+        expect([...(result.preMutationGeometry?.values() ?? [])].map(geometry => geometry.name), engine).toEqual(declarativeOrder);
+      }
       for (const [name, value] of Object.entries(scalar ?? {})) {
         expect.soft(scalarValueFor(fixture, payload, name), `${engine} ${name}`).toMatchObject({
           status: "ok", value: { kind: "number", value }
@@ -366,22 +375,22 @@ describe("Issue #2304 indexed point collection properties through production Rus
     ["literal one", "1", 0, 33, 44]
   ])("evaluates the selected point coordinates in a drawable (%s)", async (_label, index, i, x, y) => {
     await verify([...points, `const i: number = ${i}`,
-      `point Target = coordinate(x: Points[${index}].x + 3, y: Points[${index}].y + 4)`
+      `point Target = coordinate(x: Points[${index}]#x + 3, y: Points[${index}]#y + 4)`
     ], x, y);
   });
 
   it("evaluates both typed scalar properties and the dependent drawable", async () => {
     await verify([...points, "const i: number = 1",
-      "const xx: number = Points[i].x",
-      "const yy: number = Points[i].y",
+      "const xx: number = Points[i]#x",
+      "const yy: number = Points[i]#y",
       "point Target = coordinate(x: xx + 3, y: yy + 4)"
     ], 33, 44, { xx: 30, yy: 40 });
   });
 
   it("carries the same canonical collection and typed index through both drawable axes", async () => {
     const fixture = fixtureFromSource([...points, "const i: number = 1",
-      "point Target = coordinate(x: Points[i].x, y: Points[i].y)"
-    ].join("\n"));
+      "point Target = coordinate(x: Points[i]#x, y: Points[i]#y)"
+    ].join("\n"), true);
     const target = fixture.elements.find((element) => element.name === "Target")!;
     const options = optionsFor(fixture);
     const input = buildRustEvaluationInput(fixture.elements, options);
@@ -426,16 +435,16 @@ describe("Issue #2304 indexed point collection properties through production Rus
       "module Read(input: point[], i: number, maybe: point[]?) {",
       "  const local: point[] = input",
       "  export const values: point[] = local",
-      "  export const x: number = local[i].x",
-      "  export const y: number = match maybe { none => 7 some selected => selected[i].y }",
+      "  export const x: number = local[i]#x",
+      "  export const y: number = match maybe { none => 7 some selected => selected[i]#y }",
       "}",
       "instance One = Read(input: Points, i: 0, maybe: Points)",
       "instance Two = Read(input: [Second, First], i: 0, maybe: none)",
-      "const xx: number = One::x",
-      "const yy: number = One::y",
-      "const swapped: number = Two::x",
-      "const absent: number = Two::y",
-      "const qualified: number = One::values[1].y",
+      "const xx: number = One.x",
+      "const yy: number = One.y",
+      "const swapped: number = Two.x",
+      "const absent: number = Two.y",
+      "const qualified: number = One.values[1]#y",
       "point Target = coordinate(x: xx + 3 + swapped - 30, y: yy + 4 + qualified - 40 + absent - 7)"
     ], 13, 24, { xx: 10, yy: 20, swapped: 30, absent: 7, qualified: 40 });
   });
@@ -446,7 +455,7 @@ describe("Issue #2304 indexed point collection properties through production Rus
       "  export const values: point[] = input",
       "}",
       "instance One = Read(input: Points)",
-      "point Target = coordinate(x: One::values[1].x + 3, y: One::values[1].y + 4)"
+      "point Target = coordinate(x: One.values[1]#x + 3, y: One.values[1]#y + 4)"
     ], 33, 44, undefined, true);
   });
 
@@ -454,8 +463,8 @@ describe("Issue #2304 indexed point collection properties through production Rus
     await verify(["nui 1",
       "const Inline: point[] = [(10, 20), (30, 40)]",
       "const i: number = 1",
-      "const xx: number = Inline[i].x",
-      "const yy: number = Inline[i].y",
+      "const xx: number = Inline[i]#x",
+      "const yy: number = Inline[i]#y",
       "point Target = coordinate(x: xx + 3, y: yy + 4)"
     ], 33, 44, { xx: 30, yy: 40 });
   });
@@ -463,10 +472,10 @@ describe("Issue #2304 indexed point collection properties through production Rus
   it("evaluates the indexed point exported by an imported Module", async () => {
     const source = [...points.slice(0, 1), 'import "./library.nui" as lib', ...points.slice(1),
       "instance One = lib::Read(input: Points)",
-      "const xx: number = One::values[1].x",
-      "const yy: number = One::values[1].y",
+      "const xx: number = One.values[1]#x",
+      "const yy: number = One.values[1]#y",
       "point Target = coordinate(x: xx + 3, y: yy + 4)",
-      "point Direct = coordinate(x: One::values[1].x + 3, y: One::values[1].y + 4)"
+      "point Direct = coordinate(x: One.values[1]#x + 3, y: One.values[1]#y + 4)"
     ].join("\n");
     const library = [
       "nui 1",
@@ -485,19 +494,22 @@ describe("Issue #2304 indexed point collection properties through production Rus
           } };
         }
       },
-      declarationContributors: [moduleDeclarationContributor]
+      declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true
     });
     expect(graph.valid).toBe(true);
     const artifact = graph.nodes.get(rootId)!.artifact;
     const compiled = compileDslDocument(source, {
       preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1,
-      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      stagedRootScalarReferenceRoles: true,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
     });
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const elements = compiled.document!.elements;
     const target = elements.find((element) => element.name === "Target")!;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
     const payload = buildRustEvaluationInput(elements, options);
+    expect(payload.bindingVersions).toBeDefined();
+    expect(payload.scalarProgram).toBeUndefined();
     const direct = elements.find((element) => element.name === "Direct")!;
     checkPointArguments(payload, options, direct.id);
     for (const [engine, result] of [
@@ -512,16 +524,16 @@ describe("Issue #2304 indexed point collection properties through production Rus
     }
   });
 
-  it("evaluates typed indexed expressions, literal typed properties, and a lazy branch", async () => {
+  it("keeps indexed expression and lazy branch payload order", async () => {
     await verify([...points, "const i: number = 0", "const bad: number = -1",
       "const reordered: point[] = [Second, First, Second]",
-      "const xx: number = reordered[i + 1].x",
-      "const yy: number = reordered[2].y",
+      "const xx: number = reordered[i + 1]#x",
+      "const yy: number = reordered[2]#y",
       "const choose: boolean = true",
-      "const lazy: number = if (choose) { Points[0].x } else { Points[bad].x }",
+      "const lazy: number = if (choose) { Points[0]#x } else { Points[bad]#x }",
       "const count: number = reordered.length",
       "point Target = coordinate(x: xx + 3, y: yy + 4)"
-    ], 13, 44, { xx: 10, yy: 40, lazy: 10, count: 3 });
+    ], 13, 44, { xx: 10, yy: 40, lazy: 10, count: 3 }, false, true, ["Second", "First", "Target"]);
   });
 
   it.each([
@@ -531,9 +543,9 @@ describe("Issue #2304 indexed point collection properties through production Rus
     [`1${"0".repeat(308)} * 2`, "evaluation-non-finite-result"]
   ])("refuses an invalid evaluated point index (%s) without drawing Target", async (index, issueCode) => {
     const fixture = fixtureFromSource([...points, `const i: number = ${index}`,
-      "const xx: number = Points[i].x",
+      "const xx: number = Points[i]#x",
       "point Target = coordinate(x: xx, y: 0)"
-    ].join("\n"));
+    ].join("\n"), true);
     const target = fixture.elements.find((element) => element.name === "Target")!;
     const options = optionsFor(fixture);
     const input = buildRustEvaluationInput(fixture.elements, options);
@@ -550,9 +562,13 @@ describe("Issue #2304 indexed point collection properties through production Rus
 
   it("rejects a point property on an unresolved optional or nonexistent qualified member", () => {
     for (const lines of [
-      [...points, "const maybe: point[]? = Points", "const xx: number = maybe[0].x"],
+      [...points, "const maybe: point[]? = Points", "const xx: number = maybe[0]#x"],
       [...points, "module Read() { export const x: number = 1 }", "instance One = Read()",
-        "const xx: number = One::missing[0].x"]
+        "const xx: number = One.missing[0]#x"],
+      ...["One::values[1]#x", "One#values[1]#x", "One.values[false]#x"].map(spelling => [
+        ...points, "module Read(input: point[]) {", "  export const values: point[] = input", "}",
+        "instance One = Read(input: Points)", `const xx: number = ${spelling}`
+      ])
     ]) {
       const result = compileSource(lines.join("\n"));
       expect(result.status).toBe("fatal");
@@ -561,7 +577,7 @@ describe("Issue #2304 indexed point collection properties through production Rus
   });
 
   it.each(["length", "secret"])("rejects unsupported indexed point property %s", (property) => {
-    const result = compileSource([...points, `const xx: number = Points[1].${property}`].join("\n"));
+    const result = compileSource([...points, `const xx: number = Points[1]#${property}`].join("\n"));
     expect(result.status).toBe("fatal");
     expect(result.diagnostics.some((diagnostic) => diagnostic.severity === "error")).toBe(true);
   });
@@ -572,7 +588,7 @@ describe("Issue #2304 indexed point collection properties through production Rus
 
   it("keeps aliased selected point properties working", async () => {
     await verify([...points, "const i: number = 1", "const Alias: point = Points[i]",
-      "point Target = coordinate(x: Alias.x + 3, y: Alias.y + 4)"
+      "point Target = coordinate(x: Alias#x + 3, y: Alias#y + 4)"
     ], 33, 44);
   });
 
@@ -582,7 +598,7 @@ describe("Issue #2304 indexed point collection properties through production Rus
       "  point Mark = coordinate(x: 10 + k * 20, y: 20 + k * 20)",
       "}",
       "const i: number = 1",
-      "point Target = coordinate(x: Mark[i].x + 3, y: Mark[i].y + 4)"
+      "point Target = coordinate(x: Mark[i]#x + 3, y: Mark[i]#y + 4)"
     ], 33, 44);
   });
 });

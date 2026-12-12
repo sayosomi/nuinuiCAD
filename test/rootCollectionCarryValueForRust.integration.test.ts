@@ -150,10 +150,10 @@ const cases: {
       "const right: number[] = [10, 20]",
       "instance A = Mapper(items: left)",
       "instance B = Mapper(items: right)",
-      "const aFirst: number = A::first",
-      "const aCount: number = A::count",
-      "const bFirst: number = B::first",
-      "const bCount: number = B::count"
+      "const aFirst: number = A.first",
+      "const aCount: number = A.count",
+      "const bFirst: number = B.first",
+      "const bCount: number = B.count"
     ].join("\n"),
     expectedValues: { aFirst: 4, aCount: 1, bFirst: 13, bCount: 2 }
   },
@@ -184,7 +184,7 @@ describe("SAY-485 generic collection carry value-for through persistent Rust std
   afterAll(() => rustStdio?.dispose());
 
   it.each(cases)("$name", async (testCase) => {
-    const fixture = fixtureFromSource(testCase.source);
+    const fixture = fixtureFromSource(testCase.source, true);
     const compiled = fixture.compiled?.doc;
     if (!compiled) throw new Error(`${testCase.name}: expected a compiled fixture`);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), testCase.name).toEqual([]);
@@ -211,7 +211,7 @@ describe("SAY-485 generic collection carry value-for through persistent Rust std
   }, 60_000);
 
   it("lowers the minimal map with the canonical immutable carry collection identity", () => {
-    const fixture = fixtureFromSource(cases[0]!.source);
+    const fixture = fixtureFromSource(cases[0]!.source, true);
     const map = fixture.compiled?.doc.scalarProgram?.collectionValues?.find((value) => value.kind === "map");
     expect(map).toMatchObject({
       kind: "map",
@@ -221,7 +221,7 @@ describe("SAY-485 generic collection carry value-for through persistent Rust std
   });
 
   it("keeps the record map nominal identity equal to the carried Pair identity", () => {
-    const fixture = fixtureFromSource(cases[8]!.source);
+    const fixture = fixtureFromSource(cases[8]!.source, true);
     const found: unknown[] = [];
     const visited = new WeakSet<object>();
     const visit = (value: unknown): void => {

@@ -11,9 +11,11 @@ import {
   type DslSourceReference
 } from "@nuinuicad/nui-language";
 import type { ModuleGeometryInterfaceType } from "@nuinuicad/nui-language";
-import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { isAuthoredDirectPointKey, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   isNumericComputedGeometryProperty,
+  sourceNumericGeometryPropertyFromSelectors,
+  sourceNumericGeometryPropertySelectors,
   type NumericComputedGeometryProperty
 } from "../geometry/numericExpressions";
 
@@ -227,6 +229,24 @@ export const referencePickSourceForReference = (
   reference: CanonicalGeometrySourceReference
 ): string => `${reference.base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}${reference.pointKey === undefined ? "" : `.${reference.pointKey}`}`;
 
+/** Spell an already-proven selection for both clipboard and explicit Source insertion.
+ * Source delimiters do not change the canonical runtime property or selection identity. */
+export const referencePickAuthoredText = (
+  reference: CanonicalGeometrySourceReference,
+  property?: NumericComputedGeometryProperty,
+  _stagedAuthoredGeometry?: true
+): string => {
+  void _stagedAuthoredGeometry;
+  const base = reference.authoredMember ? `${reference.authoredMember.receiver}.${reference.authoredMember.name}` : reference.base;
+  const body = `${base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}`;
+  if (reference.pointKey !== undefined) {
+    if (!isAuthoredDirectPointKey(reference.pointKey)) throw new Error("Unspellable Source point selector");
+    return `${body}#${reference.pointKey}`;
+  }
+  return property === undefined ? body : body + sourceNumericGeometryPropertySelectors(property)
+    .map(selector => typeof selector === "number" ? `[${selector}]` : `#${selector}`).join("");
+};
+
 export const referencePickReferenceKey = (
   reference: CanonicalGeometrySourceReference
 ): string => JSON.stringify([
@@ -235,15 +255,27 @@ export const referencePickReferenceKey = (
   ...(reference.occurrenceIndex === undefined ? [] : [String(reference.occurrenceIndex)])
 ]);
 
+/** Source equality distinguishes lexical :: traversal from a public/generated dot
+ * member. The separate wire key above remains the published-candidate ID. */
+export const referencePickAuthoredReferenceKey = (reference: CanonicalGeometrySourceReference): string =>
+  JSON.stringify([referencePickReferenceKey(reference), reference.authoredMember
+    ? [reference.authoredMember.receiver, reference.authoredMember.name] : null]);
+
 export const isCanonicalReferencePickReference = (
   reference: CanonicalGeometrySourceReference
 ): boolean => {
   if (typeof reference.base !== "string" || reference.base.length === 0) return false;
-  if (reference.pointKey !== undefined && (typeof reference.pointKey !== "string" || reference.pointKey.length === 0)) {
+  if (reference.pointKey !== undefined && (typeof reference.pointKey !== "string" || !isAuthoredDirectPointKey(reference.pointKey))) {
     return false;
   }
   const parsed = parseDslSourceReference(referencePickSourceForReference(reference));
   if (parsed.kind !== "valid") return false;
+  if (reference.authoredMember !== undefined) {
+    const member = reference.authoredMember;
+    const { segments, absolute } = parsed.reference.path;
+    if (!member || segments.length < 2 || member.name !== segments.at(-1) ||
+      member.receiver !== formatDslReferencePath({ absolute, segments: segments.slice(0, -1) })) return false;
+  }
   return (
     formatDslReferencePath(parsed.reference.path) === reference.base &&
     (parsed.reference.occurrenceIndex ?? undefined) === (reference.occurrenceIndex === undefined ? undefined : String(reference.occurrenceIndex)) &&
@@ -259,9 +291,40 @@ const referenceFromParsedSource = (
   ...(reference.property === null ? {} : { pointKey: reference.property })
 });
 
-const parseOneReference = (source: string): CanonicalGeometrySourceReference | null => {
-  const parsed = parseDslSourceReference(source);
-  return parsed.kind === "valid" ? referenceFromParsedSource(parsed.reference) : null;
+const splitAuthoredReference = (reference: DslSourceReference) => {
+  const postfix = reference.postfix ?? [];
+  const member = postfix[0]?.kind === "member" ? postfix[0] : undefined;
+  if (member?.optional) return null;
+  const index = postfix[member ? 1 : 0];
+  const occurrence = index?.kind === "index" ? index : undefined;
+  const selectors = postfix.slice((member ? 1 : 0) + (occurrence ? 1 : 0));
+  const receiver = formatDslReferencePath(reference.path);
+  const body: CanonicalGeometrySourceReference = {
+    base: member ? `${receiver}::${member.name}` : receiver,
+    ...(member ? { authoredMember: { receiver, name: member.name } } : {}),
+    ...(occurrence ? { occurrenceIndex: occurrence.expression } : {})
+  };
+  return isCanonicalReferencePickReference(body) ? { body, selectors } : null;
+};
+
+const referenceForAuthoredSeed = (reference: DslSourceReference): CanonicalGeometrySourceReference | null => {
+  const split = splitAuthoredReference(reference);
+  if (!split) return null;
+  if (split.selectors.length === 0) return split.body;
+  const endpoint = split.selectors[0];
+  return split.selectors.length === 1 && endpoint?.kind === "geometry" && !endpoint.optional &&
+    (endpoint.name === "start" || endpoint.name === "end" || endpoint.name === "center")
+    ? { ...split.body, pointKey: endpoint.name } : null;
+};
+
+const parseOneReference = (source: string, authoredRoles?: true): CanonicalGeometrySourceReference | null => {
+  if (!authoredRoles) {
+    const parsed = parseDslSourceReference(source);
+    return parsed.kind === "valid" ? referenceFromParsedSource(parsed.reference) : null;
+  }
+  const text = source.trim();
+  const parsed = parseDslSourceReferenceAt(text, 0, text.length, { rolePostfix: true });
+  return parsed.kind === "valid" && parsed.end === text.length ? referenceForAuthoredSeed(parsed.reference) : null;
 };
 
 type ReferenceListEntry = {
@@ -271,7 +334,7 @@ type ReferenceListEntry = {
   comma: number | null;
 };
 
-const parseReferenceListEntries = (code: string, allowPartial: boolean): ReferenceListEntry[] | null => {
+const parseReferenceListEntries = (code: string, allowPartial: boolean, authoredRoles?: true): ReferenceListEntry[] | null => {
   const start = code.length - code.trimStart().length;
   const end = code.trimEnd().length;
   if (code[start] !== "[") return null;
@@ -287,13 +350,15 @@ const parseReferenceListEntries = (code: string, allowPartial: boolean): Referen
     skipWhitespace();
     if (cursor === limit) return entries;
     const from = cursor;
-    const parsed = parseDslSourceReferenceAt(code, cursor, limit);
+    const parsed = parseDslSourceReferenceAt(code, cursor, limit, { rolePostfix: authoredRoles });
     if (parsed.kind !== "valid") return null;
     cursor = parsed.end;
     skipWhitespace();
     if (cursor === limit && !closed || cursor < limit && code[cursor] !== ",") return null;
+    const reference = authoredRoles ? referenceForAuthoredSeed(parsed.reference) : referenceFromParsedSource(parsed.reference);
+    if (!reference) return null;
     entries.push({
-      reference: referenceFromParsedSource(parsed.reference),
+      reference,
       from,
       to: parsed.end,
       comma: cursor < limit ? cursor : null
@@ -304,19 +369,20 @@ const parseReferenceListEntries = (code: string, allowPartial: boolean): Referen
 
 /** Physical token offsets for the closed, ordinary multiline array. The shared
  * lexer masks comments without shifting the offsets used to preserve them. */
-export const multilineReferencePickList = (proof: VscodeReferencePickTargetProof) => {
+export const multilineReferencePickList = (proof: VscodeReferencePickTargetProof, authoredRoles?: true) => {
   const text = proof.oldText;
   if (proof.syntax === "transformationTarget" || proof.multiplicity !== "multiple" ||
       !text.startsWith("[") || !text.endsWith("]") || !text.includes("\n")) return null;
   const lexical = scanDslSource(text);
   if (lexical.unterminatedBlockComment) return null;
   const code = lexical.lines.map(line => line.code).join("\n");
-  const entries = parseReferenceListEntries(code, false);
+  const entries = parseReferenceListEntries(code, false, authoredRoles);
   return entries ? { text, code, entries, hasComments: lexical.lines.some(line => line.comments.length > 0) } : null;
 };
 
 export const referencePickSeedReferences = (
-  proof: VscodeReferencePickTargetProof | null
+  proof: VscodeReferencePickTargetProof | null,
+  authoredRoles?: true
 ): readonly CanonicalGeometrySourceReference[] | null => {
   if (!proof) return null;
   const text = proof.oldText.trim();
@@ -324,14 +390,14 @@ export const referencePickSeedReferences = (
   if (text.startsWith("[") && (proof.multiplicity === "multiple" || proof.syntax === "transformationTarget")) {
     const references = proof.multiplicity === "multiple" && proof.syntax !== "transformationTarget" &&
       proof.oldText.includes("\n") && text.endsWith("]")
-      ? multilineReferencePickList(proof)?.entries.map(entry => entry.reference) ?? null
-      : parseReferenceListEntries(proof.oldText, true)?.map(entry => entry.reference) ?? null;
+      ? multilineReferencePickList(proof, authoredRoles)?.entries.map(entry => entry.reference) ?? null
+      : parseReferenceListEntries(proof.oldText, true, authoredRoles)?.map(entry => entry.reference) ?? null;
     // Single-target authoring can also arrive from an incomplete list. Keep
     // its sole valid prefix, but never truncate an ambiguous multi-item seed.
     if (references && proof.multiplicity === "single" && references.length > 1) return null;
     return references;
   }
-  const parsed = parseOneReference(proof.oldText);
+  const parsed = parseOneReference(proof.oldText, authoredRoles);
   if (parsed) return [parsed];
   if (proof.syntax === "transformationTarget" || text.startsWith("@") || text.startsWith("\"") || text.startsWith("'")) {
     return null;
@@ -345,9 +411,21 @@ export const referencePickSeedReferences = (
  * intentionally return no Canvas selection seed.
  */
 export const referencePickNumericPropertyDraftFor = (
-  proof: VscodeReferencePickTargetProof
+  proof: VscodeReferencePickTargetProof,
+  authoredRoles?: true
 ): VscodeReferencePickNumericPropertyDraft | null => {
   if (proof.role !== "numericPropertyBase" || !proof.numericProperty) return null;
+  if (authoredRoles) {
+    const text = proof.oldText.trim();
+    const parsed = parseDslSourceReferenceAt(text, 0, text.length, { rolePostfix: true });
+    const split = parsed.kind === "valid" && parsed.end === text.length ? splitAuthoredReference(parsed.reference) : null;
+    if (!split || split.selectors.length === 0) return null;
+    const parts = split.selectors.flatMap<string | number>(part => part.kind === "geometry" && !part.optional
+      ? [part.name] : part.kind === "index" && /^[1-9]\d*$/.test(part.expression) ? [Number(part.expression)] : []);
+    if (parts.length !== split.selectors.length) return null;
+    const property = sourceNumericGeometryPropertyFromSelectors(parts);
+    return property ? { reference: split.body, property } : null;
+  }
   const parsed = parseDslSourceReference(proof.oldText);
   if (
     parsed.kind !== "valid" ||
@@ -365,13 +443,14 @@ export const referencePickNumericPropertyDraftFor = (
 
 export const referencePickReplacementText = (
   multiplicity: DslReferencePickTarget["multiplicity"],
-  references: readonly CanonicalGeometrySourceReference[]
+  references: readonly CanonicalGeometrySourceReference[],
+  authoredRoles?: true
 ): string | null => {
   if (!references.every(isCanonicalReferencePickReference)) return null;
   if (multiplicity === "single") {
-    return references.length === 1 ? referencePickSourceForReference(references[0]!) : null;
+    return references.length === 1 ? referencePickAuthoredText(references[0]!, undefined, authoredRoles) : null;
   }
-  return `[${references.map((reference) => referencePickSourceForReference(reference)).join(", ")}]`;
+  return `[${references.map((reference) => referencePickAuthoredText(reference, undefined, authoredRoles)).join(", ")}]`;
 };
 
 export const sameReferencePickTargetProof = (

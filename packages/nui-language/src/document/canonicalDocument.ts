@@ -40,6 +40,8 @@ export type CanonicalDocumentValue = {
   bindingIssueDiagnostics: readonly DslDiagnostic[];
   /** Current-source analysis; it must not fall back with last-good geometry. */
   typedDependencyGraph?: TypedDependencyGraph;
+  /** Draft cutover mode must survive empty or fatal current Source. */
+  stagedRootScalarReferenceRoles?: true;
 };
 
 export type TextCompileResult = CanonicalDocumentValue & {
@@ -92,9 +94,10 @@ const hasErrorDiagnostics = (compiled: CompiledDslDocument): boolean =>
 export const compileCanonicalText = (
   current: CanonicalDocumentValue,
   nextText: string,
-  options: { createdElementIds?: readonly ElementId[]; restoreKnotHistory?: boolean } = {}
+  options: { createdElementIds?: readonly ElementId[]; restoreKnotHistory?: boolean; stagedRootScalarReferenceRoles?: true } = {}
 ): TextCompileResult => {
   const sourceText = normalizedText(nextText);
+  const stagedRootScalarReferenceRoles = true as const;
   // A fatal attempt retains the last-good document, whose revision no longer
   // describes current.sourceText. Reuse the existing exact-current compiler
   // product (AutomationDocument) or its host projection (CadDocumentStore).
@@ -104,7 +107,7 @@ export const compileCanonicalText = (
       : current.doc.statementMap.sourceRevision);
   const revision = currentRevision + (current.sourceText === sourceText ? 0 : 1);
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: revision });
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: revision }, stagedRootScalarReferenceRoles);
   const createdElementIds = [...(options.createdElementIds ?? [])];
   const reconciliationBase = errorRecoveryReconciliationBase.get(current.doc) ?? current.doc;
   const reconciled = reconcileStatements({
@@ -147,7 +150,8 @@ export const compileCanonicalText = (
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds,
     preparsed: parsed,
-    sourceRevision: revision
+    sourceRevision: revision,
+    stagedRootScalarReferenceRoles
   });
 
   knots.retain(compiled);
@@ -157,6 +161,7 @@ export const compileCanonicalText = (
       doc: current.doc,
       docText: current.docText,
       currentCompiled: compiled,
+      ...(stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles } : {}),
       diagnostics: compiled.diagnostics,
       bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? [],
       typedDependencyGraph: compiled.typedDependencyGraph,
@@ -173,6 +178,7 @@ export const compileCanonicalText = (
     doc: compiled,
     docText: sourceText,
     currentCompiled: compiled,
+    ...(stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles } : {}),
     diagnostics: compiled.diagnostics,
     bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? [],
     typedDependencyGraph: compiled.typedDependencyGraph,
@@ -186,10 +192,11 @@ const compileZippedModelText = (
   text: string,
   afterDocument: DslDocumentData,
   sourceRevision = 0,
-  previous?: LastGoodDslDocument
+  previous?: LastGoodDslDocument,
+  stagedRootScalarReferenceRoles?: true
 ): { ok: true; doc: LastGoodDslDocument } | { ok: false; reason: string } => {
   const sourceText = normalizedText(text);
-  const parsed = parseDslSnapshot({ normalizedSource: sourceText.replace(/\r\n/g, "\n"), sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: sourceText.replace(/\r\n/g, "\n"), sourceRevision }, stagedRootScalarReferenceRoles);
   // Same missing-attribute-value carve-out as dslDocument.ts/dslCompiler.ts:
   // this model-diff recompile path must stay consistent with the line-splice
   // path (compileCanonicalText), || a document containing an intentionally-
@@ -225,7 +232,8 @@ const compileZippedModelText = (
     assignedElementIds,
     assignedStatementIds,
     preparsed: parsed,
-    sourceRevision
+    sourceRevision,
+    stagedRootScalarReferenceRoles
   });
   if (!isLastGoodDslDocument(compiled)) {
     return { ok: false, reason: "モデル差分テキストのコンパイルに失敗しました。" };
@@ -292,16 +300,18 @@ export const commitModelBridge = (
         docText: compiled.docText,
         diagnostics: compiled.diagnostics,
         bindingIssueDiagnostics: compiled.bindingIssueDiagnostics,
-        typedDependencyGraph: compiled.typedDependencyGraph
+        typedDependencyGraph: compiled.typedDependencyGraph,
+        ...(compiled.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {})
       },
       splices: modulePatch.splices
     };
   }
 
+  const authoredRoles = true as const;
   let patchedText: string;
   let splices: LineSplice[];
   try {
-    splices = buildTextPatch({ old: current.doc, newDocument: afterDocument });
+    splices = buildTextPatch({ old: current.doc, newDocument: afterDocument, stagedAuthoredEndpoints: authoredRoles });
     patchedText = applyLineSplices(
       current.sourceText,
       splices
@@ -321,7 +331,7 @@ export const commitModelBridge = (
   }
   if (patchedText === current.sourceText) return { status: "noop" };
 
-  const compiled = compileZippedModelText(patchedText, afterDocument, current.doc.statementMap.sourceRevision + 1, current.doc);
+  const compiled = compileZippedModelText(patchedText, afterDocument, current.doc.statementMap.sourceRevision + 1, current.doc, authoredRoles);
   if (!compiled.ok) return { status: "failed", reason: compiled.reason };
 
   return {
@@ -332,7 +342,8 @@ export const commitModelBridge = (
       docText: patchedText,
       diagnostics: compiled.doc.diagnostics,
       bindingIssueDiagnostics: compiled.doc.bindingIssueDiagnostics ?? [],
-      typedDependencyGraph: compiled.doc.typedDependencyGraph
+      typedDependencyGraph: compiled.doc.typedDependencyGraph,
+      ...(authoredRoles ? { stagedRootScalarReferenceRoles: authoredRoles } : {})
     },
     splices
   };
@@ -397,7 +408,8 @@ export const commitLineSplicePatch = (
       docText: compiled.docText,
       diagnostics: compiled.diagnostics,
       bindingIssueDiagnostics: compiled.bindingIssueDiagnostics,
-      typedDependencyGraph: compiled.typedDependencyGraph
+      typedDependencyGraph: compiled.typedDependencyGraph,
+      ...(compiled.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {})
     },
     splices: [...splices]
   };
@@ -405,10 +417,12 @@ export const commitLineSplicePatch = (
 
 export const regenerateCanonicalFromModel = (
   document: DslDocumentData,
-  majorVersion: DslMajorVersion
+  majorVersion: DslMajorVersion,
+  _stagedRootScalarReferenceRoles?: true
 ): CanonicalDocumentValue => {
-  const sourceText = serializeDocumentToDsl(document, majorVersion);
-  const compiled = compileZippedModelText(sourceText, document);
+  void _stagedRootScalarReferenceRoles;
+  const sourceText = serializeDocumentToDsl(document, majorVersion, { stagedAuthoredEndpoints: true });
+  const compiled = compileZippedModelText(sourceText, document, 0, undefined, true);
   if (!compiled.ok) throw new Error(compiled.reason);
   return {
     sourceText,
@@ -416,7 +430,8 @@ export const regenerateCanonicalFromModel = (
     docText: sourceText,
     diagnostics: compiled.doc.diagnostics,
     bindingIssueDiagnostics: compiled.doc.bindingIssueDiagnostics ?? [],
-    typedDependencyGraph: compiled.doc.typedDependencyGraph
+    typedDependencyGraph: compiled.doc.typedDependencyGraph,
+    stagedRootScalarReferenceRoles: true
   };
 };
 
@@ -430,9 +445,9 @@ const emptyFileSnapshot = (): DslDocumentData => ({
 });
 
 export const compileFreshCanonicalText = (
-  sourceText: string
+  sourceText: string, stagedRootScalarReferenceRoles: true = true
 ): TextCompileResult => {
-  const baseline = regenerateCanonicalFromModel(emptyFileSnapshot(), NEW_DOCUMENT_DSL_MAJOR_VERSION);
+  const baseline = regenerateCanonicalFromModel(emptyFileSnapshot(), NEW_DOCUMENT_DSL_MAJOR_VERSION, stagedRootScalarReferenceRoles);
   return compileCanonicalText(baseline, sourceText);
 };
 
@@ -447,6 +462,7 @@ export const compileFormalOutputFor = (current: CompiledDslDocument): CompiledDs
   const result = compileDslDocument(source, {
     sourceRevision,
     sourcePurpose: "formal-output",
+    stagedRootScalarReferenceRoles: (current.moduleSemanticAnalysis ?? current.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
     assignedStatementIds: current.statementMap?.statementIdByStatementIndex,
     assignedIntermediateIds: new Map([...current.sourceElementsByStatementIndex].flatMap(([index, element]) =>
       element.type === "bezierCurve" ? [[index, element.intermediatePoints.map((point) => point.id)] as const] : []

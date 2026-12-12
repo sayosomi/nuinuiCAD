@@ -7,10 +7,11 @@ import {
 } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 
-const compileWithIds = (source: string, sourceRevision = 7): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = 7, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `hover-test:${index}`]))
   });
 };
@@ -92,10 +93,10 @@ describe("queryDslGeometryHoverTarget", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 20, y: 0)",
       "line Shoulder = segment(start: A, end: B)",
-      "const width: number = Shoulder.length"
+      "const width: number = Shoulder#length"
     ].join("\n");
-    const compiled = compileWithIds(source);
-    const from = source.indexOf("Shoulder.length");
+    const compiled = compileWithIds(source, 7, true);
+    const from = source.indexOf("Shoulder#length");
     const result = queryAt(source, compiled, from + 2);
 
     expect(result).not.toBeNull();
@@ -113,17 +114,17 @@ describe("queryDslGeometryHoverTarget", () => {
       "  line Base = segment(start: Start, end: End)",
       "  line A = offset(sources: [Base], distance: 10, side: @right, closed: false, suppressTrimWarnings: false)",
       "}",
-      "const side: choice(right, left) = Outer::A.side"
+      "const side: choice(right, left) = Outer::A#side"
     ].join("\n");
-    const compiled = compileWithIds(source);
-    const referenceStart = source.indexOf("Outer::A.side");
+    const compiled = compileWithIds(source, 7, true);
+    const referenceStart = source.indexOf("Outer::A#side");
     const elementStart = referenceStart + "Outer::".length;
     const result = queryAt(source, compiled, elementStart);
 
     expect(result).not.toBeNull();
     expect(source.slice(result!.range.from, result!.range.to)).toBe("A");
     expect(compiled.document?.elements.find((element) => element.id === result!.elementId)?.name).toBe("A");
-    expect(queryAt(source, compiled, referenceStart + "Outer::A.".length + 1)).toBeNull();
+    expect(queryAt(source, compiled, referenceStart + "Outer::A#".length + 1)).toBeNull();
   });
 
   it("does not target language keywords, construction names, parameter keys, containers, text, or typed bindings", () => {

@@ -16,8 +16,8 @@ import { evaluateElements } from "./evaluate";
 import { buildPropertyBindingRuntimeEntries } from "./propertyBindingRuntime";
 import { resolveDocumentGeometryProperty, type DocumentGeometryRuntime } from "./scalarProgramEvaluation";
 
-const compileCanonical = (source: string): LastGoodDslDocument => {
-  const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+const compileCanonical = (source: string, authoredRoles?: true): LastGoodDslDocument => {
+  const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, authoredRoles);
   const result = compileCanonicalText(baseline, source);
   expect(result.status).not.toBe("fatal");
   return result.doc;
@@ -216,6 +216,32 @@ describe("Task 23 standard property runtime, end-to-end through the real compile
     );
   });
 
+  it("reads the exact authored side of a sibling offset in the production evaluation path", () => {
+    const source = [
+      "nui 1",
+      "const seed: number = 0",
+      "line Base = segment(start: (0, 0), end: (10, 0))",
+      "group G {",
+      "  line Offset = offset(sources: [Base], distance: 3, side: @left, closed: false)",
+      "}",
+      "line Offset = offset(sources: [Base], distance: 3, side: @right, closed: false)",
+      "line Bound = offset(sources: [Base], distance: 5, side: G::Offset#side, closed: false)",
+      "line Left = offset(sources: [Base], distance: 5, side: @left, closed: false)",
+      "line Right = offset(sources: [Base], distance: 5, side: @right, closed: false)"
+    ].join("\n");
+    const compiled = compileCanonical(source, true);
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    const bound = result.computedGeometry.get(idByName(compiled, "Bound"));
+    const left = result.computedGeometry.get(idByName(compiled, "Left"));
+    const right = result.computedGeometry.get(idByName(compiled, "Right"));
+    expect(result.errors).toEqual([]);
+    expect(bound).toBeDefined();
+    expect(geometryShape(bound)).toEqual(geometryShape(left));
+    expect(geometryShape(bound)).not.toEqual(geometryShape(right));
+  });
+
   it("fails closed (no computedGeometry, an error) when the bound boolean binding is poisoned", () => {
     // A choice const can only ever be a literal || a reference to another
     // choice binding (no computed/conditional choice expressions - see
@@ -228,12 +254,12 @@ describe("Task 23 standard property runtime, end-to-end through the real compile
       "point Z1 = coordinate(x: 0, y: 0)",
       "point Z2 = coordinate(x: 3, y: 4)",
       "line D = segment(start: Z1, end: Z2, enabled: false)",
-      "const 有効: boolean = D.length > 0",
+      "const 有効: boolean = D#length > 0",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
       "line Off = offset(sources: [AB], distance: 5, side: @right, closed: 有効, suppressTrimWarnings: false)"
-    ].join("\n"));
+    ].join("\n"), true);
 
     const result = evaluateElements(compiled.document.elements, {
       scalarProgram: compiled.scalarProgram,

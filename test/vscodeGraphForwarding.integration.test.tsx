@@ -52,6 +52,14 @@ import type { VscodeToExtensionMessage } from "../src/vscode/protocol";
 import { createRustStdioParityClient, normalizeParityPayload } from "./evaluationParitySupport";
 import type { ComponentType } from "react";
 
+const authoredCanvas = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@nuinuicad/nui-language/document", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@nuinuicad/nui-language/document")>();
+  return { ...actual, compileFreshCanonicalText: (...args: Parameters<typeof actual.compileFreshCanonicalText>) =>
+    authoredCanvas.enabled ? actual.compileFreshCanonicalText(args[0], true) : actual.compileFreshCanonicalText(...args)
+  };
+});
+
 const canvas = vi.hoisted(() => ({
   evaluation: null as EvaluationResult | null,
   evaluateReferencePickCandidate: null as ((compiled: LastGoodDslDocument) => Promise<EvaluationResult>) | null,
@@ -436,24 +444,29 @@ const contextMenuAtWorldPoint = (view: ReturnType<typeof render>, world: { x: nu
   fireEvent.contextMenu(viewport, { button: 2, clientX: screen.x, clientY: screen.y });
 };
 
+// Preserve the recorded Human source. Only its geometry receiver delimiters
+// change for the authored-mode hook replay; the Record field and oracles do not.
+const authoredHookSource = (text: string) => text.replace("x: P.x,", "x: P#x,").replace("y: P.y + 10", "y: P#y + 10");
+
 // The same graph-backed compiler products used by the VS Code root, even
 // without imports. This deliberately does not substitute a model-only fixture.
-const compileRoot = async (text: string): Promise<LastGoodDslDocument> => {
+const compileRoot = async (original: string): Promise<LastGoodDslDocument> => {
+  const text = authoredHookSource(original);
   const root = {
     kind: "root-current" as const, documentId: documentIdFromHost("file:///tmp/issue1541.nui"),
     normalizedSource: text, sourceRevision: 1
   };
   const graph = await buildMultiDocumentImportGraph({
-    root, declarationContributors: [moduleDeclarationContributor],
+    root, stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
     loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) }
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
   const context = createModuleRuntimeContext(graph, analysis);
   expect(graph.valid && analysis.valid && context.valid).toBe(true);
   const artifact = graph.nodes.get(root.documentId)!.artifact;
   const compiled = compileDslDocument(text, {
     preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
-    sourceRevision: 1, moduleRuntimeContext: context
+    sourceRevision: 1, stagedRootScalarReferenceRoles: true, moduleRuntimeContext: context
   });
   expect(compiled.diagnostics).toEqual([]);
   expect(compiled.document).not.toBeNull();
@@ -574,6 +587,7 @@ describe("Issue #1541 VS Code dependency forwarding into production Rust", () =>
   }, 30000);
   afterAll(() => { rust?.dispose(); });
   afterEach(() => {
+    authoredCanvas.enabled = false;
     cleanup();
     setVscodeWebviewApi({ postMessage: () => undefined });
     vi.unstubAllEnvs();
@@ -1039,6 +1053,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
   }, 30000);
 
   it("#1700 publishes a settled current reference error as terminal Canvas progress", async () => {
+    authoredCanvas.enabled = true;
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
@@ -1048,7 +1063,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const validSource = fixture;
     const invalidSource = fixture.replace(
       "line Far = segment(start: (600, 0), end: (700, 0))",
-      "line Far = segment(start: Missing.start, end: (700, 0))"
+      "line Far = segment(start: Missing#start, end: (700, 0))"
     );
     expect(invalidSource).not.toBe(validSource);
     const path = "/tmp/issue-1700-reference-terminal/output.nui";
@@ -1069,7 +1084,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", uri.toString());
     const statusItem = vscodeHost.statusBarItems.at(-1)!;
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     const publications: VscodeMultiDocumentGraphPublication[] = [];
     const acceptedPublications: boolean[] = [];
     const completions: Array<{ message: Record<string, unknown>; accepted: boolean }> = [];
@@ -1336,7 +1351,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(evaluationDiagnosticExists()).toBe(false);
       expect(acceptedPublications).toContain(true);
 
-      const nonExampleSource = `${validSource}\nline Outside = segment(start: Missing.start, end: (800, 0))`;
+      const nonExampleSource = `${validSource}\nline Outside = segment(start: Missing#start, end: (800, 0))`;
       const nonExampleUpdate = updateFor(4);
       const nonExampleGraph = await currentGraphFor(4, nonExampleSource, nonExampleUpdate);
       await waitFor(() => expect(canvas.props?.evaluationState).toMatchObject({
@@ -1362,7 +1377,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
 
       const formalBaseErrorSource = validSource.replace(
         "line Base = segment(start: (0, 0), end: (100, 0))",
-        "line Base = segment(start: Missing.start, end: (100, 0))"
+        "line Base = segment(start: Missing#start, end: (100, 0))"
       );
       expect(formalBaseErrorSource).not.toBe(validSource);
       const formalBaseUpdate = updateFor(5);
@@ -1729,6 +1744,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
   }, 30000);
 
   it("#1700 keeps synchronous reference errors pending until the Host graph is authoritative", async () => {
+    authoredCanvas.enabled = true;
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
@@ -1737,7 +1753,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const fixture = readFileSync(join(process.cwd(), "test/fixtures/issue-1760/output.nui"), "utf8");
     const sourceText = fixture.replace(
       "line Far = segment(start: (600, 0), end: (700, 0))",
-      "line Far = segment(start: Missing.start, end: (700, 0))"
+      "line Far = segment(start: Missing#start, end: (700, 0))"
     );
     expect(sourceText).not.toBe(fixture);
     const path = "/tmp/issue-1700-awaiting-host-graph/output.nui";
@@ -1757,7 +1773,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const feedback = new SurfaceFeedbackDiagnostics();
     const session = feedback.createSession("canvas", uri.toString());
     const statusItem = vscodeHost.statusBarItems.at(-1)!;
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     const graphPublications: VscodeMultiDocumentGraphPublication[] = [];
     const surfacePublications: Array<Record<string, unknown>> = [];
     const acceptedPublications: boolean[] = [];
@@ -1912,6 +1928,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }) => Promise<void>,
     fixture?: { rootPath: string; library: string }
   ) => {
+    authoredCanvas.enabled = true;
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
@@ -1954,7 +1971,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }) };
     setVscodeWebviewApi(api);
     const app = render(<VSCodeApp api={api} />);
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     try {
       act(() => window.dispatchEvent(new MessageEvent("message", { data: {
         type: "replaceTextDocument", sourceText, documentVersion: 1, hostDocumentUri: uri.toString()
@@ -1976,8 +1993,8 @@ line Joined = join(paths: ${paths}, closed: false)`;
 
   it.each([
     ["bare", "Missing"],
-    ["partial", "Missing.start"],
-    ["valid", "Visible.start"]
+    ["partial", "Missing#start"],
+    ["valid", "Visible#start"]
   ] as const)("#2038 distinguishes cold bare Missing from partial and valid imported frames (%s)", async (variant, anchor) => {
     const source = "nui 1\n\n" +
       'import "./mini_lib.nui" as lib\n\n' +
@@ -2047,14 +2064,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
 
   it.each(["start", "end"] as const)("publishes current Stage 8 partial geometry for a missing %s endpoint", async endpoint => {
     const fixtureDirectory = join(process.cwd(), "test/fixtures/issue-1710");
-    const missing = `Missing.${endpoint}`;
+    const missing = `Missing#${endpoint}`;
     const sourceText = [
-      readFileSync(join(fixtureDirectory, "stage8.nui"), "utf8")
+      readFileSync(join(fixtureDirectory, "stage8.nui"), "utf8").replace("Visible.start", "Visible#start")
         .replace("(80, 0)", "(100, 0)")
-        .replace("start: Visible.start, end: (120, 0)", endpoint === "start"
+        .replace("start: Visible#start, end: (120, 0)", endpoint === "start"
           ? `start: ${missing}, end: (120, 0)`
-          : `start: Visible.start, end: ${missing}`).trimEnd(),
-      "line Dependent = segment(start: Probe.end, end: (120, 30))",
+          : `start: Visible#start, end: ${missing}`).trimEnd(),
+      "line Dependent = segment(start: Probe#end, end: (120, 30))",
       "line Independent = segment(start: Base, end: (0, 90))"
     ].join("\n");
     await withIssue1742Canvas(sourceText, async ({ publication, snapshot, api }) => {
@@ -2134,6 +2151,24 @@ line Joined = join(paths: ${paths}, closed: false)`;
     });
   }, 30000);
 
+  it.each([
+    ["legacy dot", "Missing.start", "(120, 0)"],
+    ["qualified name", "::Missing#start", "(120, 0)"],
+    ["unknown member", "N.Missing#start", "(120, 0)"],
+    ["two missing endpoints", "Missing#start", "Other#end"]
+  ])("does not grant current partial segment authority for %s", async (_label, start, end) => {
+    const source = [
+      "nui 1", 'import "./mini_lib.nui" as lib',
+      "point Base = coordinate(x: 0, y: 0)",
+      "instance N = lib::Marker(origin: Base)",
+      `line Probe = segment(start: ${start}, end: ${end})`
+    ].join("\n");
+    await withIssue1742Canvas(source, async ({ publication, snapshot }) => {
+      expect(publication.canvasRuntime?.partialEvaluation).toBeUndefined();
+      expect(snapshot.diagnostics.some(diagnostic => diagnostic.severity === "warning" || diagnostic.severity === "error")).toBe(true);
+    });
+  });
+
   const namedCopySource = [
       "nui 1",
       'import "./mini_lib.nui" as lib',
@@ -2142,17 +2177,17 @@ line Joined = join(paths: ${paths}, closed: false)`;
       "line L = segment(start: Base, end: (100, 0))",
       "point Cut = coordinate(x: 40, y: 0)",
       "extract E(source: L, parts: [lower: start..Cut, upper: Cut..end])",
-      "transformCopy C(startPoint: (0, 0), endPoint: (10, 5), parts: [lower: E::lower, upper: E::Missing])",
-      "line Dependent = segment(start: C::upper.end, end: (0, 80))",
+      "transformCopy C(startPoint: (0, 0), endPoint: (10, 5), parts: [lower: E.lower, upper: E.Missing])",
+      "line Dependent = segment(start: C.upper#end, end: (0, 80))",
       "line Independent = segment(start: Base, end: (0, 90))"
     ].join("\n");
   it("publishes current imported Canvas geometry for one isolated named copy member failure", async () => {
     const source = namedCopySource;
     await withIssue1742Canvas(source, async ({ publication, snapshot, host, document, api }) => {
       const { compiled, graph } = snapshot;
-      const analysis = analyzeMultiDocumentModuleSemantics(graph);
-      const from = source.indexOf("E::Missing");
-      const to = from + "E::Missing".length;
+      const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
+      const from = source.indexOf("E.Missing");
+      const to = from + "E.Missing".length;
       const diagnostic = analysis.root?.diagnostics.find(item => item.isolatedExtractPart);
       const proof = diagnostic?.isolatedExtractPart;
       if (!proof) throw new Error("Expected the raw module diagnostic with isolated member ownership");
@@ -2237,12 +2272,12 @@ line Joined = join(paths: ${paths}, closed: false)`;
   }, 30000);
 
   it.each([
-    ["bare missing source", namedCopySource.replace("E::Missing", "Missing")],
-    ["multiple missing members", namedCopySource.replace("E::lower", "E::AlsoMissing")],
+    ["bare missing source", namedCopySource.replace("E.Missing", "Missing")],
+    ["multiple missing members", namedCopySource.replace("E.lower", "E.AlsoMissing")],
     ["an additional shared argument failure", namedCopySource.replace("startPoint: (0, 0)", "startPoint: Missing")]
   ])("keeps imported named copy evaluation unavailable for %s", async (_name, source) => {
     await withIssue1742Canvas(source, async ({ publication, snapshot }) => {
-      const analysis = analyzeMultiDocumentModuleSemantics(snapshot.graph);
+      const analysis = analyzeMultiDocumentModuleSemantics(snapshot.graph, { stagedRootScalarReferenceRoles: true });
       expect(analysis.valid).toBe(false);
       expect(analysis.isolatedRootTransformCopyDiagnostic).toBeUndefined();
       expect(snapshot.compiled).toBeNull();
@@ -2268,6 +2303,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
   }, 30000);
 
   it("reopens Stage 8 with current Source diagnostics and a coherent graph-backed Canvas frame", async () => {
+    authoredCanvas.enabled = true;
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
@@ -2275,11 +2311,11 @@ line Joined = join(paths: ${paths}, closed: false)`;
 
     const fixtureDirectory = join(process.cwd(), "test/fixtures/issue-1710");
     const miniLibrary = readFileSync(join(fixtureDirectory, "mini_lib.nui"), "utf8");
-    const validSource = readFileSync(join(fixtureDirectory, "stage8.nui"), "utf8");
+    const validSource = readFileSync(join(fixtureDirectory, "stage8.nui"), "utf8").replace("Visible.start", "Visible#start");
     const emptyLibrary = readFileSync(join(fixtureDirectory, "empty_lib.nui"), "utf8");
-    const stage9Source = readFileSync(join(fixtureDirectory, "stage9.nui"), "utf8");
+    const stage9Source = readFileSync(join(fixtureDirectory, "stage9.nui"), "utf8").replace("Visible.start", "Visible#start");
     const invalidSource = validSource.replace(
-      "line Probe = segment(start: Visible.start, end: (120, 0))",
+      "line Probe = segment(start: Visible#start, end: (120, 0))",
       "line Probe = segment(start: Missing, end: (120, 0))"
     );
     expect(invalidSource).not.toBe(validSource);
@@ -2317,7 +2353,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       }
     });
 
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     const requests: Array<{ id: number; input: EvaluateDocumentInput }> = [];
     const completions = new Set<number>();
     const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
@@ -2381,7 +2417,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       });
       canvasView.unmount();
 
-      const partialSource = validSource.replace("Visible.start", "Missing.start");
+      const partialSource = validSource.replace("Visible#start", "Missing#start");
       sourceText = partialSource;
       document.version = 2;
       await act(async () => {
@@ -2652,7 +2688,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         "",
         "point Base = coordinate(x: 0, y: 0)",
         "line Visible = segment(start: Base, end: (80, 0))",
-        "line Probe = segment(start: Visible.start, end: (120, 0))"
+        "line Probe = segment(start: Visible#start, end: (120, 0))"
       ].join("\n");
       sourceText = noImportSource;
       reopenedDocument.version = 6;
@@ -2675,8 +2711,8 @@ line Joined = join(paths: ${paths}, closed: false)`;
       expect(canvas.props?.staleCanvasPresentation).toBeNull();
 
       const invalidNoImportSource = noImportSource.replace(
-        "line Probe = segment(start: Visible.start, end: (120, 0))",
-        "line Probe = segment(start: Missing.start, end: (120, 0))"
+        "line Probe = segment(start: Visible#start, end: (120, 0))",
+        "line Probe = segment(start: Missing#start, end: (120, 0))"
       );
       sourceText = invalidNoImportSource;
       reopenedDocument.version = 7;
@@ -2727,7 +2763,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }
   }, 30000);
 
-  it("evaluates the exact Human fixture through the actual hook projection", async () => {
+  it("replays the Human geometry fixture in authored mode through the actual hook projection", async () => {
     const compiled = await compileRoot(source);
     const elements = compiled.document.elements;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
@@ -3296,7 +3332,12 @@ line Joined = join(paths: ${paths}, closed: false)`;
   });
 
   it("publishes current Canvas geometry and recovers from invalid Source evaluation", async () => {
+    authoredCanvas.enabled = true;
     useCadDocumentStore.setState(initialCadDocumentState());
+    // Only P is geometry; the Record's M.bust remains a dotted field.
+    const authoredSource = source.replace("x: P.x,", "x: P#x,").replace("y: P.y + 10", "y: P#y + 10");
+    expect(authoredSource).toContain("x: P#x,");
+    expect(authoredSource).toContain("y: P#y + 10");
     useCadUiStore.setState(initialCadUiState());
     canvas.evaluation = null;
     const requests: EvaluateDocumentInput[] = [];
@@ -3316,14 +3357,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
     let occurrences: string[] | undefined;
     const edits = [
       { bust: 830 },
-      { sourceText: source.replace("M.bust / 32 - 8", "M.bust / 0"), invalid: true },
+      { sourceText: authoredSource.replace("M.bust / 32 - 8", "M.bust / 0"), invalid: true },
       { bust: 990 },
       { bust: 830 }
     ];
     for (const [index, edit] of edits.entries()) {
       const documentVersion = index + 1;
       const bust = edit.bust;
-      const text = edit.sourceText ?? source.replace("bust: 830", `bust: ${bust}`);
+      const text = edit.sourceText ?? authoredSource.replace("bust: 830", `bust: ${bust}`);
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
           data: index === 0

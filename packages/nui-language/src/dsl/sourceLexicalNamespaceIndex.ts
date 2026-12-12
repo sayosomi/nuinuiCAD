@@ -1,5 +1,5 @@
 import { encodeIdentityTuple } from "../document/identityTuple";
-import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
+import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
@@ -226,6 +226,7 @@ export type SourceLexicalPathResolution = {
 };
 
 export type BuildSourceLexicalNamespaceOptions = {
+  stagedAuthoredEndpoint?: true;
   recordSemanticAnalysis?: RecordSemanticAnalysis;
   recordTypes?: Pick<RecordSemanticAnalysisInput, "identityForDefinition" | "externalDefinitions" | "resolveExternalDefinition" | "deferImportedTypes">;
   externalNamespaceResolver?: SourceLexicalExternalNamespaceResolver;
@@ -236,6 +237,8 @@ export type BuildSourceLexicalNamespaceOptions = {
 
 export type ResolveSourceLexicalPathOptions = {
   externalNamespaceResolver?: SourceLexicalExternalNamespaceResolver;
+  /** During the coordinated cutover, an authored lexical path cannot cross generated-member namespaces. */
+  authoredRolePath?: true;
 };
 
 const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKind | null => {
@@ -694,24 +697,37 @@ export const buildSourceLexicalNamespaceIndex = (
     ? [{ bodyScopeId: `module:${stableStatementIdByIndex.get(statementIndex)}`, value: statement,
         parameters: statement.parameters.map((parameter, index) => ({ index, name: parameter.name, value: parameter })) }]
     : []);
-  const resolveRecordPath = (statementIndex: number, path: DslReferencePath): SourceLexicalLookupWithExternal => {
-    if (path.segments.length < 2 || path.absolute) return resolveSourceLexicalPath(baseIndex, statementIndex, path, options);
+  const resolveRecordPath = (
+    statementIndex: number, path: DslReferencePath, pathOptions: ResolveSourceLexicalPathOptions = options
+  ): SourceLexicalLookupWithExternal => {
+    if (path.segments.length < 2 || path.absolute) return resolveSourceLexicalPath(baseIndex, statementIndex, path, pathOptions);
     const first = resolveModuleLexicalDeclaration({ sourceNamespace: baseIndex, stableStatementIdByIndex,
       parameterOverlays: recordTypeParameterOverlays }, statementIndex, path.segments[0]!);
     if (first.kind === "parameter" || first.kind === "iteration") return { kind: "undefined" };
     return first.kind === "resolved"
-      ? resolveSourceLexicalPathFromDeclaration(baseIndex, first.declaration, path.segments.slice(1), options) : first;
+      ? resolveSourceLexicalPathFromDeclaration(baseIndex, first.declaration, path.segments.slice(1), pathOptions) : first;
   };
   const recordSemanticAnalysis = options.recordSemanticAnalysis ?? analyzeRecordSemantics({
     statements,
     stableStatementIdByIndex,
     ...options.recordTypes,
-    resolveDeclaration: (statementIndex, name) => resolveRecordPath(statementIndex, parseDslReferenceToken(name))
+    stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
+    resolveDeclaration: (statementIndex, name) => resolveRecordPath(statementIndex, parseDslReferenceToken(name)),
+    resolveAuthoredInstanceStatementIndex: (statementIndex, receiver) => {
+      const lookup = resolveModuleLexicalPath({
+        sourceNamespace: baseIndex, stableStatementIdByIndex, parameterOverlays: recordTypeParameterOverlays
+      }, statementIndex, parseDslReferenceToken(receiver));
+      return lookup.kind === "resolved" && lookup.declaration.kind === "moduleInstance"
+        ? lookup.declaration.statementIndex : null;
+    }
   });
   const geometryArraySemanticAnalysis = analyzeGeometryArraySemantics({
+    stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
     statements,
     stableStatementIdByIndex,
-    resolvePath: resolveRecordPath,
+    resolvePath: (statementIndex, path) => resolveRecordPath(statementIndex, path,
+      { ...options, authoredRolePath: options.stagedAuthoredEndpoint }),
+    resolveGeneratedPart: (head, member) => resolveSourceGeneratedPart(baseIndex, head, member),
     resolveExternalRecordDefinition: options.recordTypes?.resolveExternalDefinition,
     deferImportedTypes: options.recordTypes?.deferImportedTypes,
     resolveGeometryStageSelection: options.resolveGeometryStageSelection,
@@ -777,7 +793,9 @@ export const resolveSourceLexicalPathFromDeclaration = (
   let current = declaration;
   for (const [remainingIndex, segment] of remainingSegments.entries()) {
     const segmentIndex = remainingIndex + 1;
-    const scopeIds = sourceNamespaceScopeIdsForDeclaration(index, current);
+    const scopeIds = options.authoredRolePath && current.kind === "extract"
+      ? []
+      : sourceNamespaceScopeIdsForDeclaration(index, current);
     if (scopeIds.length === 0) {
       return { kind: "invalidTraversal", declaration: current, segment, segmentIndex };
     }
@@ -793,6 +811,27 @@ export const resolveSourceLexicalPathFromDeclaration = (
   }
 
   return { kind: "resolved", declaration: current };
+};
+
+/** Resolve a named generated part from its exact authored head. This is a
+ * member lookup, not a lexical namespace traversal or a model-id guess. */
+export const resolveSourceGeneratedPart = (
+  index: SourceLexicalNamespaceIndex,
+  head: SourceLexicalDeclaration,
+  memberName: string
+): SourceLexicalLookup => {
+  if (head.kind !== "extract" || head.statement.kind !== "extract") {
+    return { kind: "invalidTraversal", declaration: head, segment: memberName, segmentIndex: 1 };
+  }
+  const declarationKind = head.statement.declaration;
+  const scopeId = sourceNamespaceScopeIdForDeclaration(head)!;
+  const candidates = (index.declarationsByScopeAndName.get(scopeId)?.get(memberName) ?? []).filter(candidate => {
+    const part = candidate.statement.kind === "element" ? candidate.statement.extractPart : undefined;
+    return part?.declarationIndex === head.statementIndex && part.declaration === declarationKind;
+  });
+  if (candidates.length === 1) return { kind: "resolved", declaration: candidates[0]! };
+  if (candidates.length > 1) return { kind: "ambiguous", scopeId, declarations: candidates };
+  return { kind: "undefined" };
 };
 
 /** Resolve a source-level qualified path using the same lexical visibility
@@ -842,6 +881,20 @@ export function resolveSourceLexicalPath(
     options
   );
 }
+
+/** Canonical source identity for an authored ordinary geometry receiver.
+ * A named member is resolved only from a proven generated-part owner. */
+export const resolveAuthoredSourceGeometryDeclaration = (
+  index: SourceLexicalNamespaceIndex,
+  statementIndex: number,
+  path: DslReferencePath,
+  member?: string
+): SourceLexicalDeclaration | null => {
+  const receiver = resolveSourceLexicalPath(index, statementIndex, path, { authoredRolePath: true });
+  if (receiver.kind !== "resolved") return null;
+  const selected = member === undefined ? receiver : resolveSourceGeneratedPart(index, receiver.declaration, member);
+  return selected.kind === "resolved" && selected.declaration.kind === "geometry" ? selected.declaration : null;
+};
 
 /**
  * Returns the same lookup as resolveSourceLexicalPath together with the

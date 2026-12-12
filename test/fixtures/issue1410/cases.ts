@@ -47,7 +47,7 @@ const frame = (g: Geometry, f: Frame, occurrence: number, stage: string,
   const selected = `Generated_${stage}[i]`;
   const routeBody = route === "alias" ? `const Alias: path = ${selected}` :
     route.startsWith("module") ? `instance Routed = Forward(source: ${selected})` : "";
-  const target = route === "alias" ? "Alias" : route.startsWith("module") ? "Routed::out" : selected;
+  const target = route === "alias" ? "Alias" : route.startsWith("module") ? "Routed.out" : selected;
   const loop = `for i in range(min: 0, max: ${occurrence}, step: 1) carry edge: path = Seed carry previous: path = Seed {\n` +
     [f === "same" ? generation : "", routeBody, `next edge = ${target}`, "next previous = edge"].filter(Boolean).map(indent).join("\n") + "\n}";
   return [seed, f === "separate" ? `for g in range(min: 0, max: 1, step: 1) {\n${indent(generation)}\n}` : "", loop].filter(Boolean).join("\n");
@@ -59,7 +59,7 @@ const forward = (carry: boolean) => carry ? `module Forward(source: path) {
   }
   export const out: path = forwarded
 }` : "module Forward(source: path) {\n  export const out: path = source\n}";
-const measure = (ref: string, e: Endpoint) => `const result: number = lineAngle(${ref}.${e}, Axis.start)`;
+const measure = (ref: string, e: Endpoint) => `const result: number = lineAngle(${ref}#${e}, Axis#start)`;
 const oracle = "spec.md:669-685,1123-1150,1468-1498,1649-1654; line axis=23; CCW arc radius+90 (17,128); cubic B'(0)=3(P1-P0), B'(1)=3(P3-P2) axes=(34,137); rotations add in authored order; acos(abs(dot(unit axes))) vs 7 degrees; next values commit simultaneously";
 export const cells: Cell[] = [];
 const add = (suite: string, factors: Cell["factors"], source: string, expected: Cell["expected"],
@@ -74,7 +74,7 @@ for (const geometry of geometries) for (const occurrence of [0, 1]) for (const s
   for (const endpoint of endpoints) for (const scheduling of frames) {
     add("A", { geometry, occurrence, stage, endpoint, scheduling },
       text(axis, frame(geometry, scheduling, occurrence, stage), measure("edge", endpoint),
-        `const incoming: number = lineAngle(previous.${endpoint}, Axis.start)`),
+        `const incoming: number = lineAngle(previous#${endpoint}, Axis#start)`),
       snapshotExpected(geometry, endpoint, occurrence, stage), { owner: "Generated", carry: "edge", occurrence, stage, endpoint },
       { previousExpected: occurrence === 0 ? 0 : snapshotExpected(geometry, endpoint, 0, stage) });
   }
@@ -111,7 +111,7 @@ for (const geometry of geometries) for (const transform of ["reverse", "offset",
     if (transform === "reverse") a = tangent(geometry, endpoint === "start" ? "end" : "start");
     if (transform === "split" && endpoint === "start") a = geometry === "line" ? 23 : geometry === "arc" ? 17 + 111 * t : splitAxis;
     const pack = "module Pack(source: path, other: path) {\n  export const Paths: path[] = [other, source, other]\n}\ninstance Packed = Pack(source: edge, other: previous)";
-    const ref = carrier === "module" ? "Packed::Paths" : carrier === "alias" ? "AliasPaths" : "Paths";
+    const ref = carrier === "module" ? "Packed.Paths" : carrier === "alias" ? "AliasPaths" : "Paths";
     const selector = index === "literal" ? "1" : index === "typed" ? "pick" : "indices[pick]";
     add("C", { geometry, transform, endpoint, scheduling, carrier, index },
       text(axis, frame(geometry, scheduling, 1, "selected", "direct", "0", "0", b => transformed(geometry, transform, b)),
@@ -125,7 +125,7 @@ for (const geometry of geometries) for (const occurrence of [0, 1]) for (const e
   for (const scheduling of frames) for (const variant of ["baseline", "translation", "reorder", "rename"]) {
     const declarations = [axis, forward(true), frame(geometry, scheduling, occurrence, "selected"),
       "const Alias: path = edge", "instance Chosen = Forward(source: Alias)"];
-    let source = text(...(variant === "reorder" ? ["const unrelated: number = 123", ...declarations.reverse()] : [...declarations, "const unrelated: number = 123"]), measure("Chosen::out", endpoint));
+    let source = text(...(variant === "reorder" ? ["const unrelated: number = 123", ...declarations.reverse()] : [...declarations, "const unrelated: number = 123"]), measure("Chosen.out", endpoint));
     if (variant === "translation") source = source.replaceAll("+ i * 120", "+ 67 + i * 120").replaceAll("+ g * 120", "+ 67 + g * 120").replace("(430, -70)", "(497, -29)");
     if (variant === "rename") for (const name of ["Generated", "Alias", "Forward", "Chosen", "edge", "previous"]) source = source.replaceAll(name, `Renamed${name}`);
     add("D", { geometry, occurrence, endpoint, scheduling, variant }, source,
@@ -141,16 +141,16 @@ for (const boundary of ["index", "stage", "disabled", "tangent"]) for (const end
     if (boundary === "tangent") body = body.replace("angle: 23 + 0 + i * 11, length: 33", "angle: 23 + 0 + i * 11, length: 0")
       .replace("angle: 23 + 0 + g * 11, length: 33", "angle: 23 + 0 + g * 11, length: 0");
     const wrap = (s: string) => context === "root" ? s : `module Provider() {\n${indent(s)}\n  export const out: path = edge\n}\ninstance Chosen = Provider()`;
-    add("E", { boundary, endpoint, scheduling, context }, text(axis, wrap(body), measure(context === "root" ? "edge" : "Chosen::out", endpoint)), "diagnostic",
+    add("E", { boundary, endpoint, scheduling, context }, text(axis, wrap(body), measure(context === "root" ? "edge" : "Chosen.out", endpoint)), "diagnostic",
       { boundary, owner: "Generated", occurrence: boundary === "index" ? 9 : 1, endpoint, context },
-      { contrast: text(axis, wrap(frame("line", scheduling, 1, "selected")), measure(context === "root" ? "edge" : "Chosen::out", endpoint)) });
+      { contrast: text(axis, wrap(frame("line", scheduling, 1, "selected")), measure(context === "root" ? "edge" : "Chosen.out", endpoint)) });
   }
 for (const geometry of geometries) for (const scheduling of frames) for (const occurrence of [0, 1])
   for (const endpoint of endpoints) for (const instance of ["One", "Two"]) {
     add("F", { geometry, scheduling, occurrence, endpoint, instance },
       text(axis, `module Provider(turn: number, x: number) {\n${indent(frame(geometry, scheduling, occurrence, "selected", "direct", "turn", "x"))}\n  export const out: path = edge\n  export const prior: path = previous\n}`,
-        "instance One = Provider(turn: 0, x: 0)", "instance Two = Provider(turn: 21, x: 170)", measure(`${instance}::out`, endpoint),
-        `const incoming: number = lineAngle(${instance}::prior.${endpoint}, Axis.start)`),
+        "instance One = Provider(turn: 0, x: 0)", "instance Two = Provider(turn: 21, x: 170)", measure(`${instance}.out`, endpoint),
+        `const incoming: number = lineAngle(${instance}.prior#${endpoint}, Axis#start)`),
       snapshotExpected(geometry, endpoint, occurrence, "selected", instance === "Two" ? 21 : 0),
       { owner: "Generated", occurrence, stage: "selected", endpoint, instance, carry: "edge" },
       { previousExpected: occurrence === 0 ? 0 : snapshotExpected(geometry, endpoint, 0, "selected", instance === "Two" ? 21 : 0) });

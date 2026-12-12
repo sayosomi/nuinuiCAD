@@ -49,6 +49,12 @@ function currentCheckpoint(unit: string, archived: Checkpoint): Checkpoint {
   }
   return archived;
 }
+// Retain the archive and its analytical oracles; only these two known
+// classes of authored selector are projected in the replay.
+const authoredSource = (archived: string): string => canonicalRegressionSource(archived)
+  .replace(/\b(Left|Right)::(Path|Out)\b/g, "$1.$2")
+  .replace(/\bTail\.end\b/g, "Tail#end");
+
 const observations: Shape[] = [];
 let rust: RustEvaluationProcess;
 let closed: Promise<void> | undefined;
@@ -105,7 +111,7 @@ describe("#1470 independently sealed source → normally eligible persistent Rus
       for (const checkpoint of unit.checkpoints) {
         const source = readFileSync(`test/fixtures/issue-1470/${checkpoint.file}`, "utf8");
         expect(createHash("sha256").update(source).digest("hex")).toBe(checkpoint.sha256);
-        const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), canonicalRegressionSource(source));
+        const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), authoredSource(source));
         expect(compiled.status).toBe("fatal");
         expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
           code: "module-geometry-type-mismatch", message: "このgeometry reference parameterではcoordinate形式を指定できません。"
@@ -115,7 +121,7 @@ describe("#1470 independently sealed source → normally eligible persistent Rus
   });
 
   it.each(units)("$id ordered mathematical trace", async unit => {
-    let current = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), "nui 1\n// #1470 initial revision\n");
+    let current = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), "nui 1\n// #1470 initial revision\n");
     const failures: string[] = [];
     for (const archived of unit.checkpoints) {
       const checkpoint = currentCheckpoint(unit.id, archived);
@@ -127,7 +133,7 @@ describe("#1470 independently sealed source → normally eligible persistent Rus
         const hash = createHash("sha256").update(archivedSource).digest("hex");
         record.actualSha256 = hash;
         expect(hash).toBe(checkpoint.sha256);
-        const source = canonicalRegressionSource(archivedSource);
+        const source = authoredSource(archivedSource);
         record.sourceRevisionBefore = current.doc.statementMap.sourceRevision;
         expect(current.doc.statementMap.sourceRevision).toBe(checkpoint.sourceRevisionBefore);
         const compiled = compileCanonicalText(current, source);

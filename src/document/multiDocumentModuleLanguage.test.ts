@@ -1,3 +1,6 @@
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { evaluateElements } from "../geometry/evaluate";
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -64,23 +67,26 @@ const buildRoot = async (
   root: RootCurrentSourceSnapshot,
   dependencies: ReadonlyMap<string, DependencySavedSourceSnapshot>,
   rootStatementIdByStatementIndex?: ReadonlyMap<number, string>,
-  cache?: SavedDocumentArtifactCache
+  cache?: SavedDocumentArtifactCache,
+  authored?: true
 ) => {
   const graph = await buildMultiDocumentImportGraph({
     root,
     loader: loaderFrom(dependencies),
     cache,
+    stagedAuthoredEndpoint: authored,
     declarationContributors: [moduleDeclarationContributor],
     rootStatementIdByStatementIndex
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authored });
   const context = createModuleRuntimeContext(graph, analysis);
   const node = graph.nodes.get(root.documentId)!;
   const compiled = compileDslDocument(root.normalizedSource, {
     preparsed: node.artifact.parsed,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: node.artifact.statementIdByStatementIndex,
-    moduleRuntimeContext: context
+    moduleRuntimeContext: context,
+    stagedRootScalarReferenceRoles: authored
   });
   return { graph, analysis, context, compiled };
 };
@@ -139,6 +145,8 @@ const directFixture = async () => {
 
 describe("#1890 coordinated public member proof", () => {
   it("preserves document ownership and rejects truncated or forged occurrence universes", async () => {
+    const authored = true;
+    const member = ".";
     const memberText = [
       "nui 1", "export module Marker() {",
       "  export point Tip = coordinate(x: 2, y: 3)", "}"
@@ -148,20 +156,20 @@ describe("#1890 coordinated public member proof", () => {
     const right = savedSource("member-right", "right-fingerprint", memberText.replace("x: 2", "x: 20"));
     const cache = new SavedDocumentArtifactCache();
     for (const source of [left, right]) cache.set(analyzeMultiDocumentSource(source, {
-      declarationContributors: [moduleDeclarationContributor], statementIdByStatementIndex: ids
-    }));
+      declarationContributors: [moduleDeclarationContributor], statementIdByStatementIndex: ids, stagedAuthoredEndpoint: authored
+    }), authored);
     const root = rootSource("member-caller", [
       "nui 1", 'import "./left.nui" as left', 'import "./right.nui" as right',
       "instance A = left::Marker()", "instance B = right::Marker()",
-      "const First: point = A::Tip",
-      "const Second: point = B::Tip",
+      `const First: point = A${member}Tip`,
+      `const Second: point = B${member}Tip`,
       "point Untouched = coordinate(x: 9, y: 9)"
     ].join("\n"));
     const caller = await buildRoot(root, new Map([
       [`${root.documentId}|./left.nui`, left], [`${root.documentId}|./right.nui`, right]
-    ]), undefined, cache);
+    ]), undefined, cache, authored);
     const definingRoot = rootSource(left.documentId, left.normalizedSource);
-    const owner = await buildRoot(definingRoot, new Map(), ids);
+    const owner = await buildRoot(definingRoot, new Map(), ids, undefined, authored);
     const callerIndex = buildMultiDocumentSemanticOccurrenceIndex({
       graph: caller.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: caller.compiled })]
     });
@@ -172,7 +180,7 @@ describe("#1890 coordinated public member proof", () => {
       graph: caller.graph, analysis: caller.analysis, graphs: [owner.graph],
       compiledByDocument: new Map([[root.documentId, caller.compiled], [left.documentId, owner.compiled]])
     });
-    const use = root.normalizedSource.indexOf("A::Tip") + 3;
+    const use = root.normalizedSource.indexOf(`A${member}Tip`) + 1 + member.length;
     const declaration = left.normalizedSource.indexOf("Tip");
     const doPlan = (index = callerIndex, reverseOwner = ownerIndex) => planMultiDocumentRename({
       index, documentId: root.documentId, position: use, newName: "Renamed", proveDocument: makeProof(),
@@ -186,7 +194,7 @@ describe("#1890 coordinated public member proof", () => {
       [left.documentId, [{ from: declaration, to: declaration + 3, expectedText: "Tip", newText: "Renamed" }]]
     ]);
 
-    const otherUse = root.normalizedSource.indexOf("B::Tip") + 3;
+    const otherUse = root.normalizedSource.indexOf(`B${member}Tip`) + 1 + member.length;
     const selected = callerIndex.occurrences.find(occurrence =>
       occurrence.location.range.from === use && occurrence.location.source.documentId === root.documentId)!;
     const forged = { ...selected, location: { ...selected.location, range: { from: otherUse, to: otherUse + 3 } } };
@@ -194,7 +202,7 @@ describe("#1890 coordinated public member proof", () => {
     // justify claiming the right document's occurrence as part of the left.
     expect(doPlan({ ...callerIndex, occurrences: [...callerIndex.occurrences, forged] }))
       .toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
-    const widened = { ...selected, location: { ...selected.location, range: { from: use - 3, to: use + 3 } } };
+    const widened = { ...selected, location: { ...selected.location, range: { from: use - 1 - member.length, to: use + 3 } } };
     expect(doPlan({ ...callerIndex, occurrences: callerIndex.occurrences.map(o => o === selected ? widened : o) }))
       .toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
     const ownerDeclaration = ownerIndex.occurrences.find(o =>
@@ -770,10 +778,11 @@ describe("host-neutral multi-document Module language adapter", () => {
       "nui 1",
       "import \"./library.nui\" as library",
       "instance use = library::Provider(flag: true)",
-      "const value: number = use::output.x",
-      "point Result = coordinate(x: value, y: 0)"
+      "const value: number = use.output.x",
+      "instance other = library::Provider(flag: false)",
+      "point Result = coordinate(x: value, y: other.output.x)"
     ].join("\n"));
-    const bundle = await buildRoot(root, new Map([[`${root.documentId}|./library.nui`, library]]));
+    const bundle = await buildRoot(root, new Map([[`${root.documentId}|./library.nui`, library]]), undefined, undefined, true);
 
     expect(bundle.analysis.valid).toBe(true);
     expect(bundle.compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -782,6 +791,14 @@ describe("host-neutral multi-document Module language adapter", () => {
     expect(dynamicRecord?.valueExpression?.kind).toBe("if");
     expect(dynamicRecord?.fieldExpressions[0]?.expression).toBeDefined();
     expect(provider?.identity?.documentId).toBe(library.documentId);
+    const { compiled } = bundle;
+    if (!isLastGoodDslDocument(compiled)) throw new Error("expected complete saved-import compilation");
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const evaluation = evaluateElements(compiled.document.elements, options);
+    expect(evaluation.errors).toEqual([]);
+    const result = compiled.document.elements.find(element => element.name === "Result");
+    expect(result).toBeDefined();
+    expect(evaluation.computedGeometry.get(result!.id)).toMatchObject({ kind: "point", x: 7, y: 9 });
   });
 
   it("rejects incomplete public reverse discovery before document proofs run", async () => {

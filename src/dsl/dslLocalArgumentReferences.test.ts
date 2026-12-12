@@ -34,7 +34,7 @@ describe("#1661 local argument syntax boundary", () => {
 });
 
 
-const compile = (text: string) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), `nui 1\n${text}`);
+const compile = (text: string, authored?: true) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, authored), `nui 1\n${text}`);
 const endpoints = "start: (0, 0), end: (100, 0)";
 const receiver = (args: string) => `curve Probe = bezier(${endpoints}, ${args})`;
 
@@ -44,11 +44,11 @@ describe("#1661 authored-order Bezier lowering", () => {
     ["endLength: 10, startLength: (.endLength * 0.6)", 6, 90],
     ["startLength: L, endLength: (.startLength * 0.8)", 6, 95.2],
     ["startAngle: 0, endAngle: .startAngle, startLength: L, endLength: (.startLength + .endAngle)", 6, 94],
-    ["startLength: Measure.length / 2, endLength: .startLength * 0.8", 6, 95.2]
+    ["startLength: Measure#length / 2, endLength: .startLength * 0.8", 6, 95.2]
   ] as const)("evaluates drawable %s with no raw fallback", (args, x1, x2) => {
     const prefix = args.includes("L,") ? "const L: number = 6\n" :
       args.includes("Measure") ? "line Measure = segment(start: (0, 0), end: (12, 0))\n" : "";
-    const compiled = compile(prefix + receiver(args));
+    const compiled = compile(prefix + receiver(args), true);
     expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
     if (compiled.status === "fatal") return;
     const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
@@ -188,10 +188,10 @@ it("#1661 inherits geometry dependencies without inventing Source occurrences in
   const source = [
     "nui 1",
     "line startLength = segment(start: (0, 0), end: (12, 0))",
-    receiver("startLength: (startLength.length), endLength: .startLength")
+    receiver("startLength: (startLength#length), endLength: .startLength")
   ].join("\n");
-  const session = createNuiLanguageSession(source);
-  const authored = source.indexOf("startLength.length");
+  const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+  const authored = source.indexOf("startLength#length");
   const local = source.lastIndexOf(".startLength") + 1;
   const argumentKey = source.indexOf("startLength:");
   const geometryKey = source.indexOf("startLength");
@@ -305,6 +305,25 @@ describe("#2268 authored parent Bezier slots", () => {
       diagnostic.physicalSpan?.segments.some(span => span.from === token && span.to === token + key.length + 1))).toBe(true);
   });
 
+  it("keeps earlier-label completion and definition beside an authored geometry selector", () => {
+    const source = [
+      "nui 1",
+      "line G = segment(start: (0, 0), end: (12, 0))",
+      receiver(`startLength: 6, intermediates: [${knot(".startLength / 2 + G#length / 4")}]`)
+    ].join("\n");
+    const key = source.indexOf("startLength:");
+    const from = source.lastIndexOf(".startLength") + 1;
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    expect(session.completion(from + 3)?.candidates.map(candidate => candidate.label)).toEqual(["startLength"]);
+    expect(session.definition(from + 3)).toEqual({
+      referenceRange: { from, to: from + 11 },
+      declarationRange: { from: key, to: key + 11 }
+    });
+    expect(session.localArgumentHover(from + 3)?.range).toEqual({ from, to: from + 11 });
+    expect(session.prepareRename(from + 3)).toBeNull();
+    expect(compile(source.replace(/^nui 1\n/, "").replace("G#length", "G.length"), true).status).toBe("fatal");
+  });
+
   it("offers exactly the authored prior candidates and maps the parent label in multiline Source", () => {
     const source = "nui 1\n" + receiver(
       `startLength: 2, // authored parent\n  intermediates: [\n    ${knot("(.startLength * 2)")}\n  ], endLength: .startLength`
@@ -399,12 +418,12 @@ it.each([
   ["arc A = through(point1: (0, 0), point2: (5, 5), point3: (10, 0), start: 15, end: .start * 4)", "end: .start * 4", "end: 60"],
   ["line Base = segment(start: (0, 0), end: (100, 0))\npoint T = tangentOffset(line: Base, base: (0, 0), angle: 15, distance: .angle)", "distance: .angle", "distance: 15"],
   ["curve Base = bezier(start: (0, 0), end: (100, 0))\npoint Tip = bezierExtremePoint(source: Base, segmentIndex: 0, direction: .segmentIndex)", "direction: .segmentIndex", "direction: 0"],
-  ["line A = segment(start: (0, 0), end: (90, 0))\nline B = segment(start: (90, 0), end: (90, 70))\narc C = corner(end1: A.end, end2: B.start, radius: 12, index: .radius * 0)", "index: .radius * 0", "index: 0"],
+  ["line A = segment(start: (0, 0), end: (90, 0))\nline B = segment(start: (90, 0), end: (90, 70))\narc C = corner(end1: A#end, end2: B#start, radius: 12, index: .radius * 0)", "index: .radius * 0", "index: 0"],
 ] as const)("#1677 matches a manually computed literal control for %s", (source, localValue, literalValue) => {
   const control = source.replace(localValue, literalValue);
   expect(control).not.toBe(source);
   const geometry = (text: string) => {
-    const compiled = compile(text);
+    const compiled = compile(text, true);
     expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
     if (compiled.status === "fatal") throw new Error("invalid fixture");
     const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
@@ -506,9 +525,9 @@ it("#1677 binds a Pure Value branch to its own argument labels", () => {
 
 it("#1677 retains the original geometry dependency occurrence without inventing a reference at the local use", () => {
   const source = "nui 1\nline x = segment(start: (0, 0), end: (12, 0))\n" +
-    "point P = coordinate(x: (x.length), y: .x)";
-  const session = createNuiLanguageSession(source);
-  const origin = source.indexOf("x.length"), definition = source.indexOf("x =");
+    "point P = coordinate(x: (x#length), y: .x)";
+  const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+  const origin = source.indexOf("x#length"), definition = source.indexOf("x =");
   const ref = source.lastIndexOf(".x") + 1, key = source.indexOf("x:");
   expect(session.prepareRename(ref)).toBeNull();
   expect(session.definition(ref)).toEqual({

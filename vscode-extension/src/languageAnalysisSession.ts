@@ -30,8 +30,10 @@ export const currentCompiledSemanticSnapshotFor = (
     : undefined;
 };
 
-export const createLanguageAnalysisSession = (sourceText: string): NuiLanguageAnalysisSession => {
-  const language = createNuiLanguageSession(sourceText);
+export const createLanguageAnalysisSession = (
+  sourceText: string, options?: Parameters<typeof createNuiLanguageSession>[1]
+): NuiLanguageAnalysisSession => {
+  const language = createNuiLanguageSession(sourceText, options);
   const runtimeDiagnostics = createRuntimeDiagnosticsSidecar();
 
   const hostSession = language as NuiLanguageAnalysisSession;

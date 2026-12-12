@@ -61,9 +61,9 @@ describe("Module geometry carry source order lowering", () => {
       "  export const output: number = local",
       "}",
       "instance One = M(input: 10)",
-      "const result: number = One::output"
+      "const result: number = One.output"
     ].join("\n");
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     const catalog = compiled.doc.bindingAnalysis?.catalog;
     const versions = compiled.doc.bindingVersions?.versions ?? [];
     const appendedBindings = new Set(catalog?.bindings
@@ -89,7 +89,7 @@ describe("Module geometry carry source order lowering", () => {
       "}",
       "instance A = M()"
     ].join("\n");
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     const carries = [...(compiled.doc.bindingVersions?.immutableForGroups?.values() ?? [])]
       .flatMap((plan) => plan.geometryCarries ?? []);
 
@@ -107,19 +107,19 @@ describe("Module geometry carry source order lowering", () => {
       "module MeasureOne() {",
       "  line source = segment(start: (0, 0), end: (0, 1))",
       "  line axis = segment(start: (0, 0), end: (1, 0))",
-      "  const angle: number = lineAngle(source.start, axis.start)",
+      "  const angle: number = lineAngle(source#start, axis#start)",
       "}",
       "module MeasureTwo() {",
       "  line source = segment(start: (0, 0), end: (0, 1))",
       "  line axis = segment(start: (0, 0), end: (1, 0))",
-      "  const angle: number = lineAngle(source.start, axis.start)",
+      "  const angle: number = lineAngle(source#start, axis#start)",
       "}",
       "instance First = MeasureOne()",
       "instance Second = MeasureTwo()",
-      "const alpha: number = lineAngle(A.start, Axis.start)",
-      "const bravo: number = lineAngle(A.start, Axis.start)"
+      "const alpha: number = lineAngle(A#start, Axis#start)",
+      "const bravo: number = lineAngle(A#start, Axis#start)"
     ].join("\n");
-    const compiledText = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const compiledText = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     expect(compiledText.status).toBe("valid");
 
     const compiled = compiledText.currentCompiled;
@@ -159,7 +159,7 @@ describe("Module geometry carry source order lowering", () => {
       "export module Measure() {",
       "  line source = segment(start: (0, 0), end: (0, 1))",
       "  line axis = segment(start: (0, 0), end: (1, 0))",
-      "  const angle: number = lineAngle(source.start, axis.start)",
+      "  const angle: number = lineAngle(source#start, axis#start)",
       "}"
     ].join("\n");
     const rootText = [
@@ -188,14 +188,16 @@ describe("Module geometry carry source order lowering", () => {
     };
     const graph = await buildMultiDocumentImportGraph({
       root,
+      stagedAuthoredEndpoint: true,
       loader,
       declarationContributors: [moduleDeclarationContributor]
     });
-    const semantics = analyzeMultiDocumentModuleSemantics(graph);
+    const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
     const moduleRuntimeContext = createModuleRuntimeContext(graph, semantics);
     const rootNode = graph.nodes.get(rootDocumentId)!;
     const compiled = compileDslDocument(rootText, {
       preparsed: rootNode.artifact.parsed,
+      stagedRootScalarReferenceRoles: true,
       sourceRevision: root.sourceRevision,
       assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
       moduleRuntimeContext

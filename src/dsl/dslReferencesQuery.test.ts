@@ -9,9 +9,10 @@ import {
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, queryDslDefinition } from "@nuinuicad/nui-language";
 
 const compile = (source: string, sourceRevision = 7): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `references-test:${index}`]))
   });
 };
@@ -94,7 +95,7 @@ describe("queryDslReferences", () => {
       "nui 1",
       "point item = coordinate(x: 9, y: 9)",
       "const points: point[] = [(1, 2), (3, 4)]",
-      "const mapped: point[] = for item in points { coordinate(x: item.x, y: item.y) }"
+      "const mapped: point[] = for item in points { coordinate(x: item#x, y: item#y) }"
     ].join("\n");
     const result = queryAt(source, "x: item");
     expect(result).not.toBeNull();
@@ -141,13 +142,13 @@ describe("queryDslReferences", () => {
       "  export const value: number = offset",
       "}",
       "instance A = Config(offset: 5)",
-      "const mapped: number[] = for x in values { x + A::value }"
+      "const mapped: number[] = for x in values { x + A.value }"
     ].join("\n");
-    const ordinary = queryAt(source, "A::value");
+    const ordinary = queryAt(source, "A.value");
     expect(ordinary).not.toBeNull();
     expect(slices(source, ordinary!.declarationRange)).toEqual(["value"]);
     expect(ordinary!.referenceRanges).toEqual(expect.arrayContaining([
-      { from: source.indexOf("A::value") + "A::".length, to: source.indexOf("A::value") + "A::value".length }
+      { from: source.indexOf("A.value") + "A.".length, to: source.indexOf("A.value") + "A.value".length }
     ]));
     const binder = queryAt(source, "{ x");
     const binderReference = source.indexOf("{ x") + "{ ".length;
@@ -287,8 +288,8 @@ describe("queryDslReferences", () => {
     const propertySource = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
-      "const width: number = A.x + 1",
-      "const height: number = A.x + 2"
+      "const width: number = A#x + 1",
+      "const height: number = A#x + 2"
     ].join("\n");
     const property = queryAt(propertySource, "= A");
     expect(property).not.toBeNull();
@@ -302,10 +303,10 @@ describe("queryDslReferences", () => {
       "group Outer {",
       "  point A = coordinate(x: 0, y: 0)",
       "}",
-      "const first: number = Outer::A.x",
-      "const second: number = Outer::A.x"
+      "const first: number = Outer::A#x",
+      "const second: number = Outer::A#x"
     ].join("\n");
-    const qualifiedStarts = [source.indexOf("Outer::A.x"), source.indexOf("Outer::A.x", source.indexOf("const second"))];
+    const qualifiedStarts = [source.indexOf("Outer::A#x"), source.indexOf("Outer::A#x", source.indexOf("const second"))];
     const a = queryAt(source, "A");
     const outer = queryAt(source, "Outer");
 
@@ -331,21 +332,21 @@ describe("queryDslReferences", () => {
       "group Outer {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
       "}",
-      "const direction: choice(counterclockwise, clockwise) = Outer::A.direction",
-      "arc B = arc(center: (0, 0), radius: 20, start: 10, end: 90, direction: Outer::A.direction)",
-      "if (Outer::A.direction == @clockwise) {",
+      "const direction: choice(counterclockwise, clockwise) = Outer::A#direction",
+      "arc B = arc(center: (0, 0), radius: 20, start: 10, end: 90, direction: Outer::A#direction)",
+      "if (Outer::A#direction == @clockwise) {",
       "  point Marker = coordinate(x: 0, y: 0)",
       "}",
-      "const copied: choice(counterclockwise, clockwise) = Outer::A.direction",
-      "text Label = label(text: \"🧵 Outer::A.direction @clockwise ${Outer::A.direction == @clockwise}\", anchor: none, size: 3)"
+      "const copied: choice(counterclockwise, clockwise) = Outer::A#direction",
+      "text Label = label(text: \"🧵 Outer::A#direction @clockwise ${Outer::A#direction == @clockwise}\", anchor: none, size: 3)"
     ].join("\n");
     const declaration = queryAt(source, "A");
     const referenceStarts = [
-      source.indexOf("Outer::A.direction"),
-      source.indexOf("Outer::A.direction", source.indexOf("arc B")),
-      source.indexOf("Outer::A.direction", source.indexOf("if (")),
-      source.indexOf("Outer::A.direction", source.indexOf("const copied")),
-      source.indexOf("${Outer::A.direction") + 2
+      source.indexOf("Outer::A#direction"),
+      source.indexOf("Outer::A#direction", source.indexOf("arc B")),
+      source.indexOf("Outer::A#direction", source.indexOf("if (")),
+      source.indexOf("Outer::A#direction", source.indexOf("const copied")),
+      source.indexOf("${Outer::A#direction") + 2
     ];
 
     expect(declaration).not.toBeNull();
@@ -389,10 +390,10 @@ describe("queryDslReferences", () => {
         declarationRange: declaration!.declarationRange
       });
       expect(query(start + 1)).toEqual(outer);
-      expect(query(start + "Outer::A.".length + 1)).toBeNull();
+      expect(query(start + "Outer::A#".length + 1)).toBeNull();
     }
     expect(query(source.indexOf("@clockwise", source.indexOf("if (")) + 1)).toBeNull();
-    expect(query(source.indexOf("Outer::A.direction", source.indexOf("text Label")) + "Outer::".length)).toBeNull();
+    expect(query(source.indexOf("Outer::A#direction", source.indexOf("text Label")) + "Outer::".length)).toBeNull();
   });
 
   it("keeps nominal-record value-for binder references separate from fields and shadowed names", () => {
@@ -478,7 +479,7 @@ describe("queryDslReferences", () => {
       "  export const output: Pair = copy",
       "}",
       "instance Use = Inner(input: input)",
-      "const exported: number = Use::output.x"
+      "const exported: number = Use.output.x"
     ].join("\n");
     const pairField = queryAt(source, "x");
     const moduleParameter = queryAt(source, "input", 1);
@@ -488,7 +489,7 @@ describe("queryDslReferences", () => {
     expect(pairField!.referenceRanges).toEqual(expect.arrayContaining([
       { from: source.indexOf("Pair(x: 1") + "Pair(".length, to: source.indexOf("Pair(x: 1") + "Pair(x".length },
       { from: source.indexOf("input.x") + "input.".length, to: source.indexOf("input.x") + "".length + "input.".length + 1 },
-      { from: source.indexOf("Use::output.x") + "Use::output.".length, to: source.indexOf("Use::output.x") + "Use::output.".length + 1 }
+      { from: source.indexOf("Use.output.x") + "Use.output.".length, to: source.indexOf("Use.output.x") + "Use.output.".length + 1 }
     ]));
     expect(pairField!.referenceRanges).not.toContain({
       from: source.indexOf("Other(x: 2") + "Other(".length,
@@ -544,7 +545,7 @@ describe("queryDslReferences", () => {
       "  export const output: Pair = Pair(x: 3)",
       "}",
       "instance Source = Provider()",
-      "const alias: Pair = Source::output",
+      "const alias: Pair = Source.output",
       "const value: number = alias.x"
     ].join("\n");
     const compiled = compile(source);
@@ -555,12 +556,12 @@ describe("queryDslReferences", () => {
     const exported = definition.exports.find((entry) => entry.kind === "record" && entry.name === "output");
     if (!exported || exported.kind !== "record") throw new Error("missing record export");
     const index = createDslSemanticOccurrenceIndex(compiled);
-    const referenceStart = source.indexOf("Source::output");
+    const referenceStart = source.indexOf("Source.output");
     const sourceReference = index.occurrences.find((occurrence) =>
       occurrence.kind === "reference" && occurrence.from === referenceStart && occurrence.to === referenceStart + "Source".length
     );
     const exportReference = index.occurrences.find((occurrence) =>
-      occurrence.kind === "reference" && occurrence.from === referenceStart + "Source::".length && occurrence.to === referenceStart + "Source::output".length
+      occurrence.kind === "reference" && occurrence.from === referenceStart + "Source.".length && occurrence.to === referenceStart + "Source.output".length
     );
     expect(sourceReference).toBeDefined();
     expect(exportReference).toBeDefined();
@@ -568,8 +569,13 @@ describe("queryDslReferences", () => {
       `module:moduleInstance:${sourceInstance.statementId}`
     );
     expect(exportReference && dslSemanticIdentityKey(exportReference.identity)).toBe(
-      `module:moduleSource:${exported.exportedStatementId}`
+      `recordValue:${exported.exportedStatementId}`
     );
+    const references = queryAt(source, "output", 1);
+    expect(references).toEqual(queryAt(source, "output"));
+    expect(references?.referenceRanges).toEqual([{
+      from: referenceStart + "Source.".length, to: referenceStart + "Source.output".length
+    }]);
   });
 
   it("indexes record control-flow leaves without exposing projected field bindings", () => {
@@ -603,7 +609,7 @@ describe("queryDslReferences", () => {
       "  export point Public = coordinate(x: 0, y: 0)",
       "}",
       "instance Source = Producer()",
-      "point Use = offset(from: Source::Public, dx: 1, dy: 0)"
+      "point Use = offset(from: Source.Public, dx: 1, dy: 0)"
     ].join("\n");
     const sourceSegment = queryAt(source, "Source", 1);
     const publicSegment = queryAt(source, "Public", 1);
@@ -649,7 +655,7 @@ describe("queryDslReferences", () => {
       "const i: number = 0",
       "for j in range(min: 0, max: 1, step: 1) {",
       "  line Mark = segment(start: (0, 0), end: (10, 0))",
-      "  line Out = offset(sources: [Mark[0]], distance: 1, side: @left, closed: Mark[i].length > 0, suppressTrimWarnings: false)",
+      "  line Out = offset(sources: [Mark[0]], distance: 1, side: @left, closed: Mark[i]#length > 0, suppressTrimWarnings: false)",
       "}"
     ].join("\n");
     const compiled = compile(source);
@@ -659,6 +665,19 @@ describe("queryDslReferences", () => {
     expect(result).not.toBeNull();
     expect(slices(source, result!.declarationRange)).toEqual(["i"]);
     expect(slices(source, result!.referenceRanges)).toEqual(["i"]);
+  });
+
+  it("does not reinterpret a nonexistent member as a generated index on its receiver", () => {
+    const source = [
+      "nui 1", "const i: number = 0",
+      "for j in range(min: 0, max: 1, step: 1) {",
+      "  line Mark = segment(start: (0, 0), end: (10, 0))",
+      "  line Out = offset(sources: [Mark[0]], distance: 1, side: @left, closed: Mark.missing[i]#length > 0)",
+      "}"
+    ].join("\n");
+    const compiled = compile(source);
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", line: 5 }));
+    expect(compiled.document).toBeNull();
   });
 
   it("does not match comments, literals, punctuation, or unresolved and ambiguous references", () => {

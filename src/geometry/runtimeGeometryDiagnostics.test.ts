@@ -27,7 +27,7 @@ const compiledFixture = () => {
 
 const typedCompiledFixture = (sourceLines: readonly string[]) => {
   const compiled = compileCanonicalText(
-    regenerateCanonicalFromModel(emptyDocument(), 1),
+    regenerateCanonicalFromModel(emptyDocument(), 1, true),
     sourceLines.join("\n")
   );
   expect(compiled.status).toBe("valid");
@@ -38,7 +38,7 @@ const typedCompiledFixture = (sourceLines: readonly string[]) => {
 describe("runtimeGeometryDiagnostics", () => {
   it("projects extract failures onto the exact authored boundary, including multiline calls", () => {
     const text = `nui 1\nline L = segment(start: (0,0), end: (100,0))\npoint Off = coordinate(x: 30, y: 7)\nextract E(\n  source: L,\n  parts: [\n    bad: start..Off,\n    good: start..end,\n  ],\n)`;
-    const compiled = compileFreshCanonicalText(text).doc;
+    const compiled = compileFreshCanonicalText(text, true).doc;
     const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
     const diagnostics = runtimeGeometryDiagnostics({ compiledDocument: compiled, geometryValueErrors: evaluation.geometryValueErrors });
     expect(diagnostics).toHaveLength(1);
@@ -78,8 +78,8 @@ describe("runtimeGeometryDiagnostics", () => {
         "line A = segment(start: (0, 0), end: (10, 0))",
         "line B = segment(start: (5, -5), end: (5, 5))",
         "edge [",
-        "  A.end,",
-        "  B.start",
+        "  A#end,",
+        "  B#start",
         "](index: 999)"
       ]
     },
@@ -89,12 +89,12 @@ describe("runtimeGeometryDiagnostics", () => {
         "nui 1",
         "line A = segment(start: (0, 0), end: (10, 0))",
         "line B = segment(start: (0, 5), end: (10, 5))",
-        "edge [A.end, B.start](index: 0)"
+        "edge [A#end, B#start](index: 0)"
       ]
     }
   ])("projects a $id failure to the exact authored edge statement", ({ source }) => {
     const text = source.join("\n");
-    const compiledDocument = compileFreshCanonicalText(text).doc;
+    const compiledDocument = compileFreshCanonicalText(text, true).doc;
     const evaluation = evaluateElementsReference(
       compiledDocument.document!.elements,
       buildEvaluationOptions({ compiledDocument, evaluationLimitIndex: undefined })
@@ -130,7 +130,7 @@ describe("runtimeGeometryDiagnostics", () => {
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "line B = segment(start: (5, -5), end: (5, 5))",
-      "edge [A.end, B.start](index: 999)"
+      "edge [A#end, B#start](index: 999)"
     ]);
     const recipes = compiledDocument.runtimeTransformationRecipes ?? compiledDocument.transformationRecipes ?? [];
     const recipe = recipes.find(candidate => candidate.construction === "edge");

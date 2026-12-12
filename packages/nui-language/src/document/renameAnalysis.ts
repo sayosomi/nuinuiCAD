@@ -257,7 +257,8 @@ export const validateRenameReferenceStability = (
     }
     if (
       before.state.status !== after.state.status ||
-      (before.state.status === "resolved" && after.state.status === "resolved" && before.state.elementId !== after.state.elementId) ||
+      (before.state.status === "resolved" && after.state.status === "resolved" &&
+        (before.state.elementId !== after.state.elementId || before.state.authoredStageId !== after.state.authoredStageId)) ||
       (before.state.status === "dangling" && after.state.status === "dangling" && before.state.token !== after.state.token)
     ) {
       changes.push({

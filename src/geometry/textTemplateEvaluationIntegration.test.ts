@@ -1,18 +1,33 @@
 // End-to-end coverage for compileDslDocument -> the shared evaluation builders
 // used by production routing. Covers escapes, typed holes, geometry graph
 // prerequisites, TypeScript reference evaluation, and Rust payload projection.
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import {
   compileDslDocument,
   geometryPropertiesIn,
   parseScalarExpression,
+  parseDslSnapshot,
   resolveGeometryPropertyMetadata,
   typecheckScalarExpression
 } from "@nuinuicad/nui-language";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
+import { evaluationPayloadToResult } from "./evaluationPayload";
+import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { canUseRustEvaluationForElements } from "./rustEvaluationEligibility";
 import { evaluateElements, type EvaluateElementsOptions } from "./evaluate";
 import { buildPropertyBindingRuntimeEntries } from "./propertyBindingRuntime";
 import { buildTextPropertyBindingRuntimeEntries, buildTextTemplateEntriesByElementId, toRustTextTemplateSegments } from "./textTemplateRuntime";
+
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
 
 /** Mirrors the production evaluation-options wiring exactly - the same entry
  * builders and conditional spreads - so this test exercises the real shared
@@ -45,7 +60,7 @@ const productionEvaluationOptions = (compiled: ReturnType<typeof compileDslDocum
 };
 
 const evaluateSource = (source: string, assignedStatementIds?: Map<number, string>) => {
-  const compiled = compileDslDocument(source, assignedStatementIds ? { assignedStatementIds } : undefined);
+  const compiled = compileDslDocument(source, { assignedStatementIds, stagedRootScalarReferenceRoles: true });
   expect(compiled.diagnostics).toEqual([]);
   expect(compiled.document).not.toBeNull();
   const elements = compiled.document!.elements;
@@ -56,6 +71,213 @@ const evaluateSource = (source: string, assignedStatementIds?: Map<number, strin
   const textElementId = elements.find((element) => element.type === "text" && element.name === "T")?.id;
   return { compiled, elements, options, textElementId, result: evaluateElements(elements, options) };
 };
+
+it.each(["Edge#length", "Outer.Edge#length"])(
+  "does not rescue an authored template from an incompatible lexical owner: %s",
+  expression => {
+    const source = [
+      "nui 1",
+      "group Outer {",
+      "  line Edge = segment(start: (0, 0), end: (12, 0))",
+      "  group Inner {",
+      `    text T = label(text: "\${${expression}}", anchor: (0, 10), size: 3)`,
+      "    const Edge: number = 7",
+      "  }",
+      "}"
+    ].join("\n");
+    const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", line: 5, code: "text-template-hole-invalid"
+    }));
+  }
+);
+
+it.each([
+  "distance(I.P#start, A)",
+  "distance(I.P#end, A)",
+  "lineAngle(I.P#start, I.Edge#end)",
+  "lineDistance(A, I.Edge#start)"
+])("rejects an incompatible public selector in a label geometry builtin: %s", expression => {
+  const source = [
+    "nui 1",
+    "module M() {",
+    "  export point P = coordinate(x: 3, y: 4)",
+    "  export line Edge = segment(start: (0, 0), end: (0, 17))",
+    "}",
+    "instance I = M()",
+    "point A = coordinate(x: 0, y: 0)",
+    `text T = label(text: "\${${expression}}", anchor: A, size: 3)`
+  ].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+  const compiled = compileDslDocument(source, { preparsed: parsed,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `invalid-point-selector-${index}`])) });
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+    severity: "error", code: "text-template-hole-invalid", line: 8
+  }));
+});
+
+it.each([
+  ["distance(Edge#start, Edge#end)", "5"],
+  ["lineAngle(Horizontal#start, Vertical#end)", "90"],
+  ["distance(A, B)", "5"],
+  ["distance(A, Edge#end)", "5"],
+  ["distance(G::Edge#start, G::Edge#end)", "13"],
+  ["distance(Parts.Bit#start, Parts.Bit#end)", "5"],
+  ["distance(Saved#start, Saved#end)", "15"],
+  ["distance(m.P, A)", "5"],
+  ["distance(m.Edge#start, A)", "0"],
+  ["distance(m.Edge#end, A)", "17"],
+  ["distance(m.Edge#start, m.Edge#end)", "17"],
+  ["lineAngle(m.Edge#start, Vertical#end)", "0"],
+  ["lineDistance(B, m.Edge)", "3"]
+])("evaluates authored geometry builtin %s in a root label", (expression, expected) => {
+  const source = [
+    "nui 1",
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 3, y: 4)",
+    "line Edge = segment(start: A, end: B)",
+    ...(expression.includes("Parts.") ? ["extract Parts(source: Edge, parts: [Bit: start..end])"] : []),
+    "line Horizontal = segment(start: (0, 0), end: (5, 0))",
+    "line Vertical = segment(start: (0, 0), end: (0, 6))",
+    "group G {",
+    "  line Edge = segment(start: (0, 0), end: (5, 12))",
+    "}",
+    ...(expression.includes("Saved#") ? ["const Saved: line = segment(start: (0, 0), end: (9, 12))"] : []),
+    ...(expression.includes("m.") ? [
+      "module M() {", "  export point P = coordinate(x: 3, y: 4)",
+      "  export line Edge = segment(start: (0, 0), end: (0, 17))", "}", "instance m = M()"
+    ] : []),
+    `text T = label(text: "value=\${${expression}}", anchor: (0, 10), size: 3)`
+  ].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `label-builtin-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("Expected a compiled document");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
+    statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }, evaluationLimitIndex: undefined });
+  const label = elements.find(element => element.name === "T")!;
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: `value=${expected}` });
+  }
+  if (expression.includes("m.Edge")) {
+    for (const invalid of ["m::Edge", "m.Private", "m.Missing"]) {
+      const wrong = source.replace("  export line Edge", "  line Private = segment(start: (0, 0), end: (0, 90))\n  export line Edge")
+        .replace("m.Edge", invalid);
+      const invalidParsed = parseDslSnapshot({ normalizedSource: wrong, sourceRevision: 0 }, true);
+      const rejected = compileDslDocument(wrong, { preparsed: invalidParsed, stagedRootScalarReferenceRoles: true,
+        assignedStatementIds: new Map(invalidParsed.statements.map((_, index) => [index, `invalid-label-builtin-${index}`])) });
+      expect(rejected.document).toBeNull();
+      expect(rejected.diagnostics).toContainEqual(expect.objectContaining({ code: "text-template-hole-invalid", severity: "error" }));
+    }
+  }
+});
+
+const indexedLabelSource = (expression: string) => [
+  "nui 1",
+  "point A = coordinate(x: 0, y: 0)",
+  "point P = coordinate(x: 3, y: 4)",
+  "line First = segment(start: A, end: P)",
+  "line Second = segment(start: (0, 5), end: (0, 17))",
+  "const Ps: point[] = [A, P]",
+  "const Edges: line[] = [First, Second]",
+  "const i: number = 1",
+  "const Derived: point[] = [Second#start, Second#end]",
+  "const Alias: line[] = Edges",
+  `text T = label(text: "value=\${${expression}}", anchor: A, size: 3)`
+].join("\n");
+
+const compileIndexedLabel = (expression: string) => {
+  const source = indexedLabelSource(expression);
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+  return compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `indexed-label-${index}`])) });
+};
+
+it.each(["1", "i"].flatMap(index => ["start", "end"].map(endpoint => [index, endpoint])))(
+  "refuses an indexed point endpoint in a label: [%s]#%s",
+  (index, endpoint) => {
+    const expression = `distance(Ps[${index}]#${endpoint}, A)`;
+    const compiled = compileIndexedLabel(expression);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", code: "text-template-hole-invalid", line: 11
+    }));
+  }
+);
+
+it.each([
+  "distance(Derived[1]#start, A)", "distance(Derived[i]#end, A)",
+  "lineAngle(Ps[1]#start, Edges[0]#end)", "lineAngle(Ps[i]#end, Edges[0]#end)",
+  "distance(Edges[i]#end, A)", "distance(Edges[2]#start, A)"
+])("refuses a nonrepresentable indexed label target: %s", expression => {
+  const compiled = compileIndexedLabel(expression);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+    severity: "error", code: "text-template-hole-invalid", line: 11
+  }));
+});
+
+it.each([
+  ["distance(Ps[1], A)", "5"],
+  ["distance(Ps[i], A)", "5"],
+  ["distance(Edges[1]#start, A)", "5"],
+  ["distance(Derived[1], A)", "17"],
+  ["distance(Derived[i], A)", "17"],
+  ["distance(Alias[1]#end, A)", "17"],
+  ["distance(Edges[1]#start, Edges[1]#end)", "12"],
+  ["lineAngle(Edges[0]#start, Edges[i]#end)", "36.87"]
+])("evaluates the exact indexed label operand %s", (expression, expected) => {
+  const compiled = compileIndexedLabel(expression);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("Expected a compiled document");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
+    statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }, evaluationLimitIndex: undefined });
+  const label = elements.find(element => element.name === "T")!;
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: `value=${expected}` });
+  }
+});
+
+it("keeps authored label measurements on their selected stage and rejects legacy endpoint spellings", () => {
+  const source = [
+    "nui 1",
+    'text Before = label(text: "${distance(Edge#start, Edge#end)}", anchor: (0, 10), size: 3)',
+    "line Edge = segment(start: (0, 0), end: (3, 4))",
+    "move Edge(from: (0, 0), to: (10, 0), scale: 2)",
+    'text After = label(text: "${distance(Edge#start, Edge#end)}", anchor: (0, 20), size: 3)'
+  ].join("\n");
+  const optionsForTest = { stagedRootScalarReferenceRoles: true } as const;
+  const compiled = compileDslDocument(source, optionsForTest);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("Expected a compiled document");
+  const elements = compiled.document.elements;
+  const owner = elements.find(element => element.name === "Edge")!.id;
+  for (const name of ["Before", "After"]) {
+    const id = elements.find(element => element.name === name)!.id;
+    expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+      from: expect.objectContaining({ kind: "element", id }),
+      to: expect.objectContaining({ kind: "geometry-stage", ownerId: owner }),
+      requiredness: "required"
+    }));
+  }
+  const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
+    statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
+    expect(result.errors).toEqual([]);
+    for (const [name, text] of [["Before", "5"], ["After", "10"]]) {
+      expect(result.computedGeometry.get(elements.find(element => element.name === name)!.id)).toMatchObject({ kind: "text", text });
+    }
+  }
+  for (const spelling of ["Edge:start", "Edge.start", "Edge#length"]) {
+    expect(compileDslDocument(source.replace("Edge#start", spelling), optionsForTest).document).toBeNull();
+  }
+});
 
 describe("Task 27 production routing: compileDslDocument -> evaluateElements/canUseRustEvaluationForElements", () => {
   it("前身頃を2枚カット: a typed string hole evaluates via the AST path", () => {
@@ -76,15 +298,56 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
     expect(result.computedGeometry.get(textElementId!)).toMatchObject({ kind: "text", text: "寸法=12.346mm" });
   });
 
+  it("keeps ordinary Record fields and authored geometry properties distinct in the same label", () => {
+    const source = [
+      "nui 1",
+      "record SeamSettings(width: number)",
+      "const settings: SeamSettings = SeamSettings(width: 5)",
+      "line Seam = segment(start: (0, 0), end: (settings.width, 0))",
+      'text T = label(text: "${settings.width} / ${Seam#length}", anchor: none, size: 3)'
+    ].join("\n");
+    const options = { stagedRootScalarReferenceRoles: true as const, assignedStatementIds: new Map([
+      [1, "test:record"], [2, "test:settings"], [3, "test:seam"], [4, "test:label"]
+    ]) };
+    const compiled = compileDslDocument(source, options);
+    expect(compiled.diagnostics).toEqual([]);
+    const elements = compiled.document!.elements;
+    const label = elements.find(element => element.name === "T")!;
+    const line = elements.find(element => element.name === "Seam")!;
+    const template = compiled.textTemplates?.values().next().value;
+    const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "settings.width");
+    expect(binding).toBeDefined();
+    expect(template?.dependencies).toEqual([expect.objectContaining({ bindingId: binding!.id, name: "settings.width" })]);
+    expect(template?.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ expression: expect.objectContaining({ kind: "reference", bindingId: binding!.id }) }),
+      expect.objectContaining({ expression: expect.objectContaining({ kind: "geometryProperty", elementId: line.id, property: "length" }) })
+    ]));
+    const runtimeOptions = buildEvaluationOptions({
+      compiledDocument: { ...compiled, document: compiled.document!, statementMap: compiled.statementMap!, majorVersion: 1 },
+      evaluationLimitIndex: undefined
+    });
+    const ts = evaluateElements(elements, runtimeOptions);
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, runtimeOptions));
+    for (const result of [ts, rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "5 / 5" });
+    }
+
+    for (const invalid of ["settings#width", "Seam.length", "settings.missing"]) {
+      const rejected = compileDslDocument(source.replace("settings.width}", invalid + "}"), options);
+      expect(rejected.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error" })]));
+    }
+  });
+
   it("resolves a group-qualified geometry property into the text hole, graph edge, and Rust payload", () => {
     const source = [
       "nui 1",
       "group G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
-      'text T = label(text: "${G::L.length}", anchor: (0, 10), size: 3)'
+      'text T = label(text: "${G::L#length}", anchor: (0, 10), size: 3)'
     ].join("\n");
-    const { compiled, elements, result, textElementId } = evaluateSource(source);
+    const { compiled, elements, options, result, textElementId } = evaluateSource(source);
     const line = elements.find((element) => element.type === "line" && element.name === "L");
     const textElement = elements.find((element) => element.id === textElementId);
     const template = compiled.textTemplates?.values().next().value;
@@ -100,12 +363,16 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
     if (textSourceOrder === undefined || lineSourceOrder === undefined) {
       throw new Error("Expected source-order positions for both the line and text element.");
     }
-    const expressionText = "G::L.length";
-    const parsed = parseScalarExpression(expressionText, { start: 0, end: expressionText.length });
+    const expressionText = "G::L#length";
+    const parsed = parseScalarExpression(expressionText, { start: 0, end: expressionText.length }, { rolePostfix: true });
     if (!parsed.ast) throw new Error("Expected the geometry property expression to parse.");
     const resolution = resolveGeometryPropertyMetadata(parsed.ast, elements, sourceOrderByElementId, {
       currentElement: textElement,
-      currentSourceOrder: textSourceOrder
+      currentSourceOrder: textSourceOrder,
+      // The low-level resolver takes lexical proof as input. The separately
+      // compiled template and graph below must obtain the same ID themselves.
+      resolveAuthoredGeometryReceiver: (receiver, member) =>
+        receiver.name === "G::L" && member === undefined ? line.id : null
     });
     const typed = typecheckScalarExpression(parsed.ast, {
       expectedType: null,
@@ -154,6 +421,9 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
     ]);
     expect.soft(result.errors.filter((error) => error.elementId === textElement.id)).toEqual([]);
     expect.soft(result.computedGeometry.get(textElement.id)).toMatchObject({ kind: "text", text: "10" });
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
+    expect(rust.errors).toEqual([]);
+    expect(rust.computedGeometry.get(textElement.id)).toMatchObject({ kind: "text", text: "10" });
   });
 
   it("evaluates same-group, root, and cross-group geometry properties to 10", () => {
@@ -161,11 +431,11 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
       "nui 1",
       "group G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
-      '  text Same = label(text: "${L.length}", anchor: (0, 10), size: 3)',
+      '  text Same = label(text: "${L#length}", anchor: (0, 10), size: 3)',
       "}",
-      'text Root = label(text: "${G::L.length}", anchor: (0, 20), size: 3)',
+      'text Root = label(text: "${G::L#length}", anchor: (0, 20), size: 3)',
       "group Test {",
-      '  text Cross = label(text: "${G::L.length}", anchor: (0, 30), size: 3)',
+      '  text Cross = label(text: "${G::L#length}", anchor: (0, 30), size: 3)',
       "}"
     ].join("\n"));
     const line = elements.find((element) => element.type === "line" && element.name === "L");

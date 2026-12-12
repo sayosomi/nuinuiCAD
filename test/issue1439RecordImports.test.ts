@@ -21,8 +21,8 @@ import "./facade.nui" as facade
 const s: seam::SeamSettings = facade::SeamSettings(width: 5, cornerAngle: 45)
 instance use = facade::Forward(s: s)
 instance inline = seam::Forward(s: seam::SeamSettings(width: 9, cornerAngle: 63))
-const width: number = use::out.width
-const angle: number = inline::out.cornerAngle`;
+const width: number = use.out.width
+const angle: number = inline.out.cornerAngle`;
 
 describe("Issue 1439 shared nominal records", () => {
   it("rejects qualified record types and constructors without an import at the source graph boundary", async () => {
@@ -106,7 +106,7 @@ describe("Issue 1439 shared nominal records", () => {
     expect(statement.namePhysicalSpan?.segments.map(s => source.slice(s.from, s.to))).toEqual(["設定"]);
   });
   it("uses the original identity across direct/facade constructors and Module forwarding", async () => {
-    const result = await buildRecordImport(direct, { "seam.nui": seam, "facade.nui": facade });
+    const result = await buildRecordImport(direct, { "seam.nui": seam, "facade.nui": facade }, undefined, true);
     expect(result.graph.valid, JSON.stringify([...result.graph.nodes.values()].map(n => n.sourceDiagnostics))).toBe(true);
     expect(result.analysis.valid, JSON.stringify(result.analysis.diagnostics)).toBe(true);
     expect(result.errors).toEqual([]);
@@ -201,12 +201,12 @@ it("keeps private nested definitions usable through public values without publis
   const result = await buildRecordImport(`nui 1
 import "./lib.nui" as lib
 instance make = lib::Make()
-const x: number = make::out.inner.x`, { "lib.nui": `nui 1
+const x: number = make.out.inner.x`, { "lib.nui": `nui 1
 record Hidden(x: number)
 export record Public(inner: Hidden)
 export module Make() {
   export const out: Public = Public(inner: Hidden(x: 73))
-}` });
+}` }, undefined, true);
   expect(result.graph.valid).toBe(true);
   expect(result.analysis.valid).toBe(true);
   expect(result.errors).toEqual([]);
@@ -297,11 +297,11 @@ export record R(x: number)
 export module Maybe(xs: R[]?) {
   export const out: R[]? = xs
 }` };
-  for (const use of ["const n: number = m::out.length", "const r: lib::R = m::out[0]"]) {
+  for (const use of ["const n: number = m.out.length", "const r: lib::R = m.out[0]"]) {
     const result = await buildRecordImport(`nui 1
 import "./lib.nui" as lib
 instance m = lib::Maybe()
-${use}`, saved);
+${use}`, saved, undefined, true);
     expect(!result.analysis.valid || result.errors.length > 0, JSON.stringify({use,errors:result.errors})).toBe(true);
   }
 });

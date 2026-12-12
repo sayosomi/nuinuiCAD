@@ -165,7 +165,7 @@ const cases: CarryCase[] = [
       "  export const first: number = selected[0]",
       "}",
       "instance Example = Select()",
-      "const result: number = Example::first"
+      "const result: number = Example.first"
     ].join("\n"),
     error: "evaluation-remainder-by-zero"
   },
@@ -182,7 +182,7 @@ const cases: CarryCase[] = [
       "  export const first: number = selected[0]",
       "}",
       "instance Example = Select(p: 17)",
-      "const result: number = Example::first"
+      "const result: number = Example.first"
     ].join("\n"),
     expectedValue: 17
   }
@@ -198,7 +198,7 @@ describe("SAY-484 collection carry control-condition errors through persistent R
   afterAll(() => rustStdio?.dispose());
 
   it.each(cases)("$name", async (testCase) => {
-    const fixture = fixtureFromSource(testCase.source);
+    const fixture = fixtureFromSource(testCase.source, true);
     const compiled = fixture.compiled?.doc;
     if (!compiled) throw new Error(`${testCase.name}: expected a compiled fixture`);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), testCase.name).toEqual([]);

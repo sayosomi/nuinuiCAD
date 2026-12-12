@@ -101,7 +101,7 @@ describe("Issue #1410 closed high-order lineAngle contract", () => {
   afterAll(() => rust?.dispose());
 
   for (const cell of retainedCases) it(`${cell.id} ${JSON.stringify(cell.factors)}`, async () => {
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), cell.source);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), cell.source);
     const diagnostics = compiled.diagnostics.filter(d => d.severity === "error");
     if (cell.expected === "diagnostic" && diagnostics.length) {
       expect(diagnostics.every(d => d.physicalSpan?.segments.length)).toBe(true);

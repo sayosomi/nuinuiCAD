@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compileDslDocument,
-  parseDsl,
+  parseDslSnapshot,
   type CadElement
 } from "@nuinuicad/nui-language";
 import type { EvaluationResult } from "../types/geometry";
@@ -12,11 +12,12 @@ import {
   type CanvasLayerMaterialization
 } from "./canvasLayerPresentation";
 
-const compile = (source: string, identityPrefix = "test") => {
-  const parsed = parseDsl(source);
+const compile = (source: string, identityPrefix = "test", authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored);
   const ids = new Map(parsed.statements.map((_, index) => [index, `${identityPrefix}:statement:${index}`] as const));
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: ids,
     assignedElementIds: ids
   });
@@ -420,13 +421,13 @@ it("#1601 keeps extract membership, Source dependencies and formal outputs indep
     "group Placed {",
     "  line Base in draft = segment(start: (0, 0), end: (10, 0))",
     "  extract E in finish(source: Base, parts: [DraftPart in draft: start..end, FinishPart: start..end])",
-    "  path Use in finish = from(source: E::DraftPart)",
+    "  path Use in finish = from(source: E.DraftPart)",
     "}",
     "layout Sheet {", "  place Placed(at: (0, 0))", "}",
     "svg S(layout: Sheet, layers: [draft], margin: 0)",
     "print P(layout: Sheet, layers: [finish], paper: a4, overlap: 0)"
   ].join("\n");
-  const compiled = compile(source, "extract-layer");
+  const compiled = compile(source, "extract-layer", true);
   expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("expected exact compiled fixture");
   const elements = compiled.document.elements;

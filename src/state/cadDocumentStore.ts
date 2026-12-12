@@ -67,6 +67,8 @@ export type CadDocumentState = {
   currentSourceRevision: number;
   /** Exact-current authoring product, including fatal Source. Never a rendering fallback. */
   currentCompiled: CompiledDslDocument;
+  /** Uses the exact current parser mode, even after a fatal source attempt. */
+  stagedRootScalarReferenceRoles?: true;
   /** Metadata for the latest source revision. Subscribers receive every transition synchronously. */
   sourceUpdate: SourceUpdate;
   /** Last successful compile; never null. */
@@ -151,7 +153,7 @@ export type CadDocumentState = {
   replaceDocument: (document: DslDocumentData, filePath: string | null) => void;
   replaceTextDocument: (
     sourceText: string,
-    options: { currentFilePath: string | null; dirtySinceSave: boolean }
+    options: { currentFilePath: string | null; dirtySinceSave: boolean; stagedRootScalarReferenceRoles?: true }
   ) => void;
   markDocumentSaved: (filePath: string, savedSourceText: string) => void;
   recordCanvasSelection: (previousSelection: SelectionSnapshot) => void;
@@ -287,6 +289,7 @@ const canonicalFields = (value: CanonicalDocumentValue | TextCompileResult) => {
   return {
     sourceText: value.sourceText,
     currentCompiled,
+    stagedRootScalarReferenceRoles: currentCompiled.stagedRootScalarReferenceRoles,
     currentSourceRevision: currentCompiled.spans.sourceMap.sourceRevision,
     doc: value.doc,
     docText: value.docText,
@@ -842,7 +845,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
       selectionAnchorElementId: null
     };
     set((state) => {
-      const compiled = compileFreshCanonicalText(sourceText);
+      const compiled = compileFreshCanonicalText(sourceText, options.stagedRootScalarReferenceRoles);
       selectionElements = compiled.doc.document.elements;
       return {
         ...canonicalFields(compiled),

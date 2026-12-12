@@ -15,9 +15,9 @@ import { analyzeBindings, type BindingAnalysis, type InitializerReference } from
 import { formatBindingIssue } from "./bindingDiagnostics";
 import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type BindingId, type BindingSeed, type SourceNamespaceBindingResolver } from "./bindingCatalog";
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
-import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
+import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import type { ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -26,7 +26,9 @@ import type { ScalarProgramPositionMap } from "./scalarProgram";
 import type { ScalarExpressionType, ScalarType } from "./types";
 import type {
   ScalarExpressionResolvedCollectionIndex,
+  ScalarExpressionResolvedGeometryProperty,
   ScalarExpressionResolvedOptionalCollectionMatch,
+  ScalarExpressionResolvedOptionalMember,
   ScalarExpressionResolvedReference,
   TypedScalarExpression
 } from "./typedExpressionAst";
@@ -40,6 +42,7 @@ import { optionalMatchBinderId } from "./optionalMatchBinder";
 import { scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { tokenizeScalarExpression } from "./expressionTokenizer";
 import {
+  resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex,
   type SourceLexicalDeclaration
@@ -88,6 +91,8 @@ export type AdditionalScalarInitializer = {
   sourceStatementIndex?: number;
   computedReceiver?: RecordComputedReceiver;
   computedSource?: DslStatement;
+  /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
+  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -150,7 +155,72 @@ type RecordFieldCollectionIndexResolver = (input: {
   node: Extract<ScalarExpressionAst, { kind: "recordFieldCollectionIndex" }>;
 }) => ScalarExpressionResolvedCollectionIndex | null;
 
+type AuthoredOrdinaryMemberProof = Pick<Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
+  "span" | "elementName" | "elementNameSpan" | "property" | "propertySpan"> & { authoredRecordGeometry?: true };
+
 type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedDeclarationReference[] };
+
+// The root catalog still owns dependencies and lazy branch handling. Give
+// it the source reference only after Module semantics proved this exact slot.
+const projectAuthoredInitializerAccesses = (
+  ast: ScalarExpressionAst,
+  members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined,
+  ordinaryMembers: ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined,
+  publicCollections: ReadonlyMap<number, number> | undefined,
+  resolvesLocalOrdinaryMember?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => boolean
+): ScalarExpressionAst => {
+  const localBinders = new Set<string>();
+  const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
+    switch (node.kind) {
+      case "referenceAccess": {
+        const collectionIndex = projectAuthoredCollectionIndex(node) ??
+          (publicCollections?.get(node.span.start) === node.span.end ? projectAuthoredPublicCollectionIndex(node) : null);
+        if (collectionIndex) return visit(collectionIndex);
+        const recordField = projectAuthoredRecordFieldCollectionIndex(node);
+        if (recordField) return visit(recordField);
+        const reference = members?.get(node.span.start);
+        if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
+        const ordinaryProof = ordinaryMembers?.get(node.span.start);
+        if (ordinaryProof?.span.end === node.span.end) {
+          const ordinary = projectAuthoredPublicRecordCollectionField(node)?.field ?? projectAuthoredOrdinaryMember(node);
+          if (ordinary) return visit({ ...ordinary, ...ordinaryProof });
+          if (ordinaryProof.authoredRecordGeometry) return { kind: "geometryProperty", ...ordinaryProof };
+        }
+        // The member/index spelling alone does not distinguish an exported
+        // array from an indexed Record field; retain the exact Record proof.
+        const geometry = projectAuthoredConstructionInput(node) ?? projectAuthoredIndexedGeometryProperty(node);
+        if (geometry) return visit(geometry);
+        const ordinary = projectAuthoredOrdinaryMember(node);
+        if (ordinary && !localBinders.has(ordinary.elementName) && resolvesLocalOrdinaryMember?.(ordinary)) return visit(ordinary);
+        return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
+          part.kind === "index" ? { ...part, index: visit(part.index) } : part) };
+      }
+      case "collectionIndex": return { ...node, index: visit(node.index) };
+      case "geometryProperty": return node.occurrenceIndex ? { ...node, occurrenceIndex: visit(node.occurrenceIndex) } : node;
+      case "recordFieldCollectionIndex": return {
+        ...node, receiver: node.receiver.occurrenceIndex
+          ? { ...node.receiver, occurrenceIndex: visit(node.receiver.occurrenceIndex) }
+          : node.receiver,
+        index: visit(node.index)
+      };
+      case "unary": return { ...node, operand: visit(node.operand) };
+      case "binary": return { ...node, left: visit(node.left), right: visit(node.right) };
+      case "group": return { ...node, expression: visit(node.expression) };
+      case "valueIf": return { ...node, condition: visit(node.condition), thenBranch: visit(node.thenBranch),
+        elseBranch: node.elseBranch ? visit(node.elseBranch) : null };
+      case "valueMatch": return { ...node, scrutinee: visit(node.scrutinee), arms: node.arms.map(arm => {
+        const binder = arm.binder && !localBinders.has(arm.binder) ? arm.binder : undefined;
+        if (binder) localBinders.add(binder);
+        const expression = visit(arm.expression);
+        if (binder) localBinders.delete(binder);
+        return { ...arm, expression };
+      }) };
+      case "call": return { ...node, args: node.args.map(arg => ({ ...arg, expression: visit(arg.expression) })) };
+      default: return node;
+    }
+  };
+  return visit(ast);
+};
 
 /** Pure AST walker with no declaration-specific logic - reused as-is by
  * Task 25's conditionalGroupConditionCompiler.ts for the same purpose
@@ -651,11 +721,12 @@ const parseInitializerSource = (
   statement: DslStatement,
   bindingId: BindingId,
   raw: string,
-  span: DslSpan
+  span: DslSpan,
+  rolePostfix?: true
 ):
   | { ok: true; value: ParsedInitializer }
   | { ok: false; diagnostics: readonly DslDiagnostic[] } => {
-  const parsed = parseScalarExpression(" ".repeat(span.start) + raw, span);
+  const parsed = parseScalarExpression(" ".repeat(span.start) + raw, span, { rolePostfix });
   if (!parsed.ast) {
     return {
       ok: false,
@@ -670,7 +741,8 @@ const parseInitializerSource = (
 const parseInitializer = (
   spans: DiagnosticSpanContext,
   statement: Extract<DslStatement, { kind: "typedDeclaration" }>,
-  bindingId: BindingId
+  bindingId: BindingId,
+  rolePostfix?: true
 ):
   | { ok: true; value: ParsedInitializer }
   | { ok: false; diagnostics: readonly DslDiagnostic[] } => {
@@ -681,7 +753,7 @@ const parseInitializer = (
       diagnostics: [compileDiagnostic(spans, statement, statement.keywordSpan, "scalar-program-missing-initializer", "初期化式の範囲を取得できません。", { bindingId })]
     };
   }
-  return parseInitializerSource(spans, statement, bindingId, statement.initializer, span);
+  return parseInitializerSource(spans, statement, bindingId, statement.initializer, span, rolePostfix);
 };
 
 const positionMapFor = (
@@ -703,12 +775,18 @@ export const analyzeTypedDeclarations = ({
   spans,
   includeStatement: includeStatementOption,
   sourceNamespace,
+  stagedRootScalarReferenceRoles,
   additionalBindings,
   additionalBindingResolver,
   additionalGeometryResolver,
   additionalCollectionIndexResolver,
   additionalRecordFieldCollectionIndexResolver,
   additionalOptionalCollectionMatchResolver,
+  guardedInitializerMembers,
+  authoredScalarMembers,
+  authoredOrdinaryMembers,
+  authoredPublicCollections,
+  pendingAuthoredModuleProperties,
   additionalGeometryPropertyResolver,
   resolveGeometryStageSelection,
   additionalInitializers,
@@ -723,17 +801,20 @@ export const analyzeTypedDeclarations = ({
   spans: DiagnosticSpanContext;
   includeStatement?: (statement: DslStatement, statementIndex: number) => boolean;
   sourceNamespace?: SourceLexicalNamespaceIndex;
+  stagedRootScalarReferenceRoles?: true;
   additionalBindings?: readonly BindingSeed[];
   additionalBindingResolver?: SourceNamespaceBindingResolver;
-  additionalGeometryResolver?: (input: {
+  additionalGeometryResolver?: (input: Parameters<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>[0] & {
     readonly statementIndex: number;
-    readonly node: Extract<import("./expressionAst").ScalarExpressionAst, { kind: "reference" | "collectionIndex" | "geometryProperty" }>;
-    readonly occurrenceIndex: number | null;
-    readonly expectedGeometryType: import("../dsl/moduleGeometryInterfaces").ModuleGeometryInterfaceType;
-  }) => import("./typedExpressionAst").ScalarExpressionResolvedGeometryTarget | undefined;
+  }) => ReturnType<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>;
   additionalCollectionIndexResolver?: CollectionIndexResolver;
   additionalRecordFieldCollectionIndexResolver?: RecordFieldCollectionIndexResolver;
   additionalOptionalCollectionMatchResolver?: OptionalCollectionMatchResolver;
+  guardedInitializerMembers?: (statementIndex: number) => ReadonlyMap<number, ScalarExpressionResolvedOptionalMember> | undefined;
+  authoredScalarMembers?: (statementIndex: number) => ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined;
+  authoredOrdinaryMembers?: (statementIndex: number) => ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined;
+  authoredPublicCollections?: (statementIndex: number) => ReadonlyMap<number, number> | undefined;
+  pendingAuthoredModuleProperties?: (statementIndex: number) => ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>> | undefined;
   additionalInitializers?: readonly AdditionalScalarInitializer[];
   /** Synthetic bindings used to typecheck an embedded expression but never
    * emitted as standalone scalar-program declarations. */
@@ -819,7 +900,7 @@ export const analyzeTypedDeclarations = ({
         declarationVersionId: id,
         resolutionMode: "preResolvedOnly"
       });
-      recordDefaultInitializers.push({ bindingId: id, raw: source.text, span: source.span });
+      recordDefaultInitializers.push({ bindingId: id, raw: source.text, span: source.span, sourceAuthoredExpression: "recordFieldDefault" });
     }
   }
   if (recordAnalysis) for (const definition of recordAnalysis.definitionsByStatementIndex.values()) {
@@ -862,6 +943,8 @@ export const analyzeTypedDeclarations = ({
       ...(initializer.sourceStatementIndex === undefined ? {} : { sourceStatementIndex: initializer.sourceStatementIndex }),
       ...(initializer.computedReceiver ? { computedReceiver: initializer.computedReceiver, computedSource: initializer.computedSource } : {}),
       ...(initializer.ast ? { ast: initializer.ast } : {}),
+      ...(initializer.authoredFieldArgument ? { sourceAuthoredExpression: "recordFieldArgument" as const }
+        : initializer.authoredFieldDefault ? { sourceAuthoredExpression: "recordFieldDefault" as const } : {}),
       ...(initializer.recordControlFlowProjection
         ? { recordControlFlowProjection: initializer.recordControlFlowProjection }
         : {})
@@ -920,12 +1003,12 @@ export const analyzeTypedDeclarations = ({
     if (statement.kind === "element" && construction) {
       const slots = geometryLocalArgumentParameters(construction, element);
       if (statement.attrs.some(arg => slots.has(arg.key) &&
-          containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) return true;
+          containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles)))) return true;
       if (construction.construction === "bezier" && element.type === "bezierCurve") {
         const knots = statement.attrs.find(arg => arg.key === "intermediates")?.value;
         if (knots && parseBezierKnots(knots, { start: 0, end: knots.length }).knots.some(knot =>
           bezierKnotScalarArguments(knot.args).some(arg =>
-            containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value))))) return true;
+            containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles))))) return true;
       }
     }
     // An authored choice marker in a number input requires the scalar
@@ -943,7 +1026,7 @@ export const analyzeTypedDeclarations = ({
       getParameterDefinitions(element).some(definition => {
         if (definition.kind !== "number") return false;
         const value = getParameterValue(element, definition.key) as import("../types/geometry").NumericValue;
-        return isNumericExpression(value) && (hasGeometryBuiltinCall(value.expression) || hasNamedBuiltinLocalArgument(value.expression));
+        return isNumericExpression(value) && (hasGeometryBuiltinCall(value.expression) || hasNamedBuiltinLocalArgument(value.expression, stagedRootScalarReferenceRoles));
       })) return true;
     return statement.attrs.some((attr) => {
       const hasTypedNumericOperator = /[\^%]/.test(attr.value);
@@ -1018,9 +1101,9 @@ export const analyzeTypedDeclarations = ({
     const parsed = additional?.ast
       ? { ok: true as const, value: { ast: additional.ast, references: collectTypedDeclarationReferences(additional.ast) } }
       : additional
-      ? parseInitializerSource(spans, statement, binding.id, additional.raw, additional.span)
+      ? parseInitializerSource(spans, statement, binding.id, additional.raw, additional.span, additional.sourceAuthoredExpression ? stagedRootScalarReferenceRoles : undefined)
       : statement.kind === "typedDeclaration"
-        ? parseInitializer(spans, statement, binding.id)
+        ? parseInitializer(spans, statement, binding.id, stagedRootScalarReferenceRoles)
         : { ok: false as const, diagnostics: [compileDiagnostic(spans, statement, statement.keywordSpan, "scalar-program-missing-initializer", "型付きbindingの初期化式を取得できません。", { bindingId: binding.id })] };
     if (!parsed.ok) diagnostics.push(...parsed.diagnostics);
     else {
@@ -1028,7 +1111,32 @@ export const analyzeTypedDeclarations = ({
         if (reference.name === "self") diagnostics.push(compileDiagnostic(spans, statement, reference.span,
           "record-computed-bare-self", "計算フィールドでは self をフィールドへの参照としてのみ使用できます。"));
       }
-      parsedByBindingId.set(binding.id, parsed.value);
+      const members = (!additional || additional.sourceAuthoredExpression && additional.sourceAuthoredExpression !== "recordFieldDefault")
+        ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
+      const ordinary = !additional || additional.sourceAuthoredExpression === "recordFieldArgument"
+        ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
+      if (((!additional || additional.sourceAuthoredExpression) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
+        const statementIndex = sourceStatementIndexFor(binding);
+        const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,
+          !additional ? authoredPublicCollections?.(statementIndex) : undefined,
+          stagedRootScalarReferenceRoles ? node => {
+            // Root carry and iteration members have lexical binding proofs
+            // even when the Module semantic pass has no source-site entry.
+            const site = { statementIndex, node };
+            if (additionalRecordPropertyResolver?.(site) != null) return true;
+            // The first scalar pass can return a provisional collection
+            // carrier for old-style Module qualification. It is not proof
+            // of an authored ordinary member. Require an actual lexical
+            // collection owner before asking the lowering resolver.
+            const owner = sourceNamespace
+              ? resolveSourceLexicalPath(sourceNamespace, statementIndex, parseDslReferenceToken(node.elementName))
+              : null;
+            return owner?.kind === "resolved" &&
+              (owner.declaration.kind === "typedDeclaration" || owner.declaration.kind === "carry") &&
+              additionalGeometryPropertyResolver?.(site)?.kind === "collection";
+          } : undefined);
+        parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
+      } else parsedByBindingId.set(binding.id, parsed.value);
     }
   }
   if (diagnostics.length > 0) return { diagnostics };
@@ -1135,12 +1243,7 @@ export const analyzeTypedDeclarations = ({
       ),
       sourceDeclarationsByStatementId,
       additionalGeometryResolver: additionalGeometryResolver
-        ? ({ node, occurrenceIndex, expectedGeometryType }) => additionalGeometryResolver({
-            statementIndex: sourceStatementIndexFor(binding),
-            node,
-            occurrenceIndex,
-            expectedGeometryType
-          })
+        ? input => additionalGeometryResolver({ ...input, statementIndex: sourceStatementIndexFor(binding) })
         : undefined,
       resolveSourceGeometryPath: sourceNamespace
         ? (elementName) => resolveSourceLexicalPath(sourceNamespace, sourceStatementIndexFor(binding), parseDslReferenceToken(elementName))
@@ -1321,7 +1424,9 @@ export const analyzeTypedDeclarations = ({
     if (!parsed) throw new Error(`typedDeclarationAnalysis: no parsed initializer for ${binding.id}`);
     const prepared = preparedByBindingId.get(binding.id);
     const geometryResolution = geometryResolutionByBindingId.get(binding.id);
-    const builtinGeometryPropertySpanStarts = new Set([
+    const guardedMembers = !additional ? guardedInitializerMembers?.(sourceStatementIndexFor(binding)) : undefined;
+    const ownedPropertySpanStarts = new Set([
+      ...(guardedMembers?.keys() ?? []),
       ...(geometryResolution?.geometryPropertyTargets.keys() ?? []),
       ...(geometryResolution?.geometryEndpointTargets.keys() ?? [])
     ]);
@@ -1333,6 +1438,15 @@ export const analyzeTypedDeclarations = ({
       {
         currentElement: { parentGroupId: ownerContainerId ?? undefined },
         nameContext,
+        pendingAuthoredModuleProperties: !additional || additional.sourceAuthoredExpression === "numericConstructionInput"
+          ? pendingAuthoredModuleProperties?.(sourceStatementIndexFor(binding)) : undefined,
+        resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
+          ? (receiver, member) => {
+              const resolved = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, sourceStatementIndexFor(binding),
+                parseDslReferenceToken(receiver.name), member?.name);
+              return resolved ? reconciledContainers.elementIdByStatementIndex.get(resolved.statementIndex) ?? null : null;
+            }
+          : undefined,
         additionalGeometryPropertyResolver: ({ node }) => {
           const collectionMatchBinders = collectionMatchBindersByNodeStartByBindingId.get(binding.id)?.get(node.span.start) ?? [];
           const binder = [...collectionMatchBinders].reverse().find((candidate) => candidate.name === node.elementName);
@@ -1355,9 +1469,12 @@ export const analyzeTypedDeclarations = ({
           ? ({ node }) => Boolean(additionalRecordPropertyResolver({ statementIndex: sourceStatementIndexFor(binding), node }))
           : undefined,
         currentSourceOrder: sourceStatementIndexFor(binding),
+        // Authored root scalars use the same geometry dependency ordering
+        // as the previous spelling; exact lexical lookup still owns the receiver.
+        allowLaterAuthoredGeometryReceiver: !additional || additional.sourceAuthoredExpression === "numericConstructionInput" ? true : undefined,
         resolveStageSelection: resolveGeometryStageSelection,
-        skipPropertySpanStarts: builtinGeometryPropertySpanStarts.size > 0
-          ? builtinGeometryPropertySpanStarts
+        skipPropertySpanStarts: ownedPropertySpanStarts.size > 0
+          ? ownedPropertySpanStarts
           : undefined
       }
     );
@@ -1373,7 +1490,8 @@ export const analyzeTypedDeclarations = ({
       ),
       geometryBuiltinArguments: geometryResolution?.geometryPropertyTargets,
       geometryEndpointArguments: geometryResolution?.geometryEndpointTargets,
-      geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences
+      geometryPropertyReferences: geometryPropertyResolution.geometryPropertyReferences,
+      optionalMemberReferences: guardedMembers
     });
     const statement = diagnosticStatementFor(binding);
     if (!statement) throw new Error(`typedDeclarationAnalysis: no owner statement for ${binding.id}`);

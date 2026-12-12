@@ -20,14 +20,31 @@ import { DEFAULT_CANVAS_VIEWPORT, initialCadUiState, useCadUiStore } from "../st
 import { hitTestCanvasGeometry } from "../components/DrawingCanvasHitTest";
 import { useCanvasOverlayData } from "../components/useCanvasOverlayData";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
 
-const compileSource = (source: string) => {
-  const parsed = parseDsl(source);
+const compileSource = (source: string, stagedRootScalarReferenceRoles?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, stagedRootScalarReferenceRoles);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `fixture:${index}`] as const))
   });
+};
+
+const commitAuthoredFixture = (source: string) => {
+  const seedText = "nui 1\npoint Seed = coordinate(x: 0, y: 0)";
+  const seed = compileSource(seedText, true);
+  if (!isLastGoodDslDocument(seed)) throw new Error("Expected an authored store seed");
+  useCadDocumentStore.setState({ ...initialCadDocumentState(), sourceText: seedText, docText: seedText,
+    doc: seed, currentCompiled: seed, elements: seed.document.elements });
+  useCadUiStore.setState(initialCadUiState());
+  useCadDocumentStore.getState().commitText(source, "test");
+  const compiled = useCadDocumentStore.getState().doc;
+  expect(compiled.sourceLexicalNamespace).toBeDefined();
+  expect((compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles).toBe(true);
+  expect(useCadDocumentStore.getState().diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  expect(useCadDocumentStore.getState().docText).toBe(source);
+  return compiled;
 };
 
 const fixtureSource = (name: string) => name === "nui1-convex-notch.nui"
@@ -35,7 +52,7 @@ const fixtureSource = (name: string) => name === "nui1-convex-notch.nui"
   : seamAllowanceCopySource;
 
 const compileFixture = (name: string) => {
-  return compileSource(fixtureSource(name));
+  return compileSource(fixtureSource(name), true);
 };
 
 const evaluateFixture = (compiled: ReturnType<typeof compileFixture>) => {
@@ -128,9 +145,7 @@ describe("Module v1 manual fixtures", () => {
       expect.objectContaining({ sourceReference: { base: "写し::後で縫う" } })
     ]));
 
-    useCadDocumentStore.setState(initialCadDocumentState());
-    useCadUiStore.setState(initialCadUiState());
-    useCadDocumentStore.getState().commitText(seamAllowanceCopySource, "test");
+    commitAuthoredFixture(seamAllowanceCopySource);
     useCadUiStore.setState({
       activePointPickTarget: null,
       activeNumericReferencePickTarget: null,
@@ -146,8 +161,8 @@ describe("Module v1 manual fixtures", () => {
     const storePrivateId = storeCompiled.document!.elements.find((element) => element.name === "脇コピー")!.id;
     expect(commandCandidates.some((candidate) => candidate.elementId === storePrivateId)).toBe(false);
     expect(commandCandidates.flatMap((candidate) => candidate.options)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ sourceReference: { base: "写し::先に縫う" } }),
-      expect.objectContaining({ sourceReference: { base: "写し::後で縫う" } })
+      expect.objectContaining({ sourceReference: { base: "写し::先に縫う", authoredMember: { receiver: "写し", name: "先に縫う" } } }),
+      expect.objectContaining({ sourceReference: { base: "写し::後で縫う", authoredMember: { receiver: "写し", name: "後で縫う" } } })
     ]));
 
     const privateId = children.find((element) => element.name === "脇コピー")!.id;
@@ -249,11 +264,11 @@ describe("Module v1 manual fixtures", () => {
     const mutation = compileSource([
       "nui 1",
       "module M(path: line) {",
-      "  move path (from: path.start, to: path.end, scale: 1, angleDeg: 0, mirrorX: false)",
+      "  move path (from: path#start, to: path#end, scale: 1, angleDeg: 0, mirrorX: false)",
       "}",
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "instance Call = M(path: Base)"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(errorsOf(mutation).some((diagnostic) => diagnostic.code === "module-geometry-parameter-mutation")).toBe(true);
 
     const privateReference = compileSource([
@@ -262,8 +277,8 @@ describe("Module v1 manual fixtures", () => {
       "  point Private = coordinate(x: 0, y: 0)",
       "}",
       "instance Call = M()",
-      "point Root = offset(from: Call::Private, dx: 1, dy: 1)"
-    ].join("\n"));
+      "point Root = offset(from: Call.Private, dx: 1, dy: 1)"
+    ].join("\n"), true);
     expect(errorsOf(privateReference).some((diagnostic) => diagnostic.code === "module-private-member")).toBe(true);
   });
 
@@ -378,9 +393,7 @@ describe("Module v1 manual fixtures", () => {
       "line Base = segment(start: (0, 0), end: (5, 0))",
       "line Use = offset(sources: [Base], distance: 1)"
     ].join("\n");
-    useCadDocumentStore.setState(initialCadDocumentState());
-    useCadUiStore.setState(initialCadUiState());
-    useCadDocumentStore.getState().commitText(source, "test");
+    commitAuthoredFixture(source);
     const compiled = useCadDocumentStore.getState().doc as ReturnType<typeof compileFixture>;
     const result = evaluateFixture(compiled);
     const use = compiled.document!.elements.find((element) => element.name === "Use")!;
@@ -400,9 +413,9 @@ describe("Module v1 manual fixtures", () => {
     if (!exported) return;
     expect(applyPickReference(pickRefForOption(exported.candidate.elementId, exported.option), result)).toBe(true);
     finishLinePick();
-    expect(useCadDocumentStore.getState().sourceText).toContain("I::Out");
+    expect(useCadDocumentStore.getState().sourceText).toContain("I.Out");
     expect(useCadDocumentStore.getState().sourceText).not.toContain("module-runtime:");
-    expect(errorsOf(compileSource(useCadDocumentStore.getState().sourceText))).toEqual([]);
+    expect(errorsOf(compileSource(useCadDocumentStore.getState().sourceText, true))).toEqual([]);
   });
 
   it("seeds qualified point and line lists through the current Canvas candidates", () => {
@@ -413,12 +426,10 @@ describe("Module v1 manual fixtures", () => {
       "  export point P = coordinate(x: 0, y: 0)",
       "}",
       "instance I = M()",
-      "line LineUse = offset(sources: [I::Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
-      "line PointUse = polyline(points: [I::P], closed: false)"
+      "line LineUse = offset(sources: [I.Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "line PointUse = polyline(points: [I.P], closed: false)"
     ].join("\n");
-    useCadDocumentStore.setState(initialCadDocumentState());
-    useCadUiStore.setState(initialCadUiState());
-    useCadDocumentStore.getState().commitText(source, "test");
+    commitAuthoredFixture(source);
     const elements = useCadDocumentStore.getState().elements;
     const lineUse = elements.find((element) => element.name === "LineUse");
     const pointUse = elements.find((element) => element.name === "PointUse");
@@ -456,6 +467,33 @@ describe("Module v1 manual fixtures", () => {
     expect(useCadUiStore.getState().activePickModeSession?.draft).toHaveLength(1);
   });
 
+  it("lowers point-list members to the exact visible instance without admitting the private point", () => {
+    const source = `nui 1
+module M(x: number) {
+  export point P = coordinate(x: x, y: 0)
+  point Private = coordinate(x: x, y: 50)
+  export line L = segment(start: P, end: (x, 20))
+}
+instance First = M(x: 5)
+instance Second = M(x: 20)
+line Trace = polyline(points: [First.P, Second.L#end], closed: false)`;
+    const compiled = compileSource(source, true);
+    expect(errorsOf(compiled)).toEqual([]);
+    const elements = compiled.document!.elements;
+    const firstId = elements.find(element => element.name === "First")!.id;
+    const secondId = elements.find(element => element.name === "Second")!.id;
+    const firstPoint = elements.find(element => element.name === "P" && element.parentGroupId === firstId)!;
+    const secondLine = elements.find(element => element.name === "L" && element.parentGroupId === secondId)!;
+    const trace = elements.find(element => element.name === "Trace")!;
+    expect(trace).toMatchObject({ type: "polyline", points: [
+      { mode: "reference", pointId: firstPoint.id },
+      { mode: "derived", elementId: secondLine.id, pointKey: "end" }
+    ] });
+    expect(evaluateFixture(compiled).errors).toEqual([]);
+    const leaked = compileSource(source.replace("First.P", "First.Private"), true);
+    expect(leaked.document).toBeNull();
+  });
+
   it("adopts qualified Module exports and retains their endpoint selectors", () => {
     const source = [
       "nui 1",
@@ -468,9 +506,7 @@ describe("Module v1 manual fixtures", () => {
       "line LineUse = offset(sources: [Base], distance: 1)",
       "line PointUse = polar(start: (0, 0), angle: 0, length: 5)"
     ].join("\n");
-    useCadDocumentStore.setState(initialCadDocumentState());
-    useCadUiStore.setState(initialCadUiState());
-    useCadDocumentStore.getState().commitText(source, "test");
+    commitAuthoredFixture(source);
     const compiled = useCadDocumentStore.getState().doc as ReturnType<typeof compileFixture>;
     expect(errorsOf(compiled)).toEqual([]);
     const result = evaluateFixture(compiled);
@@ -491,7 +527,7 @@ describe("Module v1 manual fixtures", () => {
     if (!exportLine) return;
     expect(applyPickReference(pickRefForOption(exportLine.candidate.elementId, exportLine.option), result)).toBe(true);
     finishLinePick();
-    expect(useCadDocumentStore.getState().sourceText).toContain('I_dot::Out_dot');
+    expect(useCadDocumentStore.getState().sourceText).toContain('I_dot.Out_dot');
     expect(useCadDocumentStore.getState().sourceText).not.toContain("module-runtime:");
 
     const afterLine = useCadDocumentStore.getState().doc as ReturnType<typeof compileFixture>;
@@ -513,8 +549,8 @@ describe("Module v1 manual fixtures", () => {
       pickRefForOption(exportEndpoint.candidate.elementId, exportEndpoint.option),
       evaluateFixture(afterLine)
     )).toBe(true);
-    expect(useCadDocumentStore.getState().sourceText).toContain('start: I_dot::Out_dot.start');
+    expect(useCadDocumentStore.getState().sourceText).toContain('start: I_dot.Out_dot#start');
     expect(useCadDocumentStore.getState().sourceText).not.toContain("module-runtime:");
-    expect(errorsOf(compileSource(useCadDocumentStore.getState().sourceText))).toEqual([]);
+    expect(errorsOf(compileSource(useCadDocumentStore.getState().sourceText, true))).toEqual([]);
   });
 });

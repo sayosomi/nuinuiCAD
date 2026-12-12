@@ -108,7 +108,7 @@ describe("Issue #1419 evaluator boundary and detector regressions", () => {
   for (const id of ["X02", "X05", "X07"]) it(`calibration ${id}`, async () => {
     const source = historical.find(c => c.id === id)!.source;
     counts.compiler++;
-    const compiled = compileCanonicalText(initial, source);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     expect(compiled.status).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
     const fixture = { compiled, elements: compiled.doc.document.elements };
     const options = optionsFor(fixture);
@@ -200,10 +200,11 @@ describe("Issue #1419 evaluator boundary and detector regressions", () => {
     }
   }, 20_000);
 
-  const evaluate = async (program: Program, label: string) => {
+  const evaluate = async (program: Program, label: string, authored?: true) => {
     if (resourceError) throw resourceError;
     counts.compiler++;
-    const compiled = compileCanonicalText(initial, canonicalRegressionSource(program.source));
+    const compiled = compileCanonicalText(initial, canonicalRegressionSource(program.source),
+      authored ? { stagedRootScalarReferenceRoles: authored } : {});
     expect(compiled.status, label).toBe("valid");
     expect(compiled.diagnostics, program.source).toEqual([]);
     const fixture = { compiled, elements: compiled.doc.document.elements };
@@ -231,7 +232,13 @@ describe("Issue #1419 evaluator boundary and detector regressions", () => {
       if (regression.expected === null) program.templates = ["Observed"];
       if (regression.diagnosticBindings) program.diagnosticBindings = regression.diagnosticBindings;
       if (kind === "reproducer" && regression.valueErrors) program.valueErrors = regression.valueErrors;
-      await evaluate(program, `${regression.id}-${kind}`);
+      const authored = /^(?:F04|F05|F06)-/.test(regression.id) ? true : undefined;
+      if (authored) {
+        // Exactly the two known instance members in these frozen reproducers.
+        program.source = canonicalRegressionSource(program.source)
+          .replaceAll("Live::Mark", "Live.Mark").replaceAll("Dormant::Mark", "Dormant.Mark");
+      }
+      await evaluate(program, `${regression.id}-${kind}`, authored);
     }
   });
   for (const { mechanism, ids } of cases) for (const id of ids) {
@@ -243,8 +250,9 @@ describe("Issue #1419 evaluator boundary and detector regressions", () => {
         const pair = makePair(slot, config);
         expect(pair[0].source).not.toBe(pair[1].source);
         for (const [index, program] of pair.entries()) {
-          await evaluate(program, `${id}-${index === 0 ? "A" : "B"}`);
-          if (program.selectedControl) await evaluate(program.selectedControl, `${id}-${index === 0 ? "A" : "B"}-selected-control`);
+          const authored = slot.suite === "G" || (slot.suite === "D" && slot.shape === 2) ? true : undefined;
+          await evaluate(program, `${id}-${index === 0 ? "A" : "B"}`, authored);
+          if (program.selectedControl) await evaluate(program.selectedControl, `${id}-${index === 0 ? "A" : "B"}-selected-control`, authored);
         }
       }), { seed, numRuns: 1, ...(replayPath ? { path: replayPath } : {}), interruptAfterTimeLimit: 25_000, markInterruptAsFailure: true });
       if (run.failed) throw new Error(`${id}: fast-check seed=${seed} path=${run.counterexamplePath} shrinks=${run.numShrinks}\n${String(run.errorInstance)}`, { cause: run.errorInstance });

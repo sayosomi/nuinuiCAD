@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { buildNumericBindingRuntimeEntries } from "../geometry/numericBindingRuntime";
 import { buildPropertyBindingRuntimeEntries } from "../geometry/propertyBindingRuntime";
@@ -8,8 +10,8 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import { buildRustEvaluationInput } from "../geometry/rustEvaluationInput";
 import { buildConditionalMutationOwners, conditionalOwnerIdByElementId } from "../scalars/conditionalMutationControl";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId } from "../scalars/forGroupMutationControl";
-import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseScalarExpression, typecheckScalarExpression } from "@nuinuicad/nui-language";
+import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
   moduleCarryBindingIdFor,
   moduleRecordScalarBindingIdFor,
@@ -27,17 +29,31 @@ import { pickCandidates } from "../model/pickCandidates";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { GeometryInputTarget } from "../types/geometry";
 
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
+
 const isGeometryInputTargetList = (
   target: GeometryInputTarget | readonly GeometryInputTarget[]
 ): target is readonly GeometryInputTarget[] => Array.isArray(target);
 
-const compileWithIds = (source: string, prefix = "task6") => {
-  const parsed = parseDsl(source);
+const compileWithIds = (source: string, prefix = "task6", authored?: true) => {
+  const parsed = authored ? parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored) : parseDsl(source);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `${prefix}:${index}`] as const))
   });
 };
+
+const compileAuthored = (source: string, prefix = "task6") => compileWithIds(source, prefix, true);
 
 const evaluateCompiled = (compiled: ReturnType<typeof compileWithIds>) => {
   if (!compiled.document || !compiled.statementMap) throw new Error("expected a compiled document");
@@ -217,8 +233,8 @@ const expectValid = (compiled: ReturnType<typeof compileWithIds>) => {
   expect(compiled.document).not.toBeNull();
 };
 
-const expectModuleCarryResult = (source: string, prefix: string, expectedValue: number) => {
-  const compiled = compileWithIds(source, prefix);
+const expectModuleCarryResult = (source: string, prefix: string, expectedValue: number, authored?: true) => {
+  const compiled = compileWithIds(source, prefix, authored);
   expectValid(compiled);
   const loop = compiled.document!.elements.find((element) => element.type === "forGroup");
   if (!loop || loop.type !== "forGroup") throw new Error("expected a materialized Module forGroup");
@@ -273,9 +289,9 @@ describe("module scalar runtime integration", () => {
       "point B = coordinate(x: 100, y: 0)",
       "for i in range(min: 0, max: 1, step: 1) {",
       "  line Mark = segment(start: A, end: B)",
-      "  line Out = offset(sources: [Mark[i]], distance: Mark[i].length, side: @left, closed: false, suppressTrimWarnings: false)",
+      "  line Out = offset(sources: [Mark[i]], distance: Mark[i]#length, side: @left, closed: false, suppressTrimWarnings: false)",
       "}"
-    ].join("\n"), "for-group-occurrence-index");
+    ].join("\n"), "for-group-occurrence-index", true);
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
     expect(evaluated.errors).toEqual([]);
@@ -294,11 +310,11 @@ describe("module scalar runtime integration", () => {
       "  point B = coordinate(x: 100, y: 0)",
       "  for i in range(min: 0, max: 1, step: 1) {",
       "    line Mark = segment(start: A, end: B)",
-      "    line Out = offset(sources: [Mark[i]], distance: Mark[i].length, side: @left, closed: false, suppressTrimWarnings: false)",
+      "    line Out = offset(sources: [Mark[i]], distance: Mark[i]#length, side: @left, closed: false, suppressTrimWarnings: false)",
       "  }",
       "}",
       "instance One = M()"
-    ].join("\n"), "module-for-group-occurrence-index");
+    ].join("\n"), "module-for-group-occurrence-index", true);
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
     expect(evaluated.errors).toEqual([]);
@@ -431,30 +447,30 @@ describe("module scalar runtime integration", () => {
       "const paths: path[] = [A, B]",
       "const index: number = 1",
       "const count: number = paths.length",
-      "const first: number = paths[0].length",
-      "const second: number = paths[1].length",
-      "const dynamic: number = paths[index].length",
+      "const first: number = paths[0]#length",
+      "const second: number = paths[1]#length",
+      "const dynamic: number = paths[index]#length",
       "const selected: path = paths[0]",
-      "const selectedLength: number = selected.length",
+      "const selectedLength: number = selected#length",
       "line Curve = polyline(points: [(0, 0), (30, 0), (30, 40)], closed: false)",
       "const curvePaths: path[] = [Curve]",
-      "const indexedCurveLength: number = curvePaths[0].length",
+      "const indexedCurveLength: number = curvePaths[0]#length",
       "const takeBoth: boolean = true",
       "const many: path[] = if (takeBoth) { [A, B] } else { [A] }",
       "const manyCount: number = many.length",
-      "const manySecond: number = many[1].length",
+      "const manySecond: number = many[1]#length",
       "const takeOne: boolean = false",
       "const one: path[] = if (takeOne) { [A, B] } else { [A] }",
       "const oneCount: number = one.length",
-      "const oneFirst: number = one[0].length",
+      "const oneFirst: number = one[0]#length",
       "module Measure(paths: path[], index: number) {",
       "  export const count: number = paths.length",
-      "  export const selected: number = paths[index].length",
+      "  export const selected: number = paths[index]#length",
       "}",
       "instance First = Measure(paths: [A, B], index: 0)",
       "instance Second = Measure(paths: [A, B], index: 1)",
       "instance Curved = Measure(paths: [Curve], index: 0)"
-    ].join("\n"), "issue-1817-root-module-path-property");
+    ].join("\n"), "issue-1817-root-module-path-property", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -472,7 +488,8 @@ describe("module scalar runtime integration", () => {
       oneFirst: 50
     };
     for (const [name, value] of Object.entries(expectedRootValues)) {
-      expect(scalarBindingResultFor(compiled, result, name), name).toMatchObject({
+      const actual = scalarBindingResultFor(compiled, result, name);
+      expect(actual, `${name}: ${JSON.stringify(actual)}`).toMatchObject({
         status: "ok",
         value: { kind: "number", value }
       });
@@ -499,8 +516,8 @@ describe("module scalar runtime integration", () => {
       "line B = segment(start: (50, 0), end: (50, 30))",
       "const paths: path[] = [A, B]",
       `const index: number = ${index}`,
-      "const selectedLength: number = paths[index].length"
-    ].join("\n"), `issue-1817-invalid-index-${index.replaceAll(" ", "")}`);
+      "const selectedLength: number = paths[index]#length"
+    ].join("\n"), `issue-1817-invalid-index-${index.replaceAll(" ", "")}`, true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -583,13 +600,13 @@ describe("module scalar runtime integration", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "const selectedByProperty: point[] = if (AB.length > 0) { [A, B] } else { [A] }",
+      "const selectedByProperty: point[] = if (AB#length > 0) { [A, B] } else { [A] }",
       "const propertyCount: number = selectedByProperty.length",
       "line PropertyUse = segment(start: selectedByProperty[0], end: selectedByProperty[1])",
       "const selectedByBuiltin: point[] = if (distance(A, B) > 0) { [A, B] } else { [A] }",
       "const builtinCount: number = selectedByBuiltin.length",
       "line BuiltinUse = segment(start: selectedByBuiltin[0], end: selectedByBuiltin[1])"
-    ].join("\n"), "collection-selector-source-order");
+    ].join("\n"), "collection-selector-source-order", true);
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
     expect(evaluated.errors).toEqual([]);
@@ -673,17 +690,17 @@ describe("module scalar runtime integration", () => {
   });
 
   it("selects Module collection branches per instance", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M(flag: boolean) {",
       "  export const out: number[] = if (flag) { [1] } else { [2, 3] }",
       "}",
       "instance A = M(flag: true)",
       "instance B = M(flag: false)",
-      "const a: number = A::out[0]",
-      "const b: number = B::out[1]",
-      "const alen: number = A::out.length",
-      "const blen: number = B::out.length"
+      "const a: number = A.out[0]",
+      "const b: number = B.out[1]",
+      "const alen: number = A.out.length",
+      "const blen: number = B.out.length"
     ].join("\n"));
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
@@ -715,9 +732,9 @@ describe("module scalar runtime integration", () => {
       "  }",
       "}",
       "instance A = ChoiceModule(flag: true)",
-      "const selected: number = A::amount",
-      "const selectedSide: choice(left, right) = A::side"
-    ].join("\n"));
+      "const selected: number = A.amount",
+      "const selectedSide: choice(left, right) = A.side"
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -756,9 +773,9 @@ describe("module scalar runtime integration", () => {
       "    }",
       "}",
       "instance A = MatchModule(size: @small)",
-      "const selected: number = A::amount",
-      "const selectedSide: choice(left, right) = A::side"
-    ].join("\n"));
+      "const selected: number = A.amount",
+      "const selectedSide: choice(left, right) = A.side"
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1008,12 +1025,12 @@ describe("module scalar runtime integration", () => {
   });
 
   it("evaluates module geometry builtin operands through the production lowered path", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point P = coordinate(x: 3, y: 4)",
       "line Baseline = segment(start: (0, 0), end: (1, 0))",
       "module Example(baseline: line, p: point, delta: number) {",
-      "  const measured: number = distance(baseline.start, p)",
+      "  const measured: number = distance(baseline#start, p)",
       "  export point Q = coordinate(",
       "    x: measured + delta,",
       "    y: lineDistance(p, baseline)",
@@ -1021,7 +1038,7 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance Use = Example(baseline: Baseline, p: P, delta: 2)",
       "point ExpectedModuleQ = coordinate(x: 7, y: 4)",
-      "const moduleCheck: number = distance(Use::Q, ExpectedModuleQ)"
+      "const moduleCheck: number = distance(Use.Q, ExpectedModuleQ)"
     ].join("\n"));
     expectValid(compiled);
 
@@ -1039,7 +1056,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("materializes a Module geometry parameter through the shared source target", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "line Baseline = segment(start: (0, 0), end: (10, 0))",
       "point SourcePoint = coordinate(x: 3, y: 4)",
@@ -1051,7 +1068,7 @@ describe("module scalar runtime integration", () => {
       "  export path Output = from(source: input)",
       "}",
       "instance Use = Consumer(input: Baseline)",
-      "path RootCopy = from(source: Use::Output)"
+      "path RootCopy = from(source: Use.Output)"
     ].join("\n"), "materialized-module-geometry");
     expectValid(compiled);
 
@@ -1082,7 +1099,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("projects Module export aliases and root alias chains as concrete geometry value producers", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module AliasProvider(input: point) {",
       "  export const Output: point = input",
@@ -1092,9 +1109,9 @@ describe("module scalar runtime integration", () => {
       "point SourceB = coordinate(x: 20, y: 5)",
       "instance A = AliasProvider(input: SourceA)",
       "instance B = AliasProvider(input: SourceB)",
-      "const RootA: point = A::Output",
+      "const RootA: point = A.Output",
       "const ChainA: point = RootA",
-      "const RootB: point = B::Output",
+      "const RootB: point = B.Output",
       "const ChainB: point = RootB",
       "line UseA = segment(start: ChainA, end: (0, 0))",
       "line UseB = segment(start: ChainB, end: (0, 0))"
@@ -1286,7 +1303,7 @@ describe("module scalar runtime integration", () => {
       "  const ordinaryLength: number = ordinary.length",
       "}",
       "instance Use = Example(input: Box(xs: [17, 19, 23, 29], ys: [1]))"
-    ].join("\n"), "module-record-field-collection-cardinality");
+    ].join("\n"), "module-record-field-collection-cardinality", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1363,22 +1380,22 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance Short = Read(input: Bundle(xs: [5, 11]))",
       "instance Long = Read(input: Bundle(xs: [2, 17, 31]))",
-      "const shortFirst: number = Short::first",
-      "const shortSecond: number = Short::second",
-      "const shortAliasFirst: number = Short::aliasFirst",
-      "const shortAliasSecond: number = Short::aliasSecond",
-      "const shortLength: number = Short::inputLength",
-      "const shortAliasLength: number = Short::aliasLength",
-      "const shortConstructedSecond: number = Short::constructedSecond",
-      "const longFirst: number = Long::first",
-      "const longSecond: number = Long::second",
-      "const longAliasFirst: number = Long::aliasFirst",
-      "const longAliasSecond: number = Long::aliasSecond",
-      "const longLength: number = Long::inputLength",
-      "const longAliasLength: number = Long::aliasLength",
-      "const longConstructedSecond: number = Long::constructedSecond"
+      "const shortFirst: number = Short.first",
+      "const shortSecond: number = Short.second",
+      "const shortAliasFirst: number = Short.aliasFirst",
+      "const shortAliasSecond: number = Short.aliasSecond",
+      "const shortLength: number = Short.inputLength",
+      "const shortAliasLength: number = Short.aliasLength",
+      "const shortConstructedSecond: number = Short.constructedSecond",
+      "const longFirst: number = Long.first",
+      "const longSecond: number = Long.second",
+      "const longAliasFirst: number = Long.aliasFirst",
+      "const longAliasSecond: number = Long.aliasSecond",
+      "const longLength: number = Long.inputLength",
+      "const longAliasLength: number = Long.aliasLength",
+      "const longConstructedSecond: number = Long.constructedSecond"
     ].join("\n");
-    const compiled = compileWithIds(source, "say422-module-record-field-index");
+    const compiled = compileWithIds(source, "say422-module-record-field-index", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1466,7 +1483,7 @@ describe("module scalar runtime integration", () => {
         ];
       })
       .sort(([left], [right]) => String(left).localeCompare(String(right)));
-    const repeated = compileWithIds(source, "say422-module-record-field-index");
+    const repeated = compileWithIds(source, "say422-module-record-field-index", true);
     expect(metadataFor(repeated)).toEqual(metadataFor(compiled));
   });
 
@@ -1484,11 +1501,11 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance Empty = Read(input: Bundle(xs: []), values: [])",
       "instance Pair = Read(input: Bundle(xs: [5, 11]), values: [5, 11])",
-      "const emptyIndex: number = Empty::first",
-      "const negativeIndex: number = Pair::negativeIndex",
-      "const fractionalIndex: number = Pair::fractionalIndex",
-      "const outOfRange: number = Pair::outOfRange"
-    ].join("\n"), "say422-module-record-field-index-invalid");
+      "const emptyIndex: number = Empty.first",
+      "const negativeIndex: number = Pair.negativeIndex",
+      "const fractionalIndex: number = Pair.fractionalIndex",
+      "const outOfRange: number = Pair.outOfRange"
+    ].join("\n"), "say422-module-record-field-index-invalid", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -1503,6 +1520,153 @@ describe("module scalar runtime integration", () => {
     for (const name of ["emptyIndex", "negativeIndex", "fractionalIndex", "outOfRange"]) {
       expect(scalarValue(name), name).toMatchObject({ status: "error", issueCode: "evaluation-collection-index-invalid" });
     }
+  });
+
+  it("evaluates the exact public scalar from root authored value-for bodies", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "module Config(n: number) {",
+      "  export const value: number = n",
+      "}",
+      "instance A = Config(n: 7)",
+      "const items: number[] = [1, 2]",
+      "const left: number[] = for item in items { item + A.value }",
+      "const right: number[] = for item in items { item + B.value }",
+      "instance B = Config(n: 19)",
+      "const xValue: number = left[0]",
+      "const yValue: number = right[1]",
+      "point Result = coordinate(x: xValue, y: yValue)"
+    ].join("\n"), "authored-root-scalar-map", true);
+    expectValid(compiled);
+    const elements = compiled.document!.elements;
+    const point = elements.find(element => element.name === "Result")!;
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    })));
+    for (const result of [evaluateCompiled(compiled), rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 8, y: 21 });
+    }
+  });
+
+  it.each([
+    ["item + A::value", "item"], ["item + A.hidden", "item"],
+    ["item + A.missing", "item"], ["A + A.value", "A"]
+  ] as const)("rejects an unproven root value-for export %s", (body, binder) => {
+    const compiled = compileWithIds([
+      "nui 1", "module Config() {", "  export const value: number = 7",
+      "  const hidden: number = 20", "}", "instance A = Config()",
+      "const items: number[] = [1, 2]",
+      `const mapped: number[] = for ${binder} in items { ${body} }`,
+      "instance Later = Config()"
+    ].join("\n"), "authored-root-scalar-map-invalid", true);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line: 8 })]));
+  });
+
+  it("reads authored public collection cardinality and indexed values from the selected Module instance", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "module Provider(items: number[]) {",
+      "  export const ordinary: number[] = items",
+      "}",
+      "instance A = Provider(items: [1, 2])",
+      "instance B = Provider(items: [3, 4, 5])",
+      "const first: number = A.ordinary.length",
+      "const second: number = B.ordinary.length",
+      "const index: number = 1",
+      "const selected: number = B.ordinary[index]",
+      "point Result = coordinate(x: first + selected, y: second)",
+      "point Direct = coordinate(x: B.ordinary[index], y: A.ordinary.length)",
+      "module Consumer() {",
+      "  instance Child = Provider(items: [8, 9, 10, 11])",
+      "  export const read: number = Child.ordinary[2] + Child.ordinary.length",
+      "}",
+      "instance Reader = Consumer()",
+      "point Nested = coordinate(x: Reader.read, y: 0)"
+    ].join("\n"), "authored-collection-length", true);
+    expectValid(compiled);
+    const elements = compiled.document!.elements;
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument,
+      evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    })));
+    for (const result of [evaluateCompiled(compiled), rust]) {
+      expect(result.errors).toEqual([]);
+      for (const [name, x, y] of [["Result", 6, 3], ["Direct", 4, 2], ["Nested", 14, 0]] as const) {
+        const point = elements.find(element => element.name === name)!;
+        expect(result.computedGeometry.get(point.id), name).toMatchObject({ kind: "point", x, y });
+      }
+    }
+  });
+
+  it.each(["A::ordinary[0]", "A::ordinary.length", "A.ordinary#length", "A.hidden.length",
+    "A.hidden[0]", "A.missing[0]", "A.optional[0]", "A.optional.length", "Shadow.ordinary[0]"])(
+    "rejects mismatched authored public collection operands %s", (operand) => {
+      const compiled = compileWithIds([
+        "nui 1",
+        "module Provider() {",
+        "  export const ordinary: number[] = [1, 2]",
+        "  export const optional: number[]? = none",
+        "  const hidden: number[] = [3]",
+        "}",
+        "instance A = Provider()",
+        "group Shadow {",
+        "  const ordinary: number[] = [4]",
+        "}",
+        `const result: number = ${operand}`
+      ].join("\n"), "authored-collection-invalid", true);
+      expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line: 11 })]));
+    }
+  );
+
+  it("uses a typed index and the selected public Record collection's field", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "record Box(n: number)",
+      "module Make(n: number) {",
+      "  export const Items: Box[] = [Box(n: n), Box(n: n + 10)]",
+      "}",
+      "instance One = Make(n: 19)",
+      "instance Two = Make(n: 43)",
+      "const pick: number = 1",
+      "point result = coordinate(x: One.Items[pick].n, y: Two.Items[pick].n)"
+    ].join("\n"), "authored-indexed-export-record", true);
+    expectValid(compiled);
+    const elements = compiled.document!.elements;
+    const target = elements.find(element => element.name === "result")!;
+    for (const result of [
+      evaluateCompiled(compiled),
+      evaluationPayloadToResult(evaluateWithProvidedRust(elements, buildEvaluationOptions({
+        compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+      })))
+    ]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(target.id)).toMatchObject({ kind: "point", x: 29, y: 53 });
+    }
+  });
+
+  it.each([
+    ["const Result: number = One::Items[1].n", 10],
+    ["const Result: number = One.Items[1]#n", 10],
+    ["const Result: number = One.Items[true].n", 10],
+    ["const Result: number = One.hidden[1].n", 10],
+    ["const Result: point = One::out.p", 10],
+    ["const Result: point = One.out#p", 10],
+    ["const Result: point = One.optional.p", 10]
+  ])("rejects an invalid separator, owner or index: %s", (source, line) => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "record Box(n: number, p: point)",
+      "module Make() {",
+      "  export const out: Box = Box(n: 8, p: (1, 2))",
+      "  export const optional: Box? = none",
+      "  export const Items: Box[] = [out, out]",
+      "  const hidden: Box[] = [out, out]",
+      "}",
+      "instance One = Make()",
+      source
+    ].join("\n"), "authored-export-record-invalid", true);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line })]));
   });
 
   it("projects qualified Module exported record collection fields through canonical field contents", () => {
@@ -1524,22 +1688,22 @@ describe("module scalar runtime integration", () => {
       "instance A = Direct(start: 5, xs: [5, 11])",
       "instance B = Direct(start: 17, xs: [17, 19])",
       "instance AliasUse = Alias(start: 29, xs: [29, 31])",
-      "const reducedFirst: number = Use::output.xs[0]",
-      "const reducedMultiDigit: number = Use::output.xs[123]",
-      "const reducedLength: number = Use::output.xs.length",
-      "const first: number = A::output.xs[0]",
-      "const second: number = A::output.xs[1]",
-      "const length: number = A::output.xs.length",
-      "const otherFirst: number = B::output.xs[0]",
-      "const otherLength: number = B::output.xs.length",
-      "const aliasFirst: number = AliasUse::output.xs[0]",
-      "const aliasLength: number = AliasUse::output.xs.length",
-      "const directScalar: number = A::output.amount",
-      "const ordinaryExportIndex: number = A::ordinary[1]",
-      "const ordinaryExportLength: number = A::ordinary.length",
-      "const outOfRange: number = A::output.xs[4]"
+      "const reducedFirst: number = Use.output.xs[0]",
+      "const reducedMultiDigit: number = Use.output.xs[123]",
+      "const reducedLength: number = Use.output.xs.length",
+      "const first: number = A.output.xs[0]",
+      "const second: number = A.output.xs[1]",
+      "const length: number = A.output.xs.length",
+      "const otherFirst: number = B.output.xs[0]",
+      "const otherLength: number = B.output.xs.length",
+      "const aliasFirst: number = AliasUse.output.xs[0]",
+      "const aliasLength: number = AliasUse.output.xs.length",
+      "const directScalar: number = A.output.amount",
+      "const ordinaryExportIndex: number = A.ordinary[1]",
+      "const ordinaryExportLength: number = A.ordinary.length",
+      "const outOfRange: number = A.output.xs[4]"
     ].join("\n");
-    const compiled = compileWithIds(source, "say423-qualified-record-collection-field");
+    const compiled = compileWithIds(source, "say423-qualified-record-collection-field", true);
     expectValid(compiled);
     const evaluated = evaluateCompiled(compiled);
 
@@ -1651,7 +1815,7 @@ describe("module scalar runtime integration", () => {
       "  const invalid: number = items[0].xs[index]",
       "}",
       'instance Use = Read(items: records, index: "zero")'
-    ].join("\n"), "say425-indexed-record-field-nonnumeric");
+    ].join("\n"), "say425-indexed-record-field-nonnumeric", true);
     expect(invalidType.diagnostics.some((diagnostic) =>
       diagnostic.severity === "error" &&
       diagnostic.expectedType?.kind === "number" &&
@@ -1670,10 +1834,10 @@ describe("module scalar runtime integration", () => {
       "  export const invalidLiteralRecordIndex: number = items[9].xs[0]",
       "}",
       "instance Use = Read(items: records)",
-      "const invalidFieldResult: number = Use::invalidFieldIndex",
-      "const invalidDynamicRecordResult: number = Use::invalidDynamicRecordIndex",
-      "const invalidLiteralRecordResult: number = Use::invalidLiteralRecordIndex"
-    ].join("\n"), "say425-indexed-record-field-out-of-range");
+      "const invalidFieldResult: number = Use.invalidFieldIndex",
+      "const invalidDynamicRecordResult: number = Use.invalidDynamicRecordIndex",
+      "const invalidLiteralRecordResult: number = Use.invalidLiteralRecordIndex"
+    ].join("\n"), "say425-indexed-record-field-out-of-range", true);
     expect(outOfRange.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluated = evaluateCompiled(outOfRange);
     for (const name of ["invalidFieldResult", "invalidDynamicRecordResult", "invalidLiteralRecordResult"]) {
@@ -1696,7 +1860,7 @@ describe("module scalar runtime integration", () => {
       "const records: Bundle[] = [source]",
       "const first: number = records[0].xs[0]",
       "const second: number = records[0].xs[1]"
-    ].join("\n"), "say425-root-record-collection");
+    ].join("\n"), "say425-root-record-collection", true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluated = evaluateCompiled(compiled);
     for (const [name, expected] of [["first", 3], ["second", 5]] as const) {
@@ -1712,7 +1876,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("emits the canonical root record collection-field producer for a Module-forwarded record", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "record Packet(xs: number[], tag: number)",
       "const Input: Packet = Packet(xs: [7, 19], tag: 101)",
@@ -1720,10 +1884,15 @@ describe("module scalar runtime integration", () => {
       "  export const out: Packet = packet",
       "}",
       "instance Use = Forward(packet: Input)",
-      "const Length: number = Use::out.xs.length",
-      "const First: number = Use::out.xs[0]",
-      "const Tag: number = Use::out.tag"
-    ].join("\n"), "issue1376-root-record-forward");
+      "const Length: number = Use.out.xs.length",
+      "const First: number = Use.out.xs[0]",
+      "const Tag: number = Use.out.tag"
+    ].join("\n");
+    const compiled = compileWithIds(source, "issue1376-root-record-forward", true);
+    for (const token of ["Use::out.xs[0]", "Use#out.xs[0]", "Use.out.xs#length"]) {
+      const invalid = compileWithIds(source.replace("Use.out.xs[0]", token), "issue1376-record-role-negative", true);
+      expect(invalid.document, token).toBeNull();
+    }
     expectValid(compiled);
 
     const rootFieldContentsId = rootRecordFieldContentsIdFor(compiled, "Input", "xs");
@@ -1794,22 +1963,22 @@ describe("module scalar runtime integration", () => {
       "instance LocalUse = LocalForward(packet: Short)",
       "instance InlineUse = Forward(packet: Packet(xs: [13, 17], tag: 303))",
       "instance FactoryUse = Factory()",
-      "const shortLength: number = ShortUse::out.xs.length",
-      "const shortFirst: number = ShortUse::out.xs[0]",
-      "const shortTag: number = ShortUse::out.tag",
-      "const longLength: number = LongUse::out.xs.length",
-      "const longFirst: number = LongUse::out.xs[0]",
-      "const longSecond: number = LongUse::out.xs[1]",
-      "const longTag: number = LongUse::out.tag",
-      "const localLength: number = LocalUse::out.xs.length",
-      "const localFirst: number = LocalUse::out.xs[0]",
-      "const localTag: number = LocalUse::out.tag",
-      "const inlineLength: number = InlineUse::out.xs.length",
-      "const inlineFirst: number = InlineUse::out.xs[0]",
-      "const inlineTag: number = InlineUse::out.tag",
-      "const factoryLength: number = FactoryUse::out.xs.length",
-      "const factoryFirst: number = FactoryUse::out.xs[0]",
-      "const factoryTag: number = FactoryUse::out.tag",
+      "const shortLength: number = ShortUse.out.xs.length",
+      "const shortFirst: number = ShortUse.out.xs[0]",
+      "const shortTag: number = ShortUse.out.tag",
+      "const longLength: number = LongUse.out.xs.length",
+      "const longFirst: number = LongUse.out.xs[0]",
+      "const longSecond: number = LongUse.out.xs[1]",
+      "const longTag: number = LongUse.out.tag",
+      "const localLength: number = LocalUse.out.xs.length",
+      "const localFirst: number = LocalUse.out.xs[0]",
+      "const localTag: number = LocalUse.out.tag",
+      "const inlineLength: number = InlineUse.out.xs.length",
+      "const inlineFirst: number = InlineUse.out.xs[0]",
+      "const inlineTag: number = InlineUse.out.tag",
+      "const factoryLength: number = FactoryUse.out.xs.length",
+      "const factoryFirst: number = FactoryUse.out.xs[0]",
+      "const factoryTag: number = FactoryUse.out.tag",
       "record TagOnly(tag: number)",
       "const Scalar: TagOnly = TagOnly(tag: 505)",
       "const ScalarAlias: TagOnly = Scalar",
@@ -1817,12 +1986,12 @@ describe("module scalar runtime integration", () => {
       "  export const out: TagOnly = input",
       "}",
       "instance ScalarUse = ScalarForward(input: ScalarAlias)",
-      "const scalarOnlyTag: number = ScalarUse::out.tag",
+      "const scalarOnlyTag: number = ScalarUse.out.tag",
       "const standalone: number[] = [4, 4, 8]",
       "const standaloneAlias: number[] = standalone",
       "const standaloneLength: number = standaloneAlias.length",
       "const standaloneDuplicate: number = standaloneAlias[1]"
-    ].join("\n"), "issue1376-record-instance-isolation");
+    ].join("\n"), "issue1376-record-instance-isolation", true);
     expectValid(compiled);
 
     const collections = compiled.scalarProgram?.collectionValues ?? [];
@@ -1882,14 +2051,14 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance EmptyUse = Forward(packet: Empty)",
       "instance RepeatedUse = Forward(packet: Repeated)",
-      "const emptyLength: number = EmptyUse::out.xs.length",
-      "const emptyTag: number = EmptyUse::out.tag",
-      "const repeatedLength: number = RepeatedUse::out.xs.length",
-      "const repeatedFirst: number = RepeatedUse::out.xs[0]",
-      "const repeatedThird: number = RepeatedUse::out.xs[2]",
-      "const repeatedLast: number = RepeatedUse::out.xs[3]",
-      "const repeatedTag: number = RepeatedUse::out.tag"
-    ].join("\n"), "issue1376-root-record-collection-edge-cases");
+      "const emptyLength: number = EmptyUse.out.xs.length",
+      "const emptyTag: number = EmptyUse.out.tag",
+      "const repeatedLength: number = RepeatedUse.out.xs.length",
+      "const repeatedFirst: number = RepeatedUse.out.xs[0]",
+      "const repeatedThird: number = RepeatedUse.out.xs[2]",
+      "const repeatedLast: number = RepeatedUse.out.xs[3]",
+      "const repeatedTag: number = RepeatedUse.out.tag"
+    ].join("\n"), "issue1376-root-record-collection-edge-cases", true);
     expectValid(compiled);
 
     const collections = compiled.scalarProgram?.collectionValues ?? [];
@@ -1922,7 +2091,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("preserves parent-local record aliases and collection fields when forwarding to a child Module", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "record Bundle(scalar: number, xs: number[])",
       "module Leaf(input: Bundle) {",
@@ -1936,22 +2105,22 @@ describe("module scalar runtime integration", () => {
       "  instance Forwarded = Leaf(input: alias)",
       "  export const sameModuleScalar: number = alias.scalar",
       "  export const sameModuleLength: number = alias.xs.length",
-      "  export const directLength: number = Direct::childLength",
-      "  export const forwardedScalar: number = Forwarded::childScalar",
-      "  export const forwardedLength: number = Forwarded::childLength",
+      "  export const directLength: number = Direct.childLength",
+      "  export const forwardedScalar: number = Forwarded.childScalar",
+      "  export const forwardedLength: number = Forwarded.childLength",
       "}",
       "instance Small = Parent(input: Bundle(scalar: 101, xs: [5, 11]))",
       "instance Large = Parent(input: Bundle(scalar: 203, xs: [3, 7, 13, 19]))",
-      "const smallSameModuleScalar: number = Small::sameModuleScalar",
-      "const smallSameModuleLength: number = Small::sameModuleLength",
-      "const smallDirectLength: number = Small::directLength",
-      "const smallForwardedScalar: number = Small::forwardedScalar",
-      "const smallForwardedLength: number = Small::forwardedLength",
-      "const largeSameModuleScalar: number = Large::sameModuleScalar",
-      "const largeSameModuleLength: number = Large::sameModuleLength",
-      "const largeDirectLength: number = Large::directLength",
-      "const largeForwardedScalar: number = Large::forwardedScalar",
-      "const largeForwardedLength: number = Large::forwardedLength"
+      "const smallSameModuleScalar: number = Small.sameModuleScalar",
+      "const smallSameModuleLength: number = Small.sameModuleLength",
+      "const smallDirectLength: number = Small.directLength",
+      "const smallForwardedScalar: number = Small.forwardedScalar",
+      "const smallForwardedLength: number = Small.forwardedLength",
+      "const largeSameModuleScalar: number = Large.sameModuleScalar",
+      "const largeSameModuleLength: number = Large.sameModuleLength",
+      "const largeDirectLength: number = Large.directLength",
+      "const largeForwardedScalar: number = Large.forwardedScalar",
+      "const largeForwardedLength: number = Large.forwardedLength"
     ].join("\n"), "say420-record-forward");
     expectValid(compiled);
 
@@ -2056,7 +2225,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("preserves borrowed record-field event ownership across sibling Grandchild instances", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "record Bundle(scalar: number, xs: number[])",
       "module Grandchild(input: Bundle) {",
@@ -2069,35 +2238,35 @@ describe("module scalar runtime integration", () => {
       "  const alias: Bundle = input",
       "  instance Direct = Grandchild(input: input)",
       "  instance FromAlias = Grandchild(input: alias)",
-      "  export const directScalar: number = Direct::scalar",
-      "  export const directLength: number = Direct::length",
-      "  export const directFirst: number = Direct::first",
-      "  export const directSecond: number = Direct::second",
-      "  export const aliasScalar: number = FromAlias::scalar",
-      "  export const aliasLength: number = FromAlias::length",
-      "  export const aliasFirst: number = FromAlias::first",
-      "  export const aliasSecond: number = FromAlias::second",
+      "  export const directScalar: number = Direct.scalar",
+      "  export const directLength: number = Direct.length",
+      "  export const directFirst: number = Direct.first",
+      "  export const directSecond: number = Direct.second",
+      "  export const aliasScalar: number = FromAlias.scalar",
+      "  export const aliasLength: number = FromAlias.length",
+      "  export const aliasFirst: number = FromAlias.first",
+      "  export const aliasSecond: number = FromAlias.second",
       "}",
       "module Parent(input: Bundle) {",
       "  instance ChildLevel = Child(input: input)",
-      "  export const directScalar: number = ChildLevel::directScalar",
-      "  export const directLength: number = ChildLevel::directLength",
-      "  export const directFirst: number = ChildLevel::directFirst",
-      "  export const directSecond: number = ChildLevel::directSecond",
-      "  export const aliasScalar: number = ChildLevel::aliasScalar",
-      "  export const aliasLength: number = ChildLevel::aliasLength",
-      "  export const aliasFirst: number = ChildLevel::aliasFirst",
-      "  export const aliasSecond: number = ChildLevel::aliasSecond",
+      "  export const directScalar: number = ChildLevel.directScalar",
+      "  export const directLength: number = ChildLevel.directLength",
+      "  export const directFirst: number = ChildLevel.directFirst",
+      "  export const directSecond: number = ChildLevel.directSecond",
+      "  export const aliasScalar: number = ChildLevel.aliasScalar",
+      "  export const aliasLength: number = ChildLevel.aliasLength",
+      "  export const aliasFirst: number = ChildLevel.aliasFirst",
+      "  export const aliasSecond: number = ChildLevel.aliasSecond",
       "}",
       "instance Small = Parent(input: Bundle(scalar: 101, xs: [5, 11]))",
-      "const smallDirectScalar: number = Small::directScalar",
-      "const smallDirectLength: number = Small::directLength",
-      "const smallDirectFirst: number = Small::directFirst",
-      "const smallDirectSecond: number = Small::directSecond",
-      "const smallAliasScalar: number = Small::aliasScalar",
-      "const smallAliasLength: number = Small::aliasLength",
-      "const smallAliasFirst: number = Small::aliasFirst",
-      "const smallAliasSecond: number = Small::aliasSecond"
+      "const smallDirectScalar: number = Small.directScalar",
+      "const smallDirectLength: number = Small.directLength",
+      "const smallDirectFirst: number = Small.directFirst",
+      "const smallDirectSecond: number = Small.directSecond",
+      "const smallAliasScalar: number = Small.aliasScalar",
+      "const smallAliasLength: number = Small.aliasLength",
+      "const smallAliasFirst: number = Small.aliasFirst",
+      "const smallAliasSecond: number = Small.aliasSecond"
     ].join("\n"), "say426-three-level-record-forward-sibling-alias");
     expectValid(compiled);
 
@@ -2155,7 +2324,7 @@ describe("module scalar runtime integration", () => {
       }
     ] as const;
     const titleCase = (name: string) => `${name[0]!.toUpperCase()}${name.slice(1)}`;
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "record Bundle(scalar: number, xs: number[])",
       "module Grandchild(input: Bundle) {",
@@ -2168,26 +2337,26 @@ describe("module scalar runtime integration", () => {
       "  const alias: Bundle = input",
       "  instance Direct = Grandchild(input: input)",
       "  instance FromAlias = Grandchild(input: alias)",
-      "  export const directScalar: number = Direct::scalar",
-      "  export const directLength: number = Direct::length",
-      "  export const directFirst: number = Direct::first",
-      "  export const directSecond: number = Direct::second",
-      "  export const aliasScalar: number = FromAlias::scalar",
-      "  export const aliasLength: number = FromAlias::length",
-      "  export const aliasFirst: number = FromAlias::first",
-      "  export const aliasSecond: number = FromAlias::second",
+      "  export const directScalar: number = Direct.scalar",
+      "  export const directLength: number = Direct.length",
+      "  export const directFirst: number = Direct.first",
+      "  export const directSecond: number = Direct.second",
+      "  export const aliasScalar: number = FromAlias.scalar",
+      "  export const aliasLength: number = FromAlias.length",
+      "  export const aliasFirst: number = FromAlias.first",
+      "  export const aliasSecond: number = FromAlias.second",
       "}",
       "module Parent(input: Bundle) {",
       "  const alias: Bundle = input",
       "  instance Direct = Child(input: input)",
       "  instance FromAlias = Child(input: alias)",
       ...routes.flatMap((route) => fields.map((field) =>
-        `  export const ${route.name}${field}: number = ${route.childInstance}::${route.childRoute}${field}`
+        `  export const ${route.name}${field}: number = ${route.childInstance}.${route.childRoute}${field}`
       )),
       "}",
       ...topLevels.map((instance) => `instance ${instance.name} = Parent(input: ${instance.input})`),
       ...topLevels.flatMap((instance) => routes.flatMap((route) => fields.map((field) =>
-        `const ${instance.prefix}${titleCase(route.name)}${field}: number = ${instance.name}::${route.name}${field}`
+        `const ${instance.prefix}${titleCase(route.name)}${field}: number = ${instance.name}.${route.name}${field}`
       )))
     ].join("\n"), "say426-three-level-record-forward-four-routes");
     expectValid(compiled);
@@ -2342,16 +2511,17 @@ describe("module scalar runtime integration", () => {
   });
 
   it("resolves geometry-valued record fields and collection members through existing geometry consumers", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Baseline = segment(start: A, end: B)",
       "record Piece(outline: path, edge: line, points: point[])",
       "const piece: Piece = Piece(outline: Baseline, edge: Baseline, points: [A, B])",
-      "const outlineLength: number = piece.outline.length",
-      "const firstPointX: number = piece.points[1].x",
-      "const height: number = lineDistance(B, piece.edge)"
+      "const outlineLength: number = piece.outline#length",
+      "const firstPointX: number = piece.points[1]#x",
+      "const height: number = lineDistance(B, piece.edge)",
+      "point Measured = coordinate(x: outlineLength, y: firstPointX)"
     ].join("\n"), "record-geometry-collection-runtime");
     expectValid(compiled);
 
@@ -2367,14 +2537,20 @@ describe("module scalar runtime integration", () => {
     expect(scalarValue("outlineLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(scalarValue("firstPointX")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(scalarValue("height")).toMatchObject({ status: "ok", value: { kind: "number", value: 0 } });
+    const options = buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    });
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document!.elements, options));
+    expect(rust.errors).toEqual([]);
+    expect(rust.computedGeometry.get(elementNamed(compiled, "Measured").id)).toMatchObject({ kind: "point", x: 10, y: 10 });
   });
 
   it("evaluates a pure geometry construction projected from a record field", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "record Piece(outline: path)",
       "const piece: Piece = Piece(outline: polyline(points: [(0, 0), (10, 0)], closed: false))",
-      "const outlineLength: number = piece.outline.length"
+      "const outlineLength: number = piece.outline#length"
     ].join("\n"), "record-geometry-construction-runtime");
     expectValid(compiled);
 
@@ -2391,7 +2567,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("short-circuits optional record-field geometry access and preserves present values", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
@@ -2402,12 +2578,14 @@ describe("module scalar runtime integration", () => {
       "const presentNote: string? = present?.note",
       "const absentNote: string? = absent?.note",
       "const absentRecord: Piece = Piece(note: \"record\", outline: none)",
-      "const presentRecordLength: number? = present.outline?.length",
-      "const absentRecordLength: number? = absentRecord.outline?.length",
+      "const presentRecordLength: number? = present?.outline?#length",
+      'const requiredRecord: Piece = Piece(note: "required", outline: Baseline)',
+      "const requiredRecordLength: number? = requiredRecord.outline?#length",
+      "const absentRecordLength: number? = absentRecord.outline?#length",
       "const presentOutline: path? = Baseline",
       "const absentOutline: path? = none",
-      "const presentLength: number? = presentOutline?.length",
-      "const absentLength: number? = absentOutline?.length"
+      "const presentLength: number? = presentOutline?#length",
+      "const absentLength: number? = absentOutline?#length"
     ].join("\n"), "optional-record-geometry-runtime");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -2422,6 +2600,7 @@ describe("module scalar runtime integration", () => {
     expect(scalarValue("presentNote")).toMatchObject({ status: "ok", value: { kind: "string", value: "present" } });
     expect(scalarValue("absentNote")).toMatchObject({ status: "ok", value: { kind: "none" } });
     expect(scalarValue("presentRecordLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
+    expect(scalarValue("requiredRecordLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(scalarValue("absentRecordLength")).toMatchObject({ status: "ok", value: { kind: "none" } });
     expect(scalarValue("presentLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
     expect(scalarValue("absentLength")).toMatchObject({ status: "ok", value: { kind: "none" } });
@@ -2435,6 +2614,26 @@ describe("module scalar runtime integration", () => {
       kind: "optionalMember",
       type: { kind: "optional", valueType: { kind: "string" } }
     });
+  });
+
+  it.each([
+    "piece.outline.length",
+    "piece#outline#length",
+    "piece.outline#length",
+    "maybe.outline?#length",
+    "piece?.outline?#length",
+    "maybe?.outline?.length",
+    "piece.label?#length"
+  ])("rejects mismatched Record field or geometry guards: %s", (expression) => {
+    const compiled = compileAuthored([
+      "nui 1",
+      "record Piece(outline: path?, label: string?)",
+      'const piece: Piece = Piece(outline: none, label: "a")',
+      "const maybe: Piece? = none",
+      `const result: number? = ${expression}`
+    ].join("\n"), "record-geometry-authored-invalid");
+    expect([...compiled.diagnostics, ...(compiled.bindingIssueDiagnostics ?? [])]
+      .some(diagnostic => diagnostic.severity === "error")).toBe(true);
   });
 
   it("evaluates optional collection cardinality for present and none collections", () => {
@@ -2532,11 +2731,11 @@ describe("module scalar runtime integration", () => {
   });
 
   it("evaluates constructed geometry record fields through a Module parameter", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "record Piece(outline: path)",
       "module Consumer(input: Piece) {",
-      "  const outlineLength: number = input.outline.length",
+      "  const outlineLength: number = input.outline#length",
       "}",
       "instance Use = Consumer(input: Piece(outline: polyline(points: [(0, 0), (10, 0)], closed: false)))"
     ].join("\n"), "record-geometry-construction-parameter-runtime");
@@ -2568,8 +2767,8 @@ describe("module scalar runtime integration", () => {
       "  const label: string = copy.metadata.label",
       "}",
       "instance Source = Provider()",
-      "instance Use = Consumer(input: Source::output)"
-    ].join("\n"), "record-module-nested");
+      "instance Use = Consumer(input: Source.output)"
+    ].join("\n"), "record-module-nested", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -2654,7 +2853,7 @@ describe("module scalar runtime integration", () => {
       "const distanceValue: number = distance(Origin, DistancePoint)",
       "const angleValue: number = angle(Origin, Up)",
       "const lineDistanceValue: number = lineDistance(MeasurePoint, Horizontal)",
-      "const lineAngleValue: number = lineAngle(Horizontal.start, Vertical.end)"
+      "const lineAngleValue: number = lineAngle(Horizontal#start, Vertical#end)"
     ];
     const sources = [
       rootSource.join("\n"),
@@ -2673,7 +2872,7 @@ describe("module scalar runtime integration", () => {
       ["lineAngleValue", 90]
     ]);
     for (const source of sources) {
-      const compiled = compileWithIds(source);
+      const compiled = compileAuthored(source);
       expectValid(compiled);
       const result = evaluateCompiled(compiled);
       expect(result.errors).toEqual([]);
@@ -2711,15 +2910,15 @@ describe("module scalar runtime integration", () => {
   });
 
   it("accepts line parameter and module-local derived point operands", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "line Baseline = segment(start: (0, 0), end: (10, 0))",
       "module Example(baseline: line) {",
       "  line Local = segment(start: (0, 0), end: (0, 2))",
-      "  const angleValue: number = lineAngle(baseline.start, Local.end)",
-      "  const parameterStart: number = distance(baseline.start, Local.end)",
-      "  const parameterEnd: number = angle(baseline.end, Local.start)",
-      "  const localEndDistance: number = lineDistance(Local.end, baseline)",
+      "  const angleValue: number = lineAngle(baseline#start, Local#end)",
+      "  const parameterStart: number = distance(baseline#start, Local#end)",
+      "  const parameterEnd: number = angle(baseline#end, Local#start)",
+      "  const localEndDistance: number = lineDistance(Local#end, baseline)",
       "}",
       "instance A = Example(baseline: Baseline)"
     ].join("\n"));
@@ -2737,14 +2936,14 @@ describe("module scalar runtime integration", () => {
   });
 
   it("evaluates derived-point aliases through property and builtin consumers", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "line AB = segment(start: (2, 3), end: (10, 7))",
       "point Other = coordinate(x: 2, y: 3)",
-      "const P: point = AB.start",
+      "const P: point = AB#start",
       "const P2: point = P",
       "line L = segment(start: P2, end: (20, 7))",
-      "const x: number = P2.x",
+      "const x: number = P2#x",
       "const d: number = distance(P2, Other)"
     ].join("\n"), "geometry-derived-point-runtime");
     expectValid(compiled);
@@ -2763,12 +2962,12 @@ describe("module scalar runtime integration", () => {
   });
 
   it("lowers derived point builtin operands mixed with module scalar references in geometry", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "line Baseline = segment(start: (0, 0), end: (10, 0))",
       "point P = coordinate(x: 3, y: 4)",
       "module Example(baseline: line, p: point, delta: number) {",
-      "  const derivedDistance: number = distance(baseline.start, p)",
+      "  const derivedDistance: number = distance(baseline#start, p)",
       "  point Q = coordinate(x: derivedDistance + delta, y: 0)",
       "}",
       "instance Use = Example(baseline: Baseline, p: P, delta: 2)"
@@ -2780,7 +2979,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("bridges root typed declarations through module geometry exports", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module Source() {",
       "  export point P = coordinate(x: 3, y: 4)",
@@ -2788,12 +2987,19 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance A = Source()",
       "point Origin = coordinate(x: 0, y: 0)",
-      "const distanceValue: number = distance(A::P, Origin)",
-      "const lineValue: number = lineDistance(A::P, A::L)"
+      "const distanceValue: number = distance(A.P, Origin)",
+      "const lineValue: number = lineDistance(A.P, A.L)",
+      "point Measured = coordinate(x: distanceValue, y: lineValue)"
     ].join("\n"));
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
     expect(result.errors).toEqual([]);
+    const point = compiled.document!.elements.find(element => element.name === "Measured")!;
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document!.elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    })));
+    expect(rust.errors).toEqual([]);
+    expect(rust.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 5, y: 4 });
     const scalarValue = (name: string) => {
       const binding = compiled.bindingAnalysis!.catalog.bindings.find((candidate) => candidate.kind === "typed" && candidate.name === name);
       return binding ? result.computedScalarBindings?.get(binding.id) : undefined;
@@ -2809,6 +3015,20 @@ describe("module scalar runtime integration", () => {
       )).toBe(true);
     }
   });
+
+  it.each(["A::P", "A#P", "A.Hidden", "A.L", "A?.P"])(
+    "rejects an incompatible authored builtin geometry operand %s", operand => {
+      const compiled = compileAuthored([
+        "nui 1", "module Source() {",
+        "  export point P = coordinate(x: 3, y: 4)",
+        "  point Hidden = coordinate(x: 7, y: 6)",
+        "  export line L = segment(start: (0, 0), end: (1, 0))", "}",
+        "instance A = Source()", "point Origin = coordinate(x: 0, y: 0)",
+        `const measured: number = distance(${operand}, Origin)`
+      ].join("\n"));
+      expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line: 9 })]));
+    }
+  );
 
   it("composes a required Module record parameter field with its resolved root binding", () => {
     const compiled = compileWithIds([
@@ -2856,7 +3076,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("lowers optional Module record members through instance-local record collections", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "record R(x: number)",
       "module M(v: R?) {",
@@ -2873,16 +3093,16 @@ describe("module scalar runtime integration", () => {
       "instance ExplicitNone = M(v: none)",
       "instance AliasPresent = M(v: callerPresent)",
       "instance AliasAbsent = M(v: callerAbsent)",
-      "const inlineResult: number = Inline::answer",
-      "const omittedResult: number = Omitted::answer",
-      "const noneResult: number = ExplicitNone::answer",
-      "const aliasPresentResult: number = AliasPresent::answer",
-      "const aliasAbsentResult: number = AliasAbsent::answer",
+      "const inlineResult: number = Inline.answer",
+      "const omittedResult: number = Omitted.answer",
+      "const noneResult: number = ExplicitNone.answer",
+      "const aliasPresentResult: number = AliasPresent.answer",
+      "const aliasAbsentResult: number = AliasAbsent.answer",
       "module Required(v: R) {",
       "  export const answer: number = v.x",
       "}",
       "instance RequiredUse = Required(v: R(x: 13))",
-      "const requiredResult: number = RequiredUse::answer",
+      "const requiredResult: number = RequiredUse.answer",
       "const rootPresent: R? = R(x: 19)",
       "const rootAbsent: R? = none",
       "const rootPresentResult: number = rootPresent?.x ?? 11",
@@ -3039,7 +3259,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("retains genuine Module record and scalar binding errors", () => {
-    const unknownField = compileWithIds([
+    const unknownField = compileAuthored([
       "nui 1",
       "record Config(amount: number)",
       "module Extracted(config: Config) {",
@@ -3052,7 +3272,7 @@ describe("module scalar runtime integration", () => {
     ]));
     expect(unknownField.bindingIssueDiagnostics ?? []).toEqual([]);
 
-    const unknownOptionalField = compileWithIds([
+    const unknownOptionalField = compileAuthored([
       "nui 1",
       "record Config(amount: number)",
       "module Extracted(config: Config?) {",
@@ -3064,7 +3284,7 @@ describe("module scalar runtime integration", () => {
       expect.objectContaining({ code: "module-record-field-unknown" })
     ]));
 
-    const nominalMismatch = compileWithIds([
+    const nominalMismatch = compileAuthored([
       "nui 1",
       "record Config(amount: number)",
       "record Other(amount: number)",
@@ -3077,7 +3297,7 @@ describe("module scalar runtime integration", () => {
       expect.objectContaining({ code: "module-record-reference-invalid" })
     ]));
 
-    const unguardedOptional = compileWithIds([
+    const unguardedOptional = compileAuthored([
       "nui 1",
       "record Config(amount: number)",
       "module Extracted(config: Config?) {",
@@ -3090,7 +3310,7 @@ describe("module scalar runtime integration", () => {
     ]));
     expect(unguardedOptional.bindingIssueDiagnostics ?? []).toEqual([]);
 
-    const undefinedScalar = compileWithIds([
+    const undefinedScalar = compileAuthored([
       "nui 1",
       "module Extracted() {",
       "const inside: number = missing",
@@ -3496,7 +3716,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("preserves optional collection match binders in Module collection lowering", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M(note: number?) {",
       "  const picked: number[]? = match note { none => none some value => if (value > 0) { [value] } else { [0] } }",
@@ -3505,8 +3725,8 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance Some = M(note: 7)",
       "instance None = M(note: none)",
-      "const someResult: number = Some::selected",
-      "const noneResult: number = None::selected"
+      "const someResult: number = Some.selected",
+      "const noneResult: number = None.selected"
     ].join("\n"), "optional-module-collection-match-binder");
     expectValid(compiled);
 
@@ -3530,7 +3750,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("uses optional Module collection binders as required collections", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M(optional: number[]?) {",
       "  const alias: number[]? = optional",
@@ -3541,8 +3761,8 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance Present = M(optional: [7, 8])",
       "instance Absent = M(optional: none)",
-      "const presentResult: number = Present::result",
-      "const absentResult: number = Absent::result"
+      "const presentResult: number = Present.result",
+      "const absentResult: number = Absent.result"
     ].join("\n"), "optional-module-collection-match-binder-value");
     expectValid(compiled);
 
@@ -3557,7 +3777,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("matches optional Module geometry collection parameters with required binders", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M(optional: point[]?) {",
       "  const binderLength: number = match optional { none => 0 some items => items.length }",
@@ -3565,8 +3785,8 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance Present = M(optional: [(1, 2), (3, 4)])",
       "instance Absent = M(optional: none)",
-      "const presentResult: number = Present::result",
-      "const absentResult: number = Absent::result"
+      "const presentResult: number = Present.result",
+      "const absentResult: number = Absent.result"
     ].join("\n"), "optional-module-geometry-collection-match-binder");
     expectValid(compiled);
 
@@ -3643,7 +3863,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("keeps optional record slots absent and lowers nested/exported record fields to scalars", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "record Pair(x: number)",
       "module Source() {",
@@ -3659,16 +3879,19 @@ describe("module scalar runtime integration", () => {
       "}",
       "module Parent(input: Pair) {",
       "  instance child = Inner(input: input)",
-      "  const x: number = child::output.x",
+      "  const x: number = child.output.x",
       "  point NestedResult = coordinate(x: x, y: 0)",
       "}",
       "instance SourceInstance = Source()",
       "instance Absent = Consumer()",
       "instance Present = Consumer(settings: Pair(x: 8))",
-      "instance Nested = Parent(input: SourceInstance::output)",
-      "const exported: number = SourceInstance::output.x",
+      "instance Nested = Parent(input: SourceInstance.output)",
+      "const exported: number = SourceInstance.output.x",
       "point RootResult = coordinate(x: exported, y: 0)"
-    ].join("\n"));
+    ].join("\n");
+    const compiled = compileWithIds(source, "task6", true);
+    const old = compileWithIds(source.replace("input: SourceInstance.output", "input: SourceInstance::output"), "record-export-legacy", true);
+    expect(old.document).toBeNull();
     expectValid(compiled);
 
     const settingsFields = compiled.bindingAnalysis!.catalog.bindings.filter((binding) =>
@@ -3749,10 +3972,10 @@ describe("module scalar runtime integration", () => {
       "  export const output: Pair = Pair(x: 7)",
       "}",
       "instance Source = Provider()",
-      "const copied: Pair = Source::output",
+      "const copied: Pair = Source.output",
       "const copiedX: number = copied.x",
       "point Result = coordinate(x: copiedX, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "record-authored-alias", true);
     expectValid(compiled);
 
     const sourceInstance = compiled.moduleSemanticAnalysis!.instances.find((instance) => instance.name === "Source")!;
@@ -3784,6 +4007,23 @@ describe("module scalar runtime integration", () => {
     expect(result.computedScalarBindings?.get(copiedX.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 7 } });
   });
 
+  it.each(["Source.output", "Source.missing", "Source?.output", "Source::output", "Source#output"])(
+    "rejects an unproven authored whole-record alias %s even when it has no consumers", (initializer) => {
+      const compiled = compileWithIds([
+        "nui 1",
+        "record Pair(x: number)",
+        "record Other(x: number)",
+        "module Provider() {",
+        "  export const output: Other = Other(x: 7)",
+        "}",
+        "instance Source = Provider()",
+        `const copied: Pair = ${initializer}`
+      ].join("\n"), "record-alias-invalid", true);
+      expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line: 8 })]));
+      expect(compiled.sourceSemanticAnalysis?.rootRecordValuesByStatementId.has("record-alias-invalid:7")).not.toBe(true);
+    }
+  );
+
   it("does not accept a nominally incompatible Module record export as an ordinary alias", () => {
     const compiled = compileWithIds([
       "nui 1",
@@ -3793,7 +4033,7 @@ describe("module scalar runtime integration", () => {
       "  export const output: Other = Other(x: 7)",
       "}",
       "instance Source = Provider()",
-      "const copied: Pair = Source::output",
+      "const copied: Pair = Source.output",
       "const copiedX: number = copied.x"
     ].join("\n"));
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "record-field-unavailable")).toBe(true);
@@ -3811,7 +4051,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("lowers module-local and child-module geometry exports through the same builtin target", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module Child() {",
       "  export point P = coordinate(x: 3, y: 4)",
@@ -3823,9 +4063,9 @@ describe("module scalar runtime integration", () => {
       "  line LocalLine = segment(start: (0, 0), end: (0, 1))",
       "  instance Kid = Child()",
       "  const localDistance: number = distance(Origin, P)",
-      "  const childDistance: number = distance(Kid::P, Origin)",
-      "  const childLineDistance: number = lineDistance(P, Kid::L)",
-      "  const childLineAngle: number = lineAngle(LocalLine.start, Kid::L.end)",
+      "  const childDistance: number = distance(Kid.P, Origin)",
+      "  const childLineDistance: number = lineDistance(P, Kid.L)",
+      "  const childLineAngle: number = lineAngle(LocalLine#start, Kid.L#end)",
       "}",
       "instance Use = Parent()"
     ].join("\n"));
@@ -3843,9 +4083,9 @@ describe("module scalar runtime integration", () => {
   });
 
   it("types an early Module-qualified literal collection endpoint as a numeric lineAngle", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
-      "const result: number = lineAngle(Use::out[1].start, Axis.end)",
+      "const result: number = lineAngle(Use.out[1]#start, Axis#end)",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
       "line Diagonal = segment(start: (0, 0), end: (10, 10))",
       "const Paths: path[] = [Axis, Diagonal]",
@@ -3893,12 +4133,12 @@ describe("module scalar runtime integration", () => {
       "}",
       "module Consumer(seed: number) {",
       "  instance child = Child(input: seed)",
-      "  const exported: number = child::value",
+      "  const exported: number = child.value",
       "  point Result = coordinate(x: exported, y: 0)",
       "}",
       "instance A = Consumer(seed: 10)",
       "instance B = Consumer(seed: 20)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -3913,7 +4153,7 @@ describe("module scalar runtime integration", () => {
     const exported = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "Consumer")!.localScalars
       .find((local) => local.name === "exported");
     expect(exported?.initializer?.references[0]).toMatchObject({
-      name: "child::value",
+      name: "child.value",
       resolution: "resolved",
       target: {
         kind: "deferredModuleScalarExport",
@@ -3930,12 +4170,12 @@ describe("module scalar runtime integration", () => {
       "  export const value: number = 2",
       "}",
       "instance I = M()",
-      "point Use = coordinate(x: I::value, y: 0)",
-      "const alias: number = I::value",
+      "point Use = coordinate(x: I.value, y: 0)",
+      "const alias: number = I.value",
       "point ViaAlias = coordinate(x: alias, y: 0)",
       "const ordinary: number = 7",
       "point Ordinary = coordinate(x: ordinary, y: 0)"
-    ].join("\n"), "say430-direct-qualified-numeric-input");
+    ].join("\n"), "say430-direct-qualified-numeric-input", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -3954,10 +4194,10 @@ describe("module scalar runtime integration", () => {
       "instance I = M(amount: 2)",
       "instance J = M(amount: 5)",
       "point Origin = coordinate(x: 0, y: 0)",
-      "point FromI = coordinate(x: I::value, y: 0)",
-      "point FromJ = coordinate(x: J::value, y: 0)",
-      "point Shifted = offset(from: Origin, dx: I::value, dy: J::value)"
-    ].join("\n"), "say430-instance-isolation-numeric-inputs");
+      "point FromI = coordinate(x: I.value, y: 0)",
+      "point FromJ = coordinate(x: J.value, y: 0)",
+      "point Shifted = offset(from: Origin, dx: I.value, dy: J.value)"
+    ].join("\n"), "say430-instance-isolation-numeric-inputs", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -3974,29 +4214,39 @@ describe("module scalar runtime integration", () => {
       if (!definition || !exported) throw new Error(`missing canonical scalar export for ${instanceName}`);
       return moduleScalarBindingIdFor([instance.statementId], definition.statementId, exported.statementId);
     };
-    const numericReferences = [...(compiled.numericBindings?.values() ?? [])].flatMap((binding) => binding.references);
-    expect(numericReferences.filter((reference) => reference.name === "I::value").map((reference) => reference.bindingId))
-      .toEqual([exportBindingIdFor("I"), exportBindingIdFor("I")]);
-    expect(numericReferences.filter((reference) => reference.name === "J::value").map((reference) => reference.bindingId))
-      .toEqual([exportBindingIdFor("J"), exportBindingIdFor("J")]);
+    const bindings = compiled.materializedNumericBindings ?? [];
+    for (const [consumer, parameterKey, instance] of [
+      ["FromI", "x", "I"], ["FromJ", "x", "J"], ["Shifted", "dx", "I"], ["Shifted", "dy", "J"]
+    ] as const) {
+      const element = elementNamed(compiled, consumer);
+      const binding = bindings.find(entry => entry.elementId === element.id && entry.binding.parameterKey === parameterKey)?.binding;
+      const expectedId = exportBindingIdFor(instance);
+      expect(binding?.references.map(reference => reference.bindingId), `${consumer}.${parameterKey}`).toEqual([expectedId]);
+      expect(binding?.typedExpression).toMatchObject({ kind: "reference", bindingId: expectedId });
+    }
   });
 
   it("reports invalid qualified numeric geometry references through source namespace diagnostics", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "module M() {",
       "  const privateValue: number = 3",
       "  export const value: number = 2",
       "}",
       "instance I = M()",
-      "point Private = coordinate(x: I::privateValue, y: 0)",
-      "point Missing = coordinate(x: I::doesNotExist, y: 0)"
-    ].join("\n"), "say430-invalid-qualified-numeric-inputs");
+      "point Private = coordinate(x: I.privateValue, y: 0)",
+      "point Missing = coordinate(x: I.doesNotExist, y: 0)"
+    ].join("\n");
+    const compiled = compileWithIds(source, "say430-invalid-qualified-numeric-inputs");
 
-    expect(compiled.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(expect.arrayContaining([
-      "module-private-member",
-      "scalar-namespace-type-mismatch"
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "module-private-member", severity: "error", line: 7 }),
+      expect.objectContaining({ code: "module-undefined-export", severity: "error", line: 8 })
     ]));
+    for (const [code, text] of [["module-private-member", "privateValue"], ["module-undefined-export", "doesNotExist"]]) {
+      const spans = compiled.diagnostics.find(diagnostic => diagnostic.code === code)?.physicalSpan?.segments;
+      expect(spans?.map(({ from, to }) => source.slice(from, to))).toEqual([text]);
+    }
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.message.includes("recordScalarLowering: no resolution supplied"))).toBe(false);
   });
 
@@ -4008,11 +4258,11 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance A = M(input: 10)",
       "instance B = M(input: 20)",
-      "const valueA: number = A::result",
-      "const valueB: number = B::result",
+      "const valueA: number = A.result",
+      "const valueB: number = B.result",
       "point ResultA = coordinate(x: valueA, y: 0)",
       "point ResultB = coordinate(x: valueB, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -4028,12 +4278,12 @@ describe("module scalar runtime integration", () => {
       "  export const Value: number = 20",
       "}",
       "module Outer() {",
-      "  export const Forwarded: number = Nested::Value",
+      "  export const Forwarded: number = Nested.Value",
       "  instance Nested = Inner()",
       "}",
       "instance Root = Outer()",
-      "const Got: number = Root::Forwarded"
-    ].join("\n"), "say465-scalar-forward-nested-export");
+      "const Got: number = Root.Forwarded"
+    ].join("\n"), "say465-scalar-forward-nested-export", true);
     expectValid(compiled);
 
     const gotBinding = compiled.bindingAnalysis!.catalog.bindings.find((binding) => binding.name === "Got")!;
@@ -4076,15 +4326,32 @@ describe("module scalar runtime integration", () => {
       "  export const result: number = input + 1",
       "}",
       "instance A = Producer(input: 10)",
-      "instance B = Consumer(input: A::value)",
-      "const result: number = B::result",
+      "instance B = Consumer(input: A.value)",
+      "const result: number = B.result",
       "point Result = coordinate(x: result, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(elementNamed(compiled, "Result").id)).toMatchObject({ kind: "point", x: 21, y: 0 });
+  });
+
+  it("keeps a prior local argument distinct from a public sibling member", () => {
+    const compiled = compileWithIds(`nui 1
+module Producer() {
+  export const value: number = 20
+}
+module Consumer(base: number, input: number) {
+  export const result: number = input + 1
+}
+instance A = Producer()
+instance B = Consumer(base: 4, input: A.value + .base)
+point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argument", true);
+    expectValid(compiled);
+    const result = evaluateCompiled(compiled);
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(elementNamed(compiled, "Read").id)).toMatchObject({ kind: "point", x: 25, y: 0 });
   });
 
   it("keeps visible and hidden scalar exports usable but disables later references from disabled instances", () => {
@@ -4097,13 +4364,13 @@ describe("module scalar runtime integration", () => {
       "instance Default = M(input: 3)",
       "instance Hidden(visible: false) = M(input: 4)",
       "instance Disabled(enabled: false) = M(input: 5)",
-      "const defaultValue: number = Default::value",
-      "const hiddenValue: number = Hidden::value",
-      "const disabledValue: number = Disabled::value",
+      "const defaultValue: number = Default.value",
+      "const hiddenValue: number = Hidden.value",
+      "const disabledValue: number = Disabled.value",
       "point DefaultResult = coordinate(x: defaultValue, y: 0)",
       "point HiddenResult = coordinate(x: hiddenValue, y: 0)",
       "point DisabledResult = coordinate(x: disabledValue, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -4131,16 +4398,16 @@ describe("module scalar runtime integration", () => {
       "}",
       "module Parent(seed: number) {",
       "  instance a = Producer(input: seed)",
-      "  instance b = Consumer(input: a::value)",
-      "  export const result: number = b::result",
+      "  instance b = Consumer(input: a.value)",
+      "  export const result: number = b.result",
       "}",
       "instance A = Parent(seed: 10)",
       "instance B = Parent(seed: 20)",
-      "const resultA: number = A::result",
-      "const resultB: number = B::result",
+      "const resultA: number = A.result",
+      "const resultB: number = B.result",
       "point ResultA = coordinate(x: resultA, y: 0)",
       "point ResultB = coordinate(x: resultB, y: 0)"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -4157,15 +4424,15 @@ describe("module scalar runtime integration", () => {
       "}",
       "group Left {",
       "  instance foo = Producer(input: 10)",
-      "  const value: number = foo::value",
+      "  const value: number = foo.value",
       "  point ResultLeft = coordinate(x: value, y: 0)",
       "}",
       "group Right {",
       "  instance foo = Producer(input: 20)",
-      "  const value: number = foo::value",
+      "  const value: number = foo.value",
       "  point ResultRight = coordinate(x: value, y: 0)",
       "}"
-    ].join("\n"));
+    ].join("\n"), "task6", true);
     expectValid(compiled);
 
     const result = evaluateCompiled(compiled);
@@ -4175,7 +4442,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("diagnoses private members without publishing them as scalar bindings", () => {
-    const scoped = compileWithIds([
+    const sourceLines = [
       "nui 1",
       "module Producer(input: number) {",
       "  const privateValue: number = input * 3",
@@ -4183,34 +4450,48 @@ describe("module scalar runtime integration", () => {
       "}",
       "group Inside {",
       "  instance localFoo = Producer(input: 10)",
-      "  const local: number = localFoo::value",
+      "  const local: number = localFoo.value",
       "}",
-      "const outside: number = localFoo::value",
+      "const outside: number = localFoo.value",
       "instance foo = Producer(input: 20)",
-      "const privateOutside: number = foo::privateValue",
-      "const unknownOutside: number = foo::doesNotExist"
-    ].join("\n"));
+      "const privateOutside: number = foo.privateValue",
+      "const unknownOutside: number = foo.doesNotExist"
+    ];
+    const source = sourceLines.join("\n");
+    const scoped = compileAuthored(source);
     const references = scoped.bindingAnalysis?.initializerReferences.filter((reference) =>
-      reference.name === "localFoo::value" || reference.name === "foo::privateValue" || reference.name === "foo::doesNotExist"
+      reference.name === "localFoo.value" || reference.name === "foo.privateValue" || reference.name === "foo.doesNotExist"
     ) ?? [];
     expect(references).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "localFoo::value", resolution: expect.objectContaining({ kind: "undefined" }) }),
-      expect.objectContaining({ name: "foo::privateValue", resolution: expect.objectContaining({ kind: "namespace", reason: "private" }) }),
-      expect.objectContaining({ name: "foo::doesNotExist", resolution: expect.objectContaining({ kind: "namespace", reason: "incompatible" }) })
+      expect.objectContaining({ name: "foo.privateValue", resolution: expect.objectContaining({ kind: "namespace", reason: "private" }) }),
+      expect.objectContaining({ name: "foo.doesNotExist", resolution: expect.objectContaining({ kind: "namespace", reason: "incompatible" }) })
     ]));
     expect(scoped.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "module-private-member" })
+      expect.objectContaining({ code: "module-private-member", line: 12 }),
+      expect.objectContaining({ code: "module-undefined-export", line: 13 })
     ]));
-    expect(scoped.bindingAnalysis?.catalog.bindings.some((binding) => binding.name === "foo::privateValue")).toBe(false);
+    expect(scoped.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.line === 10)).toBe(true);
+    for (const [code, label] of [["module-private-member", "privateValue"], ["module-undefined-export", "doesNotExist"]]) {
+      const labels = scoped.diagnostics.filter(item => item.code === code).flatMap(item =>
+        item.physicalSpan?.segments.map(span => source.slice(span.from, span.to)) ?? []);
+      expect(labels).toContain(label);
+    }
+    expect(scoped.bindingAnalysis?.catalog.bindings.some((binding) => binding.name === "foo.privateValue")).toBe(false);
+    const inScope = compileAuthored(sourceLines.slice(0, 9).join("\n"), "in-scope-member");
+    expectValid(inScope);
+    const local = inScope.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "local");
+    expect(local).toBeDefined();
+    expect(evaluateCompiled(inScope).computedScalarBindings?.get(local!.id))
+      .toMatchObject({ status: "ok", value: { kind: "number", value: 20 } });
 
-    const unknown = compileWithIds([
+    const unknown = compileAuthored([
       "nui 1",
       "module Producer(input: number) {",
       "  const privateValue: number = input * 3",
       "  export const value: number = input * 2",
       "}",
       "instance foo = Producer(input: 20)",
-      "const unknown: number = foo::doesNotExist"
+      "const unknown: number = foo.doesNotExist"
     ].join("\n"));
     expect(unknown.diagnostics.some((diagnostic) => diagnostic.code === "module-private-member")).toBe(false);
   });
@@ -4546,8 +4827,8 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = a",
       "}",
       "instance A = M(items: [2])",
-      "const result: number = A::output"
-    ].join("\n"), "module-parameter-collection-for-group", 1);
+      "const result: number = A.output"
+    ].join("\n"), "module-parameter-collection-for-group", 1, true);
 
     expect(loop.iterationSourceValueId).toMatch(/^module-collection:/);
     expect(loop.iterationSourceOrder).toEqual(expect.any(Number));
@@ -4560,7 +4841,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("projects and reads a Module collection parameter binder with its exact element type", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M(items: string[]) {",
       "  for item in items carry last: string = \"seed\" {",
@@ -4569,7 +4850,7 @@ describe("module scalar runtime integration", () => {
       "  export const output: string = last",
       "}",
       "instance A = M(items: [\"first\", \"second\"])",
-      "const result: string = A::output"
+      "const result: string = A.output"
     ].join("\n"), "module-parameter-collection-for-group-binder");
     expectValid(compiled);
     const loop = compiled.document!.elements.find((element) => element.type === "forGroup");
@@ -4588,7 +4869,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("keeps direct Module collection parameter loops isolated across asymmetric instances", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M(items: number[]) {",
       "  for item in items carry count: number = 0 {",
@@ -4598,8 +4879,8 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance A = M(items: [10, 11])",
       "instance B = M(items: [20, 21, 22])",
-      "const countA: number = A::output",
-      "const countB: number = B::output"
+      "const countA: number = A.output",
+      "const countB: number = B.output"
     ].join("\n"), "module-parameter-collection-for-group-isolation");
     expectValid(compiled);
     const loops = compiled.document!.elements.filter((element) => element.type === "forGroup");
@@ -4625,13 +4906,13 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = count",
       "}",
       "instance A = M(items: [])",
-      "const result: number = A::output"
-    ].join("\n"), "module-parameter-collection-for-group-empty", 7);
+      "const result: number = A.output"
+    ].join("\n"), "module-parameter-collection-for-group-empty", 7, true);
     expect(result.forGroupGeneratedRows?.filter((row) => row.forGroupId === loop.id)).toEqual([]);
   });
 
   it("keeps a typed Module-local collection alias as a statement-for source", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M(items: number[]) {",
       "  const localItems: number[] = items",
@@ -4641,7 +4922,7 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = total",
       "}",
       "instance A = M(items: [2, 3])",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"), "module-parameter-collection-for-group-alias");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -4668,9 +4949,9 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = n",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n");
-    expectModuleCarryResult(source, "module-carry-only", 8);
+    expectModuleCarryResult(source, "module-carry-only", 8, true);
   });
 
   it("preserves empty and multi-iteration carry-only Module semantics", () => {
@@ -4684,8 +4965,8 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = n",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
-    ].join("\n"), "module-carry-empty", 7);
+      "const result: number = A.output"
+    ].join("\n"), "module-carry-empty", 7, true);
     expect(empty.result.forGroupGeneratedRows).toEqual([]);
 
     expectModuleCarryResult([
@@ -4697,8 +4978,8 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = n",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
-    ].join("\n"), "module-carry-multiple", 10);
+      "const result: number = A.output"
+    ].join("\n"), "module-carry-multiple", 10, true);
   });
 
   it("executes optional Module scalar carries through none and present transitions", () => {
@@ -4713,8 +4994,8 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = (state ?? -1) + (alias ?? 0) + observed",
       "}",
       "instance A = M(seed: 8)",
-      "const result: number = A::output"
-    ].join("\n"), "module-optional-carry", 4);
+      "const result: number = A.output"
+    ].join("\n"), "module-optional-carry", 4, true);
   });
 
   it("continues rejecting an unmatched immutable-for execution owner", () => {
@@ -4813,11 +5094,11 @@ describe("module scalar runtime integration", () => {
   });
 
   it("lowers module geometry properties to fixed runtime targets", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M() {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
-      "  const length: number = A.length",
+      "  const length: number = A#length",
       "  point P = coordinate(x: length, y: 0)",
       "}",
       "instance X = M()"
@@ -4831,14 +5112,14 @@ describe("module scalar runtime integration", () => {
   });
 
   it("schedules a forward Module-local geometry property read before its appended binding consumer", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M() {",
-      "  export const value: number = Target.length",
+      "  export const value: number = Target#length",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
       "}",
       "instance I = M()",
-      "const exported: number = I::value",
+      "const exported: number = I.value",
       "point Use = coordinate(x: exported, y: 0)"
     ].join("\n"), "say441-module-forward-geometry-property");
     expectValid(compiled);
@@ -4858,7 +5139,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("evaluates root and Module collection lengths without a geometry runtime read", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const values: number[] = [1, 2, 2]",
       "const labels: string[] = [\"a\", \"a\"]",
@@ -4873,7 +5154,7 @@ describe("module scalar runtime integration", () => {
       "  export const output: number[] = local",
       "}",
       "instance Use = M(items: values, optional: labels)",
-      "const exportLength: number = Use::output.length"
+      "const exportLength: number = Use.output.length"
     ].join("\n"), "collection-length-runtime");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -5107,16 +5388,16 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance A = Mapper(items: left, offset: 3)",
       "instance B = Mapper(items: right, offset: 3)",
-      "const aOutput: Pair = A::output",
-      "const bOutput: Pair = B::output",
+      "const aOutput: Pair = A.output",
+      "const bOutput: Pair = B.output",
       "const aValue: number = aOutput.x",
       "const bValue: number = bOutput.x",
       "const aLabel: string = aOutput.label",
       "const bLabel: string = bOutput.label"
     ].join("\n");
     const prefix = "value-for-record-module";
-    const compiled = compileWithIds(source, prefix);
-    const repeated = compileWithIds(source, prefix);
+    const compiled = compileWithIds(source, prefix, true);
+    const repeated = compileWithIds(source, prefix, true);
     expectValid(compiled);
     expectValid(repeated);
     const recordMaps = compiled.scalarProgram?.collectionValues?.filter((value) => value.kind === "recordMap") ?? [];
@@ -5181,24 +5462,24 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance A = Mapper(items: inputA)",
       "instance B = Mapper(items: inputB)",
-      "const aAmount: number = A::selectedAmount",
-      "const aLabel: string = A::selectedLabel",
-      "const aMappedFirst: number = A::mappedFirst",
-      "const aMappedSecond: number = A::mappedSecond",
-      "const aIndexedFirst: number = A::indexedFirst",
-      "const aIndexedSecond: number = A::indexedSecond",
-      "const aDynamicSelected: number = A::dynamicSelected",
-      "const aEmptyLength: number = A::emptyLength",
-      "const aOneLength: number = A::oneLength",
-      "const aMultiLength: number = A::multiLength",
-      "const aTransformedAmount: number = A::transformedAmount",
-      "const aTransformedLabel: string = A::transformedLabel",
-      "const aTransformedLength: number = A::transformedLength",
-      "const bMultiLength: number = B::multiLength",
+      "const aAmount: number = A.selectedAmount",
+      "const aLabel: string = A.selectedLabel",
+      "const aMappedFirst: number = A.mappedFirst",
+      "const aMappedSecond: number = A.mappedSecond",
+      "const aIndexedFirst: number = A.indexedFirst",
+      "const aIndexedSecond: number = A.indexedSecond",
+      "const aDynamicSelected: number = A.dynamicSelected",
+      "const aEmptyLength: number = A.emptyLength",
+      "const aOneLength: number = A.oneLength",
+      "const aMultiLength: number = A.multiLength",
+      "const aTransformedAmount: number = A.transformedAmount",
+      "const aTransformedLabel: string = A.transformedLabel",
+      "const aTransformedLength: number = A.transformedLength",
+      "const bMultiLength: number = B.multiLength",
     ].join("\n");
     const prefix = "say424-module-record-map-collection-field";
-    const compiled = compileWithIds(source, prefix);
-    const repeated = compileWithIds(source, prefix);
+    const compiled = compileAuthored(source, prefix);
+    const repeated = compileAuthored(source, prefix);
     expectValid(compiled);
     expectValid(repeated);
 
@@ -5294,14 +5575,14 @@ describe("module scalar runtime integration", () => {
   });
 
   it("resolves qualified Module scalar exports through a root value-for body", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const values: number[] = [1, 2]",
       "module Config(offset: number) {",
       "  export const value: number = offset",
       "}",
       "instance A = Config(offset: 5)",
-      "const mapped: number[] = for x in values { x + A::value }",
+      "const mapped: number[] = for x in values { x + A.value }",
       "const first: number = mapped[0]",
       "const second: number = mapped[1]"
     ].join("\n"), "value-for-qualified-scalar");
@@ -5317,7 +5598,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("keeps normal collection-index metadata inside a value-for body", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const values: number[] = [10, 20]",
       "const indexes: number[] = [1, 0]",
@@ -5349,13 +5630,13 @@ describe("module scalar runtime integration", () => {
   });
 
   it("keeps normal numeric geometry-property metadata inside a value-for body", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const values: number[] = [1, 2]",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 3, y: 4)",
       "line AB = segment(start: A, end: B)",
-      "const mapped: number[] = for x in values { x + AB.length }",
+      "const mapped: number[] = for x in values { x + AB#length }",
       "const first: number = mapped[0]",
       "const second: number = mapped[1]"
     ].join("\n"), "value-for-geometry-property");
@@ -5386,7 +5667,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("keeps Module mapped collections instance-local through exports and consumers", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const first: number[] = [1, 2]",
       "const second: number[] = [4, 5]",
@@ -5398,11 +5679,11 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance A = Mapper(items: first, bias: 1)",
       "instance B = Mapper(items: second, bias: 2)",
-      "const aValue: number = A::output[0]",
-      "const bValue: number = B::output[0]",
-      "const aSelected: number = A::selected",
-      "const bLength: number = B::length",
-      "const rootMapped: number[] = for x in A::output { x + 10 }",
+      "const aValue: number = A.output[0]",
+      "const bValue: number = B.output[0]",
+      "const aSelected: number = A.selected",
+      "const bLength: number = B.length",
+      "const rootMapped: number[] = for x in A.output { x + 10 }",
       "const rootMappedValue: number = rootMapped[1]",
       "const rootMappedLength: number = rootMapped.length"
     ].join("\n"), "value-for-module");
@@ -5420,6 +5701,24 @@ describe("module scalar runtime integration", () => {
     expect(valueFor("rootMappedValue")).toMatchObject({ status: "ok", value: { kind: "number", value: 17 } });
     expect(valueFor("rootMappedLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 2 } });
   });
+
+  it.each(["Use::items", "Use#items", "Use?.items", "Use.privateItems", "Use.optionalItems", "Use.items[0]"])(
+    "refuses invalid whole public collection iteration: %s", (source) => {
+      const compiled = compileAuthored([
+        "nui 1",
+        "module M() {",
+        "  export const items: number[] = [4]",
+        "  const privateItems: number[] = [6]",
+        "  export const optionalItems: number[]? = none",
+        "}",
+        "instance Use = M()",
+        `const result: number[] = for x in ${source} { x + 1 }`
+      ].join("\n"), "new-value-for-source-negative");
+      expect(compiled.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ severity: "error", code: expect.stringMatching(/value-for-(?:source-)?invalid/) })
+      ]));
+    }
+  );
 
   it("reports invalid dynamic and statically bounded collection indexes without coercion", () => {
     const compiled = compileWithIds([
@@ -5458,17 +5757,20 @@ describe("module scalar runtime integration", () => {
       value: { kind: "number", value: 1 }
     });
 
-    const privateExport = compileWithIds([
+    const privateSource = [
       "nui 1",
       "module Producer() {",
       "  const hidden: number[] = [1]",
       "}",
       "instance Use = Producer()",
-      "const selected: number = Use::hidden[0]"
-    ].join("\n"), "collection-index-private");
-    expect(privateExport.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "module-private-member" })
-    ]));
+      "const selected: number = Use.hidden[0]"
+    ].join("\n");
+    const privateExport = compileWithIds(privateSource, "collection-index-private");
+    const privacy = privateExport.diagnostics.filter(diagnostic => diagnostic.code === "module-private-member");
+    expect(privacy).toHaveLength(1);
+    expect(privacy[0]).toMatchObject({ line: 6, severity: "error" });
+    expect(privacy[0]?.physicalSpan?.segments.map(({ from, to }) => privateSource.slice(from, to))).toEqual(["hidden"]);
+    expect(privateExport.document).toBeNull();
 
     const wrongType = compileWithIds([
       "nui 1",
@@ -5479,7 +5781,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("indexes required, local, exported, qualified, and resolved optional Module collections", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const values: number[] = [4, 8]",
       "module M(items: number[], optional: number[]?) {",
@@ -5492,7 +5794,7 @@ describe("module scalar runtime integration", () => {
       "  export const selected: number = local[0]",
       "}",
       "instance Use = M(items: values, optional: values)",
-      "const qualified: number = Use::output[1]"
+      "const qualified: number = Use.output[1]"
     ].join("\n"), "collection-index-module-runtime");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -5504,7 +5806,7 @@ describe("module scalar runtime integration", () => {
     const qualifiedBinding = compiled.bindingAnalysis!.catalog.bindings.find((candidate) => candidate.kind === "typed" && candidate.name === "qualified");
     expect(qualifiedBinding && result.computedScalarBindings?.get(qualifiedBinding.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 8 } });
 
-    const unguarded = compileWithIds([
+    const unguarded = compileAuthored([
       "nui 1",
       "module M(optional: number[]?) {",
       "  const selected: number = optional[0]",
@@ -5543,7 +5845,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("keeps indexed point and line members on pure geometry targets", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 1, y: 2)",
       "point B = coordinate(x: 3, y: 4)",
@@ -5552,7 +5854,7 @@ describe("module scalar runtime integration", () => {
       "const lines: line[] = [AB, AB]",
       "line Selected = segment(start: points[0], end: points[1])",
       "module ReadLine(input: line) {",
-      "  const length: number = input.length",
+      "  const length: number = input#length",
       "  point SelectedAlias = coordinate(x: length, y: 0)",
       "}",
       "instance LineUse = ReadLine(input: lines[1])"
@@ -5657,10 +5959,10 @@ describe("module scalar runtime integration", () => {
   });
 
   it("resolves coordinate point properties inside an existing pure geometry construction", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4)]",
-      "const mapped: point[] = for item in points { coordinate(x: item.x + 10, y: item.y - 1) }",
+      "const mapped: point[] = for item in points { coordinate(x: item#x + 10, y: item#y - 1) }",
       "line Selected = segment(start: mapped[0], end: mapped[1])"
     ].join("\n"), "geometry-value-for-coordinate-property-runtime");
     expectValid(compiled);
@@ -5674,13 +5976,13 @@ describe("module scalar runtime integration", () => {
   });
 
   it("reuses pure geometry if and match expressions inside coordinate value-for bodies", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4)]",
       "const enabled: boolean = true",
       "const side: choice(left, right) = @left",
-      "const mappedIf: point[] = for item in points { if (enabled) { item } else { coordinate(x: item.x, y: item.y) } }",
-      "const mappedMatch: point[] = for item in points { match side { @left => item @right => coordinate(x: item.x, y: item.y) } }",
+      "const mappedIf: point[] = for item in points { if (enabled) { item } else { coordinate(x: item#x, y: item#y) } }",
+      "const mappedMatch: point[] = for item in points { match side { @left => item @right => coordinate(x: item#x, y: item#y) } }",
       "line Selected = segment(start: mappedIf[0], end: mappedMatch[1])"
     ].join("\n"), "geometry-value-for-control-flow-runtime");
     expectValid(compiled);
@@ -5694,17 +5996,20 @@ describe("module scalar runtime integration", () => {
   });
 
   it("remaps exported geometry value-for collections independently per Module instance", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for item in input { coordinate(x: item.x + 1, y: item.y) }",
+      "  export const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y) }",
       "}",
       "const first: point[] = [(1, 2), (3, 4)]",
       "const second: point[] = [(10, 20), (30, 40)]",
       "instance A = MapPoints(input: first)",
       "instance B = MapPoints(input: second)",
-      "line UseA = segment(start: A::mapped[0], end: A::mapped[1])",
-      "line UseB = segment(start: B::mapped[0], end: B::mapped[1])"
+      "const secondIndex: number = 1",
+      "line UseA = segment(start: A.mapped[0], end: A.mapped[secondIndex])",
+      "line UseB = segment(start: B.mapped[0], end: B.mapped[1])",
+      "const Remapped: point[] = for item in A.mapped { coordinate(x: item#x + 100, y: item#y) }",
+      "line UseAgain = segment(start: Remapped[0], end: Remapped[1])"
     ].join("\n"), "geometry-value-for-module-runtime");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -5719,10 +6024,41 @@ describe("module scalar runtime integration", () => {
       start: { x: 11, y: 20 },
       end: { x: 31, y: 40 }
     });
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document!.elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    })));
+    expect(rust.errors).toEqual([]);
+    expect(rust.computedGeometry.get(elementNamed(compiled, "UseA").id)).toMatchObject({
+      kind: "line", start: { x: 2, y: 2 }, end: { x: 4, y: 4 }
+    });
+    expect(rust.computedGeometry.get(elementNamed(compiled, "UseB").id)).toMatchObject({
+      kind: "line", start: { x: 11, y: 20 }, end: { x: 31, y: 40 }
+    });
+    for (const evaluated of [result, rust]) {
+      expect(evaluated.computedGeometry.get(elementNamed(compiled, "UseAgain").id)).toMatchObject({
+        kind: "line", start: { x: 102, y: 2 }, end: { x: 104, y: 4 }
+      });
+    }
     const mappedOccurrences = [...(result.computedGeometryValues?.values() ?? [])]
       .filter((entry) => entry.occurrence.mappedMemberIndex !== undefined);
-    expect(new Set(mappedOccurrences.map((entry) => entry.occurrence.instancePath.join("/"))).size).toBe(2);
+    expect(new Set(mappedOccurrences.map((entry) => entry.occurrence.instancePath.join("/"))).size).toBe(3);
   });
+
+  it.each(["A::out[0]", "A#out[0]", "A?.out[0]", "A.hidden[0]", "A.out[false]", "A.scalar[0]"])(
+    "refuses invalid authored Module collection geometry operands: %s", (operand) => {
+      const compiled = compileAuthored([
+        "nui 1",
+        "module Make() {",
+        "  export const out: point[] = [(1, 2)]",
+        "  const hidden: point[] = [(9, 9)]",
+        "  export const scalar: number[] = [3]",
+        "}",
+        "instance A = Make()",
+        `line Use = segment(start: ${operand}, end: (10, 0))`
+      ].join("\n"), "authored-module-collection-geometry-negative");
+      expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
+  );
 
   it("preserves line[] and path[] value-for interfaces through line consumers", () => {
     const compiled = compileWithIds([
@@ -5745,11 +6081,11 @@ describe("module scalar runtime integration", () => {
   });
 
   it("carries a concrete choice geometry property through module scalar runtime lowering", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module M() {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
-      "  const direction: choice(counterclockwise, clockwise) = A.direction",
+      "  const direction: choice(counterclockwise, clockwise) = A#direction",
       "  arc B = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: direction)",
       "}",
       "instance X = M()"
@@ -5761,13 +6097,13 @@ describe("module scalar runtime integration", () => {
   });
 
   it("lowers an ordinary document geometry property in a module argument", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point Base = coordinate(x: 10, y: 0)",
       "module M(width: number) {",
       "  point P = coordinate(x: width, y: 0)",
       "}",
-      "instance X = M(width: Base.x)"
+      "instance X = M(width: Base#x)"
     ].join("\n"));
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -5795,7 +6131,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("escapes Module-local scalar carries independently for each instance", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module Counter(start: number) {",
       "  for i in range(min: 0, max: 0, step: 1) carry total: number = start {",
@@ -5805,8 +6141,8 @@ describe("module scalar runtime integration", () => {
       "}",
       "instance A = Counter(start: 10)",
       "instance B = Counter(start: 20)",
-      "const first: number = A::result",
-      "const second: number = B::result"
+      "const first: number = A.result",
+      "const second: number = B.result"
     ].join("\n"), "module-scalar-carry");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -5852,7 +6188,7 @@ describe("module scalar runtime integration", () => {
 
   it("indexes escaped Module collection carries with their final value (SAY-474)", () => {
     const evaluateRootValues = (source: string, prefix: string, expected: Record<string, number>) => {
-      const compiled = compileWithIds(source, prefix);
+      const compiled = compileAuthored(source, prefix);
       expectValid(compiled);
       const evaluated = evaluateCompiled(compiled);
       expect(evaluated.errors).toEqual([]);
@@ -5876,7 +6212,7 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = a[0]",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"), "say474-self-carry", { result: 1 });
 
     evaluateRootValues([
@@ -5889,7 +6225,7 @@ describe("module scalar runtime integration", () => {
       "  export const output: number = a[0]",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"), "say474-swap", { result: 2 });
 
     const plainNamedSwap = evaluateRootValues([
@@ -5903,8 +6239,8 @@ describe("module scalar runtime integration", () => {
       "  export const itemCount: number = a.length",
       "}",
       "instance A = M()",
-      "const result: number = A::selected",
-      "const count: number = A::itemCount"
+      "const result: number = A.selected",
+      "const count: number = A.itemCount"
     ].join("\n"), "say474-asymmetric-plain", { result: 22, count: 3 });
 
     const decoratedNamedSwap = evaluateRootValues([
@@ -5924,8 +6260,8 @@ describe("module scalar runtime integration", () => {
       "  export const itemCount: number = leftItems.length",
       "}",
       "instance RenamedInstance = CollectionBox()",
-      "const result: number = RenamedInstance::selected",
-      "const count: number = RenamedInstance::itemCount"
+      "const result: number = RenamedInstance.selected",
+      "const count: number = RenamedInstance.itemCount"
     ].join("\n"), "say474-asymmetric-renamed", { result: 22, count: 3 });
     expect(decoratedNamedSwap).toEqual(plainNamedSwap);
 
@@ -5938,11 +6274,11 @@ describe("module scalar runtime integration", () => {
       "  export const itemCount: number = alias.length",
       "}",
       "instance Ordinary = OrdinaryCollections()",
-      "const result: number = Ordinary::selected",
-      "const count: number = Ordinary::itemCount"
+      "const result: number = Ordinary.selected",
+      "const count: number = Ordinary.itemCount"
     ].join("\n"), "say474-ordinary-collection", { result: 5, count: 2 });
 
-    const rootControl = compileWithIds([
+    const rootControl = compileAuthored([
       "nui 1",
       "for i in range(min: 0, max: 0, step: 1) carry items: number[] = [1] {",
       "  next items = items",
@@ -5960,21 +6296,21 @@ describe("module scalar runtime integration", () => {
   });
 
   it("escapes Module-local geometry carries through instance materialization", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 20, y: 0)",
       "module Cursor(start: point) {",
       "  for i in range(min: 0, max: 0, step: 1) carry cursor: point = start {",
       "    line Edge = segment(start: cursor, end: (10, 0))",
-      "    next cursor = Edge.end",
+      "    next cursor = Edge#end",
       "  }",
-      "  export const x: number = cursor.x",
+      "  export const x: number = cursor#x",
       "}",
       "instance One = Cursor(start: A)",
       "instance Two = Cursor(start: B)",
-      "const first: number = One::x",
-      "const second: number = Two::x"
+      "const first: number = One.x",
+      "const second: number = Two.x"
     ].join("\n"), "module-geometry-carry");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -5987,4 +6323,304 @@ describe("module scalar runtime integration", () => {
     expect(valueFor("second")).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
   });
 
+});
+
+it("#2320 admits optional geometry, record and collection roles through the existing lazy runtime", () => {
+  const cases = [
+    { name: "presentPathResult", receiver: "presentPath", member: "length", marker: "?#", value: 10 },
+    { name: "absentPathResult", receiver: "absentPath", member: "length", marker: "?#", value: 17 },
+    { name: "presentListResult", receiver: "presentList", member: "length", marker: "?.", value: 3 },
+    { name: "absentListResult", receiver: "absentList", member: "length", marker: "?.", value: 17 },
+    { name: "presentRecordResult", receiver: "presentRecord", member: "width", marker: "?.", value: 21 },
+    { name: "absentRecordResult", receiver: "absentRecord", member: "width", marker: "?.", value: 17 }
+  ] as const;
+  const compiled = compileAuthored([
+    "nui 1",
+    "line Base = segment(start: (0, 0), end: (10, 0))",
+    "const presentPath: path? = Base",
+    "const absentPath: path? = none",
+    "const presentList: number[]? = [1, 2, 3]",
+    "const absentList: number[]? = none",
+    "record Size(width: number)",
+    "const presentRecord: Size? = Size(width: 21)",
+    "const absentRecord: Size? = none",
+    ...cases.map(({ name, receiver, member, marker }) => `const ${name}: number = ${receiver}${marker}${member} ?? 17`)
+  ].join("\n"), "issue-2320-optional-roles");
+  expectValid(compiled);
+  const catalog = compiled.bindingAnalysis!.catalog;
+  const program = compiled.scalarProgram!;
+  const rewrittenById = new Map<string, typeof program.statements[number]>();
+  for (const { name, receiver, member, marker } of cases) {
+    const binding = catalog.bindings.find(c => c.name === name);
+    const source = program.statements.find(c => c.bindingId === binding?.id);
+    const initializer = source?.declaration.initializer;
+    const receiverDeclaration = compiled.statements.find(statement => statement.name === receiver);
+    if (receiverDeclaration?.kind !== "typedDeclaration") throw new Error("Expected a typed optional receiver");
+    const receiverType = receiverDeclaration.valueType;
+    if (!source || initializer?.kind !== "binary" || initializer.left.kind !== "optionalMember" || !initializer.left.target) {
+      throw new Error("Expected the exact compiled optional target");
+    }
+    const left = initializer.left;
+    const start = left.span.start;
+    const check = (operator: string) => {
+      const text = " ".repeat(start) + `${receiver}${operator}${member} ?? 17`;
+      const parsed = parseScalarExpression(text, { start, end: text.length }, { rolePostfix: true });
+      expect(parsed.diagnostics).toEqual([]);
+      if (!parsed.ast) throw new Error("Expected a staged authored chain");
+      return typecheckScalarExpression(parsed.ast, {
+        expectedType: { kind: "number" },
+        references: [],
+        optionalMemberReferences: new Map([[start, { receiverType, memberType: { kind: "number" }, target: left.target }]])
+      });
+    };
+    const accepted = check(marker);
+    expect(accepted.diagnostics).toEqual([]);
+    expect(accepted.typed).toEqual(initializer);
+    expect(check(marker === "?#" ? "?." : "?#").type).toBeNull();
+    expect(check(marker === "?#" ? "#" : ".").type).toBeNull();
+    rewrittenById.set(source.bindingId, { ...source, declaration: { ...source.declaration, initializer: accepted.typed } });
+  }
+  const evaluated = evaluateCompiled({ ...compiled, scalarProgram: {
+    ...program, statements: program.statements.map(statement => rewrittenById.get(statement.bindingId) ?? statement)
+  } });
+  expect(evaluated.errors).toEqual([]);
+  for (const { name, value } of cases) {
+    const id = catalog.bindings.find(candidate => candidate.name === name)?.id;
+    expect(evaluated.computedScalarBindings?.get(id!)).toMatchObject({ status: "ok", value: { kind: "number", value } });
+  }
+});
+
+it("#2320 keeps a scalar collection's zero-based index and exact typed binding", () => {
+  const compiled = compileWithIds([
+    "nui 1",
+    "const items: number[] = [4, 8, 15]",
+    "const i: number = 1",
+    "const selected: number = items[i]"
+  ].join("\n"), "issue-2320-authored-index");
+  expectValid(compiled);
+  const program = compiled.scalarProgram!;
+  const bindingId = (name: string) => compiled.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === name)!.id;
+  const original = program.statements.find(statement => statement.bindingId === bindingId("selected"))!;
+  const existing = original.declaration.initializer;
+  if (existing.kind !== "collectionIndex" || existing.collectionValueId === null || existing.targetSourceOrder === null) {
+    throw new Error("Expected actual compiler-owned collection authority");
+  }
+  expect(existing.index).toMatchObject({ kind: "reference", bindingId: bindingId("i") });
+  const start = existing.span.start;
+  const text = " ".repeat(start) + "items[i]";
+  const parsed = parseScalarExpression(text, { start, end: text.length }, { rolePostfix: true });
+  if (!parsed.ast) throw new Error("Expected authored index syntax");
+  const result = typecheckScalarExpression(parsed.ast, {
+    expectedType: { kind: "number" },
+    references: [
+      { kind: "resolvedCollectionIndex", collectionValueId: existing.collectionValueId,
+        collectionLength: existing.collectionLength, targetSourceOrder: existing.targetSourceOrder, type: { kind: "number" } },
+      { kind: "resolvedType", bindingId: bindingId("i"), type: { kind: "number" } }
+    ]
+  });
+  expect(result.diagnostics).toEqual([]);
+  expect(result.typed).toEqual(existing);
+  const evaluated = evaluateCompiled({ ...compiled, scalarProgram: {
+    ...program,
+    statements: program.statements.map(statement => statement === original
+      ? { ...statement, declaration: { ...statement.declaration, initializer: result.typed } }
+      : statement)
+  } });
+  expect(evaluated.errors).toEqual([]);
+  expect(evaluated.computedScalarBindings?.get(original.bindingId)).toMatchObject({
+    status: "ok", value: { kind: "number", value: 8 }
+  });
+});
+
+it("#2320 keeps a geometry collection read tied to the exact typed occurrence", () => {
+  const compiled = compileAuthored([
+    "nui 1",
+    "point A = coordinate(x: 4, y: 5)",
+    "point B = coordinate(x: 12, y: 15)",
+    "const points: point[] = [A, B]",
+    "const i: number = 1",
+    "const pickedX: number = points[i]#x"
+  ].join("\n"), "issue-2320-geometry-occurrence");
+  expectValid(compiled);
+  const program = compiled.scalarProgram!;
+  const bindingId = (name: string) => compiled.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === name)!.id;
+  const original = program.statements.find(statement => statement.bindingId === bindingId("pickedX"))!;
+  const existing = original.declaration.initializer;
+  const target = existing.kind === "geometryProperty" ? existing.geometryCollectionPropertyArgument?.target : undefined;
+  if (existing.kind !== "geometryProperty" || target?.kind !== "geometryCollectionIndex" ||
+      existing.targetSourceOrder === null || !existing.geometryCollectionDeclaredMemberType) {
+    throw new Error("Expected the real compiler's geometry collection authority");
+  }
+  expect(target.index).toMatchObject({ kind: "reference", bindingId: bindingId("i") });
+  const start = existing.span.start;
+  const check = (access: string, validRoles: boolean) => {
+    const text = " ".repeat(start) + access;
+    const parsed = parseScalarExpression(text, { start, end: text.length }, { rolePostfix: true });
+    if (!parsed.ast) throw new Error("Expected authored geometry index syntax");
+    return typecheckScalarExpression(parsed.ast, {
+      expectedType: { kind: "number" },
+      references: validRoles ? [{ kind: "resolvedType", bindingId: bindingId("i"), type: { kind: "number" } }] : [],
+      geometryPropertyReferences: new Map([[start, {
+        kind: "geometryCollectionIndex", target: { ...target, index: null },
+        declaredMemberGeometryType: existing.geometryCollectionDeclaredMemberType!,
+        targetSourceOrder: existing.targetSourceOrder!, property: "x", type: { kind: "number" }
+      }]])
+    });
+  };
+  const checked = check("points[i]#x", true);
+  expect(checked.diagnostics).toEqual([]);
+  expect(checked.typed).toEqual(existing);
+  expect(check("points[i].x", false).type).toBeNull();
+  expect(check("points[i]?#x", false).type).toBeNull();
+  const evaluated = evaluateCompiled({ ...compiled, scalarProgram: {
+    ...program,
+    statements: program.statements.map(statement => statement === original
+      ? { ...statement, declaration: { ...statement.declaration, initializer: checked.typed } }
+      : statement)
+  } });
+  expect(evaluated.errors).toEqual([]);
+  expect(evaluated.computedScalarBindings?.get(original.bindingId)).toMatchObject({
+    status: "ok", value: { kind: "number", value: 12 }
+  });
+});
+
+it("#2320 uses a nested Module's selected public geometry as a literal collection member", () => {
+  const source = [
+    "nui 1",
+    "module Inner(turn: number) {",
+    "  export line Edge = polar(start: (0, 0), angle: turn, length: 33)",
+    "  line Private = polar(start: (0, 0), angle: 90, length: 33)",
+    "}",
+    "module Outer(turn: number) {",
+    "  line Seed = polar(start: (0, 0), angle: 0, length: 33)",
+    "  instance Child = Inner(turn: turn)",
+    "  const paths: path[] = [Seed, Child.Edge]",
+    "  export const Selected: path = paths[1]",
+    "}",
+    "instance One = Outer(turn: 23)",
+    "instance Two = Outer(turn: 47)",
+    "line Axis = polar(start: (0, 50), angle: 7, length: 33)",
+    "point Result = coordinate(x: lineAngle(One.Selected#start, Axis#start), y: lineAngle(Two.Selected#start, Axis#start))"
+  ].join("\n");
+  const compiled = compileAuthored(source, "literal-module-export");
+  expect(compiled.diagnostics).toEqual([]);
+  const elements = compiled.document!.elements;
+  const expected = elements.find(item => item.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
+  const ts = evaluateElements(elements, options);
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
+  for (const evaluation of [ts, rust]) {
+    expect(evaluation.errors).toEqual([]);
+    const point = evaluation.computedGeometry.get(expected.id);
+    expect(point?.kind).toBe("point");
+    if (point?.kind !== "point") throw new Error("Expected the measured output point");
+    expect(point.x).toBeCloseTo(16, 9);
+    expect(point.y).toBeCloseTo(40, 9);
+  }
+  for (const invalid of ["Child::Edge", "Child.Private", "Child.Missing"]) {
+    const rejected = compileAuthored(source.replace("Child.Edge", invalid), "invalid-literal-module-export");
+    expect(rejected.diagnostics.some(d => d.severity === "error")).toBe(true);
+  }
+});
+
+it.each([
+  ["R?.width", 21], ["R ?.width", 21], ["(R) ?.width", 21],
+  ["L?#length", 5], ["L ?#length", 5], ["(L) ?#length", 5],
+  ["items ?.length", 2], ["R ?#width", null], ["L ?.length", null]
+] as const)("#2320 keeps spacing before the guarded operator on the canonical authored path: %s", (expression, expected) => {
+  const compiled = compileWithIds([
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))", "const L: path? = Edge",
+    "record Size(width: number)", "const R: Size? = Size(width: 21)", "const items: number[]? = [1, 2]",
+    `const result: number = ${expression} ?? 0`
+  ].join("\n"), "issue-2320-guarded-trivia");
+  if (expected === null) {
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    return;
+  }
+  expectValid(compiled);
+  const id = compiled.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === "result")!.id;
+  const evaluated = evaluateCompiled(compiled);
+  expect(evaluated.errors).toEqual([]);
+  expect(evaluated.computedScalarBindings?.get(id)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+});
+
+it.each([
+  ["extract", "extract Pieces(source: Edge, parts: [Whole: start..end])", 5],
+  ["transformCopy", "transformCopy Pieces(startPoint: (0, 0), scale: 2, parts: [Whole: Edge])", 10]
+] as const)("#2320 resolves generated %s parts through typed geometry literals", (_kind, declaration, length) => {
+  const source = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))", declaration,
+    "const edges: path[] = [Pieces.Whole]",
+    "const measured: number = edges[0]#length", "point Result = coordinate(x: edges.length, y: measured)"
+  ].join("\n");
+  const compiled = compileWithIds(source, "issue-2320-generated-array");
+  expectValid(compiled);
+  const elements = compiled.document!.elements;
+  const result = elements.find(item => item.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
+  for (const evaluation of [evaluateElements(elements, options),
+    evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(result.id)).toMatchObject({ kind: "point", x: 1, y: length });
+  }
+  for (const invalid of ["Pieces::Whole", "Pieces.Missing", "Edge.Whole"]) {
+    const rejected = compileWithIds(source.replace("Pieces.Whole", invalid), "issue-2320-invalid-generated-array");
+    expect(rejected.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+  }
+});
+
+const moduleGeometryParameterArraySource = [
+  "nui 1",
+  "line Edge = segment(start: (3, 4), end: (13, 4))",
+  "module M(P: path) {",
+  "  const edges: path[] = [P]",
+  "  const ends: point[] = [P#end]",
+  "  export const Count: number = edges.length + ends.length",
+  "  export const EndX: number = ends[0]#x",
+  "}",
+  "instance Use = M(P: Edge)",
+  "point Output = coordinate(x: Use.Count, y: Use.EndX)"
+].join("\n");
+
+it("#2320 keeps bare Module geometry parameters, hash endpoints, and genuine collection indices", () => {
+  const valid = compileWithIds(moduleGeometryParameterArraySource, "issue-2320-module-param-array");
+  expectValid(valid);
+  const elements = valid.document!.elements;
+  const output = elements.find(item => item.name === "Output")!;
+  const options = buildEvaluationOptions({ compiledDocument: valid as LastGoodDslDocument, evaluationLimitIndex: valid.document!.evaluationLimitIndex });
+  for (const evaluation of [evaluateElements(elements, options),
+    evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(output.id)).toMatchObject({ kind: "point", x: 2, y: 13 });
+  }
+});
+
+it.each([
+  ["P", "P.Missing", "Missing"],
+  ["P#end", "P.end", "end"],
+  ["P", "P.Missing[0]", "Missing"],
+  ["P#end", "P.Missing[0]#end", "Missing"],
+  ["P", "P[0]", "[0]"],
+  ["P#end", "P[0]#end", "[0]"]
+] as const)("#2320 rejects %s replaced by %s on a singular Module geometry parameter", (original, invalid, suffix) => {
+  const badSource = moduleGeometryParameterArraySource.replace(`[${original}]`, `[${invalid}]`);
+  const rejected = compileWithIds(badSource, "issue-2320-module-param-array-rejected");
+  expect(rejected.document).toBeNull();
+  const errors = rejected.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+  expect(errors.some(diagnostic => diagnostic.code === "geometry-array-invalid-member" &&
+    diagnostic.physicalSpan?.segments.some(segment => badSource.slice(segment.from, segment.to) === suffix))).toBe(true);
+});
+
+it.each([
+  ["path", "Edge.Missing[0]"],
+  ["point", "Edge.Missing[0]#end"]
+] as const)("#2320 does not discard a dotted indexed suffix on an ordinary drawable: %s %s", (type, invalid) => {
+  const source = [
+    "nui 1", "line Edge = segment(start: (3, 4), end: (13, 4))",
+    `const invalid: ${type}[] = [${invalid}]`
+  ].join("\n");
+  const rejected = compileWithIds(source, "issue-2320-geometry-array-invalid-dot-index");
+  expect(rejected.document).toBeNull();
+  expect(rejected.diagnostics.some(diagnostic => diagnostic.code === "geometry-array-invalid-member" &&
+    diagnostic.physicalSpan?.segments.some(segment => source.slice(segment.from, segment.to) === "Missing"))).toBe(true);
 });

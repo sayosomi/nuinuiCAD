@@ -24,11 +24,32 @@ const frozenRows = [...frozen.cases, ...controlFreeze.cases];
 
 type Case = typeof cases[number] | typeof controls[number];
 const hash = (source: string) => createHash("sha256").update(source).digest("hex");
+// Shift the frozen exact ranges only through known punctuation edits. The
+// archived names and independent identity and evaluation oracles are intact.
+const authoredProjection = (archived: string) => {
+  const canonical = canonicalRegressionSource(archived);
+  const edits = [...canonical.matchAll(/\b(?:(?:Left|Right)(::)(?=Tip\b)|Anchor(\.)(?=[xy]\b))/g)].map(match => {
+    const original = match[1] ?? match[2]!;
+    const to = match.index + match[0].length;
+    return { from: to - original.length, to, replacement: original === "::" ? "." : "#" };
+  });
+  const source = edits.reduceRight((text, edit) => text.slice(0, edit.from) + edit.replacement + text.slice(edit.to), canonical);
+  const offset = (position: number) => position + edits.reduce((delta, edit) =>
+    delta + (edit.to <= position ? edit.replacement.length - (edit.to - edit.from) : 0), 0);
+  const ranges = <T extends { from: number; to: number }>(frozenRanges: readonly T[]): T[] =>
+    canonicalRegressionRanges(archived, frozenRanges).map(range => {
+      expect(edits.some(edit => edit.from < range.to && range.from < edit.to)).toBe(false);
+      const from = offset(range.from), to = offset(range.to);
+      expect(source.slice(from, to)).toBe(canonical.slice(range.from, range.to));
+      return { ...range, from, to };
+    });
+  return { source, ranges };
+};
 const compile = (row: Case) => {
-  const preparsed = parseDslSnapshot({ normalizedSource: row.source, sourceRevision: 1 });
+  const preparsed = parseDslSnapshot({ normalizedSource: row.source, sourceRevision: 1 }, true);
   const ids = new Map(preparsed.statements.map((_, index) => [index, `hunt:${row.id}:${index}`]));
-  const compiled = compileDslDocument(row.source, { preparsed, assignedStatementIds: ids, assignedElementIds: ids });
-  if (!isLastGoodDslDocument(compiled)) throw new Error(`${row.id}: no valid document`);
+  const compiled = compileDslDocument(row.source, { preparsed, assignedStatementIds: ids, assignedElementIds: ids, stagedRootScalarReferenceRoles: true });
+  if (!isLastGoodDslDocument(compiled)) throw new Error(`${row.id}: no valid document ${JSON.stringify(compiled.diagnostics)}`);
   return compiled;
 };
 const snapshot = (source: string, compiled: LastGoodDslDocument): DslRenameSnapshot => ({
@@ -100,14 +121,15 @@ describe("Issue #1448 actual production Rename semantic preservation", () => {
     try {
       const frozenRow = frozenRows.find((entry) => entry.id === archived.id)!;
       expect(hash(archived.source)).toBe(frozenRow.sha256);
-      const [targetRange] = canonicalRegressionRanges(archived.source, [frozenRow.target.range]);
-      const [targetPosition] = canonicalRegressionRanges(archived.source, [
+      const authored = authoredProjection(archived.source);
+      const [targetRange] = authored.ranges([frozenRow.target.range]);
+      const [targetPosition] = authored.ranges([
         { from: archived.targetOffset, to: archived.targetOffset + 1 }
       ]);
       const row: Case = {
         ...archived,
-        source: canonicalRegressionSource(archived.source),
-        expectedEdits: canonicalRegressionRanges(archived.source, archived.expectedEdits),
+        source: authored.source,
+        expectedEdits: authored.ranges(archived.expectedEdits),
         targetOffset: targetPosition.from
       };
       const before = compile(row);

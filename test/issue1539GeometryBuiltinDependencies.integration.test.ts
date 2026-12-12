@@ -7,7 +7,7 @@ import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngi
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import {
   createRustStdioParityClient,
-  fixtureFromSource,
+  fixtureFromSource as compileFixtureFromSource,
   isRustEligibleFixture,
   normalizeParityPayload,
   optionsFor,
@@ -94,7 +94,8 @@ const unusedControls = [
   "const Unused: point = polar(from: B, angle: 90, distance: 10)",
   "const Unused: line = segment(start: A, end: B)"
 ];
-const triggerControls = ["", "const Trigger: number = 0", "const Trigger: number = A.x - A.x"];
+const fixtureFromSource = (source: string) => compileFixtureFromSource(source, true);
+const triggerControls = ["", "const Trigger: number = 0", "const Trigger: number = A#x - A#x"];
 
 describe("Issue #1539 geometry measurement prerequisites", () => {
   it.each([
@@ -202,7 +203,7 @@ line Axis = segment(start: (0, 0), end: (10, 0))
 const Diagonal: line = segment(start: (0, 0), end: (10, 10))
 const Unused: point = coordinate(x: 1, y: 2)
 const d: number = lineDistance(P, Axis)
-const a: number = lineAngle(Axis.start, Diagonal.end)
+const a: number = lineAngle(Axis#start, Diagonal#end)
 point Probe = coordinate(x: d, y: a)`);
     expectDirectOperands(fixture, "d");
     expectDirectOperands(fixture, "a");
@@ -257,12 +258,12 @@ module Draft(x: number) {
 }
 instance One = Draft(x: 3)
 instance Two = Draft(x: 30)
-const dOne: number = distance(One::A, One::B)
-const dTwo: number = distance(Two::A, Two::B)
-const aOne: number = angle(One::A, One::B)
-const aTwo: number = angle(Two::A, Two::B)
-point OneProbe = polar(from: One::A, angle: aOne, distance: dOne)
-point TwoProbe = polar(from: Two::A, angle: aTwo, distance: dTwo)`);
+const dOne: number = distance(One.A, One.B)
+const dTwo: number = distance(Two.A, Two.B)
+const aOne: number = angle(One.A, One.B)
+const aTwo: number = angle(Two.A, Two.B)
+point OneProbe = polar(from: One.A, angle: aOne, distance: dOne)
+point TwoProbe = polar(from: Two.A, angle: aTwo, distance: dTwo)`);
     for (const name of ["dOne", "dTwo", "aOne", "aTwo"]) expectDirectOperands(fixture, name);
     const oneTargets = edgesFor(fixture, "dOne").filter((edge) => edge.to.kind === "geometry-value").map((edge) => edge.to.id);
     const twoTargets = edgesFor(fixture, "dTwo").filter((edge) => edge.to.kind === "geometry-value").map((edge) => edge.to.id);
@@ -322,8 +323,8 @@ line L = segment(start: (0, 0), end: (10, 0))
 const Original: line = L
 move L(from: (0, 0), to: (3, 4))
 const Unused: point = coordinate(x: 1, y: 2)
-const d: number = distance(Original.start, L.end)
-const a: number = angle(Original.start, L.end)
+const d: number = distance(Original#start, L#end)
+const a: number = angle(Original#start, L#end)
 point Probe = coordinate(x: d, y: a)`);
     expectDirectOperands(fixture, "d");
     expectDirectOperands(fixture, "a");
@@ -374,8 +375,8 @@ for i in range(min: 0, max: 1, step: 1) {
   move L(from: (0, 0), to: (0, 0), angleDeg: 30)
 }
 const occurrence: number = 1
-const base: number = lineAngle(Original[occurrence].start, Axis.start)
-const final: number = lineAngle(L[occurrence].start, Axis.start)
+const base: number = lineAngle(Original[occurrence]#start, Axis#start)
+const final: number = lineAngle(L[occurrence]#start, Axis#start)
 point Probe = coordinate(x: base, y: final)`);
     const template = fixture.elements.find((element) => element.name === "Original")!;
     const statement = fixture.compiled!.doc.scalarProgram!.statements.find((candidate) => candidate.bindingId === bindingFor(fixture, "base").id)!;
@@ -411,7 +412,7 @@ module Forward(paths: path[]) {
 }
 instance Use = Forward(paths: Paths)
 const Unused: point = coordinate(x: 1, y: 2)
-const a: number = lineAngle(Use::out[selectors[selected]].start, Axis.end)
+const a: number = lineAngle(Use.out[selectors[selected]]#start, Axis#end)
 point Probe = coordinate(x: a, y: 20)`);
     const edges = edgesFor(fixture, "a");
     expect(edges).toContainEqual(expect.objectContaining({ to: expect.objectContaining({ kind: "binding", id: bindingFor(fixture, "selected").id }) }));
@@ -503,7 +504,7 @@ const d: number = distance(A, Missing)`, "builtin-geometry-argument-invalid"],
 point B = coordinate(x: 30, y: 0)
 const d: number = distance(A, B)`, "dependency-cycle"]
   ])("fails closed at canonical compilation for %s geometry", (_kind, source, code) => {
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), `nui 1\n${source}`);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), `nui 1\n${source}`);
     expect(compiled.status).toBe("fatal");
     expect(compiled.diagnostics.map((diagnostic) => diagnostic.code)).toContain(code);
   });

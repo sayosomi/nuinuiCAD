@@ -5,7 +5,7 @@ import type { ViewportSize } from "../components/canvasViewport";
 import { canvasReferenceCopyPopupFits } from "./useVSCodeCanvasReferenceCopy";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { referencePickBrowseTree, visibleReferenceCopyRows } from "./referencePickCandidatePresentation";
-import { referencePickReferenceKey } from "./referencePickProtocol";
+import { referencePickAuthoredText, referencePickReferenceKey, referencePickSourceForReference } from "./referencePickProtocol";
 import { activeBrowseRow, navigateReferencePickTree, referencePickPopupCanScroll, referencePickPopupForWheel } from "./referencePickTreeNavigation";
 import { VSCodeReferencePickCandidateTree } from "./VSCodeReferencePickCandidateTree";
 
@@ -24,9 +24,18 @@ export const VSCodeCanvasReferenceCopyPopup = ({
   onCancel: () => void;
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
-  const tree = useMemo(() => referencePickBrowseTree(leaves.map(leaf => ({
-    candidateElementId: elementId, option: leaf.presentation
-  }))), [elementId, leaves]);
+  const tree = useMemo(() => {
+    // Present the spelling already attached to this proof. The popup does
+    // not recompile, infer owners from names, or change the confirmation key.
+    const authored = leaves.some(leaf => {
+      const property = leaf.kind === "numericProperty" ? leaf.property : undefined;
+      const legacyText = referencePickSourceForReference(leaf.reference) + (property === undefined ? "" : `.${property}`);
+      return leaf.sourceText === referencePickAuthoredText(leaf.reference, property, true) && leaf.sourceText !== legacyText;
+    });
+    return referencePickBrowseTree(leaves.map(leaf => ({
+      candidateElementId: elementId, option: leaf.presentation
+    })), authored ? true : undefined);
+  }, [elementId, leaves]);
   const [state, setState] = useState<{ activeId?: string; expanded: ReadonlySet<string> }>(() => ({ expanded: new Set() }));
   const bodyLabel = document.documentElement.lang.startsWith("ja") ? "本体" : "Body";
   const rows = useMemo(() => visibleReferenceCopyRows(tree, state.expanded, bodyLabel), [state.expanded, tree, bodyLabel]);

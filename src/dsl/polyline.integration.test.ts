@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { evaluateElements } from "../geometry/evaluate";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
 
-const compile = (source: string) => {
-  const parsed = parseDsl(source);
+const compile = (source: string, authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `polyline:${index}`]))
   });
 };
@@ -92,13 +93,13 @@ describe("polyline DSL integration", () => {
       "const Base: path = L_base",
       "const Tilted: path = L_tilted",
       "const Final: path = L",
-      "const selected: point[] = [L_base.start, L_tilted.end, L.start]",
+      "const selected: point[] = [L_base#start, L_tilted#end, L#start]",
       "const aliased: point[] = selected",
-      "const valuePoints: point[] = [Base.start, Tilted.end, Final.start]",
+      "const valuePoints: point[] = [Base#start, Tilted#end, Final#start]",
       "line Direct = polyline(points: selected, closed: false)",
       "line Alias = polyline(points: aliased, closed: false)",
       "line GeometryValues = polyline(points: valuePoints, closed: false)"
-    ].join("\n"));
+    ].join("\n"), true);
 
     expect(result.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const elements = result.document!.elements;

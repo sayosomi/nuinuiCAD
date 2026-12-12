@@ -1,3 +1,5 @@
+import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { resolveAuthoredSourceGeometryDeclaration } from "./sourceLexicalNamespaceIndex";
 import { isModuleShorthandArgument } from "./dslModuleParser";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
@@ -490,6 +492,18 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     if (statement) staleStatementRanges.set(statementIndex, { from: statement.documentRange.from, to: statement.documentRange.to });
     for (const site of references) if (!site.runtimeOnly) addGeometryReference(compiled, statementIndex, site.reference, add, addSourceTarget);
   }
+  // The role parser retains each authored module member's exact split
+  // spans, even in a drawable's numeric argument. Do not reconstruct
+  // a member from the already-lowered runtime scalar identifier.
+  for (const [statementId, sites] of analysis.rootElementScalarExpressionsByStatementId) {
+    const statementIndex = indexById.get(statementId);
+    if (statementIndex === undefined) continue;
+    for (const site of sites) for (const reference of site.expression.references) {
+      if (reference.authoredMember && reference.target?.kind === "deferredModuleScalarExport") {
+        addScalarReference(statementIndex, reference, add, addSourceTarget);
+      }
+    }
+  }
   for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
     const statementIndex = indexById.get(statementId);
     if (statementIndex === undefined) continue;
@@ -612,6 +626,21 @@ const addGeometryPropertyReference = (
       : reference.elementNameSpan;
     addSourceTarget(statementIndex, target.record, baseSpan);
     return;
+  }
+  if (target?.kind === "sourceGeometryProperty" && compiled.stagedRootScalarReferenceRoles) {
+    const namespace = compiled.sourceLexicalNamespace;
+    const statement = compiled.statements[statementIndex];
+    const logical = statement && compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    const name = reference.elementNameSpan;
+    const parsed = logical && parseDslSourceReferenceAt(logical.logicalText, name.start, name.end, { rolePostfix: true });
+    const member = parsed?.kind === "valid" && parsed.end === name.end && parsed.reference.postfix?.length === 1
+      ? parsed.reference.postfix[0] : undefined;
+    if (namespace && parsed?.kind === "valid" && member?.kind === "member" && !member.optional &&
+        resolveAuthoredSourceGeometryDeclaration(namespace, statementIndex, parsed.reference.path, member.name)?.statementId === target.statementId) {
+      // The range belongs to the generated member, not the receiver's name.
+      addSourceTarget(statementIndex, target, member.nameRange);
+      return;
+    }
   }
   if (target?.kind !== "deferredModuleExportProperty") {
     addSourceTarget(statementIndex, target, reference.elementNameSpan);

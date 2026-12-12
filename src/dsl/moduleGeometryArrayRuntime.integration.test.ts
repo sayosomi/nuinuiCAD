@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
 
 const compileWithIds = (source: string, prefix = "array-module") => {
-  const parsed = parseDsl(source);
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `${prefix}:${index}`] as const))
   });
 };
@@ -133,8 +134,8 @@ describe("module geometry array runtime", () => {
       "  line Copy = offset(sources: paths, distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
       "}",
       "instance Source = Producer(paths: [A, B, A])",
-      "instance Use = Consumer(paths: Source::edges)",
-      "line RootCopy = offset(sources: Source::edges, distance: 2, side: @right, closed: false, suppressTrimWarnings: false)"
+      "instance Use = Consumer(paths: Source.edges)",
+      "line RootCopy = offset(sources: Source.edges, distance: 2, side: @right, closed: false, suppressTrimWarnings: false)"
     ].join("\n"));
 
     expect(errorsOf(compiled)).toEqual([]);
@@ -155,7 +156,7 @@ describe("module geometry array runtime", () => {
       "line L = segment(start: (0, 0), end: (10, 0))",
       "module M(points: point[]) {",
       "}",
-      "instance Use = M(points: [L.start, L.end, (1, 2)])"
+      "instance Use = M(points: [L#start, L#end, (1, 2)])"
     ].join("\n"));
 
     expect(errorsOf(compiled)).toEqual([]);
@@ -171,12 +172,12 @@ describe("module geometry array runtime", () => {
       "const L_tilted: line = L",
       "move L(from: (4, 6), to: (9, 9), angleDeg: 0)",
       "const L_turned: line = L",
-      "const selected: point[] = [L_base.start, L_tilted.end, L.start]",
+      "const selected: point[] = [L_base#start, L_tilted#end, L#start]",
       "const aliased: point[] = selected",
       "module M(points: point[]) {",
       "  line P = polyline(points: points, closed: false)",
       "}",
-      "instance Direct = M(points: [L_base.start, L_tilted.end, L.start])",
+      "instance Direct = M(points: [L_base#start, L_tilted#end, L#start])",
       "instance Alias = M(points: aliased)"
     ].join("\n"), "module-selected-point-array-stages");
 
@@ -203,7 +204,7 @@ describe("module geometry array runtime", () => {
       "nui 1",
       "line L = segment(start: (0, 0), end: (10, 0))",
       "line R = segment(start: (10, 0), end: (10, 10))",
-      "const vertices: point[] = [L.start, L.end, R.end]",
+      "const vertices: point[] = [L#start, L#end, R#end]",
       "module M(points: point[]) {",
       "  line P = polyline(points: points, closed: false)",
       "}",
@@ -236,4 +237,63 @@ describe("module geometry array runtime", () => {
       expect.objectContaining({ code: "geometry-array-assignability-mismatch" })
     ]));
   });
+});
+
+const usedInlineGeometryArgument = (member: string, nested: boolean, endpoints: boolean) => [
+  "nui 1",
+  "line A = segment(start: (0, 0), end: (10, 0))",
+  "line B = segment(start: (0, 10), end: (10, 10))",
+  endpoints ? "module M(points: point[]) {" : "module M(paths: path[]) {",
+  endpoints ? "  line Copy = polyline(points: points, closed: false)"
+    : "  line Copy = offset(sources: paths, distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+  "}",
+  ...(nested ? ["module Outer(P: path) {"] : []),
+  endpoints ? `instance Direct = M(points: [${member}, (1, 2)])`
+    : `instance Direct = M(paths: [${member}, ${nested ? "P" : "B"}])`,
+  ...(nested ? ["}", "instance Use = Outer(P: A)"] : [])
+].join("\n");
+
+it.each([
+  ["A.Missing[0]", false, false, "Missing"], ["A.Missing[0]#end", false, true, "Missing"],
+  ["A[0]", false, false, "[0]"], ["A[0]#end", false, true, "[0]"],
+  ["P.Missing[0]", true, false, "Missing"], ["P.Missing[0]#end", true, true, "Missing"],
+  ["P[0]", true, false, "[0]"], ["P[0]#end", true, true, "[0]"]
+] as const)("#2320 does not erase an invalid suffix on inline Module argument %s", (member, nested, endpoints, suffix) => {
+  const source = usedInlineGeometryArgument(member, nested, endpoints);
+  const compiled = compileDslDocument(source);
+  expect(compiled.document).toBeNull();
+  expect(errorsOf(compiled)).toContainEqual(expect.objectContaining({ code: "geometry-array-invalid-member" }));
+  expect(errorsOf(compiled).some(diagnostic => diagnostic.code === "geometry-array-invalid-member" &&
+    diagnostic.physicalSpan?.segments.some(segment => source.slice(segment.from, segment.to) === suffix))).toBe(true);
+});
+
+it.each([["A", false, false], ["A#end", false, true], ["P", true, false], ["P#end", true, true]] as const)(
+  "#2320 keeps the canonical bare or endpoint inline argument %s through a real consumer",
+  (member, nested, endpoints) => {
+    const compiled = compileWithIds(usedInlineGeometryArgument(member, nested, endpoints));
+    expect(errorsOf(compiled)).toEqual([]);
+    const copy = named(compiled, "Copy");
+    if (endpoints) {
+      if (copy.type !== "polyline") throw new Error("expected polyline consumer");
+      expect(copy.points[0]).toMatchObject({ mode: "derived", elementId: named(compiled, "A").id, pointKey: "end" });
+    } else {
+      if (copy.type !== "offsetLine") throw new Error("expected offset consumer");
+      if (nested) {
+        const a = named(compiled, "A").id;
+        const target = { kind: "drawable", elementId: a, stagePath: ["final"] };
+        expect(compiled.moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId.get(copy.id)?.get("baseLineIds"))
+          .toMatchObject({ kind: "collectionValue", value: { kind: "leaf", targets: [target, target] } });
+      } else {
+        expect(copy.baseLineIds).toEqual([named(compiled, "A").id, named(compiled, "B").id]);
+      }
+    }
+  }
+);
+
+it("#2320 rejects inline indexed suffixes before an enclosing Module is ever instantiated", () => {
+  const source = usedInlineGeometryArgument("P.Missing[0]", true, false).replace("\ninstance Use = Outer(P: A)", "");
+  const compiled = compileDslDocument(source);
+  expect(compiled.document).toBeNull();
+  expect(errorsOf(compiled).some(diagnostic => diagnostic.code === "geometry-array-invalid-member" &&
+    diagnostic.physicalSpan?.segments.some(segment => source.slice(segment.from, segment.to) === "Missing"))).toBe(true);
 });

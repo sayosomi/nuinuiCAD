@@ -13,13 +13,13 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { prepareRustEvaluation, type PreparedRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import type { EvaluationResult } from "../src/types/geometry";
+import { canonicalRegressionSource } from "./canonicalRegressionSource";
 import {
   assertResult,
   declarationNames,
   hash,
   manifest,
   runtimeOwners,
-  sourceFor,
   type Checkpoint,
   type Unit
 } from "./issue1515PatternSupport";
@@ -506,14 +506,14 @@ describeMatrix("Issue #1519 frozen nine-program Rust Module stage matrix", () =>
 
     const sources = new Map<string, string>();
     for (const entry of cases) {
-      let source: string;
+      const archived = readFileSync(entry.path, "utf8");
+      assert.equal(hash(archived), entry.sha256, `${entry.id} frozen source SHA-256`);
       if (entry.composition === "A") {
         const { checkpoint } = findIssue1515Checkpoint(entry);
-        source = sourceFor(checkpoint);
-      } else {
-        source = readFileSync(entry.path, "utf8");
+        assert.equal(entry.sha256, checkpoint.sha256, `${entry.id} matches the #1515 sealed checkpoint`);
       }
-      assert.equal(hash(source), entry.sha256, `${entry.id} frozen source SHA-256`);
+      const source = canonicalRegressionSource(archived);
+      assert.notEqual(hash(source), entry.sha256, `${entry.id} must use its separately sealed authored replay`);
       sources.set(entry.id, source);
     }
 
@@ -636,7 +636,8 @@ describeMatrix("Issue #1519 frozen nine-program Rust Module stage matrix", () =>
         composition: entry.composition,
         sourcePath: entry.path,
         sourceBytes: Buffer.byteLength(source),
-        sourceSha256: entry.sha256,
+        sourceSha256: sha256(source),
+        archivedSourceSha256: entry.sha256,
         rustEligible: prepared.rustEligible,
         inputSha256: inputHash,
         inputBytes: Buffer.byteLength(inputJson),

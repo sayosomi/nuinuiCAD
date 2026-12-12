@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
@@ -7,10 +10,11 @@ import {
 } from "@nuinuicad/nui-language";
 import generatedInputFixture from "../../test/fixtures/issue-1760/generated-input.nui?raw";
 
-const compileWithIds = (source: string, sourceRevision = 17): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = 17, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `pick-test:${index}`]))
   });
 };
@@ -114,11 +118,11 @@ describe("queryDslReferencePickTarget", () => {
       "point B = coordinate(x: 20, y: 0)",
       "line Base = segment(start: A, end: B)",
       "point Offset = offset(from: A, dx: 4, dy: 0)",
-      "point On = onLine(from: Base.start, distance: 5)",
+      "point On = onLine(from: Base#start, distance: 5)",
       "line Poly = polyline(points: [A, B], closed: false)",
       "line Seam = offset(sources: [Base], distance: 10, side: @left, closed: false, suppressTrimWarnings: false)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, 17, true);
     expectNoCompilerErrors(compiled);
 
     const pointFrom = source.indexOf("A", source.indexOf("point Offset"));
@@ -133,14 +137,14 @@ describe("queryDslReferencePickTarget", () => {
     expect(point?.sourceAnchor.statementId).toMatch(/^pick-test:/);
     expect(point?.sourceAnchor.scopeId).toBeTruthy();
 
-    const endpointFrom = source.indexOf("Base.start");
+    const endpointFrom = source.indexOf("Base#start");
     const endpoint = queryAt(source, compiled, endpointFrom + 2);
     expect(endpoint).toMatchObject({
       expectedGeometryInterface: "point",
       role: "endpoint",
       multiplicity: "single"
     });
-    expect(sliceRange(source, endpoint)).toBe("Base.start");
+    expect(sliceRange(source, endpoint)).toBe("Base#start");
 
     const listFrom = source.indexOf("[Base]");
     const list = queryAt(source, compiled, listFrom + 2);
@@ -353,9 +357,9 @@ describe("queryDslReferencePickTarget", () => {
       "line Base = segment(start: A, end: B)",
       "const d1: number = distance(A, B)",
       "const d2: number = lineDistance(A, Base)",
-      "const a: number = lineAngle(Base.start, Base.end)"
+      "const a: number = lineAngle(Base#start, Base#end)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, 17, true);
     expectNoCompilerErrors(compiled);
 
     const distanceA = source.indexOf("A", source.indexOf("distance("));
@@ -398,11 +402,11 @@ describe("queryDslReferencePickTarget", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 20, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, 17, true);
     expectNoCompilerErrors(compiled);
-    const baseFrom = source.indexOf("Base.length");
+    const baseFrom = source.indexOf("Base#length");
     const result = queryAt(source, compiled, baseFrom + 3);
 
     expect(result).toMatchObject({
@@ -410,11 +414,11 @@ describe("queryDslReferencePickTarget", () => {
       role: "numericPropertyBase",
       multiplicity: "single"
     });
-    expect(sliceRange(source, result)).toBe("Base.length");
-    expect(source.slice(result!.activationRange!.from, result!.activationRange!.to)).toBe(" dx: Base.length");
+    expect(sliceRange(source, result)).toBe("Base#length");
+    expect(source.slice(result!.activationRange!.from, result!.activationRange!.to)).toBe(" dx: Base#length");
     expect(result?.numericProperty).toEqual({ kind: "propertySelectionRequired" });
 
-    for (const offset of [baseFrom + 2, baseFrom + "Base".length, baseFrom + "Base.".length + 2]) {
+    for (const offset of [baseFrom + 2, baseFrom + "Base".length, baseFrom + "Base#".length + 2]) {
       const equivalent = queryAt(source, compiled, offset);
       expect(equivalent?.range).toEqual(result?.range);
       expect(equivalent?.activationRange).toEqual(result?.activationRange);
@@ -430,26 +434,26 @@ describe("queryDslReferencePickTarget", () => {
       "point C = coordinate(x: 10, y: 10)",
       "arc Arc = arc(center: A, radius: 10, start: 0, end: 90)",
       "curve Curve = bezier(start: A, end: B, startAngle: 0, startLength: 5, endAngle: 180, endLength: 5, intermediates: [knot(point: C, angle: 45, incoming: 5, outgoing: 5)])",
-      "point P = offset(from: A, dx: Arc.radius, dy: Arc.sweepAngleDeg)",
-      "point Q = offset(from: A, dx: Curve.intermediatePoints[1].x, dy: 0)"
+      "point P = offset(from: A, dx: Arc#radius, dy: Arc#sweepAngleDeg)",
+      "point Q = offset(from: A, dx: Curve#intermediatePoints[1]#x, dy: 0)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, 17, true);
     expectNoCompilerErrors(compiled);
-    const cases = ["Arc.radius", "Arc.sweepAngleDeg", "Curve.intermediatePoints[1].x"] as const;
+    const cases = ["Arc#radius", "Arc#sweepAngleDeg", "Curve#intermediatePoints[1]#x"] as const;
 
     for (const reference of cases) {
       const from = source.indexOf(reference);
-      const result = queryAt(source, compiled, from + reference.indexOf(".") + 2);
+      const result = queryAt(source, compiled, from + reference.indexOf("#") + 2);
       expect(result).toMatchObject({
         role: "numericPropertyBase",
         numericProperty: { kind: "propertySelectionRequired" },
         range: { from, to: from + reference.length }
       });
       expect(source.slice(result!.activationRange!.from, result!.activationRange!.to)).toBe(
-        reference === "Arc.radius" ? " dx: Arc.radius" : reference === "Arc.sweepAngleDeg" ? " dy: Arc.sweepAngleDeg" : " dx: Curve.intermediatePoints[1].x"
+        reference === "Arc#radius" ? " dx: Arc#radius" : reference === "Arc#sweepAngleDeg" ? " dy: Arc#sweepAngleDeg" : " dx: Curve#intermediatePoints[1]#x"
       );
-      if (reference === "Arc.radius") {
-        for (const offset of [from + 2, from + "Arc".length, from + "Arc.".length + 2]) {
+      if (reference === "Arc#radius") {
+        for (const offset of [from + 2, from + "Arc".length, from + "Arc#".length + 2]) {
           const equivalent = queryAt(source, compiled, offset);
           expect(equivalent?.range).toEqual({ from, to: from + reference.length });
           expect(equivalent?.numericProperty).toEqual({ kind: "propertySelectionRequired" });
@@ -895,3 +899,76 @@ describe("queryDslReferencePickTarget", () => {
     });
   });
 });
+
+it.each([
+  ["Guide#length", "path"],
+  ["Guide#end#x", "path"],
+  ["paths[0]#end#x", "path"],
+  ["Use.Edge#length", "path"],
+  ["P#x", "point"],
+  ["Guide.length", null],
+  ["Guide#startPoint#x", null],
+  ["R.width", null]
+] as const)("#2320 targets the entire authored numeric operand %s", (operand, expected) => {
+  const source = [
+    "nui 1",
+    "line Guide = segment(start: (0, 0), end: (5, 0))",
+    "point P = coordinate(x: 2, y: 3)",
+    "const paths: path[] = [Guide]",
+    "module Make() {",
+    "  export line Edge = segment(start: (0, 0), end: (6, 0))",
+    "}",
+    "instance Use = Make()",
+    `const selected: number = 1 + ${operand} + 2`,
+    `point Result = coordinate(x: ${operand}, y: 0)`
+  ].join("\n");
+  const sourceRevision = 31;
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-pick:${index}`])) });
+  if (expected) expectNoCompilerErrors(compiled);
+  for (const from of [source.indexOf(operand, source.indexOf("const selected")), source.lastIndexOf(operand)]) {
+    for (const caret of [from, from + operand.search(/[.#]/) + 1, from + operand.length]) {
+      const result = queryAt(source, compiled, caret, sourceRevision);
+      if (!expected) expect(result, `caret ${caret - from}, operand at ${from}, authored=${compiled.sourceSemanticAnalysis?.stagedRootScalarReferenceRoles}`).toBeNull();
+      else {
+        expect(result).toMatchObject({
+          role: "numericPropertyBase", expectedGeometryInterface: expected,
+          range: { from, to: from + operand.length }
+        });
+        expect(result?.activationRange?.from).toBeLessThanOrEqual(from);
+        expect(result?.activationRange?.to).toBeGreaterThanOrEqual(from + operand.length);
+      }
+    }
+    expect(queryAt(source, compiled, from, sourceRevision, sourceRevision - 1)).toBeNull();
+  }
+});
+
+it.each([["values[0]", 7], ["Use.paths[0]#length", 6]] as const)(
+  "#2320 keeps the exact whole indexed numeric Pick operand at every caret: %s",
+  (operand, expected) => {
+    const source = [
+      "nui 1", "const values: number[] = [7, 9]",
+      "module Make() {", "  line Edge = segment(start: (0, 0), end: (6, 0))",
+      "  export const paths: path[] = [Edge]", "}", "instance Use = Make()",
+      `const selected: number = ${operand}`, `point Result = coordinate(x: selected, y: 0)`
+    ].join("\n");
+    const compiled = compileWithIds(source);
+    expectNoCompilerErrors(compiled);
+    const from = source.indexOf(operand);
+    for (const position of [from, from + 1, from + operand.indexOf("[") + 1, from + operand.length]) {
+      expect(queryAt(source, compiled, position)).toMatchObject({
+        role: "numericPropertyBase", range: { from, to: from + operand.length },
+        numericProperty: { kind: "propertySelectionRequired" }
+      });
+    }
+    expect(compiled.document).not.toBeNull();
+    const elements = compiled.document!.elements;
+    const result = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    }));
+    expect(result.errors).toEqual([]);
+    const point = elements.find(element => element.name === "Result")!;
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: 0 });
+  }
+);

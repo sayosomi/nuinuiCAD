@@ -54,10 +54,10 @@ const inlineOptionalMatchModuleSource = (instances: string[]) => [
   "  export const length: number = selected.length",
   "}",
   ...instances,
-  "const presentFirst: number = Present::first",
-  "const presentLength: number = Present::length",
-  "const absentFirst: number = Absent::first",
-  "const absentLength: number = Absent::length"
+  "const presentFirst: number = Present.first",
+  "const presentLength: number = Present.length",
+  "const absentFirst: number = Absent.first",
+  "const absentLength: number = Absent.length"
 ].join("\n");
 
 const cases: {
@@ -79,8 +79,8 @@ const cases: {
       "  export const length: number = selected.length",
       "}",
       "instance Absent = Select(p: none, items: [9, 8])",
-      "const absentFirst: number = Absent::first",
-      "const absentLength: number = Absent::length"
+      "const absentFirst: number = Absent.first",
+      "const absentLength: number = Absent.length"
     ].join("\n"),
     expectedValues: { absentFirst: 9, absentLength: 2 }
   },
@@ -97,10 +97,10 @@ const cases: {
       "}",
       "instance Present = Select(p: 4)",
       "instance Absent = Select(p: none)",
-      "const presentFirst: number = Present::first",
-      "const presentLength: number = Present::length",
-      "const absentFirst: number = Absent::first",
-      "const absentLength: number = Absent::length"
+      "const presentFirst: number = Present.first",
+      "const presentLength: number = Present.length",
+      "const absentFirst: number = Absent.first",
+      "const absentLength: number = Absent.length"
     ].join("\n"),
     expectedValues: { presentFirst: 4, presentLength: 1, absentFirst: 31, absentLength: 2 }
   },
@@ -115,7 +115,7 @@ const cases: {
       "  export const result: number = selected[0]",
       "}",
       "instance Present = Select(p: 5)",
-      "const result: number = Present::result"
+      "const result: number = Present.result"
     ].join("\n"),
     expectedValues: { result: 5 }
   },
@@ -148,7 +148,7 @@ const cases: {
       "  export const length: number = selected.length",
       "}",
       "instance Present = Select(p: 1)",
-      "const length: number = Present::length"
+      "const length: number = Present.length"
     ].join("\n"),
     expectedValues: { length: 1 }
   }
@@ -164,7 +164,7 @@ describe("SAY-483 Module inline collection optional-match carries through persis
   afterAll(() => rustStdio?.dispose());
 
   it.each(cases)("$name", async (testCase) => {
-    const fixture = fixtureFromSource(testCase.source);
+    const fixture = fixtureFromSource(testCase.source, true);
     const compiled = fixture.compiled?.doc;
     if (!compiled) throw new Error(`${testCase.name}: expected a compiled fixture`);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), testCase.name).toEqual([]);
@@ -192,7 +192,7 @@ describe("SAY-483 Module inline collection optional-match carries through persis
   }, 60_000);
 
   it("keeps an incompatible inline Module collection arm under the carry diagnostic contract", () => {
-    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "record Pair(value: number)",
       "record Other(value: number)",

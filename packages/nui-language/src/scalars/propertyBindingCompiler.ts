@@ -12,7 +12,7 @@ import type { CadElement, ElementId } from "../types/geometry";
 import type { DslDiagnostic, DslSpan, DslStatement } from "../dsl/dslTypes";
 import type { DslStatementInclusion } from "../dsl/dslCompilationGuard";
 import { parameterKeyForArg } from "../dsl/dslConstructions";
-import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
+import { parseDslSourceReference, parseDslSourceReferenceAt } from "../dsl/dslReferenceTokens";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "../dsl/dslDiagnosticSpan";
 import { findParameterDefinition, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 import type { BindingAnalysis } from "./bindingAnalysis";
@@ -26,7 +26,8 @@ import { collectScalarExpressionReferences } from "./expressionReferenceCollecto
 import { isScalarTypeAssignable } from "./scalarAssignability";
 import { dslRequiredValueTypeOf, isDslOptionalValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import type { ScalarType } from "./types";
-import type { TypedScalarExpression } from "./typedExpressionAst";
+import type { ScalarExpressionAst } from "./expressionAst";
+import type { ScalarExpressionResolvedGeometryProperty, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
 import { createElementNameContext } from "../model/elementNames";
@@ -88,6 +89,12 @@ export type CompilePropertyBindingsInput = {
   bindingAnalysis: BindingAnalysis;
   spans: DiagnosticSpanContext;
   includeStatement?: DslStatementInclusion;
+  authoredGeometryForStatement?: (statementIndex: number) =>
+    Pick<NonNullable<Parameters<typeof resolveGeometryPropertyMetadata>[3]>, "resolveAuthoredGeometryReceiver">;
+  additionalGeometryPropertyResolver?: (input: {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  }) => ScalarExpressionResolvedGeometryProperty | null;
   resolveGeometryStageSelection?: (input: { elementId: ElementId; useStatementIndex: number; members: readonly string[] }) => TransformationStageSelection;
 };
 
@@ -146,8 +153,8 @@ const unresolvedMessage = (name: string, resolution: BindingResolution | undefin
   return `未定義の変数 "${name}" を参照しています。`;
 };
 
-const collectPropertyReferences = (ast: NonNullable<ReturnType<typeof parseScalarExpression>["ast"]>) =>
-  collectScalarExpressionReferences(ast).map((reference) => ({ name: reference.name, span: reference.span }));
+const collectPropertyReferences = (ast: NonNullable<ReturnType<typeof parseScalarExpression>["ast"]>, authored?: boolean) =>
+  collectScalarExpressionReferences(ast, { authoredReceiversAreBoundSeparately: authored }).map((reference) => ({ name: reference.name, span: reference.span }));
 
 const collectTypedExpressionBindingIds = (expression: TypedScalarExpression): BindingId[] => {
   switch (expression.kind) {
@@ -184,6 +191,8 @@ export const compilePropertyBindings = ({
   bindingAnalysis,
   spans,
   includeStatement,
+  authoredGeometryForStatement,
+  additionalGeometryPropertyResolver,
   resolveGeometryStageSelection
 }: CompilePropertyBindingsInput): PropertyBindingCompilation => {
   const elementsById = new Map(elements.map((element) => [element.id, element]));
@@ -221,16 +230,22 @@ export const compilePropertyBindings = ({
       const expectedType = scalarTypeForParameterDefinition(definition);
       if (!definition || !expectedType || expectedType.kind === "number" || parameterKey === "variableName") continue;
       const value = attr.value.trim();
+      const authoredGeometry = Boolean(authoredGeometryForStatement && value.includes("#"));
       const labelText = element.type === "text" && parameterKey === "text";
       if (labelText && hasLabelTemplateConcatenation(value)) continue;
-      if (!(labelText && isQuotedLabelScalarExpression(value)) &&
+      const authoredReference = authoredGeometry
+        ? parseDslSourceReferenceAt(value, 0, value.length, { rolePostfix: true })
+        : null;
+      const completeAuthoredReference = authoredReference?.kind === "valid" && authoredReference.end === value.length &&
+        authoredReference.reference.postfix?.some(part => part.kind === "geometry");
+      if (!(labelText && isQuotedLabelScalarExpression(value)) && !completeAuthoredReference &&
           !isScalarExpressionCandidateSource(value) && parseDslSourceReference(value).kind !== "valid") continue;
       const literal = scanScalarSourceLiteral(value);
       if (literal?.kind === "boolean") continue;
       if (literal?.kind === "choice" && expectedType.kind === "choice" && expectedType.options.includes(literal.raw)) continue;
 
       const span: DslSpan = { start: attr.valueStart, end: attr.valueEnd };
-      const parsed = parseScalarExpression(" ".repeat(attr.valueStart) + attr.value, span);
+      const parsed = parseScalarExpression(" ".repeat(attr.valueStart) + attr.value, span, { rolePostfix: authoredGeometry });
       if (!parsed.ast) {
         const parseDiagnostic = parsed.diagnostics[0];
         if (parseDiagnostic) diagnostics.push(diagnosticAt(spans, statement, parseDiagnostic.span, parseDiagnostic.code, parseDiagnostic.message));
@@ -240,7 +255,7 @@ export const compilePropertyBindings = ({
       const key = propertyBindingOccurrenceKey(statementIndex, parameterKey);
       const scopeId = bindingAnalysis.catalog.scopeIndex.scopeOfStatement.get(statementIndex)
         ?? bindingAnalysis.catalog.scopeIndex.rootScopeId;
-      const references = collectPropertyReferences(parsed.ast);
+      const references = collectPropertyReferences(parsed.ast, authoredGeometry);
       candidates.push({
         key,
         statement,
@@ -326,6 +341,10 @@ export const compilePropertyBindings = ({
         currentElement: element,
         nameContext,
         currentSourceOrder: candidate.statementIndex,
+        ...authoredGeometryForStatement?.(candidate.statementIndex),
+        additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
+          ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex: candidate.statementIndex, node })
+          : undefined,
         resolveStageSelection: resolveGeometryStageSelection
       }
     );

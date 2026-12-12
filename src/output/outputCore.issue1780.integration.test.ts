@@ -202,11 +202,11 @@ describe("#1780 real label-angle output", () => {
       "  for j in range(min: 1, max: 2, step: 1) {",
       "    point Tip = coordinate(x: j, y: 0)",
       "    line InnerAxis = segment(start: (0, 0), end: Tip)",
-      '    text Tag = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: OuterAxis.length + InnerAxis.length)',
+      '    text Tag = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: OuterAxis#length + InnerAxis#length)',
       "  }",
       "}"
     ].join("\n");
-    const before = compileFreshCanonicalText(sourceFor(0));
+    const before = compileFreshCanonicalText(sourceFor(0), true);
     expect(before.diagnostics).toEqual([]);
     if (!before.doc) throw new Error("Missing loop proof");
     const after = compileCanonicalText(before, sourceFor(5));
@@ -234,16 +234,17 @@ describe("#1780 real label-angle output", () => {
         `  point Tip = coordinate(x: width + adjust * ${adjustment}, y: 0)`,
         "  line Driver = segment(start: (0, 0), end: Tip)",
         "  point LabelAnchor = coordinate(x: 7, y: 6)",
-        "  text Tag = label(text: caption, anchor: LabelAnchor, size: 4, angleDeg: Driver.length)",
+        "  text Tag = label(text: caption, anchor: LabelAnchor, size: 4, angleDeg: Driver#length)",
         "}"
       ].join("\n");
       const library = previous
         ? compileCanonicalText(previous.library, savedSource)
-        : compileFreshCanonicalText(savedSource);
+        : compileFreshCanonicalText(savedSource, true);
       expect(library.diagnostics).toEqual([]);
       if (!library.doc) throw new Error("Missing saved dependency compiler proof");
       const libraryIds = library.doc.statementMap.statementIdByStatementIndex;
       const graph = await buildMultiDocumentImportGraph({
+        stagedAuthoredEndpoint: true,
         root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision: 1 },
         ...(previous ? { rootStatementIdByStatementIndex: previous.ids } : {}),
         savedDependencyStatementIdsForDocument: snapshot => {
@@ -263,9 +264,10 @@ describe("#1780 real label-angle output", () => {
       if (!artifact) throw new Error("Missing graph-backed source");
       const compiled = compileDslDocument(source, {
         preparsed: artifact.parsed,
+        stagedRootScalarReferenceRoles: true,
         assignedStatementIds: artifact.statementIdByStatementIndex,
         sourceRevision: 1,
-        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
       });
       expect(compiled.diagnostics).toEqual([]);
       if (!compiled.document || !compiled.statementMap) throw new Error("Missing imported Module label document");

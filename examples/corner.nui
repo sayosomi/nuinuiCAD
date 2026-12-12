@@ -13,7 +13,7 @@ line Bottom = segment(start: A, end: B)
 line Right = segment(start: B, end: C)
 
 arc RoundedCorner = corner(
-  end1: Bottom.end,
-  end2: Right.start,
+  end1: Bottom#end,
+  end2: Right#start,
   radius: radius,
 )

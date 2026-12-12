@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, serializeDocumentToDsl } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { dslReferenceCompletionOptions } from "./dslCompletionCandidates";
 import { parseScalarExpression } from "@nuinuicad/nui-language";
 
@@ -10,12 +10,51 @@ describe("ordinary source-reference frontend", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "point C = offset(from: AB.start, dx: 1, dy: 0)",
+      "point C = offset(from: AB#start, dx: 1, dy: 0)",
       "line D = offset(sources: [AB], distance: 1, side: @left, closed: false)"
     ].join("\n");
-    const compiled = compileDslDocument(source);
+    const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+    const compiled = compileDslDocument(source, {
+      preparsed,
+      stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `unified-reference:${index}`]))
+    });
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document).not.toBeNull();
+  });
+
+  it.each([
+    ["point Read = offset(from: AB.start, dx: 1, dy: 0)", "point Read = offset(from: AB#start, dx: 1, dy: 0)"],
+    ["point Read = from(source: AB.end)", "point Read = from(source: AB#end)"],
+    ["line Read = segment(start: AB.start, end: AB.end)", "line Read = segment(start: AB#start, end: AB#end)"],
+    ["const Read: point = AB.end", "const Read: point = AB#end"],
+    ["point Read = coordinate(x: AB.startPoint.x, y: 0)", "point Read = coordinate(x: AB#start#x, y: 0)"],
+    ["extend AB.end(to: Far)", "extend AB#end(to: Far)"],
+    ["path Read = from(source: Cut::Part)", "path Read = from(source: Cut.Part)"],
+    ["point Read = offset(from: Use::Tip, dx: 1, dy: 0)", "point Read = offset(from: Use.Tip, dx: 1, dy: 0)"]
+  ])("rejects retired reference spelling: %s", (retired, authored) => {
+    const compile = (row: string) => {
+      const source = [
+        "nui 1",
+        "line AB = segment(start: (0, 0), end: (10, 0))",
+        "point Far = coordinate(x: 15, y: 0)",
+        "extract Cut(source: AB, parts: [Part: start..end])",
+        "module Shape() {", "  export point Tip = coordinate(x: 3, y: 4)", "}",
+        "instance Use = Shape()",
+        row
+      ].join("\n");
+      const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+      return compileDslDocument(source, {
+        preparsed, stagedRootScalarReferenceRoles: true,
+        assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `reference-role-negative:${index}`]))
+      });
+    };
+    const accepted = compile(authored);
+    expect(accepted.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(accepted.document).not.toBeNull();
+    const rejected = compile(retired);
+    expect(rejected.document).toBeNull();
+    expect(rejected.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.line === 9)).toBe(true);
   });
 
   it("rejects a marked geometry reference with an exact source span", () => {

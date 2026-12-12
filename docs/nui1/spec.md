@@ -28,7 +28,8 @@ The following principles are normative and apply to every nui1 feature:
    and require a concrete expected or inferable `choice(...)` type.
 3. Every value has a type.
 4. `{}` creates a lexical scope.
-5. `::` traverses a namespace or container.
+5. `::` traverses a lexical namespace, `.` selects a public or data member,
+   and `#` selects a geometry attribute. These roles are not interchangeable.
 6. nui1 does not perform implicit dependencies or implicit capture. The compiler
    schedules explicit required dependencies through its canonical dependency
    graph; unrelated source positions do not impose evaluation order.
@@ -252,8 +253,8 @@ A
 ::A
 seam
 前身頃::肩線
-AB.length
-写し::縫い線.end
+AB#length
+写し.縫い線#end
 value?.member
 points[i]
 Mark[1]
@@ -261,33 +262,50 @@ move AB(from: (0, 0), to: (10, 0))
 line seam in Pattern = from(source: AB)
 ```
 
-The conceptual reference grammar is:
+The conceptual reference grammar is a bare lexical path followed by
+role-specific selectors:
 
 ```text
 name
 ::name
-qualifiedName
-qualifiedName.property
-qualifiedName?.member
-qualifiedName[index]
-qualifiedName[index].property
+Group::Member
+lib::ImportedName
+Instance.ExportedMember
+Generated.NamedPart
+record.field
+items.length
+items[index]
+Geometry#attribute
+Geometry#indexedAttribute[index]#attribute
+Geometry[index]#attribute
+optionalRecord?.field
+optionalGeometry?#attribute
 ```
 
-`::` is namespace/container traversal. A leading `::` starts resolution from
-the root; otherwise, it moves from one resolved named container to a named
-member, such as `前身頃::肩線` or `foo::頂点`. `.` is property access after the
-name has been resolved, such as `AB.length` or `写し::縫い線.end`. `?.` reads an
-existing member or property through an optional value, and `[index]` reads a
-collection member. For a drawable declaration materialized by a statement-for,
-`[index]` is an explicit zero-based occurrence selector
-after the resolved qualified name; it is not a qualified-path segment. For
-example, `points[i]` reads a collection member while `Mark[1]` selects the
-second occurrence of a statement-for drawable. The occurrence index is a typed
-numeric expression and must evaluate to a finite, integral, non-negative,
-in-range occurrence that is available at the reference position. The optional
-property is applied after the occurrence selector. Generated runtime
-identifiers are not source references and must never be parsed to recover an
-occurrence index.
+`::` traverses lexical namespaces, such as Groups and import aliases. A
+leading `::` starts at the root. `.` selects a member of a resolved receiver:
+a public Module instance export, a named part of `extract` or
+`transformCopy`, a nominal record field, or a collection member such as
+`length`. `#` selects a geometry attribute, including a derived point or
+explicit construction input. The compiler proves the receiver's type and
+identity at every step. `Group.Line`, `Instance::Export`, `Record#field`, and
+`Line.length` do not fall back to another delimiter.
+
+`?.` is optional ordinary-member access; `?#` is optional geometry access.
+They require an optional receiver. A chain such as `R?.outline?#length` or
+`L?#start?#x` checks each receiver separately. A `none` receiver does not
+require an underlying read; a present value is lifted once and is never
+implicitly unwrapped.
+
+`[index]` selects a collection member, or an explicit zero-based occurrence
+of a statement-for drawable after its resolved lexical name. For example,
+`points[i]#x` reads the x-coordinate of a selected point, and `Mark[1]#length`
+reads the second generated occurrence. An occurrence index must be a finite,
+integral, non-negative, in-range number available at the reference position.
+Geometry attribute indexes keep their own semantics: Bezier intermediate
+points are one-based. Internal runtime identifiers do not encode authored
+selection authority. A color literal such as `#ff00ff` is recognized only in
+its existing value position; a `#` after a receiver is a geometry selector.
 
 Every ordinary value reference, including scalar references, geometry
 references, derived points, endpoints, and property references, uses this same
@@ -306,9 +324,8 @@ choice value as `@option`. Choice option declarations remain unprefixed inside
 `choice(...)`. Quoted identifiers are forbidden: quoting a name does not make
 an invalid identifier legal. The characters `+ - * / % ^ < > = ! & | ?`
 are operator syntax, not authored identifier characters. The words `and`,
-`or`, and `not` keep their whole-token meanings. This does not alter optional
-types, optional member access, qualified references, index syntax, or the
-separate existing model ID positions. Double-quoted string values, string interpolation,
+`or`, and `not` keep their whole-token meanings. Optional type markers, index syntax, and the existing model ID positions
+are separate from these reference selectors. Double-quoted string values, string interpolation,
 quoted import paths, and documentation locale markers retain their separate
 meanings. Reserved words and names in other non-value grammar positions keep
 their defined roles. A missing, disabled, invalid, private, or cyclic reference
@@ -317,12 +334,13 @@ identity rather than by its textual position.
 
 ### Construction-input member references
 
-After an accessible drawable geometry owner, `input` is a dedicated first
-member namespace for the value supplied to that declaration's construction:
+After an accessible drawable geometry owner, `#input` opens the dedicated
+construction-input selector. The following `#argument` reads the expression
+supplied to that declaration's construction:
 
 ```text
-Geometry.input.argument
-Geometry[index].input.argument
+Geometry#input#argument
+Geometry[index]#input#argument
 ```
 
 The owner is resolved through the ordinary lexical and Module identity rules
@@ -349,8 +367,8 @@ edits. Public or materialized Module geometry does not expose private
 construction inputs to callers; access remains subject to the lexical owner,
 Module instance and applicable generated occurrence. Unknown keys, existing
 but unsupported keys, and omitted numeric input values are distinct errors.
-An `input` member is not a computed geometry property: `Point.input.dx` does
-not define `Point.dx`.
+An `input` member is not a computed geometry property: `Point#input#dx` does
+not define `Point#dx`.
 
 ### Scalar geometry-property reads
 
@@ -363,9 +381,9 @@ schema properties are not scalar geometry-property reads.
 
 ```text
 arc A = arc(center: (0, 0), radius: 20, start: 0, end: 90, direction: @clockwise)
-const direction: choice(counterclockwise, clockwise) = A.direction
-const isClockwise: boolean = A.direction == @clockwise
-arc B = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: A.direction)
+const direction: choice(counterclockwise, clockwise) = A#direction
+const isClockwise: boolean = A#direction == @clockwise
+arc B = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: A#direction)
 ```
 
 The target identity and property are resolved through the lexical namespace and
@@ -378,20 +396,23 @@ required dependency.
 ### Canonical numeric geometry properties
 
 Numeric geometry-property reads use the following public nui1 vocabulary.
-Property keys are authored in English; presentation labels are not additional
-source aliases. params.*, startTangentAngleDeg, and endTangentAngleDeg are not
-public geometry-property paths.
+Property keys are authored in English; presentation labels are not aliases.
+Each property or derived-point selector uses `#` after a geometry receiver.
+Endpoint coordinates use `L#start#x`, `L#start#y`, `L#end#x`, or `L#end#y`.
+The old `L.startPoint.x` form and the hybrid `L#startPoint#x` are rejected.
+Internal property keys are not Source syntax. `params`, `startTangentAngleDeg`,
+and `endTangentAngleDeg` are not public geometry-property paths.
 
 | Static target | Properties |
 | --- | --- |
 | point | x, y |
-| line/path | length, startAngleDeg, endAngleDeg, startPoint.x, startPoint.y, endPoint.x, endPoint.y |
-| arc | line/path properties plus radius, sweepAngleDeg, startRadiusAngleDeg, endRadiusAngleDeg, centerPoint.x, centerPoint.y |
-| Bezier | line/path properties plus startHandleAngleDeg, startHandleLength, endHandleAngleDeg, endHandleLength, and, for each statically proven authored intermediate point n, intermediatePoints[n].x, intermediatePoints[n].y, intermediatePoints[n].incomingHandleAngleDeg, intermediatePoints[n].incomingHandleLength, intermediatePoints[n].outgoingHandleAngleDeg, intermediatePoints[n].outgoingHandleLength |
+| line/path | length, startAngleDeg, endAngleDeg, start#x, start#y, end#x, end#y |
+| arc | line/path properties plus radius, sweepAngleDeg, startRadiusAngleDeg, endRadiusAngleDeg, centerPoint#x, centerPoint#y |
+| Bezier | line/path properties plus startHandleAngleDeg, startHandleLength, endHandleAngleDeg, endHandleLength, and, for each statically proven authored intermediate point n, intermediatePoints[n]#x, intermediatePoints[n]#y, intermediatePoints[n]#incomingHandleAngleDeg, intermediatePoints[n]#incomingHandleLength, intermediatePoints[n]#outgoingHandleAngleDeg, intermediatePoints[n]#outgoingHandleLength |
 | polyline | line/path properties |
 | joined path | line/path properties |
-| image | originPoint.x, originPoint.y, widthMm, heightMm, scale, angleDeg, naturalWidthPx, naturalHeightPx, sourceDpi, targetPixelsPerMm |
-| text | anchorPoint.x, anchorPoint.y, fontSize |
+| image | originPoint#x, originPoint#y, widthMm, heightMm, scale, angleDeg, naturalWidthPx, naturalHeightPx, sourceDpi, targetPixelsPerMm |
+| text | anchorPoint#x, anchorPoint#y, fontSize |
 
 segment, polar, and commonTangent produce the line surface. arc, through, and
 corner produce the arc surface. bezier produces the Bezier surface; offset,
@@ -568,19 +589,14 @@ The constraints are:
   `lhs` is `none`, and produces the non-optional type `T`. The right side must
   be assignable to `T`; a present left value is returned without evaluating the
   right side.
-- Optional member access uses `?.` and requires an optional receiver. If the
-  ordinary member/property result for the underlying value is `U`, then
-  `T?.member -> U?`. A `none` receiver produces `none` without evaluating or
-  requiring the underlying member read; a present receiver reads the same
-  member/property as ordinary access and lifts that result into the general
-  optional value model. If the ordinary result is already optional, the result
-  remains one optional layer rather than becoming an optional of an optional.
-  Optional chaining does not implicitly unwrap values for ordinary `.` access.
-  It applies only to existing member/property authorities, including nominal
-  record fields, geometry properties, and collection properties such as
-  `length` (for example, `piece.outline?.length` when `outline` is an
-  existing optional field); it does not introduce members for other value
-  families.
+- Optional ordinary-member access uses `?.`; optional geometry access uses
+  `?#`. Each requires an optional receiver. If the ordinary read returns
+  `U`, the optional read returns `U?`. A `none` receiver does not evaluate
+  the read; a present receiver reads the same member or attribute as ordinary
+  access and lifts the result once. An already-optional result does not gain
+  a second layer. For example, `R?.outline?#length` reads an optional record
+  field, then an optional geometry property, and `items?.length` reads the
+  length of an optional collection. Ordinary `.` or `#` never unwraps.
 - Division by zero and other invalid runtime operations are explicit evaluation
   diagnostics. `5 % 0` produces `evaluation-remainder-by-zero`. A non-finite
   power result such as `(-1) ^ 0.5`, `0 ^ -1`, or `10 ^ 10000` produces
@@ -775,7 +791,7 @@ Closed paths return the shorter route, `min(d, L - d)`, including equal-length
 routes. Identical unique positions return zero.
 
 Coordinates, not construction origin, determine membership: explicit points,
-`onLine`, intersections, Bezier knot points, `.start`/`.end`, Module exports and
+`onLine`, intersections, Bezier knot points, `#start`/`#end`, Module exports and
 typed collection members use the same station solver. Adjacent shared endpoints
 and the ordinary closed-path seam represent one station. Self-intersections,
 backtracking, or repeated traversals that give a coordinate multiple distinct
@@ -801,7 +817,7 @@ line segment. For example, the line `(0, 0) -> (1, 0)` and point `(10, 3)`
 produce `3`. A zero-length or effectively zero-length line is an error; the
 runtime threshold is `length <= 1e-9`.
 
-`lineAngle` accepts only explicit `.start` or `.end` geometry endpoints. Each
+`lineAngle` accepts only explicit `#start` or `#end` geometry endpoints. Each
 endpoint retains its compiler-resolved geometry target, endpoint key, selected
 transformation prefix, occurrence, and applicable Module, carry, or collection
 identity. Evaluation reads the tangent from the selected final geometry; it
@@ -837,7 +853,7 @@ source completion.
 To use a geometry measurement result in a scalar property, text/image
 construction, text-template hole, or layout/output numeric parameter, first assign it to a
 typed scalar binding and reference that binding instead, for example
-`const measuredAngle: number = lineAngle(LineA.start, LineB.end)` followed by
+`const measuredAngle: number = lineAngle(LineA#start, LineB#end)` followed by
 `measuredAngle`.
 
 This is a typed expression surface for CAD construction, not a general-purpose
@@ -969,7 +985,7 @@ by that parameter. Optional record parameters use the ordinary `T?` value model;
 omission without a default and explicit `none` produce `none`, and a required
 record read must resolve the optional value first.
 Exported record values can be read from an instance with a qualified reference,
-for example `front::output.x`.
+for example `front.output.x`.
 
 ### Scalar declarations and immutable loop state
 
@@ -1048,8 +1064,8 @@ multi-argument call.
 
 ### Named transformed path copies
 
-`transformCopy` creates a source-only namespace of independently drawable path
-members. The required `startPoint` is a point reference or coordinate, and
+`transformCopy` declares a source-only owner for independently drawable,
+named path parts. The required `startPoint` is a point reference or coordinate, and
 `parts` is a nonempty list of unique named members. Each member takes one
 line-like reference or typed path value in the declaration's lexical scope.
 The same source may be copied under distinct member names.
@@ -1072,9 +1088,9 @@ endpoint remains an error. Scale must be finite and positive and defaults to
 
 Each source retains its own directed segment sequence, exact line, arc and
 Bezier primitives, and closedness. Part order has no effect on geometry.
-The parts remain independent even if their sources touch. The namespace head
+The parts remain independent even if their sources touch. The declaration head
 allocates no drawable, Group or path value. Reference a member as
-`Copied::shoulder`. Use ordinary path consumers or transformations on
+`Copied.shoulder`. Use ordinary path consumers or transformations on
 individual members, and use explicit `join` when a single continuous path is
 needed. Module exports can materialize a member with `path ... = from(...)`.
 
@@ -1098,14 +1114,14 @@ are rejected. Use the named declaration for all transformed copies.
 
 ### Non-destructive interval extraction
 
-`extract` declares a virtual namespace of independently drawable, named path
+`extract` declares a source-only owner for independently drawable, named path
 intervals. It does not mutate, hide, or consume its source:
 
 ```nui
 line L = segment(start: (0, 0), end: (100, 0))
 point Cut = coordinate(x: 40, y: 0)
 extract E(source: L, parts: [lower: start..Cut, upper: Cut..end])
-move E::upper(from: (0, 0), to: (0, 20))
+move E.upper(from: (0, 0), to: (0, 20))
 ```
 
 The declaration head accepts `[Style]`, `in layer`, `enabled`, and `visible`.
@@ -1114,9 +1130,9 @@ properties cascade from enclosing groups through head selectors to part
 selectors. Source Style, visibility, layer membership, and parent membership
 are not inherited. A part belongs to its explicit layer, otherwise the head's
 explicit layer, otherwise `default`. The head is neither a drawable nor a
-runtime group. `E::lower` denotes the part; `lower` outside that namespace
-does not. Part names must be unique within a head. Ordinary lexical namespace
-collision and Module isolation rules apply.
+runtime group. `E.lower` denotes the part; a bare `lower` outside the head
+does not denote it. Part names must be unique within a head. Ordinary lexical
+namespace collision and Module isolation rules apply.
 
 `source` accepts an evaluated line, arc, cubic Bezier, offset, polyline,
 or joined path, including open or closed typed path values. It captures the source's preceding
@@ -1409,7 +1425,7 @@ Within an editing session, uniquely provable knots retain internal identity
 across field edits and structural edits. Ambiguous correspondence fails closed;
 array position alone cannot redirect a pending operation. No public ID field or
 persisted sidecar is part of knot syntax. After save/reopen, public
-`Curve.intermediatePoints[n].*` references still use 1-based evaluated traversal
+`Curve#intermediatePoints[n]#*` references still use 1-based evaluated traversal
 order; reordering intentionally changes that public index. Internal ID strings
 need not survive application restart.
 
@@ -1732,7 +1748,7 @@ is the ordinary immutable optional value: omission without a default and
 explicit `none` both produce `none`, while a supplied `type` value is assignable
 to `type?`. Required consumers must resolve the value explicitly with `??`, an
 optional `match` using `none` and `some <binder>`, an optional-result `if`, or
-`?.` where the result family supports it. There is no implicit optional
+`?.` or `?#` where the result family supports it. There is no implicit optional
 unwrapping.
 
 Defaults are orthogonal to optionality. Existing default-eligibility rules are
@@ -1772,16 +1788,16 @@ export point 頂点 = tangentOffset(
   ...
 )
 
-export const 実高さ: number = サイド.length
+export const 実高さ: number = サイド#length
 export const 輪郭: path[] = [サイド, 裾]
 ```
 
 An exported member is referenced from outside through the instance/container:
 
 ```text
-foo::頂点
-foo::実高さ
-foo::輪郭
+foo.頂点
+foo.実高さ
+foo.輪郭
 ```
 
 An explicit reference to a private member is a dedicated visibility diagnostic.
@@ -1816,7 +1832,7 @@ const originPoint: point = coordinate(x: 10, y: 20)
 const polarPoint: point = polar(from: originPoint, angle: 90, distance: 20)
 const middlePoint: point = between(start: originPoint, end: (30, 20), ratio: 0.5)
 const edge: line = segment(start: originPoint, end: (30, 20))
-const fromEnd: point = onLine(from: edge.end, distance: 5)
+const fromEnd: point = onLine(from: edge#end, distance: 5)
 const polarEdge: line = polar(start: polarPoint, angle: 30, length: 100)
 const polarPath: path = polarEdge
 const outline: path = segment(start: originPoint, end: (30, 20))
@@ -1989,28 +2005,28 @@ members. Module parameters are declared in the Module signature rather than
 with this local `const` alias syntax; a parameter whose interface is `point`,
 `line`, or `path` can still be used as a geometry reference on the right-hand
 side. An exported alias is referenced through its instance with the ordinary
-qualified form, for example `front::outline`.
+qualified form, for example `front.outline`.
 
 ## Declarative transformation recipes
 
 Drawable geometry retains an authored sequence of transformation recipes:
 
 ```text
-extend AB.end(to: A)
+extend AB#end(to: A)
 move [AB, C](from: A, to: B, scale: 1, angleDeg: 0, mirrorX: false)
 reverse AB()
 ```
 
 Every header selector is a bare lexical reference. It selects a drawable owner,
-an explicit `.start`/`.end` endpoint for `extend`/`edge`, and optionally a generated
-occurrence (`Mark[2]`). Module qualification uses ordinary `::` ownership.
+an explicit `#start`/`#end` endpoint for `extend`/`edge`, and optionally a generated
+occurrence (`Mark[2]`). Member selectors use `.`, but mutation still requires a writable drawable owner; a readable alias alone does not authorize mutation.
 Targets are mutation selectors, not geometry value reads. Coupled selectors
 retain authored target order. Bulk and indexed recipes combine in source order
 for each occurrence; an unavailable explicit occurrence is an error and an
 empty bulk selection is a no-op. No occurrence silently defaults to zero.
 
 Every geometry **value** reference selects exactly the recipe prefix preceding
-its source use. This applies to `L`, derived points such as `L.start`, numeric
+its source use. This applies to `L`, derived points such as `L#start`, numeric
 properties, geometry builtin operands, arrays, and Module arguments. Reads in a
 recipe's arguments see the state before that recipe, including when a coupled
 operation targets the referenced owner. They never see partially transformed
@@ -2032,7 +2048,7 @@ const original: line = L
 move L(from: (0, 0), to: (10, 0))
 const shifted: line = L
 reverse L()
-const reversedStart: point = L.start
+const reversedStart: point = L#start
 line original_preview = from(source: original)
 line shifted_preview = from(source: shifted)
 ```
@@ -2050,7 +2066,7 @@ source symbols or drawable checkpoints.
 Public transformation stages are removed. Transformation `as name`, `.base`,
 `.final`, named/nested stage reads, stage targets and stage branches are errors.
 There is no compatibility parser, migration, Quick Fix or fallback-to-final.
-Ordinary geometry properties, `L.input.argument` construction reflection and
+Ordinary geometry properties, `L#input#argument` construction reflection and
 `import "./library.nui" as lib` remain valid with their distinct meanings.
 Old call-shaped mutation forms remain invalid. Supported recipe forms use the
 bare target selectors shown above.
@@ -2341,7 +2357,7 @@ ordinary lexical/private and export rules; ordinary references use bare names.
 
 Geometry members in `line[]` and `path[]` capture the source-use prefix while
 retaining their source `line` or `path` interface. Endpoint references such as
-`L.start` are derived points and are valid only in `point[]`. Other geometry
+`L#start` are derived points and are valid only in `point[]`. Other geometry
 properties and obsolete stage paths are rejected as geometry-array members.
 
 Geometry-array assignability is intentionally narrow: `point[] -> point[]`,
@@ -2553,8 +2569,8 @@ module Panel(
   const halfSeam: number = seam / 2
 
   export point top = coordinate(
-    x: base.x,
-    y: base.y + seam,
+    x: base#x,
+    y: base#y + seam,
   )
 
   export const actualHeight: number = seam + halfSeam
@@ -2566,7 +2582,7 @@ module Panel(
 
   line detail = segment(
     start: base,
-    end: seamLine.end,
+    end: seamLine#end,
   )
 
   if (seam > 0 and not (halfSeam < 0)) {
@@ -2579,8 +2595,8 @@ module Panel(
 
   for i in range(min: 0, max: 1, step: 1) {
     point notch = coordinate(
-      x: base.x + i * 10,
-      y: base.y,
+      x: base#x + i * 10,
+      y: base#y,
     )
   }
 
@@ -2593,7 +2609,7 @@ instance front(visible: false) = Panel(
   seam: seam,
 )
 
-reverse front::outline ()
+reverse front.outline ()
 
 group 前身頃 {
   line stitching = segment(
@@ -2603,7 +2619,7 @@ group 前身頃 {
 
   if (showDetail) {
     text label = label(
-      text: "${string(side)} 前身頃 ${front::actualHeight} mm",
+      text: "${string(side)} 前身頃 ${front.actualHeight} mm",
       anchor: A,
       size: 3,
     )
@@ -2623,7 +2639,7 @@ group 前身頃 {
 }
 
 layout A4(scale: 1) {
-  place front::outline(at: (10, 10), angle: 0, mirror: false)
+  place 前身頃(at: (10, 10), angle: 0, mirror: false)
 }
 
 print 家庭用A4(layout: A4, layers: [default], paper: a4, orientation: portrait, overlap: 10)
@@ -2640,7 +2656,7 @@ the post-instance transformation targets exported, module-owned geometry.
 | --- | --- |
 | `var x = 5` | `const x: number = 5` |
 | `from: A` | `from: A` |
-| `AB.start` | `AB.start` |
+| `AB.start` | `AB#start` |
 | `module x = Foo(...)` | `instance x = Foo(...)` |
 | broad module `line` parameter | `path` |
 | `{@foo}` | `${foo}` |

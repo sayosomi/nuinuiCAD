@@ -2,7 +2,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  buildRootScalarExecutionOrder,
   emptyDocument,
   moduleScalarBindingIdFor,
   remapTypedExpressionSourceOrders
@@ -91,24 +90,24 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
       "const PathsAlias: path[] = Paths",
       "const selected: number = 1",
       "const selectedZero: number = 0",
-      "const dynamicResult: number = lineAngle(Paths[selected].start, Axis.end)",
-      "const expressionResult: number = lineAngle(Paths[selected + 0].start, Axis.end)",
-      "const literalResult: number = lineAngle(Paths[1].start, Axis.end)",
-      "const zeroResult: number = lineAngle(Paths[0].start, Axis.end)",
-      "const aliasResult: number = lineAngle(PathsAlias[selected].start, Axis.end)",
+      "const dynamicResult: number = lineAngle(Paths[selected]#start, Axis#end)",
+      "const expressionResult: number = lineAngle(Paths[selected + 0]#start, Axis#end)",
+      "const literalResult: number = lineAngle(Paths[1]#start, Axis#end)",
+      "const zeroResult: number = lineAngle(Paths[0]#start, Axis#end)",
+      "const aliasResult: number = lineAngle(PathsAlias[selected]#start, Axis#end)",
       "module Measure(paths: path[], selected: number, axis: line) {",
       "  const LocalPaths: path[] = paths",
       "  const LocalSelected: number = selected",
-      "  export const result: number = lineAngle(LocalPaths[LocalSelected].start, axis.end)",
+      "  export const result: number = lineAngle(LocalPaths[LocalSelected]#start, axis#end)",
       "  export const outputPaths: path[] = LocalPaths",
       "}",
       "instance Use = Measure(paths: Paths, selected: selected, axis: Axis)",
       "instance UseZero = Measure(paths: Paths, selected: 0, axis: Axis)",
-      "const moduleResult: number = Use::result",
-      "const moduleZeroResult: number = UseZero::result",
-      "const qualifiedResult: number = lineAngle(Use::outputPaths[selected].start, Axis.end)",
-      "const qualifiedZeroResult: number = lineAngle(UseZero::outputPaths[selectedZero].start, Axis.end)"
-    ].join("\n"));
+      "const moduleResult: number = Use.result",
+      "const moduleZeroResult: number = UseZero.result",
+      "const qualifiedResult: number = lineAngle(Use.outputPaths[selected]#start, Axis#end)",
+      "const qualifiedZeroResult: number = lineAngle(UseZero.outputPaths[selectedZero]#start, Axis#end)"
+    ].join("\n"), true);
     expectAccepted(fixture, "Issue #1382 root geometry collection source");
     expect(isRustEligibleFixture(fixture), "Issue #1382 Rust host eligibility").toBe(true);
 
@@ -210,7 +209,7 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
     }
   }, 120_000);
 
-  it("remaps nested numeric collection indexes inside dynamic geometry endpoint targets", async () => {
+  it("remaps nested numeric collection indexes on the authored execution clock", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
@@ -221,8 +220,8 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
       "for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
       "  next count = count",
       "}",
-      "const result: number = lineAngle(Paths[selectors[0]].start, Axis.end)"
-    ].join("\n"));
+      "const result: number = lineAngle(Paths[selectors[0]]#start, Axis#end)"
+    ].join("\n"), true);
     expectAccepted(fixture, "Issue #1382 nested numeric collection index source");
     expect(isRustEligibleFixture(fixture), "Issue #1382 nested-index Rust host eligibility").toBe(true);
 
@@ -236,22 +235,20 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
     }
 
     const compiled = fixture.compiled;
-    const catalog = compiled?.doc.bindingAnalysis?.catalog;
-    if (!compiled || !catalog) throw new Error("Issue #1382 scalar binding catalog missing");
-    const executionOrder = buildRootScalarExecutionOrder(catalog, compiled.doc.statements.length);
+    if (!compiled) throw new Error("Issue #1382 compiled source missing");
     const selectorsBinding = rootBindingFor(fixture, "selectors");
     const pathsBinding = rootBindingFor(fixture, "Paths");
-    const selectorsSourceOrder = executionOrder.sourceOrderByStatementIndex.get(selectorsBinding.statementIndex);
-    const pathsSourceOrder = executionOrder.sourceOrderByStatementIndex.get(pathsBinding.statementIndex);
-    if (selectorsSourceOrder === undefined || pathsSourceOrder === undefined) {
-      throw new Error("Issue #1382 remapped source-order metadata missing");
-    }
 
-    expect(selectorsSourceOrder).not.toBe(selectorsBinding.statementIndex);
-    expect(pathsSourceOrder).not.toBe(pathsBinding.statementIndex);
-    expect(endpoint.target.statementIndex).toBe(pathsSourceOrder);
-    expect(endpoint.target.targetSourceOrder).toBe(pathsSourceOrder);
-    expect(endpoint.target.index.targetSourceOrder).toBe(selectorsSourceOrder);
+    expect(endpoint.target.collectionValueId).toBe(compiled.doc.statementMap.statementIdByStatementIndex?.get(pathsBinding.statementIndex));
+    expect(endpoint.target.index.collectionValueId).toBe(compiled.doc.statementMap.statementIdByStatementIndex?.get(selectorsBinding.statementIndex));
+    // Root Module lowering emits Axis, Diagonal, prefix, selectors, and
+    // then the loop boundary. The geometry-only declaration consumes no
+    // event and is captured half a step before that next event.
+    expect(selectorsBinding.statementIndex).not.toBe(3);
+    expect(pathsBinding.statementIndex).not.toBe(3.5);
+    expect(endpoint.target.statementIndex).toBe(3.5);
+    expect(endpoint.target.targetSourceOrder).toBe(3.5);
+    expect(endpoint.target.index.targetSourceOrder).toBe(3);
     expect(remapTypedExpressionSourceOrders(
       resultCall,
       (sourceOrder) => sourceOrder + 100,
@@ -269,7 +266,7 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
     }
   }, 120_000);
 
-  it("keeps unsupported dynamic geometry-property indexing as a structured diagnostic", () => {
+  it("rejects legacy indexed property spelling and diagnoses missing authored indexes", () => {
     const source = [
       "nui 1",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
@@ -278,24 +275,24 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
       "const selected: number = 1",
       "const angle: number = Paths[selected].startAngleDeg"
     ].join("\n");
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "geometry-property-invalid")).toBe(true);
 
-    const unresolvedEndpointIndex = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const unresolvedEndpointIndex = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
       "line Diagonal = segment(start: (0, 0), end: (10, 10))",
       "const Paths: path[] = [Axis, Diagonal]",
-      "const result: number = lineAngle(Paths[missing].start, Axis.end)"
+      "const result: number = lineAngle(Paths[missing]#start, Axis#end)"
     ].join("\n"));
     expect(unresolvedEndpointIndex.bindingIssueDiagnostics.some((diagnostic) => diagnostic.code === "undefined-binding")).toBe(true);
 
-    const unresolvedPropertyIndex = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const unresolvedPropertyIndex = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
       "line Diagonal = segment(start: (0, 0), end: (10, 10))",
       "const Paths: path[] = [Axis, Diagonal]",
-      "const angle: number = Paths[missing].startAngleDeg"
+      "const angle: number = Paths[missing]#startAngleDeg"
     ].join("\n"));
     expect(unresolvedPropertyIndex.bindingIssueDiagnostics.some((diagnostic) => diagnostic.code === "undefined-binding")).toBe(true);
   });
@@ -313,12 +310,12 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
       "const outside: number = 2",
       "const disabledIndex: number = 0",
       "const nonFiniteIndex: number = 10 ^ 10000",
-      "const negativeResult: number = lineAngle(Paths[negative].start, Axis.end)",
-      "const fractionalResult: number = lineAngle(Paths[fractional].start, Axis.end)",
-      "const outsideResult: number = lineAngle(Paths[outside].start, Axis.end)",
-      "const nonFiniteResult: number = lineAngle(Paths[nonFiniteIndex].start, Axis.end)",
-      "const unavailableGeometryResult: number = lineAngle(DisabledPaths[disabledIndex].start, Axis.end)"
-    ].join("\n"));
+      "const negativeResult: number = lineAngle(Paths[negative]#start, Axis#end)",
+      "const fractionalResult: number = lineAngle(Paths[fractional]#start, Axis#end)",
+      "const outsideResult: number = lineAngle(Paths[outside]#start, Axis#end)",
+      "const nonFiniteResult: number = lineAngle(Paths[nonFiniteIndex]#start, Axis#end)",
+      "const unavailableGeometryResult: number = lineAngle(DisabledPaths[disabledIndex]#start, Axis#end)"
+    ].join("\n"), true);
     expectAccepted(fixture, "Issue #1382 invalid dynamic index source is statically typed");
     expect(isRustEligibleFixture(fixture), "Issue #1382 invalid-index Rust host eligibility").toBe(true);
     const options = optionsFor(fixture);

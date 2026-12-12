@@ -3,14 +3,14 @@ nui 1
 point Base = coordinate(x: 10, y: 0)
 module M() {
   line A = segment(start: (0, 0), end: (10, 0))
-  const length: number = A.length
+  const length: number = A#length
   point P = coordinate(x: length, y: 0)
 }
 instance X = M()
 module N(width: number) {
   point Q = coordinate(x: width, y: 0)
 }
-instance Y = N(width: Base.x)
+instance Y = N(width: Base#x)
 module LoopM() {
   for i in range(min: 1, max: 2, step: 1) {
     const local: number = i

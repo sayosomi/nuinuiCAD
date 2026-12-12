@@ -21,7 +21,7 @@ const indexed = [false,true].map(module => ({
 }));
 const endpoints = ["path","line"].map(type => ({
   id: `R-endpoint-${type}`,
-  source: `nui 1\nconst Seed: ${type} = segment(start: (2,3), end: (8,11))\npoint Out = from(source: Seed.end)\n`,
+  source: `nui 1\nconst Seed: ${type} = segment(start: (2,3), end: (8,11))\npoint Out = from(source: Seed#end)\n`,
   expected: { x:8,y:11 }
 }));
 const failures = [true,false].map(fail => ({
@@ -59,7 +59,7 @@ const lazySnapshots = [false,true].map(module => {
 });
 const polylineValueAnchor = {
   ...polylines[0], id:"R-polyline-value-anchor",
-  source:"nui 1\nmodule Box() {\nconst P: path = segment(start: (2,3), end: (8,11))\nexport line Out = polyline(points: [P.end,(10,13)], closed: false)\n}\ninstance Live = Box()\n",
+  source:"nui 1\nmodule Box() {\nconst P: path = segment(start: (2,3), end: (8,11))\nexport line Out = polyline(points: [P#end,(10,13)], closed: false)\n}\ninstance Live = Box()\n",
   expected:{ start:{ x:8,y:11 }, end:{ x:10,y:13 } }
 };
 const lazyElse = { ...lazySnapshots[0], id:"R-snapshot-lazy-else-root",

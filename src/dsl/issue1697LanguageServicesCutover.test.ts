@@ -28,9 +28,10 @@ import {
 
 const compile = (normalizedSource: string, sourceRevision = 17) => {
   const source = { normalizedSource, sourceRevision };
-  const parsed = parseDslSnapshot(source);
+  const parsed = parseDslSnapshot(source, true);
   const compiled = compileDslDocument(normalizedSource, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     sourceRevision,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue1697-services:${index}`]))
   });
@@ -59,8 +60,8 @@ group front {
   point A = coordinate(x: left, y: 0)
   line edge = segment(start: A, end: (10, 0))
 }
-const length: number = front::edge.length
-const absolute: number = ::front::edge.length
+const length: number = front::edge#length
+const absolute: number = ::front::edge#length
 reverse ::front::edge()`;
 
 const shorthandSource = `nui 1
@@ -107,10 +108,10 @@ describe("Issue #1697 canonical language services", () => {
     const snapshot = compile(simpleSource);
     expect(errors(snapshot)).toEqual([]);
     const declarationRange = range(simpleSource, "line edge", "edge");
-    const relative = range(simpleSource, "= front::edge.length", "edge");
-    const absolute = range(simpleSource, "= ::front::edge.length", "edge");
+    const relative = range(simpleSource, "= front::edge#length", "edge");
+    const absolute = range(simpleSource, "= ::front::edge#length", "edge");
     const transform = range(simpleSource, "reverse ::front::edge", "edge");
-    const property = range(simpleSource, "= ::front::edge.length", "length");
+    const property = range(simpleSource, "= ::front::edge#length", "length");
     const elementId = [...snapshot.semantic.compiled.sourceElementsByStatementIndex.values()].find((entry) => entry.name === "edge")?.id;
     expect(elementId).toBeDefined();
     for (const use of [relative, absolute, transform, property]) {
@@ -133,15 +134,15 @@ describe("Issue #1697 canonical language services", () => {
     const source = `nui 1
 for i in range(min: 0, max: 2, step: 1) {
   line Mark = segment(start: (0, 0), end: (10, 0))
-  point Tip = offset(from: Mark[1].start, dx: 1, dy: 0)
-  const distance: number = Mark[1].length
+  point Tip = offset(from: Mark[1]#start, dx: 1, dy: 0)
+  const distance: number = Mark[1]#length
   reverse Mark[1]()
 }`;
     const snapshot = compile(source);
     expect(errors(snapshot)).toEqual([]);
     const declarationRange = range(source, "line Mark", "Mark");
-    const endpoint = range(source, "Mark[1].start", "Mark");
-    const property = range(source, "Mark[1].length", "Mark");
+    const endpoint = range(source, "Mark[1]#start", "Mark");
+    const property = range(source, "Mark[1]#length", "Mark");
     const transform = range(source, "reverse Mark", "Mark");
     expect(queryDslDefinition({ ...snapshot, position: endpoint.from })).toEqual({ declarationRange, referenceRange: endpoint });
     expect(queryDslReferences({ ...snapshot, position: declarationRange.from })).toEqual({
@@ -239,11 +240,11 @@ const result: number = total`;
 
   it("fails closed on unresolved paths, removed sigils, quoted identifiers, and stale semantic authority", () => {
     const invalid = `${simpleSource}
-const invalidPath: number = front::missing.length
+const invalidPath: number = front::missing#length
 point Legacy = coordinate(x: 0, y: 0)
 point Invalid = offset(from: @Legacy, dx: 1, dy: 0)
-const invalidMember: number = @front::edge.length
-const invalidQuoted: number = front::"edge".length`;
+const invalidMember: number = @front::edge#length
+const invalidQuoted: number = front::"edge"#length`;
     const snapshot = compile(invalid);
     expect(errors(snapshot).length).toBeGreaterThan(0);
     for (const [context, token] of [
@@ -273,14 +274,14 @@ const invalidQuoted: number = front::"edge".length`;
     const source = `nui 1
 point base = coordinate(x: 0, y: 0)
 module Marker(base: point) {
-  export point P = coordinate(x: base.x, y: 0)
+  export point P = coordinate(x: base#x, y: 0)
 }
 instance marker = Marker(base)`;
     const snapshot = compile(source);
     expect(errors(snapshot)).toEqual([]);
     const caller = range(source, "point base", "base");
     const parameter = range(source, "module Marker(base", "base");
-    const internal = range(source, "x: base.x", "base");
+    const internal = range(source, "x: base#x", "base");
     const shorthand = range(source, "= Marker(base", "base");
     expect(queryDslDefinition({ ...snapshot, position: shorthand.from })).toEqual({
       referenceRange: shorthand, declarationRange: caller
@@ -298,7 +299,7 @@ instance marker = Marker(base)`;
     ]);
     verifyRename(source, parameter.from, "anchor", source
       .replace("module Marker(base:", "module Marker(anchor:")
-      .replace("x: base.x", "x: anchor.x")
+      .replace("x: base#x", "x: anchor#x")
       .replace("= Marker(base)", "= Marker(anchor: base)"), [
       { ...parameter, expectedText: "base", newText: "anchor" },
       { ...internal, expectedText: "base", newText: "anchor" },
@@ -363,11 +364,11 @@ point End = offset(from: cursor, dx: 0, dy: 0)`;
     const source = `nui 1
 line A = segment(start: (0, 0), end: (10, 0))
 line B = segment(start: (10, 0), end: (20, 0))
-move A(from: B.start, to: (0, 0))`;
+move A(from: B#start, to: (0, 0))`;
     const snapshot = compile(source);
     expect(errors(snapshot)).toEqual([]);
     const declarationRange = range(source, "line B", "B");
-    const referenceRange = range(source, "from: B.start", "B");
+    const referenceRange = range(source, "from: B#start", "B");
     expect(queryDslDefinition({ ...snapshot, position: referenceRange.from })).toEqual({ declarationRange, referenceRange });
     expect(queryDslReferences({ ...snapshot, position: declarationRange.from })).toEqual({
       declarationRange, referenceRanges: [referenceRange]
@@ -384,7 +385,7 @@ import "./@library.nui" as library
 /// @en "😀"
 const 幅: number = 6
 instance Use = library::Pocket(幅)
-const copied: number = Use::measure`;
+const copied: number = Use.measure`;
     const root = {
       kind: "root-current" as const,
       documentId: documentIdFromHost("file:///workspace/root.nui"),
@@ -401,6 +402,7 @@ const copied: number = Use::measure`;
     const compileImported = async (current: typeof root, ids?: ReadonlyMap<number, string>) => {
       const graph = await buildMultiDocumentImportGraph({
         root: current,
+        stagedAuthoredEndpoint: true,
         loader: {
           async loadSavedDependency(importerDocumentId, relativePath) {
             return importerDocumentId === current.documentId && relativePath === "./@library.nui"
@@ -412,10 +414,10 @@ const copied: number = Use::measure`;
         cache,
         rootStatementIdByStatementIndex: ids
       });
-      const analysis = analyzeMultiDocumentModuleSemantics(graph);
+      const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
       const artifact = graph.nodes.get(current.documentId)!.artifact;
       const compiled = compileDslDocument(current.normalizedSource, {
-        preparsed: artifact.parsed, sourceRevision: current.sourceRevision,
+        preparsed: artifact.parsed, sourceRevision: current.sourceRevision, stagedRootScalarReferenceRoles: true,
         assignedStatementIds: artifact.statementIdByStatementIndex,
         moduleRuntimeContext: createModuleRuntimeContext(graph, analysis)
       });
@@ -473,11 +475,11 @@ const copied: number = Use::measure`;
   it("keeps a local Module export separate from an explicitly spelled same-name argument", () => {
     const source = shorthandSource
       .replace("const copied:", "export const copied:")
-      .replace("Foo(width)", "Foo(width: width)") + "\nconst result: number = Use::copied";
+      .replace("Foo(width)", "Foo(width: width)") + "\nconst result: number = Use.copied";
     const snapshot = compile(source);
     expect(errors(snapshot)).toEqual([]);
     const declarationRange = range(source, "export const copied", "copied");
-    const referenceRange = range(source, "Use::copied", "copied");
+    const referenceRange = range(source, "Use.copied", "copied");
     expect(queryDslDefinition({ ...snapshot, position: referenceRange.from })).toEqual({ declarationRange, referenceRange });
     expect(queryDslReferences({ ...snapshot, position: declarationRange.from })).toEqual({
       declarationRange, referenceRanges: [referenceRange]
@@ -495,12 +497,15 @@ const copied: number = Use::measure`;
   it("rejects a quoted geometry Rename and resolves a bare property on a simple line", () => {
     const source = `nui 1
 line AB = segment(start: (0, 0), end: (10, 0))
-const length: number = AB.length`;
+const length: number = AB#length
+const embedded: number = AB#length + 1`;
     const snapshot = compile(source);
     expect(errors(snapshot)).toEqual([]);
     const declarationRange = range(source, "line AB", "AB");
-    const referenceRange = range(source, "AB.length", "length");
+    const referenceRange = range(source, "AB#length", "length");
     expect(queryDslDefinition({ ...snapshot, position: referenceRange.from })).toEqual({ declarationRange, referenceRange });
+    const embedded = range(source, "AB#length + 1", "length");
+    expect(queryDslDefinition({ ...snapshot, position: embedded.from })).toBeNull();
     expect(planDslRenameEditsResult(snapshot, declarationRange.from, '"quoted name"')).toMatchObject({
       status: "rejected", rejection: { reason: "invalid-name" }
     });
@@ -550,7 +555,7 @@ const selected: number = width`;
     expect(errors(snapshot)).toEqual([]);
     const group = range(simpleSource, "group front", "front");
     const edge = range(simpleSource, "line edge", "edge");
-    for (const context of ["= front::edge.length", "= ::front::edge.length"]) {
+    for (const context of ["= front::edge#length", "= ::front::edge#length"]) {
       for (const [name, declarationRange] of [["front", group], ["edge", edge], ["length", edge]] as const) {
         const referenceRange = range(simpleSource, context, name);
         expect.soft(queryDslDefinition({ ...snapshot, position: referenceRange.from }), context + " / " + name)

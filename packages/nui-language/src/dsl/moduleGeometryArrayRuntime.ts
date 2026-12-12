@@ -4,7 +4,7 @@ import type { ElementId, PointAnchor } from "../types/geometry";
 import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
-import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
@@ -16,6 +16,7 @@ import {
   type GeometryArrayValueSemantic
 } from "./geometryArraySemanticAnalysis";
 import { geometryArrayTypeOfModuleParameter } from "./geometryArraySourceAnnotations";
+import { inlineGeometryArrayMemberIndexDiagnostic } from "./geometryArraySemantics";
 import {
   geometryArrayTypeName,
   geometryArrayTypeOfDslValueType,
@@ -471,7 +472,8 @@ export const buildModuleGeometryArrayRuntime = ({
       parameterValueCache.set(key, null);
       return null;
     }
-    const parsed = parseGeometryArrayExpression(argument.value);
+    const authoredRoles = instanceSource.moduleSemanticAnalysis.stagedRootScalarReferenceRoles;
+    const parsed = parseGeometryArrayExpression(argument.value, undefined, authoredRoles);
     for (const issue of parsed.diagnostics) {
       addDiagnostic(runtimeDiagnostic(
         statement,
@@ -522,9 +524,18 @@ export const buildModuleGeometryArrayRuntime = ({
           } else members.push({ interfaceType: "point", alias: null, anchor: coordinateAnchor(coordinate) ?? undefined });
           continue;
         }
-        const sourceReference = parsedSourceReference(member.text);
+        const authoredReference = authoredRoles ? parseDslAuthoredGeometryOperandReference(member.text) : null;
+        const firstPostfix = authoredReference?.postfix?.[0];
+        const authoredMember = firstPostfix?.kind === "member" ? firstPostfix : null;
+        const lexical = authoredReference ? null : parsedSourceReference(member.text);
+        const sourceReference = authoredReference ?? (authoredRoles && lexical?.property ? null : lexical);
         if (!sourceReference) {
           addDiagnostic(runtimeDiagnostic(statement, span, "geometry-array-invalid-member", "geometry array member は geometry reference または coordinate point で指定してください。"));
+          continue;
+        }
+        const unsupportedIndex = authoredRoles && inlineGeometryArrayMemberIndexDiagnostic(sourceReference, span.start);
+        if (unsupportedIndex) {
+          addDiagnostic(runtimeDiagnostic(statement, unsupportedIndex.span, unsupportedIndex.code, unsupportedIndex.message));
           continue;
         }
         const path = parseDslReferenceToken(sourceReference.pathText);
@@ -563,6 +574,12 @@ export const buildModuleGeometryArrayRuntime = ({
               const interfaceType = moduleGeometryInterfaceTypeOf(ownerParameter.type);
               const ownerDefinitionId = instanceSource.stableStatementIdByIndex.get(ownerIndex);
               if (interfaceType && ownerDefinitionId) {
+                if (authoredMember) {
+                  const memberSpan = { start: span.start + authoredMember.nameRange.start, end: span.start + authoredMember.nameRange.end };
+                  addDiagnostic(runtimeDiagnostic(statement, memberSpan, "geometry-array-invalid-member",
+                    "geometry parameter に . member は指定できません。"));
+                  continue;
+                }
                 const stageSelection = stageSelectionFor(ownerIndex, ownerDefinitionId);
                 const propertyPath = propertyPathFor(stageSelection);
                 const pointKey = pointKeyFor(propertyPath);
@@ -617,8 +634,13 @@ export const buildModuleGeometryArrayRuntime = ({
           }
         }
 
-        const lookup = resolveSourceLexicalPath(instanceSource.sourceNamespace, instance.statementIndex, path);
-        if (lookup.kind === "resolved") {
+        const lookup = resolveSourceLexicalPath(instanceSource.sourceNamespace, instance.statementIndex, path,
+          authoredRoles ? { authoredRolePath: true } : {});
+        const instanceOwner = (lookup.kind === "resolved" || lookup.kind === "invalidTraversal") &&
+          lookup.declaration.kind === "moduleInstance" ? lookup.declaration : null;
+        const exportName = authoredMember && lookup.kind === "resolved" ? authoredMember.name
+          : !authoredRoles && lookup.kind === "invalidTraversal" && path.segments.length === 2 ? path.segments[1]! : null;
+        if (lookup.kind === "resolved" && !authoredMember) {
           const declaration = lookup.declaration.statement;
           if (declaration.kind === "typedDeclaration" && isDslGeometryValueType(declaration.valueType)) {
             const interfaceType = declaration.valueType.kind;
@@ -705,16 +727,19 @@ export const buildModuleGeometryArrayRuntime = ({
           });
           continue;
         }
-        if (lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
-          const child = childContextFor(callerPath, lookup.declaration.statementId);
-          const exportEntry = child ? exportsByPath.get(pathKey(child.path))?.get(path.segments[1]!) : undefined;
+        if (instanceOwner && exportName) {
+          // The authored dot belongs to the caller's proved instance. Look up
+          // only that runtime child and its exported value, not the spelling
+          // of the receiver or a different document's public member.
+          const child = childContextFor(callerPath, instanceOwner.statementId);
+          const exportEntry = child ? exportsByPath.get(pathKey(child.path))?.get(exportName) : undefined;
           if (!exportEntry) {
             addDiagnostic(runtimeDiagnostic(
               statement,
               span,
               "module-undefined-export",
-              `module export「${path.segments[1]}」が見つかりません。`,
-              { target: path.segments[1]! }
+              `module export「${exportName}」が見つかりません。`,
+              { target: exportName }
             ));
             continue;
           }
@@ -734,7 +759,7 @@ export const buildModuleGeometryArrayRuntime = ({
               statement,
               span,
               "geometry-array-member-type-mismatch",
-              `module export「${path.segments[1]}」の property「${propertyPath.join(".")}」を解決できません。`,
+              `module export「${exportName}」の property「${propertyPath.join(".")}」を解決できません。`,
               { member: member.text, expected: "point[] または geometry stage", actual: `${interfaceType}.${propertyPath.join(".")}` }
             ));
             continue;
@@ -744,7 +769,7 @@ export const buildModuleGeometryArrayRuntime = ({
               statement,
               span,
               "geometry-array-member-type-mismatch",
-              `module export「${path.segments[1]}」の derived point「${pointKey}」を解決できません。`,
+              `module export「${exportName}」の derived point「${pointKey}」を解決できません。`,
               { member: member.text, expected: "point[]", actual: `derived point ${pointKey}` }
             ));
             continue;
@@ -1115,11 +1140,21 @@ export const buildModuleGeometryArrayRuntime = ({
     currentPath: readonly string[],
     visited: ReadonlySet<string>
   ): RuntimeResult {
+    const runtimeSource = sourceForPath(currentPath);
+    const ownerIndex = moduleOwnerIndexOf(runtimeSource.statements, statementIndex);
+    const authored = runtimeSource.moduleSemanticAnalysis.stagedRootScalarReferenceRoles;
+    const candidate = authored ? parseDslAuthoredGeometryOperandReference(source.trim()) : null;
+    const member = candidate?.postfix?.length === 1 ? candidate.postfix[0] : undefined;
+    if (candidate && member?.kind === "member") {
+      const receiver = resolveSourceLexicalPath(runtimeSource.sourceNamespace, statementIndex, candidate.path, { authoredRolePath: true });
+      return receiver.kind === "resolved" && receiver.declaration.kind === "moduleInstance" &&
+        moduleOwnerIndexOf(runtimeSource.statements, receiver.declaration.statementIndex) === ownerIndex
+        ? lowerArrayExport(currentPath, receiver.declaration.statementId, member.name, visited)
+        : { value: null, actualType: null };
+    }
     const reference = parsedSourceReference(source);
     const path = reference && !reference.property && reference.occurrenceIndex === null ? reference.path : null;
     if (!path || path.segments.length === 0) return { value: null, actualType: null };
-    const runtimeSource = sourceForPath(currentPath);
-    const ownerIndex = moduleOwnerIndexOf(runtimeSource.statements, statementIndex);
     if (path.segments.length === 1 && !path.absolute && ownerIndex !== null) {
       const owner = runtimeSource.statements[ownerIndex];
       const definitionId = runtimeSource.stableStatementIdByIndex.get(ownerIndex);
@@ -1150,7 +1185,7 @@ export const buildModuleGeometryArrayRuntime = ({
           }
         : { value: null, actualType: null };
     }
-    if (lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
+    if (!authored && lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
       return lowerArrayExport(currentPath, lookup.declaration.statementId, path.segments[1]!, visited);
     }
     return { value: null, actualType: null };
@@ -1236,11 +1271,26 @@ export const buildModuleGeometryArrayRuntime = ({
         anchors.push(coordinate);
         continue;
       }
+      const runtimeSource = sourceForPath(currentPath);
+      const authored = runtimeSource.moduleSemanticAnalysis.stagedRootScalarReferenceRoles;
+      const reference = authored ? parseDslAuthoredGeometryOperandReference(member.text.trim()) : null;
+      const exportedMember = reference?.postfix?.[0];
+      if (reference && exportedMember?.kind === "member") {
+        if (reference.occurrenceRange) return null; // An indexed export must use the typed collection target.
+        const instance = resolveSourceLexicalPath(runtimeSource.sourceNamespace, statementIndex, reference.path, {
+          authoredRolePath: true
+        });
+        if (instance.kind !== "resolved" || instance.declaration.kind !== "moduleInstance") return null;
+        const child = childContextFor(currentPath, instance.declaration.statementId);
+        const entry = child ? exportsByPath.get(pathKey(child.path))?.get(exportedMember.name) : undefined;
+        const selected = entry ? aliasWithPointKey(entry.alias, reference.property) : null;
+        if (selected?.kind !== "point") return null;
+        anchors.push(selected.anchor);
+        continue;
+      }
       const path = referencePath(member.text);
       if (!path || path.segments.length === 0) return null;
-      const sourceReference = parsedSourceReference(member.text);
-      const pointKey = sourceReference?.property ?? null;
-      const runtimeSource = sourceForPath(currentPath);
+      const pointKey = parsedSourceReference(member.text)?.property ?? null;
       const ownerIndex = moduleOwnerIndexOf(runtimeSource.statements, statementIndex);
       let alias: GeometryAlias | null = null;
       if (path.segments.length === 1 && !path.absolute && ownerIndex !== null) {
@@ -1322,6 +1372,38 @@ export const buildModuleGeometryArrayRuntime = ({
     return value ? collectionNodeForValue(value) : null;
   };
 
+  const endpointCollection = (node: RuntimeGeometryCollectionNode, pointKey: string): RuntimeGeometryCollectionNode | null => {
+    switch (node.kind) {
+      case "leaf": {
+        const aliases = node.aliases.map(alias => aliasWithPointKey(alias, pointKey));
+        return aliases.every((alias): alias is Exclude<GeometryAlias, { kind: "collectionIndex" }> => alias != null && alias.kind !== "collectionIndex")
+          ? { ...node, aliases } : null;
+      }
+      case "none": return node;
+      case "if": {
+        const thenBranch = endpointCollection(node.thenBranch, pointKey);
+        const elseBranch = endpointCollection(node.elseBranch, pointKey);
+        return thenBranch && elseBranch ? { ...node, thenBranch, elseBranch } : null;
+      }
+      case "match": {
+        const arms = node.arms.flatMap(arm => {
+          const value = endpointCollection(arm.value, pointKey);
+          return value ? [{ ...arm, value }] : [];
+        });
+        return arms.length === node.arms.length ? { ...node, arms } : null;
+      }
+      case "coalesce": {
+        const leftBranch = endpointCollection(node.leftBranch, pointKey);
+        const rightBranch = endpointCollection(node.rightBranch, pointKey);
+        return leftBranch && rightBranch ? { ...node, leftBranch, rightBranch } : null;
+      }
+      // These sources are materialized only when evaluated. Do not replace
+      // them with an eager or spelling-based endpoint approximation.
+      case "carryReference":
+      case "geometryValueMap": return null;
+    }
+  };
+
   const indexedTargetFor = (
     target: Extract<ModuleGeometryReferenceSemantic["target"], { kind: "collectionIndex" }> | undefined,
     resolved: RuntimeArrayValue | null,
@@ -1331,17 +1413,24 @@ export const buildModuleGeometryArrayRuntime = ({
   ): PointAnchor | RuntimeGeometryInputTarget | null => {
     if (!target || !resolved) return null;
     if (resolved.collection) {
-      const members = resolved.collection.kind === "leaf" ? resolved.collection.aliases : [];
+      const value = target.pointKey ? endpointCollection(resolved.collection, target.pointKey) : resolved.collection;
+      if (!value) return null;
+      const members = value.kind === "leaf" ? value.aliases : [];
       return {
         kind: "collectionIndex",
         target,
         members,
-        value: resolved.collection,
+        value,
         currentPath
       } satisfies GeometryInputTargetSource;
     }
-    const aliases = aliasesFor(resolved);
-    if (!aliases) return null;
+    const sourceAliases = aliasesFor(resolved);
+    if (!sourceAliases) return null;
+    const aliases = target.pointKey ? sourceAliases.flatMap(alias => {
+      const endpoint = aliasWithPointKey(alias, target.pointKey!);
+      return endpoint ? [endpoint] : [];
+    }) : sourceAliases;
+    if (aliases.length !== sourceAliases.length) return null;
     if (target.index.ast.kind === "numberLiteral") {
       const member = aliases[target.index.ast.value];
       if (member?.kind === "mappedValue" && preserveMappedMemberSelection) {
@@ -1381,8 +1470,10 @@ export const buildModuleGeometryArrayRuntime = ({
 
   const resolveLineReferenceTargetAt = (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometryReferenceSemantic["target"]) => {
     if (target?.kind === "collectionIndex") {
-      const resolved = resolveWholeReference(target.source, statementIndex, currentPath, new Set());
-      const indexed = indexedTargetFor(target, resolved.value, "line", currentPath);
+      const value = parseGeometryArrayDeferredModuleExportId(target.collectionValueId)
+        ? lowerValueById(target.collectionValueId, currentPath, new Set())
+        : resolveWholeReference(target.source, statementIndex, currentPath, new Set()).value;
+      const indexed = indexedTargetFor(target, value, "line", currentPath);
       return indexed && "kind" in indexed ? indexed : null;
     }
     const indexed = indexedSource(token);
@@ -1434,8 +1525,10 @@ export const buildModuleGeometryArrayRuntime = ({
           currentPath
         } satisfies GeometryInputTargetSource;
       }
-      const resolved = resolveWholeReference(target.source, statementIndex, currentPath, new Set());
-      const indexed = indexedTargetFor(target, resolved.value, "point", currentPath);
+      const value = parseGeometryArrayDeferredModuleExportId(target.collectionValueId)
+        ? lowerValueById(target.collectionValueId, currentPath, new Set())
+        : resolveWholeReference(target.source, statementIndex, currentPath, new Set()).value;
+      const indexed = indexedTargetFor(target, value, "point", currentPath);
       if (!indexed) return null;
       return "target" in indexed || "mode" in indexed || "kind" in indexed ? indexed : null;
     }

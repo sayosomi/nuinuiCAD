@@ -8,15 +8,16 @@ const source = [
   "nui 1",
   "point base = coordinate(x: 0, y: 0)",
   "module Marker(base: point) {",
-  "  export point P = coordinate(x: base.x, y: base.y)",
+  "  export point P = coordinate(x: base#x, y: base#y)",
   "}",
   "instance marker = Marker(base)"
 ].join("\n");
 
 const compile = () => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `statement:geometry:${index}`]))
   });
 };

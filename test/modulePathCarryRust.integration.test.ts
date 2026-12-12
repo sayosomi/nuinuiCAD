@@ -51,7 +51,7 @@ describe("SAY-500 Module path carries through persistent Rust stdio", () => {
   afterAll(() => rustStdio?.dispose());
 
   const evaluateBoth = async (source: string) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -85,11 +85,11 @@ describe("SAY-500 Module path carries through persistent Rust stdio", () => {
       "  for i in range(min: 0, max: 0, step: 1) carry p: path = input {",
       "    next p = p",
       "  }",
-      "  export const length: number = p.length",
+      "  export const length: number = p#length",
       "}",
       seed,
       "instance A = M(input: seed)",
-      "const result: number = A::length"
+      "const result: number = A.length"
     ].join("\n");
     const cases = [
       {
@@ -155,14 +155,14 @@ describe("SAY-500 Module path carries through persistent Rust stdio", () => {
       "  for i in range(min: 0, max: 0, step: 1) carry p: path = input {",
       "    next p = p",
       "  }",
-      "  export const length: number = p.length",
+      "  export const length: number = p#length",
       "}",
       "const first: path = polyline(points: [(0, 0), (2, 0), (2, 5)], closed: false)",
       "const second: path = arc(center: (1, 1), radius: 3, start: 0, end: 90, direction: @counterclockwise)",
       "instance A = M(input: first)",
       "instance B = M(input: second)",
-      "const firstLength: number = A::length",
-      "const secondLength: number = B::length"
+      "const firstLength: number = A.length",
+      "const secondLength: number = B.length"
     ].join("\n"));
 
     const carries = expectPathCarryTargets(evaluated.fixture, 2);
@@ -242,11 +242,11 @@ describe("SAY-500 Module path carries through persistent Rust stdio", () => {
     const evaluated = await evaluateBoth([
       "nui 1",
       "module M(input: path) {",
-      "  export const length: number = input.length",
+      "  export const length: number = input#length",
       "}",
       "const seed: path = polyline(points: [(0, 0), (3, 0), (3, 4)], closed: false)",
       "instance A = M(input: seed)",
-      "const result: number = A::length"
+      "const result: number = A.length"
     ].join("\n"));
     expect(geometryCarriesFor(evaluated.fixture)).toEqual([]);
     for (const payload of [evaluated.tsPayload, evaluated.rustPayload]) {
@@ -269,14 +269,14 @@ describe("SAY-500 Module path carries through persistent Rust stdio", () => {
       "  for i in range(min: 0, max: 0, step: 1) carry p: path = Staged_shifted {",
       "    next p = Staged_shifted",
       "  }",
-      "  export const length: number = p.length",
-      "  export const startX: number = p.start.x",
-      "  export const endY: number = p.end.y",
+      "  export const length: number = p#length",
+      "  export const startX: number = p#start#x",
+      "  export const endY: number = p#end#y",
       "}",
       "instance A = M()",
-      "const resultLength: number = A::length",
-      "const resultStart: number = A::startX",
-      "const resultEnd: number = A::endY"
+      "const resultLength: number = A.length",
+      "const resultStart: number = A.startX",
+      "const resultEnd: number = A.endY"
     ].join("\n"));
 
     const [carry] = expectPathCarryTargets(evaluated.fixture);

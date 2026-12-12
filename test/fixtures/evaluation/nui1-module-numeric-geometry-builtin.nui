@@ -12,7 +12,7 @@ module Example(
   p: point,
   delta: number
 ) {
-  const measured: number = distance(baseline.start, p)
+  const measured: number = distance(baseline#start, p)
 
   export point Q = coordinate(
     x: measured + delta,
@@ -29,6 +29,6 @@ instance Use = Example(
 point ExpectedModuleQ = coordinate(x: 7, y: 4)
 
 const moduleCheck: number = distance(
-  Use::Q,
+  Use.Q,
   ExpectedModuleQ
 )

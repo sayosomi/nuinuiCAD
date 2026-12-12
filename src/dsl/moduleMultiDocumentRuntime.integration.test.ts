@@ -7,14 +7,14 @@ import { createRustStdioParityClient, evaluateWithRustOptions } from "../../test
 import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
 import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
-import { analyzeDslLintDiagnostics, compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, compileDslDocument, moduleScalarBindingIdFor, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { applyLineSplices, buildModuleModelPatch, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
@@ -45,8 +45,8 @@ import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import { queryDslCanvasSourceDefinitionQualified } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
-import { formatDslSourceReference } from "@nuinuicad/nui-language";
-import { parseDslSourceReference } from "@nuinuicad/nui-language";
+import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
+import { parseDslAuthoredGeometryOperandReference, parseDslReferenceToken } from "@nuinuicad/nui-language";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import {
   canvasLayerVisibleElementIds,
@@ -71,6 +71,8 @@ import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
 import exampleImporter from "../../test/fixtures/issue-1760/importer.nui?raw";
 import exampleFacade from "../../test/fixtures/issue-1760/facade.nui?raw";
 import generatedInput from "../../test/fixtures/issue-1760/generated-input.nui?raw";
+
+// Preserve the historical fixture; only the point-axis reads change roles.
 
 const rootSource = (id: string, normalizedSource: string): RootCurrentSourceSnapshot => ({
   kind: "root-current",
@@ -97,23 +99,26 @@ const compileImported = async (
   root: RootCurrentSourceSnapshot,
   dependencies: ReadonlyMap<string, DependencySavedSourceSnapshot>,
   cache?: SavedDocumentArtifactCache,
-  rootStatementIdByStatementIndex?: ReadonlyMap<number, string>
+  rootStatementIdByStatementIndex?: ReadonlyMap<number, string>,
+  stagedRootScalarReferenceRoles?: true
 ) => {
   const graph = await buildMultiDocumentImportGraph({
     root,
+    stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
     ...(cache ? { cache } : {}),
     ...(rootStatementIdByStatementIndex ? { rootStatementIdByStatementIndex } : {}),
     loader: loaderFrom(dependencies),
     declarationContributors: [moduleDeclarationContributor]
   });
-  const semantics = analyzeMultiDocumentModuleSemantics(graph);
+  const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
   const context = createModuleRuntimeContext(graph, semantics);
   const rootNode = graph.nodes.get(root.documentId)!;
   const compiled = compileDslDocument(root.normalizedSource, {
     preparsed: rootNode.artifact.parsed,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
-    moduleRuntimeContext: context
+    moduleRuntimeContext: context,
+    stagedRootScalarReferenceRoles
   });
   return { graph, semantics, context, compiled };
 };
@@ -145,6 +150,48 @@ const evaluateCompiledWithRust = (compiled: ReturnType<typeof compileDslDocument
   ));
 };
 
+it("#2320 preserves authored geometry selectors in graph-bound collection conditions", async () => {
+  const libraryText = `nui 1
+export module Pick(width: number) {
+  point Near = coordinate(x: 5, y: 0)
+  point Far = coordinate(x: 20, y: 0)
+  line Probe = segment(start: (0, 0), end: (width, 0))
+  const Chosen: point[] = if (width > 0) { if (Probe#length > 8) { [Far] } else { [Near] } } else { [Near] }
+  export point Result = offset(from: Chosen[0], dx: 1, dy: 2)
+}`;
+  const root = rootSource("file:///issue-2320/main.nui", `nui 1
+import "./library.nui" as Lib
+instance Short = Lib::Pick(width: 5)
+instance Long = Lib::Pick(width: 12)
+point First = offset(from: Short.Result, dx: 0, dy: 0)
+point Second = offset(from: Long.Result, dx: 0, dy: 0)
+line Span = segment(start: First, end: Second)
+const SpanList: line[] = [Span]
+const selected: line = SpanList[0]
+point LengthRead = coordinate(x: selected#length, y: selected#end#x)`);
+  const dependencies = (text: string) => new Map([[`${root.documentId}|./library.nui`,
+    savedSource("file:///issue-2320/library.nui", text === libraryText ? "authored" : "retired", text)]]);
+  const { graph, compiled } = await compileImported(root, dependencies(libraryText), undefined, undefined, true);
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(result.errors).toEqual([]);
+    for (const [name, x] of [["First", 6], ["Second", 21]] as const) {
+      const point = compiled.document?.elements.find(element => element.name === name);
+      expect(result.computedGeometry.get(point!.id)).toMatchObject({ kind: "point", x, y: 2 });
+    }
+    const measure = compiled.document?.elements.find(element => element.name === "LengthRead");
+    expect(result.computedGeometry.get(measure!.id)).toMatchObject({ kind: "point", x: 15, y: 21 });
+  }
+  const old = await compileImported(root, dependencies(libraryText.replace("Probe#length", "Probe.length")), undefined, undefined, true);
+  expect(old.compiled.document).toBeNull();
+  for (const invalid of ["selected.length", "SpanList#length", "selected#radius"]) {
+    const source = { ...root, normalizedSource: root.normalizedSource.replace("selected#length", invalid) };
+    const rejected = await compileImported(source, dependencies(libraryText), undefined, undefined, true);
+    expect(rejected.compiled.document, invalid).toBeNull();
+  }
+});
+
 it.each(["plain", "annotated"])("#1831 %s local and saved imported Source have fixed runtime values", async mode => {
   // Independent control removes only the known fixture suffixes, never by invoking production lowering.
   const fixture = (raw: string) => mode === "annotated" ? raw : raw.replaceAll(
@@ -152,7 +199,7 @@ it.each(["plain", "annotated"])("#1831 %s local and saved imported Source have f
   );
   const source = rootSource("file:///issue-1831/main.nui", fixture(numericOptionsRoot));
   const library = savedSource("file:///issue-1831/library.nui", "1831-library-v1", fixture(numericOptionsLibrary));
-  const { graph, compiled } = await compileImported(source, new Map([[`${source.documentId}|./library.nui`, library]]));
+  const { graph, compiled } = await compileImported(source, new Map([[`${source.documentId}|./library.nui`, library]]), undefined, undefined, true);
   expect(graph.valid, JSON.stringify({ graph: graph.diagnostics, compile: compiled.diagnostics, syntax: [...graph.nodes].map(([id, n]) => [id, n.artifact.parsed.diagnostics]) })).toBe(true);
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   expect(compiled.document?.layouts[0]).toMatchObject({ scale: 2.4, placements: [{ at: { x: 7, y: 8 }, scale: 3.2 }] });
@@ -163,7 +210,7 @@ it.each(["plain", "annotated"])("#1831 %s local and saved imported Source have f
   expect(compiled.document?.printOutputs[0]?.overlap).toBe(19);
   expect(compiled.document?.svgOutputs[0]?.margin).toBe(18);
   expect(JSON.stringify(compiled.document?.elements.filter(element => element.type !== "text"))).not.toMatch(/\((?:step|min|max):/);
-  const directLibrary = compileFreshCanonicalText(fixture(numericOptionsLibrary)).currentCompiled;
+  const directLibrary = compileFreshCanonicalText(fixture(numericOptionsLibrary), true).currentCompiled;
   expect(directLibrary.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   for (const result of [evaluateCompiled(directLibrary), evaluateCompiledWithRust(directLibrary)]) {
     expect(result.errors).toEqual([]);
@@ -204,7 +251,7 @@ describe("M2 imported materialized path recipe scopes", () => {
       ? "extract C(source: L, parts: [copy: start..end])"
       : "transformCopy C(startPoint: (0, 0), parts: [copy: L])";
     const angle = "const angle: number = -45";
-    const move = "move C::copy(from: (0, 0), to: (0, 0), angleDeg: angle)";
+    const move = "move C.copy(from: (0, 0), to: (0, 0), angleDeg: angle)";
     const body = angleBefore ? [angle, source, copy, move] : [source, copy, angle, move];
     const library = savedSource("issue-1701-library", "sha256:issue-1701-library", [
       "nui 1", "export module Shape() {", ...body.map(row => `  ${row}`), "}"
@@ -212,10 +259,10 @@ describe("M2 imported materialized path recipe scopes", () => {
     const root = rootSource("issue-1701-root", [
       "nui 1", 'import "./shape.nui" as lib', "instance First = lib::Shape()", "instance Second = lib::Shape()"
     ].join("\n"));
-    const { graph, compiled } = await compileImported(root, new Map([[`${root.documentId}|./shape.nui`, library]]));
+    const { graph, compiled } = await compileImported(root, new Map([[`${root.documentId}|./shape.nui`, library]]), undefined, undefined, true);
     expect(graph.valid).toBe(true);
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-    const savedLibrary = compileFreshCanonicalText(library.normalizedSource);
+    const savedLibrary = compileFreshCanonicalText(library.normalizedSource, true);
     expect(savedLibrary.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(analyzeDslLintDiagnostics(savedLibrary.currentCompiled)
       .filter(diagnostic => diagnostic.code === "unused-typed-declaration")).toEqual([]);
@@ -236,18 +283,18 @@ describe("M2 imported materialized path recipe scopes", () => {
   }, 20_000);
 });
 
-const issue1702Library = savedSource("issue-1702-copy2-library", "sha256:issue-1702-copy2-library", `nui 1\nexport module Copy2() {\n  point Origin = coordinate(x: 0, y: 0)\n  line Source = segment(start: (0, 0), end: (10, 0))\n  transformCopy Copy(startPoint: Origin, visible: false, parts: [transformed: Source])\n  export path copy2 = from(source: Copy::transformed)\n}`);
+const issue1702Library = savedSource("issue-1702-copy2-library", "sha256:issue-1702-copy2-library", `nui 1\nexport module Copy2() {\n  point Origin = coordinate(x: 0, y: 0)\n  line Source = segment(start: (0, 0), end: (10, 0))\n  transformCopy Copy(startPoint: Origin, visible: false, parts: [transformed: Source])\n  export path copy2 = from(source: Copy.transformed)\n}`);
 
-const issue1702Root = (copy2Target: string) => rootSource("issue-1702-copy2-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper.start\n    ](index: 0)\n  }\n}`);
+const issue1702Root = (copy2Target: string) => rootSource("issue-1702-copy2-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}`);
 
-const issue1702ShadowRoot = (copy2Target: string) => rootSource("issue-1702-shadow-root", `nui 1\nimport "./copy2_lib.nui" as lib\ninstance corner = lib::Copy2()\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper.start\n    ](index: 0)\n  }\n}\ngroup other {\n  instance corner = lib::Copy2()\n}`);
+const issue1702ShadowRoot = (copy2Target: string) => rootSource("issue-1702-shadow-root", `nui 1\nimport "./copy2_lib.nui" as lib\ninstance corner = lib::Copy2()\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}\ngroup other {\n  instance corner = lib::Copy2()\n}`);
 
 const compileIssue1702Edge = async (copy2Target: string) => {
   const root = issue1702Root(copy2Target);
   const imported = await compileImported(root, new Map([[
     `${root.documentId}|./copy2_lib.nui`,
     issue1702Library
-  ]]));
+  ]]), undefined, undefined, true);
   return { root, ...imported };
 };
 
@@ -256,7 +303,7 @@ const compileIssue1702ShadowEdge = async (copy2Target: string) => {
   const imported = await compileImported(root, new Map([[
     `${root.documentId}|./copy2_lib.nui`,
     issue1702Library
-  ]]));
+  ]]), undefined, undefined, true);
   return { root, ...imported };
 };
 
@@ -265,8 +312,9 @@ const issue1702TargetOwner = (
   libraryDocumentId: typeof issue1702Library.documentId,
   selector: string
 ) => {
-  const parsed = parseDslSourceReference(selector);
-  if (parsed.kind !== "valid" || parsed.reference.path.segments.length < 2) {
+  const reference = parseDslAuthoredGeometryOperandReference(selector);
+  const exportedMember = reference?.postfix?.[0];
+  if (!reference || exportedMember?.kind !== "member" || reference.property !== "end") {
     throw new Error(`expected a qualified endpoint selector: ${selector}`);
   }
   const edgeStatementIndex = compiled.statements.findIndex(statement =>
@@ -279,10 +327,7 @@ const issue1702TargetOwner = (
   const instanceLookup = resolveSourceLexicalPath(
     compiled.sourceLexicalNamespace,
     edgeStatementIndex,
-    {
-      absolute: parsed.reference.path.absolute,
-      segments: parsed.reference.path.segments.slice(0, -1)
-    }
+    reference.path, { authoredRolePath: true }
   );
   expect(instanceLookup.kind).toBe("resolved");
   if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance") {
@@ -296,7 +341,7 @@ const issue1702TargetOwner = (
     ? compiled.moduleRuntimeContext.definitionFor(instance.callee.definitionIdentity)
     : null) ?? instance.callee.definition;
   if (!definition) throw new Error(`expected the exact Module definition identity for ${selector}`);
-  const exportName = parsed.reference.path.segments.at(-1)!;
+  const exportName = exportedMember.name;
   const exported = definition.exports.find(candidate => candidate.kind === "geometry" && candidate.name === exportName);
   if (!exported || exported.kind !== "geometry") throw new Error(`expected a public geometry export ${exportName}`);
   const entry = compiled.moduleMaterialization.executionStatements.find(candidate =>
@@ -416,23 +461,23 @@ describe("multi-document module runtime", () => {
     const palette = (color: string) => [
       "nui 1", "export module Paint(edge: line) {",
       "  style Ink {", `    color: ${color},`, "    width: 2px,", "  }",
-      "  line Drawn[Ink] = segment(start: edge.start, end: edge.end)", "}"
+      "  line Drawn[Ink] = segment(start: edge#start, end: edge#end)", "}"
     ].join("\n");
     const materializedMain = rootSource("file:///1776/main.nui", [
       "nui 1", 'import "./short.nui" as short', 'import "./long.nui" as long',
       'import "./brown.nui" as brown', 'import "./blue.nui" as blue',
       "instance Short = short::Shape()", "instance Long = long::Shape()",
-      "instance ShortBrown = brown::Paint(edge: Short::Edge)",
-      "instance ShortBlue = blue::Paint(edge: Short::Edge)",
-      "instance LongBrown = brown::Paint(edge: Long::Edge)",
-      "instance LongBlue = blue::Paint(edge: Long::Edge)"
+      "instance ShortBrown = brown::Paint(edge: Short.Edge)",
+      "instance ShortBlue = blue::Paint(edge: Short.Edge)",
+      "instance LongBrown = brown::Paint(edge: Long.Edge)",
+      "instance LongBlue = blue::Paint(edge: Long.Edge)"
     ].join("\n"));
     const dependencies = new Map([
       ["short", shape(10)], ["long", shape(25)], ["brown", palette("#6F2F00")], ["blue", palette("#144BFF")]
     ].map(([name, source]) => [
       `${materializedMain.documentId}|./${name}.nui`, savedSource(`file:///1776/${name}.nui`, `${name}-v1`, source!)
     ] as const));
-    const { graph, compiled } = await compileImported(materializedMain, dependencies);
+    const { graph, compiled } = await compileImported(materializedMain, dependencies, undefined, undefined, true);
     expect(graph.diagnostics).toEqual([]);
     expect(compiled.diagnostics).toEqual([]);
     const elements = compiled.document!.elements;
@@ -485,7 +530,7 @@ describe("multi-document module runtime", () => {
     const sourceForm = [
       "nui 1", 'import "./SHAPE.nui" as shape', 'import "./PALETTE.nui" as palette',
       "instance Face = shape::Shape()",
-      "group Printed {", "  instance Palette = palette::Paint(edge: Face::Edge)", "}",
+      "group Printed {", "  instance Palette = palette::Paint(edge: Face.Edge)", "}",
       "layout Sheet {", "  place Printed(at: (0, 0))", "}",
       "svg Vector(layout: Sheet, layers: [default], margin: 0)",
       "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
@@ -502,7 +547,7 @@ describe("multi-document module runtime", () => {
     ].join("\n");
     const helper = [
       "nui 1", "export module Draw(edge: line) {", "  style Ink {", "    width: 2px,", "  }",
-      "  line Contour[Ink] = polyline(points: [edge.start, edge.end, (2, 13)], closed: true)", "}"
+      "  line Contour[Ink] = polyline(points: [edge#start, edge#end, (2, 13)], closed: true)", "}"
     ].join("\n");
     const saved = new Map<string, DependencySavedSourceSnapshot>();
     for (const [owner, name, source] of [
@@ -524,7 +569,7 @@ describe("multi-document module runtime", () => {
     ] as const) {
       const source = sourceForm.replace("./SHAPE.nui", `./${shapePath}.nui`).replace("./PALETTE.nui", `./${palettePath}.nui`);
       const current = { ...rootSource(rootId, source), sourceRevision: ++sourceRevision };
-      const { graph, context, compiled } = await compileImported(current, saved, cache);
+      const { graph, context, compiled } = await compileImported(current, saved, cache, undefined, true);
       expect(graph.diagnostics).toEqual([]);
       expect(compiled.diagnostics).toEqual([]);
       if (!isLastGoodDslDocument(compiled)) throw new Error("expected current valid source");
@@ -735,31 +780,31 @@ describe("multi-document module runtime", () => {
   }, 125_000);
 
   it("compiles and evaluates a fully-qualified Module export edge target (#1702)", async () => {
-    const { compiled } = await compileIssue1702Edge("body_front::seam::corner::copy2.end");
+    const { compiled } = await compileIssue1702Edge("body_front::seam::corner.copy2#end");
     const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
     expect(errors, JSON.stringify(compiled.diagnostics, null, 2)).toEqual([]);
     expect(compiled.document).not.toBeNull();
     if (!compiled.document) return;
-    issue1702TargetOwner(compiled, issue1702Library.documentId, "body_front::seam::corner::copy2.end");
+    issue1702TargetOwner(compiled, issue1702Library.documentId, "body_front::seam::corner.copy2#end");
     assertIssue1702Geometry(compiled, evaluateCompiled(compiled));
     assertIssue1702Geometry(compiled, evaluateCompiledWithRust(compiled));
   });
 
   it("keeps the short Module export edge selector as a working control (#1702)", async () => {
-    const { compiled } = await compileIssue1702Edge("corner::copy2.end");
+    const { compiled } = await compileIssue1702Edge("corner.copy2#end");
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document).not.toBeNull();
     if (!compiled.document) return;
-    issue1702TargetOwner(compiled, issue1702Library.documentId, "corner::copy2.end");
+    issue1702TargetOwner(compiled, issue1702Library.documentId, "corner.copy2#end");
     assertIssue1702Geometry(compiled, evaluateCompiled(compiled));
     assertIssue1702Geometry(compiled, evaluateCompiledWithRust(compiled));
   });
 
   it("preserves lexical shadowing, distinct same-name instances, and absolute Module qualification (#1702)", async () => {
     for (const selector of [
-      "body_front::seam::corner::copy2.end",
-      "corner::copy2.end",
-      "::body_front::seam::corner::copy2.end"
+      "body_front::seam::corner.copy2#end",
+      "corner.copy2#end",
+      "::body_front::seam::corner.copy2#end"
     ]) {
       const { compiled } = await compileIssue1702ShadowEdge(selector);
       expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error"), selector).toEqual([]);
@@ -810,12 +855,12 @@ describe("multi-document module runtime", () => {
   it("compiles an edge selector produced from a fully-qualified Reference Pick candidate (#1671)", async () => {
     const root = rootSource("issue-1702-pick-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    // Reference Pick edge insertion point\n  }\n}`);
     const dependencies = new Map([[`${root.documentId}|./copy2_lib.nui`, issue1702Library]]);
-    const picked = await compileImported(root, dependencies);
+    const picked = await compileImported(root, dependencies, undefined, undefined, true);
     expect(picked.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(picked.compiled.document).not.toBeNull();
     if (!picked.compiled.document) return;
     const pickEvaluation = evaluateCompiled(picked.compiled);
-    const candidate = referencePickCandidates({ compiled: picked.compiled, evaluation: pickEvaluation, target: null })
+    const candidate = referencePickCandidates({ compiled: picked.compiled, evaluation: pickEvaluation, target: null, stagedAuthoredMembers: true })
       .find(item => item.options.some(option =>
         option.kind === "point" &&
         option.reference.base === "body_front::seam::corner::copy2" &&
@@ -826,16 +871,14 @@ describe("multi-document module runtime", () => {
     );
     expect(endpoint?.kind).toBe("point");
     if (!endpoint || endpoint.kind !== "point") return;
-    const pickedReference = parseDslSourceReference(`${endpoint.reference.base}.${endpoint.reference.pointKey}`);
-    expect(pickedReference.kind).toBe("valid");
-    if (pickedReference.kind !== "valid") return;
-    const selector = formatDslSourceReference(pickedReference.reference);
-    expect(selector).toBe("body_front::seam::corner::copy2.end");
+    const selector = referencePickAuthoredText(endpoint.reference, undefined, true);
+    expect(parseDslAuthoredGeometryOperandReference(selector)).not.toBeNull();
+    expect(selector).toBe("body_front::seam::corner.copy2#end");
     const rootWithEdge = rootSource("issue-1702-pick-root", root.normalizedSource.replace(
       "    // Reference Pick edge insertion point",
-      `    edge [\n      ${selector},\n      upper.start\n    ](index: 0)`
+      `    edge [\n      ${selector},\n      upper#start\n    ](index: 0)`
     ));
-    const { compiled } = await compileImported(rootWithEdge, dependencies);
+    const { compiled } = await compileImported(rootWithEdge, dependencies, undefined, undefined, true);
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document).not.toBeNull();
     if (!compiled.document) return;
@@ -860,17 +903,22 @@ describe("multi-document module runtime", () => {
       )).not.toBe(true);
     };
 
-    const invalid = await compileIssue1702Edge("body_front::missing::corner::copy2.end");
-    const invalidParsed = parseDslSourceReference("body_front::missing::corner::copy2.end");
-    expect(invalidParsed.kind).toBe("valid");
+    const invalid = await compileIssue1702Edge("body_front::missing::corner.copy2#end");
+    const invalidParsed = parseDslAuthoredGeometryOperandReference("body_front::missing::corner.copy2#end");
+    expect(invalidParsed).not.toBeNull();
     expect(invalid.compiled.diagnostics.some(diagnostic => diagnostic.code === "unresolved-transformation-target")).toBe(true);
     expectRejectedEdge(invalid.compiled);
 
-    const ambiguousRoot = rootSource("issue-1702-ambiguous-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\nline upper = segment(start: (5, -10), end: (5, 10))\nedge [body_front::seam::corner::copy2.end, upper.start](index: 0)`);
+    for (const selector of ["corner::copy2#end", "corner.copy2.end"]) {
+      const legacy = await compileIssue1702Edge(selector);
+      expectRejectedEdge(legacy.compiled);
+    }
+
+    const ambiguousRoot = rootSource("issue-1702-ambiguous-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\nline upper = segment(start: (5, -10), end: (5, 10))\nedge [body_front::seam::corner.copy2#end, upper#start](index: 0)`);
     const ambiguous = await compileImported(ambiguousRoot, new Map([[
       `${ambiguousRoot.documentId}|./copy2_lib.nui`,
       issue1702Library
-    ]]));
+    ]]), undefined, undefined, true);
     const ambiguousEdgeIndex = ambiguous.compiled.statements.findIndex(statement =>
       statement.kind === "transformation" && statement.construction === "edge"
     );
@@ -883,13 +931,13 @@ describe("multi-document module runtime", () => {
     expectRejectedEdge(ambiguous.compiled);
 
     const privateLibrary = savedSource("issue-1702-private-library", "sha256:issue-1702-private-library", `nui 1\nexport module Public() {\n  export line Visible = segment(start: (0, 0), end: (10, 0))\n  line Private = segment(start: (0, 10), end: (10, 10))\n}`);
-    const privateRoot = (selector: string, id: string) => rootSource(id, `nui 1\nimport "./private_lib.nui" as lib\ngroup G {\n  line upper = segment(start: (5, -10), end: (5, 10))\n  instance corner = lib::Public()\n  edge [${selector}, upper.start](index: 0)\n}`);
-    for (const [selector, id] of [["corner::Private.end", "issue-1702-private-root"], ["corner::Missing.end", "issue-1702-missing-root"]]) {
+    const privateRoot = (selector: string, id: string) => rootSource(id, `nui 1\nimport "./private_lib.nui" as lib\ngroup G {\n  line upper = segment(start: (5, -10), end: (5, 10))\n  instance corner = lib::Public()\n  edge [${selector}, upper#start](index: 0)\n}`);
+    for (const [selector, id] of [["corner.Private#end", "issue-1702-private-root"], ["corner.Missing#end", "issue-1702-missing-root"]]) {
       const rootForExport = privateRoot(selector, id);
       const compiled = await compileImported(rootForExport, new Map([[
         `${rootForExport.documentId}|./private_lib.nui`,
         privateLibrary
-      ]]));
+      ]]), undefined, undefined, true);
       expect(
         compiled.compiled.diagnostics.some(diagnostic => diagnostic.code === "unresolved-transformation-target"),
         `${selector}: ${JSON.stringify(compiled.compiled.diagnostics, null, 2)}`
@@ -923,13 +971,13 @@ describe("multi-document module runtime", () => {
       "instance concave_notch = lib::ExportLine()",
       "",
       "edge [",
-      "  concave_notch::side.end,",
-      "  bottom.start",
+      "  concave_notch.side#end,",
+      "  bottom#start",
       "](index: 0)"
     ].join("\n"));
     const { graph, semantics, context, compiled } = await compileImported(
       root,
-      new Map([[`${root.documentId}|./edge_export_lib.nui`, library]])
+      new Map([[`${root.documentId}|./edge_export_lib.nui`, library]]), undefined, undefined, true
     );
 
     expect(graph.valid).toBe(true);
@@ -1249,31 +1297,31 @@ export module M(width: number) {
     const root = rootSource("pick-root", `nui 1
 import "./library.nui" as lib
 instance Use = lib::M(width: 100)
-point P = from(source: Use::Out.end)`);
+point P = from(source: Use.Out#end)`);
     const cache = new SavedDocumentArtifactCache();
-    const { compiled, graph } = await compileImported(root, new Map([["pick-root|./library.nui", library]]), cache);
+    const { compiled, graph } = await compileImported(root, new Map([["pick-root|./library.nui", library]]), cache, undefined, true);
     expect(compiled.diagnostics).toEqual([]);
-    const target = queryDslReferencePickTarget({ source: root, position: root.normalizedSource.indexOf("Use::Out.end"),
+    const target = queryDslReferencePickTarget({ source: root, position: root.normalizedSource.indexOf("Use.Out#end"),
       semantic: { sourceRevision: root.sourceRevision, sourceText: root.normalizedSource, compiled } })!;
     const ts = evaluateCompiled(compiled);
     const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements,
       buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document!, statementMap: compiled.statementMap!, majorVersion: 1 }, evaluationLimitIndex: undefined })));
-    expect(referencePickCandidates({ compiled: { ...compiled, moduleRuntimeContext: undefined }, evaluation: ts, target })
+    expect(referencePickCandidates({ compiled: { ...compiled, moduleRuntimeContext: undefined }, evaluation: ts, target, stagedAuthoredMembers: true })
       .flatMap(candidate => candidate.options).some(option => option.reference.base === "Use::Out")).toBe(false);
     for (const evaluation of [ts, rust]) {
       expect(evaluation.errors).toEqual([]);
-      const candidate = referencePickCandidates({ compiled, evaluation, target }).find(candidate => candidate.options.some(option => option.reference.base === "Use::Out"))!;
-      expect(candidate.options).toContainEqual(expect.objectContaining({ reference: { base: "Use::Out", pointKey: "end" }, point: expect.objectContaining({ x: 10, y: 0 }) }));
+      const candidate = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true }).find(candidate => candidate.options.some(option => option.reference.base === "Use::Out"))!;
+      expect(candidate.options).toContainEqual(expect.objectContaining({ reference: { base: "Use::Out", pointKey: "end", authoredMember: { receiver: "Use", name: "Out" } }, point: expect.objectContaining({ x: 10, y: 0 }) }));
       const point = compiled.document!.elements.find(element => element.name === "P")!;
       expect(evaluation.computedGeometry.get(point.id)).toMatchObject({ x: 10, y: 0 });
       expect(sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap! }, candidate.elementId)?.sourceDocumentId).toBe(library.documentId);
     }
     const changedLibrary = savedSource("pick-library", "sha256:pick-library-edited", library.normalizedSource.replace("to: (10, 0)", "to: (20, 0)"));
     const { compiled: changed } = await compileImported(root, new Map([["pick-root|./library.nui", changedLibrary]]), cache,
-      graph.nodes.get(root.documentId)!.artifact.statementIdByStatementIndex);
+      graph.nodes.get(root.documentId)!.artifact.statementIdByStatementIndex, true);
     expect(evaluateCompiled(changed).computedGeometry.get(changed.document!.elements.find(element => element.name === "P")!.id))
       .toMatchObject({ x: 20, y: 0 });
-    const position = root.normalizedSource.indexOf("Use::Out.end");
+    const position = root.normalizedSource.indexOf("Use.Out#end");
     const currentTarget = queryDslReferencePickTarget({ source: root, position,
       semantic: { sourceRevision: root.sourceRevision, sourceText: root.normalizedSource, compiled: changed } })!;
     expect(currentTarget.sourceAnchor.statementId).toBe(target.sourceAnchor.statementId);
@@ -1304,18 +1352,18 @@ group H {
   instance Same = lib::M()
   line Base = segment(start: (0, 30), end: (60, 30))
   path Probe = from(source: Base)
-  point TargetEnd = from(source: Base.end)
+  point TargetEnd = from(source: Base#end)
 }
 group Later {
   instance Future = lib::M()
 }`);
     const deps = new Map([[`${root.documentId}|./pick_lib.nui`, library]]);
-    const { compiled } = await compileImported(root, deps);
+    const { compiled } = await compileImported(root, deps, undefined, undefined, true);
     expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const evaluation = evaluateCompiled(compiled);
     expect(evaluation.errors).toEqual([]);
-    const edited = rootSource("issue-1789-root", root.normalizedSource.replace("source: Base", "source: G::I::Out"));
-    const { compiled: manual } = await compileImported(edited, deps);
+    const edited = rootSource("issue-1789-root", root.normalizedSource.replace("source: Base", "source: G::I.Out"));
+    const { compiled: manual } = await compileImported(edited, deps, undefined, undefined, true);
     expect(manual.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const evaluatedManual = evaluateCompiled(manual);
     expect(evaluatedManual.errors).toEqual([]);
@@ -1328,9 +1376,9 @@ group Later {
     const target = queryDslReferencePickTarget({ source: root, position,
       semantic: { sourceRevision: root.sourceRevision, compiled } });
     expect(target).not.toBeNull();
-    const browse = referencePickCandidates({ compiled, evaluation, target: null }).flatMap(candidate => candidate.options);
+    const browse = referencePickCandidates({ compiled, evaluation, target: null, stagedAuthoredMembers: true }).flatMap(candidate => candidate.options);
     expect(browse.some(option => option.reference.base === "G::I::Out")).toBe(true);
-    const candidates = referencePickCandidates({ compiled, evaluation, target });
+    const candidates = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true });
     const bases = candidates.flatMap(candidate => candidate.options.map(option => option.reference.base));
     expect(bases).toEqual(expect.arrayContaining(["Top::Out", "Same::Out"]));
     const crossGroup = candidates.filter(candidate =>
@@ -1338,15 +1386,15 @@ group Later {
     expect(crossGroup).toHaveLength(1);
     expect(bases.some(base => base.endsWith("::Private") || base.includes("Future"))).toBe(false);
     expect(browse.some(option => option.reference.base === "Later::Future::Out")).toBe(true);
-    const pointTarget = queryDslReferencePickTarget({ source: root, position: root.normalizedSource.indexOf("Base.end"),
+    const pointTarget = queryDslReferencePickTarget({ source: root, position: root.normalizedSource.indexOf("Base#end"),
       semantic: { sourceRevision: root.sourceRevision, compiled } });
     expect(pointTarget).not.toBeNull();
-    const pointCandidates = referencePickCandidates({ compiled, evaluation, target: pointTarget }).flatMap(c => c.options);
+    const pointCandidates = referencePickCandidates({ compiled, evaluation, target: pointTarget, stagedAuthoredMembers: true }).flatMap(c => c.options);
     expect(pointCandidates).toContainEqual(expect.objectContaining({
-      reference: { base: "G::I::Out", pointKey: "end" }, point: expect.objectContaining({ x: 60, y: 0 })
+      reference: { base: "G::I::Out", pointKey: "end", authoredMember: { receiver: "G::I", name: "Out" } }, point: expect.objectContaining({ x: 60, y: 0 })
     }));
     expect(pointCandidates).toContainEqual(expect.objectContaining({
-      reference: { base: "G::I::Mark" }, point: expect.objectContaining({ x: 15, y: 12 })
+      reference: { base: "G::I::Mark", authoredMember: { receiver: "G::I", name: "Mark" } }, point: expect.objectContaining({ x: 15, y: 12 })
     }));
     const origin = compiled.moduleMaterialization!.originByRuntimeElementId.get(crossGroup[0]!.elementId);
     const expected = resolveSourceLexicalPath(compiled.sourceLexicalNamespace!, target!.sourceAnchor.statementIndex,
@@ -1372,7 +1420,7 @@ group Later {
     const draft = selectVscodeReferencePickCanvasDraft(opened.session, referencePickHoverForCanvasOption(hit, option));
     const { result } = confirmVscodeReferencePickCanvasSession(draft);
     if (result?.resultKind !== "geometry") throw new Error("Pick did not confirm a geometry reference");
-    expect(result.references).toEqual([{ base: "G::I::Out" }]);
+    expect(result.references).toEqual([{ base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" } }]);
     const plan = planVscodeReferencePickSourceEdit({
       source: root, compiled, normalizedSourceOffset: position, targetProof: proof,
       references: result.references, allowedCandidateReferences: opened.result.candidateReferences
@@ -1381,7 +1429,7 @@ group Later {
     const confirmed = root.normalizedSource.slice(0, plan!.range.from) + plan!.replacement +
       root.normalizedSource.slice(plan!.range.to);
     expect(confirmed).toEqual(edited.normalizedSource);
-    const { compiled: recompiled } = await compileImported(rootSource("issue-1789-root", confirmed), deps);
+    const { compiled: recompiled } = await compileImported(rootSource("issue-1789-root", confirmed), deps, undefined, undefined, true);
     expect(recompiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const resultingProbe = recompiled.document!.elements.find(element => element.name === "Probe")!;
     expect(evaluateCompiled(recompiled).computedGeometry.get(resultingProbe.id)).toMatchObject({
@@ -1400,8 +1448,8 @@ import "./pick_group_lib.nui" as lib
 instance Root = lib::M()
 group G1 {
   instance I = lib::M()
-  const Proof: line = I::Out
-  line Use = offset(sources: [I::Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)
+  const Proof: line = I.Out
+  line Use = offset(sources: [I.Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)
   line Ordinary = segment(start: (0, 30), end: (20, 30))
 }
 group G2 {
@@ -1412,7 +1460,7 @@ instance Hidden(visible: false) = lib::M()
 instance Disabled(enabled: false) = lib::M()`);
     const { compiled } = await compileImported(
       root,
-      new Map([[`${root.documentId}|./pick_group_lib.nui`, library]])
+      new Map([[`${root.documentId}|./pick_group_lib.nui`, library]]), undefined, undefined, true
     );
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document).not.toBeNull();
@@ -1421,12 +1469,16 @@ instance Disabled(enabled: false) = lib::M()`);
     expect(evaluation.errors).toEqual([]);
     expect(evaluation.geometryValueErrors).toEqual([]);
 
-    const candidates = referencePickCandidates({ compiled, evaluation, target: null });
+    const candidates = referencePickCandidates({ compiled, evaluation, target: null, stagedAuthoredMembers: true });
     const names = candidates.flatMap(candidate => candidate.options.map(option => option.reference.base));
     expect(names).toContain("Root::Out");
     expect(names).toContain("G1::I::Out");
     expect(names).toContain("G2::I::Out");
     expect(names).not.toContain("I::Out");
+    expect(candidates.flatMap(candidate => candidate.options.map(option =>
+      referencePickAuthoredText(option.reference, undefined, true)))).toEqual(expect.arrayContaining([
+      "Root.Out", "G1::I.Out", "G2::I.Out", "G1::Ordinary", "G2::Ordinary"
+    ]));
     expect(names).toContain("G1::Ordinary");
     expect(names).toContain("G2::Ordinary");
     expect(names.some(name => name.includes("Private"))).toBe(false);
@@ -1458,9 +1510,9 @@ instance Disabled(enabled: false) = lib::M()`);
     expect(compiled.moduleMaterialization.originByRuntimeElementId.get(g2.elementId)?.instancePath.at(-1)).toBe(g2InstanceId);
     expect(compiled.moduleMaterialization.originByRuntimeElementId.get(rootCandidate.elementId)?.instancePath.at(-1)).toBe(rootInstanceId);
     expect(g1.elementId).not.toBe(g2.elementId);
-    expect(g1.options).toContainEqual(expect.objectContaining({ reference: { base: "G1::I::Out", pointKey: "end" } }));
+    expect(g1.options).toContainEqual(expect.objectContaining({ reference: { base: "G1::I::Out", pointKey: "end", authoredMember: { receiver: "G1::I", name: "Out" } } }));
 
-    const position = root.normalizedSource.indexOf("sources: [I::Out]") + "sources: [".length;
+    const position = root.normalizedSource.indexOf("sources: [I.Out]") + "sources: [".length;
     const target = queryDslReferencePickTarget({
       source: root,
       position,
@@ -1468,9 +1520,12 @@ instance Disabled(enabled: false) = lib::M()`);
     });
     expect(target).not.toBeNull();
     if (!target) return;
-    const targetBoundReferences = referencePickCandidates({ compiled, evaluation, target })
+    const targetBoundReferences = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true })
       .flatMap(candidate => candidate.options.map(option => option.reference.base));
     expect(targetBoundReferences).toContain("I::Out");
+    expect(referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true }).flatMap(candidate =>
+      candidate.options.map(option => referencePickAuthoredText(option.reference, undefined, true))
+    )).toContain("I.Out");
   });
   it("preserves definition-local prefix captures through imported Module instances (#1567)", async () => {
     const library = savedSource("prefix-library", "sha256:prefix-library", `nui 1
@@ -1478,7 +1533,7 @@ export module Prefix(width: number) {
   line L = segment(start: (0, 0), end: (width, 0))
   export const original: line = L
   const originals: line[] = [L]
-  move L(from: L.start, to: (10, 0))
+  move L(from: L#start, to: (10, 0))
   export const shifted: line = L
   const shifts: line[] = [L]
   reverse L()
@@ -1495,14 +1550,14 @@ module CaptureConsumer(paths: line[], points: point[]) {
   line Copied = from(source: paths[0])
   line Points = polyline(points: points, closed: false)
 }
-instance OriginalCopy = CaptureConsumer(paths: [First::original], points: [First::original.start, First::original.end])
-instance ShiftedCopy = CaptureConsumer(paths: [Second::shifted], points: [Second::shifted.start, Second::shifted.end])
+instance OriginalCopy = CaptureConsumer(paths: [First.original], points: [First.original#start, First.original#end])
+instance ShiftedCopy = CaptureConsumer(paths: [Second.shifted], points: [Second.shifted#start, Second.shifted#end])
 line Caller = segment(start: (0, 0), end: (2, 0))
-move Caller(from: First::original.start, to: Second::shifted.end)
+move Caller(from: First.original#start, to: Second.shifted#end)
 const callerCapture: line = Caller
 line CallerPreview = from(source: callerCapture)
 `);
-    const { compiled } = await compileImported(root, new Map([["prefix-root|./library.nui", library]]));
+    const { compiled } = await compileImported(root, new Map([["prefix-root|./library.nui", library]]), undefined, undefined, true);
     expect(compiled.diagnostics).toEqual([]);
     const result = evaluateCompiled(compiled);
     const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements, buildEvaluationOptions({
@@ -1538,6 +1593,17 @@ line CallerPreview = from(source: callerCapture)
         expect(result.computedGeometry.get(element.id)).toMatchObject({ start: { x: start, y: 0 }, end: { x: end, y: 0 } });
       }
     }
+    for (const [target, incompatible] of [
+      ["paths: [First.original]", "paths: [First::original]"],
+      ["First.original#start", "First.original.start"],
+      ["paths: [First.original]", "paths: [First.original#start]"],
+      ["paths: [First.original]", "paths: [First.Missing]"]
+    ] as const) {
+      const invalid = { ...root, normalizedSource: root.normalizedSource.replace(target, incompatible) };
+      const { compiled: rejected } = await compileImported(invalid, new Map([["prefix-root|./library.nui", library]]), undefined, undefined, true);
+      expect(rejected.document, incompatible).toBeNull();
+      expect(rejected.diagnostics.some(d => d.severity === "error"), incompatible).toBe(true);
+    }
   });
 
   it("lowers named Bezier knots using imported record values and Module point parameters (#1537)", async () => {
@@ -1551,8 +1617,8 @@ import "./knots.nui" as lib
 point B = coordinate(x: 5, y: 7)
 const h: lib::Handles = lib::Handles(angle: 90, incoming: 2, outgoing: 4)
 instance Use = lib::Shape(p: B, h: h)
-path Rendered = from(source: Use::Curve)`);
-    const { compiled } = await compileImported(root, new Map([["knot-root|./knots.nui", library]]));
+path Rendered = from(source: Use.Curve)`);
+    const { compiled } = await compileImported(root, new Map([["knot-root|./knots.nui", library]]), undefined, undefined, true);
     expect(compiled.diagnostics).toEqual([]);
     const evaluation = evaluateCompiled(compiled);
     expect(evaluation.errors).toEqual([]);
@@ -1573,13 +1639,13 @@ path Rendered = from(source: Use::Curve)`);
       "nui 1",
       "import \"./feature-library.nui\" as lib",
       "instance use = lib::Feature()",
-      "const Extreme: point = use::Extreme",
-      "const Bulge: point = use::Bulge",
+      "const Extreme: point = use.Extreme",
+      "const Bulge: point = use.Bulge",
       "line Use = segment(start: Extreme, end: Bulge)"
     ].join("\n"));
     const { graph, semantics, context, compiled } = await compileImported(
       root,
-      new Map([[`${root.documentId}|./feature-library.nui`, library]])
+      new Map([[`${root.documentId}|./feature-library.nui`, library]]), undefined, undefined, true
     );
 
     expect(graph.valid).toBe(true);
@@ -1609,7 +1675,7 @@ path Rendered = from(source: Use::Curve)`);
     const library = savedSource("map-library", "sha256:map-library", [
       "nui 1",
       "export module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for item in input { coordinate(x: item.x + 1, y: item.y - 1) }",
+      "  export const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y - 1) }",
       "}"
     ].join("\n"));
     const root = rootSource("map-root", [
@@ -1619,12 +1685,12 @@ path Rendered = from(source: Use::Curve)`);
       "const second: point[] = [(10, 20), (30, 40)]",
       "instance A = lib::MapPoints(input: first)",
       "instance B = lib::MapPoints(input: second)",
-      "line UseA = segment(start: A::mapped[0], end: A::mapped[1])",
-      "line UseB = segment(start: B::mapped[0], end: B::mapped[1])"
+      "line UseA = segment(start: A.mapped[0], end: A.mapped[1])",
+      "line UseB = segment(start: B.mapped[0], end: B.mapped[1])"
     ].join("\n"));
     const { graph, semantics, context, compiled } = await compileImported(
       root,
-      new Map([[`${root.documentId}|./map-library.nui`, library]])
+      new Map([[`${root.documentId}|./map-library.nui`, library]]), undefined, undefined, true
     );
 
     expect(graph.valid).toBe(true);
@@ -1837,12 +1903,12 @@ path Rendered = from(source: Use::Curve)`);
     const cache = new SavedDocumentArtifactCache();
     cache.set(analyzeMultiDocumentSource(first, {
       declarationContributors: [moduleDeclarationContributor],
-      statementIdByStatementIndex: collidingIds
-    }));
+      statementIdByStatementIndex: collidingIds, stagedAuthoredEndpoint: true
+    }), true);
     cache.set(analyzeMultiDocumentSource(second, {
       declarationContributors: [moduleDeclarationContributor],
-      statementIdByStatementIndex: collidingIds
-    }));
+      statementIdByStatementIndex: collidingIds, stagedAuthoredEndpoint: true
+    }), true);
     const root = rootSource("optional-root", [
       "nui 1",
       "import \"./optional-first.nui\" as first",
@@ -1857,7 +1923,7 @@ path Rendered = from(source: Use::Curve)`);
         [`${root.documentId}|./optional-first.nui`, first],
         [`${root.documentId}|./optional-second.nui`, second]
       ]),
-      cache
+      cache, undefined, true
     );
 
     expect(graph.valid).toBe(true);
@@ -2004,6 +2070,28 @@ path Rendered = from(source: Use::Curve)`);
     const b = compiled.document.elements.find((element) => element.name === "B")!;
     expect(copy.baseLineIds).toEqual([a.id, b.id, a.id]);
   });
+
+  it.each([["A.Missing[0]", "Missing"], ["A[0]", "[0]"]] as const)(
+    "#2320 refuses unsupported inline geometry argument %s at an imported callee",
+    async (member, diagnosticText) => {
+      const library = savedSource("array-suffix-library", "sha256:array-suffix-library", [
+        "nui 1",
+        "export module Outline(paths: path[]) {",
+        "  line Copy = offset(sources: paths, distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+        "}"
+      ].join("\n"));
+      const root = rootSource("array-suffix-root", [
+        "nui 1",
+        "line A = segment(start: (0, 0), end: (10, 0))",
+        'import "./array-suffix-library.nui" as lib',
+        `instance use = lib::Outline(paths: [${member}])`
+      ].join("\n"));
+      const { compiled } = await compileImported(root, new Map([[`${root.documentId}|./array-suffix-library.nui`, library]]));
+      expect(compiled.document).toBeNull();
+      expect(compiled.diagnostics.some(diagnostic => diagnostic.code === "geometry-array-invalid-member" &&
+        diagnostic.physicalSpan?.segments.some(segment => root.normalizedSource.slice(segment.from, segment.to) === diagnosticText))).toBe(true);
+    }
+  );
 
   it("keeps nested imported module transitions in their defining documents", async () => {
     const helper = savedSource("nested-helper", "sha256:nested-helper", [
@@ -2186,18 +2274,19 @@ path Rendered = from(source: Use::Curve)`);
       "const callerValue: number = 9",
       "import \"./scalar-library.nui\" as lib",
       "instance use = lib::Measure(input: callerValue)",
-      "const result: number = use::value",
+      "const result: number = use.value",
       "point Result = coordinate(x: result, y: 0)"
     ].join("\n"));
     const graph = await buildMultiDocumentImportGraph({
-      root,
+      root, stagedAuthoredEndpoint: true,
       loader: loaderFrom(new Map([[`${root.documentId}|./scalar-library.nui`, library]])),
       declarationContributors: [moduleDeclarationContributor]
     });
-    const semantics = analyzeMultiDocumentModuleSemantics(graph);
+    const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
     const context = createModuleRuntimeContext(graph, semantics);
     const rootNode = graph.nodes.get(root.documentId)!;
     const compiled = compileDslDocument(root.normalizedSource, {
+      stagedRootScalarReferenceRoles: true,
       preparsed: rootNode.artifact.parsed,
       sourceRevision: root.sourceRevision,
       assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
@@ -2228,10 +2317,10 @@ path Rendered = from(source: Use::Curve)`);
       "nui 1",
       "import \"./indexed-collection-library.nui\" as lib",
       "instance use = lib::Collection()",
-      "const result: number = use::values[1]",
+      "const result: number = use.values[1]",
       "point Result = coordinate(x: result, y: 0)"
     ].join("\n"));
-    const compiled = await compileImported(root, new Map([[`${root.documentId}|./indexed-collection-library.nui`, library]]));
+    const compiled = await compileImported(root, new Map([[`${root.documentId}|./indexed-collection-library.nui`, library]]), undefined, undefined, true);
     expect(compiled.graph.valid).toBe(true);
     expect(compiled.semantics.valid).toBe(true);
     expect(compiled.compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -2271,8 +2360,8 @@ path Rendered = from(source: Use::Curve)`);
     for (const dependency of [first, second]) {
       cache.set(analyzeMultiDocumentSource(dependency, {
         declarationContributors: [moduleDeclarationContributor],
-        statementIdByStatementIndex: collidingIds
-      }));
+        statementIdByStatementIndex: collidingIds, stagedAuthoredEndpoint: true
+      }), true);
     }
     const root = rootSource("issue-1890-root", [
       "nui 1",
@@ -2280,17 +2369,17 @@ path Rendered = from(source: Use::Curve)`);
       'import "./second.nui" as right',
       "instance A = left::Marker()",
       "instance B = right::Marker()",
-      "point FromTip = offset(from: A::Tip, dx: 1, dy: 0)",
-      "point FromEdge = offset(from: B::Edge.start, dx: 1, dy: 0)",
-      "const size: number = A::Edge.length + B::Edge.length",
-      "const Plain: line = B::Edge",
-      "const Captured: line = A::Value"
+      "point FromTip = offset(from: A.Tip, dx: 1, dy: 0)",
+      "point FromEdge = offset(from: B.Edge#start, dx: 1, dy: 0)",
+      "const size: number = A.Edge#length + B.Edge#length",
+      "const Plain: line = B.Edge",
+      "const Captured: line = A.Value"
     ].join("\n"));
     const { graph, semantics, compiled } = await compileImported(root, new Map([
       [`${root.documentId}|./first.nui`, first], [`${root.documentId}|./second.nui`, second]
-    ]), cache);
+    ]), cache, undefined, true);
     expect(graph.valid).toBe(true);
-    expect(semantics.valid).toBe(true);
+    expect(semantics.valid, JSON.stringify(semantics.diagnostics)).toBe(true);
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(isLastGoodDslDocument(compiled)).toBe(true);
     const analysis = compiled.moduleSemanticAnalysis!;
@@ -2324,8 +2413,8 @@ path Rendered = from(source: Use::Curve)`);
       graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled })]
     });
     for (const [prefix, defining] of [["A", first], ["B", second]] as const) {
-      const use = `${prefix}::Edge.length`;
-      const position = root.normalizedSource.indexOf(use) + prefix.length + 2;
+      const use = `${prefix}.Edge#length`;
+      const position = root.normalizedSource.indexOf(use) + prefix.length + 1;
       const declaration = defining.normalizedSource.indexOf("Edge =");
       const result = queryMultiDocumentDefinition({ index, documentId: root.documentId, position });
       expect(result?.target).toMatchObject({
@@ -2347,18 +2436,19 @@ path Rendered = from(source: Use::Curve)`);
       "nui 1",
       "import \"./geometry-export-library.nui\" as lib",
       "instance use = lib::Geometry()",
-      "const result: number = use::P.x + use::L.length",
+      "const result: number = use.P#x + use.L#length",
       "point Result = coordinate(x: result, y: 0)"
     ].join("\n"));
     const graph = await buildMultiDocumentImportGraph({
-      root,
+      root, stagedAuthoredEndpoint: true,
       loader: loaderFrom(new Map([[`${root.documentId}|./geometry-export-library.nui`, library]])),
       declarationContributors: [moduleDeclarationContributor]
     });
-    const semantics = analyzeMultiDocumentModuleSemantics(graph);
+    const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
     const context = createModuleRuntimeContext(graph, semantics);
     const rootNode = graph.nodes.get(root.documentId)!;
     const compiled = compileDslDocument(root.normalizedSource, {
+      stagedRootScalarReferenceRoles: true,
       preparsed: rootNode.artifact.parsed,
       sourceRevision: root.sourceRevision,
       assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
@@ -2383,8 +2473,8 @@ path Rendered = from(source: Use::Curve)`);
     const library = savedSource("division-library", "sha256:division-library", [
       "nui 1",
       "export module Division(source: path) {",
-      "  export const Mid: point = between(start: source.start, end: source.end, ratio: 0.5)",
-      "  export const FromEnd: point = onLine(from: source.end, distance: 25)",
+      "  export const Mid: point = between(start: source#start, end: source#end, ratio: 0.5)",
+      "  export const FromEnd: point = onLine(from: source#end, distance: 25)",
       "}"
     ].join("\n"));
     const root = rootSource("division-root", [
@@ -2392,11 +2482,11 @@ path Rendered = from(source: Use::Curve)`);
       "line Base = segment(start: (0, 0), end: (100, 0))",
       "import \"./division-library.nui\" as lib",
       "instance use = lib::Division(source: Base)",
-      "line Use = segment(start: use::Mid, end: use::FromEnd)"
+      "line Use = segment(start: use.Mid, end: use.FromEnd)"
     ].join("\n"));
     const { compiled } = await compileImported(
       root,
-      new Map([[`${root.documentId}|./division-library.nui`, library]])
+      new Map([[`${root.documentId}|./division-library.nui`, library]]), undefined, undefined, true
     );
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -2434,12 +2524,12 @@ path Rendered = from(source: Use::Curve)`);
       "line Vertical = segment(start: (50, -50), end: (50, 50))",
       "import \"./intersection-library.nui\" as lib",
       "instance use = lib::Cross(first: Horizontal, second: Vertical)",
-      "const Point: point = use::Output",
+      "const Point: point = use.Output",
       "line Use = segment(start: Point, end: (75, 0))"
     ].join("\n"));
     const { graph, semantics, context, compiled } = await compileImported(
       root,
-      new Map([[`${root.documentId}|./intersection-library.nui`, library]])
+      new Map([[`${root.documentId}|./intersection-library.nui`, library]]), undefined, undefined, true
     );
 
     expect(graph.valid).toBe(true);
@@ -2480,13 +2570,13 @@ path Rendered = from(source: Use::Curve)`);
       "const Base: point = coordinate(x: 5, y: 7.5)",
       "import \"./tangent-library.nui\" as lib",
       "instance use = lib::Tangent(line: Curve, base: Base)",
-      "const Convex: point = use::Convex",
-      "const DefaultAngle: point = use::DefaultAngle",
+      "const Convex: point = use.Convex",
+      "const DefaultAngle: point = use.DefaultAngle",
       "line Use = segment(start: DefaultAngle, end: Convex)"
     ].join("\n"));
     const { graph, semantics, context, compiled } = await compileImported(
       root,
-      new Map([[`${root.documentId}|./tangent-library.nui`, library]])
+      new Map([[`${root.documentId}|./tangent-library.nui`, library]]), undefined, undefined, true
     );
 
     expect(graph.valid).toBe(true);
@@ -2524,25 +2614,26 @@ path Rendered = from(source: Use::Curve)`);
       "export module Outer(input: number) {",
       "  const local: Pair = Pair(x: input)",
       "  instance child = Inner(input: local)",
-      "  export const result: Pair = child::output",
+      "  export const result: Pair = child.output",
       "}"
     ].join("\n"));
     const root = rootSource("record-root", [
       "nui 1",
       "import \"./record-library.nui\" as lib",
       "instance use = lib::Outer(input: 7)",
-      "const result: number = use::result.x",
+      "const result: number = use.result.x",
       "point Result = coordinate(x: result, y: 0)"
     ].join("\n"));
     const graph = await buildMultiDocumentImportGraph({
-      root,
+      root, stagedAuthoredEndpoint: true,
       loader: loaderFrom(new Map([[`${root.documentId}|./record-library.nui`, library]])),
       declarationContributors: [moduleDeclarationContributor]
     });
-    const semantics = analyzeMultiDocumentModuleSemantics(graph);
+    const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
     const context = createModuleRuntimeContext(graph, semantics);
     const rootNode = graph.nodes.get(root.documentId)!;
     const compiled = compileDslDocument(root.normalizedSource, {
+      stagedRootScalarReferenceRoles: true,
       preparsed: rootNode.artifact.parsed,
       sourceRevision: root.sourceRevision,
       assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
@@ -2580,12 +2671,12 @@ path Rendered = from(source: Use::Curve)`);
     const cache = new SavedDocumentArtifactCache();
     cache.set(analyzeMultiDocumentSource(dependencyA, {
       declarationContributors: [moduleDeclarationContributor],
-      statementIdByStatementIndex: collidingIds
-    }));
+      statementIdByStatementIndex: collidingIds, stagedAuthoredEndpoint: true
+    }), true);
     cache.set(analyzeMultiDocumentSource(dependencyB, {
       declarationContributors: [moduleDeclarationContributor],
-      statementIdByStatementIndex: collidingIds
-    }));
+      statementIdByStatementIndex: collidingIds, stagedAuthoredEndpoint: true
+    }), true);
     const root = rootSource("collision-root", [
       "nui 1",
       "import \"./collision-a.nui\" as first",
@@ -2594,7 +2685,7 @@ path Rendered = from(source: Use::Curve)`);
       "instance b = second::Shape()"
     ].join("\n"));
     const graph = await buildMultiDocumentImportGraph({
-      root,
+      root, stagedAuthoredEndpoint: true,
       cache,
       loader: loaderFrom(new Map([
         [`${root.documentId}|./collision-a.nui`, dependencyA],
@@ -2602,10 +2693,11 @@ path Rendered = from(source: Use::Curve)`);
       ])),
       declarationContributors: [moduleDeclarationContributor]
     });
-    const semantics = analyzeMultiDocumentModuleSemantics(graph);
+    const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
     const context = createModuleRuntimeContext(graph, semantics);
     const rootNode = graph.nodes.get(root.documentId)!;
     const compiled = compileDslDocument(root.normalizedSource, {
+      stagedRootScalarReferenceRoles: true,
       preparsed: rootNode.artifact.parsed,
       sourceRevision: root.sourceRevision,
       assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
@@ -2764,7 +2856,7 @@ instance First = ${scope === "imported" ? "lib::" : ""}Draft(flag: ${flag})
 instance Second = ${scope === "imported" ? "lib::" : ""}Draft(flag: ${!flag})`);
     const { compiled } = await compileImported(root, scope === "imported"
       ? new Map([[`${root.documentId}|./draft.nui`, savedSource("issue-1815-library", "sha256:issue-1815", libraryText)]])
-      : new Map());
+      : new Map(), undefined, undefined, true);
     return compiled;
   };
 
@@ -2829,7 +2921,7 @@ line Offset = offset(sources: ${argument}, distance: 10, side: @left, closed: fa
     const compiled = await compile(`${edges}
 ${declaration}
 const joined: path = join(paths: ${argument}, closed: false)
-point Read = coordinate(x: joined.length, y: joined.end.y)`, scope, flag);
+point Read = coordinate(x: joined#length, y: joined#end#y)`, scope, flag);
     const result = await evaluate(compiled, engine);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
@@ -2867,7 +2959,7 @@ ${form === "inline" ? "" : `const members: ${kind === "offset" ? "path" : "point
 const path: path = ${kind === "offset"
   ? `offset(sources: ${input}, distance: 10, side: @left, closed: false)`
   : `polyline(points: ${input}, closed: false)`}
-point Read = coordinate(x: path.length, y: 0)`, "local", true);
+point Read = coordinate(x: path#length, y: 0)`, "local", true);
     const result = await evaluate(compiled, engine);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
@@ -2886,13 +2978,13 @@ const lines: line[] = match choiceValue { @use => [A, B] @skip => [Disabled] }
 move A(from: (0, 0), to: (0, 20))
 const alias: path[] = lines
 const selected: path = alias[1]
-point Inspect = coordinate(x: alias.length, y: selected.length)
+point Inspect = coordinate(x: alias.length, y: selected#length)
 module Consume(paths: path[]) {
   const forwarded: path[] = paths
   line Joined = join(paths: forwarded, closed: false)
   line Offset = offset(sources: forwarded, distance: 10, side: @left, closed: false)
   const joined: path = join(paths: forwarded, closed: false)
-  point Read = coordinate(x: joined.length, y: joined.end.y)
+  point Read = coordinate(x: joined#length, y: joined#end#y)
 }
 instance Instance = Consume(paths: alias)`, "Root", true);
     const drawableA = compiled.document!.elements.find(element => element.name === "A")!.id;
@@ -3014,9 +3106,9 @@ const joined: path = join(paths: paths, closed: false)`, "local", true);
   it.each(["TypeScript", "Rust"])("%s preserves conditional point[] polyline and collection reads", async engine => {
     const compiled = await compile(`${edges}
 const paths: path[] = if (flag) { [A, B] } else { [B] }
-const vertices: point[] = if (flag) { [A.start, A.end, B.end] } else { [A.start, B.end] }
+const vertices: point[] = if (flag) { [A#start, A#end, B#end] } else { [A#start, B#end] }
 const selected: path = paths[0]
-point Measure = coordinate(x: paths.length, y: selected.length)
+point Measure = coordinate(x: paths.length, y: selected#length)
 line Outline = polyline(points: vertices, closed: false)`, "local", true);
     const result = await evaluate(compiled, engine);
     expect(result.errors).toEqual([]);
@@ -3050,7 +3142,7 @@ describe("#1760 example authoring and dependency evaluation", () => {
   };
 
   it("evaluates current example instances through the resolved Rust payload", () => {
-    const compiled = compileFreshCanonicalText(exampleLibrary).currentCompiled;
+    const compiled = compileFreshCanonicalText(exampleLibrary, true).currentCompiled;
     expect(compiled.diagnostics).toEqual([]);
     for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
       expect(boundsFor(compiled, evaluation, "BC")).toEqual([[60, 0, 30, 30], [90, 0, 45, 30]]);
@@ -3074,13 +3166,20 @@ describe("#1760 example authoring and dependency evaluation", () => {
   }, 20_000);
 
   it("loads and evaluates the direct example through MCP", async () => {
-    const path = resolve("test/fixtures/issue-1760/library.nui");
-    const snapshot = await loadFreshNuiDocumentSnapshot(path);
-    expect(snapshot.compileStatus).toBe("valid");
-    const ids = snapshot.currentCompiled.document!.elements.filter(element => element.name === "BC").map(element => element.id);
+    const directory = mkdtempSync(join(tmpdir(), "nui-1760-mcp-"));
+    const path = join(directory, "authored.nui");
     const rust = createRustStdioParityClient(process.cwd());
     try {
-      const result = await evaluateNuiDocument(path, { requestedElementIds: ids }, { transport: rust.evaluateInput });
+      writeFileSync(path, exampleLibrary);
+      const snapshot = await loadFreshNuiDocumentSnapshot(path, "document_evaluate", true);
+      expect(snapshot.compileStatus).toBe("valid");
+      const ids = snapshot.currentCompiled.document!.elements.filter(element => element.name === "BC").map(element => element.id);
+      const load = vi.fn(loadFreshNuiDocumentSnapshot);
+      const result = await evaluateNuiDocument(path, { requestedElementIds: ids }, {
+        transport: rust.evaluateInput, loadSnapshot: load, stagedRootScalarReferenceRoles: true
+      });
+      expect(load.mock.calls.map(call => call.slice(1))).toEqual([["document_evaluate", true], ["document_evaluate", true]]);
+      expect(result.sourceIdentity).toEqual(snapshot.sourceIdentity);
       expect(result.status).toBe("evaluated");
       expect(result.evaluation?.errors).toEqual([]);
       expect(result.evaluation?.computedGeometry?.map(geometry => {
@@ -3089,6 +3188,7 @@ describe("#1760 example authoring and dependency evaluation", () => {
       })).toEqual([[60, 0, 30, 30], [90, 0, 45, 30]]);
     } finally {
       rust.dispose();
+      rmSync(directory, { recursive: true, force: true });
     }
   }, 20_000);
 
@@ -3109,7 +3209,7 @@ describe("#1760 example authoring and dependency evaluation", () => {
       rootSource("direct", exampleImporter),
       rootSource("transitive", exampleImporter.replace("./library.nui", "./facade.nui"))
     ]) {
-      const { graph, compiled } = await compileImported(root, dependencies);
+      const { graph, compiled } = await compileImported(root, dependencies, undefined, undefined, true);
       expect(graph.valid).toBe(true);
       const savedNames = graph.nodes.get(sourceLibrary.documentId)!.artifact.parsed.statements.map(statement => statement.name);
       for (const name of ["Origin", "Sample", "Other", "Trial"]) expect(savedNames).not.toContain(name);
@@ -3126,7 +3226,7 @@ describe("#1760 example authoring and dependency evaluation", () => {
       exampleLibrary.replace("line BC = segment(start: B", "line BC = segment(start: Missing")
     ]) {
       const dependency = savedSource("library", "invalid-library", library);
-      const { context, compiled } = await compileImported(root, new Map([["direct|./library.nui", dependency]]));
+      const { context, compiled } = await compileImported(root, new Map([["direct|./library.nui", dependency]]), undefined, undefined, true);
       expect(context.valid).toBe(false);
       expect(compiled.document).toBeNull();
     }
@@ -3143,7 +3243,7 @@ it("#1760 preserves a same-root Module definition owner through Canvas transport
     "  instance One = Local()", "  instance Two = Local()", "}"
   ].join("\n");
   const deps = new Map([["root|./library.nui", savedSource("library", "library-content", exampleLibrary)]]);
-  const { graph, compiled } = await compileImported(rootSource("root", source), deps);
+  const { graph, compiled } = await compileImported(rootSource("root", source), deps, undefined, undefined, true);
   const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 1760 });
   expect(runtime).not.toBeNull();
   const transported = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(runtime))).sourceEditing?.compiled;
@@ -3162,7 +3262,7 @@ it("#1760 preserves a same-root Module definition owner through Canvas transport
   expect(patch.splices).toHaveLength(1);
   const edited = applyLineSplices(source, patch.splices);
   expect(edited).toBe(source.replace("x: 10, y: 5", "x: 19, y: 5"));
-  const revised = await compileImported(rootSource("root", edited), deps);
+  const revised = await compileImported(rootSource("root", edited), deps, undefined, undefined, true);
   const evaluation = evaluateCompiledWithRust(revised.compiled);
   expect(evaluation.errors).toEqual([]);
   expect(revised.compiled.document!.elements.filter(item => item.name === "Handle").map(item => {
@@ -3233,3 +3333,159 @@ it("example Style resolves at the caller without leaking to saved imported Modul
     from, to: from + "Guide".length, expectedText: "Guide", newText: "Trial"
   })));
 }, 120000);
+
+it("#2320 keeps authored members tied to the saved Module definition and caller instance", async () => {
+  const root = rootSource("reference-role-root", [
+    "nui 1",
+    'import "./library.nui" as saved',
+    "module Marker() {",
+    "  export line Edge = segment(start: (0, 0), end: (4, 0))",
+    "  export const Width: number = 7",
+    "}",
+    "instance Local = Marker()",
+    "instance External = saved::Marker()",
+    "point Use = coordinate(x: Local.Edge#length, y: External.Edge#length)",
+    "point Values = coordinate(x: Local.Width, y: External.Width)",
+    "line Join = segment(start: Local.Edge#end, end: External.Edge#end)",
+    "const externalWidth: number = External.Width"
+  ].join("\n"));
+  const library = savedSource("reference-role-library", "reference-role-library-r1", [
+    "nui 1",
+    "export module Marker() {",
+    "  export line Edge = segment(start: (0, 0), end: (29, 0))",
+    "  export const Width: number = 31",
+    "  line Hidden = segment(start: (0, 0), end: (99, 0))",
+    "}"
+  ].join("\n"));
+  const { compiled } = await compileImported(root, new Map([[root.documentId + "|./library.nui", library]]), undefined, undefined, true);
+  expect(compiled.diagnostics).toEqual([]);
+  const use = compiled.statements.findIndex(statement => statement.name === "Use");
+  const runtime = compiled.moduleGeometryRuntime;
+  if (!runtime?.resolveRootAuthoredDrawableMember) throw new Error("Missing compiled authored member lookup");
+  const resolve = (path: string, member: string) =>
+    runtime.resolveRootAuthoredDrawableMember!(use, parseDslReferenceToken(path), member);
+  const local = resolve("Local", "Edge");
+  const external = resolve("External", "Edge");
+  expect(local).not.toBeNull();
+  expect(external).not.toBeNull();
+  expect(external).not.toBe(local);
+  const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
+  expect(origins?.get(local!)?.sourceDocumentId).toBe(root.documentId);
+  expect(origins?.get(external!)?.sourceDocumentId).toBe(library.documentId);
+  expect(resolve("External", "Hidden")).toBeNull();
+  expect(resolve("External::Edge", "anything")).toBeNull();
+  for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(local!)).toMatchObject({ kind: "line", end: { x: 4, y: 0 } });
+    expect(evaluation.computedGeometry.get(external!)).toMatchObject({ kind: "line", end: { x: 29, y: 0 } });
+    const useId = compiled.sourceElementsByStatementIndex.get(use)?.id;
+    expect(useId).toBeDefined();
+    expect(evaluation.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 4, y: 29 });
+    const valuesId = compiled.document!.elements.find(element => element.name === "Values")?.id;
+    expect(evaluation.computedGeometry.get(valuesId!)).toMatchObject({ kind: "point", x: 7, y: 31 });
+    const join = compiled.document!.elements.find(element => element.name === "Join")!;
+    expect(evaluation.computedGeometry.get(join.id)).toMatchObject({ kind: "line", start: { x: 4, y: 0 }, end: { x: 29, y: 0 } });
+    const scalar = compiled.bindingAnalysis?.catalog.bindings.find(binding => binding.name === "externalWidth");
+    expect(evaluation.computedScalarBindings?.get(scalar!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 31 } });
+  }
+});
+
+it("#2320 resolves authored nested public geometry in the exact saved defining graph", async () => {
+  const root = rootSource("authored-export-root", [
+    "nui 1",
+    'import "./owner.nui" as saved',
+    "module Part() {",
+    "  export line Edge = segment(start: (0, 0), end: (4, 0))",
+    "}",
+    "instance Use = saved::Owner()"
+  ].join("\n"));
+  const library = savedSource("authored-export-owner", "authored-export-owner-r1", [
+    "nui 1",
+    'import "./part.nui" as child',
+    "export module Owner() {",
+    "  instance Nested = child::Part()",
+    "  export const Measured: number = Nested.Edge#length + 1",
+    "}"
+  ].join("\n"));
+  const part = savedSource("authored-export-part", "authored-export-part-r1", [
+    "nui 1",
+    "export module Part() {",
+    "  export line Edge = segment(start: (0, 0), end: (29, 0))",
+    "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+    "}"
+  ].join("\n"));
+  const { graph, compiled, semantics } = await compileImported(root, new Map([
+    [root.documentId + "|./owner.nui", library],
+    [library.documentId + "|./part.nui", part]
+  ]), undefined, undefined, true);
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a complete materialized graph");
+  const use = compiled.moduleSemanticAnalysis!.instances.find(instance => instance.name === "Use")!;
+  const owner = semantics.analysesByDocument.get(library.documentId)!.definitions.find(definition => definition.name === "Owner")!;
+  const measured = owner.localScalars.find(entry => entry.name === "Measured")!;
+  expect(measured.initializer?.geometryProperties).toMatchObject([{
+    target: { kind: "deferredModuleExportProperty", exportName: "Edge", property: "length", exportedIdentity: { documentId: part.documentId } }
+  }]);
+  const binding = moduleScalarBindingIdFor([use.statementId], owner.statementId, measured.statementId);
+  for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 30 } });
+  }
+});
+
+it("#2320 carries authored endpoint recipes through a saved Module graph without reusing an old parse", async () => {
+  const root = rootSource("authored-recipe-root", [
+    "nui 1",
+    'import "./library.nui" as saved',
+    "instance M = saved::Maker()",
+    "line Use = segment(start: (0, 0), end: M.Edge#end)"
+  ].join("\n"));
+  const library = savedSource("authored-recipe-library", "authored-recipe-library-r1", [
+    "nui 1",
+    "export module Maker() {",
+    "  export line Edge = segment(start: (0, 0), end: (10, 0))",
+    "  line Guide = segment(start: (12, 0), end: (21, 0))",
+    "  extend Edge#end(to: Guide#end)",
+    "}"
+  ].join("\n"));
+  const dependencies = new Map([[root.documentId + "|./library.nui", library]]);
+  const cache = new SavedDocumentArtifactCache();
+  const legacyLibrary = savedSource("authored-recipe-library", "authored-recipe-library-old-spelling",
+    library.normalizedSource.replace("extend Edge#end(to: Guide#end)", "extend Edge.end(to: Guide.end)"));
+  const legacyDependencies = new Map([[root.documentId + "|./library.nui", legacyLibrary]]);
+  const previous = await compileImported(root, legacyDependencies, cache, undefined, true);
+  // The dot is grammatically a member separator. The current saved
+  // artifact is rejected semantically because Edge is not a member owner.
+  const invalid = expect.objectContaining({
+    code: "module-semantic-invalid",
+    presentation: { key: "diagnostic.invalid-source-reference" },
+    location: expect.objectContaining({ source: expect.objectContaining({
+      documentId: library.documentId,
+      savedSourceFingerprint: legacyLibrary.savedSourceFingerprint
+    }) })
+  });
+  expect(previous.semantics.diagnostics).toContainEqual(invalid);
+  expect(previous.compiled.diagnostics).toContainEqual(expect.objectContaining({
+    severity: "error", code: "module-unresolved-callee"
+  }));
+  expect(cache.get(library.documentId, legacyLibrary.savedSourceFingerprint, true)?.source)
+    .toEqual(legacyLibrary);
+  const { graph, compiled } = await compileImported(root, dependencies, cache, undefined, true);
+  expect(graph.nodes.get(library.documentId)!.artifact.parsed.diagnostics).toEqual([]);
+  expect(graph.valid).toBe(true);
+  expect(compiled.diagnostics).toEqual([]);
+  const edge = compiled.document!.elements.find(element => element.name === "Edge")!;
+  const use = compiled.document!.elements.find(element => element.name === "Use")!;
+  expect(compiled.moduleMaterialization?.originByRuntimeElementId.get(edge.id)?.sourceDocumentId).toBe(library.documentId);
+  expect(compiled.runtimeTransformationRecipes?.some(recipe =>
+    recipe.targets.some(target => target.ownerId === edge.id && target.endpointKey === "end"))).toBe(true);
+  for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(edge.id)).toMatchObject({ kind: "line", end: { x: 21, y: 0 } });
+    expect(evaluation.computedGeometry.get(use.id)).toMatchObject({ kind: "line", end: { x: 21, y: 0 } });
+  }
+  const legacyAgain = await compileImported(root, legacyDependencies, cache, undefined, true);
+  expect(legacyAgain.semantics.diagnostics).toContainEqual(invalid);
+  expect(legacyAgain.compiled.diagnostics).toEqual(previous.compiled.diagnostics);
+});

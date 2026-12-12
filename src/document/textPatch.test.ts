@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, type DslDocumentData } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { expectSemanticallyEqualDocuments } from "@nuinuicad/nui-language";
 import type { CadElement } from "../types/geometry";
 import {
@@ -11,7 +11,7 @@ import {
   elementUpdateSetFullComparisonForTesting,
   type LineSplice
 } from "@nuinuicad/nui-language/document";
-import { commitModelBridge, type CanonicalDocumentValue, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { commitModelBridge, regenerateCanonicalFromModel, type CanonicalDocumentValue, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 
 it("#1831 a model layout-scale edit preserves its literal and all authored placement options", () => {
   const source = [
@@ -88,11 +88,11 @@ it("#1831 preserves the suffix when the model edits the same direct literal or a
   }
 });
 
-const canonicalFrom = (source: string): CanonicalDocumentValue => {
-  const parsed = parseDsl(source);
+const canonicalFrom = (source: string, authoredRoles?: true): CanonicalDocumentValue => {
+  const parsed = authoredRoles ? parseDslSnapshot({ normalizedSource: source.replace(/\r\n/g, "\n"), sourceRevision: 0 }, true) : parseDsl(source);
   expect(parsed.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   const assignedStatementIds = new Map(parsed.statements.map((_, index) => [index, `statement:test:${index}`]));
-  const compiled = compileDslDocument(source, { assignedStatementIds, preparsed: parsed });
+  const compiled = compileDslDocument(source, { assignedStatementIds, preparsed: parsed, stagedRootScalarReferenceRoles: authoredRoles });
   expect(compiled.document).not.toBeNull();
   expect(compiled.statementMap).not.toBeNull();
   return {
@@ -101,7 +101,8 @@ const canonicalFrom = (source: string): CanonicalDocumentValue => {
     docText: source,
     diagnostics: compiled.diagnostics,
     bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? [],
-    typedDependencyGraph: compiled.typedDependencyGraph
+    typedDependencyGraph: compiled.typedDependencyGraph,
+    stagedRootScalarReferenceRoles: authoredRoles
   };
 };
 
@@ -892,4 +893,35 @@ describe("elementUpdateSet 高速経路とfull比較の等価性", () => {
     };
     expectFastMatchesFull(document, next);
   });
+});
+
+it("#2320 writes only the model-edited authored endpoint and preserves canonical identity", () => {
+  const source = [
+    "nui 1", "// keep this line and its CRLF", "line A = segment(start: (0, 0), end: (10, 0))",
+    "line B = segment(start: (0, 5), end: (10, 5))",
+    "point Read = offset( // preserve the local comment",
+    "  from: A#end,",
+    "  dx: 1,",
+    "  dy: 2,",
+    ")"
+  ].join("\r\n");
+  const current = canonicalFrom(source, true);
+  const document = current.doc.document;
+  expect(current.doc.moduleMaterialization).toBeUndefined();
+  const target = elementByName(document, "B");
+  const read = elementByName(document, "Read");
+  const result = commitModelBridge(current, { ...document, elements: document.elements.map(element => element.id === read.id
+    ? { ...element, fromPoint: { mode: "derived", elementId: target.id, pointKey: "start" } } as CadElement
+    : element) });
+  expect(result.status).toBe("committed");
+  if (result.status !== "committed") throw new Error(JSON.stringify(result));
+  expect(result.value.sourceText).toBe(source.replace("A#end", "B#start"));
+  expect(result.value.stagedRootScalarReferenceRoles).toBe(true);
+  expect(result.value.doc.statementMap.sourceRevision).toBe(current.doc.statementMap.sourceRevision + 1);
+  expect(result.value.doc.document.elements.map(element => element.id)).toEqual(document.elements.map(element => element.id));
+  expect(elementByName(result.value.doc.document, "Read")).toMatchObject({ fromPoint: { mode: "derived", elementId: target.id, pointKey: "start" } });
+  const regenerated = regenerateCanonicalFromModel(result.value.doc.document, 1, true);
+  expect(regenerated.sourceText).toContain("from: B#start");
+  expect(regenerated.doc.document.elements.map(element => element.id)).toEqual(document.elements.map(element => element.id));
+  expect(regenerated.stagedRootScalarReferenceRoles).toBe(true);
 });

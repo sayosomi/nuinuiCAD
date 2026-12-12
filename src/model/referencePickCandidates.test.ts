@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { EvaluationResult } from "../types/geometry";
 import * as pointAnchors from "./pointAnchors";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
@@ -14,10 +17,11 @@ import {
 
 const REVISION = 41;
 
-const compileSource = (source: string): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+const compileSource = (source: string, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `reference-pick:${index}`]))
   });
 };
@@ -181,12 +185,12 @@ describe("referencePickCandidates", () => {
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "move A(from: (0, 0), to: (5, 0))",
-      "extend A.end(to: (20, 0))"
+      "extend A#end(to: (20, 0))"
     ].join("\n");
-    const compiled = compileSource(source);
+    const compiled = compileSource(source, true);
     expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     const evaluation = evaluateSource(compiled);
-    const candidates = referencePickCandidates({ compiled, evaluation, target: targetAt(source, compiled, "extend A.end", "extend ") });
+    const candidates = referencePickCandidates({ compiled, evaluation, target: targetAt(source, compiled, "extend A#end", "extend ") });
     const options = candidates.flatMap((candidate) => candidate.options);
     expect(options).toEqual(expect.arrayContaining([
       expect.objectContaining({ reference: { base: "A", pointKey: "end" }, point: expect.objectContaining({ x: 20, y: 0 }) }),
@@ -262,9 +266,9 @@ describe("referencePickCandidates", () => {
       "point B = coordinate(x: 20, y: 0)",
       "line Base = segment(start: A, end: B)",
       "point Offset = offset(from: A, dx: 2, dy: 0)",
-      "point On = onLine(from: Base.start, distance: 5)"
+      "point On = onLine(from: Base#start, distance: 5)"
     ].join("\n");
-    const compiled = compileSource(source);
+    const compiled = compileSource(source, true);
     const evaluation = evaluateSource(compiled);
 
     const pointTarget = targetAt(source, compiled, "from: A", "from: ");
@@ -274,7 +278,7 @@ describe("referencePickCandidates", () => {
     expect(pointReferences).toContainEqual({ base: "Base", pointKey: "start" });
     expect(pointReferences).toContainEqual({ base: "Base", pointKey: "end" });
 
-    const endpointTarget = targetAt(source, compiled, "from: Base.start", "from: ");
+    const endpointTarget = targetAt(source, compiled, "from: Base#start", "from: ");
     const endpointOptions = referencePickCandidates({ compiled, evaluation, target: endpointTarget })
       .flatMap((candidate) => candidate.options);
     expect(endpointOptions.length).toBeGreaterThan(0);
@@ -292,26 +296,82 @@ describe("referencePickCandidates", () => {
       "  export line Out = segment(start: (0, 0), end: (10, 0))",
       "}",
       "instance Root = Maker()",
-      "line RootUse = offset(sources: [Root::Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "line RootUse = offset(sources: [Root.Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
       "module LocalModule() {",
       "  line Local = segment(start: (0, 0), end: (5, 0))",
       "  line LocalUse = offset(sources: [Local], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
       "}",
       "instance LocalInstance = LocalModule()"
     ].join("\n");
-    const compiled = compileSource(source);
+    const compiled = compileSource(source, true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluation = evaluateSource(compiled);
 
-    const rootTarget = targetAt(source, compiled, "sources: [Root::Out]", "sources: [");
-    expect(referenceBases(referencePickCandidates({ compiled, evaluation, target: rootTarget })))
-      .toContain("Root::Out");
+    const rootTarget = targetAt(source, compiled, "sources: [Root.Out]", "sources: [");
+    const rootOptions = referencePickCandidates({ compiled, evaluation, target: rootTarget, stagedAuthoredMembers: true })
+      .flatMap(candidate => candidate.options);
+    expect(rootOptions.map(option => referencePickAuthoredText(option.reference, undefined, true))).toContain("Root.Out");
 
     const localTarget = targetAt(source, compiled, "sources: [Local]", "sources: [");
-    expect(referenceBases(referencePickCandidates({ compiled, evaluation, target: localTarget })))
+    expect(referenceBases(referencePickCandidates({ compiled, evaluation, target: localTarget, stagedAuthoredMembers: true })))
       .toContain("Local");
-    expect(referenceBases(referencePickCandidates({ compiled, evaluation, target: rootTarget })))
+    expect(referenceBases(referencePickCandidates({ compiled, evaluation, target: rootTarget, stagedAuthoredMembers: true })))
       .not.toContain("Local");
+  });
+
+  it("spells only proven Module exports and generated parts as members", () => {
+    const source = [
+      "nui 1",
+      "group G {",
+      "  line Part = segment(start: (0, 0), end: (7, 0))",
+      "}",
+      "module Maker() {",
+      "  export line Part = segment(start: (0, 0), end: (11, 0))",
+      "  line Private = segment(start: (0, 0), end: (13, 0))",
+      "}",
+      "instance M = Maker()",
+      "line Edge = segment(start: (0, 0), end: (17, 0))",
+      "extract E(source: Edge, parts: [Part: start..end])",
+      "transformCopy C(startPoint: (2, 3), parts: [Part: Edge])",
+      "line Use = offset(sources: [M.Part], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+    ].join("\n");
+    const compiled = compileSource(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a compiled document");
+    const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const target = targetAt(source, compiled, "sources: [M.Part]", "sources: [");
+    const selected = (at: typeof target | null) => referencePickCandidates({
+      compiled, evaluation, target: at, stagedAuthoredMembers: true
+    }).flatMap(candidate => candidate.options.flatMap(option => {
+      if (at && option.kind === "geometry") return [referencePickAuthoredText(option.reference, undefined, true)];
+      if (!at && option.kind === "numericProperty" && option.properties.includes("length")) {
+        return [referencePickAuthoredText(option.reference, "length", true)];
+      }
+      return [];
+    }));
+    const browse = selected(null);
+    const targetValues = selected(target);
+    expect(browse).toEqual(expect.arrayContaining([
+      "G::Part#length", "M.Part#length", "E.Part#length", "C.Part#length"
+    ]));
+    expect(targetValues).toEqual(expect.arrayContaining(["G::Part", "M.Part", "E.Part", "C.Part"]));
+    expect([...browse, ...targetValues].some(text => /Private|[MEC]::Part/.test(text))).toBe(false);
+    const actual = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles })
+      .flatMap(candidate => candidate.options.map(option => option.reference));
+    for (const [label, wrong] of [
+      ["G::Part", { base: "G::Part", authoredMember: { receiver: "G", name: "Part" } }],
+      ["M.Part", { base: "M::Part" }],
+      ["E.Part", { base: "E::Part" }],
+      ["C.Part", { base: "C::Part" }]
+    ] as const) {
+      const canonical = actual.find(reference => referencePickAuthoredText(reference) === label);
+      expect(canonical).toBeDefined();
+      expect(referencePickSourceIdentityAtTarget(compiled, target, canonical!)).not.toBeNull();
+      expect(referencePickSourceIdentityAtTarget(compiled, target, wrong)).toBeNull();
+    }
   });
 
   it("uses lexical declaration identity to distinguish shadowed candidate references", () => {
@@ -372,28 +432,30 @@ describe("referencePickCandidates", () => {
       "}",
       "instance First = Maker()",
       "instance Second = Maker()",
-      "line Use = segment(start: First::P, end: Second::P)"
+      "line Use = segment(start: First.P, end: Second.P)"
     ].join("\n");
-    const compiled = compileSource(source);
+    const compiled = compileSource(source, true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const evaluation = evaluateSource(compiled);
     expect(evaluation.errors).toEqual([]);
-    const target = targetAt(source, compiled, "end: Second::P", "end: ");
-    const firstIdentity = referencePickSourceIdentityAtTarget(compiled, target, { base: "First::P" });
-    const qualifiedFirstIdentity = referencePickSourceIdentityAtTarget(compiled, target, { base: "::First::P" });
-    const secondIdentity = referencePickSourceIdentityAtTarget(compiled, target, { base: "Second::P" });
-    const candidates = referencePickCandidates({ compiled, evaluation, target });
+    const target = targetAt(source, compiled, "end: Second.P", "end: ");
+    const firstIdentity = referencePickSourceIdentityAtTarget(compiled, target, { base: "First::P", authoredMember: { receiver: "First", name: "P" } });
+    const qualifiedFirstIdentity = referencePickSourceIdentityAtTarget(compiled, target, { base: "::First::P", authoredMember: { receiver: "::First", name: "P" } });
+    const secondIdentity = referencePickSourceIdentityAtTarget(compiled, target, { base: "Second::P", authoredMember: { receiver: "Second", name: "P" } });
+    const candidates = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true });
     const references = candidates.flatMap((candidate) => candidate.options.map((option) => option.reference));
     const materializedEntryFor = (base: string) => {
-      const candidate = candidates.find((entry) => entry.options.some((option) => option.reference.base === base));
+      const candidate = candidates.find((entry) => entry.options.some((option) => referencePickAuthoredText(option.reference, undefined, true) === base));
       return compiled.moduleMaterialization?.executionStatements.find((entry) =>
         entry.runtimeElementId === candidate?.elementId
       );
     };
-    const firstEntry = materializedEntryFor("First::P");
-    const secondEntry = materializedEntryFor("Second::P");
+    const firstEntry = materializedEntryFor("First.P");
+    const secondEntry = materializedEntryFor("Second.P");
 
-    expect(references).toEqual(expect.arrayContaining([{ base: "First::P" }, { base: "Second::P" }]));
+    expect(references).toEqual(expect.arrayContaining([{ base: "First::P", authoredMember: { receiver: "First", name: "P" } }, { base: "Second::P", authoredMember: { receiver: "Second", name: "P" } }]));
+    expect(references.map(reference => referencePickAuthoredText(reference, undefined, true)))
+      .toEqual(expect.arrayContaining(["First.P", "Second.P"]));
     expect(firstIdentity).not.toBeNull();
     expect(qualifiedFirstIdentity).toEqual(firstIdentity);
     expect(secondIdentity).not.toBeNull();
@@ -411,11 +473,11 @@ describe("referencePickCandidates", () => {
       "line Line = segment(start: A, end: B)",
       "arc Arc = arc(center: A, radius: 20, start: 0, end: 90)",
       "curve Curve = bezier(start: A, end: B, startAngle: 0, startLength: 5, endAngle: 180, endLength: 5, intermediates: [knot(point: C, angle: 45, incoming: 5, outgoing: 5), knot(point: A, angle: 45, incoming: 5, outgoing: 5)])",
-      "point Use = offset(from: A, dx: Line.length, dy: 0)"
+      "point Use = offset(from: A, dx: Line#length, dy: 0)"
     ].join("\n");
-    const compiled = compileSource(source);
+    const compiled = compileSource(source, true);
     const evaluation = evaluateSource(compiled);
-    const target = targetAt(source, compiled, "Line.length");
+    const target = targetAt(source, compiled, "Line#length");
     const candidates = referencePickCandidates({ compiled, evaluation, target });
 
     const optionsFor = (name: string) => {
@@ -486,6 +548,12 @@ describe("referencePickCandidates", () => {
       "intermediatePoints[1].outgoingHandleLength"
     ]);
 
+    const authored = (name: string) => optionsFor(name).flatMap(option => option.properties.map(property =>
+      referencePickAuthoredText(option.reference, property, true)));
+    expect(authored("Line")).toEqual(expect.arrayContaining(["Line#length", "Line#start#x", "Line#end#y"]));
+    expect(authored("Arc")).toContain("Arc#centerPoint#x");
+    expect(authored("Curve")).toContain("Curve#intermediatePoints[1]#incomingHandleLength");
+
     const curveGeometry = [...evaluation.computedGeometry.values()].find((item) => item.name === "Curve");
     if (!curveGeometry || curveGeometry.kind !== "bezierCurve") throw new Error("missing Bezier geometry");
     const reorderedEvaluation: EvaluationResult = {
@@ -534,9 +602,9 @@ describe("referencePickCandidates", () => {
       "point B = coordinate(x: 30, y: 0)",
       "point C = coordinate(x: 15, y: 10)",
       "curve Curve = bezier(start: A, end: B, startAngle: 0, startLength: 5, endAngle: 180, endLength: 5, intermediates: [knot(point: C, angle: 45, incoming: 5, outgoing: 5)])",
-      "point Use = offset(from: A, dx: Curve.intermediatePoints[1].x, dy: 0)"
+      "point Use = offset(from: A, dx: Curve#intermediatePoints[1]#x, dy: 0)"
     ].join("\n");
-    const compiled = compileSource(source);
+    const compiled = compileSource(source, true);
     const evaluation = evaluateSource(compiled);
     const curveGeometry = [...evaluation.computedGeometry.values()].find((item) => item.name === "Curve");
     if (!curveGeometry || curveGeometry.kind !== "bezierCurve") throw new Error("missing Bezier geometry");
@@ -550,7 +618,7 @@ describe("referencePickCandidates", () => {
         ]
       })
     };
-    const target = targetAt(source, compiled, "Curve.intermediatePoints[1].x");
+    const target = targetAt(source, compiled, "Curve#intermediatePoints[1]#x");
     const options = referencePickCandidates({ compiled, evaluation: zeroHandleEvaluation, target })
       .flatMap((candidate) => candidate.options)
       .flatMap((option) => option.kind === "numericProperty" && option.subgeometry.kind === "point" && option.subgeometry.anchor.pointKey === `intermediate:${compiled.document!.elements.find(e => e.type === "bezierCurve")!.intermediatePoints[0]!.id}` ? [option] : []);
@@ -569,9 +637,9 @@ describe("referencePickCandidates", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 20, y: 0)",
       "line Line = segment(start: A, end: B)",
-      "point Use = offset(from: A, dx: Line.length, dy: 0)"
+      "point Use = offset(from: A, dx: Line#length, dy: 0)"
     ].join("\n");
-    const compiled = compileSource(source);
+    const compiled = compileSource(source, true);
     const evaluation = evaluateSource(compiled);
     const lineGeometry = [...evaluation.computedGeometry.values()].find((item) => item.name === "Line");
     if (!lineGeometry || lineGeometry.kind !== "line") throw new Error("missing line geometry");
@@ -582,7 +650,7 @@ describe("referencePickCandidates", () => {
         length: Number.NaN
       })
     };
-    const target = targetAt(source, compiled, "Line.length");
+    const target = targetAt(source, compiled, "Line#length");
     const options = referencePickCandidates({ compiled, evaluation: nonFiniteEvaluation, target })
       .flatMap((candidate) => candidate.options)
       .filter((option) => option.kind === "numericProperty");
@@ -594,10 +662,10 @@ describe("referencePickCandidates", () => {
 });
 
 it("offers real point coordinates with only finite x/y in numeric picking", () => {
-  const source = 'nui 1\npoint tip = coordinate(x: 10, y: 20)\npoint other = coordinate(x: 40, y: 50)\nconst bottom_y: number = tip.y - 6.3';
-  const compiled = compileSource(source);
+  const source = 'nui 1\npoint tip = coordinate(x: 10, y: 20)\npoint other = coordinate(x: 40, y: 50)\nconst bottom_y: number = tip#y - 6.3';
+  const compiled = compileSource(source, true);
   expect(compiled.document).not.toBeNull();
-  const target = targetAt(source, compiled, 'tip.y');
+  const target = targetAt(source, compiled, 'tip#y');
   const candidates = referencePickCandidates({ compiled, evaluation: evaluateSource(compiled), target });
   for (const [base, x, y] of [['tip', 10, 20], ['other', 40, 50]] as const) {
     expect(candidates.flatMap(c => c.options).find(o => o.reference.base === base)).toEqual(expect.objectContaining({ kind: 'numericProperty', reference: { base }, subgeometry: { kind: 'body' }, point: expect.objectContaining({ x, y }), properties: ['x', 'y'] }));

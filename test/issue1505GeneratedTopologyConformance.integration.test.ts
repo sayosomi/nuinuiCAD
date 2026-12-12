@@ -156,9 +156,16 @@ describe("#1505 sealed dynamic generated topology", () => {
     const initialIds = new Map<string, string>();
     for (const [index, cp] of unit.checkpoints.entries()) {
       expect(sha(cp.source)).toBe(cp.sha256);
-      const source = canonicalRegressionSource(cp.source);
-      current = current ? compileCanonicalText(current, source) : compileFreshCanonicalText(source);
-      const fresh = compileFreshCanonicalText(source);
+      // The sealed source remains the digest and result oracle. Replay only
+      // the role punctuation of its known geometry and instance receivers.
+      const source = canonicalRegressionSource(cp.source)
+        .replace(/\b(First|Second)::count\b/g, "$1.count")
+        .replaceAll("Copies_Copy::Copy", "Copies_Copy.Copy")
+        .replace(/\b(Edge\[[\w]+\])\.endPoint\.x\b/g, "$1#end#x")
+        .replace(/\b((?:Edge|H)\[\w+\]|Copy)\.(start|end|length)\b/g, "$1#$2")
+        .replace(/\b(pt|last)\.([xy])\b/g, "$1#$2");
+      current = current ? compileCanonicalText(current, source) : compileFreshCanonicalText(source, true);
+      const fresh = compileFreshCanonicalText(source, true);
       const record: Record<string, unknown> = { id: unit.id, index, sourceSha256: sha(source), archivedSourceSha256: cp.sha256, diagnostics: current.diagnostics, bindingIssueDiagnostics: current.bindingIssueDiagnostics };
       observations.push(record);
       const check = (label: string, run: () => void) => {
@@ -166,7 +173,8 @@ describe("#1505 sealed dynamic generated topology", () => {
       };
       const errors = [...current.diagnostics, ...current.bindingIssueDiagnostics].filter(d => d.severity === "error");
       check("current source compilation", () => {
-        expect(current!.sourceText).toBe(source); expect(current!.docText).toBe(source);
+        expect(current!.sourceText).toBe(source);
+        expect(current!.docText, JSON.stringify(errors)).toBe(source);
         expect(current!.status).not.toBe("fatal"); expect(errors).toEqual([]);
         expect(fresh.status).not.toBe("fatal"); expect([...fresh.diagnostics, ...fresh.bindingIssueDiagnostics]).toEqual([]);
         expect(current!.doc.statementMap.sourceRevision).toBe(current!.currentCompiled.spans.sourceMap.sourceRevision);
@@ -265,9 +273,12 @@ describe("#1505 sealed dynamic generated topology", () => {
               expect(result.errors[0].elementName).toBe(cp.invalid.owner);
               expect(result.errors[0].message).toContain(cp.invalid.code);
               const statement = compiled.doc.statements.find(s => s.name === cp.invalid!.owner)!;
-              const from = cp.source.indexOf(cp.invalid.token);
+              expect(cp.source.indexOf(cp.invalid.token)).toBeGreaterThan(0);
+              const token = cp.invalid.token.replace(/^@/, "");
+              const from = source.indexOf(token);
               expect(from).toBeGreaterThan(0);
-              expect(statement.physicalSpan.segments.some(s => s.from <= from && s.to >= from + cp.invalid!.token.length)).toBe(true);
+              expect(source.lastIndexOf(token)).toBe(from);
+              expect(statement.physicalSpan.segments.some(s => s.from <= from && s.to >= from + token.length)).toBe(true);
             } else expect(result.errors).toEqual([]);
             for (const [name, expected] of Object.entries(cp.scalars)) {
               const id = [...compiled.doc.bindingAnalysis!.catalog.bindingsById].find(([, b]) => b.name === name)?.[0];

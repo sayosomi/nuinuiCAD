@@ -1,4 +1,4 @@
-import { issue1705HandleOracle } from "./fixtures/evaluation/issue1705HandleOracle";
+import { issue1705AuthoredHandleOracle } from "./fixtures/evaluation/issue1705HandleOracle";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/n
 import {
   analyzeTextTemplate,
   compileDslDocument,
+  createNuiLanguageSession,
   emptyDocument,
   geometryValueOccurrenceKey,
   moduleCarryBindingIdFor,
@@ -110,19 +111,19 @@ const buildSay433TypeScriptCases = () => {
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "const BaseOne: line = A",
-      "const DirectBaseLength: number = A.length",
+      "const DirectBaseLength: number = A#length",
       "move A(from: (0, 0), to: (10, 0), scale: 2)",
       "const NamedOne: line = A",
-      "const DirectNamedLength: number = A.length",
+      "const DirectNamedLength: number = A#length",
       "move A(from: (10, 0), to: (20, 0), scale: 2)",
       "const FinalAlias: line = A",
-      "const DirectFinalLength: number = A.length",
+      "const DirectFinalLength: number = A#length",
       ...(reverseAliases ? [...aliases].reverse() : aliases),
       ...(insertUnrelated ? ["const Independent: number = 17"] : []),
-      ...["BaseOne", "BaseTwo", "NamedOne", "NamedTwo", "FinalAlias"].map(name => `const ${name}Length: number = ${name}.length`)
+      ...["BaseOne", "BaseTwo", "NamedOne", "NamedTwo", "FinalAlias"].map(name => `const ${name}Length: number = ${name}#length`)
     ];
     const source = lines.join(padded ? "\n// preserved padding\n\n" : "\n");
-    const fixture = fixtureFromSource(source), options = optionsFor(fixture);
+    const fixture = fixtureFromSource(source, true), options = optionsFor(fixture);
     const owner = fixture.elements.find(element => element.name === "A")!;
     const entries = options.geometryValueProgram!;
     const graph = fixture.compiled!.doc.typedDependencyGraph!;
@@ -199,12 +200,13 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       { name: "ordered route failure control", body: orderedControl + "\n" + loop(failing), points: [], ordered: true, dividesByZero: true, frames: [[null, null]] },
       { name: "reached failing declaration", body: loop(failing), points: [], dividesByZero: true, frames: [[null, null]] },
       { name: "local declaration falls back to the authored document binding", body: "const offset: number = 3\n" + loop("const v: number = offset + i\npoint P = coordinate(x: v, y: 0)"), points: [[3, 0], [4, 0]], frames: [[[3, 0], [4, 0]]] },
-      { name: "local declaration keeps document geometry lookup", body: "point Seed = coordinate(x: 4, y: 5)\n" + loop("const v: number = Seed.x + i\npoint P = coordinate(x: v, y: 0)"), points: [[4, 0], [4, 5], [5, 0]], frames: [[[4, 0], [5, 0]]] },
+      { name: "local declaration keeps document geometry lookup", body: "point Seed = coordinate(x: 4, y: 5)\n" + loop("const v: number = Seed#x + i\npoint P = coordinate(x: v, y: 0)"), points: [[4, 0], [4, 5], [5, 0]], frames: [[[4, 0], [5, 0]]] },
       { name: "failure in first iteration does not poison the second", body: loop("const v: number = 12 / i\npoint P = coordinate(x: v, y: 0)"), points: [[12, 0]], dividesByZero: true, errorCount: 1, frames: [[null, [12, 0]]] },
       { name: "existing binding-unavailable fixture", body: readFileSync(join(repoRoot, "test/fixtures/evaluation/nui1-binding-unavailable-parity.nui"), "utf8"), points: [[0, 0], [2, 0], [4, 0]], frames: [[[0, 0], [2, 0], [4, 0]]] }
     ];
-    it.each(cases)("$name", async ({ body, points, frames, ordered = false, dividesByZero = false, errorCount = 2 }) => {
-      const fixture = fixtureFromSource(body.startsWith("nui 1") ? body : "nui 1\n" + body);
+    it.each(cases)("$name", async ({ name, body, points, frames, ordered = false, dividesByZero = false, errorCount = 2 }) => {
+      const fixture = fixtureFromSource(body.startsWith("nui 1") ? body : "nui 1\n" + body,
+        name === "local declaration keeps document geometry lookup" ? true : undefined);
       expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
       const options = optionsFor(fixture);
       const input = buildRustEvaluationInput(fixture.elements, options);
@@ -283,19 +285,70 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     });
   });
 
+  it("#2320 uses only the authored grammar through the ordinary compiler and actual Rust", async () => {
+    const source = [
+      "nui 1",
+      "group Pattern {",
+      "  line Edge = segment(start: (0, 0), end: (7, 0))",
+      "}",
+      "module Maker(offset: number) {",
+      "  export line Edge = segment(start: (offset, 1), end: (offset + 30, 1))",
+      "}",
+      "instance Right = Maker(offset: 20)",
+      "const localLength: number = Pattern::Edge#length",
+      "const publicLength: number = Right.Edge#length",
+      "point Use = coordinate(x: Right.Edge#end#x, y: localLength)"
+    ].join("\n");
+    const editor = createNuiLanguageSession(source);
+    const importedMember = source.indexOf("Right.Edge#length") + "Right.".length;
+    const declaredEdge = source.indexOf("export line Edge") + "export line ".length;
+    expect(editor.definition(importedMember + 1)).toEqual({
+      referenceRange: { from: importedMember, to: importedMember + 4 },
+      declarationRange: { from: declaredEdge, to: declaredEdge + 4 }
+    });
+    const incomplete = source.replace("Right.Edge#length", "Right.Edge#le");
+    const completionOffset = incomplete.indexOf("Right.Edge#le") + "Right.Edge#le".length;
+    editor.replaceSource(incomplete);
+    expect(editor.completion(completionOffset)?.candidates.map(candidate => candidate.label)).toContain("length");
+    const fixture = fixtureFromSource(source);
+    const use = fixture.elements.find(element => element.name === "Use")!;
+    const options = optionsFor(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    for (const payload of [ts, rust]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expectScalarNumberClose(scalarBindingFor(fixture, payload, "localLength"), 7);
+      expectScalarNumberClose(scalarBindingFor(fixture, payload, "publicLength"), 30);
+      expect(result.computedGeometry.get(use.id)).toMatchObject({ kind: "point", x: 50, y: 7 });
+    }
+    for (const [from, old] of [
+      ["Pattern::Edge#length", "Pattern.Edge#length"],
+      ["Right.Edge#length", "Right::Edge#length"],
+      ["Right.Edge#length", "Right.Edge.length"],
+      ["Right.Edge#end#x", "Right.Edge#endPoint#x"]
+    ]) {
+      const text = source.replace(from, old);
+      const invalid = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), text);
+      expect(invalid.status, old).toBe("fatal");
+      expect(invalid.diagnostics, old).toContainEqual(expect.objectContaining({ severity: "error" }));
+    }
+  }, 30000);
+
   it("#1661 preserves prior numeric Bezier dependencies in actual Rust and TS", async () => {
     const cases = [
       ["zero drawable", "curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: 0, endLength: .startLength)", 0, 100],
       ["root drawable", "const L: number = 6\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)", 6, 95.2],
       ["edited root drawable", "const L: number = 10\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)", 10, 92],
-      ["inherited root geometry property", "line startLength = segment(start: (0, 0), end: (12, 0))\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: (startLength.length), endLength: .startLength)", 12, 88],
+      ["inherited root geometry property", "line startLength = segment(start: (0, 0), end: (12, 0))\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: (startLength#length), endLength: .startLength)", 12, 88],
       ["reversed root value", "const Probe: path = bezier(start: (0, 0), end: (100, 0), endLength: 10, startLength: (.endLength * 0.6))", 6, 90],
       ["Module drawable", "module Build(L: number) {\n  export curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n}\ninstance Use = Build(L: 6)", 6, 95.2],
       ["Module value", "module Build(L: number) {\n  export const Probe: path = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n}\ninstance Use = Build(L: 6)", 6, 95.2],
       ["Module value branch", "module Build(L: number) {\n  export const Probe: path = if (L > 0) { bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8) } else { bezier(start: (0, 0), end: (100, 0)) }\n}\ninstance Use = Build(L: 6)", 6, 95.2]
     ] as const;
     for (const [name, source, x1, x2] of cases) {
-      const fixture = fixtureFromSource(`nui 1\n${source}`);
+      const fixture = fixtureFromSource(`nui 1\n${source}`, true);
       expect(fixture.compiled?.diagnostics, name).toEqual([]);
       expect(isRustEligibleFixture(fixture), name).toBe(true);
       const options = optionsFor(fixture);
@@ -326,12 +379,14 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
         { start: { x: 10, y: 0 }, control1: { x: 10, y: -length }, control2: { x: 0, y: -length }, end: { x: 0, y: 0 } }
       ];
       const rootControl = `const N: number = ${length}\ncurve Probe = ${call("N", "N")}`;
-      const rootDependency = `line G = segment(start: (0, 0), end: (${2 * length}, 0))\ncurve Probe = ${call("G.length / 2", ".startLength")}`;
-      const moduleCurve = `module M(L: number) {\n  export curve Probe = ${call("L", ".startLength")}\n}\ninstance I = M(L: ${length})`;
-      const branch = `module M(L: number) {\n  export const Probe: path = if (L > 0) { ${call("L", ".startLength")} } else { ` +
+      const line = `line G = segment(start: (0, 0), end: (${2 * length}, 0))`;
+      const mixedKnot = ".startLength / 2 + G#length / 4";
+      const rootDependency = `${line}\ncurve Probe = ${call("G#length / 2", mixedKnot)}`;
+      const moduleCurve = `module M(L: number) {\n  ${line}\n  export curve Probe = ${call("L", mixedKnot)}\n}\ninstance I = M(L: ${length})`;
+      const branch = `module M(L: number) {\n  ${line}\n  export const Probe: path = if (L > 0) { ${call("L", mixedKnot)} } else { ` +
         `bezier(start: (0, 0), end: (1, 0)) }\n}\ninstance I = M(L: ${length})`;
       for (const source of [rootControl, rootDependency, moduleCurve, branch]) {
-        const fixture = fixtureFromSource("nui 1\n" + source);
+        const fixture = fixtureFromSource("nui 1\n" + source, true);
         expect(fixture.compiled?.diagnostics, source).toEqual([]);
         expect(isRustEligibleFixture(fixture), source).toBe(true);
         const options = optionsFor(fixture);
@@ -549,10 +604,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         "point A = coordinate(x: 0, y: 0)",
         "point B = coordinate(x: 100, y: 0)",
         `curve Bend = bezier(start: A, startAngle: ${Math.atan2(y, x) * 180 / Math.PI}, startLength: ${Math.hypot(x, y)}, end: B, endAngle: 0, endLength: 20)`,
-        "const Current: number = Bend.length",
+        "const Current: number = Bend#length",
         "const Target: number = 120",
-        'text Readout = label(text: "direct=${Bend.length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)'
-      ].join("\n"));
+        'text Readout = label(text: "direct=${Bend#length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)'
+      ].join("\n"), true);
       expect(fixture.compiled?.diagnostics).toEqual([]);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
@@ -566,8 +621,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
   }, 30000);
 
   it("#1705 checks the zero, signed negative and intermediate Canvas oracles with actual Rust", async () => {
-    for (const [name, control] of Object.entries(issue1705HandleOracle)) {
-      const fixture = fixtureFromSource(control.source);
+    for (const [name, control] of Object.entries(issue1705AuthoredHandleOracle)) {
+      const fixture = fixtureFromSource(control.source, true);
       expect(fixture.compiled?.diagnostics, name).toEqual([]);
       expect(isRustEligibleFixture(fixture), name).toBe(true);
       const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
@@ -590,13 +645,13 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       const backGroup = [
         "group Back {",
         `  line Edge = segment(start: (0, 0), end: (${back}, 0))`,
-        ...(includeConst ? ["  const via_const: number = Edge.length"] : []),
+        ...(includeConst ? ["  const via_const: number = Edge#length"] : []),
         includeConst
-          ? '  text Probe = label(text: "direct=${Edge.length} const=${via_const}", anchor: (0, 10), size: 3)'
-          : '  text Probe = label(text: "direct=${Edge.length}", anchor: (0, 10), size: 3)',
+          ? '  text Probe = label(text: "direct=${Edge#length} const=${via_const}", anchor: (0, 10), size: 3)'
+          : '  text Probe = label(text: "direct=${Edge#length}", anchor: (0, 10), size: 3)',
         "}"
       ];
-      const fixture = fixtureFromSource(["nui 1", ...(backFirst ? [...backGroup, ...frontGroup] : [...frontGroup, ...backGroup])].join("\n"));
+      const fixture = fixtureFromSource(["nui 1", ...(backFirst ? [...backGroup, ...frontGroup] : [...frontGroup, ...backGroup])].join("\n"), true);
       expect(fixture.compiled?.diagnostics).toEqual([]);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const backGroupId = fixture.elements.find(element => element.name === "Back")!.id;
@@ -636,17 +691,17 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "group Outer {",
       "  line AB = segment(start: (2, 0), end: (32, 0))",
       "  group Inner {",
-      '    text Probe = label(text: "near=${AB.length + 5} x=${AB.startPoint.x} outer=${::Outer::AB.length} root=${::AB.length} pure=${2+3}", anchor: (0, 10), size: 3)',
+      '    text Probe = label(text: "near=${AB#length + 5} x=${AB#start#x} outer=${::Outer::AB#length} root=${::AB#length} pure=${2+3}", anchor: (0, 10), size: 3)',
       "    line AB = segment(start: (3, 0), end: (23, 0))",
       "  }",
       "}",
       "line Stage = segment(start: (0, 0), end: (10, 0))",
-      "const BeforeLength: number = Stage.length",
-      'text Before = label(text: "${Stage.length}=${BeforeLength}", anchor: (0, 20), size: 3)',
+      "const BeforeLength: number = Stage#length",
+      'text Before = label(text: "${Stage#length}=${BeforeLength}", anchor: (0, 20), size: 3)',
       "move Stage(from: (0, 0), to: (10, 0), scale: 2)",
-      "const AfterLength: number = Stage.length",
-      'text After = label(text: "${Stage.length}=${AfterLength}", anchor: (0, 30), size: 3)'
-    ].join("\n"));
+      "const AfterLength: number = Stage#length",
+      'text After = label(text: "${Stage#length}=${AfterLength}", anchor: (0, 30), size: 3)'
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
@@ -684,15 +739,15 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "line Hidden = segment(start: (0, 0), end: (12, 0), visible: false)",
       "line Disabled = segment(start: (0, 0), end: (15, 0), enabled: false)",
-      "const chooseDisabled: boolean = Hidden.length < 0",
-      "const Selected: number = if (chooseDisabled) { Disabled.length } else { Hidden.length + 1 }",
-      'text VisibleLabel = label(text: "${Hidden.length}", anchor: (0, 10), size: 3)',
+      "const chooseDisabled: boolean = Hidden#length < 0",
+      "const Selected: number = if (chooseDisabled) { Disabled#length } else { Hidden#length + 1 }",
+      'text VisibleLabel = label(text: "${Hidden#length}", anchor: (0, 10), size: 3)',
       'text ConditionalLabel = label(text: "${Selected}", anchor: (0, 20), size: 3)',
-      'text BlockedLabel = label(text: "${Disabled.length}", anchor: (0, 30), size: 3)',
+      'text BlockedLabel = label(text: "${Disabled#length}", anchor: (0, 30), size: 3)',
       "line Disjoint = segment(start: (30, 0), end: (40, 0))",
       "line Broken = join(paths: [Hidden, Disjoint], closed: false)",
-      'text FailedLabel = label(text: "${Broken.length}", anchor: (0, 40), size: 3)'
-    ].join("\n"));
+      'text FailedLabel = label(text: "${Broken#length}", anchor: (0, 40), size: 3)'
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
@@ -725,7 +780,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "const First: number = 1",
       "line Edge = segment(start: (0, 0), end: (10, 0))",
       "for i in range(min: First, max: 2, step: 1) {",
-      '  text Probe = label(text: "${Edge.length + i}", anchor: (0, 10), size: 3)',
+      '  text Probe = label(text: "${Edge#length + i}", anchor: (0, 10), size: 3)',
       '  text Legacy = label(text: "${i + 100}", anchor: (0, 20), size: 3)',
       "}"
     ];
@@ -739,7 +794,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         ...body.map(line => "  " + line),
         "}"
       ] : body)
-    ].join("\n"));
+    ].join("\n"), true);
     const doc = fixture.compiled!.doc;
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -854,7 +909,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       'text T = label(text: "n=${' + hole + '}", anchor: none, size: 3)'
     ].join("\n");
     for (const [hole, suffix] of [
-      ["Base.x(step: 1)", "(step: 1)"],
+      ["Base#x(step: 1)", "(step: 1)"],
       ["(3)(step: 1)", "(step: 1)"],
       ["pi(step: 1)", "(step: 1)"],
       ["3(step: 1)(max: 8)", "(max: 8)"],
@@ -863,26 +918,26 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       ["3(step: 1)(step:)", "(step:)"],
       ["3(step: 1) 4", "(step: 1)"],
       ["3(step: 1)[0]", "(step: 1)"],
-      ["Base.x(typo: 1)", "typo"],
+      ["Base#x(typo: 1)", "typo"],
       ["N(step: 1)", "(step: 1)"],
-      ["Base.x + $ + 3(step: 1)()", "(step: 1)"],
-      ["Base.x + $ + 3()", "()"],
-      ["Base.x + $ + 3(step)", "step"],
-      ["Base.x + | + .3()", "()"],
-      ["Base.x + | + 3(1 + 2)", "1 + 2"],
-      ["Base.x + | + 3 (max)", "max"]
+      ["Base#x + $ + 3(step: 1)()", "(step: 1)"],
+      ["Base#x + $ + 3()", "()"],
+      ["Base#x + $ + 3(step)", "step"],
+      ["Base#x + | + .3()", "()"],
+      ["Base#x + | + 3(1 + 2)", "1 + 2"],
+      ["Base#x + | + 3 (max)", "max"]
     ]) {
       const authored = source(hole);
-      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), authored);
+      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), authored);
       const offset = authored.indexOf(suffix);
       expect(compiled.status, hole).toBe("fatal");
       expect(compiled.diagnostics.find(d => d.code === "invalid-number-literal-options")?.physicalSpan?.segments, hole)
         .toEqual([{ from: offset, to: offset + suffix.length }]);
       const opening = authored.indexOf('"');
       const end = authored.indexOf('"', opening + 1) + 1;
-      expect(analyzeTextTemplate(authored, { start: opening, end }, undefined, undefined, 3, undefined).template, hole).toBeNull();
+      expect(analyzeTextTemplate(authored, { start: opening, end }, undefined, undefined, 3, undefined, [], new Map(), undefined, { resolveReceiver: undefined }).template, hole).toBeNull();
     }
-    const control = fixtureFromSource(source("Base.x"));
+    const control = fixtureFromSource(source("Base#x"), true);
     const options = optionsFor(control);
     const label = control.elements.find(element => element.name === "T")!;
     expect(buildRustEvaluationInput(control.elements, options).textTemplates?.find(entry => entry.elementId === label.id)?.segments)
@@ -901,13 +956,27 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       expect(evaluated.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "n=9" });
     }
 
-    const edgeSource = source("distance(Edge:start, Edge:end)").replace(
+    const edgeSource = source("distance(Edge#start, Edge#end)").replace(
       "const N: number = 5", "line Edge = segment(start: (0, 0), end: (9, 0))"
     );
-    const edge = fixtureFromSource(edgeSource);
-    expect(buildRustEvaluationInput(edge.elements, optionsFor(edge)).textTemplates?.flatMap(entry => entry.segments))
-      .toEqual(expect.arrayContaining([expect.objectContaining({ kind: "hole", holeKind: "numeric" })]));
-    const named = fixtureFromSource(source("spreadAngle(length: 20, spread: 10(step: 1))"));
+    const edge = fixtureFromSource(edgeSource, true);
+    const edgeOptions = optionsFor(edge);
+    const edgeLabel = edge.elements.find(element => element.name === "T")!;
+    expect(buildRustEvaluationInput(edge.elements, edgeOptions).textTemplates?.find(entry => entry.elementId === edgeLabel.id)?.segments[1])
+      .toMatchObject({
+        kind: "hole", holeKind: "number", expression: {
+          kind: "call", name: "distance", args: [
+            { kind: "geometryReference", expectedGeometryType: "point", target: { pointKey: "start" } },
+            { kind: "geometryReference", expectedGeometryType: "point", target: { pointKey: "end" } }
+          ]
+        }
+      });
+    for (const payload of [evaluateElementsReferencePayload(edge.elements, edgeOptions), await rustStdio!.evaluate(edge.elements, edgeOptions)]) {
+      const evaluated = evaluationPayloadToResult(payload);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry.get(edgeLabel.id)).toMatchObject({ kind: "text", text: "n=9" });
+    }
+    const named = fixtureFromSource(source("spreadAngle(length: 20, spread: 10(step: 1))"), true);
     const namedOptions = optionsFor(named);
     const namedLabel = named.elements.find(element => element.name === "T")!;
     const namedWire = buildRustEvaluationInput(named.elements, namedOptions).textTemplates?.find(entry => entry.elementId === namedLabel.id);
@@ -942,12 +1011,39 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     }
   });
 
-  it("#1652 renders concatenated templates and string operands through both evaluators", async () => {
-    const source = readFileSync(join(repoRoot, "test/fixtures/issue-1652/label-concatenation.nui"), "utf8");
-    const fixture = fixtureFromSource(source);
+  it.each([false, true] as const)("#1652 renders concatenated templates and string operands through both evaluators (grouped: %s)", async (grouped) => {
+    const original = readFileSync(join(repoRoot, "test/fixtures/issue-1652/label-concatenation.nui"), "utf8");
+    const source = grouped
+      ? original.replace(/^instance P = [^\n]+/m, instance => `group Front {\n  ${instance}\n}`).replace("P.title", "Front::P.title")
+      : original;
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
+    const resultTemplateId = fixture.elements.find(element => element.name === "FromModule")!.id;
+    const bindings = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings;
+    const ids = ["P::title", "Q::title"].map(name => bindings.find(binding => binding.name === name)?.id);
+    expect(ids.every(Boolean)).toBe(true);
+    expect(new Set(ids).size).toBe(2);
+    const wire = buildRustEvaluationInput(fixture.elements, options).textTemplates?.find(entry => entry.elementId === resultTemplateId);
+    expect(wire?.segments.flatMap(segment => segment.kind === "hole" && segment.holeKind === "string" && segment.expression.kind === "reference"
+      ? [segment.expression.bindingId] : [])).toEqual(ids);
+    const editor = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    const titleRangeAt = (prefix: string) => {
+      const from = source.indexOf(prefix) + prefix.length;
+      return { from, to: from + "title".length };
+    };
+    const declarationRange = titleRangeAt("export const ");
+    const referenceRanges = [titleRangeAt("P."), titleRangeAt("Q.")];
+    for (const referenceRange of referenceRanges) {
+      expect(editor.definition(referenceRange.from + 1)).toEqual({ referenceRange, declarationRange });
+      expect(editor.references(referenceRange.from + 1)).toEqual({ declarationRange, referenceRanges });
+    }
+    for (const invalid of ["Q::title", "Q#title", "Q.missing"]) {
+      expect(compileCanonicalText(
+        regenerateCanonicalFromModel(emptyDocument(), 1, true), source.replace("Q.title", invalid)
+      ).status).toBe("fatal");
+    }
     const ts = evaluateElementsReferencePayload(fixture.elements, options);
     const rust = await rustStdio!.evaluate(fixture.elements, options);
     expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
@@ -1459,11 +1555,11 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  curve C = bezier(start: (i * 30, 0), end: (i * 30 + 20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
       "  reverse C ()",
       "}",
-      "const firstStart: number = lineAngle(C[0].start, Axis.start)",
-      "const secondStart: number = lineAngle(C[1].start, Axis.start)",
-      "const secondEnd: number = lineAngle(C[1].end, Axis.end)"
+      "const firstStart: number = lineAngle(C[0]#start, Axis#start)",
+      "const secondStart: number = lineAngle(C[1]#start, Axis#start)",
+      "const secondEnd: number = lineAngle(C[1]#end, Axis#end)"
     ].join("\n");
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     const options = optionsFor(fixture);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -2111,7 +2207,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
   it("keeps immutable geometry values on the canonical dependency execution timeline", async () => {
     const evaluatePureCoordinate = async (source: string, expectForwardSourcePosition: boolean) => {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       const options = optionsFor(fixture);
       const use = fixture.elements.find((element) => element.name === "Use");
       const selBinding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(
@@ -2195,7 +2291,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  }",
       "line Use = segment(start: Selected, end: (0, 0))"
     ].join("\n");
-    const selectedLazyValue = fixtureFromSource(selectedLazySource);
+    const selectedLazyValue = fixtureFromSource(selectedLazySource, true);
     const selectedLazyOptions = optionsFor(selectedLazyValue);
     const selectedLazyTsPayload = evaluateElementsReferencePayload(selectedLazyValue.elements, selectedLazyOptions);
     const selectedLazyRustPayload = await rustStdio!.evaluate(selectedLazyValue.elements, selectedLazyOptions);
@@ -2219,7 +2315,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "point Use = from(source: sel)",
       "const sel: point = Disabled",
       "point Disabled = coordinate(x: 3, y: 4, enabled: false)"
-    ].join("\n"));
+    ].join("\n"), true);
     const unavailableForwardOptions = optionsFor(unavailableForwardValue);
     const unavailableForwardTsPayload = evaluateElementsReferencePayload(unavailableForwardValue.elements, unavailableForwardOptions);
     const unavailableForwardRustPayload = await rustStdio!.evaluate(unavailableForwardValue.elements, unavailableForwardOptions);
@@ -2253,7 +2349,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "point Later = coordinate(x: 20, y: 0)"
     ].join("\n");
     const evaluate = async (source: string) => {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       const options = optionsFor(fixture);
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
       const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
@@ -2291,7 +2387,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "const b: point = a",
       "point Use = from(source: b)",
       "const a: point = coordinate(x: 2, y: 3)"
-    ].join("\n"));
+    ].join("\n"), true);
     const typedAliasOptions = optionsFor(typedAliasToLaterValue);
     const typedAliasValues = typedAliasToLaterValue.compiled?.doc.moduleSemanticAnalysis?.geometryValues ?? [];
     const typedAliasB = typedAliasValues.find((value) => value.name === "b");
@@ -2332,7 +2428,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  }",
       "line Use = segment(start: Selected, end: (0, 0))",
       "point Late = coordinate(x: 20, y: 0)"
-    ].join("\n"));
+    ].join("\n"), true);
     const inactiveLaterOptions = {
       ...optionsFor(inactiveLaterBranch),
       evaluationLimitIndex: inactiveLaterBranch.elements.findIndex((element) => element.name === "Late")
@@ -2362,7 +2458,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "line Use = segment(start: Later, end: (0, 0))",
       "point Later = coordinate(x: 20, y: 0)"
-    ].join("\n"));
+    ].join("\n"), true);
     const laterOptions = optionsFor(laterDeclaration);
     const laterTs = evaluateElementsReferencePayload(laterDeclaration.elements, laterOptions);
     const laterRust = await rustStdio!.evaluate(laterDeclaration.elements, laterOptions);
@@ -2379,12 +2475,12 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const moduleFixture = fixtureFromSource([
       "nui 1",
       "module M() {",
-      "  export const P: point = between(start: Target.start, end: Target.end, ratio: 0.5)",
+      "  export const P: point = between(start: Target#start, end: Target#end, ratio: 0.5)",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
       "}",
       "instance I = M()",
-      "line Use = segment(start: I::P, end: (0, 0))"
-    ].join("\n"));
+      "line Use = segment(start: I.P, end: (0, 0))"
+    ].join("\n"), true);
     const moduleOptions = optionsFor(moduleFixture);
     const moduleTs = evaluateElementsReferencePayload(moduleFixture.elements, moduleOptions);
     const moduleRust = await rustStdio!.evaluate(moduleFixture.elements, moduleOptions);
@@ -2401,10 +2497,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
     const cycleSource = [
       "nui 1",
-      "line A = segment(start: B.end, end: (10, 0))",
-      "line B = segment(start: A.end, end: (20, 0))"
+      "line A = segment(start: B#end, end: (10, 0))",
+      "line B = segment(start: A#end, end: (20, 0))"
     ].join("\n");
-    const cycleCompile = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), cycleSource);
+    const cycleCompile = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), cycleSource);
     expect(cycleCompile.diagnostics.map((diagnostic) => diagnostic.code)).toContain("dependency-cycle");
   }, 30000);
 
@@ -2733,8 +2829,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  export const output: number = n",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
-    ].join("\n"));
+      "const result: number = A.output"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const loop = fixture.elements.find((element) => element.type === "forGroup");
     if (!loop || loop.type !== "forGroup") throw new Error("missing carry-only Module forGroup");
@@ -2924,7 +3020,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
   it("executes the SAY-471 carry-only Module line reproducer through TypeScript and persistent Rust", async () => {
     const evaluateBoth = async (source: string) => {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -2940,10 +3036,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry last: line = Seed {",
       "    next last = Seed",
       "  }",
-      "  export const output: number = last.length",
+      "  export const output: number = last#length",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n");
     const decoratedSource = [
       "nui 1",
@@ -2957,10 +3053,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry last: line = Seed {",
       "    next last = Seed",
       "  }",
-      "  export const output: number = last.length",
+      "  export const output: number = last#length",
       "}",
       "instance Renamed = M()",
-      "const result: number = Renamed::output"
+      "const result: number = Renamed.output"
     ].join("\n");
     const assertOutputAndResult = (
       fixture: ReturnType<typeof fixtureFromSource>,
@@ -3030,7 +3126,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       bindingId: exactGeometryCarry.bindingId,
       nextSourceOrder: exactGeometryCarry.nextSourceOrder
     });
-    const repeatedCompile = fixtureFromSource(exactSource);
+    const repeatedCompile = fixtureFromSource(exactSource, true);
     const repeatedOptions = optionsFor(repeatedCompile);
     const repeatedOwnerOrder = buildRustEvaluationInput(repeatedCompile.elements, repeatedOptions)
       .bindingVersions?.forGroupOwners.filter((owner) => owner.moduleExecutionOwner)
@@ -3053,10 +3149,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "module M() {",
       "  line Seed = segment(start: (0, 0), end: (1, 0))",
-      "  export const output: number = Seed.length",
+      "  export const output: number = Seed#length",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     for (const payload of [moduleWithoutCarry.tsPayload, moduleWithoutCarry.rustPayload]) {
       assertOutputAndResult(moduleWithoutCarry.fixture, payload, "A");
@@ -3068,7 +3164,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "for i in range(min: 0, max: 0, step: 1) carry last: line = Seed {",
       "  next last = Seed",
       "}",
-      "const result: number = last.length"
+      "const result: number = last#length"
     ].join("\n"));
     for (const payload of [rootCarry.tsPayload, rootCarry.rustPayload]) {
       const resultBinding = rootCarry.fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(
@@ -3084,7 +3180,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
   it("schedules pure geometry argument seeds before Module carry initialization across TypeScript and Rust", async () => {
     const evaluateBoth = async (source: string) => {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -3116,10 +3212,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       `  for i in range(min: 0, max: 0, step: 1) carry p: ${type} = input {`,
       "    next p = p",
       "  }",
-      `  export const output: number = p.${property}`,
+      `  export const output: number = p#${property}`,
       "}",
       "instance A = M(input: seed)",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n");
 
     const lineSeed = await evaluateBoth(sourceForModuleCarry(
@@ -3153,10 +3249,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry p: line = input {",
       "    next p = p",
       "  }",
-      "  export const output: number = p.length",
+      "  export const output: number = p#length",
       "}",
       "instance A = M(input: seed)",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     expectNumbers(drawable, { result: 5 });
 
@@ -3166,14 +3262,14 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "for i in range(min: 0, max: 0, step: 1) carry p: line = seed {",
       "  next p = p",
       "}",
-      "const result: number = p.length"
+      "const result: number = p#length"
     ].join("\n"));
     expectNumbers(rootCarry, { result: 5 });
   }, 60000);
 
   it("preserves isolated asymmetric Module carry seeds and selected geometry stages", async () => {
     const evaluateBoth = async (source: string) => {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -3206,13 +3302,13 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry p: point = input {",
       "    next p = p",
       "  }",
-      "  export const output: number = p.x",
+      "  export const output: number = p#x",
       "}",
       ...(bFirst
         ? ["instance B = M(input: SeedB)", "instance A = M(input: SeedA)"]
         : ["instance A = M(input: SeedA)", "instance B = M(input: SeedB)"]),
-      "const resultA: number = A::output",
-      "const resultB: number = B::output"
+      "const resultA: number = A.output",
+      "const resultB: number = B.output"
     ].join("\n");
     for (const bFirst of [false, true]) {
       const isolated = await evaluateBoth(instancesFor(bFirst));
@@ -3269,10 +3365,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry p: line = input {",
       "    next p = p",
       "  }",
-      "  export const output: number = p.length",
+      "  export const output: number = p#length",
       "}",
       "instance Selected = M(input: A_stretched)",
-      "const result: number = Selected::output"
+      "const result: number = Selected.output"
     ].join("\n"));
     expectNumbers(selectedStage, { result: 20 });
   }, 60000);
@@ -3385,12 +3481,12 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "instance ExplicitNone = M(v: none)",
       "instance AliasPresent = M(v: callerPresent)",
       "instance AliasAbsent = M(v: callerAbsent)",
-      "const inlineResult: number = Inline::answer",
-      "const omittedResult: number = Omitted::answer",
-      "const noneResult: number = ExplicitNone::answer",
-      "const aliasPresentResult: number = AliasPresent::answer",
-      "const aliasAbsentResult: number = AliasAbsent::answer"
-    ].join("\n"));
+      "const inlineResult: number = Inline.answer",
+      "const omittedResult: number = Omitted.answer",
+      "const noneResult: number = ExplicitNone.answer",
+      "const aliasPresentResult: number = AliasPresent.answer",
+      "const aliasAbsentResult: number = AliasAbsent.answer"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -3422,16 +3518,16 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "module Parent(input: Bundle) {",
       "  const alias: Bundle = input",
       "  instance Child = Leaf(input: alias)",
-      "  export const childScalar: number = Child::childScalar",
-      "  export const childLength: number = Child::childLength",
+      "  export const childScalar: number = Child.childScalar",
+      "  export const childLength: number = Child.childLength",
       "}",
       "instance Small = Parent(input: Bundle(scalar: 101, xs: [5, 11]))",
       "instance Large = Parent(input: Bundle(scalar: 203, xs: [3, 7, 13, 19]))",
-      "const smallScalar: number = Small::childScalar",
-      "const smallLength: number = Small::childLength",
-      "const largeScalar: number = Large::childScalar",
-      "const largeLength: number = Large::childLength"
-    ].join("\n"));
+      "const smallScalar: number = Small.childScalar",
+      "const smallLength: number = Small.childLength",
+      "const largeScalar: number = Large.childScalar",
+      "const largeLength: number = Large.childLength"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -3467,36 +3563,36 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  const alias: Bundle = input",
       "  instance Direct = Grandchild(input: input)",
       "  instance FromAlias = Grandchild(input: alias)",
-      "  export const directScalar: number = Direct::scalar",
-      "  export const directLength: number = Direct::length",
-      "  export const directFirst: number = Direct::first",
-      "  export const directSecond: number = Direct::second",
-      "  export const aliasScalar: number = FromAlias::scalar",
-      "  export const aliasLength: number = FromAlias::length",
-      "  export const aliasFirst: number = FromAlias::first",
-      "  export const aliasSecond: number = FromAlias::second",
+      "  export const directScalar: number = Direct.scalar",
+      "  export const directLength: number = Direct.length",
+      "  export const directFirst: number = Direct.first",
+      "  export const directSecond: number = Direct.second",
+      "  export const aliasScalar: number = FromAlias.scalar",
+      "  export const aliasLength: number = FromAlias.length",
+      "  export const aliasFirst: number = FromAlias.first",
+      "  export const aliasSecond: number = FromAlias.second",
       "}",
       "module Parent(input: Bundle) {",
       "  instance ChildLevel = Child(input: input)",
-      "  export const directScalar: number = ChildLevel::directScalar",
-      "  export const directLength: number = ChildLevel::directLength",
-      "  export const directFirst: number = ChildLevel::directFirst",
-      "  export const directSecond: number = ChildLevel::directSecond",
-      "  export const aliasScalar: number = ChildLevel::aliasScalar",
-      "  export const aliasLength: number = ChildLevel::aliasLength",
-      "  export const aliasFirst: number = ChildLevel::aliasFirst",
-      "  export const aliasSecond: number = ChildLevel::aliasSecond",
+      "  export const directScalar: number = ChildLevel.directScalar",
+      "  export const directLength: number = ChildLevel.directLength",
+      "  export const directFirst: number = ChildLevel.directFirst",
+      "  export const directSecond: number = ChildLevel.directSecond",
+      "  export const aliasScalar: number = ChildLevel.aliasScalar",
+      "  export const aliasLength: number = ChildLevel.aliasLength",
+      "  export const aliasFirst: number = ChildLevel.aliasFirst",
+      "  export const aliasSecond: number = ChildLevel.aliasSecond",
       "}",
       "instance Small = Parent(input: Bundle(scalar: 101, xs: [5, 11]))",
-      "const smallDirectScalar: number = Small::directScalar",
-      "const smallDirectLength: number = Small::directLength",
-      "const smallDirectFirst: number = Small::directFirst",
-      "const smallDirectSecond: number = Small::directSecond",
-      "const smallAliasScalar: number = Small::aliasScalar",
-      "const smallAliasLength: number = Small::aliasLength",
-      "const smallAliasFirst: number = Small::aliasFirst",
-      "const smallAliasSecond: number = Small::aliasSecond"
-    ].join("\n"));
+      "const smallDirectScalar: number = Small.directScalar",
+      "const smallDirectLength: number = Small.directLength",
+      "const smallDirectFirst: number = Small.directFirst",
+      "const smallDirectSecond: number = Small.directSecond",
+      "const smallAliasScalar: number = Small.aliasScalar",
+      "const smallAliasLength: number = Small.aliasLength",
+      "const smallAliasFirst: number = Small.aliasFirst",
+      "const smallAliasSecond: number = Small.aliasSecond"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(fixture.compiled?.bindingIssueDiagnostics?.filter((diagnostic) => diagnostic.severity === "error") ?? []).toEqual([]);
     const options = optionsFor(fixture);
@@ -3577,28 +3673,28 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  const alias: Bundle = input",
       "  instance Direct = Grandchild(input: input)",
       "  instance FromAlias = Grandchild(input: alias)",
-      "  export const directScalar: number = Direct::scalar",
-      "  export const directLength: number = Direct::length",
-      "  export const directFirst: number = Direct::first",
-      "  export const directSecond: number = Direct::second",
-      "  export const aliasScalar: number = FromAlias::scalar",
-      "  export const aliasLength: number = FromAlias::length",
-      "  export const aliasFirst: number = FromAlias::first",
-      "  export const aliasSecond: number = FromAlias::second",
+      "  export const directScalar: number = Direct.scalar",
+      "  export const directLength: number = Direct.length",
+      "  export const directFirst: number = Direct.first",
+      "  export const directSecond: number = Direct.second",
+      "  export const aliasScalar: number = FromAlias.scalar",
+      "  export const aliasLength: number = FromAlias.length",
+      "  export const aliasFirst: number = FromAlias.first",
+      "  export const aliasSecond: number = FromAlias.second",
       "}",
       "module Parent(input: Bundle) {",
       "  const alias: Bundle = input",
       "  instance Direct = Child(input: input)",
       "  instance FromAlias = Child(input: alias)",
       ...routes.flatMap((route) => fields.map((field) =>
-        `  export const ${route.name}${field}: number = ${route.childInstance}::${route.childRoute}${field}`
+        `  export const ${route.name}${field}: number = ${route.childInstance}.${route.childRoute}${field}`
       )),
       "}",
       ...topLevels.map((instance) => `instance ${instance.name} = Parent(input: ${instance.input})`),
       ...topLevels.flatMap((instance) => routes.flatMap((route) => fields.map((field) =>
-        `const ${instance.prefix}${titleCase(route.name)}${field}: number = ${instance.name}::${route.name}${field}`
+        `const ${instance.prefix}${titleCase(route.name)}${field}: number = ${instance.name}.${route.name}${field}`
       )))
-    ].join("\n"));
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(fixture.compiled?.bindingIssueDiagnostics?.filter((diagnostic) => diagnostic.severity === "error") ?? []).toEqual([]);
     const options = optionsFor(fixture);
@@ -3636,17 +3732,17 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "}",
       "instance Short = Read(input: Bundle(xs: [5, 11]))",
       "instance Long = Read(input: Bundle(xs: [2, 17, 31]))",
-      "const shortFirst: number = Short::first",
-      "const shortSecond: number = Short::second",
-      "const shortAliasFirst: number = Short::aliasFirst",
-      "const shortAliasSecond: number = Short::aliasSecond",
-      "const shortLength: number = Short::inputLength",
-      "const longFirst: number = Long::first",
-      "const longSecond: number = Long::second",
-      "const longAliasFirst: number = Long::aliasFirst",
-      "const longAliasSecond: number = Long::aliasSecond",
-      "const longLength: number = Long::inputLength"
-    ].join("\n"));
+      "const shortFirst: number = Short.first",
+      "const shortSecond: number = Short.second",
+      "const shortAliasFirst: number = Short.aliasFirst",
+      "const shortAliasSecond: number = Short.aliasSecond",
+      "const shortLength: number = Short.inputLength",
+      "const longFirst: number = Long.first",
+      "const longSecond: number = Long.second",
+      "const longAliasFirst: number = Long.aliasFirst",
+      "const longAliasSecond: number = Long.aliasSecond",
+      "const longLength: number = Long.inputLength"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -3730,8 +3826,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  export const output: number = (state ?? -1) + (alias ?? 0) + observed",
       "}",
       "instance A = M(seed: 8)",
-      "const result: number = A::output"
-    ].join("\n"));
+      "const result: number = A.output"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -3757,19 +3853,19 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "}",
       "instance Present = OptionalAlias(v: 7)",
       "instance Absent = OptionalAlias(v: none)",
-      "const presentResult: number = Present::directOutput",
-      "const absentResult: number = Absent::directOutput",
-      "const presentAliasResult: number = Present::aliasOutput",
-      "const absentAliasResult: number = Absent::aliasOutput",
+      "const presentResult: number = Present.directOutput",
+      "const absentResult: number = Absent.directOutput",
+      "const presentAliasResult: number = Present.aliasOutput",
+      "const absentAliasResult: number = Absent.aliasOutput",
       "module RequiredScalar(v: number) {",
       "  const echoed: number = v",
       "  export const output: number = echoed + 1",
       "}",
       "instance Required = RequiredScalar(v: 4)",
-      "const requiredResult: number = Required::output",
+      "const requiredResult: number = Required.output",
       "const rootOptional: number? = 7",
       "const rootResult: number = rootOptional ?? 11"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const options = optionsFor(fixture);
@@ -3864,9 +3960,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "}",
       "instance ModulePresent = M(value: 13)",
       "instance ModuleAbsent = M(value: none)",
-      "const modulePresent: number = ModulePresent::output",
-      "const moduleAbsent: number = ModuleAbsent::output"
-    ].join("\n"));
+      "const modulePresent: number = ModulePresent.output",
+      "const moduleAbsent: number = ModuleAbsent.output"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -3897,13 +3993,13 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "point SourceB = coordinate(x: 20, y: 5)",
       "instance A = AliasProvider(input: SourceA)",
       "instance B = AliasProvider(input: SourceB)",
-      "const RootA: point = A::Output",
+      "const RootA: point = A.Output",
       "const ChainA: point = RootA",
-      "const RootB: point = B::Output",
+      "const RootB: point = B.Output",
       "const ChainB: point = RootB",
       "line UseA = segment(start: ChainA, end: (0, 0))",
       "line UseB = segment(start: ChainB, end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const compiled = fixture.compiled!.doc;
     const program = options.geometryValueProgram ?? [];
@@ -3992,20 +4088,20 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       ...(padded ? ["const PaddingBefore: number = 3"] : []),
       "line AB = segment(start: (0, 0), end: (10, 0))",
-      "const BaseStart: point = AB.start",
+      "const BaseStart: point = AB#start",
       "move AB (from: (0, 0), to: (10, 0))",
-      "const P: point = AB.start",
+      "const P: point = AB#start",
       ...(padded ? ["const PaddingBetweenAliases: number = 9"] : []),
       "const P2: point = P",
-      "const P2X: number = P2.x",
+      "const P2X: number = P2#x",
       "line Use = segment(start: P2, end: (0, 0))",
-      "const NamedStageStart: point = AB.start",
-      "const FinalStart: point = AB.start",
+      "const NamedStageStart: point = AB#start",
+      "const FinalStart: point = AB#start",
       ...(padded ? ["const PaddingAfterAliases: number = 15"] : [])
     ].join("\n");
 
     for (const padded of [false, true]) {
-      const fixture = fixtureFromSource(sourceFor(padded));
+      const fixture = fixtureFromSource(sourceFor(padded), true);
       const options = optionsFor(fixture);
       const program = fixture.compiled?.doc.geometryValueProgram ?? [];
       expect(program).toHaveLength(5);
@@ -4124,15 +4220,15 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "const BasePathChain: path = BasePathAlias",
       "const ExplicitFinalPath: path = C",
       "const ImplicitFinalPath: path = C",
-      "const ModuleLine: line = Stage::Output",
+      "const ModuleLine: line = Stage.Output",
       "const ModuleLineAlias: line = ModuleLine",
-      "const ModulePath: path = Stage::OutputPath",
+      "const ModulePath: path = Stage.OutputPath",
       ...(padded ? ["", "const PaddingAfterAliases: number = 31"] : [])
     ].join("\n");
 
     const observedAcrossPadding: Record<string, unknown>[] = [];
     for (const padded of [false, true]) {
-      const fixture = fixtureFromSource(sourceFor(padded));
+      const fixture = fixtureFromSource(sourceFor(padded), true);
       const options = optionsFor(fixture);
       const program = options.geometryValueProgram ?? [];
       const analysis = fixture.compiled?.doc.moduleSemanticAnalysis;
@@ -4249,7 +4345,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
   it("preserves optional-member availability through the persistent Rust stdio boundary", async () => {
     const evaluateSource = async (lines: string[]) => {
-      const fixture = fixtureFromSource(lines.join("\n"));
+      const fixture = fixtureFromSource(lines.join("\n"), true);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -4322,7 +4418,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "record Metadata(label: string)",
       "record Piece(metadata: Metadata)",
       'const input: Piece? = Piece(metadata: Metadata(label: "nested"))',
-      "const readLabel: string? = input?.metadata.label"
+      "const readLabel: string? = input?.metadata?.label"
     ]);
     const nestedBinding = nestedRecord.fixture.compiled?.doc.bindingAnalysis.catalog.bindings.find(
       (binding) => binding.kind === "typed" && binding.name === "readLabel"
@@ -4339,6 +4435,28 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         status: "ok",
         value: { kind: "string", value: "nested" }
       });
+    }
+
+    const guardedNestedRecord = (value: string, read: string) => [
+      "nui 1", "record Metadata(label: string)", "record Piece(metadata: Metadata?)",
+      `const input: Piece? = ${value}`, `const readLabel: string? = ${read}`
+    ];
+    for (const [value, expected] of [
+      ['Piece(metadata: Metadata(label: "present"))', { kind: "string", value: "present" }],
+      ["Piece(metadata: none)", { kind: "none" }],
+      ["none", { kind: "none" }]
+    ] as const) {
+      const guarded = await evaluateSource(guardedNestedRecord(value, "input?.metadata?.label"));
+      for (const payload of [guarded.tsPayload, guarded.rustPayload]) {
+        expect(evaluationPayloadToResult(payload).errors).toEqual([]);
+        expect(scalarBindingFor(guarded.fixture, payload, "readLabel")).toMatchObject({ status: "ok", value: expected });
+      }
+    }
+    for (const wrong of ["input?.metadata.label", "input?.metadata?#label", "input?.metadata?.missing"]) {
+      const source = guardedNestedRecord("none", wrong).join("\n");
+      const invalid = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
+      expect(invalid.status, wrong).toBe("fatal");
+      expect(invalid.diagnostics, wrong).toContainEqual(expect.objectContaining({ severity: "error", line: 5 }));
     }
 
     const presentCollection = await evaluateSource([
@@ -4368,7 +4486,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
   it("evaluates source-position scalar geometry properties through persistent Rust stdio", async () => {
     for (const early of [false, true]) for (const padded of [false, true]) {
-      const read = "const observed: number = A.length";
+      const read = "const observed: number = A#length";
       const source = ["nui 1", ...(padded ? ["// source padding", "", "const unrelated: number = 17"] : []),
         ...(early ? [read] : []),
         "line A = segment(start: (0, 0), end: (10, 0))",
@@ -4377,14 +4495,14 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         "const shifted: line = A",
         "move A(from: (10, 0), to: (20, 0), scale: 2)",
         ...(!early ? [read] : []),
-        "const originalLength: number = original.length",
-        "const shiftedLength: number = shifted.length",
-        "const finalLength: number = A.length",
-        "const originalEnd: number = original.endPoint.x",
-        "const shiftedEnd: number = shifted.endPoint.x",
-        "const finalEnd: number = A.endPoint.x"
+        "const originalLength: number = original#length",
+        "const shiftedLength: number = shifted#length",
+        "const finalLength: number = A#length",
+        "const originalEnd: number = original#end#x",
+        "const shiftedEnd: number = shifted#end#x",
+        "const finalEnd: number = A#end#x"
       ].join("\n");
-      const fixture = fixtureFromSource(source), options = optionsFor(fixture);
+      const fixture = fixtureFromSource(source, true), options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
       const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
@@ -4411,9 +4529,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
   it("evaluates direct immutable point properties through typed numeric bindings and persistent Rust stdio", async () => {
     const rootSource = (producerFirst: boolean, padded: boolean) => {
       const consumer = [
-        "point Probe = coordinate(x: P.x, y: P.y)",
-        "const X: number = P.x",
-        "const Y: number = P.y",
+        "point Probe = coordinate(x: P#x, y: P#y)",
+        "const X: number = P#x",
+        "const Y: number = P#y",
         "point Lifted = coordinate(x: X, y: Y)"
       ];
       const producer = "const P: point = coordinate(x: 11, y: 23)";
@@ -4433,14 +4551,14 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       `instance ${instanceName} = ${moduleName}()`,
       ...(aliasFirst
         ? [
-            `const Alias: point = ${instanceName}::Published`,
-            `point Qualified = coordinate(x: ${instanceName}::Published.x, y: ${instanceName}::Published.y)`,
-            "point Aliased = coordinate(x: Alias.x, y: Alias.y)"
+            `const Alias: point = ${instanceName}.Published`,
+            `point Qualified = coordinate(x: ${instanceName}.Published#x, y: ${instanceName}.Published#y)`,
+            "point Aliased = coordinate(x: Alias#x, y: Alias#y)"
           ]
         : [
-            `point Qualified = coordinate(x: ${instanceName}::Published.x, y: ${instanceName}::Published.y)`,
-            `const Alias: point = ${instanceName}::Published`,
-            "point Aliased = coordinate(x: Alias.x, y: Alias.y)"
+            `point Qualified = coordinate(x: ${instanceName}.Published#x, y: ${instanceName}.Published#y)`,
+            `const Alias: point = ${instanceName}.Published`,
+            "point Aliased = coordinate(x: Alias#x, y: Alias#y)"
           ])
     ].join("\n");
     const cases = [
@@ -4482,7 +4600,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         .find(([, elementId]) => elementId === element.id)?.[0];
       if (statementIndex === undefined) throw new Error(`missing source statement for ${elementName}`);
       for (const property of ["x", "y"] as const) {
-        const compiledBinding = doc.numericBindings?.get(propertyBindingOccurrenceKey(statementIndex, property));
+        const compiledBinding = doc.materializedNumericBindings?.find(entry =>
+          entry.elementId === element.id && entry.binding.parameterKey === property
+        )?.binding ?? doc.numericBindings?.get(propertyBindingOccurrenceKey(statementIndex, property));
         const payloadBinding = rustInput.scalarExpressionPayload?.numericBindings.find((candidate) =>
           candidate.elementId === element.id && candidate.parameterKey === property
         );
@@ -4519,7 +4639,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     };
 
     for (const testCase of cases) {
-      const fixture = fixtureFromSource(testCase.source);
+      const fixture = fixtureFromSource(testCase.source, true);
       const options = optionsFor(fixture);
       expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), testCase.name).toEqual([]);
       expect(isRustEligibleFixture(fixture), testCase.name).toBe(true);
@@ -4545,7 +4665,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
   it("schedules forward geometry-alias property reads by canonical dependency order", async () => {
     const forward = [
       "nui 1",
-      "const result: number = v.length",
+      "const result: number = v#length",
       "const v: line = A",
       "line A = segment(start: (0, 0), end: (10, 0))"
     ].join("\n");
@@ -4553,16 +4673,16 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "const v: line = A",
-      "const result: number = v.length"
+      "const result: number = v#length"
     ].join("\n");
     const directForward = [
       "nui 1",
-      "const result: number = A.length",
+      "const result: number = A#length",
       "line A = segment(start: (0, 0), end: (10, 0))"
     ].join("\n");
     const multiLevel = [
       "nui 1",
-      "const result: number = v.length",
+      "const result: number = v#length",
       "const v: line = w",
       "const w: line = A",
       "line A = segment(start: (0, 0), end: (10, 0))"
@@ -4573,13 +4693,13 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "",
       "const unrelated: number = 23",
       "",
-      "const result: number = v.length",
+      "const result: number = v#length",
       "",
       "const v: line = A",
       "",
       "line A = segment(start: (0, 0), end: (10, 0))"
     ].join("\n");
-    const scheduled = fixtureFromSource(forward);
+    const scheduled = fixtureFromSource(forward, true);
     const scheduledOptions = optionsFor(scheduled);
     const resultBinding = scheduled.compiled?.doc.bindingAnalysis?.catalog.bindings.find(
       (binding) => binding.kind === "typed" && binding.name === "result"
@@ -4607,7 +4727,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     expect(scheduledResultPayload).toMatchObject({ sourceOrder: resultVersion.sourceOrder });
     expect(scheduledResultPayload).not.toHaveProperty("dependencyExecutionPosition");
 
-    const multiFixture = fixtureFromSource(multiLevel);
+    const multiFixture = fixtureFromSource(multiLevel, true);
     const multiOptions = optionsFor(multiFixture);
     const multiResultBinding = multiFixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(
       (binding) => binding.kind === "typed" && binding.name === "result"
@@ -4642,8 +4762,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  export const output: number = local",
       "}",
       "instance One = M(input: 10)",
-      "const result: number = One::output"
-    ].join("\n"));
+      "const result: number = One.output"
+    ].join("\n"), true);
     const moduleOptions = optionsFor(moduleFixture);
     const moduleCatalog = moduleFixture.compiled?.doc.bindingAnalysis?.catalog;
     const appendBindingIds = new Set(moduleCatalog?.bindings
@@ -4661,7 +4781,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
     const cases = [forward, producerFirst, directForward, multiLevel, paddedWithUnrelated];
     for (const source of cases) {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       const options = optionsFor(fixture);
       expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
       expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -4676,10 +4796,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
     const disabled = fixtureFromSource([
       "nui 1",
-      "const result: number = v.length",
+      "const result: number = v#length",
       "const v: line = A",
       "line A = segment(start: (0, 0), end: (10, 0), enabled: false)"
-    ].join("\n"));
+    ].join("\n"), true);
     const disabledOptions = optionsFor(disabled);
     expect(disabled.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(disabled)).toBe(true);
@@ -4695,11 +4815,11 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
     const cycleSource = [
       "nui 1",
-      "const result: number = v.x",
+      "const result: number = v#x",
       "const v: point = A",
       "point A = coordinate(x: result, y: 0)"
     ].join("\n");
-    const cycleCompile = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), cycleSource);
+    const cycleCompile = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), cycleSource);
     expect(cycleCompile.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "dependency-cycle", severity: "error" })
     ]));
@@ -4708,19 +4828,19 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
   it("schedules forward Module geometry-property reads without changing append ownership", async () => {
     const forwardModule = [
       "module M() {",
-      "  export const value: number = Target.length",
+      "  export const value: number = Target#length",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
       "}"
     ];
     const producerFirstModule = [
       "module M() {",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
-      "  export const value: number = Target.length",
+      "  export const value: number = Target#length",
       "}"
     ];
     const ordinaryTail = [
       "instance I = M()",
-      "const exported: number = I::value",
+      "const exported: number = I.value",
       "point Use = coordinate(x: exported, y: 0)"
     ];
     const source = (...lines: readonly string[]) => ["nui 1", ...lines].join("\n");
@@ -4766,7 +4886,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
           "",
           "module M() {",
           "  const unrelatedLocal: number = 505",
-          "  export const value: number = Target.length",
+          "  export const value: number = Target#length",
           "  line Target = segment(start: (20, 0), end: (40, 0))",
           "  const unrelatedAfter: number = 606",
           "}",
@@ -4777,7 +4897,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     ];
 
     for (const variant of successCases) {
-      const fixture = fixtureFromSource(variant.source);
+      const fixture = fixtureFromSource(variant.source, true);
       const options = optionsFor(fixture);
       expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error"), variant.name).toEqual([]);
       expect(isRustEligibleFixture(fixture), variant.name).toBe(true);
@@ -4801,17 +4921,17 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const twoInstances = fixtureFromSource([
       "nui 1",
       "module M(distance: number) {",
-      "  export const value: number = Target.length",
+      "  export const value: number = Target#length",
       "  line Target = segment(start: (0, 0), end: (distance, 0))",
       "  point Use = coordinate(x: value, y: 0)",
       "}",
       "instance First = M(distance: 20)",
       "instance Second = M(distance: 35)",
-      "const first: number = First::value",
-      "const second: number = Second::value",
+      "const first: number = First.value",
+      "const second: number = Second.value",
       "point UseFirst = coordinate(x: first, y: 0)",
       "point UseSecond = coordinate(x: second, y: 0)"
-    ].join("\n"));
+    ].join("\n"), true);
     const twoInstanceOptions = optionsFor(twoInstances);
     expect(isRustEligibleFixture(twoInstances)).toBe(true);
     const twoInstanceTs = evaluateElementsReferencePayload(twoInstances.elements, twoInstanceOptions);
@@ -4836,14 +4956,14 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const localAndExported = fixtureFromSource([
       "nui 1",
       "module M() {",
-      "  const localValue: number = Target.length",
+      "  const localValue: number = Target#length",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
-      "  export const value: number = Target.length",
+      "  export const value: number = Target#length",
       "}",
       "instance I = M()",
-      "const exported: number = I::value",
+      "const exported: number = I.value",
       "point ExportUse = coordinate(x: exported, y: 0)"
-    ].join("\n"));
+    ].join("\n"), true);
     const localAndExportedOptions = optionsFor(localAndExported);
     const localAndExportedGeometryVersions = localAndExportedOptions.bindingVersions?.versions.filter((version) =>
       version.catalogOrder === "append" && version.initializer?.kind === "geometryProperty"
@@ -4875,8 +4995,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  point Use = coordinate(x: value, y: 0)",
       "}",
       "instance I = Plain()",
-      "const exported: number = I::value"
-    ].join("\n"));
+      "const exported: number = I.value"
+    ].join("\n"), true);
     const appendOnlyOptions = optionsFor(appendOnly);
     const appendOnlyGraph = appendOnlyOptions.typedDependencyGraph;
     const appendCatalogIds = new Set(appendOnly.compiled?.doc.bindingAnalysis?.catalog.bindings
@@ -4904,7 +5024,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         source: [
           "nui 1",
           "module M() {",
-          "  export const value: number = Target.length",
+          "  export const value: number = Target#length",
           "  line Target = segment(start: (20, 0), end: (40, 0), enabled: false)",
           "}",
           "instance I = M()"
@@ -4916,7 +5036,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
           "nui 1",
           "module M() {",
           "  const invalid: number = sqrt(-1)",
-          "  export const value: number = Target.length",
+          "  export const value: number = Target#length",
           "  line Target = segment(start: (20, 0), end: (invalid, 0))",
           "}",
           "instance I = M()"
@@ -4925,7 +5045,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       }
     ];
     for (const unavailable of unavailableCases) {
-      const fixture = fixtureFromSource(unavailable.source);
+      const fixture = fixtureFromSource(unavailable.source, true);
       const options = optionsFor(fixture);
       const geometryPropertyVersions = options.bindingVersions?.versions.filter((version) =>
         version.catalogOrder === "append" && version.initializer?.kind === "geometryProperty"
@@ -4953,10 +5073,10 @@ move A(from: (0, 0), to: (10, 0))
 const moved: line = A
 reverse A()
 line Branch = from(source: moved)
-extend Branch.end(to: (30, 0))
+extend Branch#end(to: (30, 0))
 line Preview = from(source: moved)
 const extended: line = Branch
-line Extended = from(source: extended)`);
+line Extended = from(source: extended)`, true);
     const options = optionsFor(fixture);
     expect(options.transformationRecipes).toHaveLength(3);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -5062,7 +5182,7 @@ line Extended = from(source: extended)`);
           "module M() {",
           "  line L = segment(start: (11, 23), end: (20, 35))",
           "  line P = segment(start: (-31, 47), end: (-26, 59))",
-          "  move L (from: P.start, to: P.end)",
+          "  move L (from: P#start, to: P#end)",
           "}",
           "instance I = M()"
         ].join("\n"),
@@ -5080,7 +5200,7 @@ line Extended = from(source: extended)`);
           "module M() {",
           "  line Target = segment(start: (11, 23), end: (20, 35))",
           "  // Local names and source positions do not define runtime identity.",
-          "  move Target (from: Anchor.start, to: Anchor.end)",
+          "  move Target (from: Anchor#start, to: Anchor#end)",
           "  line Anchor = segment(start: (-31, 47), end: (-26, 59))",
           "}",
           "instance I = M()"
@@ -5100,7 +5220,7 @@ line Extended = from(source: extended)`);
       "  line L = segment(start: (11, 23), end: (20, 35))",
       "  move P(from: (0, 0), to: (3, 4))",
       "const P_shifted: line = P",
-      "  move L (from: P_base.start, to: P_shifted.start)",
+      "  move L (from: P_base#start, to: P_shifted#start)",
       "}",
       "instance I = M()"
     ].join("\n"),
@@ -5113,7 +5233,7 @@ line Extended = from(source: extended)`);
     ];
 
     for (const testCase of cases) {
-      const fixture = fixtureFromSource(testCase.source);
+      const fixture = fixtureFromSource(testCase.source, true);
       const options = optionsFor(fixture);
       const target = fixture.elements.find((element) => element.name === testCase.targetName);
       const anchor = fixture.elements.find((element) => element.name === testCase.anchorName);
@@ -5177,12 +5297,12 @@ line Extended = from(source: extended)`);
       "const A_base: line = A",
       "move A(from: (0, 0), to: (10, 0))",
       "const A_moved: line = A",
-      "line StageStart = segment(start: A_moved.start, end: (20, 0))",
-      "const finalLength: number = A.length",
-      "const explicitFinalLength: number = A.length",
-      "const baseLength: number = A_base.length",
-      "const movedLength: number = A_moved.length"
-    ].join("\n"));
+      "line StageStart = segment(start: A_moved#start, end: (20, 0))",
+      "const finalLength: number = A#length",
+      "const explicitFinalLength: number = A#length",
+      "const baseLength: number = A_base#length",
+      "const movedLength: number = A_moved#length"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -5237,9 +5357,9 @@ line Extended = from(source: extended)`);
       const fixture = fixtureFromSource([
         "nui 1",
         `const controller: boolean = ${controller}`,
-        "const gate: boolean = if (controller) { A.length > 0 } else { true }",
+        "const gate: boolean = if (controller) { A#length > 0 } else { true }",
         "line A = segment(start: (0, 0), end: (10, 0), enabled: gate)"
-      ].join("\n"));
+      ].join("\n"), true);
       const options = optionsFor(fixture);
       const graph = fixture.compiled?.doc.typedDependencyGraph;
       expect(graph?.edges.some((edge) => edge.activation?.guards.some((guard) => guard.controllerId))).toBe(true);
@@ -5275,8 +5395,8 @@ line Extended = from(source: extended)`);
         "nui 1",
         `const flag: boolean = ${flag}`,
         "point P = coordinate(x: if (flag) { later } else { 0 }, y: 0)",
-        "const later: number = P.x"
-      ].join("\n"));
+        "const later: number = P#x"
+      ].join("\n"), true);
       const options = optionsFor(fixture);
       const point = fixture.elements.find((element) => element.name === "P")!;
       const later = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find((binding) => binding.name === "later");
@@ -5316,10 +5436,10 @@ line Extended = from(source: extended)`);
     const fixture = fixtureFromSource([
       "nui 1",
       "const chooseLater: boolean = true",
-      "const selectedLength: number = if (chooseLater) { Later.length } else { 0 }",
+      "const selectedLength: number = if (chooseLater) { Later#length } else { 0 }",
       "line Consumer = segment(start: (0, 0), end: (selectedLength, 1))",
       "line Later = segment(start: (0, 0), end: (10, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const dependencyGraph = fixture.compiled?.doc.typedDependencyGraph;
     const selectedLengthBinding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find(
@@ -5359,7 +5479,7 @@ line Extended = from(source: extended)`);
     const sourceFor = (chooseLater: boolean) => [
       "nui 1",
       `const chooseLater: boolean = ${chooseLater}`,
-      "if (if (chooseLater) { Later.length > 0 } else { false }) {",
+      "if (if (chooseLater) { Later#length > 0 } else { false }) {",
       "  point Inside = coordinate(x: 1, y: 1)",
       "}",
       "line Later = segment(start: (0, 0), end: (10, 0))"
@@ -5414,9 +5534,9 @@ line Extended = from(source: extended)`);
       const fixture = fixtureFromSource([
         "nui 1",
         `const maybe: number? = ${maybeValue}`,
-        "point P = coordinate(x: maybe ?? Later.length, y: 0)",
+        "point P = coordinate(x: maybe ?? Later#length, y: 0)",
         "line Later = segment(start: (0, 0), end: (10, 0))"
-      ].join("\n"));
+      ].join("\n"), true);
       const options = optionsFor(fixture);
       const point = fixture.elements.find((element) => element.name === "P")!;
       const later = fixture.elements.find((element) => element.name === "Later")!;
@@ -5449,15 +5569,15 @@ line Extended = from(source: extended)`);
   it("retries a geometry-dependent dynamic controller after its predecessor is ready", () => {
     const sourceFor = (condition: string) => [
       "nui 1",
-      "const gateFromGeometry: boolean = GateGeometry.length " + condition + " 0",
-      "const selectedLength: number = if (gateFromGeometry) { Later.length } else { 0 }",
+      "const gateFromGeometry: boolean = GateGeometry#length " + condition + " 0",
+      "const selectedLength: number = if (gateFromGeometry) { Later#length } else { 0 }",
       "line Consumer = segment(start: (0, 0), end: (selectedLength, 1))",
       "line Later = segment(start: (0, 0), end: (10, 0))",
       "line GateGeometry = segment(start: (0, 0), end: (5, 0))"
     ].join("\n");
 
     for (const [condition, expectedLength, branchIsSelected] of [[">", 10, true], ["<", 0, false]] as const) {
-      const fixture = fixtureFromSource(sourceFor(condition));
+      const fixture = fixtureFromSource(sourceFor(condition), true);
       const options = optionsFor(fixture);
       const graph = fixture.compiled?.doc.typedDependencyGraph;
       expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -5494,13 +5614,13 @@ line Extended = from(source: extended)`);
       "nui 1",
       "const flagA: boolean = false",
       "const flagB: boolean = true",
-      "const valueA: number = if (flagA) { LaterA.length } else { 0 }",
-      "const valueB: number = if (flagB) { LaterB.length } else { 0 }",
+      "const valueA: number = if (flagA) { LaterA#length } else { 0 }",
+      "const valueB: number = if (flagB) { LaterB#length } else { 0 }",
       "line ConsumerA = segment(start: (0, 0), end: (valueA, 1))",
       "line ConsumerB = segment(start: (0, 0), end: (valueB, 1))",
       "line LaterA = segment(start: (0, 0), end: (20, 0))",
       "line LaterB = segment(start: (0, 0), end: (10, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const graph = fixture.compiled?.doc.typedDependencyGraph;
     const guardedEdges = graph?.edges.filter((edge) =>
@@ -5540,10 +5660,10 @@ line Extended = from(source: extended)`);
       "nui 1",
       "const flagX: boolean = false",
       "const flagY: boolean = true",
-      "point P = coordinate(x: if (flagX) { LaterX.length } else { 0 }, y: if (flagY) { LaterY.length } else { 0 })",
+      "point P = coordinate(x: if (flagX) { LaterX#length } else { 0 }, y: if (flagY) { LaterY#length } else { 0 })",
       "line LaterX = segment(start: (0, 0), end: (20, 0))",
       "line LaterY = segment(start: (0, 0), end: (10, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const point = fixture.elements.find((element) => element.name === "P")!;
     const numericKeys = [...(fixture.compiled?.doc.numericBindings ?? [])]
@@ -5594,12 +5714,12 @@ line Extended = from(source: extended)`);
       "nui 1",
       `const outer: boolean = ${outer}`,
       "const inner: boolean = true",
-      "const gate: boolean = if (outer) { if (inner) { A.length > 0 } else { true } } else { true }",
+      "const gate: boolean = if (outer) { if (inner) { A#length > 0 } else { true } } else { true }",
       "line A = segment(start: (0, 0), end: (10, 0), enabled: gate)"
     ].join("\n");
 
     for (const outer of [false, true]) {
-      const fixture = fixtureFromSource(sourceFor(outer));
+      const fixture = fixtureFromSource(sourceFor(outer), true);
       const options = optionsFor(fixture);
       const graph = fixture.compiled?.doc.typedDependencyGraph;
       const guardedEdge = graph?.edges.find((edge) =>
@@ -5633,9 +5753,9 @@ line Extended = from(source: extended)`);
     const fixture = fixtureFromSource([
       "nui 1",
       "line A = segment(start: (0, 0), end: (1, 0))",
-      "move A (from: B.start, to: (10, 0))",
+      "move A (from: B#start, to: (10, 0))",
       "line B = segment(start: (5, 0), end: (6, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
     const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
@@ -5975,9 +6095,9 @@ line Extended = from(source: extended)`);
       "const L: line = polar(start: P, angle: 30, length: 100)",
       "const DefaultL: line = polar(start: P)",
       "const Path: path = L",
-      "const Px: number = P.x",
-      "const Ly: number = L.end.y"
-    ].join("\n"));
+      "const Px: number = P#x",
+      "const Ly: number = L#end#y"
+    ].join("\n"), true);
     const program = fixture.compiled?.doc.geometryValueProgram;
     if (!program || program.length !== 5) throw new Error("expected five pure polar geometry value program entries, including the Path alias");
     const options = optionsFor(fixture);
@@ -6118,10 +6238,10 @@ line Extended = from(source: extended)`);
       "const BetweenRatio: point = between(start: A, end: B, ratio: 0.5)",
       "const BetweenDistance: point = between(start: A, end: B, distance: 25)",
       "const L: line = segment(start: A, end: B)",
-      "const OnLineRatio: point = onLine(from: L.start, ratio: 0.5)",
-      "const OnLineDistance: point = onLine(from: L.end, distance: 25)",
+      "const OnLineRatio: point = onLine(from: L#start, ratio: 0.5)",
+      "const OnLineDistance: point = onLine(from: L#end, distance: 25)",
       "line Use = segment(start: BetweenRatio, end: OnLineDistance)"
-    ].join("\n"));
+    ].join("\n"), true);
     const program = fixture.compiled?.doc.geometryValueProgram;
     if (!program) throw new Error("expected pure division geometry value program entries");
     const entryFor = (sourceStatementIndex: number) => program.find((entry) => entry.sourceStatementIndex === sourceStatementIndex);
@@ -6169,21 +6289,21 @@ line Extended = from(source: extended)`);
       "const L_shifted: line = L",
       "move L(from: (0, 20), to: (0, 50))",
       "const L_finish: line = L",
-      "const BaseStart: point = onLine(from: L_base.start, ratio: 0)",
-      "const ShiftedStart: point = onLine(from: L_shifted.start, ratio: 0)",
-      "const FinalStart: point = onLine(from: L.start, ratio: 0)",
-      "const ShiftedEnd: point = onLine(from: L_shifted.end, distance: 2)",
+      "const BaseStart: point = onLine(from: L_base#start, ratio: 0)",
+      "const ShiftedStart: point = onLine(from: L_shifted#start, ratio: 0)",
+      "const FinalStart: point = onLine(from: L#start, ratio: 0)",
+      "const ShiftedEnd: point = onLine(from: L_shifted#end, distance: 2)",
       "const Alias: path = L_shifted",
-      "const AliasStart: point = onLine(from: Alias.start, ratio: 0)",
+      "const AliasStart: point = onLine(from: Alias#start, ratio: 0)",
       "module M(source: path) {",
-      "  const LocalStart: point = onLine(from: source.start, ratio: 0)",
-      "  const LocalEnd: point = onLine(from: source.end, distance: 2)",
+      "  const LocalStart: point = onLine(from: source#start, ratio: 0)",
+      "  const LocalEnd: point = onLine(from: source#end, distance: 2)",
       "}",
       "instance Base = M(source: L_base)",
       "instance Shifted = M(source: L_shifted)",
       "instance Final = M(source: L)",
       "line Use = segment(start: ShiftedStart, end: ShiftedEnd)"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const program = options.geometryValueProgram ?? [];
     const analysis = fixture.compiled?.doc.moduleSemanticAnalysis;
@@ -6251,20 +6371,20 @@ line Extended = from(source: extended)`);
     const fixture = fixtureFromSource([
       "nui 1",
       "arc Arc = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
-      "point DrawableStart = onLine(from: Arc.start, ratio: 0)",
-      "point DrawableEnd = onLine(from: Arc.start, ratio: 1)",
-      "point DrawableReverseEnd = onLine(from: Arc.end, ratio: 1)",
-      "point DrawableMid = onLine(from: Arc.start, ratio: 0.5)",
+      "point DrawableStart = onLine(from: Arc#start, ratio: 0)",
+      "point DrawableEnd = onLine(from: Arc#start, ratio: 1)",
+      "point DrawableReverseEnd = onLine(from: Arc#end, ratio: 1)",
+      "point DrawableMid = onLine(from: Arc#start, ratio: 0.5)",
       "const PureArc: path = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
-      "const PureArcTangent: point = tangentOffset(line: PureArc, base: PureArc.start, angle: 0, distance: 10)",
-      "const PureStart: point = onLine(from: PureArc.start, ratio: 0)",
-      "const PureEnd: point = onLine(from: PureArc.start, ratio: 1)",
-      "const PureReverseEnd: point = onLine(from: PureArc.end, ratio: 1)",
-      "const PureMid: point = onLine(from: PureArc.start, ratio: 0.5)",
+      "const PureArcTangent: point = tangentOffset(line: PureArc, base: PureArc#start, angle: 0, distance: 10)",
+      "const PureStart: point = onLine(from: PureArc#start, ratio: 0)",
+      "const PureEnd: point = onLine(from: PureArc#start, ratio: 1)",
+      "const PureReverseEnd: point = onLine(from: PureArc#end, ratio: 1)",
+      "const PureMid: point = onLine(from: PureArc#start, ratio: 0.5)",
       "arc Clockwise = arc(center: (0, 0), radius: 7, start: 25, end: 255, direction: @clockwise)",
-      "point DrawableClockwiseMid = onLine(from: Clockwise.start, ratio: 0.5)",
+      "point DrawableClockwiseMid = onLine(from: Clockwise#start, ratio: 0.5)",
       "const PureClockwise: path = arc(center: (0, 0), radius: 7, start: 25, end: 255, direction: @clockwise)",
-      "const PureClockwiseMid: point = onLine(from: PureClockwise.start, ratio: 0.5)",
+      "const PureClockwiseMid: point = onLine(from: PureClockwise#start, ratio: 0.5)",
       "line PureStarts = segment(start: PureStart, end: PureEnd)",
       "line PureEndpoints = segment(start: PureEnd, end: PureReverseEnd)",
       "line PureMids = segment(start: PureMid, end: PureClockwiseMid)",
@@ -6272,9 +6392,9 @@ line Extended = from(source: extended)`);
       "line Before = segment(start: (0, 0), end: (10, 0))",
       "line After = segment(start: (0, 10), end: (0, 30))",
       "line Joined = join(paths: [Before, Arc, After], closed: false)",
-      "point JoinedPastArc = onLine(from: Joined.start, distance: Arc.length + 15)",
-      "point JoinedInsideArc = onLine(from: Joined.start, distance: 10 + Arc.length * 0.4)"
-    ].join("\n"));
+      "point JoinedPastArc = onLine(from: Joined#start, distance: Arc#length + 15)",
+      "point JoinedInsideArc = onLine(from: Joined#start, distance: 10 + Arc#length * 0.4)"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
 
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -6551,8 +6671,8 @@ line Extended = from(source: extended)`);
       "const B: point = coordinate(x: 0, y: 0)",
       "const BetweenDistance: point = between(start: A, end: B, distance: 1)",
       "const L: line = segment(start: A, end: B)",
-      "const OnLineDistance: point = onLine(from: L.start, distance: 1)"
-    ].join("\n"));
+      "const OnLineDistance: point = onLine(from: L#start, distance: 1)"
+    ].join("\n"), true);
     const program = fixture.compiled?.doc.geometryValueProgram;
     if (!program) throw new Error("expected pure division geometry value program entries");
     const betweenDistance = program.find((entry) => entry.sourceStatementIndex === 3);
@@ -6747,8 +6867,8 @@ line Extended = from(source: extended)`);
       "const Open: path = offset(sources: [AB, BC], distance: 2, side: @right, closed: false, suppressTrimWarnings: false)",
       "const Closed: path = offset(sources: [AB, BC, CA], distance: 2, side: @right, closed: true, suppressTrimWarnings: false)",
       "const Invalid: path = offset(sources: [AB, CD], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)",
-      "line Use = segment(start: Point, end: Open.start)"
-    ].join("\n"));
+      "line Use = segment(start: Point, end: Open#start)"
+    ].join("\n"), true);
     const program = fixture.compiled?.doc.geometryValueProgram;
     if (!program) throw new Error("expected pure offset geometry value program entries");
     const pointEntry = program.find((entry) => entry.construction.kind === "offsetPoint");
@@ -6789,8 +6909,8 @@ line Extended = from(source: extended)`);
       "nui 1",
       "point A = coordinate(x: 3, y: 4)",
       "point B = offset(from: A, dx: 100, dy: 0, visible: false, enabled: false)",
-      "point C = offset(from: B.input.from, dx: 2, dy: 3)"
-    ].join("\n"));
+      "point C = offset(from: B#input#from, dx: 2, dy: 3)"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
 
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -7197,8 +7317,8 @@ line Extended = from(source: extended)`);
       "  export const output: number[] = items",
       "}",
       "instance Use = M(items: values)",
-      "const exportLength: number = Use::output.length"
-    ].join("\n"));
+      "const exportLength: number = Use.output.length"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
     const rustPayload = evaluateWithRustOptions(repoRoot, fixture.elements, options);
@@ -7223,12 +7343,12 @@ line Extended = from(source: extended)`);
       "instance OptionalNone = M(items: [10], optionalItems: none)",
       "instance OptionalOmitted = M(items: [11])",
       "instance Alias = M(items: values)",
-      "const requiredValue: number = RequiredLiteral::selected",
-      "const optionalLiteralValue: number = OptionalLiteral::optionalSelected",
-      "const optionalNoneValue: number = OptionalNone::optionalSelected",
-      "const optionalOmittedValue: number = OptionalOmitted::optionalSelected",
-      "const aliasValue: number = Alias::selected"
-    ].join("\n"));
+      "const requiredValue: number = RequiredLiteral.selected",
+      "const optionalLiteralValue: number = OptionalLiteral.optionalSelected",
+      "const optionalNoneValue: number = OptionalNone.optionalSelected",
+      "const optionalOmittedValue: number = OptionalOmitted.optionalSelected",
+      "const aliasValue: number = Alias.selected"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -7287,11 +7407,11 @@ line Extended = from(source: extended)`);
       "}",
       "instance A = M(items: first)",
       "instance B = M(items: second)",
-      "const aItem: number = A::selected[0]",
-      "const aCount: number = A::count",
-      "const bItem: number = B::selected[1]",
-      "const bCount: number = B::count"
-    ].join("\n"));
+      "const aItem: number = A.selected[0]",
+      "const aCount: number = A.count",
+      "const bItem: number = B.selected[1]",
+      "const bCount: number = B.count"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -7445,15 +7565,15 @@ line Extended = from(source: extended)`);
       "instance B = Mapper(items: right, offset: 20)",
       "const rootOutput: Pair = rootMapped[0]",
       "const rootAmount: number = rootOutput.amount",
-      "const aOutput: Pair = A::output",
-      "const bOutput: Pair = B::output",
+      "const aOutput: Pair = A.output",
+      "const bOutput: Pair = B.output",
       "const aAmount: number = aOutput.amount",
       "const bAmount: number = bOutput.amount",
       "const aLabel: string = aOutput.label",
       "const bLabel: string = bOutput.label"
     ].join("\n");
-    const fixture = fixtureFromSource(source);
-    const repeated = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
+    const repeated = fixtureFromSource(source, true);
     const options = optionsFor(fixture);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -7559,13 +7679,13 @@ line Extended = from(source: extended)`);
       "}",
       "instance Present = M(input: 7)",
       "instance Absent = M(input: none)",
-      "const present: number = Present::output",
-      "const absent: number = Absent::output",
-      "const presentBound: number = Present::boundOutput",
-      "const absentBound: number = Absent::boundOutput",
-      "const presentLazy: number = Present::lazyOutput",
-      "const absentLazy: number = Absent::lazyOutput"
-    ].join("\n"));
+      "const present: number = Present.output",
+      "const absent: number = Absent.output",
+      "const presentBound: number = Present.boundOutput",
+      "const absentBound: number = Absent.boundOutput",
+      "const presentLazy: number = Present.lazyOutput",
+      "const absentLazy: number = Absent.lazyOutput"
+    ].join("\n"), true);
 
     expect(fixture.compiled!.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -7751,9 +7871,9 @@ line Extended = from(source: extended)`);
       "}",
       "instance Present = M(optional: [7, 8])",
       "instance Absent = M(optional: none)",
-      "const presentResult: number = Present::result",
-      "const absentResult: number = Absent::result"
-    ].join("\n"));
+      "const presentResult: number = Present.result",
+      "const absentResult: number = Absent.result"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -7779,9 +7899,9 @@ line Extended = from(source: extended)`);
       "}",
       "instance Present = M(optional: [A, B])",
       "instance Absent = M(optional: none)",
-      "const presentResult: number = Present::result",
-      "const absentResult: number = Absent::result"
-    ].join("\n"));
+      "const presentResult: number = Present.result",
+      "const absentResult: number = Absent.result"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -8067,8 +8187,8 @@ line Extended = from(source: extended)`);
       "line Baseline = segment(start: A, end: B)",
       "const presentPath: path? = Baseline",
       "const absentPath: path? = none",
-      "const presentLength: number? = presentPath?.length",
-      "const absentLength: number? = absentPath?.length",
+      "const presentLength: number? = presentPath?#length",
+      "const absentLength: number? = absentPath?#length",
       "record Piece(note: string?, outline: path?)",
       'const presentPiece: Piece? = Piece(note: "present", outline: Baseline)',
       "const absentPiece: Piece? = none",
@@ -8076,13 +8196,13 @@ line Extended = from(source: extended)`);
       "const absentNote: string? = absentPiece?.note",
       'const presentRecord: Piece = Piece(note: "record", outline: Baseline)',
       'const absentRecord: Piece = Piece(note: "record", outline: none)',
-      "const presentRecordLength: number? = presentRecord.outline?.length",
-      "const absentRecordLength: number? = absentRecord.outline?.length",
+      "const presentRecordLength: number? = presentRecord.outline?#length",
+      "const absentRecordLength: number? = absentRecord.outline?#length",
       "const presentNumbers: number[]? = [1, 2, 3]",
       "const absentNumbers: number[]? = none",
       "const presentCount: number? = presentNumbers?.length",
       "const absentCount: number? = absentNumbers?.length"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -8111,10 +8231,10 @@ line Extended = from(source: extended)`);
       "line Baseline = segment(start: A, end: B)",
       "record Piece(outline: path, edge: line, points: point[])",
       "const piece: Piece = Piece(outline: polyline(points: [A, B], closed: false), edge: segment(start: A, end: B), points: [A, B])",
-      "const outlineLength: number = piece.outline.length",
+      "const outlineLength: number = piece.outline#length",
       "const distance: number = lineDistance(P, piece.edge)",
-      "const selectedX: number = piece.points[1].x"
-    ].join("\n"));
+      "const selectedX: number = piece.points[1]#x"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -8188,13 +8308,13 @@ line Extended = from(source: extended)`);
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "const selectedByProperty: point[] = if (AB.length > 0) { [A, B] } else { [A] }",
+      "const selectedByProperty: point[] = if (AB#length > 0) { [A, B] } else { [A] }",
       "const propertyCount: number = selectedByProperty.length",
       "line PropertyUse = segment(start: selectedByProperty[0], end: selectedByProperty[1])",
       "const selectedByBuiltin: point[] = if (distance(A, B) > 0) { [A, B] } else { [A] }",
       "const builtinCount: number = selectedByBuiltin.length",
       "line BuiltinUse = segment(start: selectedByBuiltin[0], end: selectedByBuiltin[1])"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -8280,11 +8400,11 @@ line Extended = from(source: extended)`);
         "nui 1",
         "const source: point[] = [(1, 2)]",
         "for i in range(min: 0, max: 0, step: 1) carry a: point[] = source {",
-        "  const mapped: point[] = for item in a { coordinate(x: item.x + 1, y: item.y) }",
+        "  const mapped: point[] = for item in a { coordinate(x: item#x + 1, y: item#y) }",
         "  next a = mapped",
         "}",
         "line Use = segment(start: a[0], end: (0, 0))"
-      ].join("\n"));
+      ].join("\n"), true);
       expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -8319,9 +8439,9 @@ line Extended = from(source: extended)`);
       const fixture = fixtureFromSource([
         "nui 1",
         "const source: point[] = [(1, 2)]",
-        "const mapped: point[] = for item in source { coordinate(x: item.x + 1, y: item.y) }",
+        "const mapped: point[] = for item in source { coordinate(x: item#x + 1, y: item#y) }",
         "line Use = segment(start: mapped[0], end: (0, 0))"
-      ].join("\n"));
+      ].join("\n"), true);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const expectedOccurrence = compilerMappedGeometryValueOccurrence(fixture, "mapped", 0);
@@ -8345,11 +8465,11 @@ line Extended = from(source: extended)`);
         "nui 1",
         "const source: point[] = [(1, 2), (3, 4)]",
         "for i in range(min: 0, max: 0, step: 1) carry a: point[] = source {",
-        "  const mapped: point[] = for item in a { coordinate(x: item.x + 1, y: item.y) }",
+        "  const mapped: point[] = for item in a { coordinate(x: item#x + 1, y: item#y) }",
         "  next a = mapped",
         "}",
         "line Use = segment(start: a[0], end: (0, 0))"
-      ].join("\n"));
+      ].join("\n"), true);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const selected = compilerMappedGeometryValueOccurrence(fixture, "mapped", 0, 0);
@@ -8375,13 +8495,13 @@ line Extended = from(source: extended)`);
         "nui 1",
         "const source: point[] = [(1, 2), (3, 4)]",
         "for i in range(min: 0, max: 0, step: 1) carry a: point[] = source {",
-        "  const mapped: point[] = for item in a { coordinate(x: item.x + 1, y: item.y) }",
+        "  const mapped: point[] = for item in a { coordinate(x: item#x + 1, y: item#y) }",
         "  next a = mapped",
         "}",
         "line Repeat = segment(start: a[0], end: a[0])",
         "line First = segment(start: a[0], end: (0, 0))",
         "line Second = segment(start: a[1], end: (0, 0))"
-      ].join("\n"));
+      ].join("\n"), true);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const expectedOccurrences = [
@@ -8417,11 +8537,11 @@ line Extended = from(source: extended)`);
         "line V = segment(start: (3, -5), end: (3, 5))",
         "const source: point[] = [(-1, 0), (0, 0)]",
         "for i in range(min: 0, max: 0, step: 1) carry a: point[] = source {",
-        "  const mapped: point[] = for item in a { intersection(line1: H, line2: V, index: item.x) }",
+        "  const mapped: point[] = for item in a { intersection(line1: H, line2: V, index: item#x) }",
         "  next a = mapped",
         "}",
         "line Use = segment(start: a[0], end: (0, 0))"
-      ].join("\n"));
+      ].join("\n"), true);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const failedOccurrence = compilerMappedGeometryValueOccurrence(fixture, "mapped", 0, 0);
@@ -8450,6 +8570,21 @@ line Extended = from(source: extended)`);
     const rustPayload = evaluateWithRustFixture(repoRoot, fixture);
 
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+
+    // Independent coordinate and terminal-text oracles for the migrated
+    // scalar carry initializer and update, not just agreement between engines.
+    if (name === "nui1-typed-geometry-properties.nui" || name === "nui1-linear-mutation-terminal.nui") {
+      const outputName = name === "nui1-typed-geometry-properties.nui" ? "C" : "Label";
+      const output = fixture.elements.find(element => element.name === outputName);
+      if (!output) throw new Error(`missing carry oracle output ${outputName}`);
+      for (const payload of [tsPayload, rustPayload]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        expect(evaluated.computedGeometry.get(output.id)).toMatchObject(outputName === "C"
+          ? { kind: "point", x: 15, y: 0 }
+          : { kind: "text", text: "new 7" });
+      }
+    }
 
     if (!isCurrentReleaseFixture(name)) return;
     expect(isRustEligibleFixture(fixture), `${name} must use the production Rust route`).toBe(true);
@@ -8553,7 +8688,7 @@ line Extended = from(source: extended)`);
       };
     };
     const evaluateSource = async (source: string, sortModuleScalarOutputs = false) => {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       const options = optionsFor(fixture);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -8598,7 +8733,7 @@ line Extended = from(source: extended)`);
       "for item in items carry cursor: point = A {",
       "  next cursor = item",
       "}",
-      "const result: number = cursor.x"
+      "const result: number = cursor#x"
     ].join("\n"));
     for (const result of [geometry.ts, geometry.rust]) {
       expect(result.errors).toEqual([]);
@@ -8635,7 +8770,7 @@ line Extended = from(source: extended)`);
       "  export const output: number = total",
       "}",
       "instance A = M()",
-      "const result: number = A::output"
+      "const result: number = A.output"
     ].join("\n"));
     for (const [result, payload] of [
       [emptyModule.ts, emptyModule.tsPayload],
@@ -8693,8 +8828,8 @@ line Extended = from(source: extended)`);
       "}",
       "instance A = M(start: 5)",
       "instance B = M(start: 20)",
-      "const resultA: number = A::output",
-      "const resultB: number = B::output"
+      "const resultA: number = A.output",
+      "const resultB: number = B.output"
     ].join("\n"), true);
     const moduleCarryPlans = [...(moduleCarry.fixture.compiled?.doc.bindingVersions?.immutableForGroups?.values() ?? [])]
       .flatMap((plan) => plan.carries);
@@ -8919,7 +9054,7 @@ line Extended = from(source: extended)`);
       "for item in items carry cursor: point = Seed {",
       "  next cursor = item",
       "}",
-      "const result: number = cursor.x"
+      "const result: number = cursor#x"
     ].join("\n"));
     for (const result of [unavailableMember.ts, unavailableMember.rust]) {
       const payload = result === unavailableMember.ts
@@ -9683,9 +9818,9 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "}",
       "instance I = M()",
       "point Origin = coordinate(x: 0, y: 0)",
-      "point Use = coordinate(x: I::value, y: 0)",
-      "point Shifted = offset(from: Origin, dx: I::value, dy: 3)"
-    ].join("\n"));
+      "point Use = coordinate(x: I.value, y: 0)",
+      "point Shifted = offset(from: Origin, dx: I.value, dy: 3)"
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
     const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
@@ -9712,11 +9847,11 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "const L_base: line = L",
       "move L(from: (0, 0), to: (0, 10))",
       "module M(g: line) {",
-      "  point P = onLine(from: g.start, ratio: 0.5)",
+      "  point P = onLine(from: g#start, ratio: 0.5)",
       "}",
       "instance Base = M(g: L_base)",
       "instance Final = M(g: L)"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -9750,7 +9885,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
         source: [
           "nui 1",
           "module M() {",
-          "  line Use = segment(start: L.start, end: L.end)",
+          "  line Use = segment(start: L#start, end: L#end)",
           "  const L: line = segment(start: (11, 23), end: (41, 63))",
           "}",
           "instance I = M()"
@@ -9761,7 +9896,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
           "nui 1",
           "module M() {",
           "  const L: line = segment(start: (11, 23), end: (41, 63))",
-          "  line Use = segment(start: L.start, end: L.end)",
+          "  line Use = segment(start: L#start, end: L#end)",
           "}",
           "instance I = M()"
         ].join("\n")
@@ -9770,7 +9905,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
         source: [
           "nui 1",
           "module M() {",
-          "  line Use = segment(start: L.start, end: L.end)",
+          "  line Use = segment(start: L#start, end: L#end)",
           "  const L: path = polyline(points: [(11, 23), (41, 63)], closed: false)",
           "}",
           "instance I = M()"
@@ -9779,7 +9914,7 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     ] as const;
 
     for (const { source } of cases) {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       const options = optionsFor(fixture);
       const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
       const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
@@ -9854,13 +9989,13 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "  line Edge = segment(start: cursor, end: B)",
       "  next a = b",
       "  next b = a",
-      "  next cursor = Edge.end",
+      "  next cursor = Edge#end",
       "  next path = path",
       "}",
       "const swapped: number = a[0] + b[1]",
-      "const cursorX: number = cursor.x",
+      "const cursorX: number = cursor#x",
       "const pointCount: number = path.length"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -9887,9 +10022,9 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "}",
       "const count: number = last.count",
       "const pointCount: number = last.points.length",
-      "const edgeLength: number = last.edge.length",
+      "const edgeLength: number = last.edge#length",
       "const label: string = last.metadata.label"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -9977,21 +10112,21 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "instance A = Direct(start: 5, xs: [5, 11])",
       "instance B = Direct(start: 17, xs: [17, 19])",
       "instance AliasUse = Alias(start: 29, xs: [29, 31])",
-      "const reducedFirst: number = Use::output.xs[0]",
-      "const reducedSecond: number = Use::output.xs[1]",
-      "const reducedLength: number = Use::output.xs.length",
-      "const first: number = A::output.xs[0]",
-      "const second: number = A::output.xs[1]",
-      "const length: number = A::output.xs.length",
-      "const otherFirst: number = B::output.xs[0]",
-      "const otherLength: number = B::output.xs.length",
-      "const aliasFirst: number = AliasUse::output.xs[0]",
-      "const aliasLength: number = AliasUse::output.xs.length",
-      "const directScalar: number = A::output.amount",
-      "const ordinaryExportIndex: number = A::ordinary[1]",
-      "const ordinaryExportLength: number = A::ordinary.length",
-      "const outOfRange: number = A::output.xs[4]"
-    ].join("\n"));
+      "const reducedFirst: number = Use.output.xs[0]",
+      "const reducedSecond: number = Use.output.xs[1]",
+      "const reducedLength: number = Use.output.xs.length",
+      "const first: number = A.output.xs[0]",
+      "const second: number = A.output.xs[1]",
+      "const length: number = A.output.xs.length",
+      "const otherFirst: number = B.output.xs[0]",
+      "const otherLength: number = B.output.xs.length",
+      "const aliasFirst: number = AliasUse.output.xs[0]",
+      "const aliasLength: number = AliasUse.output.xs.length",
+      "const directScalar: number = A.output.amount",
+      "const ordinaryExportIndex: number = A.ordinary[1]",
+      "const ordinaryExportLength: number = A.ordinary.length",
+      "const outOfRange: number = A.output.xs[4]"
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -10082,12 +10217,12 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "instance Use = M(items: values)",
       "const rootFirstResult: number = rootFirst",
       "const rootSecondResult: number = rootSecond",
-      "const firstResult: number = Use::first",
-      "const secondResult: number = Use::second",
-      "const ordinaryFirstResult: number = Use::ordinaryFirst",
-      "const ordinarySecondResult: number = Use::ordinarySecond",
-      "const dynamicResult: number = Use::dynamic"
-    ].join("\n"));
+      "const firstResult: number = Use.first",
+      "const secondResult: number = Use.second",
+      "const ordinaryFirstResult: number = Use.ordinaryFirst",
+      "const ordinarySecondResult: number = Use.ordinarySecond",
+      "const dynamicResult: number = Use.dynamic"
+    ].join("\n"), true);
     const diagnostics = fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error") ?? [];
     expect(diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -10158,18 +10293,18 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "}",
       "instance A = Mapper(items: inputA)",
       "instance B = Mapper(items: inputB)",
-      "const aAmount: number = A::selectedAmount",
-      "const aLabel: string = A::selectedLabel",
-      "const aEmptyLength: number = A::emptyLength",
-      "const aOneLength: number = A::oneLength",
-      "const aMultiLength: number = A::multiLength",
-      "const aTransformedAmount: number = A::transformedAmount",
-      "const aTransformedLabel: string = A::transformedLabel",
-      "const aTransformedLength: number = A::transformedLength",
-      "const bMultiLength: number = B::multiLength",
+      "const aAmount: number = A.selectedAmount",
+      "const aLabel: string = A.selectedLabel",
+      "const aEmptyLength: number = A.emptyLength",
+      "const aOneLength: number = A.oneLength",
+      "const aMultiLength: number = A.multiLength",
+      "const aTransformedAmount: number = A.transformedAmount",
+      "const aTransformedLabel: string = A.transformedLabel",
+      "const aTransformedLength: number = A.transformedLength",
+      "const bMultiLength: number = B.multiLength",
     ].join("\n");
-    const fixture = fixtureFromSource(source);
-    const repeated = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
+    const repeated = fixtureFromSource(source, true);
     const options = optionsFor(fixture);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
@@ -10229,7 +10364,7 @@ it.skipIf(!runRustParity).each([
   ["offset identical typed axes", "offset(from: (n + 3, n + 3), dx: 1, dy: 2)", [6, 7], ["fromPoint:x", "fromPoint:y"]],
   ["offset literal", "offset(from: (5, 7), dx: 1, dy: 2)", [6, 9], []],
   ["offset named", "offset(from: Seed, dx: 1, dy: 2)", [6, 9], []],
-  ["offset derived", "offset(from: Control.start, dx: 1, dy: 2)", [6, 9], []],
+  ["offset derived", "offset(from: Control#start, dx: 1, dy: 2)", [6, 9], []],
   ["offset typed displacement", "offset(from: (5, 7), dx: n - 1, dy: n)", [6, 9], ["dx", "dy"]],
   ["polar typed axes", "polar(from: (n + 3, n + 5), angle: 0, distance: 2)", [7, 7], ["fromPoint:x", "fromPoint:y"]],
   ["polar literal", "polar(from: (5, 7), angle: 0, distance: 2)", [7, 7], []],
@@ -10239,7 +10374,7 @@ it.skipIf(!runRustParity).each([
     "nui 1", "const n: number = 2", "point Seed = coordinate(x: n + 3, y: n + 5)",
     `point P = ${construction}`,
     "line Control = segment(start: (n + 3, n + 5), end: (10, 10))",
-  ].join("\n"));
+  ].join("\n"), true);
   expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   expect(isRustEligibleFixture(fixture)).toBe(true);
   const p = fixture.elements.find(element => element.name === "P")!;
@@ -10298,7 +10433,7 @@ it.skipIf(!runRustParity).each([
   ["polar", "polar(from: (n + 3, n + 5), angle: 0, distance: 2)", 7, 7],
 ] as const)("#2176 exact minimal %s fixture preserves the declaration and raw axis identity", async (_label, construction, x, y) => {
   const source = `nui 1\nconst n: number = 2\npoint P = ${construction}`;
-  const fixture = fixtureFromSource(source);
+  const fixture = fixtureFromSource(source, true);
   const doc = fixture.compiled!.doc;
   expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   expect(isRustEligibleFixture(fixture)).toBe(true);

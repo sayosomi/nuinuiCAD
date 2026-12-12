@@ -88,21 +88,21 @@ describe("SAY-446 from(source:) selected stages over Rust stdio", () => {
       "line Source = segment(start: (0, 0), end: (9, 12))",
       "module Local() {",
       "  line Base = segment(start: (0, 0), end: (9, 12))",
-      "  const forwardLength: number = Material.length",
+      "  const forwardLength: number = Material#length",
       "  line Material = from(source: Base)",
-      "  const directLength: number = Material.length",
+      "  const directLength: number = Material#length",
       "  const Alias: line = Material",
-      "  const aliasLength: number = Alias.length",
+      "  const aliasLength: number = Alias#length",
       "}",
       "module Parameter(source: line) {",
       "  path Material = from(source: source)",
-      "  const directLength: number = Material.length",
+      "  const directLength: number = Material#length",
       "  const Alias: path = Material",
-      "  const aliasLength: number = Alias.length",
+      "  const aliasLength: number = Alias#length",
       "}",
       "instance LocalUse = Local()",
       "instance ParameterUse = Parameter(source: Source)"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
     const rustPayload = await rustStdio!.evaluate(fixture.elements, options);

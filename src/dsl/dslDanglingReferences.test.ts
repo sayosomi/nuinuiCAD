@@ -7,7 +7,7 @@ import { buildSourceLexicalNamespaceIndex, compileDslDocument, parseDsl, seriali
 import { createNameIndex, resolveId } from "@nuinuicad/nui-language";
 
 const compileRecoverable = (source: string) => {
-  const compiled = compileDslDocument(source);
+  const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
   expect(compiled.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
   expect(compiled.document).not.toBeNull();
   expect(compiled.statementMap).not.toBeNull();
@@ -48,7 +48,7 @@ const sourceWithAllDanglingKinds = [
   "point A = coordinate(x: 0, y: 0)",
   "point AnchorUser = offset(from: MissingPoint, dx: 1, dy: 2)",
   'point DotAnchorUser = offset(from: Missing_Point, dx: 1, dy: 2)',
-  'line DerivedAnchorUser = segment(start: Outer_Group::Missing_Shape_1.pivot, end: A)',
+  'line DerivedAnchorUser = segment(start: Outer_Group::Missing_Shape_1#start, end: A)',
   'point NormalRefUser = intersection(line1: MissingLine, line2: Missing_Line_2, index: 0, extensions: false)',
   'line ListRefUser = mirrorCopy(axis1: A, axis2: A, baseLines: [MissingLine, Missing_Line_2, Outer_Group::Missing_Line])',
   'point ParentUser = coordinate(x: 1, y: 1, parent: Outer_Group::Missing_Parent_1)',
@@ -66,7 +66,7 @@ describe("dangling reference diagnostics and retention", () => {
     expect((byName.get("DotAnchorUser") as Extract<CadElement, { type: "offsetPoint" }>).fromPoint)
       .toEqual({ mode: "reference", pointId: 'Missing_Point' });
     expect((byName.get("DerivedAnchorUser") as Extract<CadElement, { type: "line" }>).startPoint)
-      .toEqual({ mode: "derived", elementId: 'Outer_Group::Missing_Shape_1', pointKey: "pivot" });
+      .toEqual({ mode: "derived", elementId: 'Outer_Group::Missing_Shape_1', pointKey: "start" });
     expect((byName.get("NormalRefUser") as Extract<CadElement, { type: "intersectionPoint" }>).line1Id)
       .toBe("MissingLine");
     expect((byName.get("ListRefUser") as Extract<CadElement, { type: "symmetricCopyLine" }>).baseLineIds)
@@ -74,16 +74,25 @@ describe("dangling reference diagnostics and retention", () => {
     expect(byName.get("ParentUser")?.parentGroupId).toBe('Outer_Group::Missing_Parent_1');
   });
 
+  it("does not use dangling recovery to admit an unknown authored point selector", () => {
+    const source = sourceWithAllDanglingKinds.replace("Missing_Shape_1#start", "Missing_Shape_1#pivot");
+    const invalid = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+    expect(invalid.document).toBeNull();
+    expect(invalid.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", code: "invalid-source-reference", exactSpanOnly: true
+    }));
+  });
+
   it("preserves all dangling semantics across compile -> serialize -> recompile", () => {
     const first = compileRecoverable(sourceWithAllDanglingKinds);
-    const serialized = serializeDocumentToDsl(first.document!, 1);
+    const serialized = serializeDocumentToDsl(first.document!, 1, { stagedAuthoredEndpoints: true });
     const second = compileRecoverable(serialized);
 
-    expect(serialized).toContain('Outer_Group::Missing_Shape_1.pivot');
+    expect(serialized).toContain('Outer_Group::Missing_Shape_1#start');
     expect(serialized).toContain('from: Missing_Point');
     expect(serialized).toContain('baseLines: [MissingLine, Missing_Line_2, Outer_Group::Missing_Line]');
     expect(serialized).not.toContain('"Outer_Group::Missing');
-    expect(serializeDocumentToDsl(second.document!, 1)).toBe(serialized);
+    expect(serializeDocumentToDsl(second.document!, 1, { stagedAuthoredEndpoints: true })).toBe(serialized);
   });
 
   it("reports ambiguous resolveId references as recoverable warnings", () => {
