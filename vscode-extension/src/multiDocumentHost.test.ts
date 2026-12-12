@@ -2314,39 +2314,47 @@ instance One = Shape()`;
     }
   });
 
-  it("does not reuse endpoint candidates after invalid edits and restores argument diagnostics", async () => {
-    const source = humanSource.replace(validCall, "lineAngle(Horizontal., Arc.start)");
-    const test = completionDocument(humanSource);
-    try {
-      await test.items("Horizontal.start");
-      test.edit(source);
-      expect((await test.items("Horizontal.")).map(item => item.label)).toEqual(expect.arrayContaining(["start", "end"]));
+  it.each([undefined, true] as const)(
+    "does not reuse endpoint candidates after invalid edits and restores argument diagnostics (roles=%s)", async roles => {
+      const separator = roles ? "#" : ".";
+      const valid = roles ? humanSource.replace(/\b(Horizontal|Arc|Curve|Offset|Quarter_base)\./g, "$1#") : humanSource;
+      const originalCall = `lineAngle(Horizontal${separator}start, Arc${separator}start)`;
+      const incomplete = `Horizontal${separator}`;
+      const source = valid.replace(originalCall, `lineAngle(${incomplete}, Arc${separator}start)`);
+      const test = completionDocument(valid, roles);
+      try {
+        await test.items(incomplete + "start");
+        test.edit(source);
+        expect((await test.items(incomplete)).map(item => item.label)).toEqual(expect.arrayContaining(["start", "end"]));
 
-      for (const invalid of [
-        source.replace("line Horizontal =", "line Renamed ="),
-        source.replace("line Horizontal = segment(start: (0, 0), end: (10, 0))", "point Horizontal = coordinate(x: 0, y: 0)"),
-        source.replace("Horizontal.,", "Quarter.missing.st,")
-      ]) {
-        test.edit(invalid);
-        const items = await test.items(invalid.includes("Quarter.missing.st") ? "Quarter.missing.st" : "Horizontal.");
-        expect(items.map(item => item.label)).not.toContain("start");
-        expect(items.map(item => item.label)).not.toContain("end");
-        const snapshot = await test.host.completionSemanticSnapshotFor(test.root);
-        expect(snapshot!.sourceText).toBe(invalid);
-        expect(snapshot!.sourceRevision).toBe(test.session().getSourceRevision());
-        expect(test.session().getDiagnostics().some(diagnostic => diagnostic.severity === "error")).toBe(true);
+        const invalidMember = `Quarter${separator}missing${separator}st`;
+        for (const [invalid, cursor] of [
+          [source.replace("line Horizontal =", "line Renamed ="), incomplete],
+          [source.replace("line Horizontal = segment(start: (0, 0), end: (10, 0))", "point Horizontal = coordinate(x: 0, y: 0)"), incomplete],
+          [source.replace(incomplete + ",", invalidMember + ","), invalidMember],
+          ...(roles ? [[source.replace(incomplete + ",", "Horizontal.,"), "Horizontal."]] : [])
+        ]) {
+          test.edit(invalid);
+          const items = await test.items(cursor);
+          expect(items.map(item => item.label)).not.toContain("start");
+          expect(items.map(item => item.label)).not.toContain("end");
+          const snapshot = await test.host.completionSemanticSnapshotFor(test.root);
+          expect(snapshot!.sourceText).toBe(invalid);
+          expect(snapshot!.sourceRevision).toBe(test.session().getSourceRevision());
+          expect(test.session().getDiagnostics().some(diagnostic => diagnostic.severity === "error")).toBe(true);
+        }
+
+        test.edit(valid.replace(originalCall, "lineAngle(Horizontal, Arc)"));
+        await test.items("Horizontal,");
+        expect(test.session().getDiagnostics().filter(diagnostic => diagnostic.code === "builtin-geometry-argument-invalid")).toHaveLength(2);
+        test.edit(valid);
+        await test.items(incomplete + "start");
+        expect(test.session().getDiagnostics().filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      } finally {
+        test.host.dispose();
       }
-
-      test.edit(humanSource.replace(validCall, "lineAngle(Horizontal, Arc)"));
-      await test.items("Horizontal,");
-      expect(test.session().getDiagnostics().filter(diagnostic => diagnostic.code === "builtin-geometry-argument-invalid")).toHaveLength(2);
-      test.edit(humanSource);
-      await test.items("Horizontal.start");
-      expect(test.session().getDiagnostics().filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-    } finally {
-      test.host.dispose();
     }
-  });
+  );
 });
 
 describe("VS Code multi-document host lifecycle", () => {
@@ -4340,7 +4348,9 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it("#1791 publishes the exact root member token across root edits and save, dependency saves, and reopen", async () => {
+  it.each([undefined, true] as const)("#1791 publishes the exact root member token across root edits and save, dependency saves, and reopen (roles=%s)", async roles => {
+    const memberSeparator = roles ? "." : "::";
+    const geometrySeparator = roles ? "#" : ".";
     const rootPath = "/workspace/issue1791/root.nui";
     const dependencyPath = "/workspace/issue1791/lib.nui";
     const library = (exportName: string) => [
@@ -4352,12 +4362,12 @@ describe("VS Code multi-document host lifecycle", () => {
     const rootSource = (member: string) => [
       "nui 1", 'import "./lib.nui" as lib', "instance M = lib::Sample()",
       'text Note = label(text: "🧵 Missing", anchor: (0, 30), size: 4)',
-      "line Preview = segment(", `  start: M::${member}.start,`, "  end: (30, 10),", ")"
+      "line Preview = segment(", `  start: M${memberSeparator}${member}${geometrySeparator}start,`, "  end: (30, 10),", ")"
     ].join("\r\n");
     mocks.files.set(dependencyPath, encoder.encode(library("Side")));
     const root = documentFor(rootPath, rootSource("Side"), { version: 1 });
     mocks.textDocuments = [root];
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, roles);
     host.start();
 
     const current = (doc: TestDocument) => {
@@ -4375,7 +4385,9 @@ describe("VS Code multi-document host lifecycle", () => {
     const expectMissing = (doc: TestDocument) => vi.waitFor(() => {
       const snapshot = current(doc);
       const normalized = doc.getText().replace(/\r\n/g, "\n");
-      const from = normalized.indexOf("M::Missing") + 3;
+      const needle = `M${memberSeparator}Missing${geometrySeparator}start`;
+      expect(normalized.indexOf(needle)).toBeGreaterThanOrEqual(0);
+      const from = normalized.indexOf(needle) + ("M" + memberSeparator).length;
       expect(snapshot.compiled?.document).toBeFalsy();
       const matched = snapshot.diagnostics.filter(item => item.code === "module-undefined-export");
       expect(matched).toMatchObject([{
@@ -5595,14 +5607,16 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
-  it.each([true, false])("#1890 navigates proven Group prefixes only (public member: %s)", async publicMember => {
+  it.each([[true, undefined], [false, undefined], [true, true], [false, true]] as const)(
+    "#1890 navigates proven Group prefixes only (public member: %s, roles=%s)", async (publicMember, roles) => {
     const rootPath = "/workspace/1890-group-root.nui";
     const libraryPath = "/workspace/1890-group-library.nui";
     const librarySource = [
       "nui 1", "export module Marker() {",
       "  export point Tip = coordinate(x: 0, y: 0)", "}"
     ].join("\n");
-    const useLine = `point C = offset(from: G::H::B::${publicMember ? "Tip" : "Missing"}, dx: 0, dy: 10)`;
+    const memberSeparator = roles ? "." : "::";
+    const useLine = `point C = offset(from: G::H::B${memberSeparator}${publicMember ? "Tip" : "Missing"}, dx: 0, dy: 10)`;
     const source = [
       "nui 1", 'import "./1890-group-library.nui" as lib',
       "group G {", "  group H {", "    instance B = lib::Marker()", "  }", "}", useLine
@@ -5610,19 +5624,19 @@ describe("VS Code multi-document host lifecycle", () => {
     const root = documentFor(rootPath, source);
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     mocks.textDocuments = [root];
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, roles);
     host.start();
     try {
       await vi.waitFor(() => expect(host.diagnosticsStateFor(root).status).toBe("current"));
       const state = host.diagnosticsStateFor(root);
       if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing graph-backed diagnostics");
       if (publicMember) expect(state.snapshot.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-      const pathStart = useLine.indexOf("G::H::B::");
+      const pathStart = useLine.indexOf("G::H::B" + memberSeparator);
       const expected = [
         { start: 0, file: rootPath, line: 2, column: 6, width: 1 },
         { start: 3, file: rootPath, line: 3, column: 8, width: 1 },
         { start: 6, file: rootPath, line: 4, column: 13, width: 1 },
-        { start: 9, file: libraryPath, line: 2, column: 15, width: 3 }
+        { start: 7 + memberSeparator.length, file: libraryPath, line: 2, column: 15, width: 3 }
       ];
       for (const { start, file, line, column, width } of expected) {
         const definition = await host.provideDefinition(root, new vscode.Position(7, pathStart + start));
