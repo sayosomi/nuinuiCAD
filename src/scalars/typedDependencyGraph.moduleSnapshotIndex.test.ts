@@ -37,15 +37,18 @@ const GRAPH_SHA256_BY_CASE: Readonly<Record<string, string>> = {
 
 const PATH_CASE_SHA256 = "e5989af17cbf6e999e6cd7287b487d1285f6571e932e84a241fe2c3d1c78d871";
 
+const authored1515Source = (source: string) => canonicalRegressionSource(source)
+  .replace(/\b(Curve|Seam|ControlCurve|ControlSeam)\.length\b/g, "$1#length");
+
 const conditionalModuleSource = () => {
-  const source = canonicalRegressionSource(readFileSync("test/fixtures/issue-1515/S-P-0.nui", "utf8"));
+  const source = authored1515Source(readFileSync("test/fixtures/issue-1515/S-P-0.nui", "utf8"));
   const close = source.indexOf("\n}");
   if (close < 0) throw new Error("expected Panel module body in S-P-0 fixture");
-  return `${source.slice(0, close)}\n  const chooseCurve: boolean = true\n  const selectedLength: number = if (chooseCurve) { Curve.length } else { Seam.length }\n  reverse Edge()${source.slice(close)}`;
+  return `${source.slice(0, close)}\n  const chooseCurve: boolean = true\n  const selectedLength: number = if (chooseCurve) { Curve#length } else { Seam#length }\n  reverse Edge()${source.slice(close)}`;
 };
 
 const compileStable = (identity: string, source: string, sourceRevision: number) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
   const assignedStatementIds = new Map(parsed.statements.map((_, index) => [
     index,
     `module-snapshot-index:${identity}:statement:${index}`
@@ -53,6 +56,7 @@ const compileStable = (identity: string, source: string, sourceRevision: number)
   const compiled = compileDslDocument(source, {
     sourceRevision,
     assignedStatementIds,
+    stagedRootScalarReferenceRoles: true,
     preparsed: parsed
   });
   const diagnostics = compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error");
@@ -133,7 +137,7 @@ describe("Module snapshot dependency seed selection", () => {
   it("matches frozen graphs for the legal Issue #1515 scale and source-revision fixtures", () => {
     const compiledByCase = new Map<string, ReturnType<typeof compileStable>>();
     for (const [name, identity, path, sourceRevision] of fixtureSources) {
-      const source = canonicalRegressionSource(readFileSync(path, "utf8"));
+      const source = authored1515Source(readFileSync(path, "utf8"));
       const compiled = compileStable(identity, source, sourceRevision);
       const digest = graphDigest(compiled.typedDependencyGraph!);
       expect(digest, name).toBe(GRAPH_SHA256_BY_CASE[name]);
@@ -203,7 +207,7 @@ describe("Module snapshot dependency seed selection", () => {
   });
 
   it("matches frozen graphs for empty and otherwise unclassifiable instance paths", () => {
-    const source = canonicalRegressionSource(readFileSync("test/fixtures/issue-1515/S-P-0.nui", "utf8"));
+    const source = authored1515Source(readFileSync("test/fixtures/issue-1515/S-P-0.nui", "utf8"));
     const compiled = compileStable("path-cases", source, SOURCE_REVISION_BASE);
     const materialization = compiled.moduleMaterialization;
     if (!materialization) throw new Error("S-P fixture did not materialize Module snapshots");
