@@ -202,3 +202,87 @@ describe("#1486 frozen 24 primary source/selection oracles", () => {
     }
   }, 30_000);
 });
+
+it("#2320 keeps imported Record and Module navigation distinct from authorized member spelling", async () => {
+  const files = {
+    "root.nui": [
+      "nui 1",
+      "// 🧵 UTF-16 padding",
+      'import "./lib.nui" as types',
+      'import "./module.nui" as m',
+      "const input: types::R = types::R(x: 7)",
+      "instance one = m::M(v: input)",
+      "const n: number = one.out.x"
+    ].join("\n"),
+    "lib.nui": "nui 1\nexport record R(x: number)\nrecord Hidden(x: number)",
+    "module.nui": [
+      "nui 1",
+      'import "./lib.nui" as types',
+      "export module M(v: types::R) {",
+      "  const local: types::R = v",
+      "  export const out: types::R = local",
+      "}"
+    ].join("\n"),
+    "independent.nui": "nui 1\nconst n: number = 41"
+  };
+  const rootFile = "root.nui";
+  const moduleFile = "module.nui";
+  const build = (source: typeof files, revision = 1) =>
+    Promise.all(Object.keys(source).map(file => bundle(source, file, revision, true)));
+  const bundles = await build(files);
+  bundles.forEach(legal);
+  const root = findBundle(bundles, rootFile);
+  const inputDecl = files[rootFile].indexOf("input:");
+  const inputUse = files[rootFile].indexOf("v: input") + 3;
+  const range = (from: number, text: string) => ({ from, to: from + text.length });
+  expect(queryDslDefinition({ ...snapshot(root), position: inputUse })).toEqual({
+    referenceRange: range(inputUse, "input"), declarationRange: range(inputDecl, "input")
+  });
+  expect(queryDslReferences({ ...snapshot(root), position: inputDecl })).toEqual({
+    declarationRange: range(inputDecl, "input"), referenceRanges: [range(inputUse, "input")]
+  });
+  const localRename = planDslRenameEditsResult(snapshot(root), inputUse, "renamed");
+  expect(localRename.status).toBe("ok");
+  if (localRename.status !== "ok") throw new Error("missing local Record rename plan");
+  expect(localRename.plan.edits).toEqual([inputDecl, inputUse].map(from => ({
+    ...range(from, "input"), expectedText: "input", newText: "renamed"
+  })));
+  const rewritten = applyLocal(root, localRename.plan.edits);
+  expect(rewritten).toBe(files[rootFile].replace("const input:", "const renamed:").replace("v: input", "v: renamed"));
+  const moduleUse = files[rootFile].indexOf("m::M") + 3;
+  const moduleDecl = files[moduleFile].indexOf("module M") + "module ".length;
+  const input = { index: root.index, documentId: id(rootFile), position: moduleUse,
+    reverseImporters: { status: "complete" as const, indexes: bundles.map(item => item.index) } };
+  const definition = queryMultiDocumentDefinition(input);
+  expect(definition?.reference.range).toEqual(range(moduleUse, "M"));
+  expect(definition?.target && minimal(definition.target)).toEqual(location(moduleFile, range(moduleDecl, "M")));
+  const plan = planMultiDocumentRename({ ...input, newName: "Changed", proveDocument: proofFor(bundles) });
+  expect(plan.status).toBe("ok");
+  if (plan.status !== "ok") throw new Error("missing public Module rename plan");
+  const documentEdits = Object.fromEntries(plan.plan.documents.map(document => [
+    String(document.source.documentId).split("/").at(-1)!, document.edits
+  ]));
+  const expectedEdit = (from: number) => ({ ...range(from, "M"), expectedText: "M", newText: "Changed" });
+  expect(documentEdits).toEqual({ [rootFile]: [expectedEdit(moduleUse)], [moduleFile]: [expectedEdit(moduleDecl)] });
+  const graphRewrite = { ...files };
+  for (const document of plan.plan.documents) {
+    const file = String(document.source.documentId).split("/").at(-1)! as keyof typeof files;
+    const owner = findBundle(bundles, file);
+    expect(document.source).toEqual(sourceIdentityOf(owner.graph.rootSource));
+    graphRewrite[file] = applyLocal(owner, document.edits);
+  }
+  expect(graphRewrite).toEqual({ ...files, [rootFile]: files[rootFile].replace("m::M", "m::Changed"),
+    [moduleFile]: files[moduleFile].replace("module M", "module Changed") });
+  graphRewrite[rootFile] = graphRewrite[rootFile].replace("const input:", "const renamed:").replace("v: input", "v: renamed");
+  const after = await build(graphRewrite, 2);
+  after.forEach(legal);
+  const afterRoot = findBundle(after, rootFile);
+  const renamedModuleUse = graphRewrite[rootFile].indexOf("m::Changed") + 3;
+  expect(queryMultiDocumentDefinition({ index: afterRoot.index, documentId: id(rootFile),
+    position: renamedModuleUse })?.target.range).toEqual(range(moduleDecl, "Changed"));
+  for (const candidate of [root, afterRoot]) {
+    await runtime({ ...primary[0]!, numeric: { n: 7 }, points: null }, candidate);
+  }
+  const wrongRole = await bundle({ ...files, [rootFile]: files[rootFile].replace("one.out.x", "one::out.x") }, rootFile, 1, true);
+  expect(wrongRole.compiled.document).toBeNull();
+}, 30_000);

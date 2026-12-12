@@ -22,26 +22,29 @@ export const saved = (file: string, text: string) => ({
   kind: "dependency-saved" as const, documentId: id(file), normalizedSource: text,
   savedSourceFingerprint: savedSourceFingerprintFromHost(hash(text))
 });
-export const idsFor = (file: string, text: string) => {
+export const idsFor = (file: string, text: string, authored?: true) => {
   let counter = 0;
   return reconcileStatements({ oldStatements: [], oldLines: [], oldElementIds: new Map(), oldStatementIds: new Map(),
-    newStatements: parseDslSnapshot({ normalizedSource: text, sourceRevision: 1 }).statements, newLines: text.split("\n")
+    newStatements: parseDslSnapshot({ normalizedSource: text, sourceRevision: 1 }, authored).statements, newLines: text.split("\n")
   }, { createStatementId: kind => `${file}:${kind}:${++counter}` }).assignedIds;
 };
-export const graphInput = (files: Record<string, string>, root: string, revision = 1) => ({
+export const graphInput = (files: Record<string, string>, root: string, revision = 1, authored?: true) => ({
+  ...(authored ? { stagedAuthoredEndpoint: authored } : {}),
   root: current(root, files[root]!, revision), declarationContributors: [moduleDeclarationContributor],
-  rootStatementIdByStatementIndex: idsFor(root, files[root]!),
-  savedDependencyStatementIdsForDocument: (source: MultiDocumentSourceSnapshot) => idsFor(posix.basename(source.documentId), source.normalizedSource),
+  rootStatementIdByStatementIndex: idsFor(root, files[root]!, authored),
+  savedDependencyStatementIdsForDocument: (source: MultiDocumentSourceSnapshot) => idsFor(posix.basename(source.documentId), source.normalizedSource, authored),
   loader: { async loadSavedDependency(importer: string, relative: string) {
     const file = posix.basename(posix.join(posix.dirname(importer), relative));
     return files[file] === undefined ? { status: "failed" as const, reason: "missing" as const }
       : { status: "loaded" as const, snapshot: saved(file, files[file]) };
   } }
 });
-export const compileGraph = (graph: MultiDocumentImportGraph) => {
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+export const compileGraph = (graph: MultiDocumentImportGraph, authored?: true) => {
+  const semanticsOptions = authored ? { stagedRootScalarReferenceRoles: authored } : {};
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, semanticsOptions);
   const node = graph.nodes.get(graph.rootDocumentId)!;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
+    ...semanticsOptions,
     preparsed: node.artifact.parsed, sourceRevision: graph.rootSource.sourceRevision,
     assignedStatementIds: node.artifact.statementIdByStatementIndex,
     moduleRuntimeContext: createModuleRuntimeContext(graph, analysis)
@@ -49,8 +52,8 @@ export const compileGraph = (graph: MultiDocumentImportGraph) => {
   const view = projectMultiDocumentModuleSemanticDocumentView({ source: graph.rootSource, compiled });
   return { graph, analysis, compiled, view, index: buildMultiDocumentSemanticOccurrenceIndex({ graph, documentViews: [view] }) };
 };
-export const bundle = async (files: Record<string, string>, root: string, revision = 1) =>
-  compileGraph(await buildMultiDocumentImportGraph(graphInput(files, root, revision)));
+export const bundle = async (files: Record<string, string>, root: string, revision = 1, authored?: true) =>
+  compileGraph(await buildMultiDocumentImportGraph(graphInput(files, root, revision, authored)), authored);
 export const texts = (row: Case) => Object.fromEntries(Object.entries(row.files)
   .map(([file, source]) => [file, canonicalRegressionSource(source.text)]));
 export const ranges = (row: Case, file: string, key: string): Range[] => {
