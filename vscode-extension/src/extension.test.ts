@@ -6371,11 +6371,12 @@ describe("VS Code production document lifecycle", () => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
-    const source = issue1743Stage8.replace("(120, 0)", "(120, 40)");
-    const broken = source.replace("Visible.start", "Missing");
+    const source = issue1743Stage8.replace("Visible.start", "Visible#start").replace("(120, 0)", "(120, 40)");
+    const broken = source.replace("Visible#start", "Missing");
     const library = issue1743MiniLib.replace("dy: 0", "dy: 20")
       .replace("  export point Tip =", "  layer imported_markers\n  export point Tip in imported_markers =");
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
@@ -6418,7 +6419,8 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(doc);
       mocks.evaluateRust = rust.evaluateInput;
       mocks.writeReferenceClipboard.mockClear();
-      setup(false, editor, [doc], undefined, () => graphHost.start());
+      setup(false, editor, [doc], undefined, () => { registry.start(); graphHost.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       panel = openPanelFor(editor);
       const handle = messageHandlerFor(panel);
       const requests: VscodeToExtensionMessage[] = [];
@@ -6520,7 +6522,7 @@ describe("VS Code production document lifecycle", () => {
         "nuinuiCAD.canvasHasSelection": false, "nuinuiCAD.canvasCanSelectInstance": false });
       await open(context);
       await chooseReference("Visible", "start");
-      await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible.start"));
+      await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Visible#start"));
 
       await open();
       await chooseReference("Visible", "start");
@@ -6536,8 +6538,8 @@ describe("VS Code production document lifecycle", () => {
       await click(10, 20);
       await assertSelection(tip, "after selecting the imported point");
       await open();
-      await chooseReference("N::Tip", "Body");
-      await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["Visible.start"], ["Visible.start"], ["N::Tip"]]));
+      await chooseReference("N.Tip", "Body");
+      await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["Visible#start"], ["Visible#start"], ["N.Tip"]]));
 
       // This layer is declared and used only by the saved imported Module.
       // Hiding it retires a live native invocation, not the entire stale frame.
@@ -6652,8 +6654,9 @@ describe("VS Code production document lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1743-copy-")));
     const rootPath = join(directory, "stage8.nui");
     const libraryPath = join(directory, "mini_lib.nui");
-    const source = issue1743Stage8 + "\nline Hidden = segment(start: Base, end: (30, 10), visible: false)\n";
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const source = issue1743Stage8.replace("Visible.start", "Visible#start") + "\nline Hidden = segment(start: Base, end: (30, 10), visible: false)\n";
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const evaluate = vi.fn(rust.evaluateInput);
@@ -6673,7 +6676,8 @@ describe("VS Code production document lifecycle", () => {
         staleCanvasReferenceContinuityFor: vi.fn(candidate => graphHost.staleCanvasReferenceContinuityFor(candidate)),
         verifySavedPickGraph: vi.fn((candidate, snapshot) => graphHost.verifySavedPickGraph(candidate, snapshot))
       };
-      setup(false, editor, [document], undefined, () => graphHost.start());
+      setup(false, editor, [document], undefined, () => { registry.start(); graphHost.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       panel = openPanelFor(editor);
       panel.webview.postMessage.mockResolvedValue(true);
       const canvas = panel;
@@ -6691,7 +6695,7 @@ describe("VS Code production document lifecycle", () => {
         return found;
       });
       await publicationFor(false);
-      const broken = source.replace("Visible.start", "Missing");
+      const broken = source.replace("Visible#start", "Missing");
       document.setSourceText(broken);
       document.version += 1;
       document.isDirty = true;
@@ -6761,7 +6765,7 @@ describe("VS Code production document lifecycle", () => {
       const proof = await proofFor(4);
       expect(proof).toMatchObject({ unverified: true });
       if (proof?.type !== "canvasReferenceCopyProofResult") throw Error("missing stale proof");
-      const leaf = proof.leaves.find(item => item.sourceText === "N::Tip");
+      const leaf = proof.leaves.find(item => item.sourceText === "N.Tip");
       expect(leaf).toBeDefined();
       await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
       const open = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
@@ -6770,7 +6774,7 @@ describe("VS Code production document lifecycle", () => {
       expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey: leaf!.key });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey: leaf!.key });
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("N::Tip");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("N.Tip");
       expect(evaluate).toHaveBeenCalledTimes(5);
       const acceptedCount = messages().filter(message => message.type === "canvasReferenceCopyOpen").length;
       // New proof generations cannot smuggle arbitrary Webview leaves or the
@@ -6792,7 +6796,7 @@ describe("VS Code production document lifecycle", () => {
             sourceStatementId: row.owner.sourceStatementId, instancePath: row.owner.instancePath
           } };
         };
-        const sentinel = () => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N::Tip"]]);
+        const sentinel = () => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N.Tip"]]);
         for (const [index, refused] of [
           selection("Hidden"),
           { ...identity, runtimeElementId: "not-an-old-evaluation-member" },
@@ -6841,7 +6845,7 @@ describe("VS Code production document lifecycle", () => {
         const visibleProof = await proofFor(2, replacementIdentity);
         expect(visibleProof).toMatchObject({ unverified: true });
         if (visibleProof?.type !== "canvasReferenceCopyProofResult") throw Error("missing visible proof");
-        const visibleLeaf = visibleProof.leaves.find(item => item.sourceText === "Visible.start");
+        const visibleLeaf = visibleProof.leaves.find(item => item.sourceText === "Visible#start");
         expect(visibleLeaf).toBeDefined();
         await command();
         const visibleOpen = messages().findLast(message => message.type === "canvasReferenceCopyOpen");
@@ -6850,7 +6854,7 @@ describe("VS Code production document lifecycle", () => {
         sentinel();
         await handle({ ...visibleOpen, type: "canvasReferenceCopyConfirmed", leafKey: visibleLeaf!.key });
         await handle({ ...visibleOpen, type: "canvasReferenceCopyConfirmed", leafKey: visibleLeaf!.key });
-        expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N::Tip"], ["Visible.start"]]);
+        expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["N.Tip"], ["Visible#start"]]);
         return;
       }
 
