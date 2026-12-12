@@ -637,8 +637,9 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
 
         const authoredReference = input.stagedAuthoredEndpoint
           ? parseDslAuthoredGeometryOperandReference(member.text) : null;
-        const authoredMember = authoredReference?.postfix?.[0]?.kind === "member" &&
-          authoredReference.occurrenceIndex === null ? authoredReference.postfix[0] : null;
+        const firstPostfix = authoredReference?.postfix?.[0];
+        const memberPostfix = firstPostfix?.kind === "member" ? firstPostfix : null;
+        const authoredMember = authoredReference?.occurrenceIndex === null ? memberPostfix : null;
         const lexicalReference = authoredReference ? null : parsedSourceReference(member.text);
         const sourceReference = authoredReference ??
           (input.stagedAuthoredEndpoint && lexicalReference?.property ? null : lexicalReference);
@@ -683,12 +684,17 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
             }
             const interfaceType = moduleGeometryInterfaceTypeOf(moduleParameter.parameter.type);
             if (interfaceType) {
-              if (authoredMember) return {
+              // This target is singular. Reject authored suffixes it cannot
+              // carry before lowering it to a bare parameter or an endpoint.
+              const unsupportedSuffix = memberPostfix?.nameRange ??
+                (input.stagedAuthoredEndpoint ? sourceReference.occurrenceRange : null);
+              if (unsupportedSuffix) return {
                 kind: "invalid",
                 diagnostic: {
                   code: "geometry-array-invalid-member",
-                  message: "geometry parameter に . member は指定できません。",
-                  span: { start: member.span.start + authoredMember.nameRange.start, end: member.span.start + authoredMember.nameRange.end }
+                  message: memberPostfix ? "geometry parameter に . member は指定できません。"
+                    : "単体の geometry parameter に index は指定できません。",
+                  span: { start: member.span.start + unsupportedSuffix.start, end: member.span.start + unsupportedSuffix.end }
                 }
               };
               const stageSelection = stageSelectionFor(moduleParameter.definitionStatementIndex, moduleParameter.definitionStatementId);
@@ -815,11 +821,13 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
             }
           }
         }
-        if (authoredMember && generatedPart?.kind !== "resolved") {
+        // A dot suffix may not fall through to the bare lexical target,
+        // including indexed forms not projected by either member carrier.
+        if (memberPostfix && generatedPart?.kind !== "resolved") {
           return { kind: "invalid", diagnostic: {
             code: "geometry-array-invalid-member",
             message: "geometry array member は現在の公開 Module geometry または名前付き生成 part を参照していません。",
-            span: member.span
+            span: { start: member.span.start + memberPostfix.nameRange.start, end: member.span.start + memberPostfix.nameRange.end }
           } };
         }
         if (lookup.kind !== "resolved") {
