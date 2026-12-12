@@ -99,13 +99,13 @@ group Outer {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = onLine(from: Base.start, distance: 2)"
+      "point P = onLine(from: Base#start, distance: 2)"
     ].join("\n");
-    const { target } = targetAt(source, "Base.start");
+    const { target } = targetAt(source, "Base#start", true);
     const proof = referencePickTargetProofFor(source, target);
 
     expect(proof).not.toBeNull();
-    expect(proof?.oldText).toBe("Base.start");
+    expect(proof?.oldText).toBe("Base#start");
     expect(referencePickTargetMatchesProof(source, target, proof!)).toBe(true);
 
     const equivalentTargetFromAnotherCompilerSession = {
@@ -121,6 +121,7 @@ group Outer {
     expect(referencePickTargetMatchesProof(source, equivalentTargetFromAnotherCompilerSession, proof!)).toBe(true);
 
     expect(referencePickTargetMatchesProof(`${source} `, target, proof!)).toBe(true);
+    expect(referencePickTargetMatchesProof(source.replace("Base#start", "Base.start"), target, proof!)).toBe(false);
     expect(referencePickTargetMatchesProof(
       source.slice(0, target.range.from) + "A" + source.slice(target.range.to),
       target,
