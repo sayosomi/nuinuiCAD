@@ -437,7 +437,7 @@ export const analyzeModuleBody = ({
         addGeometry(bodySemantic, "intermediates:point", pointSpan, reference);
       }
       const slots = bezierKnotScalarArguments(knot.args);
-      const earlier = slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))
+      const earlier = slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, input.stagedRootScalarReferenceRoles)))
         ? new Map(priorParent) : undefined;
       for (const { key, parameter: field, valueSpan: fieldSpan } of slots) {
         if (slots.filter(other => other.key === key).length !== 1) continue;
@@ -609,7 +609,7 @@ export const analyzeModuleBody = ({
         );
         const nextSource = sourceTextFor(nextStatement.candidateIndex);
         const nextAst = /^(?:if\s*\(|match\b)/.test(nextStatement.candidate.expression.trim())
-          ? parseScalarExpression(nextSource, nextStatement.candidate.expressionSpan, { allowOpaqueNamedCalls: true })
+          ? parseScalarExpression(nextSource, nextStatement.candidate.expressionSpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles })
           : null;
         for (const diagnostic of nextAst?.diagnostics ?? []) addLocal(nextStatement.candidateIndex, diagnostic);
         const geometryNextExpression = nextAst?.ast ? parseGeometryValueExpression({
@@ -690,7 +690,7 @@ export const analyzeModuleBody = ({
           const offsetCandidate = geometryInterfaceType === "point" && isPointOffsetPairCandidateSource(initializerSource);
           const dynamicCandidate = optionalGeometry || /^(?:if\s*\(|match\b)/.test(initializerSource) || initializerSource.includes("??") || offsetCandidate;
           const parsedExpression = dynamicCandidate
-            ? parseScalarExpression(source, initializerSpan, { allowOpaqueNamedCalls: true, allowPointOffsetPair: offsetCandidate })
+            ? parseScalarExpression(source, initializerSpan, { allowOpaqueNamedCalls: true, allowPointOffsetPair: offsetCandidate, rolePostfix: input.stagedRootScalarReferenceRoles })
             : { ast: null, diagnostics: [] };
           if (dynamicCandidate) {
             for (const diagnostic of parsedExpression.diagnostics) {
@@ -1068,8 +1068,8 @@ export const analyzeModuleBody = ({
           const bezierList = statement.construction === "bezier" ? statement.payloadSpans.intermediates : undefined;
           const knotUsesParent = bezierList && parseBezierKnots(sourceTextFor(statementIndex), bezierList).knots
             .some(knot => bezierKnotScalarArguments(knot.args).some(arg =>
-              hasBezierParentLocalArgument(arg.value)));
-          if (knotUsesParent || slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+              hasBezierParentLocalArgument(arg.value, input.stagedRootScalarReferenceRoles)));
+          if (knotUsesParent || slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, input.stagedRootScalarReferenceRoles)))) {
             const parentSlots = new Set(bezierList ? bezierPriorParentSlots(slots, bezierList.start, arg => arg.valueStart) : []);
             const earlier = new Map<string, ModuleScalarExpressionSemantic>();
             for (const arg of slots) {

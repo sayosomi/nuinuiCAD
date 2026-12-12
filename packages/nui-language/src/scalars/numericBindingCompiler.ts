@@ -425,7 +425,7 @@ export const compileNumericBindings = ({
     if (value === undefined || (!isNumericExpression(value) && !localArgumentSources) || !valueSpan) return;
     const source = logicalText.slice(valueSpan.start, valueSpan.end);
     const scalarParseResult = localArgumentSources
-      ? parseCallLocalArgumentExpression(source)
+      ? parseCallLocalArgumentExpression(source, undefined, stagedRootScalarReferenceRoles)
       : parseScalarExpression(source, { start: 0, end: source.length }, { rolePostfix: stagedRootScalarReferenceRoles });
     const refs = referencesIn(scalarParseResult.ast, source, valueSpan);
     candidates.push({
@@ -464,13 +464,13 @@ export const compileNumericBindings = ({
         ? statement.payloadSpans.intermediates : undefined;
       const knots = bezierList ? parseBezierKnots(logical.logicalText, bezierList).knots : [];
       const knotUsesParent = knots.some(knot => bezierKnotScalarArguments(knot.args)
-        .some(arg => hasBezierParentLocalArgument(arg.value)));
+        .some(arg => hasBezierParentLocalArgument(arg.value, stagedRootScalarReferenceRoles)));
       const priorParentKeys = new Map<string, string>();
       const construction = statement.kind === "element" ? constructionFor(statement.category, statement.construction) : null;
       if (statement.kind === "element" && construction) {
         const localArgumentSlots = geometryLocalArgumentParameters(construction, element);
         const slots = statement.attrs.filter(arg => localArgumentSlots.has(arg.key));
-        if (knotUsesParent || slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+        if (knotUsesParent || slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles)))) {
           const priorParentSlots = new Set(bezierList ? bezierPriorParentSlots(slots, bezierList.start, arg => arg.valueStart) : []);
           const seen = new Map<string, string>();
           const unique = new Set(slots.filter(arg => slots.filter(other => other.key === arg.key).length === 1).map(arg => arg.key));
@@ -490,7 +490,7 @@ export const compileNumericBindings = ({
       if (statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve") {
         for (const [index, knot] of knots.entries()) {
           const slots = bezierKnotScalarArguments(knot.args);
-          if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) continue;
+          if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles)))) continue;
           const seen = new Map(priorParentKeys);
           for (const slot of slots) {
             if (slots.filter(other => other.key === slot.key).length !== 1) continue;

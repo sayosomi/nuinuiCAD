@@ -1006,12 +1006,12 @@ export const analyzeTypedDeclarations = ({
     if (statement.kind === "element" && construction) {
       const slots = geometryLocalArgumentParameters(construction, element);
       if (statement.attrs.some(arg => slots.has(arg.key) &&
-          containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) return true;
+          containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles)))) return true;
       if (construction.construction === "bezier" && element.type === "bezierCurve") {
         const knots = statement.attrs.find(arg => arg.key === "intermediates")?.value;
         if (knots && parseBezierKnots(knots, { start: 0, end: knots.length }).knots.some(knot =>
           bezierKnotScalarArguments(knot.args).some(arg =>
-            containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value))))) return true;
+            containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles))))) return true;
       }
     }
     // An authored choice marker in a number input requires the scalar
@@ -1029,7 +1029,7 @@ export const analyzeTypedDeclarations = ({
       getParameterDefinitions(element).some(definition => {
         if (definition.kind !== "number") return false;
         const value = getParameterValue(element, definition.key) as import("../types/geometry").NumericValue;
-        return isNumericExpression(value) && (hasGeometryBuiltinCall(value.expression) || hasNamedBuiltinLocalArgument(value.expression));
+        return isNumericExpression(value) && (hasGeometryBuiltinCall(value.expression) || hasNamedBuiltinLocalArgument(value.expression, stagedRootScalarReferenceRoles));
       })) return true;
     return statement.attrs.some((attr) => {
       const hasTypedNumericOperator = /[\^%]/.test(attr.value);

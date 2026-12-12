@@ -326,12 +326,14 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
         { start: { x: 10, y: 0 }, control1: { x: 10, y: -length }, control2: { x: 0, y: -length }, end: { x: 0, y: 0 } }
       ];
       const rootControl = `const N: number = ${length}\ncurve Probe = ${call("N", "N")}`;
-      const rootDependency = `line G = segment(start: (0, 0), end: (${2 * length}, 0))\ncurve Probe = ${call("G.length / 2", ".startLength")}`;
-      const moduleCurve = `module M(L: number) {\n  export curve Probe = ${call("L", ".startLength")}\n}\ninstance I = M(L: ${length})`;
-      const branch = `module M(L: number) {\n  export const Probe: path = if (L > 0) { ${call("L", ".startLength")} } else { ` +
+      const line = `line G = segment(start: (0, 0), end: (${2 * length}, 0))`;
+      const mixedKnot = ".startLength / 2 + G#length / 4";
+      const rootDependency = `${line}\ncurve Probe = ${call("G#length / 2", mixedKnot)}`;
+      const moduleCurve = `module M(L: number) {\n  ${line}\n  export curve Probe = ${call("L", mixedKnot)}\n}\ninstance I = M(L: ${length})`;
+      const branch = `module M(L: number) {\n  ${line}\n  export const Probe: path = if (L > 0) { ${call("L", mixedKnot)} } else { ` +
         `bezier(start: (0, 0), end: (1, 0)) }\n}\ninstance I = M(L: ${length})`;
       for (const source of [rootControl, rootDependency, moduleCurve, branch]) {
-        const fixture = fixtureFromSource("nui 1\n" + source);
+        const fixture = fixtureFromSource("nui 1\n" + source, true);
         expect(fixture.compiled?.diagnostics, source).toEqual([]);
         expect(isRustEligibleFixture(fixture), source).toBe(true);
         const options = optionsFor(fixture);

@@ -673,7 +673,7 @@ export const applyArgs = (
         ) {
           break;
         }
-        const inspected = value.includes(".") ? parseCallLocalArgumentExpression(value) : null;
+        const inspected = value.includes(".") ? parseCallLocalArgumentExpression(value, undefined, resolvers.stagedRootScalarReferenceRoles) : null;
         const usesLocalArgument = inspected && containsCallLocalArgument(inspected);
         const admitsLocalArgument = usesLocalArgument && scanned.key &&
           (localArgumentSlots ??= geometryLocalArgumentParameters(spec, next)).get(scanned.key) === parameterKey;

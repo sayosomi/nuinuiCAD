@@ -41,18 +41,18 @@ export const containsCallLocalArgument = (parsed: ReturnType<typeof parseScalarE
     : parsed.diagnostics.some(diagnostic => diagnostic.code === "local-argument-nested-call");
 
 
-export const hasBezierParentLocalArgument = (source: string): boolean => {
+export const hasBezierParentLocalArgument = (source: string, rolePostfix?: true): boolean => {
   if (!source.includes(".")) return false;
-  const { ast } = parseCallLocalArgumentExpression(source);
+  const { ast } = parseCallLocalArgumentExpression(source, undefined, rolePostfix);
   return ast !== null && collectScalarExpressionReferences(ast, { includeCallLocalArguments: true })
     .some(reference => reference.callLocalArgument && !reference.nestedCallLocalArgument &&
       bezierParentNumberKeys.has(reference.name));
 };
 
 /** The scalar compiler, not the enclosing construction, owns these names. */
-export const hasNamedBuiltinLocalArgument = (source: string): boolean => {
+export const hasNamedBuiltinLocalArgument = (source: string, rolePostfix?: true): boolean => {
   if (!source.includes(".")) return false;
-  const parsed = parseCallLocalArgumentExpression(source);
+  const parsed = parseCallLocalArgumentExpression(source, undefined, rolePostfix);
   return parsed.ast !== null && collectScalarExpressionReferences(parsed.ast, { includeCallLocalArguments: true })
     .some(reference => reference.nestedCallLocalArgument);
 };

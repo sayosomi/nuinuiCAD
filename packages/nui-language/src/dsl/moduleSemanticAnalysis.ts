@@ -3982,12 +3982,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const bezierKnots = invocation.construction === "bezier" && intermediatesArgument
       ? parseBezierKnots(source, intermediatesArgument.valueSpan).knots : [];
     const knotsUseParent = bezierKnots.some(knot => bezierKnotScalarArguments(knot.args)
-      .some(arg => hasBezierParentLocalArgument(arg.value)));
+      .some(arg => hasBezierParentLocalArgument(arg.value, input.stagedRootScalarReferenceRoles)));
     const spec = invocation.category ? constructionFor(invocation.category, invocation.construction) : null;
     if (spec && invocation.args.some(arg => arg.value.includes("."))) {
       const slots = geometryLocalArgumentParameters(spec);
       const authored = invocation.args.filter(arg => arg.key && slots.has(arg.key));
-      if (knotsUseParent || authored.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+      if (knotsUseParent || authored.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, input.stagedRootScalarReferenceRoles)))) {
         const earlier = new Map<string, ModuleScalarExpressionSemantic>();
         for (const arg of authored) {
           if (!arg.key || authored.filter(other => other.key === arg.key).length !== 1) continue;
@@ -4602,7 +4602,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         const record = knot.span;
         const slots = bezierKnotScalarArguments(knot.args);
         const checked = new Map<string, ModuleScalarExpressionSemantic | null>();
-        if (slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value)))) {
+        if (slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, input.stagedRootScalarReferenceRoles)))) {
           const earlier = new Map(priorParent);
           for (const { key, valueSpan } of slots) {
             if (slots.filter(other => other.key === key).length !== 1) continue;
@@ -6705,8 +6705,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (isDslGeometryValueType(requiredExpectedType)) {
       const source = input.logicalTextByStatementIndex?.get(statementIndex);
       const parsed = source
-        ? parseScalarExpression(source, valueSpan, { allowOpaqueNamedCalls: true })
-        : parseScalarExpression(rawValue, { start: 0, end: rawValue.length }, { allowOpaqueNamedCalls: true });
+        ? parseScalarExpression(source, valueSpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles })
+        : parseScalarExpression(rawValue, { start: 0, end: rawValue.length }, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
       const geometryType = requiredExpectedType.kind === "point" ? "point" : "line";
       const expectedInterfaceType = requiredExpectedType.kind;
       const geometryExpression = parsed.ast && (parsed.ast.kind === "noneLiteral" || parsed.ast.kind === "valueIf" || parsed.ast.kind === "valueMatch")
@@ -7258,7 +7258,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const initializerSpan = statement.payloadSpans.initializer;
     if (!sourceDefinition || !resultDefinition || !initializerSpan) return null;
     const source = `${" ".repeat(initializerSpan.start)}${statement.initializer}`;
-    const parsed = parseScalarExpression(source, mapped.bodySpan, { allowOpaqueNamedCalls: true });
+    const parsed = parseScalarExpression(source, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
     for (const parserDiagnostic of parsed.diagnostics) {
       addLocal(value.statementIndex, parserDiagnostic);
     }
@@ -7458,7 +7458,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const offsetCandidate = geometryInterfaceType === "point" && isPointOffsetPairCandidateSource(initializerText);
       const dynamicCandidate = /^(?:if\s*\(|match\b)/.test(initializerText) || initializerText.includes("??") || initializerText === "none" || offsetCandidate;
       const parsedExpression = dynamicCandidate
-        ? parseScalarExpression(logicalSource, initializerSpan, { allowOpaqueNamedCalls: true, allowPointOffsetPair: offsetCandidate })
+        ? parseScalarExpression(logicalSource, initializerSpan, { allowOpaqueNamedCalls: true, allowPointOffsetPair: offsetCandidate, rolePostfix: input.stagedRootScalarReferenceRoles })
         : { ast: null, diagnostics: [] };
       if (dynamicCandidate) {
         for (const diagnostic of parsedExpression.diagnostics) {
@@ -7846,7 +7846,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const knots = rootSource && knotList ? parseBezierKnots(rootSource, knotList).knots : [];
     const priorParent = new Map<string, ModuleScalarExpressionSemantic>();
     if (rootSource && knotList && knots.some(knot => bezierKnotScalarArguments(knot.args)
-      .some(arg => hasBezierParentLocalArgument(arg.value)))) {
+      .some(arg => hasBezierParentLocalArgument(arg.value, input.stagedRootScalarReferenceRoles)))) {
       // This secondary typing pass must give the knot the same authored parent
       // scope as the canonical numeric compiler, without emitting parent sites twice.
       const earliestDiagnostics = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
@@ -7880,7 +7880,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }> = arg.special === "intermediates" && source
         ? knots.flatMap((knot, recordIndex) => {
             const slots = bezierKnotScalarArguments(knot.args);
-            const earlier = slots.some(slot => containsCallLocalArgument(parseCallLocalArgumentExpression(slot.value)))
+            const earlier = slots.some(slot => containsCallLocalArgument(parseCallLocalArgumentExpression(slot.value, undefined, input.stagedRootScalarReferenceRoles)))
               ? new Map(priorParent) : null;
             return slots.filter(slot => slots.filter(other => other.key === slot.key).length === 1).map(slot => ({
               parameterKey: 'intermediates:' + recordIndex + ':' + slot.parameter,

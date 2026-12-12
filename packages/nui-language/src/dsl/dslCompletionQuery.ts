@@ -2064,7 +2064,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     : recoveryIsExact(source, requestedRecovery) ? requestedRecovery?.liveCompiled : undefined;
   const stagedAuthoredReferenceRoles = requestedAuthoredRoles ?? exactLocalContext?.stagedRootScalarReferenceRoles ??
     (exactLocalContext?.moduleSemanticAnalysis ?? exactLocalContext?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
-  const local = queryDslLocalArgumentCompletion(source, position, exactLocalContext);
+  const local = queryDslLocalArgumentCompletion(source, position, exactLocalContext, stagedAuthoredReferenceRoles);
   if (local) return {
     context: { kind: "keyword", ...local.range, options: local.names, candidateKind: "literal" },
     category: "keyword",

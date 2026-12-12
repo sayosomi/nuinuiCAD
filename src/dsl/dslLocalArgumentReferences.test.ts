@@ -305,6 +305,25 @@ describe("#2268 authored parent Bezier slots", () => {
       diagnostic.physicalSpan?.segments.some(span => span.from === token && span.to === token + key.length + 1))).toBe(true);
   });
 
+  it("keeps earlier-label completion and definition beside an authored geometry selector", () => {
+    const source = [
+      "nui 1",
+      "line G = segment(start: (0, 0), end: (12, 0))",
+      receiver(`startLength: 6, intermediates: [${knot(".startLength / 2 + G#length / 4")}]`)
+    ].join("\n");
+    const key = source.indexOf("startLength:");
+    const from = source.lastIndexOf(".startLength") + 1;
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    expect(session.completion(from + 3)?.candidates.map(candidate => candidate.label)).toEqual(["startLength"]);
+    expect(session.definition(from + 3)).toEqual({
+      referenceRange: { from, to: from + 11 },
+      declarationRange: { from: key, to: key + 11 }
+    });
+    expect(session.localArgumentHover(from + 3)?.range).toEqual({ from, to: from + 11 });
+    expect(session.prepareRename(from + 3)).toBeNull();
+    expect(compile(source.replace(/^nui 1\n/, "").replace("G#length", "G.length"), true).status).toBe("fatal");
+  });
+
   it("offers exactly the authored prior candidates and maps the parent label in multiline Source", () => {
     const source = "nui 1\n" + receiver(
       `startLength: 2, // authored parent\n  intermediates: [\n    ${knot("(.startLength * 2)")}\n  ], endLength: .startLength`
