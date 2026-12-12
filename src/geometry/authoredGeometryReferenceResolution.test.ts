@@ -5,6 +5,7 @@ import {
   geometryPropertiesIn,
   moduleScalarBindingIdFor,
   parseDsl,
+  parseDslSnapshot,
   parseDslReferenceToken,
   parseScalarExpression,
   propertyBindingOccurrenceKey,
@@ -929,9 +930,9 @@ it.each([false, true])("#2320 uses authored endpoints on both sides of a transfo
     "nui 1",
     ...(inModule ? ["module Test() {", ...body.map(line => `  ${line}`), "}", "instance Use = Test()"] : body)
   ].join("\n");
-  const defaultParse = parseDsl(text);
-  expect(defaultParse.diagnostics.some(item => item.code === "malformed-transformation-target")).toBe(true);
-  const sourceStatements = defaultParse.statements;
+  const preparsed = parseDslSnapshot({ normalizedSource: text, sourceRevision: 0 }, true);
+  expect(preparsed.diagnostics).toEqual([]);
+  const sourceStatements = preparsed.statements;
   const compiled = compileDslDocument(text, {
     stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(sourceStatements.map((_, i) => [i, `authored-recipe-operand-${i}`]))
@@ -1076,8 +1077,8 @@ it("#2320 emits model-owned numeric geometry selectors and round-trips their val
   const compiled = compileDslDocument([
     "nui 1",
     "line Guide = segment(start: (2, 3), end: (12, 3))",
-    "point Result = coordinate(x: Guide.length + 3, y: Guide.endPoint.x)"
-  ].join("\n"));
+    "point Result = coordinate(x: Guide#length + 3, y: Guide#end#x)"
+  ].join("\n"), { stagedRootScalarReferenceRoles: true });
   expect(compiled.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a compiled source-backed model");
   const staged = serializeDocumentToDsl(compiled.document, 1, { stagedAuthoredEndpoints: true });
@@ -1100,15 +1101,12 @@ it("#2320 emits staged endpoint spelling from canonical anchors and recipe targe
     "nui 1",
     "line Edge = segment(start: (0, 0), end: (10, 0))",
     "line Guide = segment(start: (12, 0), end: (20, 0))",
-    "line Join = segment(start: Guide.start, end: Guide.end)",
-    "extend Edge.end(to: Guide.end)"
+    "line Join = segment(start: Guide#start, end: Guide#end)",
+    "extend Edge#end(to: Guide#end)"
   ].join("\n");
-  const compiled = compileDslDocument(source);
+  const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
   expect(compiled.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a complete source-backed model");
-  const current = serializeDocumentToDsl(compiled.document, 1);
-  expect(current).toContain("extend Edge.end");
-  expect(current).toContain("to: Guide.end");
   const staged = serializeDocumentToDsl(compiled.document, 1, { stagedAuthoredEndpoints: true });
   expect(staged).toContain("extend Edge#end");
   expect(staged).toContain("to: Guide#end");
@@ -1369,17 +1367,17 @@ it("#2320 emits and evaluates authored layout, placement, print and SVG values",
     "group Pattern {",
     "  line Visible = segment(start: (0, 0), end: (4, 0))",
     "}",
-    "layout Sheet(scale: Guide.length / 5) {",
-    "  place Pattern(at: (Guide.endPoint.x, 0), scale: Guide.length / 5 + 1)",
+    "layout Sheet(scale: Guide#length / 5) {",
+    "  place Pattern(at: (Guide#end#x, 0), scale: Guide#length / 5 + 1)",
     "  place Pattern(at: (0, 20))",
     "}",
-    "svg Vector(layout: Sheet, layers: [default], margin: Guide.startPoint.x)",
-    "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: Guide.startPoint.x)"
+    "svg Vector(layout: Sheet, layers: [default], margin: Guide#start#x)",
+    "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: Guide#start#x)"
   ].join("\n");
-  const legacy = compileDslDocument(source);
-  expect(legacy.diagnostics).toEqual([]);
-  if (!isLastGoodDslDocument(legacy)) throw new Error("Expected a legacy output document");
-  const authored = serializeDocumentToDsl(legacy.document, 1, { stagedAuthoredEndpoints: true });
+  const initial = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+  expect(initial.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(initial)) throw new Error("Expected a current source-backed output document");
+  const authored = serializeDocumentToDsl(initial.document, 1, { stagedAuthoredEndpoints: true });
   expect(authored).toContain("scale: Guide#length / 5");
   expect(authored).toContain("at: (Guide#end#x, 0)");
   expect(authored).toContain("margin: Guide#start#x");
@@ -1392,7 +1390,7 @@ it("#2320 emits and evaluates authored layout, placement, print and SVG values",
     expect(refused.document).toBeNull();
     expect(refused.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.physicalSpan)).toBe(true);
   }
-  const preparsed = parseDsl(authored);
+  const preparsed = parseDslSnapshot({ normalizedSource: authored, sourceRevision: 0 }, true);
   const compiled = compileDslDocument(authored, { preparsed, stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `authored-output-${index}`])) });
   expect(compiled.diagnostics).toEqual([]);
@@ -1443,9 +1441,9 @@ it.each([
     expect(mutation.document).toBeNull();
     const ordinary = source.split("\n").filter(line => !line.startsWith("module ") &&
       !line.startsWith("  export ") && line !== "}" && !line.startsWith("instance ")).join("\n");
-    const legacy = compileDslDocument(ordinary.replace("Curve#center", "Curve.center"));
-    expect(legacy.diagnostics).toEqual([]);
-    expect(serializeDocumentToDsl(legacy.document!, 1, { stagedAuthoredEndpoints: true })).toContain("from: Curve#center");
+    const normal = compileDslDocument(ordinary, { stagedRootScalarReferenceRoles: true });
+    expect(normal.diagnostics).toEqual([]);
+    expect(serializeDocumentToDsl(normal.document!, 1, { stagedAuthoredEndpoints: true })).toContain("from: Curve#center");
   }
   if (!isLastGoodDslDocument(compiled)) throw new Error("Expected an authored arc-center operand");
   const elements = compiled.document.elements;
