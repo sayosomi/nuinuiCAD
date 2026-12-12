@@ -76,10 +76,12 @@ export const numericSourceForModuleValue = (
       if (loweredExpression?.type?.kind !== "number") return undefined;
       continue;
     }
-    if (site.expression.geometryProperties.some(read => read.authoredOrdinaryMember &&
+    if (site.expression.geometryProperties.some(read => (read.authoredOrdinaryMember ||
+        (read.authoredRecordGeometry && read.resolution === "resolved" && read.target?.kind === "recordField" &&
+          reference.target?.kind === "recordField" && read.target.property === reference.target.property)) &&
         read.span.start === reference.span.start && read.span.end === reference.span.end)) {
-      // Record field identity is already present in the typed operand (as a
-      // field binding or a typed collection selection), not a legacy splice.
+      // The typed operand owns the exact Record field, including a geometry
+      // read through it. Its normalized name is not a legacy token to splice.
       if (loweredExpression?.type?.kind !== "number") return undefined;
       continue;
     }

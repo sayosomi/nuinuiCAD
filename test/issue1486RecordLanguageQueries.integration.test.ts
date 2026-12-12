@@ -286,3 +286,46 @@ it("#2320 keeps imported Record and Module navigation distinct from authorized m
   const wrongRole = await bundle({ ...files, [rootFile]: files[rootFile].replace("one.out.x", "one::out.x") }, rootFile, 1, true);
   expect(wrongRole.compiled.document).toBeNull();
 }, 30_000);
+
+it("#2320 requires the geometry separator only after a nominal Record field", async () => {
+  const rootFile = "root.nui";
+  const files = {
+    [rootFile]: [
+      "nui 1",
+      'import "./lib.nui" as types',
+      "const input: types::R = types::R(x: 7)",
+      "point Origin = coordinate(x: 11, y: 17)",
+      "const box: types::Box = types::Box(inner: input, anchor: Origin)",
+      "point Result = coordinate(x: box.inner.x, y: box.anchor#y)"
+    ].join("\n"),
+    "lib.nui": "nui 1\nexport record R(x: number)\nexport record Box(inner: R, anchor: point)"
+  };
+  const compiled = await bundle(files, rootFile, 1, true);
+  legal(compiled);
+  const source = files[rootFile];
+  const declaration = source.indexOf("input:");
+  const use = source.indexOf("inner: input") + "inner: ".length;
+  expect(queryDslDefinition({ ...snapshot(compiled), position: use })).toEqual({
+    declarationRange: { from: declaration, to: declaration + 5 }, referenceRange: { from: use, to: use + 5 }
+  });
+  const elements = compiled.compiled.document!.elements;
+  const origin = elements.find(element => element.name === "Origin");
+  const result = elements.find(element => element.name === "Result");
+  expect(origin).toBeDefined();
+  expect(result).toBeDefined();
+  expect(compiled.compiled.materializedNumericBindings?.filter(entry =>
+    entry.elementId === result?.id && entry.binding.parameterKey === "y")).toEqual([
+    expect.objectContaining({ binding: expect.objectContaining({
+      expression: "box.anchor#y", references: [],
+      typedExpression: expect.objectContaining({ kind: "geometryProperty", elementId: origin?.id, property: "y" })
+    }) })
+  ]);
+  await runtime({ ...primary[0]!, numeric: {}, points: [["Origin", 11, 17], ["Result", 7, 17]] }, compiled);
+  for (const [correct, wrong] of [
+    ["box.anchor#y", "box.anchor.y"], ["box.inner.x", "box.inner#x"], ["types::R", "types.R"]
+  ] as const) {
+    const invalid = await bundle({ ...files, [rootFile]: source.replace(correct, wrong) }, rootFile, 1, true);
+    expect(invalid.compiled.document).toBeNull();
+    expect(invalid.compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+  }
+}, 30_000);
