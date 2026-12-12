@@ -1235,11 +1235,11 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module M(dx: number, base: line) {",
       "  line A = segment(start: (dx, 0), end: (0, 0))",
-      "  point B = offset(from: base.start, dx: 10, dy: 0)",
+      "  point B = offset(from: base#start, dx: 10, dy: 0)",
       "  line Local = segment(start: (0, 0), end: (10, 0))",
-      "  point C = offset(from: Local.end, dx: 10, dy: 0)",
+      "  point C = offset(from: Local#end, dx: 10, dy: 0)",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const a = moduleBodyAt(compiled, 2);
     const b = moduleBodyAt(compiled, 3);
     const c = moduleBodyAt(compiled, 5);
@@ -1420,15 +1420,15 @@ describe("module semantic analysis", () => {
       "module M(lineParam: line, pointParam: point) {",
       "  line Local = segment(start: (0, 0), end: (10, 0))",
       "  arc Arc = arc(center: (0, 0), radius: 10, start: 0, end: 90)",
-      "  point FromLine = offset(from: Local.start, dx: 1, dy: 0)",
-      "  point FromArc = offset(from: Arc.center, dx: 1, dy: 0)",
-      "  point Endpoint = onLine(from: Local.end, distance: 1)",
-      "  point ParameterEndpoint = onLine(from: lineParam.end, distance: 1)",
+      "  point FromLine = offset(from: Local#start, dx: 1, dy: 0)",
+      "  point FromArc = offset(from: Arc#center, dx: 1, dy: 0)",
+      "  point Endpoint = onLine(from: Local#end, distance: 1)",
+      "  point ParameterEndpoint = onLine(from: lineParam#end, distance: 1)",
       "  line Plain = offset(sources: Local, distance: 1)",
-      "  point InvalidPointAccessor = offset(from: pointParam.start, dx: 1, dy: 0)",
-      "  point UnknownAccessor = offset(from: Local.foo, dx: 1, dy: 0)",
+      "  point InvalidPointAccessor = offset(from: pointParam#start, dx: 1, dy: 0)",
+      "  point UnknownAccessor = offset(from: Local#foo, dx: 1, dy: 0)",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(moduleBodyAt(compiled, 4).geometryReferences[0].reference).toMatchObject({ role: "derivedPoint", resolution: "resolved", target: { kind: "sourceGeometry", pointKey: "start" } });
     expect(moduleBodyAt(compiled, 5).geometryReferences[0].reference).toMatchObject({ role: "derivedPoint", resolution: "resolved", target: { kind: "sourceGeometry", category: "arc", pointKey: "center" } });
     expect(moduleBodyAt(compiled, 6).geometryReferences[0].reference).toMatchObject({ role: "lineEndpointReference", resolution: "resolved", target: { kind: "sourceGeometry", pointKey: "end" } });
@@ -1455,10 +1455,10 @@ module M() {
   line Branch = from(source: Out)
   move Branch(from: (0, 0), to: (1, 1))
   const NestedOut: line = Branch
-  point Start = offset(from: Out.start, dx: 1, dy: 0)
+  point Start = offset(from: Out#start, dx: 1, dy: 0)
 }
 instance I = M()
-`);
+`, true);
     expect(compiled.diagnostics).toEqual([]);
     const values = compiled.moduleSemanticAnalysis!.geometryValues;
     const target = (name: string) => unwrapModuleGeometrySourceTarget(values.find(value => value.name === name)!.initializer!.target!).target;
@@ -1489,10 +1489,10 @@ instance I = M()
       "  const Selected: line = L_base",
       "  line AliasOffset = offset(sources: [Selected], distance: 2, side: @left)",
       "  line UnselectedOffset = offset(sources: [L], distance: 2, side: @left)",
-      "  point Start = offset(from: L.start, dx: 0, dy: 0)",
+      "  point Start = offset(from: L#start, dx: 0, dy: 0)",
       "}",
       "instance I = M()"
-    ].join("\n"));
+    ].join("\n"), true);
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const definition = compiled.moduleSemanticAnalysis!.definitions.find((candidate) => candidate.name === "M")!;
@@ -1506,7 +1506,7 @@ instance I = M()
       expect(reference.resolution).toBe("resolved");
       expect(unwrapModuleGeometrySourceTarget(reference.target!).target).toMatchObject({ kind: "sourceGeometry", stagePath: [prefix] });
     }
-    expect(references.find((reference) => reference.source.includes("L.start"))).toMatchObject({
+    expect(references.find((reference) => reference.source.includes("L#start"))).toMatchObject({
       role: "derivedPoint",
       resolution: "resolved",
       target: { kind: "sourceGeometry", pointKey: "start" }
@@ -1573,9 +1573,9 @@ instance I = M()
       "line Outer = segment(start: (0, 0), end: (10, 0))",
       "module M(base: line) {",
       "  point A = offset(from: base, dx: 10, dy: 0)",
-      "  point B = offset(from: Outer.start, dx: 10, dy: 0)",
+      "  point B = offset(from: Outer#start, dx: 10, dy: 0)",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const body = compiled.moduleSemanticAnalysis!.definitions[0].bodyStatements;
     expect(body.find((statement) => statement.statementIndex === 3)?.geometryReferences[0].reference.resolution).toBe("invalid");
     expect(body.find((statement) => statement.statementIndex === 4)?.geometryReferences[0].reference).toMatchObject({
@@ -1818,12 +1818,12 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "}",
       "instance Outside = Base()",
       "module M() {",
-      "  line X = offset(sources: Outside::L, distance: 1)",
-      "  const length: number = Outside::L.length",
+      "  line X = offset(sources: Outside.L, distance: 1)",
+      "  const length: number = Outside.L#length",
       "  instance A = Base()",
-      "  line Y = offset(sources: A::L, distance: 1)",
+      "  line Y = offset(sources: A.L, distance: 1)",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const definition = compiled.moduleSemanticAnalysis!.definitions.find((candidate) => candidate.name === "M")!;
     expect(definition.bodyStatements.find((statement) => statement.statementIndex === 6)?.geometryReferences[0].reference.resolution).toBe("outerCapture");
     expect(definition.localScalars[0].initializer?.geometryProperties[0].resolution).toBe("outerCapture");
@@ -1831,6 +1831,31 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "module-outer-capture" })
     ]));
+  });
+
+  it("rejects an outer authored collection while retaining a local indexed endpoint", () => {
+    const text = [
+      "nui 1",
+      "module Maker() {",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "  export const paths: path[] = [L]",
+      "}",
+      "instance Outside = Maker()",
+      "module Consumer() {",
+      "  instance Local = Maker()",
+      "  point Good = from(source: Local.paths[0]#end)",
+      "  point Bad = from(source: Outside.paths[0]#end)",
+      "}"
+    ].join("\n");
+    const compiled = compileWithIds(text, true);
+    const consumer = compiled.moduleSemanticAnalysis!.definitions.find(definition => definition.name === "Consumer")!;
+    const site = (statementIndex: number) => consumer.bodyStatements.find(body => body.statementIndex === statementIndex)!
+      .geometryReferences[0]!.reference;
+    expect(site(8)).toMatchObject({ resolution: "resolved", target: { kind: "collectionIndex", pointKey: "end" } });
+    expect(site(9)).toMatchObject({ resolution: "outerCapture", target: null });
+    const diagnostic = compiled.diagnostics.find(d => d.code === "module-outer-capture" && d.line === 10);
+    const segment = diagnostic?.physicalSpan?.segments[0];
+    expect(segment && text.slice(segment.from, segment.to)).toBe("paths");
   });
 
   it("reports undefined, forward, and wrong-kind qualified module export instances", () => {
@@ -2020,9 +2045,9 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "  group G {",
       "    line L = segment(start: (0, 0), end: (10, 0))",
       "  }",
-      "  const length: number = G::L.length",
+      "  const length: number = G::L#length",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const property = compiled.moduleSemanticAnalysis!.definitions[0].localScalars[0].initializer!.geometryProperties[0];
 
     expect(property).toMatchObject({
@@ -2047,12 +2072,12 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "line B = segment(start: (50, 0), end: (50, 30))",
       "const paths: path[] = [A, B]",
       "const count: number = paths.length",
-      "const rootLength: number = paths[1].length",
+      "const rootLength: number = paths[1]#length",
       "module Read(paths: path[], index: number) {",
-      "  export const selectedLength: number = paths[index].length",
+      "  export const selectedLength: number = paths[index]#length",
       "}",
       "instance Use = Read(paths: [A, B], index: 1)"
-    ].join("\n"));
+    ].join("\n"), true);
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const analysis = compiled.moduleSemanticAnalysis!;

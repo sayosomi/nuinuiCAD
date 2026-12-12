@@ -953,6 +953,23 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
   };
 
+  // The authored member resolver never returns a usable outer instance.
+  // Preserve the exact capture diagnostic instead of treating it as an
+  // unknown public member or falling back to a generated-part lookup.
+  const authoredInstanceOuterCapture = (
+    statementIndex: number, ownerIndex: number | null, receiver: string, memberSpan: DslSpan
+  ): LocalDiagnostic | null => {
+    if (ownerIndex === null) return null;
+    const lookup = resolveModuleLexicalPath(statementIndex, ownerIndex, parseDslReferenceToken(receiver));
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance" ||
+        moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex) return null;
+    return issue("module-outer-capture", memberSpan,
+      "module body から outer module instance「" + receiver + "」を暗黙 capture できません。", {
+        relatedSources: relatedForDeclaration(lookup.declaration),
+        presentation: { key: "diagnostic.module-outer-capture", parameters: { name: receiver } }
+      });
+  };
+
   const resolveSourceScalar = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -1927,7 +1944,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             }
             if (publicMember) {
               const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, publicMember);
-              if (!qualified) return null;
+              if (!qualified) {
+                const capture = authoredInstanceOuterCapture(lookupIndex, ownerIndex, receiver.name, publicMember.nameRange);
+                return capture ? {
+                  node: { kind: "geometryProperty", span: access.span, elementName: receiver.name + "." + publicMember.name,
+                    elementNameSpan: { start: receiver.nameSpan.start, end: publicMember.nameRange.end },
+                    property: choiceProperty ?? selectors.join("."), propertySpan: { start: propertyStart.nameRange.start, end: access.span.end } },
+                  resolution: { target: null, type: null, resolution: "outerCapture", diagnostic: capture }
+                } : null;
+              }
               const exported = qualifiedScalarExportFor(qualified);
               if (exported?.kind !== "geometry") return null;
               const foreign = exported.exportedIdentity && exported.exportedIdentity.documentId !== input.documentId;
@@ -2791,6 +2816,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : path.segments.length > 1 && !indexedEndpoint
           ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan) : null;
       if (member && !qualified) {
+        const capture = authoredInstanceOuterCapture(
+          lookupIndex, ownerIndex, member.receiver.name, physicalSpan(member.member.nameRange)
+        );
+        if (capture) { addLocal(statementIndex, capture); return semantic(null, "outerCapture"); }
         addLocal(statementIndex, issue("module-geometry-reference", baseSpan, "Module instance の公開 collection を解決できません。"));
         return semantic(null, "invalid");
       }
@@ -3147,6 +3176,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ? resolveAuthoredSourceGeometryDeclaration(sourceNamespace, lookupIndex, path, authoredMember.name)
       : null;
     if (authoredMember?.kind === "member" && !memberExport && !generatedPart) {
+      const capture = authoredInstanceOuterCapture(lookupIndex, ownerIndex, base, {
+        start: semanticSpan.start + authoredMember.nameRange.start, end: semanticSpan.start + authoredMember.nameRange.end
+      });
+      if (capture) { addLocal(statementIndex, capture); return semantic(null, "outerCapture", null, derivedRole); }
       const receiver = resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true });
       if (receiver.kind === "resolved" && receiver.declaration.kind === "extract") {
         const part = resolveSourceGeneratedPart(sourceNamespace, receiver.declaration, authoredMember.name);
