@@ -1241,6 +1241,7 @@ export const buildModuleGeometryArrayRuntime = ({
       const reference = authored ? parseDslAuthoredGeometryOperandReference(member.text.trim()) : null;
       const exportedMember = reference?.postfix?.[0];
       if (reference && exportedMember?.kind === "member") {
+        if (reference.occurrenceRange) return null; // An indexed export must use the typed collection target.
         const instance = resolveSourceLexicalPath(runtimeSource.sourceNamespace, statementIndex, reference.path, {
           authoredRolePath: true
         });
@@ -1434,8 +1435,10 @@ export const buildModuleGeometryArrayRuntime = ({
 
   const resolveLineReferenceTargetAt = (token: string, statementIndex: number, currentPath: readonly string[], target?: ModuleGeometryReferenceSemantic["target"]) => {
     if (target?.kind === "collectionIndex") {
-      const resolved = resolveWholeReference(target.source, statementIndex, currentPath, new Set());
-      const indexed = indexedTargetFor(target, resolved.value, "line", currentPath);
+      const value = parseGeometryArrayDeferredModuleExportId(target.collectionValueId)
+        ? lowerValueById(target.collectionValueId, currentPath, new Set())
+        : resolveWholeReference(target.source, statementIndex, currentPath, new Set()).value;
+      const indexed = indexedTargetFor(target, value, "line", currentPath);
       return indexed && "kind" in indexed ? indexed : null;
     }
     const indexed = indexedSource(token);
@@ -1487,8 +1490,10 @@ export const buildModuleGeometryArrayRuntime = ({
           currentPath
         } satisfies GeometryInputTargetSource;
       }
-      const resolved = resolveWholeReference(target.source, statementIndex, currentPath, new Set());
-      const indexed = indexedTargetFor(target, resolved.value, "point", currentPath);
+      const value = parseGeometryArrayDeferredModuleExportId(target.collectionValueId)
+        ? lowerValueById(target.collectionValueId, currentPath, new Set())
+        : resolveWholeReference(target.source, statementIndex, currentPath, new Set()).value;
+      const indexed = indexedTargetFor(target, value, "point", currentPath);
       if (!indexed) return null;
       return "target" in indexed || "mode" in indexed || "kind" in indexed ? indexed : null;
     }

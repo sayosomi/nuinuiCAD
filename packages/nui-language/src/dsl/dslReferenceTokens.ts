@@ -360,8 +360,22 @@ export const parseDslAuthoredGeometryOperandReference = (source: string): DslSou
   if (parsed.kind !== "valid") return null;
   const postfix = parsed.reference.postfix;
   const member = postfix?.[0];
-  return postfix?.length === 1 && member?.kind === "member" && !member.optional
-    ? parsed.reference : authoredEndpointReference(parsed.reference, true, true);
+  if (member?.kind === "member" && !member.optional) {
+    const index = postfix?.[1];
+    if (index?.kind === "index") {
+      const reference = { ...parsed.reference, occurrenceIndex: index.expression, occurrenceIndexRange: index.expressionRange,
+        occurrenceRange: index.range };
+      if (postfix?.length === 2) return reference;
+      const endpoint = postfix?.[2];
+      if (postfix?.length === 3 && endpoint?.kind === "geometry" && !endpoint.optional &&
+          (endpoint.name === "start" || endpoint.name === "end")) {
+        return { ...reference, property: endpoint.name, propertyRange: endpoint.nameRange };
+      }
+      return null;
+    }
+    if (postfix?.length === 1) return parsed.reference;
+  }
+  return authoredEndpointReference(parsed.reference, true, true);
 };
 
 /** Project only a lexical drawable's construction-input member onto the existing carrier.
@@ -383,7 +397,8 @@ export const parseDslAuthoredConstructionInputReference = (source: string): DslS
 /** A writable selector can name a member or its start/end, never a read-only geometry property. */
 export const parseDslAuthoredTransformationTarget = (source: string): DslSourceReference | null => {
   const reference = parseDslAuthoredGeometryOperandReference(source);
-  return reference?.property === "center" ? null : reference;
+  return reference?.property === "center" ||
+    (reference?.occurrenceRange && reference.postfix?.[0]?.kind === "member") ? null : reference;
 };
 
 /** Reads a source reference at an absolute source position, stopping at the

@@ -203,11 +203,12 @@ export const matchesAuthoredIndexedGeometryProperty = (
  * Endpoint metadata still comes from the shared argument semantic resolver. */
 export const projectAuthoredBuiltinEndpoint = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
   if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
-  const [first, second] = node.postfix;
-  const indexed = first?.kind === "index" ? first : null;
-  const member = first?.kind === "member" && !first.optional ? first : null;
-  const endpoint = indexed || member ? second : first;
-  if (node.postfix.length !== (indexed || member ? 2 : 1) || endpoint?.kind !== "geometry" || endpoint.optional ||
+  const member = node.postfix[0]?.kind === "member" && !node.postfix[0].optional ? node.postfix[0] : null;
+  const indexPart = node.postfix[member ? 1 : 0];
+  const indexed = indexPart?.kind === "index" ? indexPart : null;
+  const endpointIndex = Number(Boolean(member)) + Number(Boolean(indexed));
+  const endpoint = node.postfix[endpointIndex];
+  if (node.postfix.length !== endpointIndex + 1 || endpoint?.kind !== "geometry" || endpoint.optional ||
       (endpoint.name !== "start" && endpoint.name !== "end")) return null;
   return {
     kind: "geometryProperty", span: node.span,

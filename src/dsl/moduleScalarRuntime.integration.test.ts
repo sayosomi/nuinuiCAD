@@ -4022,9 +4022,9 @@ describe("module scalar runtime integration", () => {
   });
 
   it("types an early Module-qualified literal collection endpoint as a numeric lineAngle", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
-      "const result: number = lineAngle(Use::out[1].start, Axis.end)",
+      "const result: number = lineAngle(Use.out[1]#start, Axis#end)",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
       "line Diagonal = segment(start: (0, 0), end: (10, 10))",
       "const Paths: path[] = [Axis, Diagonal]",
@@ -5744,7 +5744,7 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
   });
 
   it("keeps indexed point and line members on pure geometry targets", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "point A = coordinate(x: 1, y: 2)",
       "point B = coordinate(x: 3, y: 4)",
@@ -5753,7 +5753,7 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       "const lines: line[] = [AB, AB]",
       "line Selected = segment(start: points[0], end: points[1])",
       "module ReadLine(input: line) {",
-      "  const length: number = input.length",
+      "  const length: number = input#length",
       "  point SelectedAlias = coordinate(x: length, y: 0)",
       "}",
       "instance LineUse = ReadLine(input: lines[1])"
@@ -5895,17 +5895,18 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
   });
 
   it("remaps exported geometry value-for collections independently per Module instance", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for item in input { coordinate(x: item.x + 1, y: item.y) }",
+      "  export const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y) }",
       "}",
       "const first: point[] = [(1, 2), (3, 4)]",
       "const second: point[] = [(10, 20), (30, 40)]",
       "instance A = MapPoints(input: first)",
       "instance B = MapPoints(input: second)",
-      "line UseA = segment(start: A::mapped[0], end: A::mapped[1])",
-      "line UseB = segment(start: B::mapped[0], end: B::mapped[1])"
+      "const secondIndex: number = 1",
+      "line UseA = segment(start: A.mapped[0], end: A.mapped[secondIndex])",
+      "line UseB = segment(start: B.mapped[0], end: B.mapped[1])"
     ].join("\n"), "geometry-value-for-module-runtime");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -5920,10 +5921,36 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       start: { x: 11, y: 20 },
       end: { x: 31, y: 40 }
     });
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    })));
+    expect(rust.errors).toEqual([]);
+    expect(rust.computedGeometry.get(elementNamed(compiled, "UseA").id)).toMatchObject({
+      kind: "line", start: { x: 2, y: 2 }, end: { x: 4, y: 4 }
+    });
+    expect(rust.computedGeometry.get(elementNamed(compiled, "UseB").id)).toMatchObject({
+      kind: "line", start: { x: 11, y: 20 }, end: { x: 31, y: 40 }
+    });
     const mappedOccurrences = [...(result.computedGeometryValues?.values() ?? [])]
       .filter((entry) => entry.occurrence.mappedMemberIndex !== undefined);
     expect(new Set(mappedOccurrences.map((entry) => entry.occurrence.instancePath.join("/"))).size).toBe(2);
   });
+
+  it.each(["A::out[0]", "A#out[0]", "A?.out[0]", "A.hidden[0]", "A.out[false]", "A.scalar[0]"])(
+    "refuses invalid authored Module collection geometry operands: %s", (operand) => {
+      const compiled = compileAuthored([
+        "nui 1",
+        "module Make() {",
+        "  export const out: point[] = [(1, 2)]",
+        "  const hidden: point[] = [(9, 9)]",
+        "  export const scalar: number[] = [3]",
+        "}",
+        "instance A = Make()",
+        `line Use = segment(start: ${operand}, end: (10, 0))`
+      ].join("\n"), "authored-module-collection-geometry-negative");
+      expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
+  );
 
   it("preserves line[] and path[] value-for interfaces through line consumers", () => {
     const compiled = compileWithIds([

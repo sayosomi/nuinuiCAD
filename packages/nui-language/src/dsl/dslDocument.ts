@@ -124,7 +124,7 @@ import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredEndpointReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -1241,7 +1241,7 @@ export const compileDslDocument = (
       const sources = [attribute.value, ...splitDslList(attribute.value)];
       return sources.some((source) =>
         containsCollectionIndex(parseScalarExpression(source, { start: 0, end: source.length }).ast) ||
-        Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredEndpointReference(source)?.occurrenceRange)
+        Boolean(options.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(source)?.occurrenceRange)
       );
     })
   );

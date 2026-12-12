@@ -41,7 +41,7 @@ import { analyzeModuleBody } from "./moduleBodySemantic";
 import { parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
-import { projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredOrdinaryMember, projectAuthoredPublicCollectionIndex, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { validateChoiceMatchExhaustiveness, validateOptionalMatchExhaustiveness } from "../scalars/expressionTypecheck";
 import { optionalMatchBinderId } from "../scalars/optionalMatchBinder";
@@ -2679,11 +2679,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const authoredOperand = input.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(trimmed) : null;
     const indexedEndpoint = authoredOperand?.occurrenceRange ? authoredOperand.property : null;
     const indexedEnd = indexedEndpoint ? authoredOperand!.occurrenceRange!.end : null;
+    const authoredIndexedMember = authoredOperand?.occurrenceRange != null && authoredOperand.postfix?.[0]?.kind === "member";
+    const parserOptions = authoredIndexedMember ? { rolePostfix: true as const } : undefined;
     const parsedScalar = logicalSource
-      ? parseScalarExpression(logicalSource, indexedEnd === null ? semanticSpan : { start: semanticSpan.start, end: semanticSpan.start + indexedEnd })
-      : parseScalarExpression(trimmed, { start: 0, end: indexedEnd ?? trimmed.length });
-    if (parsedScalar.ast?.kind === "collectionIndex") {
-      const node = parsedScalar.ast;
+      ? parseScalarExpression(logicalSource, indexedEnd === null ? semanticSpan : { start: semanticSpan.start, end: semanticSpan.start + indexedEnd }, parserOptions)
+      : parseScalarExpression(trimmed, { start: 0, end: indexedEnd ?? trimmed.length }, parserOptions);
+    const node = parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
+      : authoredIndexedMember && parsedScalar.ast?.kind === "referenceAccess"
+        ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) : null;
+    if (node) {
       const base = node.name;
       const baseSpan = logicalSource
         ? node.nameSpan
@@ -2691,10 +2695,25 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       referenceNameSpan = baseSpan;
       const collectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
       const path = parseDslReferenceToken(base);
-      const qualified = path.segments.length > 1 && !indexedEndpoint
-        ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan)
-        : null;
+      const physicalSpan = (span: DslSpan) => logicalSource ? span
+        : { start: semanticSpan.start + span.start, end: semanticSpan.start + span.end };
+      const member = node.authoredMember;
+      const qualified = member
+        ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
+          { name: member.receiver.name, nameSpan: physicalSpan(member.receiver.nameSpan) },
+          { name: member.member.name, nameRange: physicalSpan(member.member.nameRange) })
+        : path.segments.length > 1 && !indexedEndpoint
+          ? resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, baseSpan) : null;
+      if (member && !qualified) {
+        addLocal(statementIndex, issue("module-geometry-reference", baseSpan, "Module instance の公開 collection を解決できません。"));
+        return semantic(null, "invalid");
+      }
       const deferredQualified = qualified?.kind === "deferred" ? qualified : null;
+      if (input.stagedRootScalarReferenceRoles && deferredQualified && !member) {
+        addLocal(statementIndex, issue("module-instance-member-requires-dot", deferredQualified.memberSpan,
+          "Module instance の公開 collection には . を使用してください。"));
+        return semantic(null, "invalid");
+      }
       const collection = deferredQualified
         ? qualifiedCollectionExportFor(deferredQualified)
         : null;
