@@ -61,14 +61,14 @@ const mappedPointFixture = (index: number) => fixtureFromSource([
   "line Vertical = segment(start: (5, -5), end: (5, 5))",
   "const points: point[] = [(0, 0), (3, 4)]",
   "const mapped: point[] = for item in points {",
-  "  if (item.x == 0) {",
+  "  if (item#x == 0) {",
   "    intersection(line1: Horizontal, line2: Vertical, index: 1 / 0)",
   "  } else {",
-  "    coordinate(x: item.x, y: item.y)",
+  "    coordinate(x: item#x, y: item#y)",
   "  }",
   "}",
   `line Use = segment(start: mapped[${index}], end: (20, 20))`
-].join("\n"));
+].join("\n"), true);
 
 const errorMessages = (result: ReturnType<typeof evaluationPayloadToResult>) =>
   result.errors.map((error) => error.message).join("\n");
@@ -134,7 +134,7 @@ describe("indexed immutable geometry collection aliases through Rust", () => {
       "line Use = segment(start: chosen, end: (20, 20))",
       "line Direct = segment(start: points[0], end: (20, 20))",
       "line OrdinaryUse = segment(start: ordinary, end: (20, 20))"
-    ].join("\n"));
+    ].join("\n"), true);
     const request = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
     const chosen = valueEntryFor(fixture, "chosen");
     const ordinary = valueEntryFor(fixture, "ordinary");
@@ -160,13 +160,13 @@ describe("indexed immutable geometry collection aliases through Rust", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4), (1, 2)]",
-      "const mapped: point[] = for item in points { coordinate(x: item.x + 10, y: item.y) }",
+      "const mapped: point[] = for item in points { coordinate(x: item#x + 10, y: item#y) }",
       "const chosen: point = mapped[2]",
       "const runtimeChosen: point = mapped[1 + 1]",
       "line UseChosen = segment(start: chosen, end: (0, 0))",
       "line UseRuntime = segment(start: runtimeChosen, end: (0, 0))",
       "line Direct = segment(start: mapped[2], end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const request = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
     const mappedEntries = request.geometryValueProgram?.filter((entry) => entry.occurrence.mappedMemberIndex !== undefined) ?? [];
     expect(mappedEntries.map((entry) => entry.occurrence.mappedMemberIndex)).toEqual([0, 1, 2]);
@@ -205,7 +205,7 @@ describe("indexed immutable geometry collection aliases through Rust", () => {
       "const paths: path[] = [Square, Triangle]",
       "const chosenPath: path = paths[1]",
       "line UsePath = offset(sources: [chosenPath], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
-    ].join("\n"));
+    ].join("\n"), true);
     const request = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
     const lineAlias = valueEntryFor(fixture, "chosenLine");
     const pathAlias = valueEntryFor(fixture, "chosenPath");
@@ -232,7 +232,7 @@ describe("indexed immutable geometry collection aliases through Rust", () => {
       "const lines: line[] = [Base]",
       "const mapped: path[] = for item in lines { item }",
       "const Same: point = intersection(line1: mapped[0], line2: mapped[0])"
-    ].join("\n"));
+    ].join("\n"), true);
     const request = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
     const same = valueEntryFor(fixture, "Same");
     expect(request.geometryValueProgram?.some((entry) =>
@@ -305,7 +305,7 @@ describe("indexed immutable geometry collection aliases through Rust", () => {
       "const points: point[] = [(1, 2)]",
       `const selectedIndex: number = ${indexExpression}`,
       "line Use = segment(start: points[selectedIndex], end: (20, 20))"
-    ].join("\n"));
+    ].join("\n"), true);
     const options = optionsFor(fixture);
     const referencePayload = evaluateElementsReferencePayload(fixture.elements, options);
     const rustPayload = await evaluateRust(fixture);
@@ -322,17 +322,17 @@ describe("indexed immutable geometry collection aliases through Rust", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for item in input { coordinate(x: item.x + 1, y: item.y) }",
+      "  export const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y) }",
       "}",
       "const first: point[] = [(1, 2), (3, 4)]",
       "const second: point[] = [(10, 20), (30, 40)]",
       "instance A = MapPoints(input: first)",
       "instance B = MapPoints(input: second)",
-      "const chosenA: point = A::mapped[1]",
-      "const chosenB: point = B::mapped[1]",
+      "const chosenA: point = A.mapped[1]",
+      "const chosenB: point = B.mapped[1]",
       "line UseA = segment(start: chosenA, end: (0, 0))",
       "line UseB = segment(start: chosenB, end: (0, 0))"
-    ].join("\n"));
+    ].join("\n"), true);
     const request = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
     const mapped = request.geometryValueProgram?.filter((entry) => entry.occurrence.mappedMemberIndex !== undefined) ?? [];
     expect(mapped).toHaveLength(4);
