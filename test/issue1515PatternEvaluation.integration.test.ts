@@ -54,9 +54,10 @@ describe("#1515 frozen pattern source revisions × persistent production Rust", 
     let current: TextCompileResult | undefined;
     for (const cp of unit.checkpoints) {
       const previous = current;
-      current = previous ? compileCanonicalText(previous, sourceFor(cp)) : compileFreshCanonicalText(sourceFor(cp));
-      const fresh = compileFreshCanonicalText(sourceFor(cp));
-      assertCompiled(current, fresh, cp, unit, previous);
+      const source = sourceFor(cp, true);
+      current = previous ? compileCanonicalText(previous, source) : compileFreshCanonicalText(source, true);
+      const fresh = compileFreshCanonicalText(source, true);
+      assertCompiled(current, fresh, cp, unit, previous, true);
       if (cp.invalid) {
         record({ unit: unit.id, file: cp.file, status: "EXPECTED_FATAL_LAST_GOOD_DISTINCT", diagnostics: current.diagnostics });
         continue;
