@@ -19,11 +19,11 @@ beforeAll(() => {
 afterAll(() => rust?.dispose());
 const fixture = [
   "nui 1", "const height: number = 8", "point Base = coordinate(x: 10, y: 20)",
-  "point Target = coordinate(x: Base.x - 10, y: Base.y + height / 2)",
+  "point Target = coordinate(x: Base#x - 10, y: Base#y + height / 2)",
   "point Dependent = offset(from: Target, dx: 1, dy: 0)", ""
 ].join("\n");
 
-const plan = (raw: string, direction: CoordinateOffsetDirection, roles?: true) => {
+const plan = (raw: string, direction: CoordinateOffsetDirection, roles: true = true) => {
   const document = compileFreshCanonicalText(raw, roles);
   if (document.status === "fatal") throw Error(JSON.stringify(document.diagnostics));
   const caret = raw.indexOf("point Target") + "point ".length;
@@ -49,7 +49,7 @@ it("proves the root point and its downstream geometry, with changing inputs and 
   }
   for (const [text, x, y] of [[rewritten, 0, 24], [rewritten.replace("x: 10, y: 20", "x: 30, y: 40")
     .replace("height: number = 8", "height: number = 12"), 20, 46]] as const) {
-    const compiled = compileFreshCanonicalText(text);
+    const compiled = compileFreshCanonicalText(text, true);
     if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
     const prepared = prepareRustEvaluation(compiled.doc.document.elements, buildEvaluationOptions({ compiledDocument: compiled.doc, evaluationLimitIndex: undefined }));
     expect(prepared.rustEligible).toBe(true);
@@ -113,30 +113,30 @@ it.each([
   ["immutable point alias", [
     "const Origin: point = coordinate(x: 10, y: 20)",
     "const Base: point = Origin",
-    "point Target = coordinate(x: Base.x + 3, y: Base.y - 4)"
+    "point Target = coordinate(x: Base#x + 3, y: Base#y - 4)"
   ], "Base", 13, 16],
   ["line start", [
     "line Edge = segment(start: (10, 20), end: (30, 40))",
-    "point Target = coordinate(x: Edge.startPoint.x + 3, y: Edge.startPoint.y + 4)"
-  ], "Edge.start", 13, 24],
+    "point Target = coordinate(x: Edge#start#x + 3, y: Edge#start#y + 4)"
+  ], "Edge#start", 13, 24],
   ["arc center", [
     "arc Arc = arc(center: (10, 20), radius: 10, start: 0, end: 90)",
-    "point Target = coordinate(x: Arc.centerPoint.x + 3, y: Arc.centerPoint.y + 4)"
-  ], "Arc.center", 13, 24],
+    "point Target = coordinate(x: Arc#centerPoint#x + 3, y: Arc#centerPoint#y + 4)"
+  ], "Arc#center", 13, 24],
   ["start after reversal", [
     "line Edge = segment(start: (10, 20), end: (30, 40))",
     "reverse Edge()",
-    "point Target = coordinate(x: Edge.startPoint.x + 3, y: Edge.startPoint.y + 4)"
-  ], "Edge.start", 33, 44],
+    "point Target = coordinate(x: Edge#start#x + 3, y: Edge#start#y + 4)"
+  ], "Edge#start", 33, 44],
   ["start before reversal", [
     "line Edge = segment(start: (10, 20), end: (30, 40))",
-    "point Target = coordinate(x: Edge.startPoint.x + 3, y: Edge.startPoint.y + 4)",
+    "point Target = coordinate(x: Edge#start#x + 3, y: Edge#start#y + 4)",
     "reverse Edge()"
-  ], "Edge.start", 13, 24],
+  ], "Edge#start", 13, 24],
   ["line end", [
     "line Edge = segment(start: (10, 20), end: (30, 40))",
-    "point Target = coordinate(x: Edge.endPoint.x + 3, y: Edge.endPoint.y + 4)"
-  ], "Edge.end", 33, 44]
+    "point Target = coordinate(x: Edge#end#x + 3, y: Edge#end#y + 4)"
+  ], "Edge#end", 33, 44]
 ] as const)("preserves the canonical %s in both directions through Rust", async (_label, rows, anchor, x, y) => {
   const source = ["nui 1", ...rows, "point Dependent = offset(from: Target, dx: 1, dy: 0)"].join("\n");
   const forward = plan(source, "to-offset");
@@ -160,7 +160,7 @@ it.each([
     "point Base = coordinate(x: 90, y: 99)",
     "module M(h: number) {",
     "  point Base = coordinate(x: 10, y: 20)",
-    "  export point Target = coordinate(x: Base.x + 3, y: Base.y + h)",
+    "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
     "}",
     "instance One = M(h: 4)",
     "instance Two = M(h: 8)"
@@ -169,7 +169,7 @@ it.each([
     "module M(h: number) {",
     "  const Origin: point = coordinate(x: 10, y: 20)",
     "  const Base: point = Origin",
-    "  export point Target = coordinate(x: Base.x + 3, y: Base.y + h)",
+    "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
     "}",
     "instance One = M(h: 4)",
     "instance Two = M(h: 8)"
@@ -179,12 +179,12 @@ it.each([
     "point Q = coordinate(x: 30, y: 40)",
     "const Points: point[] = [P, Q]",
     "for each in range(min: 0, max: 1, step: 1) {",
-    "  point Target = coordinate(x: Points[each].x + 3, y: Points[each].y + 4)",
+    "  point Target = coordinate(x: Points[each]#x + 3, y: Points[each]#y + 4)",
     "}"
   ], [[13, 24], [33, 44]]],
   ["point parameter", [
     "module M(Base: point, h: number) {",
-    "  export point Target = coordinate(x: Base.x + 3, y: Base.y + h)",
+    "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
     "}",
     "instance One = M(Base: (10, 20), h: 4)",
     "instance Two = M(Base: (30, 40), h: 8)"
@@ -194,18 +194,18 @@ it.each([
     "point Q = coordinate(x: 30, y: 40)",
     "const Points: point[] = [P, Q]",
     "const i: number = 0",
-    "point Target = coordinate(x: Points[i + 1].x + 3, y: Points[i + 1].y + 4)"
+    "point Target = coordinate(x: Points[i + 1]#x + 3, y: Points[i + 1]#y + 4)"
   ], [[33, 44]]],
   ["indexed generated point", [
     "for each in range(min: 0, max: 1, step: 1) {",
     "  point Mark = coordinate(x: 10 + each * 20, y: 20 + each * 20)",
     "}",
     "const i: number = 0",
-    "point Target = coordinate(x: Mark[i + 1].x + 3, y: Mark[i + 1].y + 4)"
+    "point Target = coordinate(x: Mark[i + 1]#x + 3, y: Mark[i + 1]#y + 4)"
   ], [[33, 44]]],
   ["Module line parameter start", [
     "module M(Edge: line) {",
-    "  export point Target = coordinate(x: Edge.startPoint.x + 3, y: Edge.startPoint.y + 4)",
+    "  export point Target = coordinate(x: Edge#start#x + 3, y: Edge#start#y + 4)",
     "}",
     "line First = segment(start: (10, 20), end: (0, 0))",
     "line Second = segment(start: (30, 40), end: (1, 1))",
@@ -217,22 +217,22 @@ it.each([
     "  export line Edge = segment(start: Base, end: (1, 1))",
     "}",
     "instance One = M(Base: (30, 40))",
-    "point Target = coordinate(x: One::Edge.startPoint.x + 3, y: One::Edge.startPoint.y + 4)"
+    "point Target = coordinate(x: One.Edge#start#x + 3, y: One.Edge#start#y + 4)"
   ], [[33, 44]]],
   ["Module exported immutable point", [
     "module M() {",
     "  export const Anchor: point = coordinate(x: 10, y: 20)",
     "}",
     "instance One = M()",
-    "point Target = coordinate(x: One::Anchor.x + 3, y: One::Anchor.y + 4)"
+    "point Target = coordinate(x: One.Anchor#x + 3, y: One.Anchor#y + 4)"
   ], [[13, 24]]],
   ["local export", [
     "module M(Base: point) {",
-    "  export point Anchor = coordinate(x: Base.x, y: Base.y)",
+    "  export point Anchor = coordinate(x: Base#x, y: Base#y)",
     "}",
     "instance One = M(Base: (10, 20))",
     "instance Two = M(Base: (30, 40))",
-    "point Target = coordinate(x: Two::Anchor.x + 3, y: Two::Anchor.y + 4)"
+    "point Target = coordinate(x: Two.Anchor#x + 3, y: Two.Anchor#y + 4)"
   ], [[33, 44]]]
 ] as const)("retains exact %s geometry for both directions and all instances", async (_label, rows, expected) => {
   const forward = plan(["nui 1", ...rows].join("\n"), "to-offset");
@@ -321,9 +321,9 @@ it.each([undefined, true] as const)("retains the exact point exported by a saved
 it("does not authorize a selected collection occurrence outside the runtime range", async () => {
   const source = [
     "nui 1", "point P = coordinate(x: 10, y: 20)", "const Points: point[] = [P]", "const i: number = 3",
-    "point Target = coordinate(x: Points[i].x + 3, y: Points[i].y + 4)"
+    "point Target = coordinate(x: Points[i]#x + 3, y: Points[i]#y + 4)"
   ].join("\n");
-  const result = compileFreshCanonicalText(source);
+  const result = compileFreshCanonicalText(source, true);
   if (result.status === "fatal") {
     expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
     return;
@@ -342,17 +342,17 @@ it("does not authorize a selected collection occurrence outside the runtime rang
 it.each([
   ["immutable backing", [
     "const Origin: point = coordinate(x: 10, y: 20)", "const Base: point = Origin",
-    "point Target = coordinate(x: Base.x + 3, y: Base.y - 4)"
+    "point Target = coordinate(x: Base#x + 3, y: Base#y - 4)"
   ], "x: 10, y: 20", "x: 30, y: 40", [[13, 16], [33, 36]]],
   ["typed collection index", [
     "point P = coordinate(x: 10, y: 20)", "point Q = coordinate(x: 30, y: 40)",
     "const Points: point[] = [P, Q]", "const i: number = 0",
-    "point Target = coordinate(x: Points[i].x + 3, y: Points[i].y + 4)"
+    "point Target = coordinate(x: Points[i]#x + 3, y: Points[i]#y + 4)"
   ], "const i: number = 0", "const i: number = 1", [[13, 24], [33, 44]]],
   ["typed generated index", [
     "for each in range(min: 0, max: 1, step: 1) {",
     "  point Mark = coordinate(x: 10 + each * 20, y: 20 + each * 20)", "}",
-    "const i: number = 0", "point Target = coordinate(x: Mark[i].x + 3, y: Mark[i].y + 4)"
+    "const i: number = 0", "point Target = coordinate(x: Mark[i]#x + 3, y: Mark[i]#y + 4)"
   ], "const i: number = 0", "const i: number = 1", [[13, 24], [33, 44]]]
 ] as const)("retains live %s changes, not just the value at conversion time", async (_label, rows, from, to, expected) => {
   const source = ["nui 1", ...rows].join("\n");
@@ -361,7 +361,7 @@ it.each([
   for (const form of [forward.candidate, reverse.candidate]) {
     for (const [input, answer] of [[form.spans.sourceMap.source, expected[0]],
       [form.spans.sourceMap.source.replace(from, to), expected[1]]] as const) {
-      const compiled = compileFreshCanonicalText(input);
+      const compiled = compileFreshCanonicalText(input, true);
       if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
       const options = buildEvaluationOptions({ compiledDocument: compiled.doc, evaluationLimitIndex: undefined });
       const prepared = prepareRustEvaluation(compiled.doc.document.elements, options);
@@ -378,7 +378,7 @@ it.each([
 });
 
 const compileLocal = (source: string) => {
-  const value = compileFreshCanonicalText(source);
+  const value = compileFreshCanonicalText(source, true);
   if (value.status === "fatal") throw Error(JSON.stringify(value.diagnostics));
   return value.doc;
 };
@@ -416,7 +416,7 @@ const compareTargetPoints = async (
 
 it("refuses unproved bare-axis copying and preserves +0 for an omitted delta after live signed-zero change", async () => {
   const start = ["nui 1", "const v: number = 1", "point Base = coordinate(x: -1 * v, y: 20)"].join("\n");
-  const copy = start + "\npoint Target = coordinate(x: Base.x, y: Base.y + 4)";
+  const copy = start + "\npoint Target = coordinate(x: Base#x, y: Base#y + 4)";
   const offset = start + "\npoint Target = offset(from: Base, dy: 4)";
   const read = compileLocal(copy);
   const caret = copy.indexOf("Target");
@@ -424,7 +424,7 @@ it("refuses unproved bare-axis copying and preserves +0 for an omitted delta aft
     read, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
   const reverse = plan(offset, "to-coordinate");
   const rewritten = reverse.candidate.spans.sourceMap.source;
-  expect(rewritten).toContain("x: Base.x + 0");
+  expect(rewritten).toContain("x: Base#x + 0");
   const again = plan(rewritten, "to-offset");
   expect(again.candidate.spans.sourceMap.source).toContain("dx: 0");
   for (const source of [offset, rewritten, again.candidate.spans.sourceMap.source]) {
@@ -443,7 +443,7 @@ it.each([
 ] as const)("converts the unused %s definition and follows later caller changes in both forms",
   async (_scope, params, definitions, first, second, changed, expected, afterChange) => {
     const source = ["nui 1", `export module Marker(${params}) {`, ...definitions,
-      "  export point Target = coordinate(x: Base.x + 3, y: Base.y + h)", "}"].join("\n");
+      "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)", "}"].join("\n");
     const offset = plan(source, "to-offset");
     const inverse = plan(offset.candidate.spans.sourceMap.source, "to-coordinate");
     for (const form of [offset.candidate, inverse.candidate]) {
@@ -462,7 +462,7 @@ it.each([
     "  point Mark = coordinate(x: 10 + each * 20, y: 20 + each * 20)", "}"]]
 ] as const)("retains grouped %s indices bound to the inner same-name loop variable", async (name, rows) => {
   const source = ["nui 1", ...rows, "const i: number = 1", "for i in range(min: 0, max: 1, step: 1) {",
-    `  point Target = coordinate(x: ${name}[i].x + 3, y: ${name}[(i)].y + 4)`, "}"].join("\n");
+    `  point Target = coordinate(x: ${name}[i]#x + 3, y: ${name}[(i)]#y + 4)`, "}"].join("\n");
   const offset = plan(source, "to-offset");
   const reverse = plan(offset.candidate.spans.sourceMap.source, "to-coordinate");
   for (const change of [offset, reverse]) {
@@ -484,13 +484,14 @@ const compileSavedGraph = async (file: string, source: string, saved: Readonly<R
         savedSourceFingerprint: savedSourceFingerprintFromHost(filename + "\n" + normalizedSource)
       } };
     } },
-    declarationContributors: [moduleDeclarationContributor]
+    declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true
   });
   expect(graph.valid).toBe(true);
   const artifact = graph.nodes.get(id)!.artifact;
   const compiled = compileDslDocument(source, {
     preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 7,
-    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    stagedRootScalarReferenceRoles: true,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
   });
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   if (!compiled.document || !compiled.statementMap?.statementIdByStatementIndex) throw Error("missing canonical graph");
@@ -512,7 +513,7 @@ const planGraph = (compiled: Awaited<ReturnType<typeof compileSavedGraph>>["comp
 it("edits the current saved-graph library definition without changing its dependency or public point interface", async () => {
   const basis = ["nui 1", "export module Basis() {", "  export point Ref = coordinate(x: 1, y: 2)", "}"].join("\n");
   const library = ["nui 1", 'import "./basis.nui" as basis', "export module Marker(Base: point, h: number) {",
-    "  export point Target = coordinate(x: Base.x + 3, y: Base.y + h)", "}"].join("\n");
+    "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)", "}"].join("\n");
   const { compiled, graph, id } = await compileSavedGraph("library.nui", library, { "basis.nui": basis });
   const f = planGraph(compiled, "to-offset");
   const r = planGraph(f.candidate, "to-coordinate");
@@ -542,11 +543,11 @@ it("edits the current saved-graph library definition without changing its depend
 
 it("keeps the selected imported caller live in both coordinate forms", async () => {
   const library = ["nui 1", "export module Marker(Base: point) {",
-    "  export point Anchor = coordinate(x: Base.x, y: Base.y)", "}"].join("\n");
+    "  export point Anchor = coordinate(x: Base#x, y: Base#y)", "}"].join("\n");
   const root = ["nui 1", 'import "./library.nui" as lib',
     "instance First = lib::Marker(Base: (10, 20))",
     "instance Second = lib::Marker(Base: (30, 40))",
-    "point Target = coordinate(x: Second::Anchor.x + 3, y: Second::Anchor.y + 4)"].join("\n");
+    "point Target = coordinate(x: Second.Anchor#x + 3, y: Second.Anchor#y + 4)"].join("\n");
   const compiled = (await compileSavedGraph("root.nui", root, { "library.nui": library })).compiled;
   const f = planGraph(compiled, "to-offset");
   const r = planGraph(f.candidate, "to-coordinate");
@@ -564,7 +565,7 @@ it.each([
 ] as const)("refuses unavailable %s occurrences through either production route", async (carrier, rows) => {
   for (const direction of ["to-offset", "to-coordinate"] as const) {
     const anchor = `${carrier}[i]`;
-    const point = direction === "to-offset" ? `coordinate(x: ${anchor}.x + 3, y: ${anchor}.y + 4)`
+    const point = direction === "to-offset" ? `coordinate(x: ${anchor}#x + 3, y: ${anchor}#y + 4)`
       : `offset(from: ${anchor}, dx: 3, dy: 4)`;
     const source = ["nui 1", ...rows, "const i: number = 3", "point Target = " + point].join("\n");
     const doc = compileLocal(source);
@@ -588,7 +589,7 @@ it("keeps the ordinary root literal proof in a current saved graph with unrelate
     "instance Other = lib::Basis()",
     "point Base = coordinate(x: 10, y: 20)",
     "line Edge = segment(start: (0, 0), end: (20, 10))", "reverse Edge()",
-    "point Target = coordinate(x: Base.x, y: Base.y + 4)"
+    "point Target = coordinate(x: Base#x, y: Base#y + 4)"
   ].join("\n");
   const original = await compileSavedGraph("root.nui", source, { "basis.nui": library });
   const forward = planGraph(original.compiled, "to-offset");
