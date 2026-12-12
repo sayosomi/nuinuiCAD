@@ -7200,14 +7200,14 @@ describe("VS Code multi-document host lifecycle", () => {
       "nui 1", 'import "./library.nui" as lib', "instance I = lib::Panel()",
       "line L = segment(start: (0, 10), end: (20, 10))",
       "transformCopy C(", "  startPoint: (0, 0),", "  endPoint: (100, 50),", "  parts: [local: L],", ")",
-      "point Probe = offset(from: C::local.start, dx: 1, dy: 0)",
-      "point Local = offset(from: L.start, dx: 1, dy: 0)",
-      "point Imported = offset(from: I::Edge.start, dx: 1, dy: 0)"
+      "point Probe = offset(from: C.local#start, dx: 1, dy: 0)",
+      "point Local = offset(from: L#start, dx: 1, dy: 0)",
+      "point Imported = offset(from: I.Edge#start, dx: 1, dy: 0)"
     ].join("\n");
     const root = documentFor(openedPath, source);
     const openedUri = root.uri.toString();
     const native = asTextDocument(root);
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     try {
       mkdirSync(actual);
       symlinkSync(actual, alias, "dir");
@@ -7226,10 +7226,10 @@ describe("VS Code multi-document host lifecycle", () => {
         expect(publication?.graph.valid, JSON.stringify(publication?.graph.diagnostics)).toBe(true);
       });
       const cases = [
-        { name: "ordinary local name", offset: source.indexOf("L.start, dx"), text: source, token: "L", declaration: source.indexOf("line L") + 5, uri: openedUri },
-        { name: "qualified root operand", offset: source.indexOf("C::local.start") + 3, text: source, token: "local", declaration: source.indexOf("local: L"), uri: openedUri },
+        { name: "ordinary local name", offset: source.indexOf("L#start, dx"), text: source, token: "L", declaration: source.indexOf("line L") + 5, uri: openedUri },
+        { name: "qualified root operand", offset: source.indexOf("C.local#start") + 2, text: source, token: "local", declaration: source.indexOf("local: L"), uri: openedUri },
         { name: "saved imported Module", offset: source.indexOf("Panel()"), text: librarySource, token: "Panel", declaration: librarySource.indexOf("Panel"), uri: libraryUri },
-        { name: "saved imported part", offset: source.indexOf("I::Edge.start") + 3, text: librarySource, token: "Edge", declaration: librarySource.indexOf("Edge"), uri: libraryUri }
+        { name: "saved imported part", offset: source.indexOf("I.Edge#start") + 2, text: librarySource, token: "Edge", declaration: librarySource.indexOf("Edge"), uri: libraryUri }
       ];
       for (const item of cases) {
         const result = await host.provideDefinition(native, root.positionAt(item.offset));
@@ -7292,10 +7292,10 @@ export module Helper(x: number) {
         "transformCopy C(",
         "  startPoint: (0, 0),",
         "  endPoint: (100, 50),",
-        importedParts ? "  parts: [local: L, first: I::Edge, second: J::Edge]," : "  parts: [local: L],",
+        importedParts ? "  parts: [local: L, first: I.Edge, second: J.Edge]," : "  parts: [local: L],",
         ")",
-        "point Probe = offset(from: C::local.start, dx: 1, dy: 0)",
-        ...(importedParts ? ["point Other = offset(from: C::first.end, dx: 1, dy: 0)"] : [])
+        "point Probe = offset(from: C.local#start, dx: 1, dy: 0)",
+        ...(importedParts ? ["point Other = offset(from: C.first#end, dx: 1, dy: 0)"] : [])
       ].join("\n");
       writeFileSync(rootPath, rootSource);
       writeFileSync(libraryPath, librarySource);
@@ -7308,7 +7308,7 @@ export module Helper(x: number) {
         positionAt: (offset: number) => normalizedPositionAt(currentText, offset)
       };
       mocks.textDocuments = [root];
-      const host = createVscodeModuleMultiDocumentHost();
+      const host = createVscodeModuleMultiDocumentHost(undefined, true);
       host.start();
       try {
         if (imported) await vi.waitFor(() => {
@@ -7316,7 +7316,7 @@ export module Helper(x: number) {
           expect(graph?.valid, JSON.stringify(graph?.diagnostics)).toBe(true);
         });
         const semantic = await host.languageSemanticSnapshotFor(root);
-        const compiled = imported ? semantic?.compiled : compileFreshCanonicalText(rootSource).doc;
+        const compiled = imported ? semantic?.compiled : compileFreshCanonicalText(rootSource, true).doc;
         expect(compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
         expect(compiled?.document?.elements.map(element => element.name)).toContain("local");
         if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled root");
@@ -7344,7 +7344,7 @@ export module Helper(x: number) {
             expect(evaluationPayloadToResult(payload).computedGeometry.get(id!)).toMatchObject(endpoints);
           }
           if (instances) {
-            const offset = rootSource.indexOf("C::local.start");
+            const offset = rootSource.indexOf("C.local#start");
             const sourceRevision = compiled.spans.sourceMap.sourceRevision;
             const target = queryDslReferencePickTarget({
               source: { normalizedSource: rootSource, sourceRevision },
@@ -7353,7 +7353,7 @@ export module Helper(x: number) {
             });
             expect(target).toBeTruthy();
             const result = evaluationPayloadToResult(payload);
-            const candidates = referencePickCandidates({ compiled, evaluation: result, target });
+            const candidates = referencePickCandidates({ compiled, evaluation: result, target, stagedAuthoredMembers: true });
             const expectedCandidates: readonly (readonly [string, number, number])[] = importedParts
               ? [["local", 100, 60], ["first", 110, 50], ["second", 140, 50]]
               : [["local", 100, 60]];
@@ -7361,7 +7361,7 @@ export module Helper(x: number) {
               const id = input.elements.find(element => element.name === name)?.id;
               const candidate = candidates.find(entry => entry.elementId === id);
               expect(candidate?.options).toContainEqual(expect.objectContaining({
-                reference: { base: `C::${name}`, pointKey: "start" },
+                reference: { base: `C::${name}`, pointKey: "start", authoredMember: { receiver: "C", name } },
                 point: expect.objectContaining({ x, y })
               }));
             }
@@ -7371,7 +7371,7 @@ export module Helper(x: number) {
         }
         if (instances) {
           const editorDocument = root as unknown as vscode.TextDocument;
-          const session = vi.fn(() => createLanguageAnalysisSession(rootSource));
+          const session = vi.fn(() => createLanguageAnalysisSession(rootSource, { stagedRootScalarReferenceRoles: true }));
           const rename = createNuiRenameProvider(session);
           const definition = createNuiDefinitionProvider(session);
           const references = createNuiReferenceProvider(session);
@@ -7389,11 +7389,11 @@ export module Helper(x: number) {
           };
           const head = rootSource.indexOf("transformCopy C") + "transformCopy ".length;
           const local = rootSource.indexOf("local: L");
-          const useLocal = rootSource.indexOf("C::local.start");
+          const useLocal = rootSource.indexOf("C.local#start");
           const headOffsets = importedParts
-            ? [head, useLocal, rootSource.indexOf("C::first.end")]
+            ? [head, useLocal, rootSource.indexOf("C.first#end")]
             : [head, useLocal];
-          const memberOffsets = [local, useLocal + "C::".length];
+          const memberOffsets = [local, useLocal + "C.".length];
           const renamePlans = [
             { oldName: "C", newName: "Renamed", offsets: headOffsets },
             { oldName: "local", newName: "edgeLocal", offsets: memberOffsets }
@@ -7479,22 +7479,26 @@ export module Helper(x: number) {
             plannedRenames.push({ oldName, newName, source: expectedSource });
           }
           const memberReferences = importedParts
-            ? [["local", local, useLocal], ["first", rootSource.indexOf("first: I"), rootSource.indexOf("C::first.end")]] as const
+            ? [["local", local, useLocal], ["first", rootSource.indexOf("first: I"), rootSource.indexOf("C.first#end")]] as const
             : [["local", local, useLocal]] as const;
           for (const [name, declaration, use] of memberReferences) {
-            for (const offset of [0, 3, 9]) {
+            for (const offset of [0, 2, 8]) {
               const links = await definition.provideDefinition(editorDocument, root.positionAt(use + offset), undefined as never) as vscode.DefinitionLink[];
               expect(links).toHaveLength(1);
               expect(links[0]?.targetUri.fsPath).toBe(rootPath);
-              expect(root.offsetAt(links[0]!.targetSelectionRange!.start)).toBe(declaration);
-              expect(root.offsetAt(links[0]!.targetSelectionRange!.end)).toBe(declaration + name.length);
+              // The authored head and the generated member have distinct
+              // declarations; the endpoint selector remains on its member.
+              const destination = offset === 0 ? head : declaration;
+              const length = offset === 0 ? "C".length : name.length;
+              expect(root.offsetAt(links[0]!.targetSelectionRange!.start)).toBe(destination);
+              expect(root.offsetAt(links[0]!.targetSelectionRange!.end)).toBe(destination + length);
             }
             const member = compiled.document.elements.find(element => element.name === name)!;
             const target = await host.canvasSourceDefinitionFor(editorDocument, member.id);
             expect(target).toMatchObject({ handled: true, value: { targetUri: { fsPath: rootPath }, range: { from: declaration, to: declaration + name.length } } });
           }
-          if (importedParts) for (const operand of ["I::Edge", "J::Edge"]) {
-            const links = await definition.provideDefinition(editorDocument, root.positionAt(rootSource.indexOf(operand) + 3), undefined as never) as vscode.DefinitionLink[];
+          if (importedParts) for (const operand of ["I.Edge", "J.Edge"]) {
+            const links = await definition.provideDefinition(editorDocument, root.positionAt(rootSource.indexOf(operand) + 2), undefined as never) as vscode.DefinitionLink[];
             expect(links).toHaveLength(1);
             expect(links[0]?.targetUri.fsPath).toBe(libraryPath);
             const library = documentFor(libraryPath, librarySource);
@@ -7538,7 +7542,7 @@ export module Helper(x: number) {
                     ? { start: { x: 110, y: 50 }, end: { x: 110, y: 70 } }
                     : { start: { x: 140, y: 50 }, end: { x: 140, y: 70 } };
                 expect(evaluation.computedGeometry.get(inputElement!.id)).toMatchObject(expectedGeometry);
-                const declaration = source.indexOf(`${name}: ${name === "local" || name === "edgeLocal" ? "L" : name === "first" ? "I::Edge" : "J::Edge"}`);
+                const declaration = source.indexOf(`${name}: ${name === "local" || name === "edgeLocal" ? "L" : name === "first" ? "I.Edge" : "J.Edge"}`);
                 const canvasTarget = await host.canvasSourceDefinitionFor(editorDocument, inputElement!.id);
                 expect(canvasTarget).toMatchObject({ handled: true, value: {
                   targetUri: { fsPath: rootPath }, range: { from: declaration, to: declaration + name.length }
@@ -7551,12 +7555,12 @@ export module Helper(x: number) {
                 expect(edgeElement?.name).toBe("Edge");
                 expect(evaluation.computedGeometry.get(instance.edgeId)).toMatchObject(instance.endpoints);
               }
-              const headReference = `${headName}::${localName}.start`;
+              const headReference = `${headName}.${localName}#start`;
               const headReferenceOffset = source.indexOf(headReference);
               const memberDeclarationOffset = source.indexOf(`${localName}: L`);
               expect(headReferenceOffset).toBeGreaterThanOrEqual(0);
               expect(memberDeclarationOffset).toBeGreaterThanOrEqual(0);
-              const memberReferenceOffset = headReferenceOffset + headName.length + 2;
+              const memberReferenceOffset = headReferenceOffset + headName.length + 1;
               const memberDefinition = await definition.provideDefinition(
                 editorDocument, root.positionAt(memberReferenceOffset), undefined as never
               ) as vscode.DefinitionLink[];
@@ -7620,7 +7624,7 @@ export module Helper(x: number) {
               const libraryUri = vscode.Uri.file(libraryPath) as unknown as TestUri;
               mocks.watcherChangeListeners[0]?.(libraryUri);
               await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(false));
-              const useOperand = root.positionAt(rootSource.indexOf("I::Edge") + 3);
+              const useOperand = root.positionAt(rootSource.indexOf("I.Edge") + 2);
               expect(await definition.provideDefinition(editorDocument, useOperand, undefined as never)).toBeUndefined();
               changeLibrary(librarySource.replace("end: (x, 20)", "end: (x, 24)"));
               mocks.watcherChangeListeners[0]?.(libraryUri);
@@ -7665,7 +7669,7 @@ export module Helper(x: number) {
       mocks.files.set(libraryPath, encoder.encode(librarySource));
       mocks.textDocuments = [root];
 
-      const host = createVscodeModuleMultiDocumentHost();
+      const host = createVscodeModuleMultiDocumentHost(undefined, true);
       host.start();
       const sessionFor = vi.fn((document: vscode.TextDocument) => createLanguageAnalysisSession(document.getText()));
       const provider = createNuiRenameProvider(sessionFor);
@@ -8541,12 +8545,12 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
   const source = [
     "nui 1", 'import "./conversion-library.nui" as lib',
     "point A = coordinate(x: 3, y: 4)", "instance B = lib::Marker(base: A)",
-    "point C = offset(from: B::Tip, dx: 0, dy: 10)"
+    "point C = offset(from: B.Tip, dx: 0, dy: 10)"
   ].join("\n");
   const root = documentFor("/workspace/conversion-root.nui", source);
   mocks.files.set(dependencyPath, encoder.encode(initial));
   mocks.textDocuments = [root];
-  const host = createVscodeModuleMultiDocumentHost();
+  const host = createVscodeModuleMultiDocumentHost(undefined, true);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !binary) throw new Error("missing Rust stdio binary");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });

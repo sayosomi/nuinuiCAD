@@ -25,6 +25,7 @@ import {
 } from "./dslReferenceTokens";
 import { parseGeometryArrayDeferredModuleExportId } from "./geometryArraySemanticAnalysis";
 import {
+  resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalPath,
   resolveSourceLexicalPathSegments,
   resolveSourceLexicalDeclaration,
@@ -1485,6 +1486,31 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         : target.statementId
           ? semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId })
           : null;
+    }
+    if (analysis.stagedRootScalarReferenceRoles && reference.span && finalTarget &&
+        (target.kind === "sourceGeometry" || target.kind === "geometryValue")) {
+      const statement = compiled.statements[statementIndex];
+      const logical = statement && compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+      const token = logical && parseDslAuthoredGeometryOperandReference(
+        logical.logicalText.slice(reference.span.start, reference.span.end)
+      );
+      const member = token?.postfix?.[0];
+      const namespace = compiled.sourceLexicalNamespace;
+      if (token && member?.kind === "member" && namespace) {
+        const memberSpan = { start: reference.span.start + member.nameRange.start, end: reference.span.start + member.nameRange.end };
+        const receiver = resolveAuthoredSourceGeometryDeclaration(namespace,
+          extractOperandLookupIndex(compiled.statements, statementIndex), token.path, member.name);
+        if (memberSpan.start === nameSpan.start && memberSpan.end === nameSpan.end &&
+            receiver?.statementId === target.statementId) {
+          // A generated part carries its own identity, but the head of
+          // `Copy.Part#start` is still a separately authored rename site.
+          addQualifiedPathOccurrences(compiled, add, statementIndex,
+            { start: reference.span.start + token.pathRange.start, end: reference.span.start + token.pathRange.end },
+            null, true);
+          addPhysicalOccurrence(add, compiled, statementIndex, memberSpan, finalTarget, "reference");
+          return;
+        }
+      }
     }
     addQualifiedPathOccurrences(compiled, add, statementIndex, nameSpan, finalTarget);
   };
