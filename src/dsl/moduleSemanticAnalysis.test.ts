@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { unwrapModuleGeometrySourceTarget, compileDslDocument } from "@nuinuicad/nui-language";
+import { unwrapModuleGeometrySourceTarget, compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
 
-const compileWithIds = (source: string) => {
-  const parsed = parseDsl(source);
+const compileWithIds = (source: string, roles?: true) => {
+  const parsed = roles ? parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, roles) : parseDsl(source);
   const assignedStatementIds = new Map(parsed.statements.map((_, index) => [index, `statement:test:${index}`]));
-  return compileDslDocument(source, { preparsed: parsed, assignedStatementIds });
+  return compileDslDocument(source, { preparsed: parsed, assignedStatementIds, stagedRootScalarReferenceRoles: roles });
 };
 
 const moduleBodyAt = (compiled: ReturnType<typeof compileWithIds>, statementIndex: number) =>
@@ -392,10 +392,10 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M(anchor: point?) {",
-      "  const x: number = anchor?.x ?? 0",
+      "  const x: number = anchor?#x ?? 0",
       "}",
       "instance Use = M()"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
@@ -429,7 +429,7 @@ describe("module semantic analysis", () => {
       "module Outer(settings: Pair) {",
       "  const local: Pair = Pair(x: 4, label: \"local\")",
       "  instance child = Inner(settings: local)",
-      "  export const output: Pair = child::output",
+      "  export const output: Pair = child.output",
       "}",
       "module WrongOuter(settings: Other) {",
       "  instance bad = Inner(settings)",
@@ -438,7 +438,7 @@ describe("module semantic analysis", () => {
       "instance Inline = Inner(settings: Pair(x: 5, label: \"inline\"))",
       "instance Parent = Outer(settings: settings)",
       "instance Wrong = WrongOuter(wrong)"
-    ].join("\n"));
+    ].join("\n"), true);
 
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "module-record-reference-invalid" })
@@ -493,10 +493,10 @@ describe("module semantic analysis", () => {
       "  export const output: Bundle = Bundle(xs: [5, 11])",
       "}",
       "instance Use = M()",
-      "const first: number = Use::output.xs[0]",
-      "const second: number = Use::output.xs[1]",
-      "const length: number = Use::output.xs.length"
-    ].join("\n"));
+      "const first: number = Use.output.xs[0]",
+      "const second: number = Use.output.xs[1]",
+      "const length: number = Use.output.xs.length"
+    ].join("\n"), true);
     expect(compiled.diagnostics.filter((diagnostic) =>
       diagnostic.severity === "error" && diagnostic.code !== "geometry-property-invalid"
     )).toEqual([]);
@@ -614,10 +614,10 @@ describe("module semantic analysis", () => {
       "line Baseline = segment(start: (0, 0), end: (10, 0))",
       "point P = coordinate(x: 3, y: 4)",
       "module Example(baseline: line, p: point, delta: number) {",
-      "  point Q = coordinate(x: distance(baseline.start, p) + delta, y: 0)",
+      "  point Q = coordinate(x: distance(baseline#start, p) + delta, y: 0)",
       "}",
       "instance Use = Example(baseline: Baseline, p: P, delta: 2)"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const expression = moduleBodyAt(compiled, 4).scalarExpressions.find((site) => site.parameterKey === "x")!.expression;
     expect(expression.type).toEqual({ kind: "number" });
@@ -996,9 +996,9 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M(lineA: line) {",
-      "  const length: number = lineA.length",
+      "  const length: number = lineA#length",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const expression = compiled.moduleSemanticAnalysis!.definitions[0].localScalars[0].initializer!;
     expect(expression.geometryProperties[0]).toMatchObject({
       geometryName: "lineA",
@@ -1019,9 +1019,9 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module M() {",
       "  line A = segment(start: (0, 0), end: (10, 0))",
-      "  const length: number = A.length",
+      "  const length: number = A#length",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const expression = compiled.moduleSemanticAnalysis!.definitions[0].localScalars[0].initializer!;
     expect(expression.geometryProperties[0]).toMatchObject({
       target: {
@@ -1042,30 +1042,30 @@ describe("module semantic analysis", () => {
       "module Local() {",
       "  line A = segment(start: (0, 0), end: (9, 12))",
       "  line L = from(source: A)",
-      "  const directLength: number = L.length",
+      "  const directLength: number = L#length",
       "  const Alias: line = L",
-      "  const aliasLength: number = Alias.length",
+      "  const aliasLength: number = Alias#length",
       "  line Ordinary = segment(start: (0, 0), end: (9, 12))",
-      "  const ordinaryLength: number = Ordinary.length",
+      "  const ordinaryLength: number = Ordinary#length",
       "}",
       "module Parameter(source: path) {",
-      "  const forwardLength: number = Material.length",
+      "  const forwardLength: number = Material#length",
       "  path Material = from(source: source)",
-      "  const startAngle: number = Material.startAngleDeg",
-      "  const endAngle: number = Material.endAngleDeg",
-      "  const startX: number = Material.startPoint.x",
-      "  const startY: number = Material.startPoint.y",
-      "  const endX: number = Material.endPoint.x",
-      "  const endY: number = Material.endPoint.y",
+      "  const startAngle: number = Material#startAngleDeg",
+      "  const endAngle: number = Material#endAngleDeg",
+      "  const startX: number = Material#start#x",
+      "  const startY: number = Material#start#y",
+      "  const endX: number = Material#end#x",
+      "  const endY: number = Material#end#y",
       "  const PathAlias: path = Material",
-      "  const aliasPathLength: number = PathAlias.length",
-      "  const unsupportedRadius: number = Material.radius",
-      "  const unsupportedSweep: number = Material.sweepAngleDeg",
-      "  const unsupportedHandle: number = Material.startHandleLength",
+      "  const aliasPathLength: number = PathAlias#length",
+      "  const unsupportedRadius: number = Material#radius",
+      "  const unsupportedSweep: number = Material#sweepAngleDeg",
+      "  const unsupportedHandle: number = Material#startHandleLength",
       "}",
       "instance LocalUse = Local()",
       "instance ParameterUse = Parameter(source: Arc)"
-    ].join("\n"));
+    ].join("\n"), true);
 
     const local = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "Local")!;
     const parameter = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "Parameter")!;
@@ -1100,9 +1100,9 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module M() {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
-      "  const direction: choice(counterclockwise, clockwise) = A.direction",
+      "  const direction: choice(counterclockwise, clockwise) = A#direction",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const expression = compiled.moduleSemanticAnalysis!.definitions[0].localScalars[0].initializer!;
     expect(expression.type).toEqual({ kind: "choice", options: ["counterclockwise", "clockwise"] });
     expect(expression.geometryProperties[0]).toMatchObject({
@@ -1118,9 +1118,9 @@ describe("module semantic analysis", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M(base: line) {",
-      "  const side: choice(right, left) = base.side",
+      "  const side: choice(right, left) = base#side",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const expression = compiled.moduleSemanticAnalysis!.definitions[0].localScalars[0].initializer!;
     expect(expression.geometryProperties[0]).toMatchObject({ property: "side", type: null, resolution: "invalid" });
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
@@ -1136,12 +1136,12 @@ describe("module semantic analysis", () => {
       "}",
       "module M(base: path) {",
       "  instance ChildInstance = Child()",
-      "  const pathLength: number = base.length",
-      "  const pathRadius: number = base.radius",
-      "  const exportLength: number = ChildInstance::Output.length",
-      "  const exportRadius: number = ChildInstance::Output.radius",
+      "  const pathLength: number = base#length",
+      "  const pathRadius: number = base#radius",
+      "  const exportLength: number = ChildInstance.Output#length",
+      "  const exportRadius: number = ChildInstance.Output#radius",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const locals = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!.localScalars;
     expect(locals.map((local) => local.initializer?.geometryProperties[0]?.resolution)).toEqual([
       "resolved",
@@ -1149,7 +1149,15 @@ describe("module semantic analysis", () => {
       "deferred",
       "invalid"
     ]);
-    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.code === "module-unknown-geometry-property")).toHaveLength(2);
+    const denied = compiled.diagnostics.filter((diagnostic) => diagnostic.code === "module-unknown-geometry-property");
+    expect(denied).toHaveLength(2);
+    const source = compiled.spans.sourceMap.source;
+    expect(denied.map(diagnostic => {
+      const range = diagnostic.physicalSpan?.segments[0];
+      expect(diagnostic.physicalSpan?.segments).toHaveLength(1);
+      return range && source.slice(range.from, range.to);
+    })).toEqual(["radius", "radius"]);
+    expect(denied[0]!.physicalSpan!.segments[0]!.from).not.toBe(denied[1]!.physicalSpan!.segments[0]!.from);
   });
 
   it("preserves a concrete split family for module-local source geometry", () => {
@@ -1157,10 +1165,10 @@ describe("module semantic analysis", () => {
       "nui 1",
       "module M() {",
       "  arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
-      "  line Split = split(source: A, at: A.start)",
-      "  const radius: number = Split.radius",
+      "  line Split = split(source: A, at: A#start)",
+      "  const radius: number = Split#radius",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const property = compiled.moduleSemanticAnalysis!.definitions[0].localScalars[0].initializer!.geometryProperties[0];
     expect(property).toMatchObject({ property: "radius", resolution: "resolved" });
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -1584,14 +1592,14 @@ instance I = M()
     const compiled = compileWithIds([
       "nui 1",
       "module M(p: point, l: line) {",
-      "  const x: number = p.x",
-      "  const y: number = p.y",
-      "  const len: number = l.length",
-      "  const sx: number = l.startPoint.x",
+      "  const x: number = p#x",
+      "  const y: number = p#y",
+      "  const len: number = l#length",
+      "  const sx: number = l#start#x",
       "  line Local = segment(start: (0, 0), end: (10, 0))",
-      "  const localLength: number = Local.length",
+      "  const localLength: number = Local#length",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const locals = compiled.moduleSemanticAnalysis!.definitions[0].localScalars;
     expect(locals.map((local) => local.initializer?.geometryProperties[0]?.target?.kind)).toEqual([
       "parameterProperty",
@@ -1651,9 +1659,9 @@ instance I = M()
       "}",
       "module M() {",
       "  instance SomeInstance = Child()",
-      "  const direction: choice(counterclockwise, clockwise) = SomeInstance::Output.direction",
+      "  const direction: choice(counterclockwise, clockwise) = SomeInstance.Output#direction",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const module = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!;
     const expression = module.localScalars[0].initializer!;
     expect(expression.type).toEqual({ kind: "choice", options: ["counterclockwise", "clockwise"] });
@@ -1698,19 +1706,19 @@ module Child() {
   export const Selected: line = L
 }
 instance I = Child()
-const Plain: line = I::L
-const Base: line = I::Original
-const Shifted: line = I::Selected
-point Start = offset(from: I::L.start, dx: 0, dy: 0)
-point SelectedEnd = offset(from: I::Selected.end, dx: 0, dy: 0)
-`);
+const Plain: line = I.L
+const Base: line = I.Original
+const Shifted: line = I.Selected
+point Start = offset(from: I.L#start, dx: 0, dy: 0)
+point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
+`, true);
     expect(compiled.diagnostics).toEqual([]);
     const analysis = compiled.moduleSemanticAnalysis!;
     for (const [name, exported] of [["Plain", "L"], ["Base", "Original"], ["Shifted", "Selected"]]) {
       expect(analysis.geometryValues.find(value => value.name === name)!.initializer!.target).toMatchObject({ kind: "deferredModuleExport", exportName: exported });
     }
     const references = [...analysis.rootGeometryReferencesByStatementId.values()].flat().map(site => site.reference);
-    for (const [source, exported, pointKey] of [["I::L.start", "L", "start"], ["I::Selected.end", "Selected", "end"]]) {
+    for (const [source, exported, pointKey] of [["I.L#start", "L", "start"], ["I.Selected#end", "Selected", "end"]]) {
       expect(references.find(reference => reference.source.includes(source))).toMatchObject({ role: "derivedPoint", target: { kind: "deferredModuleExport", exportName: exported, pointKey } });
     }
     const values = analysis.definitions[0]!.localGeometryValues;
@@ -1740,10 +1748,10 @@ point SelectedEnd = offset(from: I::Selected.end, dx: 0, dy: 0)
       "module M() {",
       "  text T = label(text: \"ok\", anchor: (0, 0), size: 3)",
       "  image I = image(source: \"image.png\", origin: (0, 0))",
-      "  const size: number = T.fontSize",
-      "  const width: number = I.widthMm",
+      "  const size: number = T#fontSize",
+      "  const width: number = I#widthMm",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const locals = compiled.moduleSemanticAnalysis!.definitions[0].localScalars;
     expect(locals[0].initializer?.geometryProperties[0]).toMatchObject({
       property: "fontSize",

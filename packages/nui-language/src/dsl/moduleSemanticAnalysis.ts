@@ -1860,6 +1860,22 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               else return null;
             }
             const choiceProperty = selectors.length === 1 && typeof selectors[0] === "string" ? selectors[0] : undefined;
+            const unsupportedOnKnownGeometry = () => {
+              if (!choiceProperty) return null;
+              const propertySpan = propertyStart.nameRange;
+              return {
+                node: { kind: "geometryProperty" as const, span: access.span,
+                  elementName: publicMember ? `${receiver.name}.${publicMember.name}` : receiver.name,
+                  elementNameSpan: publicMember ? { start: receiver.nameSpan.start, end: publicMember.nameRange.end } : receiver.nameSpan,
+                  property: choiceProperty, propertySpan },
+                resolution: {
+                  target: null, type: null, resolution: "invalid" as const,
+                  diagnostic: issue("module-unknown-geometry-property", propertySpan,
+                    `geometry property「${choiceProperty}」を解決できません。`,
+                    { presentation: { key: "diagnostic.module-unknown-geometry-property", parameters: { property: choiceProperty } } })
+                }
+              };
+            };
             if (!publicMember && activeGeometryValueBinder && !path.absolute && path.segments.length === 1 &&
                 path.segments[0] === activeGeometryValueBinder.name) {
               const property = sourceNumericGeometryPropertyForStaticTarget(
@@ -1914,7 +1930,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 : null;
               const property = numeric ?? (choice ? choiceProperty : undefined);
               const type: ScalarType | null = numeric ? { kind: "number" } : choice;
-              if (!property || !type) return null;
+              if (!property || !type) return unsupportedOnKnownGeometry();
               return {
                 node: {
                   kind: "geometryProperty", span: access.span, elementName: `${receiver.name}.${publicMember.name}`,
@@ -1936,7 +1952,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               if (!interfaceType) return null;
               const property = sourceNumericGeometryPropertyForStaticTarget(
                 numericGeometryStaticTargetForModuleInterface(interfaceType), selectors);
-              if (!property) return null;
+              if (!property) return unsupportedOnKnownGeometry();
               const node = {
                 kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
                 elementNameSpan: receiver.nameSpan, property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
@@ -1951,7 +1967,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               if (!carry || !isDslGeometryValueType(carry.valueType)) return null;
               const property = sourceNumericGeometryPropertyForStaticTarget(
                 numericGeometryStaticTargetForModuleInterface(carry.valueType.kind), selectors);
-              if (!property) return null;
+              if (!property) return unsupportedOnKnownGeometry();
               const node = { kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
                 elementNameSpan: receiver.nameSpan, property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end } };
               const resolution = geometryPropertyResolver?.(node);
@@ -1965,7 +1981,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               if (!isDslGeometryValueType(valueType)) return null;
               const property = sourceNumericGeometryPropertyForStaticTarget(
                 numericGeometryStaticTargetForModuleInterface(valueType.kind), selectors);
-              if (!property) return null;
+              if (!property) return unsupportedOnKnownGeometry();
               const node = {
                 kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
                 elementNameSpan: receiver.nameSpan, property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
@@ -1982,7 +1998,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             const property = sourceNumericGeometryPropertyForStaticTarget(
               numericGeometryTargetForSourceStatement(lookup.declaration.statementIndex, ownerIndex, sourceGeometry), selectors
             ) ?? (choiceProperty && choiceGeometryPropertyTypeForStatement(sourceGeometry, choiceProperty) ? choiceProperty : undefined);
-            if (!property) return null;
+            if (!property) return unsupportedOnKnownGeometry();
             const node = {
               kind: "geometryProperty" as const, span: access.span,
               elementName: receiver.name, elementNameSpan: receiver.nameSpan,
