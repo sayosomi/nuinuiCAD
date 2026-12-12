@@ -1445,10 +1445,13 @@ it("#2320 does not offer an automatic geometry completion for # inside a color l
   expect(result).toEqual([]);
 });
 
-it("#2320 replaces only the name after a guarded geometry selector in the native provider", async () => {
+it.each([
+  ["Maybe ?#length", ["const Maybe: path? = Edge"]],
+  ["Maybe?.outline?#length", ["record Piece(outline: path)", "const Maybe: Piece? = Piece(outline: Edge)"]]
+] as const)("#2320 replaces only the name after a guarded geometry selector in the native provider: %s", async (expression, declarations) => {
   const raw = [
-    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))", "const Maybe: path? = Edge",
-    "const value: number = Maybe ?#length ?? 0"
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))", ...declarations,
+    `const value: number = ${expression} ?? 0`
   ].join("\r\n");
   const normalized = raw.replaceAll("\r\n", "\n");
   const document = documentFor(raw);
@@ -1459,11 +1462,12 @@ it("#2320 replaces only the name after a guarded geometry selector in the native
   expect(compiled.diagnostics).toEqual([]);
   vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceText: normalized, sourceRevision, compiled })) };
   const provider = createNuiCompletionProvider(() => session);
-  const start = raw.split("\r\n")[3]!.indexOf("?#") + 2;
-  const position = new vscode.Position(3, start);
+  const row = 2 + declarations.length;
+  const start = raw.split("\r\n")[row]!.indexOf("?#") + 2;
+  const position = new vscode.Position(row, start);
   const result = await provider.provideCompletionItems(document as vscode.TextDocument, position, undefined as never,
     { triggerCharacter: "#" } as vscode.CompletionContext);
   const items = Array.isArray(result) ? result : result?.items ?? [];
   expect(items).toContainEqual(expect.objectContaining({ label: "length", insertText: "length",
-    range: new vscode.Range(position, new vscode.Position(3, start + "length".length)) }));
+    range: new vscode.Range(position, new vscode.Position(row, start + "length".length)) }));
 });

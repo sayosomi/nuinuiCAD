@@ -1687,3 +1687,30 @@ it.each([
   expect(result?.category).toBe("elementParameter");
   expect(result?.candidates.some(candidate => candidate.kind === "property" && candidate.label === "length")).toBe(offered);
 });
+
+it.each([
+  ["Maybe?.outline?#length", "Maybe?.outline?#", true],
+  ["Maybe?.outline ?#length", "Maybe?.outline ?#len", true],
+  ["Maybe?.outline?#", "Maybe?.outline?#", true],
+  ["Maybe?.maybeOutline?#length", "Maybe?.maybeOutline?#len", true],
+  ["Required.maybeOutline?#length", "Required.maybeOutline?#len", true],
+  ["Required?.outline?#length", "Required?.outline?#len", false],
+  ["Maybe.outline?#length", "Maybe.outline?#len", false],
+  ["Maybe?.note?#length", "Maybe?.note?#len", false],
+  ["Maybe?.missing?#length", "Maybe?.missing?#len", false],
+  ["Wrong?.outline?#length", "Wrong?.outline?#len", false]
+] as const)("#2320 proves the nominal field before guarded geometry completion: %s", (expression, prefix, expected) => {
+  const source = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))",
+    "record Piece(outline: path, maybeOutline: path?, note: string)",
+    "record Other(outline: number)",
+    'const Maybe: Piece? = Piece(outline: Edge, maybeOutline: none, note: "caption")',
+    'const Required: Piece = Piece(outline: Edge, maybeOutline: Edge, note: "caption")',
+    "const Wrong: Other? = Other(outline: 7)", `const result: number = ${expression}${expression.endsWith("?#") ? "" : " ?? 0"}`
+  ].join("\n");
+  const result = exactQuery(source, prefix);
+  const from = source.lastIndexOf("?#") + 2;
+  expect(result?.category).toBe("elementParameter");
+  expect(result?.replacementRange).toEqual({ from, to: from + (expression.endsWith("?#") ? 0 : "length".length) });
+  expect(result?.candidates.some(candidate => candidate.kind === "property" && candidate.label === "length")).toBe(expected);
+});

@@ -683,6 +683,14 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
             }
             const interfaceType = moduleGeometryInterfaceTypeOf(moduleParameter.parameter.type);
             if (interfaceType) {
+              if (authoredMember) return {
+                kind: "invalid",
+                diagnostic: {
+                  code: "geometry-array-invalid-member",
+                  message: "geometry parameter に . member は指定できません。",
+                  span: { start: member.span.start + authoredMember.nameRange.start, end: member.span.start + authoredMember.nameRange.end }
+                }
+              };
               const stageSelection = stageSelectionFor(moduleParameter.definitionStatementIndex, moduleParameter.definitionStatementId);
               const propertyPath = propertyPathFor(stageSelection);
               const pointKey = pointKeyFor(propertyPath);

@@ -6549,3 +6549,36 @@ it.each([
     expect(rejected.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
   }
 });
+
+it("#2320 rejects dot members on Module geometry parameters without rejecting bare paths or hash endpoints in typed arrays", () => {
+  const source = [
+    "nui 1",
+    "line Edge = segment(start: (3, 4), end: (13, 4))",
+    "module M(P: path) {",
+    "  const edges: path[] = [P]",
+    "  const ends: point[] = [P#end]",
+    "  export const Count: number = edges.length + ends.length",
+    "  export const EndX: number = ends[0]#x",
+    "}",
+    "instance Use = M(P: Edge)",
+    "point Output = coordinate(x: Use.Count, y: Use.EndX)"
+  ].join("\n");
+  const valid = compileWithIds(source, "issue-2320-module-param-array");
+  expectValid(valid);
+  const elements = valid.document!.elements;
+  const output = elements.find(item => item.name === "Output")!;
+  const options = buildEvaluationOptions({ compiledDocument: valid as LastGoodDslDocument, evaluationLimitIndex: valid.document!.evaluationLimitIndex });
+  for (const evaluation of [evaluateElements(elements, options),
+    evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(output.id)).toMatchObject({ kind: "point", x: 2, y: 13 });
+  }
+  for (const [original, invalid, member] of [["P", "P.Missing", "Missing"], ["P#end", "P.end", "end"]] as const) {
+    const badSource = source.replace(`[${original}]`, `[${invalid}]`);
+    const rejected = compileWithIds(badSource, "issue-2320-module-param-array-rejected");
+    expect(rejected.document).toBeNull();
+    const errors = rejected.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+    expect(errors.some(diagnostic => diagnostic.code === "geometry-array-invalid-member" &&
+      diagnostic.physicalSpan?.segments.some(segment => badSource.slice(segment.from, segment.to) === member))).toBe(true);
+  }
+});

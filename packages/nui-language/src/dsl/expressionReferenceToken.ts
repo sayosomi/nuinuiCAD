@@ -46,6 +46,7 @@ export type ExpressionReferenceTokenMatch =
       readonly optional?: true;
       readonly authoredGeometrySelectors?: readonly (string | number)[];
       readonly authoredGeometryMember?: string;
+      readonly authoredGeometryMemberOptional?: true;
       readonly authoredMemberAccess?: true;
     };
 
@@ -105,8 +106,9 @@ export const expressionReferenceTokenEndingAt = (
       const selectors: (string | number)[] = [];
       let supported = true;
       const receiverMember = suffix[0];
-      const member = receiverMember?.kind === "member" && !receiverMember.optional && receiverMember.name
-        ? receiverMember.name : undefined;
+      const member = receiverMember?.kind === "member" && receiverMember.name &&
+        (!receiverMember.optional || (last.optional && suffix.length === 2)) ? receiverMember.name : undefined;
+      const memberOptional = member && receiverMember?.kind === "member" && receiverMember.optional;
       const receiverIndex = suffix[member ? 1 : 0];
       const occurrenceIndex = receiverIndex?.kind === "index" ? receiverIndex.expression : undefined;
       const receiverParts = Number(Boolean(member)) + Number(occurrenceIndex !== undefined);
@@ -125,7 +127,8 @@ export const expressionReferenceTokenEndingAt = (
         query: last.name, authoredGeometrySelectors: selectors,
         ...(last.optional ? { optional: true as const } : {}),
         ...(occurrenceIndex !== undefined ? { occurrenceIndex } : {}),
-        ...(member ? { authoredGeometryMember: member } : {})
+        ...(member ? { authoredGeometryMember: member } : {}),
+        ...(memberOptional ? { authoredGeometryMemberOptional: true as const } : {})
       };
     }
     if (reference.propertyRange) {

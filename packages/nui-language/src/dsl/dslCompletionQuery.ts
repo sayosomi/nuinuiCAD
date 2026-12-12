@@ -16,7 +16,7 @@ import {
   type DslCompletionContext,
   type DslGeometryReferenceKind
 } from "./dslCompletionContext";
-import { isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, isDslRecordValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { dslStatementElementType } from "./dslCompletionMetadata";
 import {
   dslCallAuthoringContextAt,
@@ -1762,10 +1762,10 @@ const queryCandidates = (
       const prefix = input.lineText.slice(context.from, input.localPosition);
       const selectors = context.authoredGeometrySelectors;
       if (context.optional) {
-        // The guarded selector is not available on an ordinary drawable or a
-        // Record. Use the current exact lexical declaration's optional type.
+        // A guarded selector needs a proven optional geometry value, either
+        // directly or through a field of the exact nominal Record owner.
         const namespace = compiled.sourceLexicalNamespace;
-        if (!namespace || context.authoredGeometryMember || context.occurrenceIndex !== undefined ||
+        if (!namespace || context.occurrenceIndex !== undefined ||
             context.expectedScalarType?.kind !== "number") return [];
         const path = parseDslReferenceToken(context.elementToken);
         const ids = compiled.statementMap?.statementIdByStatementIndex;
@@ -1786,11 +1786,34 @@ const queryCandidates = (
         if (ownerScope && !isModuleLookupVisibleWithinBody(namespace, lookup, ownerScope)) return [];
         const type = lookup.kind === "parameter" ? lookup.parameter.value.valueType :
           lookup.declaration.statement.kind === "typedDeclaration" ? lookup.declaration.statement.valueType : null;
-        if (!isDslOptionalValueType(type) || !isDslGeometryValueType(type.valueType)) return [];
-        const identity = lookup.kind === "parameter"
+        let identity = lookup.kind === "parameter"
           ? `${lookup.definition.value.statementId}:parameter:${lookup.parameter.index}` : lookup.declaration.statementId;
-        const target = numericGeometryStaticTargetForModuleInterface(type.valueType.kind);
+        const memberName = context.authoredGeometryMember;
+        let geometry = isDslOptionalValueType(type) && isDslGeometryValueType(type.valueType) ? type.valueType : null;
+        if (memberName) {
+          const record = dslRequiredValueTypeOf(type);
+          const guardedMember = context.authoredGeometryMemberOptional === true;
+          if (!isDslRecordValueType(record) || isDslOptionalValueType(type) !== guardedMember || selectors.length !== 0) return [];
+          const records = namespace.recordSemanticAnalysis;
+          const typeIdentity = lookup.kind === "parameter"
+            ? records?.moduleParameters.find(parameter => parameter.definitionStatementId === lookup.definition.value.statementId &&
+                parameter.parameterIndex === lookup.parameter.index)?.typeIdentity
+            : records?.valuesByStatementId.get(lookup.declaration.statementId)?.typeIdentity;
+          const definition = typeIdentity ? records?.definitionsByStatementId.get(typeIdentity) : undefined;
+          const fields = definition ? readableRecordFields(definition).filter(field => field.name === memberName) : [];
+          if (fields.length !== 1) return [];
+          const field = fields[0]!;
+          // The Record guard lifts its field once. A required Record supplies
+          // no lift: in that case the field itself must be optional.
+          if (!guardedMember && !isDslOptionalValueType(field.type)) return [];
+          const fieldType = dslRequiredValueTypeOf(field.type);
+          geometry = isDslGeometryValueType(fieldType) ? fieldType : null;
+          identity += `:${field.identity.recordStatementId}:${field.identity.fieldIndex}`;
+        }
+        if (!geometry) return [];
+        const target = numericGeometryStaticTargetForModuleInterface(geometry.kind);
         return numericGeometryPropertiesForStaticTarget(target).flatMap(property =>
+          memberName && sourceNumericGeometryPropertySelectors(property).length !== 1 ? [] :
           authoredGeometryPropertyCandidate(property, `${identity}:${property}`, selectors).map(candidate => ({
             ...candidate, label: candidate.label.replaceAll("#", "?#")
           }))

@@ -68,6 +68,7 @@ export type DslCompletionContext =
       expectedScalarType: ScalarType | null;
       occurrenceIndex?: string;
       authoredGeometryMember?: string;
+      authoredGeometryMemberOptional?: true;
       authoredMemberAccess?: true;
       authoredGeometryValueType?: "point" | "line" | "path";
       authoredGeometryArray?: GeometryArrayCompletionContext;
@@ -826,6 +827,8 @@ export const dslCompletionContextAt = (
         ...(typedDeclarationContext.geometryProperty.authoredMemberAccess ? { authoredMemberAccess: true as const } : {}),
         ...(typedDeclarationContext.geometryProperty.authoredGeometryMember
           ? { authoredGeometryMember: typedDeclarationContext.geometryProperty.authoredGeometryMember } : {}),
+        ...(typedDeclarationContext.geometryProperty.authoredGeometryMemberOptional
+          ? { authoredGeometryMemberOptional: true as const } : {}),
         ...(typedDeclarationContext.geometryProperty.authoredGeometrySelectors
           ? { authoredGeometrySelectors: typedDeclarationContext.geometryProperty.authoredGeometrySelectors } : {}),
         ...(typedDeclarationContext.geometryProperty.optional ? { optional: true as const } : {}),
