@@ -82,7 +82,7 @@ for (const a of geometries) for (const b of geometries) for (const aKey of keys)
   positiveCases.push({
     id: `G-${a}-${b}-${aKey}-${bKey}`,
     source: source(shape(a, "A", 0), shape(b, "B", 150),
-      `const result: number = lineAngle(A.${aKey}, B.${bKey})`),
+      `const result: number = lineAngle(A#${aKey}, B#${bKey})`),
     expected: axisAngle(tangent(a, aKey), tangent(b, bKey)), aKey, bKey, aName: "A", aStage: "final"
   });
 }
@@ -94,7 +94,7 @@ for (const geometry of geometries) for (const route of stageRoutes) for (const a
   const body = [shape(geometry, "A", 0), "const A_base: path = A",
     "move A(from: (0, 0), to: (0, 0), angleDeg: 17)", "const A_turned: path = A",
     "move A(from: (0, 0), to: (0, 0), angleDeg: 29)"];
-  const aReference = moduleRoute ? "Use::selected"
+  const aReference = moduleRoute ? "Use.selected"
     : route.startsWith("alias") ? "Alias" : selected === "final" ? "A" : `A_${selected}`;
   const declarations = moduleRoute
     ? ["module Provider() {", ...body.map((line) => `  ${line}`), "  export const selected: path = A_base", "}", "instance Use = Provider()"]
@@ -102,7 +102,7 @@ for (const geometry of geometries) for (const route of stageRoutes) for (const a
   positiveCases.push({
     id: `S-${geometry}-${route}-${aKey}`,
     source: source(...declarations, "line Axis = segment(start: (150, 40), end: (160, 40))",
-      `const result: number = lineAngle(${aReference}.${aKey}, Axis.start)`),
+      `const result: number = lineAngle(${aReference}#${aKey}, Axis#start)`),
     expected: axisAngle(tangent(geometry, aKey) + (selected === "base" ? 0 : selected === "turned" ? 17 : 46), 0),
     aKey, aName: "A", aStage: selected
   });
@@ -110,9 +110,9 @@ for (const geometry of geometries) for (const route of stageRoutes) for (const a
 
 for (const carrier of ["root", "module"] as const) for (const indexKind of ["literal", "typed", "nested"] as const)
   for (const placement of ["before", "after"] as const) for (const aKey of keys) {
-    const reference = carrier === "root" ? "Paths" : "Use::Paths";
+    const reference = carrier === "root" ? "Paths" : "Use.Paths";
     const index = indexKind === "literal" ? "0" : indexKind === "typed" ? "index" : "selectors[0]";
-    const measurement = `const result: number = lineAngle(${reference}[${index}].${aKey}, Axis.start)`;
+    const measurement = `const result: number = lineAngle(${reference}[${index}]#${aKey}, Axis#start)`;
     const carrierLines = carrier === "root"
       ? [shape("arc", "A", 0), "const Paths: path[] = [A]"]
       : ["module Provider() {", `  ${shape("arc", "A", 0)}`, "  export const Paths: path[] = [A]", "}", "instance Use = Provider()"];
@@ -132,7 +132,7 @@ for (const geometry of geometries) for (const route of ["direct", "alias"] as co
     id: `C-stage-${geometry}-${route}`,
     source: source(shape(geometry, "A", 0), "const Paths: path[] = [A]", "move A(from: (0, 0), to: (0, 0), angleDeg: 17)", "const AliasPaths: path[] = Paths",
       "line Axis = segment(start: (150, 40), end: (160, 40))",
-      `const result: number = lineAngle(${reference}[0].start, Axis.start)`),
+      `const result: number = lineAngle(${reference}[0]#start, Axis#start)`),
     expected: axisAngle(tangent(geometry, "start"), 0), aKey: "start",
     equivalentTo: `C-stage-${geometry}`
   });
@@ -147,7 +147,7 @@ for (const geometry of geometries) for (const occurrence of [0, 1] as const)
         `  ${generatedShape(geometry)}`,
         "  path A_base = from(source: A[i], visible: false)",
         "  move A(from: (0, 0), to: (0, 0), angleDeg: 17)", "}",
-        `const result: number = lineAngle(${stage === "base" ? "A_base" : "A"}[${occurrence}].${aKey}, Axis.start)`),
+        `const result: number = lineAngle(${stage === "base" ? "A_base" : "A"}[${occurrence}]#${aKey}, Axis#start)`),
       expected: axisAngle(tangent(geometry, aKey) + occurrence * 10 + (stage === "final" ? 17 : 0), 0),
       aKey, targetKind: "forGroupOccurrence", aStage: stage, targetIndex: occurrence
     });
@@ -163,7 +163,7 @@ for (const geometry of geometries) for (const control of ["reverse", "stage-targ
     id: `F-${geometry}-${control}`,
     source: source("line Axis = segment(start: (300, 40), end: (310, 40))",
       "for i in range(min: 0, max: 1, step: 1) {", `  ${generatedShape(geometry)}`, ...modifiers, "}",
-      `const result: number = lineAngle(A[1].${aKey}, Axis.start)`),
+      `const result: number = lineAngle(A[1]#${aKey}, Axis#start)`),
     expected: axisAngle(tangent(geometry, control === "reverse" ? "end" : "start") + 10 +
       (control === "stage-target" ? 37 : 0), 0),
     aKey, targetKind: "forGroupOccurrence", targetIndex: 1
@@ -172,27 +172,27 @@ for (const geometry of geometries) for (const control of ["reverse", "stage-targ
 
 for (const geometry of geometries) for (const instance of ["One", "Two"] as const)
   for (const route of ["export", "carry"] as const) for (const aKey of keys) {
-    const ref = route === "export" ? `${instance}::A` : `${instance}::carried`;
+    const ref = route === "export" ? `${instance}.A` : `${instance}.carried`;
     positiveCases.push({
       id: `M-${geometry}-${instance}-${route}-${aKey}`,
       source: source("module Provider(turn: number, x: number) {", `  ${parameterizedShape(geometry)}`,
         "  export const carried: path = A", "}", "instance One = Provider(turn: 0, x: 0)",
         "instance Two = Provider(turn: 17, x: 150)",
         "line Axis = segment(start: (300, 40), end: (310, 40))",
-        `const result: number = lineAngle(${ref}.${aKey}, Axis.start)`),
+        `const result: number = lineAngle(${ref}#${aKey}, Axis#start)`),
       expected: axisAngle(tangent(geometry, aKey) + (instance === "Two" ? 17 : 0), 0), aKey
     });
   }
 
 for (const geometry of geometries) for (const route of ["export", "alias", "nested"] as const) for (const aKey of keys) {
-  const ref = route === "export" ? "Use::carried" : route === "alias" ? "Alias" : "Nested";
+  const ref = route === "export" ? "Use.carried" : route === "alias" ? "Alias" : "Nested";
   positiveCases.push({
     id: `M-carry-${geometry}-${route}-${aKey}`,
     source: source("module Provider() {", `  ${shape(geometry, "A", 0)}`, "  export const carried: path = A",
       "  move A(from: (0, 0), to: (0, 0), angleDeg: 17)", "}", "instance Use = Provider()",
-      "const Alias: path = Use::carried", "const Nested: path = Alias",
+      "const Alias: path = Use.carried", "const Nested: path = Alias",
       "line Axis = segment(start: (150, 40), end: (160, 40))",
-      `const result: number = lineAngle(${ref}.${aKey}, Axis.start)`),
+      `const result: number = lineAngle(${ref}#${aKey}, Axis#start)`),
     expected: axisAngle(tangent(geometry, aKey), 0), aKey
   });
 }
@@ -207,12 +207,12 @@ for (const geometry of geometries) for (const transformation of ["swap", "revers
       ? ["module Provider() {", ...geometryLines.map((line) => `  ${line.replace(/^(line|arc|curve) A/, "export $1 A")}`),
         "}", "instance Use = Provider()"]
       : [...geometryLines, ...(transformation === "carry" ? ["const Alias: path = A"] : [])];
-    const direct = inModule ? "Use::A" : "A";
-    const carried = inModule ? "Use::carried" : "Alias";
-    const baseline = transformation === "reverse" ? `${inModule ? "Use::Original" : "Original"}.${chosenKey}` : `${direct}.${chosenKey}`;
-    const changed = transformation === "reverse" ? `${direct}.${opposite}`
-      : transformation === "carry" ? `${carried}.${chosenKey}` : `${direct}.${chosenKey}`;
-    const axis = "Axis.start";
+    const direct = inModule ? "Use.A" : "A";
+    const carried = inModule ? "Use.carried" : "Alias";
+    const baseline = transformation === "reverse" ? `${inModule ? "Use.Original" : "Original"}#${chosenKey}` : `${direct}#${chosenKey}`;
+    const changed = transformation === "reverse" ? `${direct}#${opposite}`
+      : transformation === "carry" ? `${carried}#${chosenKey}` : `${direct}#${chosenKey}`;
+    const axis = "Axis#start";
     positiveCases.push({
       id: `V-${geometry}-${transformation}-${chosenKey}-${context}`,
       source: source(...declarations, "line Axis = segment(start: (150, 40), end: (160, 40))",
@@ -250,7 +250,7 @@ for (const geometry of geometries) for (const transformation of ["base", "offset
       id: `T-${geometry}-${transformation}-${aKey}-${route}`,
       source: source(...declarations, ...(route === "alias" ? ["const Alias: path = A"] : []),
         "line Axis = segment(start: (200, 40), end: (210, 40))",
-        `const result: number = lineAngle(${reference}.${aKey}, Axis.start)`),
+        `const result: number = lineAngle(${reference}#${aKey}, Axis#start)`),
       expected: axisAngle(tangentAngle, 0), aKey, aName: "A", aStage: "final",
       equivalentTo: `T-${geometry}-${transformation}-${aKey}`
     });
@@ -276,7 +276,7 @@ for (const scenario of nPositive) for (const aKey of keys) {
     id: `${scenario.id}-${aKey}`,
     source: source(scenario.a,
       `line Axis = polar(start: (150, 40), angle: ${scenario.axis}, length: 30)`,
-      `const result: number = lineAngle(A.${aKey}, Axis.start)`),
+      `const result: number = lineAngle(A#${aKey}, Axis#start)`),
     expected: axisAngle(scenario[aKey], scenario.axis), aKey, aName: "A", aStage: "final"
   });
 }
@@ -289,7 +289,7 @@ for (const aKey of keys) positiveCases.push({
     "line Third = segment(start: (0, 10), end: (0, 0))",
     "line A = join(paths: [First, Second, Third], closed: true)",
     "line Axis = segment(start: (150, 40), end: (160, 40))",
-    `const result: number = lineAngle(A.${aKey}, Axis.start)`),
+    `const result: number = lineAngle(A#${aKey}, Axis#start)`),
   expected: aKey === "start" ? 0 : 90, aKey, aName: "A", aStage: "final"
 });
 
@@ -518,7 +518,7 @@ for (const key of keys) {
   const axis = "line Axis = segment(start: (150, 40), end: (160, 40))";
   const add = (id: string, declarations: string[], ref: string, issueCode?: string, diagnosticCode?: string) =>
     failureCases.push({ id: `${id}-${key}`, source: source(...declarations, axis,
-      `const result: number = lineAngle(${ref}.${key}, Axis.start)`), issueCode, diagnosticCode });
+      `const result: number = lineAngle(${ref}#${key}, Axis#start)`), issueCode, diagnosticCode });
   add("N11-zero-line", ["line A = segment(start: (0, 0), end: (0, 0))"], "A", "evaluation-geometry-endpoint-tangent-unavailable");
   add("N12-collapsed-curve", ["curve A = bezier(start: (0, 0), end: (0, 0), startAngle: 0, startLength: 0, endAngle: 0, endLength: 0)"],
     "A", "evaluation-geometry-endpoint-tangent-unavailable");
@@ -542,7 +542,7 @@ const compatibilityGroups = [
 ] as const;
 for (const group of compatibilityGroups) for (const context of ["root", "module"] as const) {
   const propertyLines = group.name === "properties"
-    ? ["const startObserved: number = A.startAngleDeg", "const endObserved: number = A.endAngleDeg"] : [];
+    ? ["const startObserved: number = A#startAngleDeg", "const endObserved: number = A#endAngleDeg"] : [];
   const moduleBody = [...group.declarations, ...propertyLines,
     ...(group.name === "properties" ? [] : [`export const measured: number = ${group.expression}`])];
   compatibilityCases.push({
@@ -554,9 +554,9 @@ for (const group of compatibilityGroups) for (const context of ["root", "module"
       : source("module Measure() {", ...moduleBody.map((line) =>
         `  ${group.name === "properties" ? line.replace(/^const /, "export const ") : line}`), "}",
         "instance Use = Measure()",
-        ...(group.name === "properties" ? ["const startCheck: number = Use::startObserved", "const endCheck: number = Use::endObserved"] : []),
+        ...(group.name === "properties" ? ["const startCheck: number = Use.startObserved", "const endCheck: number = Use.endObserved"] : []),
         `const result: number = ${group.name === "properties"
-          ? "Use::startObserved + Use::endObserved" : "Use::measured"}`),
+          ? "Use.startObserved + Use.endObserved" : "Use.measured"}`),
     expected: group.expected, properties: group.name === "properties"
   });
 }
@@ -565,7 +565,7 @@ type HistoricalCase = { id: string; source: string; expected?: number; issueCode
 const historicalCases: HistoricalCase[] = [
   {
     id: "H-q03-forward-root-nested",
-    source: source("const result: number = lineAngle(Paths[selectors[0]].start, Axis.end)",
+    source: source("const result: number = lineAngle(Paths[selectors[0]]#start, Axis#end)",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
       "line Diagonal = segment(start: (0, 0), end: (10, 10))",
       "const Paths: path[] = [Axis, Diagonal]", "const selectors: number[] = [1]"),
@@ -576,7 +576,7 @@ const historicalCases: HistoricalCase[] = [
     source: source("line Axis = segment(start: (30, 30), end: (40, 30))",
       "line Diagonal = segment(start: (0, 0), end: (10, 10))",
       "const Paths: path[] = [Axis, Diagonal]", "const selectors: number[] = [1]",
-      "const result: number = lineAngle(Paths[selectors[0]].start, Axis.end)"),
+      "const result: number = lineAngle(Paths[selectors[0]]#start, Axis#end)"),
     expected: 45
   },
   {
@@ -586,8 +586,8 @@ const historicalCases: HistoricalCase[] = [
       "const L_original: line = L",
       "move L (from: (0, 0), to: (0, 0), angleDeg: 15)",
       "module Pass(source: path) {", "  export const out: path = source", "}",
-      "instance Use = Pass(source: L)", "const Paths: path[] = [Use::out]",
-      "const result: number = lineAngle(Paths[0].start, Axis.start)"),
+      "instance Use = Pass(source: L)", "const Paths: path[] = [Use.out]",
+      "const result: number = lineAngle(Paths[0]#start, Axis#start)"),
     expected: 15
   },
   {
@@ -597,8 +597,8 @@ const historicalCases: HistoricalCase[] = [
       "const L_original: line = L",
       "move L (from: (0, 0), to: (0, 0), angleDeg: 15)",
       "module Pass(source: path) {", "  export const out: path = source", "}",
-      "instance Use = Pass(source: L)", "const Alias: path = Use::out",
-      "const Paths: path[] = [Alias]", "const result: number = lineAngle(Paths[0].start, Axis.start)"),
+      "instance Use = Pass(source: L)", "const Alias: path = Use.out",
+      "const Paths: path[] = [Alias]", "const result: number = lineAngle(Paths[0]#start, Axis#start)"),
     expected: 15
   },
   {
@@ -608,7 +608,7 @@ const historicalCases: HistoricalCase[] = [
       "module Forward(source: path) {", "  const ticks: number[] = [1]",
       "  for i in ticks carry edge: path = source {", "    next edge = source", "  }",
       "  export const out: path = edge", "}", "instance Use = Forward(source: Curve)",
-      "const Alias: path = Use::out", "const result: number = lineAngle(Alias.start, Axis.start)"),
+      "const Alias: path = Use.out", "const result: number = lineAngle(Alias#start, Axis#start)"),
     expected: 25
   },
   {
@@ -618,11 +618,11 @@ const historicalCases: HistoricalCase[] = [
       "module Forward(source: path) {", "  const ticks: number[] = [1]",
       "  for i in ticks carry edge: path = source {", "    next edge = source", "  }",
       "  export const out: path = edge", "}", "instance Use = Forward(source: Curve)",
-      "const result: number = lineAngle(Use::out.start, Axis.start)"),
+      "const result: number = lineAngle(Use.out#start, Axis#start)"),
     expected: 25
   },
   ...(["forward", "late"] as const).map((position): HistoricalCase => {
-    const measurement = "const result: number = lineAngle(Use::out[1].start, Axis.start)";
+    const measurement = "const result: number = lineAngle(Use.out[1]#start, Axis#start)";
     const definitions = ["line Axis = segment(start: (100, 40), end: (110, 40))",
       "line L = segment(start: (0, 0), end: (20, 0))",
       "const L_original: line = L",
@@ -640,7 +640,7 @@ const historicalCases: HistoricalCase[] = [
     source: source("line Axis = segment(start: (100, 40), end: (110, 40))",
       "arc Arc = arc(center: (0, 0), radius: 10, start: 10, end: 100)",
       "const Offset: path = offset(sources: [Arc], distance: 10, side: @left, closed: false, suppressTrimWarnings: false)",
-      "const result: number = lineAngle(Offset.start, Axis.start)"),
+      "const result: number = lineAngle(Offset#start, Axis#start)"),
     issueCode: "evaluation-geometry-builtin-unavailable"
   },
   {
@@ -648,13 +648,13 @@ const historicalCases: HistoricalCase[] = [
     source: source("line Axis = segment(start: (100, 40), end: (110, 40))",
       "arc Arc = arc(center: (0, 0), radius: 10, start: 10, end: 100)",
       "const Offset: path = offset(sources: [Arc], distance: 10, side: @right, closed: false, suppressTrimWarnings: false)",
-      "const result: number = lineAngle(Offset.start, Axis.start)"),
+      "const result: number = lineAngle(Offset#start, Axis#start)"),
     expected: 80
   }
 ];
 for (const invalid of ["old-overload", "point", "marked-reference"] as const) for (const context of ["root", "module"] as const) {
   const expression = invalid === "old-overload" ? "lineAngle(A, B)"
-    : invalid === "point" ? "lineAngle(P, Q)" : "lineAngle(@A.start, @B.start)";
+    : invalid === "point" ? "lineAngle(P, Q)" : "lineAngle(@A#start, @B#start)";
   const declarations = ["line A = segment(start: (0, 0), end: (10, 0))",
     "line B = segment(start: (20, 0), end: (30, 0))",
     "point P = coordinate(x: 0, y: 0)", "point Q = coordinate(x: 10, y: 0)"];
@@ -664,7 +664,7 @@ for (const invalid of ["old-overload", "point", "marked-reference"] as const) fo
       ? source(...declarations, `const result: number = ${expression}`)
       : source("module Measure() {", ...declarations.map((line) => `  ${line}`),
         `  export const measured: number = ${expression}`, "}", "instance Use = Measure()",
-        "const result: number = Use::measured"),
+        "const result: number = Use.measured"),
     invalid: true
   });
 }
@@ -677,7 +677,7 @@ describe("Issue #1406 lineAngle residual conformance", () => {
   const checkPositive = async (testCase: PositiveCase) => {
     const { id, source: program } = testCase;
     let fixture: ReturnType<typeof fixtureFromSource>;
-    try { fixture = fixtureFromSource(program); } catch (error) {
+    try { fixture = fixtureFromSource(program, true); } catch (error) {
       throw new Error(`${id}: compile threw: ${String(error)}\n${program}`, { cause: error });
     }
     const diagnostics = fixture.compiled?.diagnostics.filter((d) => d.severity === "error") ?? [];
@@ -750,14 +750,14 @@ describe("Issue #1406 lineAngle residual conformance", () => {
 
   const checkFailure = async (testCase: FailureCase) => {
     if (testCase.diagnosticCode) {
-      const compilation = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), testCase.source);
+      const compilation = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), testCase.source);
       expect(compilation.diagnostics, `${testCase.id}\n${testCase.source}`).toContainEqual(expect.objectContaining({
         severity: "error", code: testCase.diagnosticCode, physicalSpan: expect.any(Object)
       }));
       return;
     }
     let fixture: ReturnType<typeof fixtureFromSource>;
-    try { fixture = fixtureFromSource(testCase.source); } catch (error) {
+    try { fixture = fixtureFromSource(testCase.source, true); } catch (error) {
       throw new Error(`${testCase.id}: ${String(error)}\n${testCase.source}`, { cause: error });
     }
     const diagnostics = fixture.compiled?.diagnostics.filter((d) => d.severity === "error") ?? [];
@@ -783,7 +783,7 @@ describe("Issue #1406 lineAngle residual conformance", () => {
   };
 
   const checkCompatibility = async (testCase: CompatibilityCase) => {
-    const compilation = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), testCase.source);
+    const compilation = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), testCase.source);
     const errors = compilation.diagnostics.filter((diagnostic) => diagnostic.severity === "error");
     if (testCase.invalid) {
       expect(errors.length, `${testCase.id}: expected a compiler diagnostic\n${testCase.source}`).toBeGreaterThan(0);
@@ -791,7 +791,7 @@ describe("Issue #1406 lineAngle residual conformance", () => {
       return;
     }
     expect(errors, `${testCase.id}\n${testCase.source}`).toEqual([]);
-    const fixture = fixtureFromSource(testCase.source);
+    const fixture = fixtureFromSource(testCase.source, true);
     expect(isRustEligibleFixture(fixture), testCase.id).toBe(true);
     const options = optionsFor(fixture);
     const ts = evaluateElementsReferencePayload(fixture.elements, options);
@@ -819,9 +819,9 @@ describe("Issue #1406 lineAngle residual conformance", () => {
   };
 
   const checkHistorical = async (testCase: HistoricalCase) => {
-    const compilation = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), testCase.source);
+    const compilation = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), testCase.source);
     expect(compilation.diagnostics.filter((d) => d.severity === "error"), `${testCase.id}\n${testCase.source}`).toEqual([]);
-    const fixture = fixtureFromSource(testCase.source);
+    const fixture = fixtureFromSource(testCase.source, true);
     expect(fixture.compiled?.diagnostics.filter((d) => d.severity === "error"), `${testCase.id}\n${testCase.source}`).toEqual([]);
     expect(isRustEligibleFixture(fixture), testCase.id).toBe(true);
     const binding = fixture.compiled?.doc.bindingAnalysis?.catalog.bindings.find((candidate) =>
@@ -874,8 +874,8 @@ describe("Issue #1406 lineAngle residual conformance", () => {
     const privateAlias = source("line Axis = segment(start: (100, 40), end: (110, 40))",
       "module Provider() {", "  line A = segment(start: (0, 0), end: (10, 0))",
       "  const hidden: path = A", "}", "instance Use = Provider()",
-      "const Alias: path = Use::hidden", "const result: number = lineAngle(Alias.start, Axis.start)");
-    const privateCompilation = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), privateAlias);
+      "const Alias: path = Use.hidden", "const result: number = lineAngle(Alias#start, Axis#start)");
+    const privateCompilation = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), privateAlias);
     expect(privateCompilation.diagnostics, privateAlias).toContainEqual(expect.objectContaining({
       severity: "error", code: "module-private-member", line: 8, column: expect.any(Number)
     }));
