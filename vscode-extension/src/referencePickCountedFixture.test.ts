@@ -39,9 +39,9 @@ const source = [
   "const DistancePoints: number = distance(A, B)",
   "const AnglePoints: number = angle(A, B)",
   "const DistancePointLine: number = lineDistance(A, Base)",
-  "const AngleLines: number = lineAngle(Base.start, Other.end)",
+  "const AngleLines: number = lineAngle(Base#start, Other#end)",
   "const NumericLiteral: number = 20",
-  "const NumericProperty: number = Base.length",
+  "const NumericProperty: number = Base#length",
   ""
 ].join("\n");
 
@@ -78,7 +78,7 @@ const atEndOf = (fragment: string, after = 0): number => {
 
 describe("SAY-99 counted-run Reference Pick fixture", () => {
   it("has an exact-current semantic snapshot suitable for Reference Pick", () => {
-    const languageSession = createLanguageAnalysisSession(source);
+    const languageSession = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     expect(languageSession.getDiagnostics()).toEqual([]);
     const semantic = currentCompiledSemanticSnapshotFor(languageSession, {
       normalizedSource: source,
@@ -108,7 +108,7 @@ describe("SAY-99 counted-run Reference Pick fixture", () => {
   });
 
   it("resolves a host-neutral target after top-level blank lines", () => {
-    const languageSession = createLanguageAnalysisSession(source);
+    const languageSession = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const sourceSnapshot = {
       normalizedSource: source,
       sourceRevision: languageSession.getSourceRevision()
@@ -134,7 +134,7 @@ describe("SAY-99 counted-run Reference Pick fixture", () => {
   });
 
   it("resolves the production VS Code adapter target across counted-run target families", () => {
-    const languageSession = createLanguageAnalysisSession(source);
+    const languageSession = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const offsetPointLine = source.indexOf("point OffsetPoint");
     const seamLine = source.indexOf("line Seam");
     const instanceLine = source.indexOf("instance PickInstance");
@@ -158,8 +158,8 @@ describe("SAY-99 counted-run Reference Pick fixture", () => {
       atEndOf("A", angleLine),
       atEndOf("A", lineDistanceLine),
       atEndOf("Base", lineDistanceLine),
-      atEndOf("Base.start", lineAngleLine),
-      atEndOf("Other.end", lineAngleLine),
+      atEndOf("Base#start", lineAngleLine),
+      atEndOf("Other#end", lineAngleLine),
       atEndOf("20", numericLine),
       atEndOf("Base", propertyLine)
     ];

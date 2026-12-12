@@ -432,10 +432,10 @@ it("#2148 sends only the active between key through the typed Host route", async
 });
 
 it("#2148 uses exactly one Host transport for the proven property and rejects edited Source before dispatch", async () => {
-  const point = "point C = coordinate(x: offset + AB.length, y: 0)";
+  const point = "point C = coordinate(x: offset + AB#length, y: 0)";
   const source = ["nui 1", "const offset: number = 2", "point A = coordinate(x: 0, y: 0)",
     "point B = coordinate(x: 3, y: 4)", "line AB = segment(start: A, end: B)", point].join("\n");
-  const session = createLanguageAnalysisSession(source);
+  const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
   const compiled = session.runtimeEvaluationSnapshot()!.compiled;
   const selector = queryDslDrawableNumericEvaluationResult(compiled, { line: 5, character: point.indexOf("length") })!.selector;
   const req = { ...requestFor({ session, source, sourceRevision: session.getSourceRevision() }), inspectionSelector: selector };
@@ -446,7 +446,7 @@ it("#2148 uses exactly one Host transport for the proven property and rejects ed
     rustProcessOwner: { get: () => ({ request: rust }) } as never, isDocumentCurrent: () => true
   });
   try {
-    expect(await service.evaluateCurrent({ ...req, source: { ...req.source, normalizedSource: source.replace("AB.length", "AB.length + 1") } }))
+    expect(await service.evaluateCurrent({ ...req, source: { ...req.source, normalizedSource: source.replace("AB#length", "AB#length + 1") } }))
       .toBeUndefined();
     expect(rust).not.toHaveBeenCalled();
     expect(await service.evaluateCurrent(req)).toMatchObject({ source: "rust", evaluation: { inspectionResult: {
