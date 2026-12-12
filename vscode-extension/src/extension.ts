@@ -879,12 +879,17 @@ export const activate = (
   }>();
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
+  const hiddenDragObservers = new Set<{ observe(): boolean; retire(): void }>();
+  type DragAttempt = { stopObservingSource?: () => void };
+  const dispatchedDragSourceObservers = new WeakMap<DocumentSession, Set<(document: vscode.TextDocument) => void>>();
+  const currentDragAttempts = new WeakMap<DocumentSession, DragAttempt>();
   let generatedDefinitionSession: DocumentSession | undefined;
   let definitionNoticeFocus: ReturnType<typeof generatedDefinitionFocusFor>;
   let inactiveDefinitionTransfer: { requestId: number; focus: NonNullable<typeof definitionNoticeFocus> } | undefined;
   const observeGeneratedDefinitionFocus = (
     changedPanel?: vscode.WebviewPanel, groupsChanged?: vscode.TabGroupChangeEvent
   ): void => {
+    for (const watch of hiddenDragObservers) watch.observe();
     for (const canvas of sessions.valuesForSurface("canvas")) {
       const requests = canvasRefusalRequests.get(canvas);
       for (const [id, request] of requests ?? []) {
@@ -1301,6 +1306,7 @@ export const activate = (
 
   let emptyCopyWindowFocused = vscode.window.state.focused;
   const emptyCopyWindowFocusListener = vscode.window.onDidChangeWindowState(({ focused }) => {
+    if (!focused) for (const watch of hiddenDragObservers) watch.retire();
     if (focused === emptyCopyWindowFocused) return;
     emptyCopyWindowFocused = focused;
     if (!focused) {
@@ -3598,24 +3604,80 @@ export const activate = (
   const postCanvasCommitResult = (
     session: DocumentSession,
     message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>,
-    status: "accepted" | "rejected"
+    status: "accepted" | "rejected",
+    documentVersion = session.document.version
   ): void => {
     if (message.operationId === undefined || sessions.get(session.documentUri, "canvas") !== session) return;
     void session.panel.webview.postMessage({
       type: "canvasCommitResult",
       operationId: message.operationId,
       status,
-      documentVersion: session.document.version
+      documentVersion
     } satisfies ExtensionToVscodeMessage);
   };
 
-  const applyCanvasCommit = async (
+  const captureHiddenDragPlacement = (session: DocumentSession, document: vscode.TextDocument) => {
+    const tabs = vscode.window.tabGroups;
+    const canvasGroup = tabs.activeTabGroup;
+    const canvasTab = canvasGroup.activeTab;
+    const canvasColumn = canvasGroup.viewColumn;
+    const groups = [...tabs.all];
+    if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
+        !canvasTab || !isNuiCanvasTab(canvasTab.input) ||
+        !groups.includes(canvasGroup) || !canvasGroup.tabs.includes(canvasTab)) return undefined;
+    const uri = documentKey(document);
+    const placement = groups.flatMap(group => {
+      const column = group.viewColumn;
+      if (group === canvasGroup || column === canvasColumn || !Number.isSafeInteger(column) || column < 1) return [];
+      const tab = group.tabs.find(item => item.input instanceof vscode.TabInputText && documentKey(document) === item.input.uri.toString());
+      return tab ? [{ group, tab, column }] : [];
+    })[0];
+    if (!placement || groups.filter(group => group.viewColumn === placement.column).length !== 1) return undefined;
+    const { group, tab, column } = placement;
+    const preview = tab.isPreview;
+    const layout = groups.map(item => ({ item, column: item.viewColumn, tabs: [...item.tabs] }));
+    let retired = false;
+    let targetActivated = group.activeTab === tab;
+    const retire = () => { retired = true; };
+    const observe = () => {
+      if (retired) return false;
+      const targetIsActive = group.activeTab === tab;
+      if (targetActivated && !targetIsActive) {
+        retire();
+        return false;
+      }
+      targetActivated ||= targetIsActive;
+      const live = tabs.all;
+      if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
+          tabs.activeTabGroup !== canvasGroup || canvasGroup.activeTab !== canvasTab ||
+          live.length !== layout.length ||
+          layout.some((entry, index) => live[index] !== entry.item || entry.item.viewColumn !== entry.column ||
+            entry.item.tabs.length !== entry.tabs.length || entry.item.tabs.some((item, index) => item !== entry.tabs[index])) ||
+          !(tab.input instanceof vscode.TabInputText) || tab.input.uri.toString() !== uri || tab.isPreview !== preview) retire();
+      return !retired;
+    };
+    return { observe, retire, group, tab, column, preview };
+  };
+
+  const applyCanvasCommitWithPlacement = async (
     session: DocumentSession,
-    message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>
+    message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>,
+    placement: ReturnType<typeof captureHiddenDragPlacement>,
+    attempt: DragAttempt | undefined
   ): Promise<void> => {
     const document = session.document;
     const documentUri = document.uri.toString();
     const sourceText = document.getText();
+    const drag = message.dragOrigin;
+    const dragIsCurrent = () => attempt !== undefined && currentDragAttempts.get(session) === attempt &&
+      sessions.get(session.documentUri, "canvas") === session && !!drag &&
+      typeof drag.incarnationId === "string" &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, drag.incarnationId);
+    const reject = (reason: "canvas.dragSourcePlacement" | "canvas.dragSourceEdit" = "canvas.dragSourcePlacement") => {
+      resync(session);
+      postCanvasCommitResult(session, message, "rejected");
+      if (dragIsCurrent()) void vscode.window.showErrorMessage(canvasPresentationTextFor(reason, extensionDisplayLanguage()));
+    };
     const nativeTimeline = nativeReleaseHostTimelines.get(session);
     const canvasSessionAndDocumentAreCurrent = (): boolean =>
       sessions.get(session.documentUri, "canvas") === session &&
@@ -3628,10 +3690,16 @@ export const activate = (
 
     if (
       !canvasSessionAndDocumentAreCurrent() ||
+      (drag !== undefined && (!dragIsCurrent() || typeof message.operationId !== "number" || !Number.isSafeInteger(message.operationId) ||
+        message.mutationKind !== "model-patch" || message.hostDocumentUri !== session.hostDocumentUri ||
+        message.coordinatePointConversionRequestId !== undefined || !vscode.workspace.textDocuments.includes(document))) ||
       (message.hostDocumentUri !== undefined && message.hostDocumentUri !== session.hostDocumentUri) ||
       (message.mutationKind === "text-insertion" && message.hostDocumentUri !== session.hostDocumentUri)
     ) {
-      resync(session);
+      reject();
+      return;
+    }
+    if (drag && message.sourceText === sourceText) {
       postCanvasCommitResult(session, message, "rejected");
       return;
     }
@@ -3639,16 +3707,14 @@ export const activate = (
     if (!message.graphAuthority) {
       const partial = await activeVscodeMultiDocumentHost()?.isCanvasEvaluationOnlyFor?.(session.document);
       if (partial || !canvasSessionAndDocumentAreCurrent()) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
     }
 
-    const editor = visibleEditorFor(session.document);
-    if (!editor) {
-      resync(session);
-      postCanvasCommitResult(session, message, "rejected");
+    let editor = visibleEditorFor(session.document);
+    if (!editor && (!placement || !placement.observe())) {
+      reject();
       return;
     }
 
@@ -3656,21 +3722,18 @@ export const activate = (
     let textInsertionEdit: { position: vscode.Position; insertedText: string } | null = null;
     if (message.mutationKind === "model-patch") {
       if (!message.splices) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
       try {
         const patchedText = applyLineSplices(sourceText, message.splices);
         if (patchedText !== message.sourceText) {
-          resync(session);
-          postCanvasCommitResult(session, message, "rejected");
+          reject();
           return;
         }
         lineEdits.push(...message.splices.map((splice) => textEditForLineSplice(session.document, sourceText, splice)));
       } catch {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
     } else if (message.mutationKind === "text-insertion") {
@@ -3686,14 +3749,12 @@ export const activate = (
         sourceText !== insertion.originalSourceText ||
         `${insertion.originalSourceText.slice(0, insertion.offset)}${insertion.insertedText}${insertion.originalSourceText.slice(insertion.offset)}` !== message.sourceText
       ) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
       const position = session.document.positionAt(insertion.offset);
       if (session.document.offsetAt(position) !== insertion.offset) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
       textInsertionEdit = { position, insertedText: insertion.insertedText };
@@ -3702,8 +3763,7 @@ export const activate = (
       const graphAuthorityCurrent = await activeVscodeMultiDocumentHost()
         ?.isCanvasGraphCommitAuthorityCurrent(session.document, message.graphAuthority);
       if (!graphAuthorityCurrent || !canvasSessionAndDocumentAreCurrent()) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
     }
@@ -3716,10 +3776,47 @@ export const activate = (
         message.hostDocumentUri !== session.hostDocumentUri ||
         session.document.getText() !== insertion.originalSourceText
       ) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
+    }
+    if (placement) {
+      const placementIsCurrent = () => placement.observe() && dragIsCurrent() &&
+        canvasSessionAndDocumentAreCurrent() && vscode.workspace.textDocuments.includes(document);
+      if (!placementIsCurrent()) {
+        reject();
+        return;
+      }
+      try {
+        editor = await vscode.window.showTextDocument(document, {
+          viewColumn: placement.column, preserveFocus: true, preview: placement.preview
+        });
+        if (!placementIsCurrent() || placement.group.activeTab !== placement.tab) {
+          reject();
+          return;
+        }
+        const host = activeVscodeMultiDocumentHost();
+        const authorityCurrent = message.graphAuthority
+          ? await host?.isCanvasGraphCommitAuthorityCurrent(document, message.graphAuthority)
+          : !await host?.isCanvasEvaluationOnlyFor?.(document);
+        if (!authorityCurrent) {
+          reject();
+          return;
+        }
+      } catch {
+        reject();
+        return;
+      }
+      if (!placementIsCurrent() || editor.document !== document || editor.viewColumn !== placement.column ||
+          placement.group.activeTab !== placement.tab || !vscode.window.visibleTextEditors.includes(editor)) {
+        reject();
+        return;
+      }
+    }
+    if (!editor || (drag && (editor.document !== document || !dragIsCurrent() ||
+        !vscode.workspace.textDocuments.includes(document) || !vscode.window.visibleTextEditors.includes(editor)))) {
+      reject();
+      return;
     }
     if (message.operationId !== undefined && message.coordinatePointConversionRequestId === undefined) {
       canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId);
@@ -3732,13 +3829,34 @@ export const activate = (
           message.operationId,
           normalizedSourceFor(message.sourceText)
         ))) {
-      resync(session);
-      postCanvasCommitResult(session, message, "rejected");
+      reject();
       return;
     }
+    let appliedVersion: number | undefined;
+    const observeAppliedSource = (changed: vscode.TextDocument) => {
+      if (appliedVersion === undefined && changed === document &&
+          changed.version > message.expectedDocumentVersion && changed.getText() === message.sourceText) {
+        appliedVersion = changed.version;
+      }
+    };
     let editResult: Thenable<boolean>;
     try {
       nativeTimeline?.beginEditorEdit();
+      if (attempt) {
+        // Admission tracks the latest attempt, but observed Source belongs to
+        // the specific native edit until that edit's promise settles.
+        let observers = dispatchedDragSourceObservers.get(session);
+        if (!observers) {
+          observers = new Set();
+          dispatchedDragSourceObservers.set(session, observers);
+        }
+        const active = observers;
+        active.add(observeAppliedSource);
+        attempt.stopObservingSource = () => {
+          active.delete(observeAppliedSource);
+          if (!active.size) dispatchedDragSourceObservers.delete(session);
+        };
+      }
       editResult = editor.edit((editBuilder) => {
         if (message.mutationKind === "model-patch") {
           for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
@@ -3751,8 +3869,7 @@ export const activate = (
         editBuilder.replace(fullDocumentRange(session.document), message.sourceText);
       }, { undoStopBefore: true, undoStopAfter: true });
     } catch {
-      resync(session);
-      postCanvasCommitResult(session, message, "rejected");
+      reject("canvas.dragSourceEdit");
       return;
     }
 
@@ -3762,15 +3879,31 @@ export const activate = (
         nativeTimeline.editorEditFinished();
         publishNativeReleaseHostTimeline(session, nativeTimeline);
       }
-      if (!editCompleted) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+      if (attempt && session.document === document && vscode.workspace.textDocuments.includes(document)) {
+        observeAppliedSource(document);
+      }
+      if (!editCompleted || (drag && appliedVersion === undefined)) {
+        reject("canvas.dragSourceEdit");
         return;
       }
-      postCanvasCommitResult(session, message, "accepted");
+      postCanvasCommitResult(session, message, "accepted", appliedVersion);
     } catch {
-      resync(session);
-      postCanvasCommitResult(session, message, "rejected");
+      reject("canvas.dragSourceEdit");
+    }
+  };
+
+  const applyCanvasCommit = async (session: DocumentSession, message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>) => {
+    const attempt: DragAttempt | undefined = message.dragOrigin ? {} : undefined;
+    if (attempt) currentDragAttempts.set(session, attempt);
+    else currentDragAttempts.delete(session);
+    const placement = attempt && !visibleEditorFor(session.document) ? captureHiddenDragPlacement(session, session.document) : undefined;
+    if (placement) hiddenDragObservers.add(placement);
+    try {
+      await applyCanvasCommitWithPlacement(session, message, placement, attempt);
+    } finally {
+      if (placement) hiddenDragObservers.delete(placement);
+      attempt?.stopObservingSource?.();
+      if (attempt && currentDragAttempts.get(session) === attempt) currentDragAttempts.delete(session);
     }
   };
 
@@ -4119,6 +4252,7 @@ export const activate = (
         if (event.document === session.document && openDocumentAnalysis.isOpen(event.document) &&
             sessions.get(session.documentUri, "canvas") === session) {
           if (event.contentChanges.length === 0) return;
+          for (const observe of dispatchedDragSourceObservers.get(session) ?? []) observe(event.document);
           const nativeTimeline = nativeReleaseHostTimelines.get(session);
           if (nativeTimeline?.observeDocumentChange(event.document.version, normalizedSourceFor(event.document.getText()))) {
             publishNativeReleaseHostTimeline(session, nativeTimeline);

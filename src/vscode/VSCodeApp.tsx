@@ -1260,6 +1260,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         : {}),
       ...(graphAuthority ? { graphAuthority } : {}),
       ...(nativeReleaseCapture ? { nativeReleaseCapture } : {}),
+      ...(releaseTarget && !benchmarkConfig && mutationKind === "model-patch" && operationId !== undefined
+        ? { dragOrigin: { incarnationId: surfaceFeedbackIncarnationId } } : {}),
       mutationKind,
       ...(sourceUpdate.kind === "text-insertion" ? {
         textInsertion: {
@@ -1273,7 +1275,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       ...(sourceUpdate.kind === "model-patch" ? { splices: sourceUpdate.splices } : {})
     });
     return true;
-  }, [api, benchmarkConfig, currentGraphIsEvaluationOnly]);
+  }, [api, benchmarkConfig, currentGraphIsEvaluationOnly, surfaceFeedbackIncarnationId]);
 
   const currentHostSourceAuthorityFor = useCallback((expectedDocumentVersion: number) => {
     const state = useCadDocumentStore.getState();
