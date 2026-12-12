@@ -107,7 +107,10 @@ afterAll(async () => {
 
 const compile = async (c: Cell) => {
   counts.compiler++;
-  if (!c.saved) return { compiled: compileCanonicalText(blank, c.source).currentCompiled, graph: undefined, semantics: undefined };
+  // The M1 source is shared with the migrated sixth residual suite.
+  if (!c.saved) return { compiled: compileCanonicalText(blank, c.source, {
+    stagedRootScalarReferenceRoles: c.id === "M1" ? true : undefined
+  }).currentCompiled, graph: undefined, semantics: undefined };
   const rootId = documentIdFromHost("/issue1194/root.nui");
   const graph = await buildMultiDocumentImportGraph({
     root: { kind: "root-current", documentId: rootId, normalizedSource: c.source, sourceRevision: 1 },

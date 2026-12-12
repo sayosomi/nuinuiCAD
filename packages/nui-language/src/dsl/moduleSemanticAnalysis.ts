@@ -41,7 +41,7 @@ import { analyzeModuleBody } from "./moduleBodySemantic";
 import { parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
-import { projectAuthoredOrdinaryMember, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredOrdinaryMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
 import { validateChoiceMatchExhaustiveness, validateOptionalMatchExhaustiveness } from "../scalars/expressionTypecheck";
 import { optionalMatchBinderId } from "../scalars/optionalMatchBinder";
@@ -2733,12 +2733,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const indexedEndpoint = authoredOperand?.occurrenceRange ? authoredOperand.property : null;
     const indexedEnd = indexedEndpoint ? authoredOperand!.occurrenceRange!.end : null;
     const authoredIndexedMember = authoredOperand?.occurrenceRange != null && authoredOperand.postfix?.[0]?.kind === "member";
+    const authoredIndexedOwner = authoredIndexedMember && authoredOperand
+      ? recordSourceLookup(lookupIndex, ownerIndex, authoredOperand.pathText, {
+          start: semanticSpan.start + authoredOperand.pathRange.start,
+          end: semanticSpan.start + authoredOperand.pathRange.end
+        }) : null;
+    const indexedNominalField = authoredIndexedOwner?.kind === "record";
     const parserOptions = authoredIndexedMember ? { rolePostfix: true as const } : undefined;
     const parsedScalar = logicalSource
       ? parseScalarExpression(logicalSource, indexedEnd === null ? semanticSpan : { start: semanticSpan.start, end: semanticSpan.start + indexedEnd }, parserOptions)
       : parseScalarExpression(trimmed, { start: 0, end: indexedEnd ?? trimmed.length }, parserOptions);
     const node = parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
-      : authoredIndexedMember && parsedScalar.ast?.kind === "referenceAccess"
+      : authoredIndexedMember && !indexedNominalField && parsedScalar.ast?.kind === "referenceAccess"
         ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) : null;
     if (node) {
       const base = node.name;
@@ -2997,12 +3003,27 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const authoredMember = authoredOperand?.postfix?.[0];
     // A Module export can itself be a Record containing geometry. The
     // first ordinary member proves the export; the rest are nominal fields.
-    const structured = input.stagedRootScalarReferenceRoles && !authored && trimmed.includes(".")
+    const structured = input.stagedRootScalarReferenceRoles && trimmed.includes(".")
       ? parseDslSourceReferenceAt(trimmed, 0, trimmed.length, { rolePostfix: true }) : null;
     const recordMembers = (structured?.kind === "valid" && structured.end === trimmed.length ? structured.reference.postfix : null) ?? [];
-    const recordExportMember = recordMembers?.[0];
-    const recordExport = recordExportMember?.kind === "member" && recordMembers.length > 1 &&
-      recordMembers.every(part => part.kind === "member" && !part.optional)
+    const recordExportMember = recordMembers[0];
+    const recordMemberPath = (members: typeof recordMembers): string | null => {
+      let result = "";
+      let mayIndex = false;
+      for (const part of members) {
+        if (part.kind === "member" && !part.optional) {
+          result += (result ? "." : "") + part.name;
+          mayIndex = true;
+        } else if (part.kind === "index" && mayIndex && /^\d+$/.test(part.expression.trim()) &&
+            Number.isSafeInteger(Number(part.expression))) {
+          result += `[${Number(part.expression)}]`;
+          mayIndex = false;
+        } else return null;
+      }
+      return result || null;
+    };
+    const exportedRecordFieldPath = recordMemberPath(recordMembers.slice(1));
+    const recordExport = recordExportMember?.kind === "member" && !recordExportMember.optional && exportedRecordFieldPath
       ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex, { name: base, nameSpan: baseSpan }, {
           name: recordExportMember.name, nameRange: {
             start: semanticSpan.start + recordExportMember.nameRange.start, end: semanticSpan.start + recordExportMember.nameRange.end
@@ -3010,10 +3031,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }) : null;
     const recordBase = recordExport ? `${base}.${recordExport.exportName}` : base;
     const recordBaseSpan = recordExport ? { start: baseSpan.start, end: recordExport.memberSpan.end } : baseSpan;
-    const recordField = recordExport ? recordMembers[1] : undefined;
-    const recordProperty = recordExport
-      ? recordMembers.slice(1).flatMap(part => part.kind === "member" ? [part.name] : []).join(".")
-      : authoredMember?.kind === "member" && !pointKey ? authoredMember.name : reference.property;
+    const fieldPath = recordExport ? exportedRecordFieldPath : recordMemberPath(recordMembers);
+    const recordField = fieldPath ? recordMembers[recordExport ? 1 : 0] : undefined;
+    const recordProperty = fieldPath ??
+      (authoredMember?.kind === "member" && !pointKey ? authoredMember.name : reference.property);
     const recordPropertyRange = recordField?.kind === "member" ? { start: recordField.nameRange.start, end: trimmed.length }
       : authoredMember?.kind === "member" && !pointKey ? authoredMember.nameRange : reference.propertyRange;
     const record = authoredOperand && pointKey ? { kind: "notRecord" as const }
@@ -6116,12 +6137,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     const trimmed = raw.trim();
     const logicalSource = input.logicalTextByStatementIndex?.get(statementIndex);
-    const exactIndexRole = input.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(trimmed)?.occurrenceRange;
+    const recordIndexParserOptions = { rolePostfix: input.stagedRootScalarReferenceRoles };
     const parsedScalar = logicalSource
-      ? parseScalarExpression(logicalSource, span, exactIndexRole ? { rolePostfix: true } : undefined)
-      : parseScalarExpression(trimmed, { start: 0, end: trimmed.length }, exactIndexRole ? { rolePostfix: true } : undefined);
+      ? parseScalarExpression(logicalSource, span, recordIndexParserOptions)
+      : parseScalarExpression(trimmed, { start: 0, end: trimmed.length }, recordIndexParserOptions);
     const node = parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
-      : exactIndexRole && parsedScalar.ast?.kind === "referenceAccess" ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) : null;
+      : parsedScalar.ast?.kind === "referenceAccess"
+        ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) ?? projectAuthoredCollectionIndex(parsedScalar.ast)
+        : null;
     if (node) {
       const base = node.name;
       const baseSpan = input.logicalTextByStatementIndex?.get(statementIndex)

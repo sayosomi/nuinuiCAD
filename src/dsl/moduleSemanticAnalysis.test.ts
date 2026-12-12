@@ -1697,6 +1697,34 @@ instance I = M()
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 
+  it("keeps a literal Record collection field separate from a Module collection export", () => {
+    const source = [
+      "nui 1", "record Inner(paths: path[])", "record Outer(inner: Inner)",
+      "line A = segment(start: (0, 0), end: (3, 4))",
+      "line B = segment(start: (0, 0), end: (5, 12))",
+      "module Pick(items: path[]) {",
+      "  const InnerValue: Inner = Inner(paths: items)",
+      "  export const Result: Outer = Outer(inner: InnerValue)",
+      "  export const LocalPath: path = InnerValue.paths[1]",
+      "}", "instance One = Pick(items: [A, B])",
+      "const Selected: path = One.Result.inner.paths[1]"
+    ].join("\n");
+    const compiled = compileWithIds(source, true);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const analysis = compiled.moduleSemanticAnalysis!;
+    const local = analysis.definitions[0]!.localGeometryValues.find(value => value.name === "LocalPath")?.initializer;
+    expect(local?.target).toMatchObject({ kind: "recordFieldValue", record: { kind: "recordValue" },
+      fieldName: "paths", collectionIndex: 1 });
+    const selected = analysis.geometryValues.find(value => value.name === "Selected")?.initializer;
+    expect(selected?.target).toMatchObject({ kind: "recordFieldValue", record: {
+      kind: "deferredModuleRecordExport", instanceStatementId: "statement:test:10", exportName: "Result"
+    }, fieldName: "paths", collectionIndex: 1 });
+    for (const spelling of ["One::Result.inner.paths[1]", "One.Result.inner#paths[1]", "One.Result.inner.paths[false]"]) {
+      const invalid = compileWithIds(source.replace("One.Result.inner.paths[1]", spelling), true);
+      expect(invalid.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
+  });
+
   it("retains caller-qualified captured geometry and ordinary derived accessors", () => {
     const compiled = compileWithIds(`nui 1
 module Child() {
