@@ -6494,7 +6494,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "",
       "instance M = lib::Sample()",
       "",
-      `line Preview = segment(start: M::${exportName}.start, end: (30, 10))`,
+      `line Preview = segment(start: M.${exportName}#start, end: (30, 10))`,
       "",
       "point Q = coordinate(x: 10, y: 0)",
       "",
@@ -6519,7 +6519,7 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     mocks.textDocuments = [root];
 
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     host.start();
     const rootUri = root.uri.toString();
     const currentStateFor = async (document: TestDocument, version: number) => {
@@ -6680,7 +6680,7 @@ describe("VS Code multi-document host lifecycle", () => {
       "nui 1",
       "import \"./library.nui\" as lib",
       "instance use = lib::Direct()",
-      "point Used = offset(from: use::Outline, dx: 1, dy: 0)"
+      "point Used = offset(from: use.Outline, dx: 1, dy: 0)"
     ].join("\n");
     const librarySource = [
       "nui 1",
@@ -6692,7 +6692,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const root = documentFor(rootPath, rootSource);
     mocks.textDocuments = [root];
 
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     host.start();
     await vi.waitFor(() => {
       const state = host.diagnosticsStateFor(root);
@@ -6700,13 +6700,22 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(state.owner).toBe("multi-document");
     });
 
-    const state = host.diagnosticsStateFor(root);
-    if (state.status === "current" && state.owner === "multi-document") {
-      expect(state.snapshot.diagnostics.map((diagnostic) => diagnostic.code)).not.toEqual(
-        expect.arrayContaining(["module-unresolved-callee", "module-unresolved-namespace"])
-      );
+    try {
+      const state = host.diagnosticsStateFor(root);
+      if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing exact graph state");
+      expect(state.snapshot.diagnostics).toEqual([]);
+      const position = root.positionAt(rootSource.indexOf("use.Outline") + "use.".length + 1);
+      const definition = await host.provideDefinition(root, position);
+      expect(definition).toMatchObject({ handled: true });
+      expect(definition.value).toHaveLength(1);
+      expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
+      expect(definition.value?.[0]?.targetSelectionRange).toMatchObject({
+        start: { line: 2, character: "  export point ".length },
+        end: { line: 2, character: "  export point Outline".length }
+      });
+    } finally {
+      host.dispose();
     }
-    host.dispose();
   });
 
   it("keeps one defining identity through a saved re-export chain", async () => {
