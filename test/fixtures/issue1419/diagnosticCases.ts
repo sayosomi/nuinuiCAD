@@ -4,7 +4,7 @@ export function diagnosticCase(s: Slot, c: Configuration, alias: boolean, contro
   const p = blank(), code = ["nui 1", `const Unit: number = ${c.unit}`, `const Zero: number = 0`];
   const count = control && s.count === 0 ? 1 : s.count;
   code.push(`const Ticks: number[] = [${Array.from({ length: count }, (_, i) => i + 1).join(", ")}]`);
-  if (alias) code.push("const Padding: number = @Unit + 17");
+  if (alias) code.push(s.shape === 1 ? "const Padding: number = @Unit + 17" : "const Padding: number = Unit + 17");
   if (s.shape === 1) {
     p.templates = ["Incoming"];
     const yes = control ? "@Tick / @Zero" : "@Total * 2 + @Tick", no = control ? "@Total * 2 + @Tick" : "@Tick / @Zero";
@@ -29,7 +29,7 @@ export function diagnosticCase(s: Slot, c: Configuration, alias: boolean, contro
     p.carries = ["Total"];
   } else {
     p.templates = ["Observed"];
-    code.push("module Box(Seed: number) {", "const Selected: point = if (@Seed > 0) { coordinate(x: @Seed + 3, y: 17) } else { coordinate(x: @Seed / 0, y: 29) }", "export point Mark = from(source: @Selected)", "}", `instance Dormant(enabled: ${control ? "true" : "false"}) = Box(Seed: 0)`, ...(alias ? ["const Forwarded: point = @Dormant::Mark", "point Blocked = from(source: @Forwarded)"] : ["point Blocked = from(source: @Dormant::Mark)"]), "for Tick in @Ticks {", "instance Live = Box(Seed: @Tick)", "point Observed = from(source: @Live::Mark)", "}", "const Independent: number = @Unit / @Zero", "const Surviving: number = @Unit + 9");
+    code.push("module Box(Seed: number) {", "const Selected: point = if (Seed > 0) { coordinate(x: Seed + 3, y: 17) } else { coordinate(x: Seed / 0, y: 29) }", "export point Mark = from(source: Selected)", "}", `instance Dormant(enabled: ${control ? "true" : "false"}) = Box(Seed: 0)`, ...(alias ? ["const Forwarded: point = Dormant.Mark", "point Blocked = from(source: Forwarded)"] : ["point Blocked = from(source: Dormant.Mark)"]), "for Tick in Ticks {", "instance Live = Box(Seed: Tick)", "point Observed = from(source: Live.Mark)", "}", "const Independent: number = Unit / Zero", "const Surviving: number = Unit + 9");
     for (let i = 0; i < count; i++) p.geometry.push({ name: "Observed", at: [i], value: point(i + 4, 17) });
     p.scalars.Independent = "evaluation-divide-by-zero"; p.scalars.Surviving = BigInt(c.unit) + 9n;
     p.diagnosticBindings = { Independent: "evaluation-divide-by-zero" };
