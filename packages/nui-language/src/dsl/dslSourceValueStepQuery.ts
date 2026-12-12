@@ -249,8 +249,13 @@ export const queryDslSourceValueStepIntent = (
     syntax: "geometry" | "scalar" | "collection" | "output" = "geometry"
   ): NumericTarget | null => {
     if (!inSpan(span)) return null;
-    const scalarPlain = syntax === "scalar" || syntax === "collection";
     const expression = logical.logicalText.slice(span.start, span.end);
+    const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+    // The exact compiler and the literal query must use the same lexer.
+    // In a geometry expression, a # property has no legacy numeric token
+    // form; prove ordinary adjacent literals with the bounded scalar parse.
+    const scalarPlain = syntax === "scalar" || syntax === "collection" ||
+      (syntax === "geometry" && authoredRoles && expression.includes("#"));
     const selectionInExpression = { start: caret.start - span.start, end: caret.end - span.start };
     const collapsed = selectionInExpression.start === selectionInExpression.end;
     const selectsValue = (literal: DslSpan) => collapsed
@@ -271,7 +276,8 @@ export const queryDslSourceValueStepIntent = (
     }
     const needsLexicalProof = scalarPlain || (expression.includes("(") && expression.includes(":")) ||
       expression.includes('"') || expression.includes("'");
-    const lexical = needsLexicalProof ? tokenizeScalarExpression(expression, { start: 0, end: expression.length }) : null;
+    const lexical = needsLexicalProof ? tokenizeScalarExpression(expression, { start: 0, end: expression.length },
+      { rolePostfix: authoredRoles }) : null;
     if (lexical?.error) return null;
     const tokens = lexical?.tokens ?? [];
     // The scalar lexer retains literals in indexed and typed operands that
@@ -291,9 +297,9 @@ export const queryDslSourceValueStepIntent = (
       if (!token.numericMetadata) {
         // Collections have their own production grammar (including literal
         // lists and value-for). A scalar parser alone cannot prove them.
-        const parsed = syntax === "collection" ? parseGeometryArrayExpression(expression) : null;
+        const parsed = syntax === "collection" ? parseGeometryArrayExpression(expression, undefined, authoredRoles) : null;
         if (parsed ? !parsed.expression || parsed.diagnostics.length > 0
-          : !parseScalarExpression(expression, { start: 0, end: expression.length }).ast) return [];
+          : !parseScalarExpression(expression, { start: 0, end: expression.length }, { rolePostfix: authoredRoles }).ast) return [];
       }
       return [{ literal, options: token.numericMetadata?.options ?? null }];
     });

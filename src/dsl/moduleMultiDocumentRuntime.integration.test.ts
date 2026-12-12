@@ -197,7 +197,7 @@ it.each(["plain", "annotated"])("#1831 %s local and saved imported Source have f
   );
   const source = rootSource("file:///issue-1831/main.nui", fixture(numericOptionsRoot));
   const library = savedSource("file:///issue-1831/library.nui", "1831-library-v1", fixture(numericOptionsLibrary));
-  const { graph, compiled } = await compileImported(source, new Map([[`${source.documentId}|./library.nui`, library]]));
+  const { graph, compiled } = await compileImported(source, new Map([[`${source.documentId}|./library.nui`, library]]), undefined, undefined, true);
   expect(graph.valid, JSON.stringify({ graph: graph.diagnostics, compile: compiled.diagnostics, syntax: [...graph.nodes].map(([id, n]) => [id, n.artifact.parsed.diagnostics]) })).toBe(true);
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   expect(compiled.document?.layouts[0]).toMatchObject({ scale: 2.4, placements: [{ at: { x: 7, y: 8 }, scale: 3.2 }] });
@@ -208,7 +208,7 @@ it.each(["plain", "annotated"])("#1831 %s local and saved imported Source have f
   expect(compiled.document?.printOutputs[0]?.overlap).toBe(19);
   expect(compiled.document?.svgOutputs[0]?.margin).toBe(18);
   expect(JSON.stringify(compiled.document?.elements.filter(element => element.type !== "text"))).not.toMatch(/\((?:step|min|max):/);
-  const directLibrary = compileFreshCanonicalText(fixture(numericOptionsLibrary)).currentCompiled;
+  const directLibrary = compileFreshCanonicalText(fixture(numericOptionsLibrary), true).currentCompiled;
   expect(directLibrary.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   for (const result of [evaluateCompiled(directLibrary), evaluateCompiledWithRust(directLibrary)]) {
     expect(result.errors).toEqual([]);
