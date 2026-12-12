@@ -89,11 +89,11 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "}",
       "instance A = Failing()",
       "instance B = Valid()",
-      "const Leaked: number = A::Good",
+      "const Leaked: number = A.Good",
       "const Chained: number = Leaked + 1",
       "const Independent: number = 13",
-      "const ValidB: number = B::Good"
-    ].join("\n"));
+      "const ValidB: number = B.Good"
+    ].join("\n"), true);
     const { options, tsPayload, rustPayload } = await evaluateBoth(fixture);
     const snapshotA = instanceSnapshot(fixture, options, "A");
     const bad = descendantByName(fixture, snapshotA, "Bad");
@@ -141,8 +141,8 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "  point Bad = coordinate(x: 1 / 0, y: 0)",
       "}",
       "instance A = M()",
-      "line Use = segment(start: A::Good, end: (0, 0))"
-    ].join("\n"));
+      "line Use = segment(start: A.Good, end: (0, 0))"
+    ].join("\n"), true);
     const { options, tsPayload, rustPayload } = await evaluateBoth(fixture);
     const snapshot = instanceSnapshot(fixture, options, "A");
     const good = descendantByName(fixture, snapshot, "Good");
@@ -171,8 +171,8 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "  point Bad = coordinate(x: amount, y: 0)",
       "}",
       "instance A = M(amount: sqrt(-1))",
-      "line Use = segment(start: A::Good, end: (0, 0))"
-    ].join("\n"));
+      "line Use = segment(start: A.Good, end: (0, 0))"
+    ].join("\n"), true);
     const { options, tsPayload, rustPayload } = await evaluateBoth(fixture);
     const snapshot = instanceSnapshot(fixture, options, "A");
     const good = descendantByName(fixture, snapshot, "Good");
@@ -199,9 +199,9 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "}",
       "instance A = M(x: 0)",
       "instance B = M(x: 2)",
-      "line UseA = segment(start: A::Good, end: (0, 0))",
-      "line UseB = segment(start: B::Good, end: (0, 0))"
-    ].join("\n"));
+      "line UseA = segment(start: A.Good, end: (0, 0))",
+      "line UseB = segment(start: B.Good, end: (0, 0))"
+    ].join("\n"), true);
     const { options, tsPayload, rustPayload } = await evaluateBoth(fixture);
     const snapshotA = instanceSnapshot(fixture, options, "A");
     const snapshotB = instanceSnapshot(fixture, options, "B");
@@ -240,8 +240,8 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "  line Other = segment(start: (0, 0), end: (2, 0))",
       "}",
       "instance A = M()",
-      "line Use = segment(start: A::Good, end: (0, 0))"
-    ].join("\n"));
+      "line Use = segment(start: A.Good, end: (0, 0))"
+    ].join("\n"), true);
     const { options, tsPayload, rustPayload } = await evaluateBoth(fixture);
     const snapshot = instanceSnapshot(fixture, options, "A");
     const good = descendantByName(fixture, snapshot, "Good");
@@ -271,10 +271,10 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "  point Bad = coordinate(x: 1 / 0, y: 0)",
       "}",
       "instance A = M()",
-      "line Use = segment(start: A::Good, end: (0, 0))",
+      "line Use = segment(start: A.Good, end: (0, 0))",
       "point Independent = coordinate(x: 5, y: 6)",
       "point RootBad = coordinate(x: 1 / 0, y: 0)"
-    ].join("\n"));
+    ].join("\n"), true);
     const { options, tsPayload, rustPayload } = await evaluateBoth(fixture);
     const snapshot = instanceSnapshot(fixture, options, "A");
     const bad = descendantByName(fixture, snapshot, "Bad");
@@ -304,8 +304,8 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "  export point Good = from(source: chosen)",
       "}",
       "instance A = M()",
-      "line Use = segment(start: A::Good, end: (0, 0))"
-    ].join("\n"));
+      "line Use = segment(start: A.Good, end: (0, 0))"
+    ].join("\n"), true);
     const { options, tsPayload, rustPayload } = await evaluateBoth(fixture);
     const snapshot = instanceSnapshot(fixture, options, "A");
     const good = descendantByName(fixture, snapshot, "Good");
@@ -338,8 +338,8 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "  point Bad = coordinate(x: 1 / 0, y: 0)",
       "}",
       "instance A = M()",
-      "line Use = segment(start: A::Good, end: (0, 0))"
-    ].join("\n"));
+      "line Use = segment(start: A.Good, end: (0, 0))"
+    ].join("\n"), true);
     const fullOptions = optionsFor(fixture);
     const snapshot = instanceSnapshot(fixture, fullOptions, "A");
     const indexById = new Map(fixture.elements.map((element, index) => [element.id, index]));
