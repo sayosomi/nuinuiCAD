@@ -47,8 +47,8 @@ import type { ScalarType } from "../scalars/types";
 import type { DslModifierCompletionContext } from "./dslModifierCompletionContext";
 import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryPropertyCompletionContext";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { parseNameWithModifiers, topLevelWordIndex } from "./dslCallParser";
-import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
+import { parseNameWithModifiers } from "./dslCallParser";
+import { parseDslTypedDeclarationStatement, scanDslTypedDeclarationHeader } from "./dslDeclarationParser";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 
@@ -536,10 +536,11 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
   const declaration = /^\s*(?:export\s+)?(const)\s+/.exec(code);
   if (declaration) {
     const declarationStart = declaration[0].lastIndexOf("const");
-    const positions = scanDslNesting(code).topLevelPositions;
-    const headerEnd = [...positions].find(index => code[index] === "=") ?? code.length;
-    const layerAt = topLevelWordIndex(code, "in", declaration[0].length, headerEnd);
-    if (layerAt < 0 || pos <= layerAt + 2 || pos > headerEnd || !/\s/.test(code[layerAt + 2] ?? "")) return null;
+    const header = scanDslTypedDeclarationHeader(code.slice(declarationStart));
+    if (header.layerAt < 0) return null;
+    const layerAt = declarationStart + header.layerAt;
+    const headerEnd = declarationStart + header.headerEnd;
+    if (pos <= layerAt + 2 || pos > headerEnd || !/\s/.test(code[layerAt + 2] ?? "")) return null;
     const prefix = parseDslTypedDeclarationStatement(code.slice(declarationStart, layerAt));
     if (!prefix.statement?.name || !isDslGeometryValueType(prefix.statement.valueType) ||
         prefix.diagnostics.some(diagnostic => diagnostic.code !== "missing-declaration-initializer")) return null;

@@ -107,6 +107,22 @@ const isQuotedName = (source: string, span: DslSpan | null) => {
   return (quote === "\"" || quote === "'") && source[span.end - 1] === quote;
 };
 
+/** Scan the header of an already identified const, using offsets relative to its keyword. */
+export const scanDslTypedDeclarationHeader = (logicalText: string) => {
+  const rest = trimSpan(logicalText, "const".length, logicalText.length);
+  const colon = topLevelIndex(logicalText, ":", rest.start, rest.end);
+  const equals = topLevelIndex(logicalText, "=", colon >= 0 ? colon + 1 : rest.start, rest.end);
+  const headerEnd = equals >= 0 ? equals : logicalText.length;
+  const typeStart = colon < 0 ? headerEnd : trimSpan(logicalText, colon + 1, headerEnd).start;
+  const firstIn = topLevelWordIndex(logicalText, "in", typeStart, headerEnd);
+  // The first type token may itself be the nominal name `in`; only a
+  // subsequent top-level `in` can start the Layer clause.
+  const layerAt = firstIn === typeStart
+    ? topLevelWordIndex(logicalText, "in", typeStart + "in".length, headerEnd)
+    : firstIn;
+  return { rest, colon, equals, headerEnd, layerAt };
+};
+
 // Declarations never open a block (opensBlock is always false below), so
 // unlike parseDslSettingsStatement/parseDslCallStatement this parser takes
 // no `{opensBlock}` caller hint - there is nothing for it to affect.
@@ -116,10 +132,7 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
   if (keyword !== "const") return { statement: null, diagnostics };
 
   const keywordSpan: DslSpan = { start: 0, end: keyword.length };
-  const rest = trimSpan(logicalText, keyword.length, logicalText.length);
-
-  const colon = topLevelIndex(logicalText, ":", rest.start, rest.end);
-  const equals = topLevelIndex(logicalText, "=", colon >= 0 ? colon + 1 : rest.start, rest.end);
+  const { rest, colon, equals, headerEnd, layerAt } = scanDslTypedDeclarationHeader(logicalText);
 
   const nameSpanRaw = trimSpan(logicalText, rest.start, colon >= 0 ? colon : equals >= 0 ? equals : rest.end);
   const name = parseName(logicalText, nameSpanRaw);
@@ -148,8 +161,6 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
       presentation: { key: `diagnostic.${MISSING_DECLARED_TYPE_CODE}` }
     });
   }
-  const headerEnd = equals >= 0 ? equals : rest.end;
-  const layerAt = colon >= 0 ? topLevelWordIndex(logicalText, "in", colon + 1, headerEnd) : -1;
   const typeSpan: DslSpan =
     colon >= 0 ? trimSpan(logicalText, colon + 1, layerAt >= 0 ? layerAt : headerEnd) : { start: rest.end, end: rest.end };
   if (colon >= 0 && typeSpan.start === typeSpan.end) {

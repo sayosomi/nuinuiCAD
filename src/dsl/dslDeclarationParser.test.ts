@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseDslTypedDeclarationStatement } from "@nuinuicad/nui-language";
-import { parseDslSnapshot } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { geometryArrayTypeOfTypedDeclaration } from "@nuinuicad/nui-language";
 import { dslValueTypeName, isDslValueTypeAssignable } from "@nuinuicad/nui-language";
 
@@ -52,6 +52,23 @@ describe("DSL typed declaration parser", () => {
     expect(collection.statement).toMatchObject({ initializer });
     expect(collection.statement?.layerReference).toBeUndefined();
     expect(parse('const A: string = "in Ink"').statement?.initializer).toBe('"in Ink"');
+  });
+
+  it("#2165 preserves existing Record types named in", () => {
+    const source = [
+      "nui 1", "record in(width: number)", "const Probe: in = in(width: 4)",
+      "point Location = coordinate(x: Probe.width, y: 0)"
+    ].join("\n");
+    const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+    const compiled = compileDslDocument(source, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `record-in:${i}`]))
+    });
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.document?.elements.find(element => element.name === "Location")).toBeDefined();
+    const parsed = parse("const Probe: in = in(width: 4)");
+    expect(parsed.statement).toMatchObject({ valueType: { kind: "record", name: "in" }, initializer: "in(width: 4)" });
+    expect(parsed.statement?.layerReference).toBeUndefined();
+    expect(parse("const Probe: in? = none").diagnostics).toEqual([]);
   });
 
   it("returns null for a non-declaration keyword", () => {
