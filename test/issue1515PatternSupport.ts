@@ -25,16 +25,10 @@ const adjacentBytes = gunzipSync(readFileSync(`${directory}/adjacent-v2.json.gz`
 assert.equal(createHash("sha256").update(adjacentBytes).digest("hex"), JSON.parse(readFileSync(`${directory}/adjacent-seal-v2.json`, "utf8")).decodedSha256);
 manifest.units.push(...(JSON.parse(adjacentBytes.toString("utf8")) as { units: Unit[] }).units);
 export const hash = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
-export function sourceFor(cp: Checkpoint, authoredRoles?: true) {
+export function sourceFor(cp: Checkpoint) {
   const source = readFileSync(`${directory}/${cp.file}`, "utf8");
   assert.equal(hash(source), cp.sha256, cp.file);
-  const canonical = canonicalRegressionSource(source);
-  // Replay the sealed pattern with the four authored geometry property reads.
-  // Keep the legacy spelling for the unchanged Stage 7 scaling control.
-  return authoredRoles ? canonical.replace(
-    /^(\s*const (?:curveLength|seamLength|ControlcurveLength|ControlseamLength): number = (?:Curve|Seam|ControlCurve|ControlSeam))\.length(?=\r?$)/gm,
-    "$1#length"
-  ) : canonical;
+  return canonicalRegressionSource(source);
 }
 export function declarationNames(c: TextCompileResult) {
   const d = c.doc;
@@ -77,11 +71,11 @@ export function compare(actual: unknown, expected: unknown, path = "oracle", len
     for (const [k, v] of Object.entries(expected)) compare((actual as Record<string, unknown>)[k], v, `${path}.${k}`, tolerance);
   } else assert.deepEqual(actual, expected, path);
 }
-export function assertCompiled(c: TextCompileResult, fresh: TextCompileResult, cp: Checkpoint, unit: Unit, previous?: TextCompileResult, authoredRoles?: true) {
-  assert.equal(c.sourceText, sourceFor(cp, authoredRoles));
+export function assertCompiled(c: TextCompileResult, fresh: TextCompileResult, cp: Checkpoint, unit: Unit, previous?: TextCompileResult) {
+  assert.equal(c.sourceText, sourceFor(cp));
   assert.equal(c.currentCompiled.spans.sourceMap.sourceRevision, cp.sourceRevision);
   assert.equal(c.doc.statementMap.sourceRevision, cp.docRevision);
-  assert.equal(c.currentCompiled.spans.sourceMap.source, sourceFor(cp, authoredRoles));
+  assert.equal(c.currentCompiled.spans.sourceMap.source, sourceFor(cp));
   const diagnostics = (d: TextCompileResult) => [...d.diagnostics, ...d.bindingIssueDiagnostics];
   const normalized = (d: TextCompileResult) => diagnostics(d).map(x => ({ code: x.code, severity: x.severity, line: x.line, column: x.column, segments: x.physicalSpan?.segments }));
   assert.deepEqual(normalized(c), normalized(fresh));
