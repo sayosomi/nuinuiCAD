@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { isCompilableDslStatement } from "@nuinuicad/nui-language";
 
 const compileWithStableIds = (source: string) => {
@@ -9,15 +9,15 @@ const compileWithStableIds = (source: string) => {
   return { parsed, compiled: compileDslDocument(source, { preparsed: parsed, assignedStatementIds }) };
 };
 
-const compileWithRootStableIds = (source: string) => {
-  const parsed = parseDsl(source);
+const compileWithRootStableIds = (source: string, authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored);
   const assignedStatementIds = new Map(
     parsed.statements
       .map((_, index) => index)
       .filter((index) => isCompilableDslStatement(parsed.statements, index))
       .map((index) => [index, `root:${index}`] as const)
   );
-  return { parsed, assignedStatementIds, compiled: compileDslDocument(source, { preparsed: parsed, assignedStatementIds }) };
+  return { parsed, assignedStatementIds, compiled: compileDslDocument(source, { preparsed: parsed, assignedStatementIds, stagedRootScalarReferenceRoles: authored }) };
 };
 
 describe("module definition compilation guard", () => {
@@ -149,11 +149,11 @@ describe("module definition compilation guard", () => {
       "nui 1",
       "module M(Other: point) {",
       "  text Hidden = label(text: \"{\", anchor: none)",
-      "  point HiddenPoint = coordinate(x: Other.x, y: 0)",
+      "  point HiddenPoint = coordinate(x: Other#x, y: 0)",
       "}",
       "point Root = coordinate(x: 0, y: 0)"
     ].join("\n");
-    const { compiled } = compileWithRootStableIds(source);
+    const { compiled } = compileWithRootStableIds(source, true);
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.code?.startsWith("text-template-") || diagnostic.code?.startsWith("property-reference-") || diagnostic.code === "property-binding-invalid")).toBe(false);

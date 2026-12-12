@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, serializeDocumentToDsl } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { dslReferenceCompletionOptions } from "./dslCompletionCandidates";
 import { parseScalarExpression } from "@nuinuicad/nui-language";
 
@@ -10,10 +10,15 @@ describe("ordinary source-reference frontend", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "point C = offset(from: AB.start, dx: 1, dy: 0)",
+      "point C = offset(from: AB#start, dx: 1, dy: 0)",
       "line D = offset(sources: [AB], distance: 1, side: @left, closed: false)"
     ].join("\n");
-    const compiled = compileDslDocument(source);
+    const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+    const compiled = compileDslDocument(source, {
+      preparsed,
+      stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `unified-reference:${index}`]))
+    });
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document).not.toBeNull();
   });
