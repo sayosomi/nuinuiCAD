@@ -645,7 +645,7 @@ class Parser {
       const { expression } = argument;
       if (expression.kind !== "referenceAccess") return argument;
       const isEndpoint = typeof expected === "object" && expected?.kind === "geometryEndpoint";
-      const projected = isEndpoint || expected === "point" ? projectAuthoredBuiltinEndpoint(expression) : null;
+      const projected = isEndpoint || expected === "point" ? projectAuthoredBuiltinEndpoint(expression, expected === "point") : null;
       const indexed = expected === "point" || expected === "line" || expected === "path"
         ? projectAuthoredCollectionIndex(expression) : null;
       const member = expected === "point" || expected === "line" || expected === "path"

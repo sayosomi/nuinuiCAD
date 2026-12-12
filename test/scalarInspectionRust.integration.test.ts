@@ -379,21 +379,22 @@ it("#1940 publishes nested shadowed match arms only after a forward scalar depen
 }, 90_000);
 
 it.each([
-  [false, "B.x", "x", [3]],
-  [false, "B.y", "y", [4]],
-  [false, "AB.length", "length", [5]],
+  [false, "B#x", "x", [3]],
+  [false, "B#y", "y", [4]],
+  [false, "AB#length", "length", [5]],
+  [false, "AB#end#x", "x", [3]],
   [false, "distance(A, B)", "distance", [5]],
   [false, "angle(A, Up)", "angle", [90]],
-  [false, "distance(AB.start, C)", "distance", [7]],
-  [false, "distance(Arc.center, C)", "distance", [7]],
+  [false, "distance(AB#start, C)", "distance", [7]],
+  [false, "distance(Arc#center, C)", "distance", [7]],
   [false, "lineDistance(E, H)", "lineDistance", [3]],
-  [false, "lineAngle(H.start, V.end)", "lineAngle", [90]],
+  [false, "lineAngle(H#start, V#end)", "lineAngle", [90]],
   [false, "pathDistance(point2: Q, path: Long, point1: P)", "pathDistance", [50]],
-  [false, "abs(AB.length - 10)", "abs", [5, -5, 5, 10]],
-  [true, "loc.x", "x", [3]],
-  [true, "edge.length", "length", [5]],
-  [true, "fresh.x", "x", [3]],
-  [true, "segmentValue.length", "length", [5]],
+  [false, "abs(AB#length - 10)", "abs", [5, -5, 5, 10]],
+  [true, "loc#x", "x", [3]],
+  [true, "edge#length", "length", [5]],
+  [true, "fresh#x", "x", [3]],
+  [true, "segmentValue#length", "length", [5]],
   [true, "distance(A, fresh)", "distance", [5]]
 ] as const)("#2149 observes actual geometry expression values (ordered=%s, %s)", async (ordered, expr, token, values) => {
   const line = `const result: number = ${expr}`;
@@ -420,7 +421,7 @@ it.each([
     ] : []),
     line
   ];
-  const fixture = fixtureFromSource(lines.join("\n"));
+  const fixture = fixtureFromSource(lines.join("\n"), true);
   expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
   const options = optionsFor(fixture);
   const plainInput = buildRustEvaluationInput(fixture.elements, options);
@@ -430,6 +431,13 @@ it.each([
     line: lines.length - 1, character: line.lastIndexOf(token)
   });
   expect(target?.requiresExecutionOrdering).toBe(ordered);
+  if (/^[A-Za-z]+#/.test(expr)) {
+    const last = line.lastIndexOf(token), physical = lines.slice(0, -1).join("\n").length + 1;
+    expect(target?.token).toEqual({ from: physical + last, to: physical + last + token.length });
+    expect(queryDslEvaluationResult(fixture.compiled!.doc, {
+      line: lines.length - 1, character: last - 1
+    })).toBeNull();
+  }
   expect(target?.selector?.targetPath).toEqual([]);
   const selector = target!.selector!;
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -446,8 +454,8 @@ it.each([
     const rows = readDslScalarInspectionRows(fixture.compiled!.doc, target!, inspectionResult, {
       kind: "number", value: values[0]
     });
-    expect(rows?.map(row => row.expression)).toEqual(values.length === 1 ? [expr] : [expr, "AB.length - 10", "AB.length", "10"]);
-    if (expr.startsWith("fresh.") || expr.startsWith("segmentValue.")) {
+    expect(rows?.map(row => row.expression)).toEqual(values.length === 1 ? [expr] : [expr, "AB#length - 10", "AB#length", "10"]);
+    if (expr.startsWith("fresh#") || expr.startsWith("segmentValue#")) {
       expect(target!.authored?.node).toMatchObject({
         kind: "geometryProperty", elementId: null,
         geometryValueOccurrence: { instancePath: [] }
@@ -464,6 +472,22 @@ it.each([
     await rust.dispose();
   }
 }, 90_000);
+
+it.each([
+  "distance(Arc.center, B)",
+  "distance(Line#center, B)",
+  "lineAngle(Arc#center, Line#end)"
+])("does not widen the authored center operand to %s", expression => {
+  const source = [
+    "nui 1", "point B = coordinate(x: 0, y: 7)",
+    "arc Arc = arc(center: (0, 0), radius: 10, start: 0, end: 90)",
+    "line Line = segment(start: (0, 0), end: (10, 0))",
+    `const value: number = ${expression}`
+  ].join("\n");
+  const checked = compileFreshCanonicalText(source, true);
+  expect(checked.status).toBe("fatal");
+  expect(checked.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+});
 
 it.each([
   ["hidden", "line Edge = segment(start: A, end: B, visible: false)", "Edge.length", 5],

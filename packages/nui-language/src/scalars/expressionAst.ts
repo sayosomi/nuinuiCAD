@@ -220,7 +220,9 @@ export const matchesAuthoredIndexedGeometryProperty = (
 
 /** Project the syntax of a built-in endpoint operand without deciding its owner.
  * Endpoint metadata still comes from the shared argument semantic resolver. */
-export const projectAuthoredBuiltinEndpoint = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
+export const projectAuthoredBuiltinEndpoint = (
+  node: ScalarReferenceAccessNode, allowCenter = false
+): ScalarGeometryPropertyReferenceNode | null => {
   if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
   const member = node.postfix[0]?.kind === "member" && !node.postfix[0].optional ? node.postfix[0] : null;
   const indexPart = node.postfix[member ? 1 : 0];
@@ -228,7 +230,7 @@ export const projectAuthoredBuiltinEndpoint = (node: ScalarReferenceAccessNode):
   const endpointIndex = Number(Boolean(member)) + Number(Boolean(indexed));
   const endpoint = node.postfix[endpointIndex];
   if (node.postfix.length !== endpointIndex + 1 || endpoint?.kind !== "geometry" || endpoint.optional ||
-      (endpoint.name !== "start" && endpoint.name !== "end")) return null;
+      (endpoint.name !== "start" && endpoint.name !== "end" && !(allowCenter && !indexed && endpoint.name === "center"))) return null;
   return {
     kind: "geometryProperty", span: node.span,
     elementName: member ? `${node.receiver.name}.${member.name}` : node.receiver.name,

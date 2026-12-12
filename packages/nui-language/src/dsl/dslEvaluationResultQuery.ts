@@ -278,16 +278,18 @@ const spanOf = (token: ScalarExpressionToken): DslSpan =>
   token.kind === "literal" ? token.literal.span : token.span;
 
 const caretSpan = ({ start, end }: DslSpan) => ({ from: start, to: end });
+const authoredReferenceRoles = (compiled: CompiledDslDocument) =>
+  (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
 
 const selectionForInitializer = (
-  logicalText: string, initializer: DslSpan, root: TypedScalarExpression, local: number, proveDrawable?: DrawableProof,
-  staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean
+  compiled: CompiledDslDocument, logicalText: string, initializer: DslSpan, root: TypedScalarExpression, local: number,
+  proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
       initializer.end - initializer.start > maxInspectionBytes || root.span.start < initializer.start ||
       root.span.end > initializer.end) return null;
-  const { tokens, error } = tokenizeScalarExpression(logicalText, initializer);
+  const { tokens, error } = tokenizeScalarExpression(logicalText, initializer, { rolePostfix: authoredReferenceRoles(compiled) });
   if (error) return null;
   // At most the exact terminal token and the adjacent inside token can own
   // this caret. Eligibility is proved against the AST before prioritization.
@@ -338,6 +340,14 @@ const selectionForInitializer = (
         if (sameSpan(token.span, node.span) && sameSpan(token.elementNameSpan, node.elementNameSpan) &&
             sameSpan(token.propertySpan, node.propertySpan) && token.elementName === node.elementName &&
             token.property === node.property) span = node.propertySpan;
+      } else if (node.kind === "geometryProperty" && token.kind === "rolePostfixProperty") {
+        // The compiled node proves the receiver and read. Only a geometry
+        // selector inside its property span can select that numeric value.
+        if (token.role === "geometry" && !token.optional &&
+            token.propertySpan.start >= node.propertySpan.start && token.propertySpan.end <= node.propertySpan.end &&
+            token.propertySpan.end === node.span.end && token.property === node.property.split(".").at(-1)) {
+          span = token.propertySpan;
+        }
       } else if (node.kind === "group") {
         if ((token.kind === "leftParen" && token.span.start === node.span.start) ||
             (token.kind === "rightParen" && token.span.end === node.span.end)) span = token.span;
@@ -493,7 +503,7 @@ export const queryDslConditionEvaluationResult = (
   if (!condition || !elementId || !root || root.type?.kind !== "boolean" ||
       spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
       compiled.sourceElementsByStatementIndex.get(index)?.id !== elementId) return null;
-  const selected = selectionForInitializer(logical.logicalText, condition, root, local);
+  const selected = selectionForInitializer(compiled, logical.logicalText, condition, root, local);
   if (!selected || !primitive(selected.node.type?.kind)) return null;
   const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
@@ -669,7 +679,7 @@ const queryModuleParameter = (compiled: CompiledDslDocument, site: NonNullable<R
     type, statementIndex);
   if (!binding || !sameSpan(binding.initializer.span, hit.arg.valueSpan) ||
       !sameAuthoredScalarTree(parameter.value.expression.ast, binding.initializer)) return null;
-  const match = selectionForInitializer(logical.logicalText, hit.arg.valueSpan, binding.initializer, local);
+  const match = selectionForInitializer(compiled, logical.logicalText, hit.arg.valueSpan, binding.initializer, local);
   if (!match) return null;
   const physical = physicalSpanForLogicalRange(map, logical, match.tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
@@ -819,7 +829,7 @@ const queryModuleLocal = (compiled: CompiledDslDocument, site: NonNullable<Retur
     moduleScalarDeclarationVersionIdFor(selected.path, definition.statementId, statementId), type, statementIndex);
   if (!binding || binding.initializer.span.start < initializer.start || binding.initializer.span.end > initializer.end) return null;
   const match = declarationHit ? { node: binding.initializer, tokenSpan: statement.nameSpan, path: [] }
-    : selectionForInitializer(logical.logicalText, initializer, binding.initializer, local);
+    : selectionForInitializer(compiled, logical.logicalText, initializer, binding.initializer, local);
   if (!match || !primitive(match.node.type?.kind)) return null;
   const physical = physicalSpanForLogicalRange(map, logical, match.tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
@@ -924,7 +934,7 @@ export const queryDslEvaluationResult = (
       return !!binding && (plainDeclaration(binding.statementIndex)?.proof.bindingId === bindingId ||
         moduleReferenceAt(node)?.resolution === "resolved");
     };
-    const selected = selectionForInitializer(logical.logicalText, initializer, root, local,
+    const selected = selectionForInitializer(compiled, logical.logicalText, initializer, root, local,
       !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
       false, runtime ? admitsGraphNode : undefined);
     if (!selected) return null;
@@ -1085,11 +1095,11 @@ const typedDrawableHits = (compiled: CompiledDslDocument, site: DrawableCaretSit
     };
     const keyToken = drawableArgumentKeyToken(compiled, index, key);
     if (keyToken && classifyDslCaretHit(keyToken, offset, map.source.length) !== "none" &&
-        !tokenizeScalarExpression(text, { start: 0, end: text.length }).error &&
+        !tokenizeScalarExpression(text, { start: 0, end: text.length }, { rolePostfix: authoredReferenceRoles(compiled) }).error &&
         isCurrentDrawableNumericInspectionSelector(compiled, selectorFor(root, []))) {
       push(keyToken, root, [], text.slice(root.span.start, root.span.end));
     }
-    const selected = selectionForInitializer(text, { start: 0, end: text.length }, root, local - arg.start, prove, true);
+    const selected = selectionForInitializer(compiled, text, { start: 0, end: text.length }, root, local - arg.start, prove, true);
     if (!selected || !primitive(selected.node.type?.kind)) continue;
     const physical = physicalSpanForLogicalRange(map, logical, {
       start: arg.start + selected.tokenSpan.start, end: arg.start + selected.tokenSpan.end
