@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, planDslRenameEditsResult, queryDslDefinition, queryDslFormatting, queryDslReferences } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { unwrapModuleGeometrySourceTarget } from "@nuinuicad/nui-language";
 import { pureGeometryValueConstructionCandidates } from "@nuinuicad/nui-language";
 
 const compile = (source: string, prefix = "geometry-value") => {
-  const parsed = parseDsl(source);
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `${prefix}:${index}`] as const))
   });
 };
@@ -123,7 +124,7 @@ describe("immutable single-geometry reference values", () => {
       "nui 1",
       "point A = coordinate(x: 3, y: 4)",
       "const origin: point = A",
-      "const originX: number = origin.x",
+      "const originX: number = origin#x",
       "const originDistance: number = distance(origin, A)"
     ].join("\n"));
 
@@ -137,10 +138,10 @@ describe("immutable single-geometry reference values", () => {
       "nui 1",
       "line AB = segment(start: (2, 3), end: (10, 7))",
       "point Other = coordinate(x: 2, y: 3)",
-      "const P: point = AB.start",
+      "const P: point = AB#start",
       "const P2: point = P",
       "line L = segment(start: P2, end: (20, 7))",
-      "const x: number = P2.x",
+      "const x: number = P2#x",
       "const d: number = distance(P2, Other)"
     ].join("\n"), "geometry-derived-point");
 
@@ -278,8 +279,8 @@ describe("immutable single-geometry reference values", () => {
       "const M: point = between(start: A, end: B, ratio: 0.5)",
       "const D: point = between(start: A, end: B, distance: 25)",
       "const L: line = segment(start: A, end: B)",
-      "const P: point = onLine(from: L.start, ratio: 0.5)",
-      "const Q: point = onLine(from: L.end, distance: 25)"
+      "const P: point = onLine(from: L#start, ratio: 0.5)",
+      "const Q: point = onLine(from: L#end, distance: 25)"
     ].join("\n"), "geometry-value-division");
 
     expect(compiled.diagnostics).toEqual([]);
@@ -309,16 +310,16 @@ describe("immutable single-geometry reference values", () => {
   it("retains onLine endpoint and prefix identity through aliases and Module parameters", () => {
     const compiled = compile(`nui 1
 line L = segment(start: (0, 0), end: (10, 0))
-const BaseStart: point = onLine(from: L.start, ratio: 0)
+const BaseStart: point = onLine(from: L#start, ratio: 0)
 move L(from: (0, 0), to: (0, 20))
-const ShiftedStart: point = onLine(from: L.start, ratio: 0)
-const ShiftedEnd: point = onLine(from: L.end, distance: 2)
+const ShiftedStart: point = onLine(from: L#start, ratio: 0)
+const ShiftedEnd: point = onLine(from: L#end, distance: 2)
 const Alias: path = L
 move L(from: (0, 20), to: (0, 50))
-const FinalStart: point = onLine(from: L.start, ratio: 0)
-const AliasStart: point = onLine(from: Alias.start, ratio: 0)
+const FinalStart: point = onLine(from: L#start, ratio: 0)
+const AliasStart: point = onLine(from: Alias#start, ratio: 0)
 module M(source: path) {
-  const LocalEnd: point = onLine(from: source.end, distance: 2)
+  const LocalEnd: point = onLine(from: source#end, distance: 2)
 }
 instance Use = M(source: Alias)
 module Provider() {
@@ -326,7 +327,7 @@ module Provider() {
   move Edge(from: (0, 0), to: (0, 20))
 }
 instance ProviderInstance = Provider()
-const ExportedStart: point = onLine(from: ProviderInstance::Edge.start, ratio: 0)
+const ExportedStart: point = onLine(from: ProviderInstance.Edge#start, ratio: 0)
 `, "geometry-value-on-line-prefix");
     expect(compiled.diagnostics).toEqual([]);
     const constructionFor = (name: string) => {
@@ -429,7 +430,7 @@ const ExportedStart: point = onLine(from: ProviderInstance::Edge.start, ratio: 0
       "const A: point = coordinate(x: 0, y: 0)",
       "const B: point = coordinate(x: 10, y: 0)",
       "const L: line = segment(start: A, end: B)",
-      "const Both: point = onLine(from: L.start, distance: 1, ratio: 0.5)"
+      "const Both: point = onLine(from: L#start, distance: 1, ratio: 0.5)"
     ].join("\n"), "geometry-value-simultaneous-placement");
     expect(simultaneous.diagnostics.some((diagnostic) => diagnostic.message.includes("同時に指定できません"))).toBe(true);
   });
@@ -508,7 +509,7 @@ const ExportedStart: point = onLine(from: ProviderInstance::Edge.start, ratio: 0
       "nui 1",
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "transformCopy C(startPoint: (0, 0), parts: [part: Base])",
-      "const Strict: line = C::part"
+      "const Strict: line = C.part"
     ].join("\n"), "geometry-value-copy-interface");
 
     expect(errorCodes(compiled)).toContain("module-geometry-type-mismatch");
@@ -745,7 +746,7 @@ const ExportedStart: point = onLine(from: ProviderInstance::Edge.start, ratio: 0
       "nui 1",
       "module M(source: point, edge: line, broad: path) {",
       "  const localPoint: point = source",
-      "  const localX: number = localPoint.x",
+      "  const localX: number = localPoint#x",
       "  const localLine: line = edge",
       "  const localPath: path = localLine",
       "  export const output: point = localPoint",
@@ -754,7 +755,7 @@ const ExportedStart: point = onLine(from: ProviderInstance::Edge.start, ratio: 0
       "point Origin = coordinate(x: 3, y: 4)",
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "instance One = M(source: Origin, edge: Base, broad: Base)",
-      "transformCopy C(startPoint: (0, 0), endPoint: (10, 0), parts: [Use: One::outputPath])"
+      "transformCopy C(startPoint: (0, 0), endPoint: (10, 0), parts: [Use: One.outputPath])"
     ].join("\n"), "module-geometry-value");
 
     expect(compiled.diagnostics).toEqual([]);
@@ -763,7 +764,7 @@ const ExportedStart: point = onLine(from: ProviderInstance::Edge.start, ratio: 0
     ]);
     expect(compiled.document?.elements.map((element) => element.name)).toEqual(["Origin", "Base", "One", "Use"]);
     const use = compiled.document?.elements.find((element) => element.name === "Use");
-    expect(use).toMatchObject({ type: "materializedPath", source: "One::outputPath" });
+    expect(use).toMatchObject({ type: "materializedPath", source: "One.outputPath" });
     const part = compiled.moduleSemanticAnalysis?.geometryValues.find(value => value.name === "Use");
     expect(part?.construction).toMatchObject({
       kind: "transformCopy", source: { target: { kind: "deferredModuleExport", instanceName: "One", exportName: "outputPath" } }
@@ -778,7 +779,7 @@ const ExportedStart: point = onLine(from: ProviderInstance::Edge.start, ratio: 0
       "  line Private = segment(start: (0, 0), end: (5, 0))",
       "}",
       "instance I = M()",
-      "const Valid: path = I::Edge",
+      "const Valid: path = I.Edge",
       "transformCopy C(startPoint: (0, 0), endPoint: (10, 0), parts: [Copy: Valid])"
     ].join("\n"), "geometry-export-alias-valid");
     expect(valid.diagnostics).toEqual([]);
@@ -791,9 +792,9 @@ const ExportedStart: point = onLine(from: ProviderInstance::Edge.start, ratio: 0
       "  line Private = segment(start: (0, 0), end: (5, 0))",
       "}",
       "instance I = M()",
-      "const Invalid: point = I::Edge",
-      "const Private: line = I::Private",
-      "const Missing: line = I::Missing"
+      "const Invalid: point = I.Edge",
+      "const Private: line = I.Private",
+      "const Missing: line = I.Missing"
     ].join("\n"), "geometry-export-alias-invalid");
 
     expect(errorCodes(invalid)).toEqual(expect.arrayContaining([
