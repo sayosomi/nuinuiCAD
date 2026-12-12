@@ -202,6 +202,11 @@ group Outer {
     expect(referencePickReplacementText("multiple", [{ base: "A" }, { base: "B" }]))
       .toBe("[A, B]");
     expect(referencePickReplacementText("single", [])).toBeNull();
+    for (const pointKey of ["startPoint", "intermediate:knot1", "intermediatePoints[1]"]) {
+      const ref = { base: "Front::Seam", pointKey };
+      expect(isCanonicalReferencePickReference(ref)).toBe(false);
+      expect(referencePickReplacementText("single", [ref])).toBeNull();
+    }
   });
 
   it.each([

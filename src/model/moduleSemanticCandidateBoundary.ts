@@ -454,6 +454,11 @@ export const pointAnchorForSourceReference = (
     : referenceAnchor(sourceToken);
 };
 
+/** Direct point selectors do not include evaluator-owned Bézier knot IDs.
+ * Knots still expose indexed numeric properties through the Source resolver. */
+export const isAuthoredDirectPointKey = (key: string): key is "start" | "end" | "center" =>
+  key === "start" || key === "end" || key === "center";
+
 export const sourceReferenceText = (
   reference: CanonicalGeometrySourceReference | null,
   authoredGeometry?: true
@@ -461,7 +466,7 @@ export const sourceReferenceText = (
   if (!reference) return null;
   const base = sourceReferenceBaseText(reference);
   if (!reference.pointKey) return base;
-  if (authoredGeometry && !["start", "end", "center"].includes(reference.pointKey)) return null;
+  if (authoredGeometry && !isAuthoredDirectPointKey(reference.pointKey)) return null;
   return `${base}${authoredGeometry || reference.authoredMember ? "#" : "."}${reference.pointKey}`;
 };
 

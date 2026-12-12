@@ -11,7 +11,7 @@ import {
   type DslSourceReference
 } from "@nuinuicad/nui-language";
 import type { ModuleGeometryInterfaceType } from "@nuinuicad/nui-language";
-import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { isAuthoredDirectPointKey, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   isNumericComputedGeometryProperty,
   sourceNumericGeometryPropertyFromSelectors,
@@ -240,8 +240,8 @@ export const referencePickAuthoredText = (
   const base = reference.authoredMember ? `${reference.authoredMember.receiver}.${reference.authoredMember.name}` : reference.base;
   const body = `${base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}`;
   if (reference.pointKey !== undefined) {
-    const endpoint = reference.pointKey === "start" || reference.pointKey === "end" || reference.pointKey === "center";
-    return endpoint ? `${body}#${reference.pointKey}` : referencePickSourceForReference(reference);
+    if (!isAuthoredDirectPointKey(reference.pointKey)) throw new Error("Unspellable Source point selector");
+    return `${body}#${reference.pointKey}`;
   }
   return property === undefined ? body : body + sourceNumericGeometryPropertySelectors(property)
     .map(selector => typeof selector === "number" ? `[${selector}]` : `#${selector}`).join("");
@@ -259,7 +259,7 @@ export const isCanonicalReferencePickReference = (
   reference: CanonicalGeometrySourceReference
 ): boolean => {
   if (typeof reference.base !== "string" || reference.base.length === 0) return false;
-  if (reference.pointKey !== undefined && (typeof reference.pointKey !== "string" || reference.pointKey.length === 0)) {
+  if (reference.pointKey !== undefined && (typeof reference.pointKey !== "string" || !isAuthoredDirectPointKey(reference.pointKey))) {
     return false;
   }
   const parsed = parseDslSourceReference(referencePickSourceForReference(reference));

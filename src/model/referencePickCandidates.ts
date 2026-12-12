@@ -50,7 +50,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { sourceReferenceBaseForProvenMember, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { isAuthoredDirectPointKey, sourceReferenceBaseForProvenMember, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -497,7 +497,7 @@ const referenceWithPointKey = (
   anchor: PointAnchor
 ): CanonicalGeometrySourceReference | null => {
   if (anchor.mode === "reference") return reference;
-  if (anchor.mode !== "derived") return null;
+  if (anchor.mode !== "derived" || !isAuthoredDirectPointKey(anchor.pointKey)) return null;
   return { ...reference, pointKey: anchor.pointKey };
 };
 
