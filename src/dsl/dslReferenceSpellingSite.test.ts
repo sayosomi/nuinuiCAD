@@ -3,11 +3,11 @@ import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, query
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 
-const compile = (normalizedSource: string) => {
+const compile = (normalizedSource: string, authored?: true) => {
   const source = { normalizedSource, sourceRevision: 17 };
-  const preparsed = parseDslSnapshot(source);
+  const preparsed = parseDslSnapshot(source, authored);
   const assignedStatementIds = new Map(preparsed.statements.map((_, index) => [index, `site:${index}`]));
-  return { source, compiled: compileDslDocument(normalizedSource, { sourceRevision: 17, preparsed, assignedStatementIds }) };
+  return { source, compiled: compileDslDocument(normalizedSource, { sourceRevision: 17, preparsed, assignedStatementIds, stagedRootScalarReferenceRoles: authored }) };
 };
 type Compiled = ReturnType<typeof compile>["compiled"];
 const noErrors = (compiled: Compiled) =>
@@ -644,5 +644,53 @@ describe("#2211 review: ordered member correspondence and shared authority", () 
       ? { ...compiled, moduleGeometryRuntime: { ...runtime, geometryInputTargetsByRuntimeElementId: targets } }
       : { ...compiled, geometryInputTargetsByElementId: targets };
     expect(queryDslReferenceSpellingEdits(source, changed, caret)).toEqual({});
+  });
+});
+
+describe("#2320 authored spelling edits keep member and endpoint suffixes", () => {
+  it.each([
+    ["point Probe = onLine(from: $, distance: 2)", "AB", "#end"],
+    ["extract Split(source: AB, parts: [First: start..B])\n  point Probe = offset(from: $, dx: 1, dy: 2)", "Split", ".First#start"],
+    ["transformCopy Shift(startPoint: A, endPoint: B, parts: [First: AB, Second: BC])\n  point Probe = onLine(from: $, distance: 2)", "Shift", ".Second#end"]
+  ] as const)("edits only the qualified receiver for %s", (template, receiver, suffix) => {
+    const placeholder = fixture(template);
+    const qualified = `::Front::${receiver}`;
+    for (const [before, after, direction] of [[qualified, receiver, "shorten"], [receiver, qualified, "expand"]] as const) {
+      const { source, compiled } = compile(placeholder.replace("$", before + suffix), true);
+      noErrors(compiled);
+      const from = source.normalizedSource.indexOf(before + suffix);
+      expect(from).toBeGreaterThanOrEqual(0);
+      const edit = queryDslReferenceSpellingEdits(source, compiled, from)[direction];
+      expect(edit).toEqual({ from, to: from + before.length, expectedText: before, newText: after });
+      expect(edit).toBeDefined();
+      const next = source.normalizedSource.slice(0, edit!.from) + edit!.newText + source.normalizedSource.slice(edit!.to);
+      expect(next).toBe(placeholder.replace("$", after + suffix));
+      const recompiled = compile(next, true).compiled;
+      noErrors(recompiled);
+      const [beforeIndex, beforeElement] = element(compiled, "Probe");
+      const [afterIndex, afterElement] = element(recompiled, "Probe");
+      expect(afterIndex).toBe(beforeIndex);
+      expect(afterElement).toEqual(beforeElement);
+      const member = suffix.startsWith(".") ? suffix.slice(1).split("#")[0] : undefined;
+      if (member) {
+        const [, part] = element(compiled, member);
+        const key = template.includes("onLine") ? "endpoint" : "fromPoint";
+        const pointKey = suffix.split("#")[1];
+        const proof = (text: string) => ({ kind: "drawable", elementId: part.id, geometryType: "line", pointKey,
+          stagePath: ["final"], sourceText: text });
+        expect(compiled.geometryInputTargetsByElementId?.get(beforeElement.id)?.get(key)).toEqual(proof(before + suffix));
+        expect(recompiled.geometryInputTargetsByElementId?.get(afterElement.id)?.get(key)).toEqual(proof(after + suffix));
+        const wrongTarget = { ...proof(before + suffix), kind: "drawable" as const,
+          geometryType: "line" as const, elementId: element(compiled, "AB")[1].id };
+        const conflicting = new Map(compiled.geometryInputTargetsByElementId);
+        conflicting.set(beforeElement.id, new Map([[key, wrongTarget]]));
+        const runtime = compiled.moduleGeometryRuntime;
+        const runtimeTargets = new Map(runtime?.geometryInputTargetsByRuntimeElementId);
+        runtimeTargets.set(beforeElement.id, new Map([[key, wrongTarget]]));
+        const broken = { ...compiled, geometryInputTargetsByElementId: conflicting,
+          ...(runtime ? { moduleGeometryRuntime: { ...runtime, geometryInputTargetsByRuntimeElementId: runtimeTargets } } : {}) };
+        expect(queryDslReferenceSpellingEdits(source, broken, from)).toEqual({});
+      }
+    }
   });
 });

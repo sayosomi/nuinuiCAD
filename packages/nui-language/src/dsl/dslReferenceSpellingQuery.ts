@@ -4,7 +4,7 @@ import type { CompiledDslDocument } from "./dslDocument";
 import { formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { ScopeId } from "../scalars/lexicalScopeIndex";
-import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 
 export type DslReferenceSpellingDirection = "shorten" | "expand";
 export type DslReferenceSpellingEdit = { from: number; to: number; expectedText: string; newText: string };
@@ -67,14 +67,20 @@ export const queryDslReferenceSpellingEdits = (
   if (groupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(useIndex)) === null) return {};
   const site = ordinaryReferenceSpellingSiteAt(source, compiled, useIndex, caret);
   if (!site) return {};
-  const { reference, range, declaration, targetId } = site;
-  const groups = groupPath(compiled, namespace, declaration.scopeId);
+  const { reference, range, declaration, targetId, generatedMember, receiver } = site;
+  const pathOwner = generatedMember ? receiver : declaration;
+  const groups = groupPath(compiled, namespace, pathOwner.scopeId);
   if (!groups) return {};
-  const segments = [...groups, declaration.name];
+  const segments = [...groups, pathOwner.name];
   const provenEdit = (candidate: DslReferencePath): DslReferenceSpellingEdit | undefined => {
     const newText = spell(candidate);
     if (!newText || newText === reference.pathText) return undefined;
-    const lookup = resolveSourceLexicalPath(namespace, useIndex, candidate);
+    const candidateReceiver = resolveSourceLexicalPath(namespace, useIndex, candidate,
+      generatedMember ? { authoredRolePath: true } : {});
+    if (candidateReceiver.kind !== "resolved" ||
+        (generatedMember && candidateReceiver.declaration.statementId !== pathOwner.statementId)) return undefined;
+    const lookup = generatedMember
+      ? resolveSourceGeneratedPart(namespace, candidateReceiver.declaration, generatedMember) : candidateReceiver;
     if (lookup.kind !== "resolved" ||
         lookup.declaration.statementId !== declaration.statementId ||
         map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== targetId) return undefined;
