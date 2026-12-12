@@ -44,9 +44,10 @@ const semanticFor = (snapshot: FreshNuiDocumentSnapshot) => ({
 
 export const queryNuiDocumentDefinition = async (
   requestedPath: string,
-  position: number
+  position: number,
+  stagedRootScalarReferenceRoles?: true
 ): Promise<DocumentDefinitionDto> => {
-  const snapshot = await loadFreshNuiDocumentSnapshot(requestedPath, "document_definition");
+  const snapshot = await loadFreshNuiDocumentSnapshot(requestedPath, "document_definition", stagedRootScalarReferenceRoles);
   const base = baseResult(snapshot);
   if (!snapshot.currentSemanticsAvailable) {
     return {
@@ -73,9 +74,10 @@ export const queryNuiDocumentDefinition = async (
 
 export const queryNuiDocumentReferences = async (
   requestedPath: string,
-  position: number
+  position: number,
+  stagedRootScalarReferenceRoles?: true
 ): Promise<DocumentReferencesDto> => {
-  const snapshot = await loadFreshNuiDocumentSnapshot(requestedPath, "document_references");
+  const snapshot = await loadFreshNuiDocumentSnapshot(requestedPath, "document_references", stagedRootScalarReferenceRoles);
   const base = baseResult(snapshot);
   if (!snapshot.currentSemanticsAvailable) {
     return {

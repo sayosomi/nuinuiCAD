@@ -173,7 +173,8 @@ export const stableSnapshotStatementId = (
 const recompileWithStableSnapshotIds = (
   sourceText: string,
   sourceHash: string,
-  compiled: CompiledDslDocument
+  compiled: CompiledDslDocument,
+  stagedRootScalarReferenceRoles?: true
 ): CompiledDslDocument => {
   if (!compiled.document || !compiled.statementMap) return compiled;
 
@@ -199,7 +200,8 @@ const recompileWithStableSnapshotIds = (
   return compileDslDocument(sourceText, {
     assignedElementIds,
     assignedStatementIds,
-    sourceRevision: compiled.spans.sourceMap.sourceRevision
+    sourceRevision: compiled.spans.sourceMap.sourceRevision,
+    stagedRootScalarReferenceRoles
   });
 };
 
@@ -333,7 +335,8 @@ export class DocumentInspectInputError extends Error {
 
 export const loadFreshNuiDocumentSnapshot = async (
   requestedPath: string,
-  operationName = "document_inspect"
+  operationName = "document_inspect",
+  stagedRootScalarReferenceRoles?: true
 ): Promise<FreshNuiDocumentSnapshot> => {
   if (!path.isAbsolute(requestedPath)) {
     throw new DocumentInspectInputError(`${operationName} requires an absolute .nui path.`);
@@ -358,9 +361,9 @@ export const loadFreshNuiDocumentSnapshot = async (
   const sourceText = bytes.toString("utf8");
   const normalizedSource = normalizedSourceFor(sourceText);
   const sourceHash = createHash("sha256").update(bytes).digest("hex");
-  const document = AutomationDocument.fromSource(sourceText);
+  const document = AutomationDocument.fromSource(sourceText, stagedRootScalarReferenceRoles);
   const state = document.getState();
-  const currentCompiled = recompileWithStableSnapshotIds(sourceText, sourceHash, state.currentCompiled);
+  const currentCompiled = recompileWithStableSnapshotIds(sourceText, sourceHash, state.currentCompiled, state.stagedRootScalarReferenceRoles);
   const currentSourceRevision = currentCompiled.spans.sourceMap.sourceRevision;
   const compileStatus = compileStatusFor(currentCompiled);
   const currentSemanticsAvailable = compileStatus !== "fatal";
@@ -386,8 +389,11 @@ export const loadFreshNuiDocumentSnapshot = async (
   };
 };
 
-export const inspectNuiDocument = async (requestedPath: string): Promise<DocumentInspectDto> => {
-  const snapshot = await loadFreshNuiDocumentSnapshot(requestedPath, "document_inspect");
+export const inspectNuiDocument = async (
+  requestedPath: string,
+  stagedRootScalarReferenceRoles?: true
+): Promise<DocumentInspectDto> => {
+  const snapshot = await loadFreshNuiDocumentSnapshot(requestedPath, "document_inspect", stagedRootScalarReferenceRoles);
   const {
     currentCompiled,
     source,
@@ -409,6 +415,7 @@ export const inspectNuiDocument = async (requestedPath: string): Promise<Documen
     },
     loader: multiDocumentSavedLoaderFor(),
     declarationContributors: [moduleDeclarationContributor],
+    stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
     ...(currentCompiled.statementMap?.statementIdByStatementIndex
       ? { rootStatementIdByStatementIndex: currentCompiled.statementMap.statementIdByStatementIndex }
       : {})
