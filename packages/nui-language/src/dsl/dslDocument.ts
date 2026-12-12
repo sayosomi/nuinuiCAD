@@ -4136,17 +4136,20 @@ export const compileDslDocument = (
       hasImmutableCarryCollectionControlFlow
     ) {
       const seedById = new Map(usableExportBindingSeeds.map((seed) => [seed.id, seed] as const));
-      const qualifiedModuleExportFor = (statementIndex: number, path: ReturnType<typeof parseDslReferenceToken>) => {
-        if (path.segments.length !== 2) return null;
-        const instanceLookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, { ...path, segments: path.segments.slice(0, 1) });
-        if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance") return null;
-        const instance = moduleSemanticCompilation.instancesByStatementId.get(instanceLookup.declaration.statementId);
+      const moduleExportOfInstance = (instanceStatementId: string, memberName: string) => {
+        const instance = moduleSemanticCompilation.instancesByStatementId.get(instanceStatementId);
         const definition = instance?.callee
           ? moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
             ?? moduleSemanticCompilation.definitionsByStatementId.get(instance.callee.definitionStatementId)
           : undefined;
-        const exported = definition?.exports.find((entry) => entry.name === path.segments[1]) ?? null;
+        const exported = definition?.exports.find((entry) => entry.name === memberName) ?? null;
         return instance && definition ? { instance, definition, exported } : null;
+      };
+      const qualifiedModuleExportFor = (statementIndex: number, path: ReturnType<typeof parseDslReferenceToken>) => {
+        if (path.segments.length !== 2) return null;
+        const instanceLookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, { ...path, segments: path.segments.slice(0, 1) });
+        return instanceLookup.kind === "resolved" && instanceLookup.declaration.kind === "moduleInstance"
+          ? moduleExportOfInstance(instanceLookup.declaration.statementId, path.segments[1]!) : null;
       };
       const rootRecordFieldContentsForTarget = (
         target: Extract<ModuleScalarSourceTarget, { kind: "recordField" }>
@@ -4221,6 +4224,28 @@ export const compileDslDocument = (
           sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(statementIndex) ?? sourceLexicalNamespace.scopeIndex.rootScopeId
         );
         if (carryBinding) return carryBinding;
+        if (options.stagedRootScalarReferenceRoles && geometryArrayModuleOwnerIndexOf(parsed.statements, statementIndex) === null) {
+          const explicit = parseDslAuthoredGeometryOperandReference(name);
+          const member = explicit?.postfix?.length === 1 ? explicit.postfix[0] : undefined;
+          if (explicit && member?.kind === "member" && !member.optional) {
+            // Catalog consumers such as text-template holes do not emit a
+            // separate Module scalar site. Use the exact lexical receiver and
+            // the same materialized public binding, never a legacy path guess.
+            const target = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, explicit.path, { authoredRolePath: true });
+            if (target.kind === "resolved" && target.declaration.kind === "moduleInstance" &&
+                geometryArrayModuleOwnerIndexOf(parsed.statements, target.declaration.statementIndex) === null) {
+              const resolved = moduleExportOfInstance(target.declaration.statementId, member.name);
+              const bindingId = resolved?.exported?.kind === "scalar" ? moduleScalarBindingIdFor(
+                moduleRuntimeContext?.runtimePathForInstance([], resolved.instance) ?? [resolved.instance.statementId],
+                resolved.definition.statementId, resolved.exported.exportedStatementId
+              ) : null;
+              const seed = bindingId ? seedById.get(bindingId) : undefined;
+              return bindingId && seed ? { kind: "resolved", bindingId, authoredMemberBindingName: seed.name } : {
+                kind: "blocked", reason: "incompatible", declarationKind: "moduleInstance", statementId: target.declaration.statementId
+              };
+            }
+          }
+        }
         const parsedSource = parseDslSourceReference(name);
         const path = parsedSource.kind === "valid" ? parsedSource.reference.path : parseDslReferenceToken(name);
         const property = parsedSource.kind === "valid" ? parsedSource.reference.property : null;

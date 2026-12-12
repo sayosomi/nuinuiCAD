@@ -7,6 +7,7 @@ import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/n
 import {
   analyzeTextTemplate,
   compileDslDocument,
+  createNuiLanguageSession,
   emptyDocument,
   geometryValueOccurrenceKey,
   moduleCarryBindingIdFor,
@@ -944,12 +945,39 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     }
   });
 
-  it("#1652 renders concatenated templates and string operands through both evaluators", async () => {
-    const source = readFileSync(join(repoRoot, "test/fixtures/issue-1652/label-concatenation.nui"), "utf8");
-    const fixture = fixtureFromSource(source);
+  it.each([false, true] as const)("#1652 renders concatenated templates and string operands through both evaluators (grouped: %s)", async (grouped) => {
+    const original = readFileSync(join(repoRoot, "test/fixtures/issue-1652/label-concatenation.nui"), "utf8");
+    const source = grouped
+      ? original.replace(/^instance P = [^\n]+/m, instance => `group Front {\n  ${instance}\n}`).replace("P.title", "Front::P.title")
+      : original;
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
+    const resultTemplateId = fixture.elements.find(element => element.name === "FromModule")!.id;
+    const bindings = fixture.compiled!.doc.bindingAnalysis!.catalog.bindings;
+    const ids = ["P::title", "Q::title"].map(name => bindings.find(binding => binding.name === name)?.id);
+    expect(ids.every(Boolean)).toBe(true);
+    expect(new Set(ids).size).toBe(2);
+    const wire = buildRustEvaluationInput(fixture.elements, options).textTemplates?.find(entry => entry.elementId === resultTemplateId);
+    expect(wire?.segments.flatMap(segment => segment.kind === "hole" && segment.holeKind === "string" && segment.expression.kind === "reference"
+      ? [segment.expression.bindingId] : [])).toEqual(ids);
+    const editor = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    const titleRangeAt = (prefix: string) => {
+      const from = source.indexOf(prefix) + prefix.length;
+      return { from, to: from + "title".length };
+    };
+    const declarationRange = titleRangeAt("export const ");
+    const referenceRanges = [titleRangeAt("P."), titleRangeAt("Q.")];
+    for (const referenceRange of referenceRanges) {
+      expect(editor.definition(referenceRange.from + 1)).toEqual({ referenceRange, declarationRange });
+      expect(editor.references(referenceRange.from + 1)).toEqual({ declarationRange, referenceRanges });
+    }
+    for (const invalid of ["Q::title", "Q#title", "Q.missing"]) {
+      expect(compileCanonicalText(
+        regenerateCanonicalFromModel(emptyDocument(), 1, true), source.replace("Q.title", invalid)
+      ).status).toBe("fatal");
+    }
     const ts = evaluateElementsReferencePayload(fixture.elements, options);
     const rust = await rustStdio!.evaluate(fixture.elements, options);
     expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));

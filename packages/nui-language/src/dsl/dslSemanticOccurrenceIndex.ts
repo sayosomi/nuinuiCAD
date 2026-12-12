@@ -1,3 +1,4 @@
+import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { recordDefaultKeyFor } from "../scalars/recordScalarLowering";
 import { readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
@@ -261,6 +262,48 @@ const addTypedOccurrences = (
 ) => {
   const analysis = bindingAnalysis;
   if (!analysis) return;
+  const addTemplateModuleMember = (
+    statementIndex: number,
+    nameSpan: { start: number; end: number },
+    bindingId: string
+  ) => {
+    const namespace = compiled.sourceLexicalNamespace;
+    const moduleAnalysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+    if (!moduleAnalysis?.stagedRootScalarReferenceRoles || !namespace) return;
+    const physical = physicalRange(compiled, statementIndex, nameSpan);
+    if (!physical) return;
+    const spelling = compiled.spans.sourceMap.source.slice(physical.from, physical.to);
+    const source = parseDslAuthoredGeometryOperandReference(spelling);
+    const member = source?.postfix?.length === 1 ? source.postfix[0] : undefined;
+    if (!source || member?.kind !== "member" || member.optional) return;
+    const lookup = resolveSourceLexicalPath(namespace, statementIndex, source.path, { authoredRolePath: true });
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance") return;
+    const instance = moduleAnalysis.instancesByStatementId.get(lookup.declaration.statementId);
+    const definition = instance?.callee
+      ? compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity)
+        ?? moduleAnalysis.definitionsByStatementId.get(instance.callee.definitionStatementId)
+      : undefined;
+    const exported = definition?.exports.find(entry => entry.kind === "scalar" && entry.name === member.name);
+    if (!instance || !definition || !exported || bindingId !== moduleScalarBindingIdFor(
+      compiled.moduleRuntimeContext?.runtimePathForInstance([], instance) ?? [instance.statementId],
+      definition.statementId, exported.exportedStatementId
+    )) return;
+    const path = readDslReferencePathSegments(spelling, source.pathRange.start, source.pathRange.end);
+    if (path.kind !== "valid") return;
+    const receiver = path.segments.at(-1);
+    if (!receiver) return;
+    const prefix = path.segments.at(-2);
+    if (prefix) addQualifiedPathOccurrences(statementIndex, {
+      start: nameSpan.start + source.pathRange.start, end: nameSpan.start + prefix.end
+    }, null);
+    add("reference", physical.from + receiver.start, physical.from + receiver.end, {
+      kind: "module", target: { kind: "moduleInstance", statementId: instance.statementId }
+    });
+    add("reference", physical.from + member.nameRange.start, physical.from + member.nameRange.end,
+      semanticIdentityForModuleTarget(compiled, {
+        kind: "moduleSource", statementId: exported.exportedStatementId, documentId: definition.documentId
+      }));
+  };
   const addScalarReference = (statementIndex: number, nameSpan: { start: number; end: number }, bindingId: string) => {
     // Materialized Module bindings are runtime slots, not authored owners.
     // Module semantic occurrences below project their call-site/member tokens.
@@ -339,10 +382,14 @@ const addTypedOccurrences = (
       }
     }
   };
-  const addExpression = (statementIndex: number, expression: TypedScalarExpression) => {
+  const addExpression = (statementIndex: number, expression: TypedScalarExpression, template = false) => {
     for (const reference of referencesIn(expression)) {
       if (!reference.bindingId) continue;
-      addScalarReference(statementIndex, reference.nameSpan, reference.bindingId);
+      if (template && reference.bindingId.startsWith("module-binding:")) {
+        addTemplateModuleMember(statementIndex, reference.nameSpan, reference.bindingId);
+      } else {
+        addScalarReference(statementIndex, reference.nameSpan, reference.bindingId);
+      }
     }
     addCollectionReferences(statementIndex, expression);
     addTypedGeometryPropertyOccurrences(compiled, add, statementIndex, expression, addQualifiedPathOccurrences);
@@ -416,7 +463,7 @@ const addTypedOccurrences = (
     if (!Number.isInteger(statementIndex)) continue;
     for (const segment of template.segments) {
       if (segment.kind !== "hole" || segment.holeKind === "numeric") continue;
-      addExpression(statementIndex, segment.expression);
+      addExpression(statementIndex, segment.expression, true);
     }
   }
   const addNumericReferences = (numeric: CompiledNumericBinding, statementIndex?: number) => {
