@@ -33,7 +33,7 @@ import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatement
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
-import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
   CompileDslResult,
@@ -1500,6 +1500,7 @@ const resolveOutputDeclaration = (
   : null;
 
 const outputLayerReferences = (
+  statements: readonly DslStatement[],
   statement: Extract<DslStatement, { kind: "print" | "svg" }>,
   statementIndex: number,
   sourceNamespace: SourceLexicalNamespaceIndex | undefined,
@@ -1616,10 +1617,13 @@ const outputLayerReferences = (
       report("output-layer-reference-unavailable", "layers の参照を解決するソース名前空間がありません。", tokenSpan);
       continue;
     }
-    const resolution = resolveSourceLexicalPathSegments(sourceNamespace, statementIndex, path);
+    const resolution = resolveSourceOutputLayerPath(sourceNamespace, statements, statementIndex, path);
     if (resolution.lookup.kind !== "resolved") {
-      const lastName = path.segments.at(-1) ?? token;
-      const inaccessible = resolution.lookup.kind === "undefined" && sourceNamespace.allDeclarations.some((candidate) => candidate.name === lastName);
+      if (resolution.layerFailure === "notLayer") {
+        report("output-layer-reference-not-layer", `参照先「${token}」は layer 宣言ではありません。`, tokenSpan);
+        continue;
+      }
+      const inaccessible = resolution.layerFailure === "inaccessible";
       const code = resolution.lookup.kind === "forward"
         ? "output-layer-reference-forward"
         : resolution.lookup.kind === "ambiguous"
@@ -1807,7 +1811,7 @@ export const buildSourceOutputModel = ({
       "print/svg layout の宣言を取得できません。",
       "output-layout-unavailable"
     ));
-    const layers = outputLayerReferences(statement, statementIndex, sourceNamespace, diagnostics);
+    const layers = outputLayerReferences(statements, statement, statementIndex, sourceNamespace, diagnostics);
     if (statement.kind === "print") {
       const paperSource = attr(statement.attrs, "paper") ?? "a4";
       const paper = printPaperOptions.find(option => option.id === paperSource);

@@ -33,6 +33,11 @@ export type SourceLexicalDeclarationKind =
   | "print"
   | "svg";
 
+export type SourceDeclarationNamespace = "ordinary" | "style" | "layer";
+
+export const sourceNamespaceForKind = (kind: SourceLexicalDeclarationKind): SourceDeclarationNamespace =>
+  kind === "style" || kind === "layer" ? kind : "ordinary";
+
 export type SourceLexicalDeclaration = {
   scopeId: ScopeId;
   statementIndex: number;
@@ -69,6 +74,12 @@ export type SourceLexicalNamespaceIndex = {
   geometryArraySemanticAnalysis: GeometryArraySemanticAnalysis | null;
 };
 
+/** Keep the unfiltered inventories for diagnostics and declaration identity. */
+export const sourceDeclarationsInNamespace = (
+  declarations: readonly SourceLexicalDeclaration[],
+  namespace: SourceDeclarationNamespace = "ordinary"
+): readonly SourceLexicalDeclaration[] => declarations.filter(declaration => sourceNamespaceForKind(declaration.kind) === namespace);
+
 /** Selector errors do not invalidate a current root's import graph; the
  * document compiler still treats them as fatal and owns their finalization. */
 export const isSourceStyleSelectorDiagnostic = ({ code }: DslDiagnostic): boolean =>
@@ -84,7 +95,7 @@ const closedModuleScopeChain = (scopeIndex: LexicalScopeIndex, scopeId: ScopeId)
 };
 
 /** Accessible single-name Layers, with the same nearest-name and closed Module
- * boundary used by drawable membership. Non-Layers and collisions shadow too. */
+ * boundary used by drawable membership. Only Layers shadow Layers. */
 export const sourceLayerDeclarationsInScope = (
   index: SourceLexicalNamespaceIndex,
   scopeId: ScopeId
@@ -92,8 +103,9 @@ export const sourceLayerDeclarationsInScope = (
   const seen = new Set<string>();
   const layers: SourceLexicalDeclaration[] = [];
   for (const id of closedModuleScopeChain(index.scopeIndex, scopeId)) {
-    for (const [name, declarations] of index.declarationsByScopeAndName.get(id) ?? []) {
-      if (seen.has(name)) continue;
+    for (const [name, inventory] of index.declarationsByScopeAndName.get(id) ?? []) {
+      const declarations = sourceDeclarationsInNamespace(inventory, "layer");
+      if (declarations.length === 0 || seen.has(name)) continue;
       seen.add(name);
       if (declarations.length !== 1 || name === "default") continue;
       const declaration = declarations[0]!;
@@ -108,24 +120,48 @@ type SourceStyleLookup =
   | { kind: "resolved"; declaration: SourceLexicalDeclaration }
   | { kind: "ambiguous" | "notStyle" | "notVisible" };
 
+type DrawingNamespaceLookup =
+  | { kind: "resolved"; declaration: SourceLexicalDeclaration }
+  | { kind: "ambiguous"; scopeId: ScopeId; declarations: readonly SourceLexicalDeclaration[] }
+  | { kind: "notKind"; otherKind: string }
+  | { kind: "inaccessible" | "undefined" };
+
+const lookupDrawingNamespace = (
+  index: Pick<SourceLexicalNamespaceIndex, "scopeIndex" | "declarationsByScopeAndName">,
+  statements: readonly DslStatement[],
+  scopes: readonly ScopeId[],
+  name: string,
+  namespace: "style" | "layer",
+  namespaceNames: ReadonlySet<string>
+): DrawingNamespaceLookup => {
+  let otherKind: string | undefined;
+  for (const scopeId of scopes) {
+    const inventory = index.declarationsByScopeAndName.get(scopeId)?.get(name) ?? [];
+    const candidates = sourceDeclarationsInNamespace(inventory, namespace);
+    if (candidates.length > 1) return { kind: "ambiguous", scopeId, declarations: candidates };
+    if (candidates.length === 1) return { kind: "resolved", declaration: candidates[0]! };
+    const scope = index.scopeIndex.scopes.get(scopeId);
+    const owner = scope?.openingStatementIndex == null ? undefined : statements[scope.openingStatementIndex];
+    otherKind ??= inventory[0]?.kind ??
+      (index.scopeIndex.forGroupIterationSlots.get(scopeId)?.name === name ? "iteration"
+        : owner?.kind === "moduleDefinition" && owner.parameters.some(parameter => parameter.name === name)
+          ? "parameter" : undefined);
+  }
+  if (namespaceNames.has(name)) return { kind: "inaccessible" };
+  return otherKind ? { kind: "notKind", otherKind } : { kind: "undefined" };
+};
+
 const lookupSourceStyle = (
   index: Pick<SourceLexicalNamespaceIndex, "scopeIndex" | "declarationsByScopeAndName">,
   statements: readonly DslStatement[],
   startScope: ScopeId,
-  name: string
+  name: string,
+  styleNames: ReadonlySet<string>
 ): SourceStyleLookup => {
-  for (const scopeId of closedModuleScopeChain(index.scopeIndex, startScope)) {
-    const candidates = index.declarationsByScopeAndName.get(scopeId)?.get(name) ?? [];
-    const scope = index.scopeIndex.scopes.get(scopeId);
-    const owner = scope?.openingStatementIndex == null ? undefined : statements[scope.openingStatementIndex];
-    const nonStyleSlot = index.scopeIndex.forGroupIterationSlots.get(scopeId)?.name === name ||
-      (owner?.kind === "moduleDefinition" && owner.parameters.some(parameter => parameter.name === name));
-    if (candidates.length > 1 || (nonStyleSlot && candidates.length > 0)) return { kind: "ambiguous" };
-    if (nonStyleSlot) return { kind: "notStyle" };
-    const target = candidates[0];
-    if (target) return target.kind === "style" ? { kind: "resolved", declaration: target } : { kind: "notStyle" };
-  }
-  return { kind: "notVisible" };
+  const lookup = lookupDrawingNamespace(index, statements, closedModuleScopeChain(index.scopeIndex, startScope),
+    name, "style", styleNames);
+  if (lookup.kind === "resolved") return lookup;
+  return { kind: lookup.kind === "ambiguous" ? "ambiguous" : lookup.kind === "notKind" ? "notStyle" : "notVisible" };
 };
 
 export const resolveSourceStyleDeclaration = (
@@ -135,16 +171,19 @@ export const resolveSourceStyleDeclaration = (
   name: string
 ): SourceStyleLookup => {
   const scopeId = index.scopeIndex.scopeOfStatement.get(statementIndex);
-  return scopeId ? lookupSourceStyle(index, statements, scopeId, name) : { kind: "notVisible" };
+  return scopeId ? lookupSourceStyle(index, statements, scopeId, name, new Set(index.styleDeclarations.map(item => item.name)))
+    : { kind: "notVisible" };
 };
 
 export const sourceStyleDeclarationsInScope = (
   index: SourceLexicalNamespaceIndex, statements: readonly DslStatement[], scopeId: ScopeId
-): readonly SourceLexicalDeclaration[] =>
-  [...new Set(index.styleDeclarations.map(declaration => declaration.name))].flatMap(name => {
-    const lookup = lookupSourceStyle(index, statements, scopeId, name);
+): readonly SourceLexicalDeclaration[] => {
+  const names = new Set(index.styleDeclarations.map(declaration => declaration.name));
+  return [...names].flatMap(name => {
+    const lookup = lookupSourceStyle(index, statements, scopeId, name, names);
     return lookup.kind === "resolved" ? [lookup.declaration] : [];
   });
+};
 
 export type SourceStyleSelector = {
   name: string;
@@ -239,6 +278,8 @@ export type ResolveSourceLexicalPathOptions = {
   externalNamespaceResolver?: SourceLexicalExternalNamespaceResolver;
   /** During the coordinated cutover, an authored lexical path cannot cross generated-member namespaces. */
   authoredRolePath?: true;
+  /** Output selectors traverse ordinary containers and name a Layer only at the leaf. */
+  terminalNamespace?: "layer";
 };
 
 const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKind | null => {
@@ -412,7 +453,7 @@ export const buildSourceLexicalNamespaceIndex = (
       const prior: SourceLexicalDeclaration[] = [];
       for (const declaration of declarations) {
         const conflicting = prior.find(
-          (candidate) =>
+          (candidate) => sourceNamespaceForKind(candidate.kind) === sourceNamespaceForKind(declaration.kind) && (
             candidate.kind !== declaration.kind ||
             (candidate.kind === "import" && declaration.kind === "import") ||
             isModuleKind(candidate.kind) ||
@@ -423,6 +464,7 @@ export const buildSourceLexicalNamespaceIndex = (
             (candidate.kind === "style" && declaration.kind === "style") ||
             candidate.kind === "extract" || declaration.kind === "extract" ||
             (isSourceOnlyDeclaration(candidate) && isSourceOnlyDeclaration(declaration))
+          )
         );
         if (!conflicting) {
           prior.push(declaration);
@@ -488,6 +530,7 @@ export const buildSourceLexicalNamespaceIndex = (
   }
 
   const layerDeclarations = allDeclarations.filter((declaration) => declaration.kind === "layer");
+  const layerNames = new Set(layerDeclarations.map(declaration => declaration.name));
   const layerMembershipsByStatementIndex = new Map<number, SourceLayerMembership>();
   const layerDiagnostics: DslDiagnostic[] = [];
   const addLayerDiagnostic = (
@@ -579,47 +622,22 @@ export const buildSourceLexicalNamespaceIndex = (
 
     const startScope = scopeIndex.scopeOfStatement.get(statementIndex);
     if (!startScope) return;
-    const visibleScopes = closedModuleScopeChain(scopeIndex, startScope);
-    let resolved: SourceLexicalDeclaration | null = null;
-    let targetDeclarations: readonly SourceLexicalDeclaration[] = [];
-    for (const scopeId of visibleScopes) {
-      const candidates = declarationsByScopeAndName.get(scopeId)?.get(statement.layerReference) ?? [];
-      if (candidates.length === 0) continue;
-      targetDeclarations = candidates;
-      if (candidates.length === 1) resolved = candidates[0]!;
-      break;
-    }
-    if (targetDeclarations.length > 1) {
-      addLayerDiagnostic(
-        statement,
-        statementIndex,
-        `レイヤー参照「${statement.layerReference}」は同じ lexical scope に複数宣言があります。`,
-        "layer-membership-ambiguous",
-        referenceSpan,
-        referencePhysicalSpan
-      );
-      return;
-    }
-    if (resolved && resolved.kind !== "layer") {
-      addLayerDiagnostic(
-        statement,
-        statementIndex,
-        `「${statement.layerReference}」はレイヤーではありません (${resolved.kind})。`,
-        "layer-membership-not-layer",
-        referenceSpan,
-        referencePhysicalSpan
-      );
-      return;
-    }
-    if (!resolved) {
-      const anySameName = allDeclarations.some((declaration) => declaration.name === statement.layerReference);
-      const code = anySameName ? "layer-membership-inaccessible" : "layer-membership-undefined";
-      const detail = anySameName
-        ? `レイヤー参照「${statement.layerReference}」は現在の lexical scope から参照できません。`
-        : `未定義のレイヤー参照です:「${statement.layerReference}」。`;
+    const lookup = lookupDrawingNamespace(
+      { scopeIndex, declarationsByScopeAndName }, statements, closedModuleScopeChain(scopeIndex, startScope),
+      statement.layerReference, "layer", layerNames
+    );
+    if (lookup.kind !== "resolved") {
+      const [code, detail] = lookup.kind === "ambiguous"
+        ? ["layer-membership-ambiguous", `レイヤー参照「${statement.layerReference}」は同じ lexical scope に複数宣言があります。`]
+        : lookup.kind === "notKind"
+          ? ["layer-membership-not-layer", `「${statement.layerReference}」はレイヤーではありません (${lookup.otherKind})。`]
+          : lookup.kind === "inaccessible"
+            ? ["layer-membership-inaccessible", `レイヤー参照「${statement.layerReference}」は現在の lexical scope から参照できません。`]
+            : ["layer-membership-undefined", `未定義のレイヤー参照です:「${statement.layerReference}」。`];
       addLayerDiagnostic(statement, statementIndex, detail, code, referenceSpan, referencePhysicalSpan);
       return;
     }
+    const resolved = lookup.declaration;
     // Keep the declaration identity itself. Names are used only for source
     // presentation; repeated Module instances therefore share this identity.
     layerMembershipsByStatementIndex.set(statementIndex, {
@@ -651,7 +669,7 @@ export const buildSourceLexicalNamespaceIndex = (
       const span = spans[slot];
       if (!span) return;
       const physicalSpan = physicalSpans[slot] ?? null;
-      const lookup = lookupSourceStyle({ scopeIndex, declarationsByScopeAndName }, statements, startScope, name);
+      const lookup = lookupSourceStyle({ scopeIndex, declarationsByScopeAndName }, statements, startScope, name, styleNames);
       const declaration = lookup.kind === "resolved" ? lookup.declaration : null;
       const resolution = declaration ? "resolved" : lookup.kind === "ambiguous" ? "ambiguous" : "unresolved";
       selectors.push({ name, slot, partIndex, declaration, resolution, span, physicalSpan });
@@ -757,7 +775,7 @@ export const resolveSourceLexicalDeclaration = (
   const startScope = index.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!startScope) return { kind: "undefined" };
   for (const scopeId of scopeChain(index.scopeIndex, startScope)) {
-    const declarations = index.declarationsByScopeAndName.get(scopeId)?.get(name) ?? [];
+    const declarations = sourceDeclarationsInNamespace(index.declarationsByScopeAndName.get(scopeId)?.get(name) ?? []);
     if (declarations.length === 0) continue;
     if (declarations.length === 1) return { kind: "resolved", declaration: declarations[0] };
     return { kind: "ambiguous", scopeId, declarations };
@@ -800,7 +818,8 @@ export const resolveSourceLexicalPathFromDeclaration = (
       return { kind: "invalidTraversal", declaration: current, segment, segmentIndex };
     }
     const declarations = scopeIds.flatMap((scopeId) =>
-      index.declarationsByScopeAndName.get(scopeId)?.get(segment) ?? []
+      sourceDeclarationsInNamespace(index.declarationsByScopeAndName.get(scopeId)?.get(segment) ?? [],
+        remainingIndex === remainingSegments.length - 1 ? options.terminalNamespace : undefined)
     );
     if (declarations.length === 1) {
       current = declarations[0];
@@ -858,6 +877,18 @@ export function resolveSourceLexicalPath(
   options: ResolveSourceLexicalPathOptions = {}
 ): SourceLexicalLookupWithExternal {
   if (path.segments.length === 0) return { kind: "undefined" };
+  if (path.segments.length === 1 && options.terminalNamespace === "layer") {
+    const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
+    const scopes = path.absolute ? [index.scopeIndex.rootScopeId] : start ? closedModuleScopeChain(index.scopeIndex, start) : [];
+    for (const scopeId of scopes) {
+      const declarations = sourceDeclarationsInNamespace(
+        index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[0]!) ?? [], "layer"
+      );
+      if (declarations.length === 1) return { kind: "resolved", declaration: declarations[0]! };
+      if (declarations.length > 1) return { kind: "ambiguous", scopeId, declarations };
+    }
+    return { kind: "undefined" };
+  }
   if (path.segments.length === 1 && !path.absolute) {
     return resolveSourceLexicalDeclaration(index, statementIndex, path.segments[0]);
   }
@@ -867,7 +898,7 @@ export function resolveSourceLexicalPath(
   const rootScope = index.scopeIndex.rootScopeId;
   const first = path.absolute
     ? (() => {
-        const declarations = index.declarationsByScopeAndName.get(rootScope)?.get(path.segments[0]) ?? [];
+        const declarations = sourceDeclarationsInNamespace(index.declarationsByScopeAndName.get(rootScope)?.get(path.segments[0]) ?? []);
         if (declarations.length === 1) return { kind: "resolved" as const, declaration: declarations[0] };
         if (declarations.length > 1) return { kind: "ambiguous" as const, scopeId: rootScope, declarations };
         return { kind: "undefined" as const };
@@ -916,7 +947,7 @@ export const resolveSourceLexicalPathSegments = (
     const prefix = resolveSourceLexicalPath(index, statementIndex, {
       absolute: path.absolute,
       segments: path.segments.slice(0, segmentIndex + 1)
-    }, options);
+    }, segmentIndex === path.segments.length - 1 ? options : { ...options, terminalNamespace: undefined });
     if (prefix.kind === "external") {
       segments.push(prefix.namespace);
       break;
@@ -925,4 +956,34 @@ export const resolveSourceLexicalPathSegments = (
     segments.push(prefix.declaration);
   }
   return { lookup, segments };
+};
+
+
+/** Both compiler and Source identity use the same segment proof. Inspect the
+ * full inventory only after the terminal Layer lookup fails. */
+export const resolveSourceOutputLayerPath = (
+  index: SourceLexicalNamespaceIndex,
+  statements: readonly DslStatement[],
+  statementIndex: number,
+  path: DslReferencePath
+): SourceLexicalPathResolution & { layerFailure?: "inaccessible" | "notLayer" } => {
+  const resolution = resolveSourceLexicalPathSegments(index, statementIndex, path, { terminalNamespace: "layer" });
+  if (resolution.lookup.kind !== "undefined") return resolution;
+  const name = path.segments.at(-1);
+  if (!name) return resolution;
+  const startScope = index.scopeIndex.scopeOfStatement.get(statementIndex);
+  if (!startScope) return resolution;
+  const scopes = path.segments.length === 1
+    ? path.absolute ? [index.scopeIndex.rootScopeId] : closedModuleScopeChain(index.scopeIndex, startScope)
+    : (() => {
+        const parent = resolveSourceLexicalPath(index, statementIndex, {
+          ...path, segments: path.segments.slice(0, -1)
+        });
+        return parent.kind === "resolved" ? sourceNamespaceScopeIdsForDeclaration(index, parent.declaration) : [];
+      })();
+  if (scopes.length === 0) return resolution;
+  const lookup = lookupDrawingNamespace(index, statements, scopes, name, "layer",
+    new Set(index.layerDeclarations.map(declaration => declaration.name)));
+  return lookup.kind === "inaccessible" ? { ...resolution, layerFailure: "inaccessible" }
+    : lookup.kind === "notKind" ? { ...resolution, layerFailure: "notLayer" } : resolution;
 };

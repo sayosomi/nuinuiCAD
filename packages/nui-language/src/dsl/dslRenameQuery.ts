@@ -1,3 +1,4 @@
+import { sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
@@ -724,9 +725,9 @@ const projectCarryRenameEdits = (
     candidate.kind === "carry" && `binding:${candidate.statementId}` === bindingId
   );
   if (!declaration || !compiled.statementMap) return { ok: false, rejection: unavailableRenameRejection() };
-  const conflict = compiled.sourceLexicalNamespace?.declarationsByScopeAndName
-    .get(declaration.scopeId)?.get(newName)
-    ?.find((candidate) => candidate.statementId !== declaration.statementId);
+  const conflict = sourceDeclarationsInNamespace(compiled.sourceLexicalNamespace?.declarationsByScopeAndName
+    .get(declaration.scopeId)?.get(newName) ?? [])
+    .find((candidate) => candidate.statementId !== declaration.statementId);
   if (conflict) {
     return {
       ok: false,
@@ -781,7 +782,8 @@ const projectModifierRenameEdits = (
   const namespace = compiled.sourceLexicalNamespace;
   const original = namespace?.styleDeclarations.find(declaration => declaration.statementId === statementId);
   if (!namespace || !original || !compiled.statementMap) return { ok: false, rejection: unavailableRenameRejection() };
-  if (namespace.declarationsByScopeAndName.get(original.scopeId)?.get(normalizedName)?.some(item => item.statementId !== statementId)) {
+  if (sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(original.scopeId)?.get(normalizedName) ?? [], "style")
+      .some(item => item.statementId !== statementId)) {
     return { ok: false, rejection: { reason: "same-scope-collision", conflictingName: normalizedName } };
   }
   const occurrences = createDslSemanticOccurrenceIndex(compiled).occurrences.filter((occurrence) =>

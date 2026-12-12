@@ -1,3 +1,4 @@
+import { sourceDeclarationsInNamespace } from "../dsl/sourceLexicalNamespaceIndex";
 import { documentRecordTypeIdentity, readableRecordFields } from "../dsl/recordSemanticAnalysis";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
@@ -79,7 +80,7 @@ const sameScopeCollision = (
     if (target.kind !== "moduleSource") return unavailable();
     const declaration = namespace.allDeclarations.find((candidate) => candidate.statementId === target.statementId);
     if (!declaration) return unavailable();
-    const conflictingDeclaration = (namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
+    const conflictingDeclaration = sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
       .find((candidate) => candidate.statementId !== target.statementId);
     if (!conflictingDeclaration) return null;
     const conflictingRange = declarationNameRange({ statement: compiled.statements[conflictingDeclaration.statementIndex]! });
@@ -102,7 +103,7 @@ const sameScopeCollision = (
       });
       return { conflictingName: conflictingParameter.name, ...(conflictingRange ? { conflictingRange } : {}) };
     }
-    const conflictingDeclaration = (namespace.declarationsByScopeAndName.get(definition.bodyScopeId)?.get(newName) ?? [])[0];
+    const conflictingDeclaration = sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(definition.bodyScopeId)?.get(newName) ?? [])[0];
     if (conflictingDeclaration) {
       const conflictingRange = declarationNameRange(conflictingDeclaration);
       return { conflictingName: conflictingDeclaration.name, ...(conflictingRange ? { conflictingRange } : {}) };
@@ -111,7 +112,7 @@ const sameScopeCollision = (
   }
   const declaration = namespace.allDeclarations.find((candidate) => candidate.statementId === target.statementId);
   if (!declaration) return unavailable();
-  const conflictingDeclaration = (namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
+  const conflictingDeclaration = sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
     .find((candidate) => candidate.statementId !== target.statementId);
   if (!conflictingDeclaration) return null;
   const conflictingRange = declarationNameRange(conflictingDeclaration);
@@ -532,7 +533,7 @@ const recordRenameCollision = (
   const declaration = declarations[0];
   if (target.kind === "recordType" && declarations.length !== 1) return "target-not-found";
   if (!declaration) return { conflictingName: newName };
-  const conflict = (namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
+  const conflict = sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
     .find((candidate) => candidate.statementId !== lexicalId);
   if (!conflict) return null;
   const range = conflict.nameSpan

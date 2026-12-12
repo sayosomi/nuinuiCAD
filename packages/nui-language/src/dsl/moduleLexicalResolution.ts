@@ -3,6 +3,7 @@ import { scopeChain, type ScopeId } from "../scalars/lexicalScopeIndex";
 import {
   resolveSourceLexicalPath,
   resolveSourceLexicalPathFromDeclaration,
+  sourceDeclarationsInNamespace,
   type SourceLexicalLookup,
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
@@ -64,7 +65,7 @@ export const resolveModuleLexicalDeclaration = <T, D = unknown>(
   const startScope = position.scopeId ?? input.sourceNamespace.scopeIndex.scopeOfStatement.get(statementIndex);
   if (!startScope) return { kind: "undefined" };
   for (const scopeId of scopeChain(input.sourceNamespace.scopeIndex, startScope)) {
-    const declarations = input.sourceNamespace.declarationsByScopeAndName.get(scopeId)?.get(name) ?? [];
+    const declarations = sourceDeclarationsInNamespace(input.sourceNamespace.declarationsByScopeAndName.get(scopeId)?.get(name) ?? []);
     if (declarations.length === 1) return { kind: "resolved", declaration: declarations[0] };
     if (declarations.length > 1) return { kind: "ambiguous", scopeId, declarations };
     const iteration = input.sourceNamespace.scopeIndex.forGroupIterationSlots.get(scopeId);

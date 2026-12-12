@@ -27,6 +27,14 @@ receiver. Choice literals use `@option`; declarations such as
 `choice(left, right)` leave their option names unprefixed. See
 [Expressions](expressions.md) for the rules that make a reference available.
 
+## Lexical namespaces
+
+Ordinary declarations, Styles, and Layers have separate names within the same
+lexical scope. A line, Style, and Layer may all be named `Outline`. In
+`line Outline[Outline] in Outline`, the brackets select the Style, `in Outline`
+selects the Layer, and an ordinary geometry reference selects the line.
+Only declarations in the same namespace shadow or collide with one another.
+
 ## Statement spellings
 
 The following table lists the statement words currently recognized by the

@@ -27,9 +27,9 @@ blocks are rejected.
 ## Scope and instance presentation
 
 Declare a Style at the root, inside a Group, or inside a Module. A bare
-selector resolves to the nearest declaration, even if that declaration
-appears later. Another kind of declaration with the same name blocks lookup;
-lookup in a Module does not reach the document root. A Group header uses
+selector resolves to the nearest Style declaration, even if it appears later.
+Ordinary declarations and Layers with the same name do not shadow a Style.
+Style lookup in a Module does not reach the document root. A Group header uses
 its parent scope.
 
 A named instance can use Styles after its name, before its options and Layer.

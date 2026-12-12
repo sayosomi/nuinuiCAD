@@ -23,6 +23,7 @@ import {
   type SourceLexicalLookup,
   type SourceLexicalNamespaceIndex,
   resolveAuthoredSourceGeometryDeclaration,
+  sourceDeclarationsInNamespace,
 } from "./sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticRelatedInformation, DslDiagnosticPresentation, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
 import {
@@ -2127,7 +2128,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       );
       parameter.defaultExpression = semantic;
     }
-    const directDeclarations = sourceNamespace.declarationsByScope.get(definition.bodyScopeId) ?? [];
+    const directDeclarations = sourceDeclarationsInNamespace(sourceNamespace.declarationsByScope.get(definition.bodyScopeId) ?? []);
     for (const declaration of directDeclarations) {
       const parameter = definition.parameterByName.get(declaration.name);
       if (parameter && declaration.statementIndex !== definition.statementIndex) {
@@ -2268,7 +2269,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (!exported) {
       const privateMember = definition?.bodyStatementIndexes
         .map((statementIndex) => ({ statementIndex, statement: statements[statementIndex] }))
-        .find(({ statement }) => isDirectModuleChild(statement, definition.statementIndex) && statement.name === qualified.exportName);
+        .find(({ statement }) => statement.kind !== "layerDeclaration" && statement.kind !== "modifierDefinition" &&
+          isDirectModuleChild(statement, definition.statementIndex) && statement.name === qualified.exportName);
       return privateMember ? { kind: "private", exportedStatementIndex: privateMember.statementIndex } : null;
     }
     if (exported.statement.kind === "typedDeclaration") {

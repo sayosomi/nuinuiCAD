@@ -135,11 +135,11 @@ describe("lexical Layer reference completion (#1581)", () => {
       expect(source.slice(0, range.from) + "seam" + source.slice(range.to)).toBe(layers + site.replace("|", "seam"));
     });
 
-  it("uses nearest scope identities, forward declarations and non-Layer shadowing", () => {
+  it("uses nearest Layer identities and forward declarations without cross-namespace shadowing", () => {
     const root = "nui 1\nlayer root\nlayer same\nlayer blocked\n";
     const grouped = root + "group G {\n const blocked: number = 1\n layer same\n group Inner {\n" + line + "\n layer future\n }\n layer local\n}\nmodule Hidden() {\n layer private\n}";
     const { compiled, result } = query(grouped);
-    expect(result?.candidates.map(c => c.label)).toEqual(["default", "future", "same", "local", "root"]);
+    expect(result?.candidates.map(c => c.label)).toEqual(["default", "future", "same", "local", "root", "blocked"]);
     expect(result?.candidates.find(c => c.label === "same")?.identity).toBe(
       compiled.sourceLexicalNamespace!.layerDeclarations.filter(d => d.name === "same")[1]!.statementId);
     expect(names(root + line + "\ngroup G {\n layer local\n}\nmodule M() {\n layer private\n}"))
@@ -159,7 +159,7 @@ describe("lexical Layer reference completion (#1581)", () => {
     expect(names("nui 1\nlayer duplicate\nlayer duplicate\nconst scalar: number = 1\npoint P = coordinate(x: 0, y: 0)\nstyle Ink {\n}\nmodule M() {\n}\n" + line))
       .toEqual(["default"]);
     expect(names("nui 1\nlayer hidden\ngroup G {\n layer hidden\n const hidden: number = 1\n" + line + "\n}"))
-      .toEqual(["default"]);
+      .toEqual(["default", "hidden"]);
     expect(names("nui 1\nif (true) {\n layer invalid\n" + line + "\n}"))
       .toEqual(["default"]);
     expect(names("nui 1\nlayer default\n" + line)).toEqual(["default"]);
@@ -180,7 +180,7 @@ describe("lexical Layer reference completion (#1581)", () => {
       .toEqual(["default", "seam"]);
     for (const site of [line, "line L in |"]) {
       expect(names("nui 1\nlayer seam\nif (true) {\nconst seam: number = 1\n" + site + "\n} else {\n}\n"))
-        .toEqual(["default"]);
+        .toEqual(["default", "seam"]);
       expect(names("nui 1\nlayer seam\nif (true) {\nconst seam: number = 1\n} else {\n" + site + "\n}\n"))
         .toEqual(["default", "seam"]);
     }

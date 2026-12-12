@@ -43,6 +43,32 @@ const applyEdits = (source: string, edits: readonly { from: number; to: number; 
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((text, edit) => `${text.slice(0, edit.from)}${edit.newText}${text.slice(edit.to)}`, source);
 
+it("#2040 renames only the chosen declaration and the exact qualified segment", () => {
+  const lines = [
+    "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
+    "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
+    "line Copy = segment(start: Outline#start, end: (0, 10))",
+    "group Detail {", "  layer Outline", "}",
+    "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
+  ];
+  const source = lines.join("\n");
+  const cases = [
+    ["style Outline", 6, "Ink", [[1, "style Ink {"], [5, lines[5].replace("[Outline]", "[Ink]")]]],
+    ["in Outline", 3, "Seam", [[4, "layer Seam"], [5, lines[5].replace("in Outline", "in Seam")], [12, lines[12].replace(", ::Outline", ", ::Seam")]]],
+    ["start: Outline#start", 7, "Edge", [[5, lines[5].replace("line Outline", "line Edge")], [6, lines[6].replace("Outline#start", "Edge#start")]]],
+    ["Detail::Outline", 0, "Details", [[7, "group Details {"], [12, lines[12].replace("Detail::Outline", "Details::Outline")]]],
+    ["Detail::Outline", 8, "LocalLayer", [[8, "  layer LocalLayer"], [12, lines[12].replace("Detail::Outline", "Detail::LocalLayer")]]]
+  ] as const;
+  for (const [token, within, replacement, replacements] of cases) {
+    const result = planDslRenameEditsResult(snapshot(source), at(source, token, within + 1), replacement);
+    expect(result.status, token + " → " + replacement).toBe("ok");
+    if (result.status !== "ok") continue;
+    const expected = [...lines];
+    for (const [line, text] of replacements) expected[line] = text;
+    expect(applyEdits(source, result.plan.edits)).toBe(expected.join("\n"));
+  }
+});
+
 const geometryWithoutNames = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(geometryWithoutNames);
   if (value instanceof Map) return new Map([...value].map(([key, entry]) => [key, geometryWithoutNames(entry)]));
@@ -558,13 +584,23 @@ describe("host-neutral DSL rename query", () => {
     expect(moduleSemanticStableFingerprint(candidate)).toBe(moduleSemanticStableFingerprint(compiled));
   });
 
-  it("rejects imported extract name collisions and source-reference capture", async () => {
-    const collisionSource = `${importedExtractRenameSource}\nlayer Renamed`;
+  it("allows a Layer name but rejects ordinary same-scope collision and capture during imported extract rename", async () => {
+    const layerSource = `${importedExtractRenameSource}\nlayer Renamed`;
+    const layerFixture = await importedExtractRenameSnapshot(layerSource);
+    const offset = layerSource.indexOf("extract E") + "extract ".length;
+    expect(layerFixture.graph.valid).toBe(true);
+    expect(layerFixture.compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    const renamed = planDslRenameEditsResult(layerFixture.renameSnapshot, offset, "Renamed");
+    if (renamed.status !== "ok") throw new Error("Cross-namespace rename rejected");
+    expect(applyEdits(layerSource, renamed.plan.edits)).toBe(layerSource
+      .replace("extract E(", "extract Renamed(")
+      .replace("reverse E::part()", "reverse Renamed::part()"));
+
+    const collisionSource = `${importedExtractRenameSource}\nconst Renamed: number = 99`;
     const collisionFixture = await importedExtractRenameSnapshot(collisionSource);
-    const collisionOffset = collisionSource.indexOf("extract E") + "extract ".length;
     expect(collisionFixture.graph.valid).toBe(true);
     expect(collisionFixture.compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
-    expect(planDslRenameEditsResult(collisionFixture.renameSnapshot, collisionOffset, "Renamed").status).toBe("rejected");
+    expect(planDslRenameEditsResult(collisionFixture.renameSnapshot, offset, "Renamed").status).toBe("rejected");
 
     const captureSource = [
       importedExtractRenameSource,

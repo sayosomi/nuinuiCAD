@@ -108,9 +108,9 @@ and Styles continue to work with the `in` clause.
 
 Style and layer membership are independent. `in default` is valid, while
 `layer default` is reserved and invalid. Layer names resolve to declaration
-identities in their lexical scope, including forward declarations. Module
+identities in their Layer namespace, including forward declarations. Module
 bodies do not capture outer layer declarations. An instance's `in NAME` is
-resolved in the caller's ordinary lexical scope and changes descendant
+resolved in the caller's Layer namespace and changes descendant
 presentation membership only. An explicitly assigned Module-body drawable
 retains its definition-local Layer identity, even when the caller has a
 different Layer with the same name. Repeated instances retain separate runtime
@@ -120,7 +120,8 @@ instance. A drawable created with `from(source: value)` has its own membership.
 Layer annotations preserve source and do not change geometry evaluation,
 Module argument binding, or computation visibility. Canvas toggles aggregate
 exact Layer names, while print and SVG filters use the resolved lexical Layer
-identity independently of Canvas visibility.
+identity independently of Canvas visibility. A qualified output selector such
+as `Detail::Outline` traverses an ordinary Group and selects its Layer.
 
 The parser spelling is generated from the parser keyword table:
 
@@ -152,6 +153,22 @@ nui1 property aliases. See the canonical numeric geometry-property contract in
 [nui1/spec.md](nui1/spec.md#canonical-numeric-geometry-properties) for fixed
 construction and Module interface rules.
 
+Ordinary declarations, Styles, and Layers may share a name without shadowing
+one another. For example, the first `Outline` below names the line, the selector
+names the Style, and `in Outline` selects the Layer. The later geometry reference
+names the line again.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+style Outline {
+  color: foreground,
+}
+layer Outline
+line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))
+line Copy = segment(start: Outline#start, end: (0, -10))
+```
+
 ## Source formatting
 
 The VS Code extension provides the standard **Format Document** and **Format
@@ -165,7 +182,7 @@ reference](dsl/en/syntax.md#source-order-and-formatting) for details.
 
 Styles cascade property by property from ancestor Groups and instances to drawables.
 Declare them at the root, in a Group, or in a Module. A bare selector resolves
-to the nearest declaration without crossing a Module boundary; a Group header
+to the nearest Style declaration without crossing a Module boundary; a Group header
 uses its parent scope. A named call can use `instance Use[Guide] = Shape()`;
 that selector resolves in the caller and supplies presentation to descendants.
 Use the same Style selector list for named or anonymous drawables and groups.

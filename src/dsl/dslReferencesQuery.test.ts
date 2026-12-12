@@ -43,6 +43,40 @@ const slices = (
 };
 
 describe("queryDslReferences", () => {
+  it("#2040 returns only usages of the exact same-name declaration", () => {
+    const lines = [
+      "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
+      "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
+      "line Copy = segment(start: Outline#start, end: (0, 10))",
+      "group Detail {", "  layer Outline", "}",
+      "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
+    ];
+    const source = lines.join("\n");
+    const semantic = snapshot(source);
+    const range = (line: number, prefix: string, name = "Outline") => {
+      const from = lines.slice(0, line).join("\n").length + 1 + prefix.length;
+      return { from, to: from + name.length };
+    };
+    const cases = [
+      [range(1, "style "), [range(5, "line Outline[")]],
+      [range(4, "layer "), [range(5, "line Outline[Outline] in "), range(12, "svg Preview(layout: L, layers: [Detail::Outline, ::")]],
+      [range(5, "line "), [range(6, "line Copy = segment(start: ")]],
+      [range(7, "group ", "Detail"), [range(12, "svg Preview(layout: L, layers: [", "Detail")]],
+      [range(8, "  layer "), [range(12, "svg Preview(layout: L, layers: [Detail::")]]
+    ] as const;
+    for (const [declarationRange, referenceRanges] of cases) {
+      for (const token of [declarationRange, ...referenceRanges]) {
+        const result = queryDslReferences({
+          source: { normalizedSource: source, sourceRevision: 7 },
+          position: token.from + 1,
+          semantic
+        });
+        expect(result).toMatchObject({ declarationRange, referenceRanges });
+        expect(result?.referenceRanges).toHaveLength(referenceRanges.length);
+      }
+    }
+  });
+
   it("indexes statement-for carry declarations, next targets, and escaped references", () => {
     const source = [
       "nui 1",

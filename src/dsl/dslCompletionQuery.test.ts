@@ -45,6 +45,25 @@ const queryIncomplete = (source: string, position = source.length) => queryDslCo
 });
 
 describe("queryDslCompletion", () => {
+  it("#2040 completes a shared prefix only in the selected namespace", () => {
+    const prefix = [
+      "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
+      "point Outline = coordinate(x: 0, y: 0)"
+    ].join("\n");
+    for (const [marker, suffix] of [
+      ["line Copy[Out", "] = segment(start: (0, 0), end: (0, 10))"],
+      ["line Copy in Out", " = segment(start: (0, 0), end: (0, 10))"],
+      ["point Copy = offset(from: Out", ", dx: 1, dy: 0)"]
+    ] as const) {
+      const source = `${prefix}\n${marker}${suffix}`;
+      const result = authoredQuery(source, marker);
+      expect(result?.replacementRange).toEqual({ from: prefix.length + 1 + marker.length - 3, to: prefix.length + 1 + marker.length });
+      expect(result?.candidates.filter(candidate => candidate.label === "Outline"), marker + JSON.stringify(result)).toHaveLength(1);
+      expect(result?.candidates.find(candidate => candidate.label === "Outline")?.kind)
+        .toBe(marker.includes("[") ? "style" : marker.includes(" in ") ? "layer" : "geometry");
+    }
+  });
+
   it("#2324 projects only current root numeric bindings at the exact empty RHS", () => {
     const source = [
       "nui 1", "const outer: number = 10", 'const caption: string = "outside"',

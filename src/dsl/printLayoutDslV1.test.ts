@@ -382,6 +382,37 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(reopened.document?.printOutputs[0].layers.map(({ name }) => name)).toEqual(["finished", "default"]);
   });
 
+  it("#2040 resolves ordinary prefixes and exact Layer terminals independently", () => {
+    const compiled = compileWithStatementIds([
+      "nui 1",
+      "style Detail {",
+      "  width: 2px,",
+      "}",
+      "layer Outline",
+      "point Outline = coordinate(x: 1, y: 2)",
+      "group Detail {",
+      "  layer Outline",
+      "  point Outline in Outline = coordinate(x: 3, y: 4)",
+      "}",
+      "layout L {",
+      "}",
+      "print Paper(layout: L, layers: [::Outline], paper: a4, overlap: 0)",
+      "svg Vector(layout: L, layers: [Detail::Outline], margin: 0)"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const document = compiled.document!;
+    const declarations = document.sourceLayerDeclarations!.filter(layer => layer.name === "Outline");
+    expect(declarations).toHaveLength(2);
+    const [root, nested] = declarations;
+    expect(root.identity).not.toEqual(nested.identity);
+    expect(document.printOutputs[0].layers).toEqual([
+      expect.objectContaining({ identity: root.identity, reference: "::Outline" })
+    ]);
+    expect(document.svgOutputs[0].layers).toEqual([
+      expect.objectContaining({ identity: nested.identity, reference: "Detail::Outline" })
+    ]);
+  });
+
   it("resolves qualified nested placement targets and origins for both output kinds", () => {
     const compiled = compileWithStatementIds([
       "nui 1",

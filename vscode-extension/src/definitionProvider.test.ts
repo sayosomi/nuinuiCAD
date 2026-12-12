@@ -132,6 +132,37 @@ beforeEach(() => {
 });
 
 describe("VS Code native nui definition provider", () => {
+  it("#2040 keeps the native definition link ranges bound to their namespace", () => {
+    const lines = [
+      "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
+      "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
+      "line Copy = segment(start: Outline#start, end: (0, 10))",
+      "group Detail {", "  layer Outline", "}",
+      "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
+    ];
+    const source = lines.join("\r\n");
+    for (const [line, prefix, targetLine, targetPrefix, name] of [
+      [5, "line Outline[", 1, "style ", "Outline"],
+      [5, "line Outline[Outline] in ", 4, "layer ", "Outline"],
+      [6, "line Copy = segment(start: ", 5, "line ", "Outline"],
+      [12, "svg Preview(layout: L, layers: [", 7, "group ", "Detail"],
+      [12, "svg Preview(layout: L, layers: [Detail::", 8, "  layer ", "Outline"],
+      [12, "svg Preview(layout: L, layers: [Detail::Outline, ::", 4, "layer ", "Outline"]
+    ] as const) {
+      const from = prefix.length;
+      const targetFrom = targetPrefix.length;
+      const links = definitionFor(source, line, from + 1);
+      expect(links).toHaveLength(1);
+      expect(links?.[0]).toMatchObject({
+        originSelectionRange: { start: { line, character: from }, end: { line, character: from + name.length } },
+        targetSelectionRange: {
+          start: { line: targetLine, character: targetFrom },
+          end: { line: targetLine, character: targetFrom + name.length }
+        }
+      });
+    }
+  });
+
   it("jumps from a call-local Bezier use to the exact earlier authored argument key", () => {
     const declaration = "  endAngle: 30,";
     const use = "  startAngle: (.endAngle / 2)";
