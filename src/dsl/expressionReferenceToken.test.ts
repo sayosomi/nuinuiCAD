@@ -199,14 +199,22 @@ describe("reference spelling at the numeric source boundary", () => {
       "line CD = segment(start: (0, 0), end: (20, 0))",
       "point P = coordinate(x: " + expression + ", y: 0)"
     ].join("\n");
-    return { source, result: compileDslDocument(source) };
+    return { source, result: compileDslDocument(source, { stagedRootScalarReferenceRoles: true }) };
   };
 
-  it.each(["AB.length + 5", "AB.length + CD.length", "2 + 3"])("accepts and retains canonical numeric source %s", expression => {
+  it.each(["AB#length + 5", "AB#length + CD#length", "2 + 3"])("accepts and retains canonical numeric source %s", expression => {
     const { source, result } = compile(expression);
     expect(result.diagnostics).toEqual([]);
     expect(result.document).not.toBeNull();
     expect(result.spans.sourceMap.source).toBe(source);
+  });
+
+  it.each(["AB.length + 5", "AB.length + CD.length"])("rejects the retired geometry-property spelling %s", expression => {
+    const { result } = compile(expression);
+    expect(result.document).toBeNull();
+    expect(result.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ severity: "error" })
+    ]));
   });
 
   it.each([["@AB.length + 5", ["@AB.length"]], ["@AB.length + @CD.length", ["@AB.length", "@CD.length"]]])(

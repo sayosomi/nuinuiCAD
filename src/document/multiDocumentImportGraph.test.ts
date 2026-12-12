@@ -95,6 +95,7 @@ describe("multi-document import graph", () => {
     const build = (snapshot: DependencySavedSourceSnapshot, revision: number) => buildMultiDocumentImportGraph({
       root: rootSource("freshness-main", mainText, revision),
       cache,
+      stagedAuthoredEndpoint: true,
       loader: loaderFrom(new Map([[`${main.documentId}|./library.nui`, snapshot]])),
       declarationContributors: [moduleDeclarationContributor]
     });
@@ -116,9 +117,10 @@ describe("multi-document import graph", () => {
     expect([...(
       secondArtifact.authoredStatementIds ?? secondArtifact.statementIdByStatementIndex
     )]).not.toEqual([...(changedArtifact.authoredStatementIds ?? changedArtifact.statementIdByStatementIndex)]);
-    expect(cache.get(firstSaved.documentId, firstSaved.savedSourceFingerprint)).toBe(firstArtifact);
-    expect(cache.get(secondSavedSameSource.documentId, secondSavedSameSource.savedSourceFingerprint)).toBe(secondArtifact);
-    expect(cache.get(changedSaved.documentId, changedSaved.savedSourceFingerprint)).toBe(changedArtifact);
+    expect(cache.get(firstSaved.documentId, firstSaved.savedSourceFingerprint, true)).toBe(firstArtifact);
+    expect(cache.get(secondSavedSameSource.documentId, secondSavedSameSource.savedSourceFingerprint, true)).toBe(secondArtifact);
+    expect(cache.get(firstSaved.documentId, firstSaved.savedSourceFingerprint)).toBeUndefined();
+    expect(cache.get(changedSaved.documentId, changedSaved.savedSourceFingerprint, true)).toBe(changedArtifact);
   });
 
   it("releases an unowned root authority after a dependency build fails", async () => {
@@ -208,7 +210,7 @@ describe("multi-document import graph", () => {
       "",
       "point A = coordinate(x: 0, y: 0)",
       "instance B = lib::Marker(base: A)",
-      "point C = offset(from: B::Tip, dx: 0, dy: 10)"
+      "point C = offset(from: B.Tip, dx: 0, dy: 10)"
     ].join("\n");
     const librarySaved = savedSource("identity-library", "sha256:identity-library", libraryText);
     const libraryRoot = rootSource("identity-library", libraryText, 7);
@@ -231,6 +233,7 @@ describe("multi-document import graph", () => {
     ) => buildMultiDocumentImportGraph({
       root,
       cache: selectedCache,
+      stagedAuthoredEndpoint: true,
       loader: loaderFrom(new Map([
         [`${root.documentId}|./library.nui`, librarySaved]
       ])),
@@ -270,7 +273,7 @@ describe("multi-document import graph", () => {
     expect(reopenedMain.valid).toBe(true);
     expect(reopenedMain.nodes.get(librarySaved.documentId)!.valid).toBe(true);
     expect(reopenedSavedArtifact).toBe(firstSavedArtifact);
-    expect(cache.get(librarySaved.documentId, librarySaved.savedSourceFingerprint)).toBe(firstSavedArtifact);
+    expect(cache.get(librarySaved.documentId, librarySaved.savedSourceFingerprint, true)).toBe(firstSavedArtifact);
 
     // The fresh-cache control proves the supplied exact-source authority produces matching maps.
     const freshCache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
@@ -304,6 +307,7 @@ describe("multi-document import graph", () => {
     ) => buildMultiDocumentImportGraph({
       root,
       cache: controlCache,
+      stagedAuthoredEndpoint: true,
       loader: loaderFrom(new Map([[`${root.documentId}|./library.nui`, librarySaved]])),
       declarationContributors: [moduleDeclarationContributor],
       savedDependencyStatementIdsForDocument: (source) => idsFrom(graphs, source),

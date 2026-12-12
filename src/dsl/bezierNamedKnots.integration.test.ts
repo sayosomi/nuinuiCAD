@@ -29,8 +29,8 @@ const curveFor = (state: ReturnType<typeof compileFreshCanonicalText>) => {
   if (curve?.type !== "bezierCurve") throw new Error("missing curve");
   return curve;
 };
-const evaluate = (source: string) => {
-  const fixture = fixtureFromSource(source);
+const evaluate = (source: string, authored?: true) => {
+  const fixture = fixtureFromSource(source, authored);
   expect(fixture.compiled!.diagnostics).toEqual([]);
   const result = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture)));
   expect(result.errors).toEqual([]);
@@ -124,18 +124,27 @@ describe("Bezier named knots (#1537)", () => {
 
   it("preserves saved traversal references and transformed geometry after reopen", () => {
     const source = sourceFor(`[${knot()}, ${knot("C", "0", "3", "5")}]`) + `
-point Read = coordinate(x: Curve.intermediatePoints[1].x, y: Curve.intermediatePoints[1].incomingHandleAngleDeg)
+point Read = coordinate(x: Curve#intermediatePoints[1]#x, y: Curve#intermediatePoints[1]#incomingHandleAngleDeg)
 move Curve(from: (0, 0), to: (10, -5))`;
-    const state = compileFreshCanonicalText(source);
-    const saved = serializeDocumentToDsl(state.doc.document, 1);
+    const state = compileFreshCanonicalText(source, true);
+    const saved = serializeDocumentToDsl(state.doc.document, 1, { stagedAuthoredEndpoints: true });
+    expect(state.diagnostics).toEqual([]);
+    expect(saved).toContain("Curve#intermediatePoints[1]#x");
     for (const text of [source, saved]) {
-      const { geometry } = evaluate(text);
+      const { fixture, geometry } = evaluate(text, true);
+      const ts = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+      const rust = evaluateWithProvidedRust(fileURLToPath(new URL("../../", import.meta.url)), fixture);
+      expect(normalizeParityPayload(rust)).toEqual(normalizeParityPayload(ts));
+      const rustResult = evaluationPayloadToResult(rust);
+      expect(rustResult.errors).toEqual([]);
+      expect(rustResult.computedGeometry.get(fixture.elements.find(element => element.name === "Read")!.id))
+        .toMatchObject({ kind: "point", x: 5, y: 270 });
       expect(geometry("Read")).toMatchObject({ kind: "point", x: 5, y: 270 });
       expect(geometry("Curve")).toMatchObject({ kind: "bezierCurve", segments: [
         { end: { x: 15, y: 2 } }, { end: { x: 19, y: -1 } }, { end: { x: 22, y: -2 } }
       ] });
     }
-    const reordered = evaluate(source.replace(`${knot()}, ${knot("C", "0", "3", "5")}`, `${knot("C", "0", "3", "5")}, ${knot()}`));
+    const reordered = evaluate(source.replace(`${knot()}, ${knot("C", "0", "3", "5")}`, `${knot("C", "0", "3", "5")}, ${knot()}`), true);
     expect(reordered.geometry("Read")).toMatchObject({ kind: "point", x: 9, y: 180 });
   });
 
