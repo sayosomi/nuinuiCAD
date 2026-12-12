@@ -1,0 +1,106 @@
+{
+  "febdc7dc7d05a5ec0e021935f971e020ee1296bd2b0fac4b7a1a3aebf9aaa475": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "cf06386523a7fc356e60ec771868868b48e4e7f1ab95fc2a7c2eb391ec23332f"
+  },
+  "24a83e4586b33a3d46b591cddc9c74ccc1c597c621b0b8d7c51d9ad05fce46c1": {
+    "source": "nui 1\n// ordinary comment\n\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "3029a78ade4cbceaa0be1bb99efe474e017970f934321d8f8ac118e05c6ae477"
+  },
+  "db00753417a3c1faaf54111bff04de43f54f513a773cd43f99f874c1661ba8f9": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\n\n// ordinary comment\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "e4734754c3839126ea4b4c1e836f4ed4d981e586a654437a0bf7d3cd375b9110"
+  },
+  "c0eb806a9f73279772199a949a62d79cde61eaa47d751f4766f0a4fd1c225ee4": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(\n  x: width + 2,\n  y: rise - 3,\n)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "3f923b6d43a8b871381e21fec6c1d5cdbee81f7812bec43f1afb4025716ea9fe"
+  },
+  "0c0ee5fa96d26bc82c14fdae6b628c5d879fef88fb7caa22f8543da456d6c8f6": {
+    "source": "nui 1\r\nconst width: number = 30\r\nconst rise: number = 40\r\npoint A = coordinate(x: 2, y: -3)\r\npoint B = coordinate(\r\n  x: width + 2,\r\n  y: rise - 3,\r\n)\r\nline Edge = segment(start: A, end: B)\r\nconst measured: number = Edge#length\r\npoint Read = coordinate(x: measured, y: 11)\r\nline Control = segment(start: (201, -103), end: (238, -103))\r\n",
+    "sha256": "b71e64391a9c9518eaa2beeec3da1cc098c204fc5e1b0cacbdcf782c9f5df8ee"
+  },
+  "0988a479848b6b3bee74e0f2d3fb8f0ca8c2156673a229ad5f90e7a9d6fbdcb5": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(\n    x: width + 2,\n    y: rise - 3,\n)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "8b02acefa96b0d1ee0f4590935c5e9c1156740742884ed1863978ceacd112d17"
+  },
+  "19708b8d44685164ecfc81c8de56a4d9067a8105a73715349af02ee49b15ff68": {
+    "source": "nui 1\nconst rise: number = 40\nconst width: number = 30\npoint A = coordinate(x: 2, y: -3)\npoint Sibling = coordinate(x: -70, y: 13)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "55d3a59b8df996739ee69ac6d9ca82552bfe5928ca7ba85ad3447bfd2af7d361"
+  },
+  "ef2a376824b661cfff1e5d1e2a88a1f9f378fcfc40c417c641a5e7350706427e": {
+    "source": "nui 1\nconst rise: number = 40\nconst width: number = 30\npoint A = coordinate(x: 2, y: -3)\npoint Sibling = coordinate(x: -81, y: 13)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "a59a3c7a08180b1218e0c3ea31856094bd14c38e3a212d77109379704c8fea1c"
+  },
+  "890128d69fc95c68bd72c477b0be96ebd070c2de3cabdcd263b193ce4ac0c5ac": {
+    "source": "nui 1\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint Sibling = coordinate(x: -81, y: 13)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nconst width: number = 30\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "9e77ac0df15f5c5737ff26f499de26a999a03b13d16607fdf91619da7695928a"
+  },
+  "bfb1033500bb5f54192a962c8db81773fef5374978330483087d527aafe80cdd": {
+    "source": "nui 1\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint Sibling = coordinate(x: -97, y: 13)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nconst width: number = 30\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "a50194fe3225fcb924724b99ffb2aaa484d7a2b3397d2152eec86b9f1127c1cc"
+  },
+  "3b6686dd1fcf299c424aad260d5bc79d72dc84d368c36da305089b5becc51b3d": {
+    "source": "nui 1\nline Edge = segment(start: A, end: B)\npoint Read = coordinate(x: measured, y: 11)\nconst measured: number = Edge#length\npoint B = coordinate(x: width + 2, y: rise - 3)\npoint A = coordinate(x: 2, y: -3)\nconst rise: number = 40\nconst width: number = 30\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "3481b1c2c2ce36f19f9234da4602f0665118e18e37f6019a83931495bec1a166"
+  },
+  "881ebb626129bdc76aec2e1b34d3cfa5fc773267f62051c829bc810f5e577d33": {
+    "source": "nui 1\nline Edge = segment(start: A, end: B)\npoint Read = coordinate(x: measured, y: 11)\nconst measured: number = Edge#length\npoint B = coordinate(x: width + 2, y: rise - 3)\npoint A = coordinate(x: 2, y: -3)\nconst rise: number = 40\nconst width: number = 30\n// sibling comment\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "4788f96fb574dafb85ec5b71f36003e3e676c0ab28e323b6fe85a6ffe3c77cf2"
+  },
+  "1486fa7092605680606680373dcd7941a8be87e427a3713c38d0250d6df72801": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "74b217f9934a05ce5e2bdf9d90ffb92bb07be686c731f55e6409b6c9c8779976"
+  },
+  "a92156040bbec83c48af1fd81e93db131f75bd37d411edf81773bd36ce2a03da": {
+    "source": "// shifted fatal\nnui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "8b9cdb7203df7c6bf48ecdb533b89a5a7b103fa6783decc1764184845a17ba20"
+  },
+  "9f8eeb222f8add4b9611e0ef113b5a40b236b52d6771ab0f10bc2b0c80dfe2c1": {
+    "source": "nui 1\nconst width: number = 60\nconst rise: number = 80\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "2d7084aa7204513018df2cbd2a7db60a4bc42420bcaeddee7f0fee85aaeb74a4"
+  },
+  "a142fa11925bcd355154cf19fc589982d4dab6a39009087cce67c0b2db455d17": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = missing\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "d97fcf95d245da8bdac59def0698e9a45020f7caf43c574a5beb39a0ee04d4a8"
+  },
+  "f067934f3c8cb2a1909e8de4161cb95bd7b1edda5859fd21d5c828ac392acb7b": {
+    "source": "// shift binding diagnostic\nnui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = missing\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "afc04f156c20ecaad3efdb5b059d1095a91f0a5644114fe3cd28b0880c607176"
+  },
+  "639c70d2023660abb6bcd38aa113ba5067266cfa6ed1d9bbb07d33e9badf946c": {
+    "source": "nui 1\nconst width: number = 60\nconst rise: number = 80\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n// unrelated\n",
+    "sha256": "93a52af72db6d5d794f954f8cea7b4b02f45ffc9134e73502bd624d0873c720b"
+  },
+  "7a3f7d85580107dfe61352f5110d5fef7c08d9a2eabe2e2e6d7e24df2710e30e": {
+    "source": "nui 1\nconst width: number = 5\nconst rise: number = 12\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "c78c1baa338cf93d6380d59dc8e3c40b796c697362dbe4ace35b5c95bd44084f"
+  },
+  "1acd953eafbba3ed28a5c0f16ac5f22430a6ae66721902571b3b29e2ae1fdb60": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "e4fa430b2a32ef0a361aae6bad9c241ec8604f1d398f4688e9df502e0aa540ad"
+  },
+  "f5487a7d210594bc5dcc0870ad1be9cf0dbd227143dbc136c3ebcfcbe5c21030": {
+    "source": "nui 1\nconst width: number = 60\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "e54a711adb5fc39b800770ec0f5fdbe1dddf32f48f7e56cce6336dfc1f67779a"
+  },
+  "97bad89a349d644592cfb5c268a78970693a1c953dadafac236e19d4130ad74a": {
+    "source": "nui 1\nconst width: number = 60\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "79c7a185ca9fd02db0732d0e6dab8b89d715257af30b93f7d89baf32d4fbd8ed"
+  },
+  "cff8542060ea588beeda9f3e6f3d9fb8a498c9797b58b99ffb41ed95ee86efbc": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = missing\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Added = coordinate(x: -23, y: 17)\n",
+    "sha256": "2910a12972066e559e2f16b55a3709ceab046af9278331a06633698efe0daeec"
+  },
+  "207cb81eaf2ccbcdaa505e940b7aca1e8851bf7ca95def133183ce719121fe31": {
+    "source": "// comment while error persists\nnui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = missing\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Added = coordinate(x: -23, y: 17)\n",
+    "sha256": "aa288dbe5f73e3fa81ce2f9e77bf17a43d7eda01fdaaf38873b53095c675a1d1"
+  },
+  "88ba205a07b93e79a769c261b3330ab0bcba08f5f0737f6333c2e0b5fb61107d": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Added = coordinate(x: -23, y: 17)\n",
+    "sha256": "8e9e71557743b7acc9c884ce41683af7df57da6797f86c375d564e4161d779d4"
+  },
+  "ad4a3130135756c8ddf598f06163c38e266915da6c344cf40445bfb1e3d81dbc": {
+    "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Added = coordinate(x: -29, y: 17)\n",
+    "sha256": "a2c4c2d1cf2b9fa314c46bce7df0d031e540269887a03cda826cd5b924ff2625"
+  }
+}

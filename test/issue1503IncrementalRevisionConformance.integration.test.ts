@@ -11,6 +11,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import manifest from "./fixtures/issue-1503/manifest.json";
+import authoredSources from "./fixtures/issue-1503/authored-separator-sources.json";
 import { canonicalRegressionRanges, canonicalRegressionSource } from "./canonicalRegressionSource";
 
 type Expected = Record<string, unknown>;
@@ -77,6 +78,15 @@ function sourceFor(file: string): string {
   const stored = readFileSync(`test/fixtures/issue-1503/${file}`, "utf8");
   return file.endsWith(".source.json") ? JSON.parse(stored) as string : stored;
 }
+const authoredByArchivedHash: Readonly<Record<string, { source: string; sha256: string } | undefined>> = authoredSources;
+const effectiveSourceFor = (file: string, archivedHash: string): { source: string; authored?: true } => {
+  const archived = sourceFor(file);
+  expect(createHash("sha256").update(archived).digest("hex")).toBe(archivedHash);
+  const authored = authoredByArchivedHash[archivedHash];
+  if (!authored) return { source: canonicalRegressionSource(archived) };
+  expect(createHash("sha256").update(authored.source).digest("hex")).toBe(authored.sha256);
+  return { source: authored.source, authored: true };
+};
 function compare(actual: unknown, expected: unknown, path: string, lengthTolerance = manifest.lengthTolerance): void {
   if (typeof expected === "number") {
     expect(typeof actual, path).toBe("number");
@@ -155,8 +165,8 @@ describe("#1503 sealed incremental single-document revision matrix", () => {
     const initialRuntimeIds = new Map<string, string>();
     for (const [index, cp] of unit.checkpoints.entries()) {
       const archivedSource = sourceFor(cp.file);
-      expect(createHash("sha256").update(archivedSource).digest("hex")).toBe(cp.sha256);
-      const source = canonicalRegressionSource(archivedSource);
+      const { source, authored } = effectiveSourceFor(cp.file, cp.sha256);
+      const compileOptions = authored ? { stagedRootScalarReferenceRoles: authored } : {};
       const previous = current;
       const input = previous && unit.projection ? {
         sourceText: previous.sourceText, doc: previous.doc, docText: previous.docText,
@@ -164,9 +174,9 @@ describe("#1503 sealed incremental single-document revision matrix", () => {
         typedDependencyGraph: previous.typedDependencyGraph,
         currentSourceRevision: previous.currentCompiled.spans.sourceMap.sourceRevision
       } : previous;
-      current = input ? compileCanonicalText(input, source) : compileFreshCanonicalText(source);
-      const fresh = compileFreshCanonicalText(source);
-      if (!automation) automation = AutomationDocument.fromSource(source);
+      current = input ? compileCanonicalText(input, source, compileOptions) : compileFreshCanonicalText(source, authored);
+      const fresh = compileFreshCanonicalText(source, authored);
+      if (!automation) automation = AutomationDocument.fromSource(source, authored);
       else automation.replaceSource(source);
       if (!previous || previous.sourceText !== source) expectedRevision++;
       if (previous && previous.sourceText !== source && current.doc !== previous.doc) expectedCompiledRevision++;
@@ -192,7 +202,7 @@ describe("#1503 sealed incremental single-document revision matrix", () => {
         expect(expectedCompiledRevision).toBe(cp.compiledRevision);
         expect(current!.sourceText).toBe(source);
         const represented = unit.checkpoints[cp.docIndex];
-        expect(current!.docText).toBe(canonicalRegressionSource(sourceFor(represented.file)));
+        expect(current!.docText).toBe(effectiveSourceFor(represented.file, represented.sha256).source);
         expect(current!.doc.statementMap.sourceRevision).toBe(represented.sourceRevision);
         expect(current!.currentCompiled.spans.sourceMap.source).toBe(source.replace(/\r\n/g, "\n"));
         expect(current!.currentCompiled.spans.sourceMap.sourceRevision).toBe(expectedRevision);
