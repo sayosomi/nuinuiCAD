@@ -1,9 +1,14 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
-import { optionsFor, readParityFixture } from "./evaluationParitySupport";
+import { fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
 it("#1476 R6 typed boolean text reads the available clockwise arc property", () => {
-  const fixture = readParityFixture(process.cwd(), "nui1-choice-geometry-properties.nui");
+  const source = readFileSync(join(process.cwd(), "test/fixtures/evaluation/nui1-choice-geometry-properties.nui"), "utf8")
+    .replaceAll("Arc.direction", "Arc#direction")
+    .replace("side: Off.side", "side: Off#side");
+  const fixture = fixtureFromSource(source, true);
   const payload = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
   expect(payload.computedScalarBindings?.map(entry => entry.evaluation.status === "ok" ? entry.evaluation.value.value : null))
     .toEqual(["clockwise", true, "clockwise"]);

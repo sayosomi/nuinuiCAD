@@ -13,7 +13,11 @@ import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./ev
 
 const readFixture = (name: string) => readFileSync(join(process.cwd(), "test/fixtures/evaluation", name), "utf8");
 const shortSource = readFixture("nui1-issue-1583-closed-polyline.nui");
-const handSource = readFixture("nui1-issue-1583-hand-polyline.nui");
+const handSource = readFixture("nui1-issue-1583-hand-polyline.nui")
+  .replace("base_upper.x - S.box", "base_upper#x - S.box")
+  .replace("base_lower.x + S.box", "base_lower#x + S.box")
+  .replace("tip.y - S.box", "tip#y - S.box")
+  .replace("base_lower.y + S.wide", "base_lower#y + S.wide");
 const vertices = [
   { x: Number("138.87235478117314"), y: -34.11916140334289 },
   { x: 161.4297012951825, y: -34.11916140334289 },
@@ -44,7 +48,7 @@ describe("Issue 1583 production Rust and Canvas reproduction controls", () => {
     { name: "open polyline control", source: shortSource.replace("closed: true", "closed: false"), layerName: "boxLayer", closed: false, segments: 3 },
     { name: "four-segment comparator", source: comparatorSource, layerName: "boxLayer", closed: false, segments: 4 }
   ])("$name preserves evaluated boundaries, draw, hit testing and layer toggles", async ({ source, layerName, closed, segments }) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     const compiledDocument = fixture.compiled!.doc;
     expect(fixture.compiled!.diagnostics).toEqual([]);
     const elements = fixture.elements;
