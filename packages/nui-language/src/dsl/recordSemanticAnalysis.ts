@@ -879,7 +879,9 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
     let valueExpression: RecordValueExpressionSemantic | null = null;
     if (initializerSpan) {
       const paddedInitializer = `${" ".repeat(initializerSpan.start)}${statement.initializer}`;
-      const parsed = parseScalarExpression(paddedInitializer, initializerSpan, { allowOpaqueNamedCalls: true });
+      const parsed = parseScalarExpression(paddedInitializer, initializerSpan, {
+        allowOpaqueNamedCalls: true, rolePostfix: input.stagedAuthoredEndpoint
+      });
       const dynamicCandidate = /^(?:if\s*\(|match\b|none\s*$)/.test(statement.initializer.trim()) || parsed.ast?.kind === "binary" && parsed.ast.operator === "??";
       if (dynamicCandidate) {
         for (const parseDiagnostic of parsed.diagnostics) {
@@ -901,14 +903,17 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             };
           }
           if (node.kind === "valueMatch") {
-            const scrutinee = parseScalarExpression(paddedInitializer, node.scrutinee.span);
+            const scrutinee = parseScalarExpression(paddedInitializer, node.scrutinee.span, { rolePostfix: input.stagedAuthoredEndpoint });
             for (const error of scrutinee.diagnostics) diagnostics.push(diagnostic(statement, error.span, error.code, error.message));
             if (!scrutinee.ast) return null;
             const noneArm = node.arms.find(arm => !arm.choiceMarker && arm.label === "none" && !arm.binder);
             const someArm = node.arms.find(arm => !arm.choiceMarker && arm.label === "some" && arm.binder);
             // A record binder aliases the resolved whole scrutinee only in
             // its selected some arm. It never becomes a scalar binding.
-            const scrutineeLeaf = (noneArm || someArm) && node.scrutinee.kind === "reference" ? analyzeRecordValueLeaf({
+            const authoredMember = node.scrutinee.kind === "referenceAccess" && node.scrutinee.receiver.kind === "reference" &&
+              !node.scrutinee.receiver.localArgumentDotSpan && node.scrutinee.postfix.length === 1 &&
+              node.scrutinee.postfix[0]?.kind === "member" && !node.scrutinee.postfix[0].optional;
+            const scrutineeLeaf = (noneArm || someArm) && (node.scrutinee.kind === "reference" || authoredMember) ? analyzeRecordValueLeaf({
               statements, stableStatementIdByIndex, input, definitionsByStatementIndex, valuesByStatementIndex,
               moduleParameterTypeByDefinitionAndIndex, statement, statementIndex,
               initializer: paddedInitializer.slice(node.scrutinee.span.start, node.scrutinee.span.end),
@@ -920,7 +925,8 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             const optionalRecord = indexedScrutinee ? { reference: indexedScrutinee, valueType: undefined } : scrutineeLeaf?.reference && (isDslOptionalValueType(scrutineeLeaf.reference.valueType) ||
               // Qualified exports are resolved by the Module semantic owner.
               // Retain the arm binder until that owner checks its exact type.
-              !scrutineeLeaf.reference.targetTypeIdentity && scrutineeLeaf.reference.name.includes("::"))
+              !scrutineeLeaf.reference.targetTypeIdentity &&
+                (scrutineeLeaf.reference.deferredAuthoredModuleExport || scrutineeLeaf.reference.name.includes("::")))
               ? { reference: scrutineeLeaf.reference, valueType: scrutineeLeaf.reference.valueType } : null;
             return {
               kind: "match",

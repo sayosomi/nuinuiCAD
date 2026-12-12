@@ -5844,6 +5844,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   optionalMemberResolver.current = (statementIndex, ownerIndex, reference) => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
+    if (input.stagedRootScalarReferenceRoles && reference.receiver.kind === "reference") {
+      const record = recordSourceLookup(lookupIndex, ownerIndex, reference.receiver.name, reference.receiver.nameSpan);
+      if (record.kind === "record" && record.target.kind === "deferredModuleRecordExport" && !record.optionalMatchBinder) {
+        addLocal(statementIndex, issue("module-instance-member-requires-dot", record.target.memberSpan,
+          "Module instance の公開 Record には . を使用してください。"));
+        return {
+          span: reference.span, receiverSpan: reference.receiverSpan, member: reference.member, memberSpan: reference.memberSpan,
+          receiverType: null, memberType: null, target: null, resolution: "invalid"
+        };
+      }
+    }
     const valueTypeForName = (name: string, span: DslSpan): DslValueType | null => {
       const record = recordSourceLookup(lookupIndex, ownerIndex, name, span);
       if (record.kind === "record") {
@@ -5879,7 +5890,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return null;
     };
 
-    let receiverType = reference.receiver.kind === "geometryProperty"
+    const authoredRecord = reference.authoredOperator?.role === "member" && reference.receiver.kind === "geometryProperty"
+      ? (() => {
+          const receiver = reference.receiver;
+          const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
+            { name: receiver.elementName, nameSpan: receiver.elementNameSpan },
+            { name: receiver.property, nameRange: receiver.propertySpan });
+          return qualified?.kind === "deferred"
+            ? recordSourceLookup(lookupIndex, ownerIndex, `${receiver.elementName}.${receiver.property}`, receiver.span, qualified)
+            : null;
+        })() : null;
+    let receiverType = authoredRecord?.kind === "record" ? authoredRecord.valueType ?? null
+      : reference.receiver.kind === "geometryProperty"
       ? (() => {
           if (reference.authoredOperator?.role === "geometry") {
             // A required Record can expose an optional geometry field. The
@@ -6009,7 +6031,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
 
-    const resolved = resolveGeometryProperty(statementIndex, ownerIndex, memberInput);
+    const resolved = authoredRecord?.kind === "record"
+      ? (() => {
+          const target = isDslOptionalValueType(receiverType) ? recordFieldTargetFor(authoredRecord, {
+            ...memberInput, property: reference.member, propertySpan: reference.memberSpan
+          }) : null;
+          return { target, type: target?.type ?? null, resolution: target ? "resolved" as const : "invalid" as const,
+            diagnostic: !target && isDslOptionalValueType(receiverType)
+              ? issue("module-record-field-unknown", reference.memberSpan, `Record field「${reference.member}」を解決できません。`)
+              : undefined };
+        })()
+      : resolveGeometryProperty(statementIndex, ownerIndex, memberInput);
     const memberType = resolved.target?.kind === "recordField" ? resolved.target.type : resolved.type;
     if (resolved.diagnostic) addLocal(statementIndex, resolved.diagnostic);
     if (receiverType === null && !resolved.diagnostic) {
@@ -6363,7 +6395,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const base = authoredMember ? `${parsed.reference.pathText}.${authoredMember.name}` : parsed.reference.pathText;
       const resolved = recordSourceLookup(statementIndex, ownerIndex, base, baseSpan, qualified ?? undefined);
       if (input.stagedRootScalarReferenceRoles && !authoredMember &&
-          resolved.kind === "record" && resolved.target.kind === "deferredModuleRecordExport") {
+          resolved.kind === "record" && resolved.target.kind === "deferredModuleRecordExport" && !resolved.optionalMatchBinder) {
         return invalid("invalid", "Module instance の公開 Record には . を使用してください。");
       }
       if (resolved.kind === "record") {
@@ -6810,7 +6842,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     // Whole records already use singleton collection descriptors. Reuse the
     // generic optional-length presence signal without turning a record into
     // a scalar or evaluating any of its fields.
-    const recordMatch = expression.optionalRecordMatch && expression.scrutinee.kind === "reference"
+    const authoredRecordScrutinee = expression.optionalRecordMatch && expression.scrutinee.kind === "referenceAccess" &&
+      expression.scrutinee.receiver.kind === "reference" && !expression.scrutinee.receiver.localArgumentDotSpan &&
+      expression.scrutinee.postfix.length === 1 && expression.scrutinee.postfix[0]?.kind === "member" &&
+      !expression.scrutinee.postfix[0].optional ? (() => {
+        const { receiver, postfix, span } = expression.scrutinee;
+        const member = postfix[0]!;
+        if (receiver.kind !== "reference" || member.kind !== "member") return null;
+        const qualified = resolveAuthoredInstanceExport(statementIndex, ownerIndex, receiver, member);
+        if (qualified?.kind !== "deferred") return null;
+        return recordSourceLookup(statementIndex, ownerIndex, `${receiver.name}.${member.name}`, span, qualified);
+      })() : null;
+    const recordMatch: RecordSourceLookup | null = authoredRecordScrutinee ?? (expression.optionalRecordMatch && expression.scrutinee.kind === "reference"
       ? recordSourceLookup(statementIndex, ownerIndex, expression.scrutinee.name, expression.scrutinee.span)
       : expression.optionalRecordMatch && expression.scrutinee.kind === "collectionIndex"
         ? (() => {
@@ -6824,7 +6867,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             const definition = recordDefinitionFor(type.identity);
             return reference.target && definition ? { kind: "record" as const, target: reference.target, typeIdentity: type.identity, definition, valueType } : null;
           })()
-        : null;
+        : null);
+    if (input.stagedRootScalarReferenceRoles && expression.scrutinee.kind === "reference" &&
+        recordMatch?.kind === "record" && recordMatch.target.kind === "deferredModuleRecordExport" && !recordMatch.optionalMatchBinder) {
+      addLocal(statementIndex, issue("module-instance-member-requires-dot", recordMatch.target.memberSpan,
+        "Module instance の公開 Record には . を使用してください。"));
+      return null;
+    }
     const recordMatchValueId = recordMatch?.kind === "record" && recordMatch.target.kind === "recordValue"
       ? recordValueCollectionIdFor([], recordMatch.target.statementId)
       : recordMatch?.kind === "record" && recordMatch.target.kind === "recordParameter"
@@ -6835,9 +6884,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             ? indexedRecordValueCollectionIdFor(recordMatch.target.collectionValueId, recordMatch.target.index.ast) : null;
     const recordMatchType = recordMatch?.kind === "record" ? { kind: "record" as const, name: recordMatch.definition.name, identity: recordMatch.typeIdentity } : null;
     const recordScrutinee: ModuleScalarExpressionSemantic | null = recordMatchValueId && recordMatchType && isDslOptionalValueType(recordMatch?.kind === "record" ? recordMatch.valueType : null) ? {
-      ast: expression.scrutinee.kind === "collectionIndex" ? { kind: "reference", span: expression.scrutinee.span, nameSpan: expression.scrutinee.nameSpan, name: expression.scrutinee.name } : expression.scrutinee,
+      ast: expression.scrutinee.kind === "collectionIndex" ? { kind: "reference", span: expression.scrutinee.span, nameSpan: expression.scrutinee.nameSpan, name: expression.scrutinee.name }
+        : expression.scrutinee.kind === "referenceAccess" ? { kind: "reference", span: expression.scrutinee.span, nameSpan: expression.scrutinee.span,
+          name: source.slice(expression.scrutinee.span.start, expression.scrutinee.span.end) } : expression.scrutinee,
       type: { kind: "optional", valueType: recordMatchType },
-      references: [{ name: expression.scrutinee.kind === "reference" ? expression.scrutinee.name : "", span: expression.scrutinee.span,
+      references: [{ name: expression.scrutinee.kind === "reference" ? expression.scrutinee.name
+        : expression.scrutinee.kind === "referenceAccess" ? source.slice(expression.scrutinee.span.start, expression.scrutinee.span.end) : "", span: expression.scrutinee.span,
         nameSpan: expression.scrutinee.kind === "reference" ? expression.scrutinee.nameSpan : expression.scrutinee.span, target: null, resolution: "resolved",
         optionalCollectionMatch: { kind: "resolvedOptionalCollectionMatch", type: { kind: "optional", valueType: recordMatchType },
           valueType: { kind: "array", elementType: recordMatchType }, collectionValueId: recordMatchValueId, collectionLength: 1, targetSourceOrder: -1 } }],

@@ -131,6 +131,30 @@ const compile = async (c: Cell, authored?: true) => {
   return { compiled: compileDslDocument(c.source, { preparsed: node.artifact.parsed, sourceRevision: 1, stagedRootScalarReferenceRoles: authored, assignedStatementIds: node.artifact.statementIdByStatementIndex, moduleRuntimeContext: context }), graph, semantics };
 };
 
+it("requires the public Record delimiter and one explicit optional guard", () => {
+  const body = [
+    "nui 1", "record Box(n: number)", "module Make() {",
+    "  export const out: Box? = none", "}", "instance Use = Make()"
+  ];
+  const valid = [
+    ...body, "const X: number = Use.out?.n ?? 31",
+    "const Chosen: Box = match Use.out { none => Box(n: 7) some held => held }"
+  ].join("\n");
+  const roles = { stagedRootScalarReferenceRoles: true } as const;
+  expect(compileCanonicalText(blank, valid, roles).status).toBe("valid");
+  for (const wrong of [
+    valid.replace("Use.out?.n", "Use::out?.n"),
+    valid.replace("Use.out?.n", "Use.out?#n"),
+    valid.replace("Use.out?.n", "Use.out.n"),
+    valid.replace("match Use.out", "match Use::out"),
+    valid.replace("none => Box(n: 7)", "none => held")
+  ]) {
+    const result = compileCanonicalText(blank, wrong, roles);
+    expect(result.status, wrong).toBe("fatal");
+    expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+  }
+});
+
 for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RESIDUAL3_IDS || process.env.ISSUE1194_RESIDUAL3_IDS.split(",").includes(c.id))) it.skipIf(mode === "verify" && Boolean(c.deferred))(c.id, async () => {
   if (resourceError) throw resourceError;
   const failures: string[] = [];
