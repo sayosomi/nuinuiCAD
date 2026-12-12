@@ -5,6 +5,7 @@ import {
   queryDslDocumentSymbols,
   queryDslFormatting,
   queryDslSignatureHelp,
+  resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalPath
 } from "@nuinuicad/nui-language";
 import { compileCanonicalText, compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
@@ -12,7 +13,9 @@ import { describe, expect, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildOutputPlan } from "../src/output/outputCore";
-import { evaluateWithRustOptions, fixtureFromSource, normalizeParityPayload, optionsFor } from "./evaluationParitySupport";
+import { evaluateWithRustOptions, fixtureFromSource as compileFixtureFromSource, normalizeParityPayload, optionsFor } from "./evaluationParitySupport";
+
+const fixtureFromSource = (source: string) => compileFixtureFromSource(source, true);
 
 const sources = `nui 1
 layer finished
@@ -70,14 +73,14 @@ style Mark {
 group G {
   line L = segment(start: (0, 0), end: (10, 0))
   transformCopy E[Mark](startPoint: (0, 0), endPoint: (20, 0), parts: [part: L])
-  move E::part(from: (0, 0), to: (0, 0))
+  move E.part(from: (0, 0), to: (0, 0))
 }
 layout Sheet {
   place G(at: (0, 0))
 }
 print P(layout: Sheet, layers: [default], paper: a4, overlap: 0)
 svg S(layout: Sheet, layers: [default], margin: 0)`;
-    const fresh = compileFreshCanonicalText(source);
+    const fresh = compileFreshCanonicalText(source, true);
     const evaluated = evaluate(source);
     const document = evaluated.fixture.compiled!.doc;
     const part = document.document.elements.find((element) => element.name === "part");
@@ -188,7 +191,7 @@ ${position === "before" ? angle : ""}
 line L = segment(start: (0, 0), end: (20, 0))
 transformCopy C(startPoint: (0, 0), parts: [copy: L])
 ${position === "after" ? angle : ""}
-move C::copy(from: (0, 0), to: (0, 0), angleDeg: angle)`);
+move C.copy(from: (0, 0), to: (0, 0), angleDeg: angle)`);
     expect(evaluated.fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(evaluated.result.errors).toEqual([]);
     expectEndpoints(evaluated, "L", [0, 0, 20, 0]);
@@ -201,7 +204,7 @@ line L = segment(start: (0, 0), end: (20, 0))
 move L(from: (0, 0), to: (0, 10))
 transformCopy C(startPoint: (0, 0), endPoint: (20, 0), parts: [first: L, second: L])
 move L(from: (0, 0), to: (0, 30))
-move C::second(from: (0, 0), to: (0, -10))`);
+move C.second(from: (0, 0), to: (0, -10))`);
     expect(evaluated.result.errors).toEqual([]);
     expectEndpoints(evaluated, "L", [0, 40, 20, 40]);
     expectEndpoints(evaluated, "first", [20, 10, 40, 10]);
@@ -331,7 +334,7 @@ parts: [part: L],
       (text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), sourceText);
     expect(formatted).toContain("// Keep the basis live.");
     expect(formatted).not.toContain("endPoint:");
-    const first = compileFreshCanonicalText(formatted);
+    const first = compileFreshCanonicalText(formatted, true);
     const compiled = first.currentCompiled;
     expect(first.diagnostics).toEqual([]);
     const snapshot = { normalizedSource: formatted, sourceRevision: compiled.spans.sourceMap.sourceRevision };
@@ -406,10 +409,10 @@ describe("#1813 declaration operands", () => {
     const namespace = compiled.sourceLexicalNamespace!;
     const headIndex = compiled.statements.findIndex(statement => statement.kind === "extract");
     const originalLookup = resolveSourceLexicalPath(namespace, headIndex, parseDslReferenceToken("L"));
-    const memberLookup = resolveSourceLexicalPath(namespace, headIndex, parseDslReferenceToken(`C::${part}`));
-    if (originalLookup.kind !== "resolved" || memberLookup.kind !== "resolved") throw new Error("Missing operand declarations");
+    const member = resolveAuthoredSourceGeometryDeclaration(namespace, headIndex, parseDslReferenceToken("C"), part);
+    if (originalLookup.kind !== "resolved" || !member) throw new Error("Missing operand declarations");
     const originalId = originalLookup.declaration.statementId;
-    const memberId = memberLookup.declaration.statementId;
+    const memberId = member.statementId;
     expect(memberId).not.toBe(originalId);
 
     const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis!;
@@ -475,9 +478,9 @@ describe("#1813 declaration operands", () => {
     ["mirror", "const flag: boolean = true",
       (collide: boolean) => copy("startPoint: (0, 0), mirrorX: flag", collide ? "flag" : "Part"), [[0, 0, -10, 0]]],
     ["geometry property", "line Measure = segment(start: (0, 0), end: (5, 0))",
-      (collide: boolean) => copy("startPoint: (0, 0), scale: Measure.length / 5", collide ? "Measure" : "Part"), [[0, 0, 10, 0]]],
+      (collide: boolean) => copy("startPoint: (0, 0), scale: Measure#length / 5", collide ? "Measure" : "Part"), [[0, 0, 10, 0]]],
     ["geometry builtin", "line Measure = segment(start: (0, 0), end: (5, 0))",
-      (collide: boolean) => copy("startPoint: (0, 0), scale: distance(Measure.start, Measure.end) / 5", collide ? "Measure" : "Part"), [[0, 0, 10, 0]]]
+      (collide: boolean) => copy("startPoint: (0, 0), scale: distance(Measure#start, Measure#end) / 5", collide ? "Measure" : "Part"), [[0, 0, 10, 0]]]
   ] as const;
   it.each(["root", "Module"].flatMap(scope =>
     families.flatMap(([name, inputs, head, coordinates]) =>
@@ -543,7 +546,7 @@ move L(from: (0, 0), to: (0, 30))`);
 const width: number = 10
 line L = segment(start: (0, 0), end: (width, 0))
 ${operandHead(kind, part)}
-move C::${part}(from: (0, 0), to: (0, 4))`;
+move C.${part}(from: (0, 0), to: (0, 4))`;
       const before = evaluate(source);
       const after = evaluate(source.replace("number = 10", "number = 20"), before.fixture);
       expect(after.fixture.elements.map(e => e.id)).toEqual(before.fixture.elements.map(e => e.id));
