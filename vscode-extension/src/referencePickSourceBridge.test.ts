@@ -353,7 +353,7 @@ curve C = bezier(start: A, end: B, intermediates: [
     bridge.dispose();
   });
   it("replaces a fixed generated endpoint with another exact occurrence through the Source bridge", async () => {
-    const reference = "G[1].end";
+    const reference = "G[1]#end";
     const source = `nui 1
 for j in range(min: 0, max: 1, step: 1, showGenerated: true) {
   line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
@@ -363,9 +363,10 @@ line H = segment(start: ${reference}, end: (10, 20))
     const document = createDocument(source);
     const editor = createEditor(document);
     mocks.textDocuments = [document];
-    const languageSession = createLanguageAnalysisSession(source);
+    const languageSession = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const bridge = createVscodeReferencePickSourceBridge({
       editor: editor as never,
+      stagedAuthoredGeometry: true,
       languageAnalysisSession: languageSession,
       requestId: 1559,
       normalizedSourceOffset: source.indexOf(reference) + 1,
@@ -431,10 +432,10 @@ line H = segment(start: ${reference}, end: (10, 20))
     if (!confirmed) throw new Error("Canvas did not confirm the selected generated endpoint");
 
     expect(await bridge.handleResult(confirmed)).toBe("applied");
-    expect(document.getText()).toBe(source.replace(reference, "G[0].end"));
+    expect(document.getText()).toBe(source.replace(reference, "G[0]#end"));
     expect(bridge.appliedHandoff()?.references).toEqual([{ base: "G", occurrenceIndex: 0, pointKey: "end" }]);
     expect(mocks.executeCommand).toHaveBeenCalledTimes(1);
-    expect(mocks.executeCommand.mock.calls[0]?.[1]).toMatchObject({ snippet: "G[0].end" });
+    expect(mocks.executeCommand.mock.calls[0]?.[1]).toMatchObject({ snippet: "G[0]#end" });
     bridge.dispose();
   });
   it.each(["\n", "\r\n"].flatMap(eol =>
@@ -456,7 +457,7 @@ line H = segment(start: ${reference}, end: (10, 20))
     const document = createDocument(lines.join(eol));
     const editor = createEditor(document);
     mocks.textDocuments = [document];
-    const session = createLanguageAnalysisSession(source);
+    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const sourceSnapshot = { normalizedSource: source, sourceRevision: session.getSourceRevision() };
     const semantic = currentCompiledSemanticSnapshotFor(session, sourceSnapshot);
     const compiled = semantic?.compiled;
@@ -465,7 +466,8 @@ line H = segment(start: ${reference}, end: (10, 20))
     const target = queryDslReferencePickTarget({ source: sourceSnapshot, position: source.indexOf("\n\n") + 1, semantic });
     if (!target) throw new Error("missing target on blank line");
     const bridge = createVscodeReferencePickSourceBridge({
-      editor: editor as never, languageAnalysisSession: session, requestId: 1820,
+      editor: editor as never,
+      stagedAuthoredGeometry: true, languageAnalysisSession: session, requestId: 1820,
       normalizedSourceOffset: target.range.from, expectedTargetProof: referencePickTargetProofFor(source, target),
       postMessage: vi.fn()
     });
@@ -644,16 +646,17 @@ line H = segment(start: ${reference}, end: (10, 20))
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
     const document = createDocument(source);
     const editor = createEditor(document);
     mocks.textDocuments = [document];
     const bridge = createVscodeReferencePickSourceBridge({
       editor: editor as never,
-      languageAnalysisSession: createLanguageAnalysisSession(source),
+      stagedAuthoredGeometry: true,
+      languageAnalysisSession: createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true }),
       requestId: 22,
-      normalizedSourceOffset: source.indexOf("Base.length") + 1,
+      normalizedSourceOffset: source.indexOf("Base#length") + 1,
       initialNumericPropertyDraft: { reference: { base: "Base" }, property: "length" },
       postMessage: vi.fn()
     });
@@ -728,7 +731,8 @@ line H = segment(start: ${reference}, end: (10, 20))
     const position = source.indexOf("20") + 1;
     const bridge = createVscodeReferencePickSourceBridge({
       editor: editor as never,
-      languageAnalysisSession: createLanguageAnalysisSession(source),
+      stagedAuthoredGeometry: true,
+      languageAnalysisSession: createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true }),
       requestId: 21,
       normalizedSourceOffset: position,
       postMessage
@@ -761,11 +765,11 @@ line H = segment(start: ${reference}, end: (10, 20))
     expect(editor.edit).not.toHaveBeenCalled();
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       "editor.action.insertSnippet",
-      expect.objectContaining({ snippet: "Base.length" })
+      expect.objectContaining({ snippet: "Base#length" })
     );
-    expect(document.getText()).toContain("dx: Base.length");
+    expect(document.getText()).toContain("dx: Base#length");
     expect(mocks.showTextDocument.mock.calls[1]?.[1]).toMatchObject({
-      selection: { start: { line: 4, character: source.split("\n")[4]!.indexOf("20") + "Base.length".length } }
+      selection: { start: { line: 4, character: source.split("\n")[4]!.indexOf("20") + "Base#length".length } }
     });
   });
 
