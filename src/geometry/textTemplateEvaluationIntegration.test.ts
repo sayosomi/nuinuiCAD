@@ -48,7 +48,7 @@ const productionEvaluationOptions = (compiled: ReturnType<typeof compileDslDocum
 };
 
 const evaluateSource = (source: string, assignedStatementIds?: Map<number, string>) => {
-  const compiled = compileDslDocument(source, assignedStatementIds ? { assignedStatementIds } : undefined);
+  const compiled = compileDslDocument(source, { assignedStatementIds, stagedRootScalarReferenceRoles: true });
   expect(compiled.diagnostics).toEqual([]);
   expect(compiled.document).not.toBeNull();
   const elements = compiled.document!.elements;
@@ -126,9 +126,9 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
       "group G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "}",
-      'text T = label(text: "${G::L.length}", anchor: (0, 10), size: 3)'
+      'text T = label(text: "${G::L#length}", anchor: (0, 10), size: 3)'
     ].join("\n");
-    const { compiled, elements, result, textElementId } = evaluateSource(source);
+    const { compiled, elements, options, result, textElementId } = evaluateSource(source);
     const line = elements.find((element) => element.type === "line" && element.name === "L");
     const textElement = elements.find((element) => element.id === textElementId);
     const template = compiled.textTemplates?.values().next().value;
@@ -144,12 +144,16 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
     if (textSourceOrder === undefined || lineSourceOrder === undefined) {
       throw new Error("Expected source-order positions for both the line and text element.");
     }
-    const expressionText = "G::L.length";
-    const parsed = parseScalarExpression(expressionText, { start: 0, end: expressionText.length });
+    const expressionText = "G::L#length";
+    const parsed = parseScalarExpression(expressionText, { start: 0, end: expressionText.length }, { rolePostfix: true });
     if (!parsed.ast) throw new Error("Expected the geometry property expression to parse.");
     const resolution = resolveGeometryPropertyMetadata(parsed.ast, elements, sourceOrderByElementId, {
       currentElement: textElement,
-      currentSourceOrder: textSourceOrder
+      currentSourceOrder: textSourceOrder,
+      // The low-level resolver takes lexical proof as input. The separately
+      // compiled template and graph below must obtain the same ID themselves.
+      resolveAuthoredGeometryReceiver: (receiver, member) =>
+        receiver.name === "G::L" && member === undefined ? line.id : null
     });
     const typed = typecheckScalarExpression(parsed.ast, {
       expectedType: null,
@@ -198,6 +202,9 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
     ]);
     expect.soft(result.errors.filter((error) => error.elementId === textElement.id)).toEqual([]);
     expect.soft(result.computedGeometry.get(textElement.id)).toMatchObject({ kind: "text", text: "10" });
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options));
+    expect(rust.errors).toEqual([]);
+    expect(rust.computedGeometry.get(textElement.id)).toMatchObject({ kind: "text", text: "10" });
   });
 
   it("evaluates same-group, root, and cross-group geometry properties to 10", () => {
@@ -205,11 +212,11 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
       "nui 1",
       "group G {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
-      '  text Same = label(text: "${L.length}", anchor: (0, 10), size: 3)',
+      '  text Same = label(text: "${L#length}", anchor: (0, 10), size: 3)',
       "}",
-      'text Root = label(text: "${G::L.length}", anchor: (0, 20), size: 3)',
+      'text Root = label(text: "${G::L#length}", anchor: (0, 20), size: 3)',
       "group Test {",
-      '  text Cross = label(text: "${G::L.length}", anchor: (0, 30), size: 3)',
+      '  text Cross = label(text: "${G::L#length}", anchor: (0, 30), size: 3)',
       "}"
     ].join("\n"));
     const line = elements.find((element) => element.type === "line" && element.name === "L");
