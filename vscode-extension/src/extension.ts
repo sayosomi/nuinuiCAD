@@ -880,7 +880,8 @@ export const activate = (
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
   const hiddenDragObservers = new Set<{ observe(): boolean; retire(): void }>();
-  type DragAttempt = { observeSource?: (document: vscode.TextDocument) => void };
+  type DragAttempt = { stopObservingSource?: () => void };
+  const dispatchedDragSourceObservers = new WeakMap<DocumentSession, Set<(document: vscode.TextDocument) => void>>();
   const currentDragAttempts = new WeakMap<DocumentSession, DragAttempt>();
   let generatedDefinitionSession: DocumentSession | undefined;
   let definitionNoticeFocus: ReturnType<typeof generatedDefinitionFocusFor>;
@@ -3636,9 +3637,16 @@ export const activate = (
     const preview = tab.isPreview;
     const layout = groups.map(item => ({ item, column: item.viewColumn, tabs: [...item.tabs] }));
     let retired = false;
+    let targetActivated = group.activeTab === tab;
     const retire = () => { retired = true; };
     const observe = () => {
       if (retired) return false;
+      const targetIsActive = group.activeTab === tab;
+      if (targetActivated && !targetIsActive) {
+        retire();
+        return false;
+      }
+      targetActivated ||= targetIsActive;
       const live = tabs.all;
       if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
           tabs.activeTabGroup !== canvasGroup || canvasGroup.activeTab !== canvasTab ||
@@ -3783,7 +3791,7 @@ export const activate = (
         editor = await vscode.window.showTextDocument(document, {
           viewColumn: placement.column, preserveFocus: true, preview: placement.preview
         });
-        if (!placementIsCurrent()) {
+        if (!placementIsCurrent() || placement.group.activeTab !== placement.tab) {
           reject();
           return;
         }
@@ -3834,7 +3842,21 @@ export const activate = (
     let editResult: Thenable<boolean>;
     try {
       nativeTimeline?.beginEditorEdit();
-      if (attempt) attempt.observeSource = observeAppliedSource;
+      if (attempt) {
+        // Admission tracks the latest attempt, but observed Source belongs to
+        // the specific native edit until that edit's promise settles.
+        let observers = dispatchedDragSourceObservers.get(session);
+        if (!observers) {
+          observers = new Set();
+          dispatchedDragSourceObservers.set(session, observers);
+        }
+        const active = observers;
+        active.add(observeAppliedSource);
+        attempt.stopObservingSource = () => {
+          active.delete(observeAppliedSource);
+          if (!active.size) dispatchedDragSourceObservers.delete(session);
+        };
+      }
       editResult = editor.edit((editBuilder) => {
         if (message.mutationKind === "model-patch") {
           for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
@@ -3880,6 +3902,7 @@ export const activate = (
       await applyCanvasCommitWithPlacement(session, message, placement, attempt);
     } finally {
       if (placement) hiddenDragObservers.delete(placement);
+      attempt?.stopObservingSource?.();
       if (attempt && currentDragAttempts.get(session) === attempt) currentDragAttempts.delete(session);
     }
   };
@@ -4229,7 +4252,7 @@ export const activate = (
         if (event.document === session.document && openDocumentAnalysis.isOpen(event.document) &&
             sessions.get(session.documentUri, "canvas") === session) {
           if (event.contentChanges.length === 0) return;
-          currentDragAttempts.get(session)?.observeSource?.(event.document);
+          for (const observe of dispatchedDragSourceObservers.get(session) ?? []) observe(event.document);
           const nativeTimeline = nativeReleaseHostTimelines.get(session);
           if (nativeTimeline?.observeDocumentChange(event.document.version, normalizedSourceFor(event.document.getText()))) {
             publishNativeReleaseHostTimeline(session, nativeTimeline);

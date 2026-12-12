@@ -21787,7 +21787,7 @@ it.each(["round trip", "pending dependency"] as const)(
 it.each([
   "hidden point", "hidden Bezier handle", "already visible", "no tab", "same group",
   "wrong URI", "not a drag", "stale version", "wrong incarnation", "replacement editor",
-  "layout race", "focus leaves and returns", "window blurs and returns", "graph stale before reveal", "graph stale after reveal",
+  "layout race", "focus leaves and returns", "window blurs and returns", "graph stale before reveal", "graph stale after reveal", "graph recheck Source ABA",
   "readonly returns true", "edit returns false", "native edit throws",
   "native focus moves after apply", "later intervening Source edit"
 ] as const)("#2261 respects the exact existing Source target: %s", async scenario => {
@@ -21817,12 +21817,23 @@ it.each([
   mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
   mocks.activeTabColumn = 1;
   mocks.activeTextEditor = editorB;
-  const graphAuthority = scenario.startsWith("graph stale") ? {
+  const graphAuthority = scenario.startsWith("graph ") ? {
     rootDocumentId: String(canonicalVscodeDocumentId(a.uri as vscode.Uri)), graphRevision: 11
   } : undefined;
   const graphCheck = vi.fn().mockResolvedValue(false);
   if (graphAuthority) {
     if (scenario === "graph stale after reveal") graphCheck.mockResolvedValueOnce(true);
+    if (scenario === "graph recheck Source ABA") {
+      graphCheck.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+        for (const sourceActive of [false, true]) {
+          tabA.isActive = sourceActive;
+          tabB.isActive = !sourceActive;
+          mocks.visibleTextEditors = sourceActive ? [editorA] : [editorB];
+          emitTabsChange();
+        }
+        return true;
+      });
+    }
     mocks.multiDocumentHost = {
       diagnosticsStateFor: vi.fn(), onDiagnosticsChanged: vi.fn(), isCanvasGraphCommitAuthorityCurrent: graphCheck
     };
@@ -21884,12 +21895,12 @@ it.each([
   const accepted = ["hidden point", "hidden Bezier handle", "already visible", "native focus moves after apply",
     "later intervening Source edit"].includes(scenario);
   const reveal = accepted && scenario !== "already visible" ||
-    ["replacement editor", "layout race", "focus leaves and returns", "window blurs and returns", "graph stale after reveal",
+    ["replacement editor", "layout race", "focus leaves and returns", "window blurs and returns", "graph stale after reveal", "graph recheck Source ABA",
       "readonly returns true", "edit returns false",
       "native edit throws"].includes(scenario);
   const edit = accepted || ["readonly returns true", "edit returns false", "native edit throws"].includes(scenario);
   expect(mocks.showTextDocument).toHaveBeenCalledTimes(Number(reveal));
-  if (graphAuthority) expect(graphCheck).toHaveBeenCalledTimes(scenario === "graph stale after reveal" ? 2 : 1);
+  if (graphAuthority) expect(graphCheck).toHaveBeenCalledTimes(scenario === "graph stale before reveal" ? 1 : 2);
   expect(editorA.edit).toHaveBeenCalledTimes(Number(edit));
   expect(mocks.showErrorMessage).toHaveBeenCalledTimes(accepted || scenario === "not a drag" || scenario === "wrong incarnation" ? 0 : 1);
   expect(editorB.edit).not.toHaveBeenCalled();
@@ -21906,4 +21917,56 @@ it.each([
   expect(panel.webview.postMessage).toHaveBeenCalledWith({
     type: "canvasCommitResult", operationId: 2261, status: accepted ? "accepted" : "rejected", documentVersion: accepted ? 2 : 1
   });
+});
+
+it("#2261 keeps the first dispatched edit's proof after a competing drag and later Source change", async () => {
+  const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+  const a = documentFor("/tmp/nui2261-concurrent.nui", "file:///tmp/nui2261-concurrent.nui", source);
+  const editor = editorFor(a);
+  setup(false, editor, [a]);
+  const panel = openPanelFor(editor);
+  const handler = messageHandlerFor(panel);
+  const incarnationId = await confirmRawCanvasIncarnation(panel, handler);
+  await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId });
+  const hostDocumentUri = String(canonicalVscodeDocumentId(a.uri as vscode.Uri));
+  const dispatched: Array<{ apply: (next: string) => boolean; reply: (success: boolean) => void }> = [];
+  editor.edit.mockImplementation((build: (builder: typeof editor.editBuilder) => void) => {
+    const modelVersion = a.version;
+    build(editor.editBuilder);
+    return new Promise<boolean>(reply => dispatched.push({
+      reply,
+      apply(next) {
+        if (a.version !== modelVersion) return false;
+        a.setSourceText(next);
+        a.version++;
+        emitDocumentChange(a);
+        return true;
+      }
+    }));
+  });
+  const drag = (operationId: number, sourceText: string) => handler({
+    type: "canvasCommit", mutationKind: "model-patch", dragOrigin: { incarnationId }, expectedDocumentVersion: 1,
+    hostDocumentUri, operationId, sourceText, splices: [{ startLine: 2, endLine: 2, replacementLines: [sourceText.split("\n")[1]] }]
+  });
+  const landed = source.replace("x: 0", "x: 12");
+  const first = drag(22611, landed);
+  await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+  const second = drag(22612, source.replace("x: 0", "x: 99"));
+  await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+  expect(dispatched[0]!.apply(landed)).toBe(true);
+  expect(dispatched[1]!.apply(source.replace("x: 0", "x: 99"))).toBe(false);
+  dispatched[1]!.reply(false);
+  await second;
+  const subsequent = landed + "\n// later";
+  a.setSourceText(subsequent);
+  a.version = 3;
+  emitDocumentChange(a);
+  dispatched[0]!.reply(true);
+  await first;
+  expect(a.getText()).toBe(subsequent);
+  expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommitResult",
+    operationId: 22612, status: "rejected", documentVersion: 2 });
+  expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommitResult",
+    operationId: 22611, status: "accepted", documentVersion: 2 });
+  expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
 });
