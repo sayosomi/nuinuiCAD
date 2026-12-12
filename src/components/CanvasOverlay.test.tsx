@@ -687,18 +687,20 @@ describe("#2326 selected stroke in production CSS", () => {
     ];
     const ids = lines.map(({ line }) => line.elementId);
     const renderCase = (
-      normal: boolean, pick: boolean, candidate: boolean, draft = false, selection = "#6699cc"
+      normal: boolean, pick: boolean, candidate: false | "line" | "numeric",
+      draft = false, selection = "#6699cc"
     ) => {
       const view = renderOverlay([], {
         overlayLines: lines,
-        canvasTheme: { ...LEGACY_CANVAS_THEME, selection },
+        canvasTheme: { ...LEGACY_CANVAS_THEME, selection, pickCandidate: "#336699" },
         effectiveDrawingModifierStrokes: strokes,
         selectedElementIdSet: new Set(normal ? ids : []),
         selectedElementId: normal ? ids[0]! : null,
         pickSelectedElementIdSet: new Set(pick ? ids : []),
         draftLinePickElementIds: new Set(draft ? ids : []),
         pickCandidateLineIds: new Set(candidate ? ids : []),
-        isLinePickActive: candidate
+        isLinePickActive: candidate === "line",
+        isNumericReferencePickActive: candidate === "numeric"
       });
       const html = view.container.innerHTML;
       view.unmount();
@@ -732,23 +734,33 @@ describe("#2326 selected stroke in production CSS", () => {
       ))).toEqual(["line", "div", "div"]);
       const bright = await measure(renderCase(true, false, false, false, "#cc9966"));
       expect.soft(bright[2]?.[0]?.[3]).toBe("color(srgb 0.8 0.6 0.4 / 0.3)");
-      const both = await measure(renderCase(true, true, false));
-      const draft = await measure(renderCase(true, false, true, true));
-      const expectedBoth = ["13px", "13px", "16px", "24px", "16px", "13px"];
-      for (const observed of [both, draft]) {
-        expect.soft(observed.map(group => group[0]?.slice(0, 3)))
-          .toEqual(expectedBoth.map(width => [width, "none", "0.72"]));
-        expect.soft(observed.map(group => group[1]?.slice(0, 2)))
-          .toEqual(ids.map(() => ["8px", "stroke"]));
+      // The unchanged Base cascade resolves candidate attributes after regular
+      // Pick, and the draft class after both. Assert literal computed CSS for
+      // each state, not equality between two renderings of this implementation.
+      const pickStroke = ["8px", "stroke", "1", "rgb(51, 102, 153)", "round", "round"];
+      const candidateColor = "color(srgb 0.2 0.4 0.6 / 0.34)";
+      const candidateStroke = ["13px", "stroke", "1", candidateColor, "butt", "miter"];
+      const pickedCandidateStroke = ["13px", "stroke", "1", candidateColor, "round", "round"];
+      const normalWithPick = ["13px", "13px", "16px", "24px", "16px", "13px"].map(width =>
+        [width, "none", "0.72", "color(srgb 0.4 0.6 0.8 / 0.3)", "butt", "miter"]
+      );
+      expect(await measure(renderCase(false, true, false))).toEqual(ids.map(() => [pickStroke]));
+      expect(await measure(renderCase(true, true, false)))
+        .toEqual(normalWithPick.map(normal => [normal, pickStroke]));
+      for (const mode of ["line", "numeric"] as const) {
+        expect(await measure(renderCase(false, false, mode)), mode)
+          .toEqual(ids.map(() => [candidateStroke]));
+        expect(await measure(renderCase(true, false, mode)), mode)
+          .toEqual(ids.map(() => [candidateStroke]));
+        expect(await measure(renderCase(false, true, mode)), mode)
+          .toEqual(ids.map(() => [pickedCandidateStroke]));
+        expect(await measure(renderCase(true, true, mode)), mode)
+          .toEqual(normalWithPick.map(normal => [normal, pickedCandidateStroke]));
+        expect(await measure(renderCase(false, false, mode, true)), mode)
+          .toEqual(ids.map(() => [pickStroke]));
+        expect(await measure(renderCase(true, false, mode, true)), mode)
+          .toEqual(normalWithPick.map(normal => [normal, pickStroke]));
       }
-      const onlyPick = await measure(renderCase(false, true, false));
-      const candidate = await measure(renderCase(true, false, true));
-      const plainCandidate = await measure(renderCase(false, false, true));
-      expect(onlyPick.map(group => group.map(stroke => stroke.slice(0, 2))))
-        .toEqual(ids.map(() => [["8px", "stroke"]]));
-      expect(candidate).toEqual(plainCandidate);
-      expect(candidate.map(group => group.map(stroke => stroke.slice(0, 2))))
-        .toEqual(ids.map(() => [["13px", "stroke"]]));
       const deselected = await measure(renderCase(false, false, false));
       expect(deselected.map(group => group.map(stroke => stroke.slice(0, 4))))
         .toEqual(ids.map(() => [["10px", "stroke", "1", "rgba(0, 0, 0, 0)"]]));
