@@ -5670,13 +5670,13 @@ describe("VS Code multi-document host lifecycle", () => {
   });
 
   it("keeps exact local numeric input Hover while the graph builds, but not after adding an import", async () => {
-    const before = "nui 1\npoint A = coordinate(x: 2 + 3, y: 0)\nconst Read: number = A.input.x";
+    const before = "nui 1\npoint A = coordinate(x: 2 + 3, y: 0)\nconst Read: number = A#input#x";
     const after = before.replace("2 + 3", "7");
     const imported = after.replace("nui 1", 'nui 1\nimport "./library.nui" as lib');
     const root = documentFor("/workspace/local-input-hover/main.nui", after);
     const importedRoot = documentFor("/workspace/local-input-hover/main.nui", imported);
-    const session = createLanguageAnalysisSession(before);
-    const host = createVscodeModuleMultiDocumentHost();
+    const session = createLanguageAnalysisSession(before, { stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     const diagnostics = vi.spyOn(host, "diagnosticsStateFor").mockReturnValue({
       status: "building", documentVersion: root.version, rootGeneration: 2
     });
@@ -5685,13 +5685,21 @@ describe("VS Code multi-document host lifecycle", () => {
       const evaluateCurrent = vi.fn();
       const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
-      const positionFor = (document: TestDocument) => document.positionAt(document.getText().lastIndexOf("input.x") + "input.".length);
-      expect(await provider.provideHover(asTextDocument(root), positionFor(root), cancellation)).toMatchObject({
+      const positionFor = (document: TestDocument) => document.positionAt(document.getText().lastIndexOf("input#x") + "input#".length);
+      const position = positionFor(root);
+      expect(await provider.provideHover(asTextDocument(root), position, cancellation)).toMatchObject({
+        range: { start: position, end: root.positionAt(after.lastIndexOf("x") + 1) },
         contents: { value: expect.stringContaining("x: 7") }
       });
       expect(diagnostics).not.toHaveBeenCalled();
       expect(await provider.provideHover(asTextDocument(importedRoot), positionFor(importedRoot), cancellation)).toBeUndefined();
       expect(diagnostics).toHaveBeenCalledTimes(1);
+      for (const wrong of ["A.input.x", "A#input.x", "A#input#unknown"]) {
+        const text = after.replace("A#input#x", wrong);
+        const document = documentFor("/workspace/local-input-hover/main.nui", text);
+        const caret = document.positionAt(text.lastIndexOf(wrong) + Math.max(wrong.lastIndexOf("#"), wrong.lastIndexOf(".")) + 1);
+        expect(await provider.provideHover(asTextDocument(document), caret, cancellation), wrong).toBeUndefined();
+      }
       expect(evaluateCurrent).not.toHaveBeenCalled();
     } finally {
       diagnostics.mockRestore();
@@ -5705,8 +5713,8 @@ describe("VS Code multi-document host lifecycle", () => {
       'import "./library.nui" as lib',
       "module Pattern() {",
       "  instance I = lib::Other(width: 5)",
-      "  point A = coordinate(x: I::P.x, y: 0)",
-      "  export point B = coordinate(x: A.input.x, y: 0)",
+      "  point A = coordinate(x: I.P#x, y: 0)",
+      "  export point B = coordinate(x: A#input#x, y: 0)",
       "}",
       "instance Use = Pattern()"
     ].join("\n");
@@ -5721,21 +5729,21 @@ describe("VS Code multi-document host lifecycle", () => {
     ].join("\n")));
     mocks.textDocuments = [root];
     mocks.findFiles.mockResolvedValue([root.uri, library as unknown as TestUri]);
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     host.start();
     try {
       await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.nodes).toHaveLength(2));
-      const session = createLanguageAnalysisSession(rootSource);
+      const session = createLanguageAnalysisSession(rootSource, { stagedRootScalarReferenceRoles: true });
       const evaluateCurrent = vi.fn();
       const provider = createNuiHoverProvider(() => session, { evaluateCurrent });
-      const from = rootSource.indexOf("A.input.x") + "A.input.".length;
+      const from = rootSource.indexOf("A#input#x") + "A#input#".length;
       const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
 
       expect(session.numericConstructionInputHover(from)).toBeNull();
       const result = await provider.provideHover(asTextDocument(root), root.positionAt(from), cancellation);
       expect(result).toMatchObject({
         range: { start: root.positionAt(from), end: root.positionAt(from + 1) },
-        contents: { value: expect.stringContaining("x: I::P.x") }
+        contents: { value: expect.stringContaining("x: I.P#x") }
       });
       expect(evaluateCurrent).not.toHaveBeenCalled();
 

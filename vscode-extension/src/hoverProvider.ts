@@ -191,9 +191,10 @@ export const createNuiHoverProvider = (
         vscodeRangeForNormalized(document, rawSource, argument.range)
       );
     }
-    const inputPrefix = ".input.";
-    const onInputMember = memberStart >= inputPrefix.length &&
-      rawSource.slice(memberStart - inputPrefix.length, memberStart) === inputPrefix;
+    // This is only a cheap routing check. Exact current compiler evidence
+    // below still owns the accepted syntax, range, value and graph scope.
+    const onInputMember = [".input.", "#input#"].some(prefix => memberStart >= prefix.length &&
+      rawSource.slice(memberStart - prefix.length, memberStart) === prefix);
     const standalone = onInputMember ? currentCompiledSemanticSnapshotFor(session) : undefined;
     // Positive source-snapshot proof, not the graph host's transient status,
     // decides whether a standalone result is safe for this buffer.
