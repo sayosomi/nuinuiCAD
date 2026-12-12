@@ -225,6 +225,22 @@ describe("SAY-128 record scalar integration", () => {
     }
   });
 
+  it("does not capture an outer Record through a shadowing output scalar binder", () => {
+    const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, true);
+    const result = compileCanonicalText(baseline, [
+      "nui 1",
+      "record Config(amount: number)",
+      "const config: Config = Config(amount: 12)",
+      "const n: number? = 2",
+      "layout L {",
+      "}",
+      "svg Vector(layout: L, layers: [default], margin: match n { none => 0 some config => config.amount })"
+    ].join("\n"));
+
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.line === 7)).toBe(true);
+  });
+
   it.each(["Edge.length", "config#amount", "config.missing"])(
     "refuses %s as an authored output field",
     (expression) => {

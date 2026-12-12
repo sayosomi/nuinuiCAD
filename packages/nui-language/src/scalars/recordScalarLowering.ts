@@ -1262,7 +1262,7 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   };
 
   const projectedRecordMembers = new Map<number, Extract<ScalarExpressionAst, { kind: "geometryProperty" }>>();
-  const classify = (node: ScalarExpressionAst): void => {
+  const classify = (node: ScalarExpressionAst, boundNames: ReadonlySet<string> = new Set()): void => {
     switch (node.kind) {
       case "referenceAccess": {
         const projected = authoredRecordMembers?.get(node.span.start) ?? projectAuthoredConstructionInput(node);
@@ -1270,37 +1270,42 @@ export const prepareRecordScalarExpressionFromCatalog = ({
           // A dot is not an owner proof. Reuse only the canonical Record
           // field decision, leaving geometry and other member lanes intact.
           const member = projectAuthoredOrdinaryMember(node);
-          const lookup = member ? lookupProperty(member) : null;
+          const lookup = member && !boundNames.has(member.elementName) ? lookupProperty(member) : null;
           if (member && lookup?.declarationKind === "recordValue") {
             projectedRecordMembers.set(node.span.start, member);
             visitProperty(member, lookup);
             return;
           }
         }
-        if (projected) classify(projected);
+        if (projected) classify(projected, boundNames);
         else if (authoredRecordMembers?.size) {
-          for (const part of node.postfix) if (part.kind === "index") classify(part.index);
+          for (const part of node.postfix) if (part.kind === "index") classify(part.index, boundNames);
         }
         return;
       }
       case "geometryProperty":
         visitProperty(node);
-        if (node.occurrenceIndex) classify(node.occurrenceIndex);
+        if (node.occurrenceIndex) classify(node.occurrenceIndex, boundNames);
         return;
       case "recordFieldCollectionIndex":
         visitProperty(node.receiver);
-        if (node.receiver.occurrenceIndex) classify(node.receiver.occurrenceIndex);
-        classify(node.index);
+        if (node.receiver.occurrenceIndex) classify(node.receiver.occurrenceIndex, boundNames);
+        classify(node.index, boundNames);
         return;
       case "optionalMember":
         return;
-      case "unary": classify(node.operand); return;
-      case "binary": classify(node.left); classify(node.right); return;
-      case "group": classify(node.expression); return;
-      case "valueIf": classify(node.condition); classify(node.thenBranch); if (node.elseBranch) classify(node.elseBranch); return;
-      case "valueMatch": classify(node.scrutinee); node.arms.forEach((arm) => classify(arm.expression)); return;
-      case "collectionIndex": classify(node.index); return;
-      case "call": node.args.forEach((argument) => classify(argument.expression)); return;
+      case "unary": classify(node.operand, boundNames); return;
+      case "binary": classify(node.left, boundNames); classify(node.right, boundNames); return;
+      case "group": classify(node.expression, boundNames); return;
+      case "valueIf": classify(node.condition, boundNames); classify(node.thenBranch, boundNames); if (node.elseBranch) classify(node.elseBranch, boundNames); return;
+      case "valueMatch":
+        classify(node.scrutinee, boundNames);
+        for (const arm of node.arms) {
+          classify(arm.expression, arm.binder ? new Set([...boundNames, arm.binder]) : boundNames);
+        }
+        return;
+      case "collectionIndex": classify(node.index, boundNames); return;
+      case "call": node.args.forEach((argument) => classify(argument.expression, boundNames)); return;
       default: return;
     }
   };
