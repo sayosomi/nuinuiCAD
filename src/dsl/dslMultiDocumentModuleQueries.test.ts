@@ -55,14 +55,16 @@ const compileImported = async (
   const root = rootSource(source);
   const graph = await buildMultiDocumentImportGraph({
     root,
+    stagedAuthoredEndpoint: true,
     loader: loaderFrom(dependencies),
     declarationContributors: [moduleDeclarationContributor]
   });
-  const semantics = analyzeMultiDocumentModuleSemantics(graph);
+  const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
   const context = createModuleRuntimeContext(graph, semantics);
   const rootNode = graph.nodes.get(root.documentId)!;
   const compiled = compileDslDocument(source, {
     preparsed: rootNode.artifact.parsed,
+    stagedRootScalarReferenceRoles: true,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
     moduleRuntimeContext: context
@@ -105,8 +107,8 @@ const edgeExportFlatRootSource = [
   "instance concave_notch = lib::ExportLine()",
   "",
   "edge [",
-  "  concave_notch::side.end,",
-  "  bottom.start",
+  "  concave_notch.side#end,",
+  "  bottom#start",
   "](index: 0)"
 ].join("\n");
 
@@ -124,8 +126,8 @@ const edgeExportRootSource = [
   "instance concave_notch = lib::ExportLine()",
   "",
   "edge [",
-  "  concave_notch::side.end,",
-  "  bottom.start",
+  "  concave_notch.side#end,",
+  "  bottom#start",
   "](index: 0)"
 ].join("\n");
 
@@ -157,7 +159,7 @@ const importedEdgeOwnerEvidence = async (source: string, libraryText = edgeExpor
     return entry?.type ?? sourceElement?.type ?? documentElement?.type ?? null;
   };
   const ownerEvidenceFor = (target: { source: string; ownerId: string }) => {
-    const instanceName = /^([^:]+)::side\./.exec(target.source)?.[1] ?? null;
+    const instanceName = /^([^.]+)\.side#/.exec(target.source)?.[1] ?? null;
     const instanceStatementIndex = instanceName === null
       ? -1
       : statementIndexForName(rootDocument.statements, instanceName);
@@ -203,10 +205,10 @@ const importedEdgeOwnerEvidence = async (source: string, libraryText = edgeExpor
     };
   };
   const sourceRecipe = compiled.transformationRecipes?.find(recipe =>
-    recipe.construction === "edge" && recipe.targets.some(target => target.source.includes("::side."))
+    recipe.construction === "edge" && recipe.targets.some(target => target.source.includes(".side#"))
   );
   const runtimeRecipe = compiled.runtimeTransformationRecipes?.find(recipe =>
-    recipe.construction === "edge" && recipe.targets.some(target => target.source.includes("::side."))
+    recipe.construction === "edge" && recipe.targets.some(target => target.source.includes(".side#"))
   );
   const namedIndices = ["unrelated", "spacer", "bottom", "concave_notch", "first", "second"];
   const namedStatementIndex = (name: string) => {
@@ -231,9 +233,9 @@ const importedEdgeOwnerEvidence = async (source: string, libraryText = edgeExpor
       .map(diagnostic => diagnostic.code),
     sourceRecipeTargets: (sourceRecipe?.targets ?? []).map(ownerEvidenceFor),
     runtimeRecipeTargets: (runtimeRecipe?.targets ?? []).map(ownerEvidenceFor),
-    sourceTargets: (sourceRecipe?.targets ?? []).filter(target => target.source.includes("::side."))
+    sourceTargets: (sourceRecipe?.targets ?? []).filter(target => target.source.includes(".side#"))
       .map(ownerEvidenceFor),
-    runtimeTargets: (runtimeRecipe?.targets ?? []).filter(target => target.source.includes("::side."))
+    runtimeTargets: (runtimeRecipe?.targets ?? []).filter(target => target.source.includes(".side#"))
       .map(ownerEvidenceFor)
   };
 };
@@ -445,8 +447,8 @@ describe("multi-document Module completion and Signature Help", () => {
       "nui 1",
       "import \"./library.nui\" as lib",
       "instance use = lib::Panel(value: 1)",
-      "const copied: number = use::amount",
-      "point copiedPoint = offset(from: use::Public, dx: 1, dy: 0)"
+      "const copied: number = use.amount",
+      "point copiedPoint = offset(from: use.Public, dx: 1, dy: 0)"
     ].join("\n");
     const library = savedSource("query-documented-export-library", "sha256:query-documented-export-library", documentedPanelSource);
     const { compiled, context } = await compileImported(source, new Map([
@@ -460,8 +462,8 @@ describe("multi-document Module completion and Signature Help", () => {
       ])
     });
 
-    const scalar = completionAt(source, compiled, "use::am");
-    const geometry = completionAt(source, compiled, "use::Pu");
+    const scalar = completionAt(source, compiled, "use.am");
+    const geometry = completionAt(source, compiled, "use.Pu");
 
     expect(scalar?.candidates.find((candidate) => candidate.label === "amount")).toMatchObject({
       documentation: {
@@ -490,13 +492,13 @@ describe("multi-document Module completion and Signature Help", () => {
     ].join("\n"));
     const directSource = [
       directRoot("lib::Panel"),
-      "const copied: number = use::amount"
+      "const copied: number = use.amount"
     ].join("\n");
     const facadeSource = [
       "nui 1",
       "import \"./facade.nui\" as facade",
       "instance use = facade::Panel(value: 1)",
-      "const copied: number = use::amount"
+      "const copied: number = use.amount"
     ].join("\n");
     const direct = await compileImported(directSource, new Map([
       [`${documentIdFromHost("query-root")}|./library.nui`, library]
@@ -508,8 +510,8 @@ describe("multi-document Module completion and Signature Help", () => {
 
     const directCompletion = completionAt(directSource, direct.compiled, "lib::Pa");
     const facadeCompletion = completionAt(facadeSource, throughFacade.compiled, "facade::Pa");
-    const directExportCompletion = completionAt(directSource, direct.compiled, "use::am");
-    const facadeExportCompletion = completionAt(facadeSource, throughFacade.compiled, "use::am");
+    const directExportCompletion = completionAt(directSource, direct.compiled, "use.am");
+    const facadeExportCompletion = completionAt(facadeSource, throughFacade.compiled, "use.am");
     const directSignature = signatureAt(directSource, direct.compiled, "lib::Panel(value: 1");
     const facadeSignature = signatureAt(facadeSource, throughFacade.compiled, "facade::Panel(value: 1");
 
@@ -659,20 +661,21 @@ describe("multi-document Module completion and Signature Help", () => {
       "nui 1",
       "import \"./library.nui\" as lib",
       "instance use = lib::Panel(value: 1)",
-      "const copied: number = use::amount",
-      "point copiedPoint = offset(from: use::Public, dx: 1, dy: 0)"
+      "const copied: number = use.amount",
+      "point copiedPoint = offset(from: use.Public, dx: 1, dy: 0)"
     ].join("\n");
     const library = savedSource("query-library", "sha256:query-library", panelSource);
     const { compiled, context } = await compileImported(source, new Map([
       [`${documentIdFromHost("query-root")}|./library.nui`, library]
     ]));
-    const result = completionAt(source, compiled, "use::am");
-    const geometry = completionAt(source, compiled, "use::Pu");
+    const result = completionAt(source, compiled, "use.am");
+    const geometry = completionAt(source, compiled, "use.Pu");
     const definition = context.analysisFor(library.documentId)?.definitions.find((candidate) => candidate.name === "Panel");
     const amount = definition?.exports.find((entry) => entry.name === "amount");
     const publicGeometry = definition?.exports.find((entry) => entry.name === "Public");
 
-    expect(result?.category).toBe("moduleQualifiedMember");
+    expect(result?.category).toBe("elementParameter");
+    expect(result?.replacementRange).toEqual({ from: source.indexOf("use.amount") + "use.".length, to: source.indexOf("use.amount") + "use.amount".length });
     expect(result?.candidates).toEqual([
       expect.objectContaining({
         kind: "binding",
@@ -680,6 +683,7 @@ describe("multi-document Module completion and Signature Help", () => {
         identity: moduleSemanticIdentityKey(amount!.exportedIdentity!)
       })
     ]);
+    expect(geometry?.replacementRange).toEqual({ from: source.indexOf("use.Public") + "use.".length, to: source.indexOf("use.Public") + "use.Public".length });
     expect(geometry?.candidates).toEqual([
       expect.objectContaining({
         kind: "geometry",
@@ -703,15 +707,16 @@ describe("multi-document Module completion and Signature Help", () => {
       "nui 1",
       "import \"./library.nui\" as lib",
       "instance use = lib::Maker()",
-      "const copy: path[] = use::edges"
+      "const copy: path[] = use.edges"
     ].join("\n");
     const { compiled, context } = await compileImported(source, new Map([
       [`${documentIdFromHost("query-root")}|./library.nui`, library]
     ]));
-    const result = completionAt(source, compiled, "use::");
+    const result = completionAt(source, compiled, "use.");
     const arrayValue = context.documentFor(library.documentId)?.sourceLexicalNamespace.geometryArraySemanticAnalysis?.values.find((value) => value.name === "edges");
 
-    expect(result?.category).toBe("moduleQualifiedMember");
+    expect(result?.category).toBe("elementParameter");
+    expect(result?.replacementRange).toEqual({ from: source.indexOf("use.edges") + "use.".length, to: source.indexOf("use.edges") + "use.edges".length });
     expect(result?.candidates).toEqual([
       expect.objectContaining({
         kind: "binding",
@@ -850,9 +855,9 @@ describe("imported exported line edge owner identity", () => {
       ["line", "line"]
     ]);
     expect(evidence.map(result => result.sourceRecipeTargets[1]?.source)).toEqual([
-      "bottom.start",
-      "bottom.start",
-      "bottom.start"
+      "bottom#start",
+      "bottom#start",
+      "bottom#start"
     ]);
     expect(evidence.map(result => result.sourceRecipeTargets[1]?.ownerId)).toEqual(evidence.map(result => {
       const bottomIndex = result.rootStatementIndices.bottom;
@@ -889,7 +894,7 @@ describe("imported exported line edge owner identity", () => {
       "point spacer = coordinate(x: 200, y: 200)",
       "line bottom = segment(start: (5, -10), end: (5, 10))",
       "instance concave_notch = lib::ExportLine()",
-      "edge [concave_notch::side.end, bottom.start](index: 0)"
+      "edge [concave_notch.side#end, bottom#start](index: 0)"
     ].join("\n");
     const rootWithTwoInstances = [
       "nui 1",
@@ -899,7 +904,7 @@ describe("imported exported line edge owner identity", () => {
       "line bottom = segment(start: (5, -10), end: (5, 10))",
       "instance first = lib::ExportLine()",
       "instance second = lib::ExportLine()",
-      "edge [first::side.end, second::side.start](index: 0)"
+      "edge [first.side#end, second.side#start](index: 0)"
     ].join("\n");
     const [flat, shifted, multiple] = await Promise.all([
       importedEdgeOwnerEvidence(edgeExportFlatRootSource),
@@ -938,7 +943,7 @@ describe("imported exported line edge owner identity", () => {
       "  point unrelated = coordinate(x: 100, y: 100)",
       "  line bottom = segment(start: (5, -10), end: (5, 10))",
       "  instance one = lib::ExportLine()",
-      "  edge [one::side.end, bottom.start](index: 0)",
+      "  edge [one.side#end, bottom#start](index: 0)",
       "}"
     ].join("\n");
     const groupG = [
@@ -948,7 +953,7 @@ describe("imported exported line edge owner identity", () => {
       "  point unrelated = coordinate(x: 100, y: 100)",
       "  line bottom = segment(start: (5, -10), end: (5, 10))",
       "  instance concave_notch = lib::ExportLine()",
-      "  edge [concave_notch::side.end, bottom.start](index: 0)",
+      "  edge [concave_notch.side#end, bottom#start](index: 0)",
       "}"
     ].join("\n");
     const groupD = [
@@ -959,7 +964,7 @@ describe("imported exported line edge owner identity", () => {
       "  group D {",
       "    line bottom = segment(start: (5, -10), end: (5, 10))",
       "    instance one = lib::ExportLine()",
-      "    edge [one::side.end, bottom.start](index: 0)",
+      "    edge [one.side#end, bottom#start](index: 0)",
       "  }",
       "}"
     ].join("\n");

@@ -327,7 +327,7 @@ export const moduleAuthoredTerminalMemberCandidates = (
   if (!definition) return [];
   return definition.exports.flatMap<ModuleCompletionCandidate>(entry => {
     const identity = exportIdentityForCandidate(compiled, definition, entry);
-    if (entry.kind === "geometry") return (!writablePathOnly || entry.interfaceType !== "point") &&
+    if (entry.kind === "geometry") return (!expected || geometryOnly) && (!writablePathOnly || entry.interfaceType !== "point") &&
       (!expectedGeometry || isModuleGeometryInterfaceAssignable(entry.interfaceType, expectedGeometry))
       ? [{ kind: "geometry", label: entry.name, identity }] : [];
     if (geometryOnly || entry.kind !== "scalar" || (expected && !isScalarTypeAssignable(entry.declaredType, expected))) return [];
@@ -1599,6 +1599,20 @@ const qualifiedGeometryArrayReferenceCompletions = (
       label: value.name,
       identity: geometryArrayIdentityForCandidate(compiled, definition, value.statementId)
     }));
+
+export const moduleAuthoredGeometryArrayCandidates = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  receiver: string,
+  context: GeometryArrayCompletionContext
+): ModuleCompletionCandidate[] => {
+  const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
+  if (!definition) return [];
+  return context.mode === "arrayReference"
+    ? qualifiedGeometryArrayReferenceCompletions(compiled, definition, context.expectedType)
+    : qualifiedGeometryArrayMemberCompletions(compiled, definition, context.expectedType)
+      .map(candidate => ({ ...candidate, label: candidate.label.replace(/\.(start|end)$/, "#$1") }));
+};
 
 const sourceQualifiedGeometryArrayCompletions = (
   compiled: CompiledDslDocument,

@@ -45,6 +45,7 @@ import {
   moduleAuthoredGeometryMemberNumericProperties,
   moduleAuthoredTerminalMemberCandidates,
   moduleAuthoredOrdinaryExportMemberCandidates,
+  moduleAuthoredGeometryArrayCandidates,
   moduleAuthoredGeometryMemberEndpointCandidates,
   moduleNumericConstructionInputCompletionOwner,
   moduleCollectionLengthCandidates,
@@ -1715,6 +1716,9 @@ const queryCandidates = (
       const namespace = compiled.sourceLexicalNamespace;
       if (!namespace || statementIndex < 0) return [];
       const optional = context.optional === true;
+      if (context.authoredGeometryArray) return moduleAuthoredGeometryArrayCandidates(
+        compiled, statementIndex, context.elementToken, context.authoredGeometryArray
+      ).map(moduleCandidate);
       if (context.authoredGeometryMember) return moduleAuthoredOrdinaryExportMemberCandidates(
         compiled, statementIndex, context.elementToken, context.authoredGeometryMember, optional, context.expectedScalarType
       ).map(moduleCandidate);
@@ -1924,10 +1928,12 @@ const attachModuleDocumentation = (
 ): readonly DslCompletionCandidate[] => {
   const analysis = compiled?.moduleSemanticAnalysis ?? compiled?.sourceSemanticAnalysis;
   if (!compiled || !analysis || !exact || statementIndex < 0) return candidates;
+  const authoredModuleMember = context.kind === "elementParameter" &&
+    context.authoredMemberAccess && !context.authoredGeometryMember ? context.elementToken : undefined;
   if (
     context.kind !== "moduleCallee" &&
     context.kind !== "moduleArgumentLabel" &&
-    context.kind !== "moduleQualifiedMember"
+    context.kind !== "moduleQualifiedMember" && !authoredModuleMember
   ) return candidates;
 
   const documentationIndex = buildModuleDocumentationIndex({
@@ -1994,12 +2000,14 @@ const attachModuleDocumentation = (
     });
   }
 
+  const receiver = context.kind === "moduleQualifiedMember" ? context.qualifiedInstanceName : authoredModuleMember;
   const namespace = compiled.sourceLexicalNamespace;
-  if (!namespace) return candidates;
+  if (!namespace || !receiver) return candidates;
   const qualifier = resolveSourceLexicalPath(
     namespace,
     statementIndex,
-    parseDslReferenceToken(context.qualifiedInstanceName)
+    parseDslReferenceToken(receiver),
+    authoredModuleMember ? { authoredRolePath: true } : {}
   );
   if (qualifier.kind !== "resolved" || qualifier.declaration.kind !== "moduleInstance") return candidates;
   const instance = analysis.instancesByStatementId.get(qualifier.declaration.statementId);

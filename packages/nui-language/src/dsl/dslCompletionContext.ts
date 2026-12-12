@@ -70,6 +70,7 @@ export type DslCompletionContext =
       authoredGeometryMember?: string;
       authoredMemberAccess?: true;
       authoredGeometryValueType?: "point" | "line" | "path";
+      authoredGeometryArray?: GeometryArrayCompletionContext;
       authoredGeometrySelectors?: readonly (string | number)[];
       optional?: true;
       expectedGeometryEndpoint?: true;
@@ -757,6 +758,28 @@ export const dslCompletionContextAt = (
 
   const callContext = dslCallCompletionContextAt(code, pos);
   if (callContext?.kind === "transformationTarget") return callContext;
+  if (authoredGeometry) {
+    const array = geometryArrayDeclarationCompletionContextAt(code, pos) ?? dslQualifiedGeometryArrayContextAt(lineText, pos);
+    const geometry = array ? null : dslQualifiedGeometryKindAt(lineText, pos);
+    const expected = geometry === "point" ? "point" : geometry === "strictLine" || geometry === "line" ? "line"
+      : geometry === "path" || geometry === "lineReference" ? "path" : undefined;
+    if (array || expected) {
+      const reference = expressionReferenceTokenEndingAt(code, pos, {
+        authoredGeometry, ...(array ? { boundaryStart: array.from } : {})
+      });
+      if (reference?.kind === "elementProperty" && reference.authoredMemberAccess &&
+          !reference.authoredGeometryMember && !reference.optional &&
+          (!array || reference.tokenStart === array.from)) {
+        return {
+          kind: "elementParameter", from: reference.from, to: reference.to, tokenStart: reference.tokenStart,
+          elementToken: reference.elementToken, sigil: false, expectedScalarType: null, authoredMemberAccess: true,
+          ...(expected ? { authoredGeometryValueType: expected } : {}),
+          ...(array ? { authoredGeometryArray: array } : {})
+        };
+      }
+    }
+  }
+
   if (callContext?.kind === "argument" && /^\s*(?:export\s+)?(?:point|line|path|curve|arc)\s/.test(code)) {
     const metadata = dslCompletionMetadataForType(callContext.spec.elementType);
     const span = dslLineLabeledValueSpans(lineText).find(span => pos >= span.end &&
