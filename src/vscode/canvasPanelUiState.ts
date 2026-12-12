@@ -1,3 +1,4 @@
+import type { CanvasDisplayDefaults } from "../state/canvasDisplayDefaults";
 import { canvasLayerVisibilityKeyForName } from "../model/canvasLayerPresentation";
 import { initialCadUiState, useCadUiStore, type CadUiState } from "../state/cadUiStore";
 import type { VscodeWebviewApi } from "./protocol";
@@ -65,9 +66,12 @@ const displayIsEqual = (a: CanvasDisplay, b: CanvasDisplay): boolean =>
 let disposeActiveBinding: (() => void) | undefined;
 
 /** Bootstrap only the Canvas renderer. VS Code owns the state for its native panel lifetime. */
-export const bindCanvasPanelUiState = (api: VscodeWebviewApi): (() => void) => {
+export const bindCanvasPanelUiState = (
+  api: VscodeWebviewApi,
+  initialDisplay?: CanvasDisplayDefaults
+): (() => void) => {
   disposeActiveBinding?.();
-  useCadUiStore.setState(restore(api.getState?.()) ?? displayFor(initialCadUiState()));
+  useCadUiStore.setState(restore(api.getState?.()) ?? { ...displayFor(initialCadUiState()), ...initialDisplay });
 
   const unsubscribe = useCadUiStore.subscribe((next, previous) => {
     if (disposeActiveBinding !== dispose || displayIsEqual(next, previous)) return;

@@ -36,6 +36,7 @@ type ExtensionManifest = {
         type?: string;
         default?: unknown;
         maxItems?: number;
+        description?: string;
         items?: unknown;
       }>;
     };
@@ -279,6 +280,25 @@ const resolveNlsToken = (value: string, locale: Record<string, unknown>): string
 );
 
 describe("VS Code extension manifest command contributions", () => {
+  it("#2305 contributes four window-scope display booleans with initial-only English and Japanese descriptions", async () => {
+    const props = (await readManifest()).contributes?.configuration?.properties ?? {};
+    const en = JSON.parse(await readFile(packageNlsPath, "utf8")) as Record<string, unknown>;
+    const ja = JSON.parse(await readFile(packageNlsJaPath, "utf8")) as Record<string, unknown>;
+    const expected = {
+      showPoints: true, showPointNames: true, showGeometryNames: false, showDirectionArrows: false,
+    };
+    const prefix = "nuinuiCAD.canvas.display.";
+    expect(Object.keys(props).filter(key => key.startsWith(prefix)).sort())
+      .toEqual(Object.keys(expected).map(key => prefix + key).sort());
+    for (const [key, defaultValue] of Object.entries(expected)) {
+      const property = props[prefix + key]!;
+      expect(property).toMatchObject({ type: "boolean", scope: "window", default: defaultValue });
+      expect(property.description).toBe(`%configuration.canvas.display.${key}.description%`);
+      expect(resolveNlsToken(property.description!, en)).toContain("when opening a new Canvas");
+      expect(resolveNlsToken(property.description!, ja)).toMatch(/新しく Canvas を開いたとき.*初期表示/);
+    }
+  });
+
   it("does not contribute retired ordinary Canvas delete or duplicate commands", async () => {
     const manifest = await readManifest();
     const contributions = JSON.stringify(manifest.contributes);

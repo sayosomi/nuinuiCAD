@@ -1,3 +1,7 @@
+import {
+  canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, resolveCanvasDisplayDefaults,
+  type CanvasDisplayDefaults
+} from "../../src/state/canvasDisplayDefaults";
 import { registerVscodeMoveElementToGroupCommandFeature } from "./moveElementToGroupCommandFeature";
 import { NativeCanvasReleaseHostTimeline } from "../../src/performance/nativeCanvasReleaseHostTimeline";
 import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
@@ -504,12 +508,16 @@ const presentRevealInCanvasOutcome = (outcome: RevealInCanvasPresentationOutcome
 const webviewHtml = (
   panel: vscode.WebviewPanel,
   context: vscode.ExtensionContext,
-  surfaceKind: VscodeWebviewSurfaceKind
+  surfaceKind: VscodeWebviewSurfaceKind,
+  initialCanvasDisplay?: CanvasDisplayDefaults
 ): string => {
   const presentation = webviewPresentationFor(extensionDisplayLanguage());
   const script = panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "dist", "webview.js"));
   const style = panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "dist", "webview.css"));
   const contentNonce = nonce();
+  const displayBootstrap = surfaceKind === "canvas" && initialCanvasDisplay
+    ? ` ${canvasDisplayDefaultsDataAttribute}="${encodeCanvasDisplayDefaults(initialCanvasDisplay)}"`
+    : "";
   return `<!doctype html>
 <html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="${surfaceKind}">
   <head>
@@ -519,7 +527,7 @@ const webviewHtml = (
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; ${surfaceKind === "canvas" ? `img-src ${panel.webview.cspSource} blob: data:; ` : ""}script-src 'nonce-${contentNonce}';" />
   </head>
   <body class="vscode-canvas-webview">
-    <div id="root"></div>
+    <div id="root"${displayBootstrap}></div>
     <script nonce="${contentNonce}" src="${script}"></script>
   </body>
 </html>`;
@@ -3973,7 +3981,9 @@ export const activate = (
         localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, "dist")]
       }
     );
-    panel.webview.html = webviewHtml(panel, context, "canvas");
+    const configuration = canvasConfiguration();
+    const initialDisplay = resolveCanvasDisplayDefaults(setting => configuration?.get<unknown>(setting));
+    panel.webview.html = webviewHtml(panel, context, "canvas", initialDisplay);
     const session: DocumentSession = {
       documentUri,
       hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),

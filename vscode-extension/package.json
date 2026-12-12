@@ -1063,6 +1063,30 @@
           "default": false,
           "description": "%configuration.inlineModule.includeDisabledInstances.description%"
         },
+        "nuinuiCAD.canvas.display.showPoints": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showPoints.description%"
+        },
+        "nuinuiCAD.canvas.display.showPointNames": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showPointNames.description%"
+        },
+        "nuinuiCAD.canvas.display.showGeometryNames": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showGeometryNames.description%"
+        },
+        "nuinuiCAD.canvas.display.showDirectionArrows": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showDirectionArrows.description%"
+        },
         "nuinuiCAD.canvas.grid.enabled": {
           "type": "boolean",
           "default": true,
