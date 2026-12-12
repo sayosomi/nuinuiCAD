@@ -857,7 +857,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       'text T = label(text: "n=${' + hole + '}", anchor: none, size: 3)'
     ].join("\n");
     for (const [hole, suffix] of [
-      ["Base.x(step: 1)", "(step: 1)"],
+      ["Base#x(step: 1)", "(step: 1)"],
       ["(3)(step: 1)", "(step: 1)"],
       ["pi(step: 1)", "(step: 1)"],
       ["3(step: 1)(max: 8)", "(max: 8)"],
@@ -866,26 +866,26 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       ["3(step: 1)(step:)", "(step:)"],
       ["3(step: 1) 4", "(step: 1)"],
       ["3(step: 1)[0]", "(step: 1)"],
-      ["Base.x(typo: 1)", "typo"],
+      ["Base#x(typo: 1)", "typo"],
       ["N(step: 1)", "(step: 1)"],
-      ["Base.x + $ + 3(step: 1)()", "(step: 1)"],
-      ["Base.x + $ + 3()", "()"],
-      ["Base.x + $ + 3(step)", "step"],
-      ["Base.x + | + .3()", "()"],
-      ["Base.x + | + 3(1 + 2)", "1 + 2"],
-      ["Base.x + | + 3 (max)", "max"]
+      ["Base#x + $ + 3(step: 1)()", "(step: 1)"],
+      ["Base#x + $ + 3()", "()"],
+      ["Base#x + $ + 3(step)", "step"],
+      ["Base#x + | + .3()", "()"],
+      ["Base#x + | + 3(1 + 2)", "1 + 2"],
+      ["Base#x + | + 3 (max)", "max"]
     ]) {
       const authored = source(hole);
-      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), authored);
+      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), authored);
       const offset = authored.indexOf(suffix);
       expect(compiled.status, hole).toBe("fatal");
       expect(compiled.diagnostics.find(d => d.code === "invalid-number-literal-options")?.physicalSpan?.segments, hole)
         .toEqual([{ from: offset, to: offset + suffix.length }]);
       const opening = authored.indexOf('"');
       const end = authored.indexOf('"', opening + 1) + 1;
-      expect(analyzeTextTemplate(authored, { start: opening, end }, undefined, undefined, 3, undefined).template, hole).toBeNull();
+      expect(analyzeTextTemplate(authored, { start: opening, end }, undefined, undefined, 3, undefined, [], new Map(), undefined, { resolveReceiver: undefined }).template, hole).toBeNull();
     }
-    const control = fixtureFromSource(source("Base.x"));
+    const control = fixtureFromSource(source("Base#x"), true);
     const options = optionsFor(control);
     const label = control.elements.find(element => element.name === "T")!;
     expect(buildRustEvaluationInput(control.elements, options).textTemplates?.find(entry => entry.elementId === label.id)?.segments)
@@ -910,7 +910,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const edge = fixtureFromSource(edgeSource);
     expect(buildRustEvaluationInput(edge.elements, optionsFor(edge)).textTemplates?.flatMap(entry => entry.segments))
       .toEqual(expect.arrayContaining([expect.objectContaining({ kind: "hole", holeKind: "numeric" })]));
-    const named = fixtureFromSource(source("spreadAngle(length: 20, spread: 10(step: 1))"));
+    const named = fixtureFromSource(source("spreadAngle(length: 20, spread: 10(step: 1))"), true);
     const namedOptions = optionsFor(named);
     const namedLabel = named.elements.find(element => element.name === "T")!;
     const namedWire = buildRustEvaluationInput(named.elements, namedOptions).textTemplates?.find(entry => entry.elementId === namedLabel.id);

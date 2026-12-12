@@ -9,6 +9,14 @@ const tokenizeOk = (source: string): readonly ScalarExpressionToken[] => {
   return result.tokens;
 };
 
+it("distinguishes an annotated index operand from indexing an annotated number", () => {
+  const bad = "3(step: 1)[0]";
+  expect(tokenizeScalarExpression(bad, fullSpan(bad), { rolePostfix: true }).error)
+    .toMatchObject({ code: "invalid-number-literal-options", span: { start: 1, end: 10 } });
+  const indexed = "values[2(step: 1)]";
+  expect(tokenizeScalarExpression(indexed, fullSpan(indexed), { rolePostfix: true }).error).toBeNull();
+});
+
 describe("tokenizeScalarExpression / parens and operators", () => {
   it("tokenizes parentheses with exact spans", () => {
     expect(tokenizeOk("(")).toEqual([{ kind: "leftParen", span: { start: 0, end: 1 } }]);

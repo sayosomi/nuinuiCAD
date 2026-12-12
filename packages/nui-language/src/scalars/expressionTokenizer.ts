@@ -180,6 +180,20 @@ export const tokenizeScalarExpression = (
       continue;
     }
 
+    if (options.rolePostfix && char === "[") {
+      const previous = tokens.at(-1);
+      if (previous?.kind === "literal" && previous.numericMetadata) {
+        return {
+          tokens,
+          error: {
+            code: "invalid-number-literal-options",
+            span: previous.numericMetadata.span,
+            message: "数値リテラルの設定を含む値に index は指定できません。"
+          }
+        };
+      }
+    }
+
     if (char === "(") {
       // Bare names can still open ordinary named calls. A completed, non-callable
       // value cannot take an options list (including a second numeric suffix).
