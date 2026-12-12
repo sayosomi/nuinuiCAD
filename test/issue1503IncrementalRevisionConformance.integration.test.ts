@@ -12,7 +12,7 @@ import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import manifest from "./fixtures/issue-1503/manifest.json";
 import authoredSources from "./fixtures/issue-1503/authored-separator-sources.json";
-import { canonicalRegressionRanges, canonicalRegressionSource } from "./canonicalRegressionSource";
+import { canonicalRegressionRanges } from "./canonicalRegressionSource";
 
 type Expected = Record<string, unknown>;
 type Checkpoint = { file: string; sha256: string; edit: string; expected: Expected; invalid: string | null; sourceRevision: number; docIndex: number; compiledRevision: number; scalars?: Record<string, number>;
@@ -79,13 +79,13 @@ function sourceFor(file: string): string {
   return file.endsWith(".source.json") ? JSON.parse(stored) as string : stored;
 }
 const authoredByArchivedHash: Readonly<Record<string, { source: string; sha256: string } | undefined>> = authoredSources;
-const effectiveSourceFor = (file: string, archivedHash: string): { source: string; authored?: true } => {
+const effectiveSourceFor = (file: string, archivedHash: string): string => {
   const archived = sourceFor(file);
   expect(createHash("sha256").update(archived).digest("hex")).toBe(archivedHash);
   const authored = authoredByArchivedHash[archivedHash];
-  if (!authored) return { source: canonicalRegressionSource(archived) };
+  if (!authored) throw new Error(`missing sealed authored source for ${file}`);
   expect(createHash("sha256").update(authored.source).digest("hex")).toBe(authored.sha256);
-  return { source: authored.source, authored: true };
+  return authored.source;
 };
 function compare(actual: unknown, expected: unknown, path: string, lengthTolerance = manifest.lengthTolerance): void {
   if (typeof expected === "number") {
@@ -155,6 +155,28 @@ describe("#1503 sealed incremental single-document revision matrix", () => {
     }
   });
 
+  it("refuses an invalid authored generated-part endpoint without retaining a provisional drawable", () => {
+    const unit = units.find(unit => unit.id === "G3")!;
+    const checkpoint = unit.checkpoints[0]!;
+    const source = effectiveSourceFor(checkpoint.file, checkpoint.sha256);
+    const good = compileFreshCanonicalText(source, true);
+    expect(good.status).not.toBe("fatal");
+    expect(good.diagnostics).toEqual([]);
+    for (const wrong of ["Copies_Copy.Missing#start", "Copies_Copy.Copy.start", "Copies_Copy::Copy#start", "Copies_Copy.Copy#center"]) {
+      const next = source.replace("Copies_Copy.Copy#start", wrong);
+      expect(next).not.toBe(source);
+      const broken = compileCanonicalText(good, next, { stagedRootScalarReferenceRoles: true });
+      expect(broken.status, wrong).toBe("fatal");
+      expect(broken.doc).toBe(good.doc);
+      expect(broken.diagnostics.some(d => d.severity === "error")).toBe(true);
+      if (wrong.includes("::")) {
+        const from = next.indexOf(wrong) + "Copies_Copy".length;
+        expect(broken.diagnostics.find(d => d.code === "geometry-member-requires-dot")?.physicalSpan)
+          .toEqual({ segments: [{ from, to: from + 2 }], sourceRevision: 2 });
+      }
+    }
+  });
+
   it.each(units)("$id incremental/fresh × reference/persistent Rust", async unit => {
     let current: TextCompileResult | undefined;
     let automation: AutomationDocument | undefined;
@@ -165,8 +187,7 @@ describe("#1503 sealed incremental single-document revision matrix", () => {
     const initialRuntimeIds = new Map<string, string>();
     for (const [index, cp] of unit.checkpoints.entries()) {
       const archivedSource = sourceFor(cp.file);
-      const { source, authored } = effectiveSourceFor(cp.file, cp.sha256);
-      const compileOptions = authored ? { stagedRootScalarReferenceRoles: authored } : {};
+      const source = effectiveSourceFor(cp.file, cp.sha256);
       const previous = current;
       const input = previous && unit.projection ? {
         sourceText: previous.sourceText, doc: previous.doc, docText: previous.docText,
@@ -174,9 +195,9 @@ describe("#1503 sealed incremental single-document revision matrix", () => {
         typedDependencyGraph: previous.typedDependencyGraph,
         currentSourceRevision: previous.currentCompiled.spans.sourceMap.sourceRevision
       } : previous;
-      current = input ? compileCanonicalText(input, source, compileOptions) : compileFreshCanonicalText(source, authored);
-      const fresh = compileFreshCanonicalText(source, authored);
-      if (!automation) automation = AutomationDocument.fromSource(source, authored);
+      current = input ? compileCanonicalText(input, source, { stagedRootScalarReferenceRoles: true }) : compileFreshCanonicalText(source, true);
+      const fresh = compileFreshCanonicalText(source, true);
+      if (!automation) automation = AutomationDocument.fromSource(source, true);
       else automation.replaceSource(source);
       if (!previous || previous.sourceText !== source) expectedRevision++;
       if (previous && previous.sourceText !== source && current.doc !== previous.doc) expectedCompiledRevision++;
@@ -202,7 +223,7 @@ describe("#1503 sealed incremental single-document revision matrix", () => {
         expect(expectedCompiledRevision).toBe(cp.compiledRevision);
         expect(current!.sourceText).toBe(source);
         const represented = unit.checkpoints[cp.docIndex];
-        expect(current!.docText).toBe(effectiveSourceFor(represented.file, represented.sha256).source);
+        expect(current!.docText).toBe(effectiveSourceFor(represented.file, represented.sha256));
         expect(current!.doc.statementMap.sourceRevision).toBe(represented.sourceRevision);
         expect(current!.currentCompiled.spans.sourceMap.source).toBe(source.replace(/\r\n/g, "\n"));
         expect(current!.currentCompiled.spans.sourceMap.sourceRevision).toBe(expectedRevision);

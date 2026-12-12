@@ -3276,8 +3276,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       : ownerIndex === null
         ? qualifiedSourceDeclarationResolution(sourceNamespace, lookupIndex, path) ?? sourceDeclarationResolution(sourceNamespace, lookupIndex, base)
         : overlayLookup);
-    if (legacyBareMember && lexicalLookup.kind === "resolved" && lexicalLookup.declaration.statement.kind === "element" &&
-        lexicalLookup.declaration.statement.extractPart) return rejectLexicalMember();
+    if (lexicalLookup.kind === "resolved" && lexicalLookup.declaration.statement.kind === "element" &&
+        lexicalLookup.declaration.statement.extractPart) {
+      const legacyPartHead = input.stagedRootScalarReferenceRoles && authoredMember?.kind !== "member" && path.segments.length > 1
+        ? resolveAuthoredSourceGeometryDeclaration(sourceNamespace, lookupIndex,
+            { ...path, segments: path.segments.slice(0, -1) }, path.segments.at(-1)!)
+        : null;
+      if (legacyBareMember || legacyPartHead?.statementId === lexicalLookup.declaration.statementId) return rejectLexicalMember();
+    }
     const occurrenceCandidates = reference.occurrenceIndex !== null && inputMembers[0] !== "input" &&
       !path.absolute && path.segments.length === 1 && lexicalLookup.kind === "undefined"
       ? indexedForGroupCandidates(statementIndex, lookupIndex, ownerIndex, base, baseSpan)

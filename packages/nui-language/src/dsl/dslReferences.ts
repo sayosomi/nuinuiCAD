@@ -489,7 +489,12 @@ export const resolveEndpoint = (
   sourceSpan?: DslSpan,
   stagedAuthoredEndpoint?: true
 ): LineEndpointReference => {
-  const authoredEndpoint = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(value) : null;
+  const authoredEndpoint = stagedAuthoredEndpoint ? parseDslAuthoredEndpointReference(value, true) : null;
+  if (authoredEndpoint?.postfix?.[0]?.kind === "member") {
+    // The first pass cannot treat the head as a drawable. Carry the exact
+    // operand until the semantic owner proves the Module export or part.
+    return { lineId: value.trim(), endpointKey: authoredEndpoint.property === "end" ? "end" : "start" };
+  }
   const existing = authoredEndpoint ? null : operatorIdAnchor(value);
   if (existing && (existing.key === null || existing.key === "start" || existing.key === "end")) {
     return { lineId: exactGeometryId(value, existing.id, index, line, diagnostics, sourceSpan), endpointKey: existing.key ?? "start" };

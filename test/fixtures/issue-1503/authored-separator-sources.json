@@ -102,5 +102,157 @@
   "ad4a3130135756c8ddf598f06163c38e266915da6c344cf40445bfb1e3d81dbc": {
     "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(x: width + 2, y: rise - 3)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge#length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Added = coordinate(x: -29, y: 17)\n",
     "sha256": "a2c4c2d1cf2b9fa314c46bce7df0d031e540269887a03cda826cd5b924ff2625"
+  },
+  "089d345787219587d777f044560453501e315fd761bb154dc23204326c9beea0": {
+    "source": "nui 1\nmodule Panel(dx: number, width: number) {\n  const bonus: number = 3\n  export const span: number = width + bonus\n  export point Start = coordinate(x: dx, y: 2)\n  export point End = coordinate(x: dx + span, y: 2)\n  export line Edge = segment(start: Start, end: End)\n}\ninstance First = Panel(dx: 7, width: 17)\ninstance Second = Panel(dx: -19, width: 43)\npoint Read = coordinate(x: First.span, y: Second.span)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "f67421063523b03b40a443baf67ce9ddafc77c893a7c06a5daa70463628bd134"
+  },
+  "1592b0172541678ac5e7eecaa6e9de63c758f672ada7d9607d48bfc8ddd1ae7d": {
+    "source": "nui 1\nmodule Panel(dx: number, width: number) {\n  const bonus: number = 3\n  export const span: number = width + bonus\n  export point Start = coordinate(x: dx, y: 2)\n  export point End = coordinate(x: dx + span, y: 2)\n  export line Edge = segment(start: Start, end: End)\n}\ninstance First = Panel(dx: 7, width: 29)\ninstance Second = Panel(dx: -19, width: 43)\npoint Read = coordinate(x: First.span, y: Second.span)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "9cb0cd19d66e8c7a1842eda63120de05609d8ccff3fea1b7ca31b92b96b5c29c"
+  },
+  "9e25426630b9e5132a131e18aca181a6d9ff058915abb894e93b17ec03283bdc": {
+    "source": "nui 1\nmodule Panel(dx: number, width: number) {\n  const bonus: number = 3\n  export const span: number = width + bonus\n  export point Start = coordinate(x: dx, y: 2)\n  export point End = coordinate(x: dx + span, y: 2)\n  export line Edge = segment(start: Start, end: End)\n}\ninstance First = Panel(dx: 7, width: 29)\ninstance Second = Panel(dx: -19, width: 61)\npoint Read = coordinate(x: First.span, y: Second.span)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "0f3a457f3c24bacc4480b0d866faae6d97c20779897d982c25bd89d7d38ca548"
+  },
+  "70ef98b5a9d988eb316eab23e7bc8c1a62c7ed0cb4b15bbd519fa64ee2e77d44": {
+    "source": "nui 1\nmodule Panel(dx: number, width: number) {\n  const bonus: number = 11\n  export const span: number = width + bonus\n  export point Start = coordinate(x: dx, y: 2)\n  export point End = coordinate(x: dx + span, y: 2)\n  export line Edge = segment(start: Start, end: End)\n}\ninstance First = Panel(dx: 7, width: 17)\ninstance Second = Panel(dx: -19, width: 43)\npoint Read = coordinate(x: First.span, y: Second.span)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "961251448b3f998f6e6cfc036e07e9f02d59684695afe279a567ad1dd1be0826"
+  },
+  "f093091f2d409ee470e386cd956b96795ce266db8540bc777df93e13b7520c82": {
+    "source": "nui 1\nmodule Panel(dx: number, width: number) {\n  const bonus: number = -2\n  export const span: number = width + bonus\n  export point Start = coordinate(x: dx, y: 2)\n  export point End = coordinate(x: dx + span, y: 2)\n  export line Edge = segment(start: Start, end: End)\n}\ninstance First = Panel(dx: 7, width: 17)\ninstance Second = Panel(dx: -19, width: 43)\npoint Read = coordinate(x: First.span, y: Second.span)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "7904e0d6e5df3af5a3013b5508ab53f0d5a04c943da9eae3f57bdf3a46d46643"
+  },
+  "c14b200d81ff90b66baec04b2c44f24a2014c3aaec17462074cc69959fac1074": {
+    "source": "nui 1\nmodule Outer(x: number) {\n  module Inner(w: number) {\n    const delta: number = 4\n    export const size: number = w + delta\n    export point P = coordinate(x: size, y: -5)\n    export line L = segment(start: (0, -5), end: P)\n  }\n  instance Part = Inner(w: x)\n  export const size: number = Part.size\n  export const tip: point = Part.P\n  export const edge: line = Part.L\n}\ninstance Left = Outer(x: 23)\ninstance Right = Outer(x: 57)\npoint Read = coordinate(x: Left.size, y: Right.tip#x)\nline Use = segment(start: Left.tip, end: Right.tip)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "e6599fe32eaf1bbe46477253c0ff43669673dca436baf338f79e06d04902e415"
+  },
+  "93ae3272a0076bc14b0f18e5722922b6ed3e8df3bf3d1280c90c0341d617c4bd": {
+    "source": "nui 1\nmodule Outer(x: number) {\n  module Inner(w: number) {\n    const delta: number = 9\n    export const size: number = w + delta\n    export point P = coordinate(x: size, y: -5)\n    export line L = segment(start: (0, -5), end: P)\n  }\n  instance Part = Inner(w: x)\n  export const size: number = Part.size\n  export const tip: point = Part.P\n  export const edge: line = Part.L\n}\ninstance Left = Outer(x: 23)\ninstance Right = Outer(x: 57)\npoint Read = coordinate(x: Left.size, y: Right.tip#x)\nline Use = segment(start: Left.tip, end: Right.tip)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "fb9ceaa344f3f754148af705a430b1e0864fa3e9e988530b077bf0c55f109c54"
+  },
+  "361125111c7d4a95a7ce5bc524464313cf48cbf81b111162d3b9fc0d31f06aa8": {
+    "source": "nui 1\nmodule Outer(x: number) {\n  module Inner(w: number) {\n    const delta: number = 9\n    export const size: number = w + delta\n    export point P = coordinate(x: size, y: -5)\n    export line L = segment(start: (0, -5), end: P)\n  }\n  instance Part = Inner(w: x)\n  export const size: number = Part.size\n  export const tip: point = Part.P\n  export const edge: line = Part.L\n}\ninstance Left = Outer(x: 23)\ninstance Right = Outer(x: 57)\npoint Read = coordinate(x: Left.size, y: Right.tip#x)\nline Use = segment(start: Left.tip, end: Right.tip)\nline Control = segment(start: (201, -103), end: (238, -103))\n// caller sibling\n",
+    "sha256": "d64dc4025c8649f7af4f5837aaf6c46cf21548d1f1b1a17f2653d4b40529b080"
+  },
+  "79580f9df9645ce12a677498e2172143ca3329af13ef00d0a21e525f1718a5ed": {
+    "source": "nui 1\nconst width: number = 101\nmodule Box(width: number) {\n  export const alias: number = width\n  group Local {\n    point Tip = coordinate(x: width, y: width)\n    const width: number = 13\n    \n  }\n  export point P = coordinate(x: alias, y: 0)\n}\ninstance First = Box(width: 19)\ninstance Second = Box(width: 47)\npoint Read = coordinate(x: First.alias, y: Second.alias)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "e367b6d197b02313ba185599a0212846bb1c95fa7828fe027b55f47d5b697c22"
+  },
+  "b7d25b9c4e397b5c67dd7b9771cf10b7fe3ccd25554951e3ecc6854fec7ad537": {
+    "source": "nui 1\nconst width: number = 101\nmodule Box(width: number) {\n  export const alias: number = width\n  group Local {\n    point Tip = coordinate(x: width, y: width)\n    const width: number = 13\n    point Sibling = coordinate(x: -7, y: 3)\n  }\n  export point P = coordinate(x: alias, y: 0)\n}\ninstance First = Box(width: 19)\ninstance Second = Box(width: 47)\npoint Read = coordinate(x: First.alias, y: Second.alias)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "646cff1aa883410eb5a6d20a5700a64ab901c9928b946265e6df1d7c492ff1e9"
+  },
+  "9887f0589e44e131baa6c84e59defc77191cebdaf0c80f8e5a0098f8544b46c2": {
+    "source": "nui 1\nconst width: number = 101\nmodule Box(width: number) {\n  export const alias: number = width\n  group Local {\n    point Tip = coordinate(x: width, y: width)\n    const width: number = 31\n    \n  }\n  export point P = coordinate(x: alias, y: 0)\n}\ninstance First = Box(width: 19)\ninstance Second = Box(width: 47)\npoint Read = coordinate(x: First.alias, y: Second.alias)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "d033206b8bdfc12828141c5e40f8e019e66efadae63f167b345efd972cda3ab7"
+  },
+  "f2544f9a51dd6331025dfa87a68ec03619ac6cee0825e676b6cdf9591351d2b9": {
+    "source": "nui 1\nconst radius: number = 20\nline Lead = segment(start: (-10, 0), end: (0, 0))\narc Bend = arc(center: (0, radius), radius: radius, start: 270, end: 360, direction: @counterclockwise)\nline Joined = join(paths: [Lead, Bend])\npoint Station = onLine(from: Joined#start, distance: 10 + radius * pi / 4)\nconst total: number = Joined#length\npoint Read = coordinate(x: total, y: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "5ae05d4b1a3e7ff5afc157e6b6724ff6fc92bd8617b84e17a4b99891e06cc873"
+  },
+  "272f68f7c98da358e831401c6d6bf8beb94b7f0c7b34aaa9d8bebb36d226fbcf": {
+    "source": "nui 1\nconst radius: number = 36\nline Lead = segment(start: (-10, 0), end: (0, 0))\narc Bend = arc(center: (0, radius), radius: radius, start: 270, end: 360, direction: @counterclockwise)\nline Joined = join(paths: [Lead, Bend])\npoint Station = onLine(from: Joined#start, distance: 10 + radius * pi / 4)\nconst total: number = Joined#length\npoint Read = coordinate(x: total, y: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "ed70ebe1a5897d35e616d63f3fc0be0b885da0dbfe055420d6a1c1b09254645f"
+  },
+  "d6235c61271f54e14f18a8ed2f02d4c0c6d7ffc5460e521adda7b96f4d65a547": {
+    "source": "nui 1\nconst radius: number = 14\nline Lead = segment(start: (-10, 0), end: (0, 0))\narc Bend = arc(center: (0, radius), radius: radius, start: 270, end: 360, direction: @counterclockwise)\nline Joined = join(paths: [Lead, Bend])\npoint Station = onLine(from: Joined#start, distance: 10 + radius * pi / 4)\nconst total: number = Joined#length\npoint Read = coordinate(x: total, y: 0)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "6afc916b8e76c99b9d36ac9e4147739995c5361b4f548ff741298e411c512189"
+  },
+  "3d9436c4bc2fe41a28d5d68ce4783210c263d654a2c5ae9c74eae59f6009eb82": {
+    "source": "nui 1\nconst width: number = 30\nconst factor: number = 2\nline Source = segment(start: (2, 3), end: (2 + width, 3))\ntransformCopy Copies_Copy(startPoint: (2, 3), endPoint: (10, -5), scale: factor, angleDeg: 90, mirrorX: false, parts: [Copy: Source])\npoint Tip = onLine(from: Copies_Copy.Copy#start, ratio: 0.75)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "34afff2cceb2329dc96bd65775b50910a413f13e4c12ecb811de72c9bbe868de"
+  },
+  "d9a54d2ecdab61ac94106214c74b0102e6ef536e7a25c682312b9f631c181cb3": {
+    "source": "nui 1\nconst width: number = 45\nconst factor: number = 2\nline Source = segment(start: (2, 3), end: (2 + width, 3))\ntransformCopy Copies_Copy(startPoint: (2, 3), endPoint: (10, -5), scale: factor, angleDeg: 90, mirrorX: false, parts: [Copy: Source])\npoint Tip = onLine(from: Copies_Copy.Copy#start, ratio: 0.75)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "1038744b1a386a102b147815a222298d9496cefd7d29366466d803880cb66571"
+  },
+  "de9a93090491b7221603a525936695c5527507a57d4f844e5682407b64c7d210": {
+    "source": "nui 1\nconst width: number = 45\nconst factor: number = 3\nline Source = segment(start: (2, 3), end: (2 + width, 3))\ntransformCopy Copies_Copy(startPoint: (2, 3), endPoint: (10, -5), scale: factor, angleDeg: 90, mirrorX: false, parts: [Copy: Source])\npoint Tip = onLine(from: Copies_Copy.Copy#start, ratio: 0.75)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "00856da6b315a92d160b9f0610aac97ff39a8dd906e757ed3f3274fd520bc435"
+  },
+  "5f8ff819201c4505ad0f5ff8056ba351ad3882f8546f24b9b59c175608286b5b": {
+    "source": "nui 1\nconst width: number = 30\nline Source = segment(start: (0, 0), end: (width, 0))\nmove Source(from: (0, 0), to: (10, 5), scale: 2, angleDeg: 90, mirrorX: false)\nconst Source_shifted: line = Source\npath Selected = from(source: Source_shifted)\nconst measured: number = Source_shifted#length\nconst endpoint: number = Selected#end#y\npoint Read = coordinate(x: measured, y: endpoint)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "83b55724f02409f57500217ca9a5fcd6930a358f5d921b73644db2671e9074ef"
+  },
+  "ac2bf182985d87f1594df4df43282f0e05fc92e9b91fe2cbd1cda401dc2d5db0": {
+    "source": "nui 1\nconst width: number = 55\nline Source = segment(start: (0, 0), end: (width, 0))\nmove Source(from: (0, 0), to: (10, 5), scale: 2, angleDeg: 90, mirrorX: false)\nconst Source_shifted: line = Source\npath Selected = from(source: Source_shifted)\nconst measured: number = Source_shifted#length\nconst endpoint: number = Selected#end#y\npoint Read = coordinate(x: measured, y: endpoint)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "a70a55c60d5b8b6b98d6e3f322b2e11ed2e129bc094a7b55e6e1ee98f7ef3471"
+  },
+  "b90516331556a6c1dbc94bd7b1b7a1a30b0d3880f199b01703e8741ffceefba2": {
+    "source": "nui 1\nconst width: number = 12\nline Source = segment(start: (0, 0), end: (width, 0))\nmove Source(from: (0, 0), to: (10, 5), scale: 2, angleDeg: 90, mirrorX: false)\nconst Source_shifted: line = Source\npath Selected = from(source: Source_shifted)\nconst measured: number = Source_shifted#length\nconst endpoint: number = Selected#end#y\npoint Read = coordinate(x: measured, y: endpoint)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "e021353decd1540fc28bf5bfe378e229116256310402b67aac91eab5f4d5b1be"
+  },
+  "00c913e74b57ec3838c1f15f43175580e284544b71d3fe4ccdd1338e5f6a9a09": {
+    "source": "nui 1\nconst width: number = 30\nline Source = segment(start: (0, 0), end: (width, 0))\nmove Source(from: (0, 0), to: (10, 5), scale: 2, angleDeg: 90, mirrorX: false)\nconst Source_shifted: line = Source\nmove Source(from: (0, 0), to: (3, 4), scale: 1, angleDeg: 0, mirrorX: false)\npath Selected = from(source: Source_shifted)\nconst measured: number = Source_shifted#length\nconst endpoint: number = Selected#end#y\npoint Read = coordinate(x: measured, y: endpoint)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "644e0a9430341d0b6b122303e154465b78e4a08d2cca6152324910abeeb9e4c7"
+  },
+  "92144733931062128864fd962e1aef97ab933cf2e51da0259e8d8893389ee4c0": {
+    "source": "nui 1\nconst width: number = 55\nline Source = segment(start: (0, 0), end: (width, 0))\nmove Source(from: (0, 0), to: (10, 5), scale: 2, angleDeg: 90, mirrorX: false)\nconst Source_shifted: line = Source\nmove Source(from: (0, 0), to: (3, 4), scale: 1, angleDeg: 0, mirrorX: false)\npath Selected = from(source: Source_shifted)\nconst measured: number = Source_shifted#length\nconst endpoint: number = Selected#end#y\npoint Read = coordinate(x: measured, y: endpoint)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "31d5b370d6d2825dd40f48ab8e8cc165e050bd5a60becb41a6cf94d21365bf33"
+  },
+  "6e28524d0ab9cc18e95054d34c65b987159ebad23ef0f2b05829c0e7c5faffd3": {
+    "source": "nui 1\nconst width: number = 12\nline Source = segment(start: (0, 0), end: (width, 0))\nmove Source(from: (0, 0), to: (10, 5), scale: 2, angleDeg: 90, mirrorX: false)\nconst Source_shifted: line = Source\nmove Source(from: (0, 0), to: (3, 4), scale: 1, angleDeg: 0, mirrorX: false)\npath Selected = from(source: Source_shifted)\nconst measured: number = Source_shifted#length\nconst endpoint: number = Selected#end#y\npoint Read = coordinate(x: measured, y: endpoint)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "163b69708a39e63f1ec7539cb1a55a6f5e676b4f63e2d0f2e10958de778df5bb"
+  },
+  "37c368dbfb7df909c446ff866c1c867b2d55722aae9cc24605821b52debc81b0": {
+    "source": "nui 1\nconst handle: number = 40\ncurve Source = bezier(start: (0, 0), end: (100, 0), startAngle: 90, startLength: handle, endAngle: 270, endLength: handle)\npoint Cut = coordinate(x: 50, y: handle * 0.75)\nline Far = split(source: Source, at: Cut)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "36d4ce5b8400e732556532411c1a0abac0ab7b73595fe999e9b1a3f8d2e7c260"
+  },
+  "1ff665da0af485dd2294b785ce0c110c16ffed51b5669996c1b087fef6ab715b": {
+    "source": "nui 1\nconst handle: number = 64\ncurve Source = bezier(start: (0, 0), end: (100, 0), startAngle: 90, startLength: handle, endAngle: 270, endLength: handle)\npoint Cut = coordinate(x: 50, y: handle * 0.75)\nline Far = split(source: Source, at: Cut)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "606cc2503cb6dd2a9a16d4f45a5a99285886ced51e11205af865b16ef2824de3"
+  },
+  "15b6b9d037f4fd00ff6fe137a5d7f6cfbdb99887ebfa0306528d94d2236d2f32": {
+    "source": "nui 1\nconst handle: number = 24\ncurve Source = bezier(start: (0, 0), end: (100, 0), startAngle: 90, startLength: handle, endAngle: 270, endLength: handle)\npoint Cut = coordinate(x: 50, y: handle * 0.75)\nline Far = split(source: Source, at: Cut)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "9e5e003a40126002e5fc06385bbc80e0374409496cc72ea333b19688c821c4d8"
+  },
+  "56fe503ab4c7ce12b49c7db151afaf5736c12aa72dee01fceb2d08daf6d0a14e": {
+    "source": "nui 1\npoint Keep = coordinate(x: 3, y: 7)\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "56fe503ab4c7ce12b49c7db151afaf5736c12aa72dee01fceb2d08daf6d0a14e"
+  },
+  "1bc7b3bb8744e924327348a84d868aba97d5ad1027797fba2ae70775944c4ac0": {
+    "source": "nui 1\npoint Keep = coordinate(x: 3, y: 7)\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Broken = coordinate(\n",
+    "sha256": "1bc7b3bb8744e924327348a84d868aba97d5ad1027797fba2ae70775944c4ac0"
+  },
+  "3474811310d23f6d2940bbacc7b6f2c3e02c21f964787092e7f99d6527b3befd": {
+    "source": "nui 1\npoint Keep = coordinate(x: 3, y: 7)\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Broken = coordinate(\n// second fatal\n",
+    "sha256": "3474811310d23f6d2940bbacc7b6f2c3e02c21f964787092e7f99d6527b3befd"
+  },
+  "eafd61ad6fb50014396ea85da7becbfde4b2b310a18e5bfbb702e898d66b14a0": {
+    "source": "nui 1\npoint Keep = coordinate(x: 3, y: 7)\nline Control = segment(start: (201, -103), end: (238, -103))\n// repaired\n",
+    "sha256": "eafd61ad6fb50014396ea85da7becbfde4b2b310a18e5bfbb702e898d66b14a0"
+  },
+  "cd3abd441a54102876b20452242049956f90950661310d72ceb145254bec0f47": {
+    "source": "nui 1\nconst n: number = 5\nline Control = segment(start: (201, -103), end: (238, -103))\n",
+    "sha256": "cd3abd441a54102876b20452242049956f90950661310d72ceb145254bec0f47"
+  },
+  "81d917871f41b17429d446891b6240295df80e53331ec1247765c780eb243e06": {
+    "source": "nui 1\nconst n: number = missing\nline Control = segment(start: (201, -103), end: (238, -103))\nmodule Added(width: number) {\n  export const size: number = width * 2\n  export point P = coordinate(x: size, y: -7)\n}\ninstance First = Added(width: 13)\ninstance Second = Added(width: 31)\npoint Read = coordinate(x: First.size, y: Second.size)\n",
+    "sha256": "cf2d9e70672276ec30321e455b0cc0651da2a462a67ca15d9c90f0faa0d5caae"
+  },
+  "606468411f7031d78c3e5ee9b68cae1e338a4fa5b9f1b55731479b8ba0c0de1e": {
+    "source": "// module identities while errorful\nnui 1\nconst n: number = missing\nline Control = segment(start: (201, -103), end: (238, -103))\nmodule Added(width: number) {\n  export const size: number = width * 2\n  export point P = coordinate(x: size, y: -7)\n}\ninstance First = Added(width: 13)\ninstance Second = Added(width: 31)\npoint Read = coordinate(x: First.size, y: Second.size)\n",
+    "sha256": "98285bc4b508bdf0053025fe5c506104e1f43173c5a5760124b7ddf30af3a201"
+  },
+  "382d31ec4efbe6b9680fc14c1ec3d2364ce0c6aa5961f1a61269c6c8bc921538": {
+    "source": "nui 1\nconst n: number = 5\nline Control = segment(start: (201, -103), end: (238, -103))\nmodule Added(width: number) {\n  export const size: number = width * 2\n  export point P = coordinate(x: size, y: -7)\n}\ninstance First = Added(width: 13)\ninstance Second = Added(width: 31)\npoint Read = coordinate(x: First.size, y: Second.size)\n",
+    "sha256": "32e1d3dfdfc8d4c9fc6d1faf05523252b12168f3d42d50ec26f953811d03937e"
+  },
+  "d3ee04cf123f9c3f2561e0263f5280390a9dbef0cdc757935cab357d679e2770": {
+    "source": "nui 1\nconst n: number = 5\nline Control = segment(start: (201, -103), end: (238, -103))\nmodule Added(width: number) {\n  export const size: number = width * 2\n  export point P = coordinate(x: size, y: -7)\n}\ninstance First = Added(width: 17)\ninstance Second = Added(width: 31)\npoint Read = coordinate(x: First.size, y: Second.size)\n",
+    "sha256": "e76e812f9d2fcbda50ef6ace7b6c04ac11163cef9bc7d96fb7d2a03447e396d5"
+  },
+  "9497f0135db106bed626de90287c3d73dfa7cef92b579d4d9caaefc62db61fdb": {
+    "source": "nui 1\nconst n: number = missing\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Added = coordinate(x: -23, y: 17)\n",
+    "sha256": "705119ba18e7e80b78929f5aa47c4015e63b40d905236fa69f23db476119e718"
+  },
+  "92482da4e522466f75475ba672af312f0c6df882f4f9763de8f840a78be29c8f": {
+    "source": "// current added identity\nnui 1\nconst n: number = missing\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Added = coordinate(x: -23, y: 17)\n",
+    "sha256": "04c609741ef80e14776bd33d58678ffe3f4abbb99b214ff154507f0a1904dff5"
+  },
+  "13c3925cb3c8ccfd88e57d5aa1077b6b0f50791e42e09eb60860f10cebf02aa4": {
+    "source": "nui 1\nconst n: number = 5\nline Control = segment(start: (201, -103), end: (238, -103))\npoint Added = coordinate(x: -23, y: 17)\n",
+    "sha256": "13c3925cb3c8ccfd88e57d5aa1077b6b0f50791e42e09eb60860f10cebf02aa4"
   }
 }
