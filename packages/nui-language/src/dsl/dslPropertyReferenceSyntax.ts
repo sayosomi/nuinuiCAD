@@ -51,7 +51,8 @@ export const compilePropertyReferenceSyntax = ({
   elements,
   spans,
   includeStatement,
-  transformationRecipes
+  transformationRecipes,
+  authoredRoles
 }: {
   statements: readonly DslStatement[];
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
@@ -59,6 +60,7 @@ export const compilePropertyReferenceSyntax = ({
   spans: DiagnosticSpanContext;
   includeStatement?: DslStatementInclusion;
   transformationRecipes?: readonly TransformationRecipe[];
+  authoredRoles?: true;
 }): PropertyReferenceSyntaxCompilation => {
   const byId = new Map(elements.map((element) => [element.id, element]));
   const recipeByStatementIndex = new Map(transformationRecipes?.map(recipe => [recipe.sourceStatementIndex, recipe]));
@@ -72,7 +74,7 @@ export const compilePropertyReferenceSyntax = ({
       if (!valueSpan) return;
       const valueSource = logical.logicalText.slice(valueSpan.start, valueSpan.end);
       if (!/[@'"]/.test(valueSource)) return;
-      const { tokens, error } = tokenizeScalarExpression(valueSource, { start: 0, end: valueSource.length });
+      const { tokens, error } = tokenizeScalarExpression(valueSource, { start: 0, end: valueSource.length }, { rolePostfix: authoredRoles });
       const reportQuoted = (span: DslSpan) => diagnostics.push(diagnosticAt(
         spans, statement,
         { start: valueSpan.start + span.start, end: valueSpan.start + span.end },
@@ -81,8 +83,9 @@ export const compilePropertyReferenceSyntax = ({
       ));
       const markedByStart = new Map<number, number>();
       const inspectMarker = (marker: number, malformed: boolean) => {
-        const parsed = parseDslSourceReferenceAt(valueSource, marker + 1, valueSource.length, { allowOptionalProperty: true });
+        const parsed = parseDslSourceReferenceAt(valueSource, marker + 1, valueSource.length, { allowOptionalProperty: true, rolePostfix: authoredRoles });
         if (parsed.kind === "valid" && (parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
+          Boolean(parsed.reference.postfix?.length) ||
           parsed.reference.path.absolute || parsed.reference.path.segments.length > 1)) {
           markedByStart.set(marker, parsed.end);
         } else if (malformed) {
@@ -102,7 +105,7 @@ export const compilePropertyReferenceSyntax = ({
         if (token.literal.kind !== "string") continue;
         const next = tokens[index + 1];
         if (next?.kind !== "postfixProperty" && next?.kind !== "optionalPostfixProperty" &&
-          next?.kind !== "leftBracket" && !valueSource.slice(token.literal.span.end).trimStart().startsWith("::")) continue;
+          next?.kind !== "rolePostfixProperty" && next?.kind !== "leftBracket" && !valueSource.slice(token.literal.span.end).trimStart().startsWith("::")) continue;
         reportQuoted(token.literal.span);
       }
       for (const [start, end] of markedByStart) {
@@ -121,6 +124,10 @@ export const compilePropertyReferenceSyntax = ({
     if (statement.kind === "element" || statement.kind === "group") {
       const element = byId.get(elementIdByStatementIndex.get(statementIndex) ?? "");
       if (!element) return;
+      if (authoredRoles && element.type === "conditionalGroup") {
+        const condition = statement.attrs.find(attr => attr.key === "condition");
+        if (condition) inspect({ start: condition.valueStart, end: condition.valueEnd });
+      }
       for (const definition of getParameterDefinitions(element)) {
         if (definition.kind !== "number") continue;
         const value = getParameterValue(element, definition.key) as NumericValue | undefined;

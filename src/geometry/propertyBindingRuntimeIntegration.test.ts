@@ -16,8 +16,8 @@ import { evaluateElements } from "./evaluate";
 import { buildPropertyBindingRuntimeEntries } from "./propertyBindingRuntime";
 import { resolveDocumentGeometryProperty, type DocumentGeometryRuntime } from "./scalarProgramEvaluation";
 
-const compileCanonical = (source: string): LastGoodDslDocument => {
-  const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+const compileCanonical = (source: string, authoredRoles?: true): LastGoodDslDocument => {
+  const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, authoredRoles);
   const result = compileCanonicalText(baseline, source);
   expect(result.status).not.toBe("fatal");
   return result.doc;
@@ -214,6 +214,32 @@ describe("Task 23 standard property runtime, end-to-end through the real compile
     expect(geometryShape(boundResult.computedGeometry.get(idByName(bound, "Off")))).not.toEqual(
       geometryShape(literalRightResult.computedGeometry.get(idByName(literalRight, "Off")))
     );
+  });
+
+  it("reads the exact authored side of a sibling offset in the production evaluation path", () => {
+    const source = [
+      "nui 1",
+      "const seed: number = 0",
+      "line Base = segment(start: (0, 0), end: (10, 0))",
+      "group G {",
+      "  line Offset = offset(sources: [Base], distance: 3, side: @left, closed: false)",
+      "}",
+      "line Offset = offset(sources: [Base], distance: 3, side: @right, closed: false)",
+      "line Bound = offset(sources: [Base], distance: 5, side: G::Offset#side, closed: false)",
+      "line Left = offset(sources: [Base], distance: 5, side: @left, closed: false)",
+      "line Right = offset(sources: [Base], distance: 5, side: @right, closed: false)"
+    ].join("\n");
+    const compiled = compileCanonical(source, true);
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    const bound = result.computedGeometry.get(idByName(compiled, "Bound"));
+    const left = result.computedGeometry.get(idByName(compiled, "Left"));
+    const right = result.computedGeometry.get(idByName(compiled, "Right"));
+    expect(result.errors).toEqual([]);
+    expect(bound).toBeDefined();
+    expect(geometryShape(bound)).toEqual(geometryShape(left));
+    expect(geometryShape(bound)).not.toEqual(geometryShape(right));
   });
 
   it("fails closed (no computedGeometry, an error) when the bound boolean binding is poisoned", () => {

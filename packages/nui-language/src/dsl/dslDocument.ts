@@ -5335,6 +5335,14 @@ export const compileDslDocument = (
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
         spans,
         includeStatement,
+        authoredGeometryForStatement: options.stagedRootScalarReferenceRoles
+          ? statementIndex => ({
+              resolveAuthoredGeometryReceiver: (receiver, member) => {
+                const declaration = sourceLexicalNamespace && resolveAuthoredSourceGeometryDeclaration(
+                  sourceLexicalNamespace, statementIndex, parseDslReferenceToken(receiver.name), member?.name);
+                return declaration ? propertyBindingElementIds.get(declaration.statementIndex) ?? null : null;
+              }
+            }) : undefined,
         resolveGeometryStageSelection
       })
     : undefined;
@@ -5423,7 +5431,8 @@ export const compileDslDocument = (
         elements: compiled.elements,
         spans,
         includeStatement,
-        transformationRecipes: compiled.transformationRecipes
+        transformationRecipes: compiled.transformationRecipes,
+        authoredRoles: options.stagedRootScalarReferenceRoles
       })
     : undefined;
   const rootRequiresExecutionOrdering = Boolean(
