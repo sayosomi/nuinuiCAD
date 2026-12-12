@@ -97,8 +97,7 @@ export const compileCanonicalText = (
   options: { createdElementIds?: readonly ElementId[]; restoreKnotHistory?: boolean; stagedRootScalarReferenceRoles?: true } = {}
 ): TextCompileResult => {
   const sourceText = normalizedText(nextText);
-  const stagedRootScalarReferenceRoles = options.stagedRootScalarReferenceRoles ?? current.stagedRootScalarReferenceRoles ??
-    (current.doc.moduleSemanticAnalysis ?? current.doc.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const stagedRootScalarReferenceRoles = true as const;
   // A fatal attempt retains the last-good document, whose revision no longer
   // describes current.sourceText. Reuse the existing exact-current compiler
   // product (AutomationDocument) or its host projection (CadDocumentStore).
@@ -308,8 +307,7 @@ export const commitModelBridge = (
     };
   }
 
-  const authoredRoles = current.stagedRootScalarReferenceRoles ??
-    (current.doc.moduleSemanticAnalysis ?? current.doc.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const authoredRoles = true as const;
   let patchedText: string;
   let splices: LineSplice[];
   try {
@@ -420,10 +418,11 @@ export const commitLineSplicePatch = (
 export const regenerateCanonicalFromModel = (
   document: DslDocumentData,
   majorVersion: DslMajorVersion,
-  stagedRootScalarReferenceRoles?: true
+  _stagedRootScalarReferenceRoles?: true
 ): CanonicalDocumentValue => {
-  const sourceText = serializeDocumentToDsl(document, majorVersion, { stagedAuthoredEndpoints: stagedRootScalarReferenceRoles });
-  const compiled = compileZippedModelText(sourceText, document, 0, undefined, stagedRootScalarReferenceRoles);
+  void _stagedRootScalarReferenceRoles;
+  const sourceText = serializeDocumentToDsl(document, majorVersion, { stagedAuthoredEndpoints: true });
+  const compiled = compileZippedModelText(sourceText, document, 0, undefined, true);
   if (!compiled.ok) throw new Error(compiled.reason);
   return {
     sourceText,
@@ -432,7 +431,7 @@ export const regenerateCanonicalFromModel = (
     diagnostics: compiled.doc.diagnostics,
     bindingIssueDiagnostics: compiled.doc.bindingIssueDiagnostics ?? [],
     typedDependencyGraph: compiled.doc.typedDependencyGraph,
-    ...(stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles } : {})
+    stagedRootScalarReferenceRoles: true
   };
 };
 
@@ -446,7 +445,7 @@ const emptyFileSnapshot = (): DslDocumentData => ({
 });
 
 export const compileFreshCanonicalText = (
-  sourceText: string, stagedRootScalarReferenceRoles?: true
+  sourceText: string, stagedRootScalarReferenceRoles: true = true
 ): TextCompileResult => {
   const baseline = regenerateCanonicalFromModel(emptyFileSnapshot(), NEW_DOCUMENT_DSL_MAJOR_VERSION, stagedRootScalarReferenceRoles);
   return compileCanonicalText(baseline, sourceText);

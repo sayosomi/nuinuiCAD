@@ -36,10 +36,10 @@ export const activate = (context: vscode.ExtensionContext): void => {
   const webviewEditableFocusContext = createWebviewEditableFocusContext(
     (key, value) => vscode.commands.executeCommand("setContext", key, value)
   );
-  const openDocumentAnalysis = createOpenDocumentAnalysisRegistry();
+  const openDocumentAnalysis = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
   openDocumentAnalysis.start();
   context.subscriptions.push(openDocumentAnalysis);
-  const multiDocumentHost = createVscodeModuleMultiDocumentHost(openDocumentAnalysis);
+  const multiDocumentHost = createVscodeModuleMultiDocumentHost(openDocumentAnalysis, true);
   multiDocumentHost.start();
   context.subscriptions.push(multiDocumentHost);
 

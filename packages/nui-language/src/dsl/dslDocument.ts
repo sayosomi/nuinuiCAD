@@ -769,6 +769,7 @@ export const serializeDocumentToDsl = (
   majorVersion: DslMajorVersion,
   options: SerializeDslDocumentOptions = {}
 ): string => {
+  options = { ...options, stagedAuthoredEndpoints: true };
   const sourceLayerDeclarations = data.sourceLayerDeclarations ?? [];
   // Flat legacy serialization places children outside their group lexical
   // scope. Preserve layer lookup by serializing grouped documents as nested
@@ -1119,6 +1120,7 @@ export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
 ): CompiledDslDocument => {
+  options = { ...options, stagedRootScalarReferenceRoles: true };
   const normalized = source.replace(/\r\n/g, "\n");
   const sourceLines = normalized.split("\n");
   const authored = options.preparsed ?? parseDslSnapshot(

@@ -234,11 +234,9 @@ export const referencePickSourceForReference = (
 export const referencePickAuthoredText = (
   reference: CanonicalGeometrySourceReference,
   property?: NumericComputedGeometryProperty,
-  stagedAuthoredGeometry?: true
+  _stagedAuthoredGeometry?: true
 ): string => {
-  if (!stagedAuthoredGeometry) {
-    return referencePickSourceForReference(reference) + (property === undefined ? "" : `.${property}`);
-  }
+  void _stagedAuthoredGeometry;
   const base = reference.authoredMember ? `${reference.authoredMember.receiver}.${reference.authoredMember.name}` : reference.base;
   const body = `${base}${reference.occurrenceIndex === undefined ? "" : `[${reference.occurrenceIndex}]`}`;
   if (reference.pointKey !== undefined) {

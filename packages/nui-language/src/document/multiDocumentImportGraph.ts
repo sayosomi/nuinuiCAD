@@ -307,6 +307,7 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
     stagedAuthoredEndpoint?: true;
   } = {}
 ): MultiDocumentSourceArtifact<Metadata> => {
+  options = { ...options, stagedAuthoredEndpoint: true };
   const authored = parseDslSnapshot({
     normalizedSource: source.normalizedSource,
     sourceRevision: source.kind === "root-current" ? source.sourceRevision : 0
@@ -430,6 +431,7 @@ const buildImportGraph = async <Metadata>(
   input: BuildMultiDocumentImportGraphInput<Metadata>,
   assertCurrent: () => void
 ): Promise<MultiDocumentImportGraph<Metadata>> => {
+  input = { ...input, stagedAuthoredEndpoint: true };
   assertCurrent();
   const cache = input.cache ?? new SavedDocumentArtifactCache<Metadata>();
   const nodes = new Map<DocumentId, MutableNode<Metadata>>();

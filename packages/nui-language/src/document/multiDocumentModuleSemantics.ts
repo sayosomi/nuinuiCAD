@@ -244,6 +244,7 @@ export const analyzeMultiDocumentModuleSemantics = (
   graph: MultiDocumentImportGraph,
   options: { stagedRootScalarReferenceRoles?: true } = {}
 ): MultiDocumentModuleSemanticAnalysis => {
+  options = { ...options, stagedRootScalarReferenceRoles: true };
   const analysesByDocument = new Map<DocumentId, ModuleSemanticAnalysis>();
   const recordDefaults = new Map<import("../scalars/bindingCatalog").BindingId, import("../dsl/moduleSemanticTypes").ModuleRecordDefaultSemantic>();
   const diagnostics: MultiDocumentModuleSemanticDiagnostic[] = [];

@@ -285,6 +285,57 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     });
   });
 
+  it("#2320 uses only the authored grammar through the ordinary compiler and actual Rust", async () => {
+    const source = [
+      "nui 1",
+      "group Pattern {",
+      "  line Edge = segment(start: (0, 0), end: (7, 0))",
+      "}",
+      "module Maker(offset: number) {",
+      "  export line Edge = segment(start: (offset, 1), end: (offset + 30, 1))",
+      "}",
+      "instance Right = Maker(offset: 20)",
+      "const localLength: number = Pattern::Edge#length",
+      "const publicLength: number = Right.Edge#length",
+      "point Use = coordinate(x: Right.Edge#end#x, y: localLength)"
+    ].join("\n");
+    const editor = createNuiLanguageSession(source);
+    const importedMember = source.indexOf("Right.Edge#length") + "Right.".length;
+    const declaredEdge = source.indexOf("export line Edge") + "export line ".length;
+    expect(editor.definition(importedMember + 1)).toEqual({
+      referenceRange: { from: importedMember, to: importedMember + 4 },
+      declarationRange: { from: declaredEdge, to: declaredEdge + 4 }
+    });
+    const incomplete = source.replace("Right.Edge#length", "Right.Edge#le");
+    const completionOffset = incomplete.indexOf("Right.Edge#le") + "Right.Edge#le".length;
+    editor.replaceSource(incomplete);
+    expect(editor.completion(completionOffset)?.candidates.map(candidate => candidate.label)).toContain("length");
+    const fixture = fixtureFromSource(source);
+    const use = fixture.elements.find(element => element.name === "Use")!;
+    const options = optionsFor(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    for (const payload of [ts, rust]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expectScalarNumberClose(scalarBindingFor(fixture, payload, "localLength"), 7);
+      expectScalarNumberClose(scalarBindingFor(fixture, payload, "publicLength"), 30);
+      expect(result.computedGeometry.get(use.id)).toMatchObject({ kind: "point", x: 50, y: 7 });
+    }
+    for (const [from, old] of [
+      ["Pattern::Edge#length", "Pattern.Edge#length"],
+      ["Right.Edge#length", "Right::Edge#length"],
+      ["Right.Edge#length", "Right.Edge.length"],
+      ["Right.Edge#end#x", "Right.Edge#endPoint#x"]
+    ]) {
+      const text = source.replace(from, old);
+      const invalid = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), text);
+      expect(invalid.status, old).toBe("fatal");
+      expect(invalid.diagnostics, old).toContainEqual(expect.objectContaining({ severity: "error" }));
+    }
+  }, 30000);
+
   it("#1661 preserves prior numeric Bezier dependencies in actual Rust and TS", async () => {
     const cases = [
       ["zero drawable", "curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: 0, endLength: .startLength)", 0, 100],
