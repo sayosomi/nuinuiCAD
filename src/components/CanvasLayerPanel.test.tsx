@@ -79,17 +79,19 @@ const renderPanel = ({
   measurements,
   ribbonIndices = [...measurements.ribbons.keys()],
   topInset = 0,
-  onToggle = vi.fn()
+  onToggle = vi.fn(),
+  onMouseToggleComplete
 }: {
   measurements: PanelMeasurements;
   ribbonIndices?: number[];
   topInset?: number;
   onToggle?: (layerId: string) => void;
+  onMouseToggleComplete?: (control: HTMLInputElement) => void;
 }) => {
   installMeasurements(measurements);
   const view = render(
     <div className="canvas-viewport">
-      <CanvasLayerPanel layers={layers} hiddenLayerIds={new Set()} onToggle={onToggle} topInset={topInset} />
+      <CanvasLayerPanel layers={layers} hiddenLayerIds={new Set()} onToggle={onToggle} onMouseToggleComplete={onMouseToggleComplete} topInset={topInset} />
       <div className="command-ribbon-layer">
         {ribbonIndices.map((index) => <div key={index} data-ribbon-index={index} className="test-ribbon-container">
           <div className="command-ribbon">
@@ -137,6 +139,59 @@ afterEach(() => {
 });
 
 describe("Canvas layer panel", () => {
+  it("reports completed primary mouse activation only, after exactly one native toggle", () => {
+    const measurements: PanelMeasurements = {
+      viewport: { left: 0, top: 0, width: 400, height: 300 },
+      panel: { width: 160, height: 120 },
+      ribbons: new Map()
+    };
+    const effects: Array<string | HTMLInputElement> = [];
+    const { panel } = renderPanel({ measurements,
+      onToggle: id => effects.push(id),
+      onMouseToggleComplete: control => effects.push(control)
+    });
+    const checkbox = screen.getByRole("checkbox", { name: "Show layer draft" }) as HTMLInputElement;
+    const labelText = checkbox.closest("label")!.querySelector("span")!;
+    const pointer = { pointerType: "mouse", pointerId: 31, isPrimary: true, button: 0, clientX: 12, clientY: 12 };
+    const begin = (target: HTMLElement) => fireEvent.pointerDown(target, { ...pointer, buttons: 1 });
+    const end = (target: HTMLElement) => fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
+    const click = (target: HTMLElement) => fireEvent.click(target, { detail: 1, button: 0 });
+    const draft = layers[1]!.id;
+    for (const target of [checkbox, labelText]) {
+      effects.length = 0;
+      begin(target);
+      end(target);
+      click(target);
+      expect(effects).toEqual([draft, checkbox]);
+    }
+
+    for (const abort of [
+      () => fireEvent.pointerCancel(checkbox, pointer),
+      () => fireEvent.pointerMove(checkbox, { ...pointer, clientX: 42, buttons: 1 }),
+      () => fireEvent.wheel(checkbox, { deltaY: 20 }),
+      () => fireEvent.pointerUp(panel, pointer)
+    ]) {
+      effects.length = 0;
+      begin(checkbox);
+      abort();
+      end(checkbox);
+      click(checkbox);
+      expect(effects).toEqual([]);
+      fireEvent.keyDown(checkbox, { key: " ", code: "Space" });
+      fireEvent.click(checkbox, { detail: 0 });
+      expect(effects).toEqual([draft]);
+    }
+
+    effects.length = 0;
+    fireEvent.pointerDown(checkbox, { ...pointer, button: 2, buttons: 2 });
+    fireEvent.pointerUp(checkbox, { ...pointer, button: 2 });
+    fireEvent.contextMenu(checkbox, { button: 2 });
+    expect(effects).toEqual([]);
+    // An accessibility click is still a native toggle, without focus-transfer intent.
+    fireEvent.click(labelText, { detail: 0 });
+    expect(effects).toEqual([draft]);
+  });
+
   it("places itself at the upper-right clear of the measured default ribbon stack", () => {
     const measurements: PanelMeasurements = {
       viewport: { left: 40, top: 60, width: 400, height: 300 },

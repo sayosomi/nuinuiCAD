@@ -4339,6 +4339,94 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility("source-layer:builtin:default"); });
         empty();
         expect(emptyGate()).toBe(true);
+        // #2138: real layer activation, the shipping editable-focus bridge,
+        // and native when + command enablement precede the registered dispatch.
+        const { bindVscodeWebviewEditableFocus } = await import("../../src/vscode/webviewEditableFocus");
+        const { createWebviewEditableFocusContext } = await import("./webviewEditableFocusContext");
+        const focusContext = createWebviewEditableFocusContext((key, value) => mocks.executeCommand("setContext", key, value));
+        let receiveEditableFocus!: (message: unknown) => unknown;
+        focusContext.attach({ onDidReceiveMessage: listener => {
+          receiveEditableFocus = listener;
+          return disposable();
+        } });
+        const focusApi: VscodeWebviewApi = { postMessage: message => {
+          receiveEditableFocus(message);
+          api.postMessage(message);
+        } };
+        const owner = viewport.ownerDocument;
+        const checkbox = viewport.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        expect(checkbox).toBeInstanceOf(HTMLInputElement);
+        let disposeFocusBridge!: () => void;
+        await act(async () => {
+          viewport.focus();
+          disposeFocusBridge = bindVscodeWebviewEditableFocus(focusApi, owner);
+          await Promise.all([...pending]);
+        });
+        try {
+          for (const [target, platform] of [[checkbox, "mac"], [checkbox.closest("label")!, "key"]] as const) {
+            await select(subjects[0]!.id);
+            expect(checkbox.checked).toBe(true);
+            const notices = mocks.showErrorMessage.mock.calls.length;
+            const focus = vi.spyOn(viewport, "focus");
+            await act(async () => {
+              const pointer = { pointerType: "mouse", pointerId: 2138, isPrimary: true, button: 0 };
+              fireEvent.pointerDown(target, { ...pointer, buttons: 1 });
+              checkbox.focus(); // Emulate the browser's native activation focus in jsdom.
+              expect(owner.activeElement).toBe(checkbox);
+              fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
+              fireEvent.click(target, { ...pointer, detail: 1 });
+              await Promise.all([...pending]);
+            });
+            await vi.waitFor(empty);
+            await settle();
+            expect(checkbox.checked).toBe(false);
+            expect(mocks.showErrorMessage).toHaveBeenCalledTimes(notices);
+            expect.soft(owner.activeElement, "primary mouse must restore Canvas focus").toBe(viewport);
+            expect.soft(focus, "restore without scroll").toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+            focus.mockRestore();
+            const editable = latestContextValueFor("nuinuiCAD.webviewEditableFocus") === true;
+            const keys = context(editable);
+            const effectiveBindings = manifest.keybindings.filter(item =>
+              item[platform] === (platform === "mac" ? "cmd+c" : "ctrl+c") &&
+              runInNewContext(item.when, keys, { timeout: 100 }) === true &&
+              (!manifest.commands.find(entry => entry.command === item.command)?.enablement ||
+                runInNewContext(manifest.commands.find(entry => entry.command === item.command)!.enablement,
+                  keys, { timeout: 100 }) === true)
+            );
+            expect.soft(editable, "Host must not remain in editable focus").toBe(false);
+            expect.soft(effectiveBindings.map(item => item.command), "effective native Copy binding").toEqual([emptyId]);
+            const countBeforeCopy = effects();
+            if (effectiveBindings.length === 1 && effectiveBindings[0]!.command === emptyId) {
+              await invoke(effectiveBindings[0]!.args);
+              await invoke(effectiveBindings[0]!.args);
+            }
+            expect.soft(mocks.showErrorMessage.mock.calls.slice(notices), "two deliberate native-copy actions")
+              .toEqual([[ja], [ja]]);
+            expect(effects()).toEqual(countBeforeCopy);
+
+            // Model separate native Space activations without refocusing between them.
+            await act(async () => { checkbox.focus(); await Promise.all([...pending]); });
+            for (const checked of [true, false, true]) {
+              await act(async () => {
+                fireEvent.keyDown(checkbox, { key: " ", code: "Space" });
+                fireEvent.keyUp(checkbox, { key: " ", code: "Space" });
+                fireEvent.click(checkbox, { detail: 0 });
+                await Promise.all([...pending]);
+              });
+              expect(checkbox.checked).toBe(checked);
+              expect(owner.activeElement).toBe(checkbox);
+              expect(latestContextValueFor("nuinuiCAD.webviewEditableFocus")).toBe(true);
+              empty();
+            }
+            await act(async () => {
+              viewport.focus();
+              await Promise.all([...pending]);
+            });
+          }
+        } finally {
+          disposeFocusBridge();
+          focusContext.dispose();
+        }
         const heldDispose = await holdReply();
         const beforeDispose = mocks.showErrorMessage.mock.calls.length;
         mounted!.unmount();
