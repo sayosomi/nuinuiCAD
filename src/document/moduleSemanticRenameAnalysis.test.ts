@@ -5,9 +5,10 @@ import { createModuleSemanticRangeIndex } from "@nuinuicad/nui-language";
 import { analyzeModuleSemanticRename } from "@nuinuicad/nui-language/document";
 
 const compileWithIds = (source: string) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `statement:test:${index}`]))
   });
 };
@@ -21,7 +22,7 @@ describe("module source-semantic rename analysis", () => {
     "}",
     "instance I = M(width: 1)",
     "instance J = M(width: 2)",
-    "point X = offset(from: I::Public, dx: 1, dy: 0)"
+    "point X = offset(from: I.Public, dx: 1, dy: 0)"
   ].join("\n");
 
   it("renames a definition, all resolved calls, a parameter, body references, and matching labels", () => {
@@ -62,6 +63,7 @@ describe("module source-semantic rename analysis", () => {
         compileCandidate: (editedSource, before) => {
           candidateSource = editedSource;
           return compileDslDocument(editedSource, {
+            stagedRootScalarReferenceRoles: true,
             assignedStatementIds: before.statementMap?.statementIdByStatementIndex
           });
         }
@@ -101,11 +103,11 @@ describe("module source-semantic rename analysis", () => {
       "}",
       "instance a = M()",
       "instance b = M()",
-      "const rootA: number = a::value",
-      "const rootB: number = b::value",
+      "const rootA: number = a.value",
+      "const rootB: number = b.value",
       "module Consumer() {",
       "  instance child = M()",
-      "  const inside: number = child::value",
+      "  const inside: number = child.value",
       "}"
     ].join("\n");
     const compiled = compileWithIds(scalarSource);
@@ -115,7 +117,7 @@ describe("module source-semantic rename analysis", () => {
       expect(declarationRename.entries.map((entry) => entry.oldName)).toEqual(["value", "value", "value", "value"]);
     }
 
-    const referenceOffset = scalarSource.indexOf("value", scalarSource.indexOf("a::"));
+    const referenceOffset = scalarSource.indexOf("value", scalarSource.indexOf("a."));
     const referenceTarget = createModuleSemanticRangeIndex(compiled).tokens.find((token) => token.from === referenceOffset)?.target;
     expect(referenceTarget).toEqual({ kind: "moduleSource", statementId: "statement:test:2" });
     const referenceRename = analyzeModuleSemanticRename(scalarSource, compiled, referenceTarget!, "height");
