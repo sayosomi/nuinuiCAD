@@ -1356,10 +1356,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision !== feedbackGraphSourceRevision)) return null;
       const local = currentReferencePickContext();
       if (!local?.evaluationIsCurrent) return null;
+      const authoredRoles = (local.compiled.moduleSemanticAnalysis ?? local.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
       const localLeaves = canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({
         compiled: local.compiled, evaluation: local.evaluation, selectedElementId,
-        canvasEligibleElementIds: eligibleIds
-      }));
+        canvasEligibleElementIds: eligibleIds, stagedAuthoredMembers: authoredRoles
+      }), authoredRoles);
       const localPrivateModule = localLeaves.length === 0 && isPrivateModuleReferenceOrigin(selectedElementId, {
         moduleMaterialization: local.compiled.moduleMaterialization,
         moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
@@ -1515,10 +1516,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (!local?.evaluationIsCurrent || local.evaluation !== evaluation) return null;
       const eligibleOccurrences = useCadUiStore.getState().generatedCanvasSelectionEligibility;
       if (eligibleOccurrences?.get(id)?.visibilityToken !== occurrence.visibilityToken) return null;
+      const authoredRoles = (local.compiled.moduleSemanticAnalysis ?? local.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
       const candidate = referencePickCandidateForSelectedGeneratedOccurrence({
-        compiled: local.compiled, evaluation, selectedElementId: id, eligibleOccurrences
+        compiled: local.compiled, evaluation, selectedElementId: id, eligibleOccurrences, stagedAuthoredMembers: authoredRoles
       });
-      const localLeaves = canvasReferenceCopyLeavesForCandidate(candidate);
+      const localLeaves = canvasReferenceCopyLeavesForCandidate(candidate, authoredRoles);
       if (!candidate || !localLeaves.length) {
         if (!isPrivateModuleReferenceOrigin(occurrence.templateElementId, {
           moduleMaterialization: local.compiled.moduleMaterialization,

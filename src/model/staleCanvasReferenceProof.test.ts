@@ -24,10 +24,11 @@ const libraryId = documentIdFromHost("file:///workspace/mini_lib.nui");
 const compileStage8 = async (
   normalizedSource: string, sourceRevision: number,
   retained: Pick<BuildMultiDocumentImportGraphInput, "rootStatementIdByStatementIndex" | "savedDependencyStatementIdsForDocument"> = {},
-  librarySource = miniLib
+  librarySource = miniLib, authoredRoles?: true
 ) => {
   const graph = await buildMultiDocumentImportGraph({
     ...retained,
+    stagedAuthoredEndpoint: authoredRoles,
     root: { kind: "root-current", documentId: rootId, normalizedSource, sourceRevision },
     declarationContributors: [moduleDeclarationContributor],
     loader: {
@@ -42,10 +43,10 @@ const compileStage8 = async (
     }
   });
   const artifact = graph.nodes.get(rootId)!.artifact;
-  const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+  const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authoredRoles }));
   const compiled = compileDslDocument(normalizedSource, {
     preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
-    sourceRevision, moduleRuntimeContext: context
+    sourceRevision, moduleRuntimeContext: context, stagedRootScalarReferenceRoles: authoredRoles
   });
   return { compiled, graph, context };
 };
@@ -112,14 +113,16 @@ describe("#1743 stale Canvas reference proof", () => {
     })).toBeNull();
   });
 
-  it("keeps an unaffected dependency closure but refuses a changed upstream authored point", async () => {
-    const old = await compileStage8(stage8, 1);
+  it.each([undefined, true] as const)("keeps only the unaffected dependency closure (authored separators: %s)", async authoredRoles => {
+    const initial = authoredRoles ? stage8.replace("Visible.start", "Visible#start") : stage8;
+    const old = await compileStage8(initial, 1, {}, miniLib, authoredRoles);
     const rootIds = old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex;
     const depIds = old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex;
     const ids = { rootStatementIdByStatementIndex: rootIds, savedDependencyStatementIdsForDocument: () => depIds };
-    const source = stage8.replace("Visible.start", "Missing");
-    const current = await compileStage8(source, 2, ids);
-    const changed = await compileStage8(source.replace("x: 0, y: 0", "x: 1, y: 0"), 2, ids);
+    const source = initial.replace(authoredRoles ? "Visible#start" : "Visible.start", "Missing");
+    const current = await compileStage8(source, 2, ids, miniLib, authoredRoles);
+    const changed = await compileStage8(source.replace("x: 0, y: 0", "x: 1, y: 0"), 2, ids, miniLib, authoredRoles);
+    const incompatible = await compileStage8(source, 2, ids, miniLib, authoredRoles ? undefined : true);
     const oldExact = exactStaleReferenceCompile(old.compiled)!;
     const currentExact = exactStaleReferenceCompile(current.compiled)!;
     const changedExact = exactStaleReferenceCompile(changed.compiled)!;
@@ -137,7 +140,10 @@ describe("#1743 stale Canvas reference proof", () => {
     const prepared = prepareRustEvaluation(document.elements, options);
     const evaluation = evaluateElementsReference(document.elements, options);
     const continuity = { oldCompiled: old.compiled, currentCompiled: current.compiled, oldPrepared: prepared, isCurrent: () => true };
-    for (const [elementId, literal] of [[lineId, "Visible.start"], [tipId, "N::Tip"]] as const) {
+    for (const [elementId, literal] of [
+      [lineId, authoredRoles ? "Visible#start" : "Visible.start"],
+      [tipId, authoredRoles ? "N.Tip" : "N::Tip"]
+    ] as const) {
       const request = {
         continuity, elementId, accepted: { prepared, evaluation },
         oldCanvasEligibleElementIds: new Set([elementId])
@@ -147,6 +153,8 @@ describe("#1743 stale Canvas reference proof", () => {
       if (result.status !== "unverified") throw Error(result.reason);
       expect(result.leaves.map(leaf => leaf.sourceText)).toContain(literal);
       expect(proveStaleCanvasReference({ ...request, continuity: { ...continuity, currentCompiled: changed.compiled } }))
+        .toEqual({ status: "refused", reason: "contradicted-reference" });
+      expect(proveStaleCanvasReference({ ...request, continuity: { ...continuity, currentCompiled: incompatible.compiled } }))
         .toEqual({ status: "refused", reason: "contradicted-reference" });
       expect(proveStaleCanvasReference({ ...request, continuity: { ...continuity, isCurrent: () => false } }))
         .toEqual({ status: "refused", reason: "stale-proof" });

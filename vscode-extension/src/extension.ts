@@ -4043,6 +4043,16 @@ export const activate = (
     };
     session.referenceCopy = createCanvasReferenceCopyFeature({
       current: identity => canvasReferenceCopyIdentityIsCurrent(session, identity),
+      stagedAuthoredGeometry: identity => {
+        // Formatting is owned by the same accepted compile as the copy
+        // identity. Never select a grammar from a webview label or token.
+        const local = !identity.graph && !identity.staleGraph ? openDocumentAnalysis.peek(session.document) : undefined;
+        const compiled = identity.staleGraph ? currentStaleCanvasReferenceCopy(session, identity)?.continuity.oldCompiled
+          : identity.graph ? currentCanvasReferenceCopyGraph(session, identity)?.compiled
+          : local && normalizedSourceFor(local.getSource()) === identity.normalizedSource
+            ? currentCompiledSemanticSnapshotFor(local)?.compiled : undefined;
+        return (compiled?.moduleSemanticAnalysis ?? compiled?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+      },
       currentBatchStamp: (generation, count, incarnationId) =>
         canvasRefusalGateFor(session, "multi-copy-selection") === generation &&
         ordinaryDefinitionObservation(session)?.nativeSelection?.count === count &&
@@ -4724,7 +4734,8 @@ export const activate = (
                   moduleRuntimeContext: compiled.moduleRuntimeContext
                 });
               }
-              const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId };
+              const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+              const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId, stagedAuthoredMembers: authoredRoles };
               const candidate = privateModule || templateId ? null : generated
                 ? result.generatedEligibility && referencePickCandidateForSelectedGeneratedOccurrence({
                     ...selectionInput, eligibleOccurrences: result.generatedEligibility
@@ -4743,7 +4754,7 @@ export const activate = (
                   (identity.graph.sourceStatementId === undefined && candidate.identity.instancePath.length === 0 &&
                     identity.graph.sourceDocumentId === identity.graph.rootDocumentId)) &&
                 JSON.stringify(candidate.identity.instancePath) === JSON.stringify(identity.graph.instancePath)) {
-                leaves = canvasReferenceCopyLeavesForCandidate(candidate);
+                leaves = canvasReferenceCopyLeavesForCandidate(candidate, authoredRoles);
               }
             }
           }

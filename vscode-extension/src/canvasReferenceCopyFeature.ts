@@ -57,8 +57,8 @@ export const createCanvasReferenceCopyFeature = ({
   checkGraph: (identity: CanvasReferenceCopyIdentity) => Promise<boolean>;
   post: (message: CanvasReferenceCopyToWebview) => Thenable<boolean>;
   availabilityChanged: () => void;
-  /** Draft cutover: caller must supply member metadata from its current semantic proof. */
-  stagedAuthoredGeometry?: true;
+  /** Draft cutover: spell Source from the producer's current semantic proof. */
+  stagedAuthoredGeometry?: true | ((identity: CanvasReferenceCopyIdentity) => true | undefined);
 }) => {
   let proof: Proof | null = null;
   let privateRefusal: CanvasReferenceCopyIdentity | null = null;
@@ -266,11 +266,13 @@ export const createCanvasReferenceCopyFeature = ({
     invocation = null;
     writing = true;
     try {
+      const authoredRoles = typeof stagedAuthoredGeometry === "function"
+        ? stagedAuthoredGeometry(request.proof.identity) : stagedAuthoredGeometry;
       if (batch) {
         if (batch.rejections.length) rejectBatch(batch.rejections);
-        else await writeCanonicalReferenceArrayToClipboard(batch.references, stagedAuthoredGeometry);
+        else await writeCanonicalReferenceArrayToClipboard(batch.references, authoredRoles);
       } else if (leaf) {
-        await writeCanonicalReferenceToClipboard(leaf.reference, leaf.kind === "numericProperty" ? leaf.property : undefined, stagedAuthoredGeometry);
+        await writeCanonicalReferenceToClipboard(leaf.reference, leaf.kind === "numericProperty" ? leaf.property : undefined, authoredRoles);
       }
     } catch (error) {
       // The operation was already issued. Its failure belongs to the live

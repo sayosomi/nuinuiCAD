@@ -40,14 +40,15 @@ it("rejects stale menu and premature confirmation, then consumes the exact leaf 
   expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
 });
 
-it("writes staged geometry syntax from the confirmed reference, not the presented copy text", async () => {
+it.each([true, undefined] as const)("uses the current compile's copy syntax, not presented text (authored: %s)", async authoredRoles => {
   const { referencePickReferenceKey } = await import("../../src/vscode/referencePickProtocol");
   const reference = { base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" } };
   const property = "endPoint.x" as const;
   const leafKey = JSON.stringify([referencePickReferenceKey(reference), property]);
+  const sourceSyntax = vi.fn<(identity: CanvasReferenceCopyIdentity) => true | undefined>(() => authoredRoles);
   const feature = createCanvasReferenceCopyFeature({
     current: () => true, checkGraph: async () => true, post: async () => true,
-    availabilityChanged: vi.fn(), stagedAuthoredGeometry: true
+    availabilityChanged: vi.fn(), stagedAuthoredGeometry: sourceSyntax
   });
   feature.publish(1, identity, [{
     key: leafKey, optionKey: "numeric", kind: "numericProperty", reference, property,
@@ -58,8 +59,10 @@ it("writes staged geometry syntax from the confirmed reference, not the presente
   const action = { generation: 1, requestId: 1, leafKey };
   await feature.receive({ ...action, type: "canvasReferenceCopyLeaf" });
   expect(write).not.toHaveBeenCalled();
+  expect(sourceSyntax).not.toHaveBeenCalled();
   await feature.receive({ ...action, type: "canvasReferenceCopyConfirmed" });
-  expect(write).toHaveBeenCalledExactlyOnceWith("G::I.Out#end#x");
+  expect(sourceSyntax).toHaveBeenCalledExactlyOnceWith(identity);
+  expect(write).toHaveBeenCalledExactlyOnceWith(authoredRoles ? "G::I.Out#end#x" : "G::I::Out.endPoint.x");
 });
 
 it("does not request final confirmation if selection changes during saved dependency validation", async () => {

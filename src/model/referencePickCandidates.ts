@@ -741,9 +741,10 @@ const resolveSelectedReference = (
 
 export const referencePickIdentityForSelectedElement = (
   compiled: CompiledDslDocument,
-  elementId: ElementId
+  elementId: ElementId,
+  stagedAuthoredMembers?: true
 ) => {
-  const resolved = resolveSelectedReference(compiled, elementId);
+  const resolved = resolveSelectedReference(compiled, elementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const { actualGeometryInterface, reference, identity } = resolved;
   return { actualGeometryInterface, reference, identity };
