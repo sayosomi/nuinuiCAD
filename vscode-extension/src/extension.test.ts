@@ -3084,11 +3084,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
-  ].flatMap(row => {
-    const baseline = { ...row, stagedRoles: false };
-    if (!["#1761 imported", "#1761 standalone", "#1797 generated local"].includes(row.name)) return [baseline];
-    return [baseline, { ...row, name: row.name + " (authored roles)", stagedRoles: true }];
-  }))("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, reuseInactiveDefinitionTab, stagedRoles, expected }) => {
+  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, reuseInactiveDefinitionTab, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3136,13 +3132,14 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", library.split("\n").slice(1).join("\n").replace("export module", "module"),
       "instance Root = M(y: 0)", ""
     ].join("\n") : ["nui 1", "line Straight = segment(start: (0, 0), end: (10, 0))", ...ordinaryProbeLines, ""].join("\n");
-    const registry = stagedRoles ? createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true }) : undefined;
-    const graphHost = createVscodeModuleMultiDocumentHost(registry, stagedRoles ? true : undefined);
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const publicSpellings: Readonly<Record<string, string>> = {
-      "Root::Out": "Root.Out", "G1::I::Out": "G1::I.Out", "G2::I::Out": "G2::I.Out"
+      "Root::Out": "Root.Out", "G1::I::Out": "G1::I.Out", "G2::I::Out": "G2::I.Out",
+      "Root::Edge": "Root.Edge", "G1::I::Edge": "G1::I.Edge", "G2::I::Edge": "G2::I.Edge"
     };
-    const displayed = (literal: string) => stagedRoles ? publicSpellings[literal] ?? literal : literal;
-    const copied = (literal: string) => displayed(literal) + (stagedRoles ? "#start" : ".start");
+    const displayed = (literal: string) => publicSpellings[literal] ?? literal;
+    const copied = (literal: string) => displayed(literal) + "#start";
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const evaluate = vi.fn(rust.evaluateInput);
@@ -3240,11 +3237,11 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       mocks.evaluateRust = evaluate;
       mocks.writeReferenceClipboard.mockClear();
-      copyTestReferenceRoles.staged = stagedRoles;
+      copyTestReferenceRoles.staged = true;
       setup(false, editor, [document], undefined,
-        () => { registry?.start(); graphHost.start(); },
+        () => { registry.start(); graphHost.start(); },
         (context, focus) => {
-          if (registry) context.subscriptions.push(registry);
+          context.subscriptions.push(registry);
           activate(context, focus, registry);
         });
       panel = openPanelFor(editor);
@@ -3503,7 +3500,7 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
         await act(async () => { await command({ canvasCopyShortcut: true }); await Promise.all([...pending]); });
         await vi.waitFor(() => expect(mocks.writeReferenceClipboard)
-          .toHaveBeenCalledExactlyOnceWith(stagedRoles ? "[Root.Out, G1::I.Out, G2::I.Out]" : "[Root::Out, G1::I::Out, G2::I::Out]"));
+          .toHaveBeenCalledExactlyOnceWith("[Root.Out, G1::I.Out, G2::I.Out]"));
         expect(counts()).toEqual(beforeCopy);
         beforeQueries = selectedQuery.mock.calls.length;
         mocks.writeReferenceClipboard.mockClear();
@@ -5350,6 +5347,7 @@ describe("VS Code production document lifecycle", () => {
       additionalBatchQuery?.mockRestore();
       graphObserver.dispose();
       graphHost.dispose();
+      registry.dispose();
       rust.dispose();
       await rm(folder, { recursive: true, force: true });
     }
