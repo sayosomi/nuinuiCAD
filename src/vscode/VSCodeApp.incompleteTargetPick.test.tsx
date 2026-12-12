@@ -558,17 +558,15 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
 
   const operations = [
     { operation: "reverse", args: "", endpoint: false, multiple: false, expected: "A" },
-    { operation: "extend", args: "to: (30, 0)", endpoint: true, multiple: false, expected: "A.start" },
-    { operation: "edge", args: "index: 0", endpoint: true, multiple: true, expected: "[A.start, B.end]" },
+    { operation: "extend", args: "to: (30, 0)", endpoint: true, multiple: false, expected: "A#start" },
+    { operation: "edge", args: "index: 0", endpoint: true, multiple: true, expected: "[A#start, B#end]" },
     { operation: "move", args: "from: (0, 0), to: (1, 0)", endpoint: false, multiple: true, expected: "[A, B]" },
     { operation: "mirrorMove", args: "axis1: (0, 0), axis2: (0, 10)", endpoint: false, multiple: true, expected: "[A, B]" }
   ];
-  it.each(operations.flatMap(spec => (spec.endpoint ? [false, true] : [false]).flatMap(authored =>
-    ["cold", "warm"].flatMap(mode => ["", "[]", spec.endpoint ? authored ? "[A#end, ]" : "[A.end, ]" : "[A, ]"]
-      .map(hole => ({ ...spec, mode, hole, authored })))
-  )))("$mode $operation target '$hole' authored=$authored: cardinality, ordered confirmation and exact patch", async spec => {
-    authoredFixture.enabled = spec.authored;
-    const token = (reference: string) => spec.authored ? reference.replace(".", "#") : reference;
+  it.each(operations.flatMap(spec => ["cold", "warm"].flatMap(mode =>
+    ["", "[]", spec.endpoint ? "[A#end, ]" : "[A, ]"].map(hole => ({ ...spec, mode, hole }))
+  )))("$mode $operation target '$hole': cardinality, ordered confirmation and exact patch", async spec => {
+    authoredFixture.enabled = true;
     const api = apiFor();
     render(<VSCodeApp api={api} />);
     if (spec.mode === "warm") {
@@ -587,19 +585,19 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     expect(new Set(started.candidateReferences.map(ref => ref.base))).toEqual(new Set(["A", "B"]));
     expect(document.querySelectorAll("[data-reference-pick-visuals] circle").length > 0).toBe(spec.endpoint);
     const hasSeed = spec.hole.includes("A");
-    if (spec.multiple && hasSeed) expect(screen.getByText(spec.endpoint ? token("A.end") : "A")).toBeInTheDocument();
-    if (!hasSeed || !spec.multiple) pickAt(spec.endpoint ? 0 : 4, 0, spec.endpoint ? token("A.start") : "A");
+    if (spec.multiple && hasSeed) expect(screen.getByText(spec.endpoint ? "A#end" : "A")).toBeInTheDocument();
+    if (!hasSeed || !spec.multiple) pickAt(spec.endpoint ? 0 : 4, 0, spec.endpoint ? "A#start" : "A");
     if (spec.operation === "edge") {
       fireEvent.keyDown(window, { key: "Enter" });
       expect(results(api)).toHaveLength(1); // One endpoint cannot finish Edge.
     }
-    if (spec.multiple) pickAt(10, spec.endpoint ? 10 : -5, spec.endpoint ? token("B.end") : "B");
+    if (spec.multiple) pickAt(10, spec.endpoint ? 10 : -5, spec.endpoint ? "B#end" : "B");
     fireEvent.keyDown(window, { key: "Enter" });
     const confirmed = results(api).at(-1)!;
     expect(confirmed.status).toBe("confirmed");
     if (confirmed.status !== "confirmed" || confirmed.resultKind !== "geometry") throw new Error("Pick did not confirm geometry");
     const state = useCadDocumentStore.getState();
-    expect(state.currentCompiled.stagedRootScalarReferenceRoles).toBe(spec.authored ? true : undefined);
+    expect(state.currentCompiled.stagedRootScalarReferenceRoles).toBe(true);
     const plan = planVscodeReferencePickSourceEdit({
       source: { normalizedSource: sourceText, sourceRevision: state.currentSourceRevision },
       compiled: state.currentCompiled,
@@ -608,7 +606,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
       references: confirmed.references,
       allowedCandidateReferences: started.candidateReferences
     });
-    const expected = (hasSeed && spec.operation === "edge" ? "[A.end, B.end]" : spec.expected).replace(/\./g, spec.authored ? "#" : ".");
+    const expected = hasSeed && spec.operation === "edge" ? "[A#end, B#end]" : spec.expected;
     expect(plan?.replacement).toBe(expected);
     expect(sourceText.slice(0, plan!.range.from) + plan!.replacement + sourceText.slice(plan!.range.to))
       .toBe(inserted(`${spec.operation} ${expected}(${spec.args}) // keep this comment`));
@@ -740,7 +738,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     {
       name: "Module-qualified geometry",
       sourceText: "nui 1\nmodule M() {\n  export line outline = segment(start: (0, 0), end: (20, 0))\n}\ninstance front = M()\nreverse ()",
-      reference: { base: "front::outline" }
+      reference: { base: "front::outline", authoredMember: { receiver: "front", name: "outline" } }
     },
     {
       name: "generated indexed stage in lexical scope",
@@ -748,6 +746,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
       reference: { base: "Mark", occurrenceIndex: 1 }
     }
   ])("projects cold $name using compiler and Rust candidate semantics", async ({ sourceText, reference }) => {
+    authoredFixture.enabled = true;
     const api = apiFor();
     render(<VSCodeApp api={api} />);
     await send({ type: "replaceTextDocument", sourceText, documentVersion: 2 });
@@ -758,7 +757,8 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     expect(started.candidateReferences).toContainEqual(reference);
     expect(started.candidateReferences.some(item => item.pointKey?.includes("final"))).toBe(false);
     expect(document.querySelector("[data-reference-pick-visuals] line")).not.toBeNull();
-    pickAt("occurrenceIndex" in reference ? 28 : 8, 0, referencePickSourceForReference(reference));
+    pickAt("occurrenceIndex" in reference ? 28 : 8, 0,
+      reference.authoredMember ? "front.outline" : referencePickSourceForReference(reference));
     fireEvent.keyDown(window, { key: "Enter" });
     expect(results(api).at(-1)).toMatchObject({ status: "confirmed", references: [reference] });
   });
@@ -863,15 +863,16 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     expect(document.querySelectorAll("[data-reference-pick-visuals] line")).toHaveLength(2);
   });
   it.each(["confirm", "cancel"])("#1590 WITH_MOVE extract reaches actual Canvas hit and %s without synthetic edits", async action => {
+    authoredFixture.enabled = true;
     const sourceText = `nui 1
 line Base = segment(start: (0,0), end: (200,0))
 point Cut40 = coordinate(x: 40, y: 0)
 point Cut100 = coordinate(x: 100, y: 0)
 extract F(source: Base, parts: [whole: start..end])
-path FromF = from(source: F::whole)
+path FromF = from(source: F.whole)
 extract E(source: Base, parts: [lower: start..Cut40, upper: Cut40..,])
-move E::upper(from: (0,0), to: (0,10))
-path Dependent = from(source: E::upper)`;
+move E.upper(from: (0,0), to: (0,10))
+path Dependent = from(source: E.upper)`;
     const api = apiFor();
     render(<VSCodeApp api={api} />);
     await send({ type: "replaceTextDocument", sourceText, documentVersion: 2 });
@@ -900,7 +901,7 @@ path Dependent = from(source: E::upper)`;
     const plan = planVscodeReferencePickSourceEdit({ source, compiled, normalizedSourceOffset: position, targetProof: request.targetProof, references: confirmed.references, allowedCandidateReferences: started.candidateReferences })!;
     const complete = sourceText.slice(0, plan.range.from) + plan.replacement + sourceText.slice(plan.range.to);
     expect(complete).toBe(sourceText.replace("Cut40..,", "Cut40..Cut100,"));
-    expect(complete).toContain("move E::upper(from: (0,0), to: (0,10))");
+    expect(complete).toContain("move E.upper(from: (0,0), to: (0,10))");
     await send({ type: "commitText", sourceText: complete, documentVersion: 3, reason: "edit" });
     await send({ type: "commitText", sourceText, documentVersion: 4, reason: "undo" });
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
@@ -938,28 +939,30 @@ path Dependent = from(source: E::upper)`;
   });
 
   it("#1590 numeric point uses the actual Canvas hit, x/y menu and one-operand confirmation", async () => {
-    const sourceText = "nui 1\npoint tip = coordinate(x: 10, y: 20)\npoint other = coordinate(x: 40, y: 50)\nconst bottom_y: number = tip.y - 6.3";
+    authoredFixture.enabled = true;
+    const sourceText = "nui 1\npoint tip = coordinate(x: 10, y: 20)\npoint other = coordinate(x: 40, y: 50)\nconst bottom_y: number = tip#y - 6.3";
     const api = apiFor();
     render(<VSCodeApp api={api} />);
     await send({ type: "replaceTextDocument", sourceText, documentVersion: 2 });
     const compiled = useCadDocumentStore.getState().currentCompiled;
     const source = { normalizedSource: sourceText, sourceRevision: compiled.spans.sourceMap.sourceRevision };
-    const position = sourceText.indexOf("tip.y") + 2;
+    const position = sourceText.indexOf("tip#y") + 2;
     const target = queryDslReferencePickTarget({ source, position, semantic: { sourceRevision: source.sourceRevision, compiled } })!;
     const request = { type: "referencePickStartRequest" as const, requestId: 1593, documentUri: "file:///issue1538.nui", documentVersion: 2, normalizedSourceOffset: position, targetProof: referencePickTargetProofFor(sourceText, target)!, initialNumericPropertyDraft: { reference: { base: "tip" }, property: "y" as const } };
     await send(request);
     await waitFor(() => expect(results(api).at(-1)).toMatchObject({ status: "started" }));
-    expect(screen.getByLabelText("選択した値").textContent).toBe("tip.y");
+    expect(screen.getByLabelText("選択した値").textContent).toBe("tip#y");
     expect(screen.queryByLabelText("現在の選択")).toBeNull();
     expect(screen.queryByText(/現在の値:/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Fit the drawing|描画全体を表示/ }));
     pickAt(40, 50);
     const options = screen.getAllByRole("option");
     expect(options).toHaveLength(2);
-    const y = options.find(option => option.querySelector("strong")?.textContent?.startsWith("y"));
-    expect(y).toBeDefined();
+    const labels = options.map(option => option.querySelector("strong")?.textContent);
+    const y = options.find(option => option.querySelector("strong")?.textContent === "other#y");
+    expect(y, JSON.stringify(labels)).toBeDefined();
     fireEvent.click(y!);
-    expect(screen.getByLabelText("選択した値").textContent).toBe("other.y");
+    expect(screen.getByLabelText("選択した値").textContent).toBe("other#y");
     expect(screen.queryByLabelText("現在の選択")).toBeNull();
     expect(screen.queryByText(/現在の値:/)).toBeNull();
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
