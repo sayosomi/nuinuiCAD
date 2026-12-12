@@ -225,6 +225,34 @@ describe("Issue #1376 root record collection fields through production Rust stdi
     }
   });
 
+  it("lifts a nested optional Record read inside each Module, then exposes the resolved scalar", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "record Inner(x: number)",
+      "record Box(inner: Inner?)",
+      "module Example(box: Box) {",
+      "  const maybeX: number? = box.inner?.x",
+      "  export const x: number = maybeX ?? 17",
+      "}",
+      "const Present: Box = Box(inner: Inner(x: 7))",
+      "const Absent: Box = Box(inner: none)",
+      "instance HasValue = Example(box: Present)",
+      "instance NoValue = Example(box: Absent)",
+      "const selected: number = HasValue.x",
+      "const fallback: number = NoValue.x"
+    ].join("\n"), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const rust = await rustStdio!.evaluate(fixture.elements, options);
+    for (const payload of [ts, rust]) {
+      expect(evaluationPayloadToResult(payload).errors).toEqual([]);
+      expect(scalarFor(fixture, payload, "selected")).toMatchObject({ status: "ok", value: { kind: "number", value: 7 } });
+      expect(scalarFor(fixture, payload, "fallback")).toMatchObject({ status: "ok", value: { kind: "number", value: 17 } });
+    }
+  });
+
   it.each(cases)("$name", async (testCase) => {
     const fixture = fixtureFromSource(testCase.source, true);
     const compiled = fixture.compiled?.doc;

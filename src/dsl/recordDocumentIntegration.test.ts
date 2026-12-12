@@ -495,11 +495,12 @@ describe("record source-semantic document integration", () => {
       "module Example() {",
       "  const inner: Inner = Inner(x: 7)",
       "  const box: Box = Box(inner: inner)",
-      "  export const x: number? = box.inner?.x",
+      "  const maybeX: number? = box.inner?.x",
+      "  export const x: number = maybeX ?? 17",
       "}",
       "instance Used = Example()",
-      "const result: number = Used::x"
-    ].join("\n"));
+      "const result: number = Used.x"
+    ].join("\n"), true);
 
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.moduleSemanticAnalysis?.definitionsByStatementId.get("stable-3")?.recordValues).toEqual(
