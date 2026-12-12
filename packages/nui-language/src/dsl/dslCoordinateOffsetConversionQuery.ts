@@ -11,7 +11,7 @@ import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget, ModuleGeometryReferenceSite, ModuleScalarExpressionSite } from "./moduleSemanticTypes";
@@ -57,10 +57,18 @@ const comparable = (value: unknown): string => JSON.stringify(value, (key, item)
 });
 const unwrap = (ast: ScalarExpressionAst): ScalarExpressionAst => ast.kind === "group" ? unwrap(ast.expression) : ast;
 
+const referenceRoles = (compiled: CompiledDslDocument) =>
+  (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+const acceptsPointSpelling = (call: PointCall, spelling: string): boolean => {
+  const parsed = parseDslSourceReference(spelling);
+  return referenceRoles(call.compiled)
+    ? !!parseDslAuthoredGeometryOperandReference(spelling) || (parsed.kind === "valid" && !parsed.reference.property)
+    : parsed.kind === "valid";
+};
 const expression = (call: PointCall, key: string) => {
   const arg = call.args.get(key);
   if (!arg) return null;
-  const r = parseScalarExpression(call.logical, arg.value, { allowOpaqueNamedCalls: true });
+  const r = parseScalarExpression(call.logical, arg.value, { allowOpaqueNamedCalls: true, rolePostfix: referenceRoles(call.compiled) });
   return r.ast && !r.diagnostics.length ? r.ast : null;
 };
 
@@ -111,7 +119,7 @@ const sourcePointKey = (target: SourceTarget): string | null => {
   // canonical property. The geometry reference resolves it as a point key.
   if (target.kind === "sourceGeometryProperty" || target.kind === "parameterProperty" ||
       target.kind === "deferredModuleExportProperty") {
-    return /^(start|end|center)Point\.[xy]$/.exec(target.property)?.[1] ?? null;
+    return /^(start|end|center)(?:Point)?\.[xy]$/.exec(target.property)?.[1] ?? null;
   }
   return null;
 };
@@ -219,22 +227,33 @@ const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, ax
 };
 
 const pointBaseOfAxis = (call: PointCall, key: Axis, left: ScalarExpressionAst): PointBase | null => {
-  if (left.kind !== "geometryProperty") return null;
+  const authored = referenceRoles(call.compiled);
+  if (left.kind !== (authored ? "referenceAccess" : "geometryProperty")) return null;
   const matches = call.scalar.filter(site => site.parameterKey === key).flatMap(site =>
     site.expression.geometryProperties.filter(property => equalSpans(property.span, left.span)));
   const property = matches[0];
   if (matches.length !== 1 || !property?.target || (property.resolution !== "resolved" && property.resolution !== "deferred") ||
       property.type?.kind !== "number") return null;
   const written = call.logical.slice(left.span.start, left.span.end);
-  if (!written.endsWith("." + key)) return null;
-  let spelling = written.slice(0, -2);
   const pointKey = sourcePointKey(property.target);
-  if (pointKey === "start" || pointKey === "end" || pointKey === "center") {
-    if (!spelling.endsWith("." + pointKey + "Point")) return null;
-    spelling = spelling.slice(0, -"Point".length);
-  } else if (pointKey) return null;
+  let spelling: string;
+  if (left.kind === "referenceAccess") {
+    const axis = left.postfix.at(-1);
+    if (axis?.kind !== "geometry" || axis.optional || axis.name !== key) return null;
+    spelling = call.logical.slice(left.span.start, axis.markerRange.start).trimEnd();
+    if (pointKey === "center" && spelling.endsWith("#centerPoint")) spelling = spelling.slice(0, -"Point".length);
+    const point = parseDslAuthoredGeometryOperandReference(spelling);
+    if ((point?.property ?? null) !== pointKey) return null;
+  } else {
+    if (!written.endsWith("." + key)) return null;
+    spelling = written.slice(0, -2);
+    if (pointKey === "start" || pointKey === "end" || pointKey === "center") {
+      if (!spelling.endsWith("." + pointKey + "Point")) return null;
+      spelling = spelling.slice(0, -"Point".length);
+    } else if (pointKey) return null;
+  }
   const target = geometryKey(call, property.target, spelling, key);
-  return target && parseDslSourceReference(spelling).kind === "valid" ? { ...target, spelling, target: property.target } : null;
+  return target && acceptsPointSpelling(call, spelling) ? { ...target, spelling, target: property.target } : null;
 };
 
 const termIdentities = (call: PointCall, key: string, span: DslSpan) => {
@@ -318,10 +337,14 @@ const offsetInputs = (call: PointCall) => {
   if (site.length !== 1 || !ref?.target || !arg || !["resolved", "deferred"].includes(ref.resolution)) return null;
   const spelling = call.logical.slice(arg.value.start, arg.value.end);
   const part = geometryKey(call, ref.target, spelling);
-  if (!part || parseDslSourceReference(spelling).kind !== "valid") return null;
+  if (!part || !acceptsPointSpelling(call, spelling)) return null;
   const pointKey = "pointKey" in ref.target ? ref.target.pointKey : undefined;
-  const axisSpelling = pointKey && ["start", "end", "center"].includes(pointKey) && spelling.endsWith("." + pointKey)
-    ? spelling + "Point" : pointKey ? null : spelling;
+  const authored = referenceRoles(call.compiled);
+  const authoredPointKey = authored ? parseDslAuthoredGeometryOperandReference(spelling)?.property ?? null : null;
+  const axisSpelling = authored
+    ? authoredPointKey !== (pointKey ?? null) ? null : pointKey === "center" ? spelling + "Point" : spelling
+    : pointKey && ["start", "end", "center"].includes(pointKey) && spelling.endsWith("." + pointKey)
+      ? spelling + "Point" : pointKey ? null : spelling;
   const dx = expression(call, "dx");
   const dy = expression(call, "dy");
   const x = offsetTerm(call, "dx", dx);
@@ -351,9 +374,9 @@ const needsGroup = (term: Term, operator: "negate" | "axis") => {
 const formattedTerm = (term: Term, operator: "negate" | "axis") =>
   needsGroup(term, operator) ? "(" + term.text + ")" : term.text;
 const signed = (term: Term) => term.sign === "+" ? term.text : "-" + formattedTerm(term, "negate");
-const withAxis = (base: string, axis: Axis, term: Term): string => term.syntax === null
-  ? base + "." + axis
-  : base + "." + axis + (term.sign === "+" ? " + " : " - ") + formattedTerm(term, "axis");
+const withAxis = (base: string, axis: Axis, term: Term, marker: "." | "#"): string => term.syntax === null
+  ? base + marker + axis
+  : base + marker + axis + (term.sign === "+" ? " + " : " - ") + formattedTerm(term, "axis");
 
 const editsFor = (
   source: SourceSnapshot, compiled: LastGoodDslDocument, call: PointCall,
@@ -391,7 +414,7 @@ const editsFor = (
     const missing: string[] = [];
     for (const axis of ["x", "y"] as const) {
       const arg = call.args.get("d" + axis);
-      const value = withAxis(axisSpelling, axis, relative[axis]);
+      const value = withAxis(axisSpelling, axis, relative[axis], referenceRoles(compiled) ? "#" : ".");
       if (!arg) missing.push(axis + ": " + value);
       else if (!add(arg.key, axis) || !add(arg.value, value)) return null;
     }
@@ -671,7 +694,8 @@ export const planCoordinateOffsetConversion = (
   const nextSource = rewrite(source.normalizedSource, edits);
   const ids = compiled.statementMap.statementIdByStatementIndex;
   const next = compiled.moduleRuntimeContext ? compileSourceSemanticRenameCandidate(nextSource, compiled) :
-    compileDslDocument(nextSource, { sourceRevision: source.sourceRevision + 1, assignedStatementIds: ids });
+    compileDslDocument(nextSource, { sourceRevision: source.sourceRevision + 1, assignedStatementIds: ids,
+      stagedRootScalarReferenceRoles: referenceRoles(compiled) });
   if (!isLastGood(next) || next.statements.length !== compiled.statements.length || !ids ||
       [...ids].some(([i, id]) => next.statementMap.statementIdByStatementIndex?.get(i) !== id)) return reject("proof");
   const otherCall = functionCall(next, index);

@@ -1980,7 +1980,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             const sourceGeometry = lookup.declaration.statement;
             if (!isGeometryDeclarationCategory(sourceGeometry.category)) return null;
             const property = sourceNumericGeometryPropertyForStaticTarget(
-              numericGeometryTargetForExport(sourceGeometry.category, sourceGeometry), selectors
+              numericGeometryTargetForSourceStatement(lookup.declaration.statementIndex, ownerIndex, sourceGeometry), selectors
             ) ?? (choiceProperty && choiceGeometryPropertyTypeForStatement(sourceGeometry, choiceProperty) ? choiceProperty : undefined);
             if (!property) return null;
             const node = {

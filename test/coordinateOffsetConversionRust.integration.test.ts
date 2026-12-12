@@ -23,8 +23,8 @@ const fixture = [
   "point Dependent = offset(from: Target, dx: 1, dy: 0)", ""
 ].join("\n");
 
-const plan = (raw: string, direction: CoordinateOffsetDirection) => {
-  const document = compileFreshCanonicalText(raw);
+const plan = (raw: string, direction: CoordinateOffsetDirection, roles?: true) => {
+  const document = compileFreshCanonicalText(raw, roles);
   if (document.status === "fatal") throw Error(JSON.stringify(document.diagnostics));
   const caret = raw.indexOf("point Target") + "point ".length;
   const result = planCoordinateOffsetConversion({
@@ -58,6 +58,46 @@ it("proves the root point and its downstream geometry, with changing inputs and 
     expect([...result!.computedGeometry.values()].find(element => element.name === "Dependent")).toMatchObject({ x: x + 1, y });
   }
 }, 25_000);
+
+it.each([
+  ["point Base = coordinate(x: 10, y: 20)", "Base", 13, 24],
+  ["line Base = segment(start: (10, 20), end: (30, 40))", "Base#end", 33, 44],
+  ["arc Base = arc(center: (10, 20), radius: 5, start: 0, end: 90)", "Base#center", 13, 24],
+  ["const Points: point[] = [(10, 20), (30, 40)]\nconst i: number = 1", "Points[i]", 33, 44],
+  [["module Shape() {", "  export point Anchor = coordinate(x: 30, y: 40)", "}",
+    "instance One = Shape()"].join("\n"), "One.Anchor", 33, 44]
+] as const)("round-trips authored XY from %s through the real runtime", async (owner, base, x, y) => {
+  const axes = base === "Base#center" ? "Base#centerPoint" : base;
+  const text = ["nui 1", owner, `point Target = coordinate(x: ${axes}#x + 3, y: ${axes}#y + 4)`].join("\n");
+  const forward = plan(text, "to-offset", true);
+  expect(forward.candidate.spans.sourceMap.source).toContain(`offset(from: ${base},`);
+  const reverse = plan(forward.candidate.spans.sourceMap.source, "to-coordinate", true);
+  expect(reverse.candidate.spans.sourceMap.source).toContain(`${axes}#x + 3`);
+  expect(reverse.candidate.spans.sourceMap.source).toContain(`${axes}#y + 4`);
+  for (const { candidate } of [forward, reverse]) {
+    const options = buildEvaluationOptions({ compiledDocument: candidate, evaluationLimitIndex: undefined });
+    const prepared = prepareRustEvaluation(candidate.document.elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    const rustResult = await evaluatePreparedRust(prepared, input => rust.evaluateInput(input));
+    const tsResult = evaluateElements(candidate.document.elements, options);
+    const id = candidate.document.elements.find(element => element.name === "Target")!.id;
+    for (const result of [tsResult, rustResult!]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(id)).toMatchObject({ kind: "point", x, y });
+    }
+  }
+});
+
+it.each([undefined, true] as const)("does not exchange an exact indexed dependency for an eager literal point (authored roles: %s)", roles => {
+  const marker = roles ? "#" : ".";
+  const source = ["nui 1", "const Points: point[] = [(10, 20), (30, 40)]",
+    `point Target = coordinate(x: Points[1]${marker}x + 3, y: Points[1]${marker}y + 4)`].join("\n");
+  const doc = compileFreshCanonicalText(source, roles);
+  if (doc.status === "fatal") throw Error(JSON.stringify(doc.diagnostics));
+  const caret = source.indexOf("point Target") + "point ".length;
+  expect(planCoordinateOffsetConversion({ normalizedSource: source, sourceRevision: doc.doc.spans.sourceMap.sourceRevision },
+    doc.doc, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+});
 
 it("cannot authorize a stale plan after the first request", async () => {
   const forward = plan(fixture, "to-offset");
@@ -221,16 +261,18 @@ it.each([
   }
 });
 
-it("retains the exact point exported by a saved imported Module through both directions", async () => {
+it.each([undefined, true] as const)("retains the exact point exported by a saved imported Module through both directions (authored roles: %s)", async (roles) => {
+  const selected = roles ? "Second.Anchor" : "Second::Anchor";
+  const marker = roles ? "#" : ".";
   const source = [
     "nui 1", 'import "./library.nui" as lib',
     "instance First = lib::Shape(Base: (10, 20))",
     "instance Second = lib::Shape(Base: (30, 40))",
-    "point Target = coordinate(x: Second::Anchor.x + 3, y: Second::Anchor.y + 4)"
+    `point Target = coordinate(x: ${selected}${marker}x + 3, y: ${selected}${marker}y + 4)`
   ].join("\n");
   const library = [
     "nui 1", "export module Shape(Base: point) {",
-    "  export point Anchor = coordinate(x: Base.x, y: Base.y)", "}"
+    `  export point Anchor = coordinate(x: Base${marker}x, y: Base${marker}y)`, "}"
   ].join("\n");
   const rootId = documentIdFromHost("/issue2232/root.nui");
   const libraryId = documentIdFromHost("/issue2232/library.nui");
@@ -242,13 +284,14 @@ it("retains the exact point exported by a saved imported Module through both dir
         savedSourceFingerprint: savedSourceFingerprintFromHost("issue2232-library")
       } };
     } },
-    declarationContributors: [moduleDeclarationContributor]
+    declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: roles
   });
   expect(graph.valid).toBe(true);
   const artifact = graph.nodes.get(rootId)!.artifact;
   let compiled = compileDslDocument(source, {
     preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1,
-    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    stagedRootScalarReferenceRoles: roles,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: roles }))
   });
   expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
   for (const direction of ["to-offset", "to-coordinate"] as const) {
@@ -262,7 +305,7 @@ it("retains the exact point exported by a saved imported Module through both dir
     expect(await proveCoordinateOffsetConversion(proposal.plan, input => rust.evaluateInput(input), () => true)).toBe("proven");
     const candidate = proposal.plan.candidate;
     const next = candidate.spans.sourceMap.source;
-    expect(next).toMatch(direction === "to-offset" ? /offset\(\s*from: Second::Anchor/ : /coordinate\(\s*x: Second::Anchor\.x/);
+    expect(next).toContain(direction === "to-offset" ? `offset(from: ${selected},` : `x: ${selected}${marker}x + 3`);
     expect(next.slice(0, next.indexOf("point Target"))).toBe(raw.slice(0, raw.indexOf("point Target")));
     expect(candidate.moduleRuntimeContext?.rootDocumentId).toBe(rootId);
     expect(candidate.moduleRuntimeContext?.graph.nodes.get(libraryId)).toBe(graph.nodes.get(libraryId));

@@ -1429,19 +1429,23 @@ export const buildTypedDependencyGraph = ({
   for (const [key, source] of propertyBindings ?? []) {
     if (source.kind === "expression") addTypedScalarGeometryDependencies(key, source.expression);
   }
-  const resolvedInputSlotValuesByElementId = new Map<ElementId, Set<NumericValue>>();
+  const canonicalNumericSlotValuesByElementId = new Map<ElementId, Set<NumericValue>>();
   for (const { elementId, source } of numericOccurrences.values()) {
     addTypedScalarGeometryDependenciesForElement(elementId, source.parameterKey, source.typedExpression);
-    if (!source.hasTypedNumericInputSlot || source.typedExpression?.type?.kind !== "number") continue;
+    if (source.typedExpression?.type?.kind !== "number") continue;
+    const authoredGeometrySlot = source.expression.includes("#") &&
+      geometryPropertiesIn(source.typedExpression).some(reference => reference.elementId !== undefined);
+    if (!source.hasTypedNumericInputSlot && !authoredGeometrySlot) continue;
     const element = elementsById.get(elementId);
     if (!element) continue;
     const value = getParameterValue(element, source.parameterKey) as NumericValue | undefined;
     if (value === undefined || !isNumericExpression(value) || value.expression !== source.expression) continue;
-    // Skip this one raw scan, not the target geometry ID globally: another
-    // argument of the same drawable may truly need the owner's geometry.
-    const ownedValues = resolvedInputSlotValuesByElementId.get(elementId) ?? new Set<NumericValue>();
+    // The typed slot already proves its exact geometry dependency. The legacy
+    // scan can mistake the receiver segment of One.Anchor#x for a dependency
+    // on the entire Module instance. Skip only this matched raw slot.
+    const ownedValues = canonicalNumericSlotValuesByElementId.get(elementId) ?? new Set<NumericValue>();
     ownedValues.add(value);
-    resolvedInputSlotValuesByElementId.set(elementId, ownedValues);
+    canonicalNumericSlotValuesByElementId.set(elementId, ownedValues);
     const owned = new Set(scalarOwnedParameterKeysByElementId.get(elementId) ?? []);
     owned.add(source.parameterKey);
     scalarOwnedParameterKeysByElementId.set(elementId, owned);
@@ -1474,7 +1478,7 @@ export const buildTypedDependencyGraph = ({
     }
     const typedScalarGeometryDependencyIds = typedScalarGeometryDependencyIdsByElementId.get(element.id) ?? new Set<ElementId>();
     const dependencies = new Map<ElementId, TypedDependencyRequiredness>((getDirectParentIds(element, {
-      skipNumericValues: resolvedInputSlotValuesByElementId.get(element.id),
+      skipNumericValues: canonicalNumericSlotValuesByElementId.get(element.id),
       textTemplatesByElementId: new Map(
         [...(textTemplates ?? [])].map(([key, template]) => [elementIdByStatementIndex.get(Number(key.slice(0, key.indexOf(":")))), template] as const)
           .filter((entry): entry is readonly [ElementId, TextTemplateAst] => Boolean(entry[0]))
