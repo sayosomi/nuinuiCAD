@@ -215,13 +215,13 @@ it("resolves a selected whole carry alias against each incoming runtime generati
     "const P: point = coordinate(x: 0, y: 0)",
     "const Ticks: number[] = [1, 2]",
     "for Tick in Ticks carry Points: point[] = [P] {",
-    "  const Mapped: point[] = for Item in Points { coordinate(x: Item.x + 1, y: Item.y) }",
+    "  const Mapped: point[] = for Item in Points { coordinate(x: Item#x + 1, y: Item#y) }",
     "  const Selected: point[] = if (Tick == 1) { Mapped } else { Points }",
     "  next Points = Selected",
     "}",
     "point Observed = from(source: Points[0])"
   ].join("\n");
-  const result = compileCanonicalText(blank, source);
+  const result = compileCanonicalText(blank, source, { stagedRootScalarReferenceRoles: true });
   expect(result.status).toBe("valid");
   expect(result.diagnostics).toEqual([]);
   const compiled = result.doc;
