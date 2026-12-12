@@ -52,6 +52,7 @@ type DocumentEvaluationDependencies = {
   transport: RustEvaluationTransport;
   transportAvailable?: () => boolean;
   loadSnapshot?: typeof loadFreshNuiDocumentSnapshot;
+  stagedRootScalarReferenceRoles?: true;
   prepareEvaluation?: typeof prepareRustEvaluation;
   evaluatePrepared?: typeof evaluatePreparedRust;
 };
@@ -86,7 +87,10 @@ export const evaluateNuiDocument = async (
   const loadSnapshot = dependencies.loadSnapshot ?? loadFreshNuiDocumentSnapshot;
   const prepareEvaluation = dependencies.prepareEvaluation ?? prepareRustEvaluation;
   const runPrepared = dependencies.evaluatePrepared ?? evaluatePreparedRust;
-  const snapshot = await loadSnapshot(requestedPath, "document_evaluate");
+  const readCurrent = (path: string) => dependencies.stagedRootScalarReferenceRoles
+    ? loadSnapshot(path, "document_evaluate", dependencies.stagedRootScalarReferenceRoles)
+    : loadSnapshot(path, "document_evaluate");
+  const snapshot = await readCurrent(requestedPath);
   const compiled = snapshot.currentCompiled;
 
   if (!snapshot.currentSemanticsAvailable || !isLastGoodDslDocument(compiled)) {
@@ -124,7 +128,7 @@ export const evaluateNuiDocument = async (
 
   let currentSnapshot: FreshNuiDocumentSnapshot;
   try {
-    currentSnapshot = await loadSnapshot(snapshot.path, "document_evaluate");
+    currentSnapshot = await readCurrent(snapshot.path);
   } catch {
     return baseResult(snapshot, "stale", true, "Source identity could not be revalidated after Rust evaluation.");
   }
@@ -159,6 +163,7 @@ export type DocumentEvaluationRuntime = {
 
 export type DocumentEvaluationRuntimeDependencies = {
   binaryPath?: string;
+  stagedRootScalarReferenceRoles?: true;
   fileExists?: (path: string) => boolean;
   processDependencies?: Omit<RustEvaluationProcessDependencies, "onTerminated">;
 };
@@ -179,6 +184,7 @@ export const createDocumentEvaluationRuntime = (
   return {
     evaluate: (requestedPath, options) => evaluateNuiDocument(requestedPath, options, {
       transport,
+      stagedRootScalarReferenceRoles: dependencies.stagedRootScalarReferenceRoles,
       transportAvailable: () => fileExists(binaryPath)
     }),
     dispose: () => owner.dispose()

@@ -7,7 +7,7 @@ import { createRustStdioParityClient, evaluateWithRustOptions } from "../../test
 import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parsePdf } from "../../test/pdfArtifactInspector";
@@ -67,10 +67,13 @@ import {
 import numericOptionsRoot from "../../test/fixtures/issue-1831/main.nui?raw";
 import numericOptionsLibrary from "../../test/fixtures/issue-1831/library.nui?raw";
 
-import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
+import archivedExampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
 import exampleImporter from "../../test/fixtures/issue-1760/importer.nui?raw";
 import exampleFacade from "../../test/fixtures/issue-1760/facade.nui?raw";
 import generatedInput from "../../test/fixtures/issue-1760/generated-input.nui?raw";
+
+// Preserve the historical fixture; only the point-axis reads change roles.
+const exampleLibrary = archivedExampleLibrary.replace(/\bbase\.([xy])\b/g, "base#$1");
 
 const rootSource = (id: string, normalizedSource: string): RootCurrentSourceSnapshot => ({
   kind: "root-current",
@@ -3118,7 +3121,7 @@ describe("#1760 example authoring and dependency evaluation", () => {
   };
 
   it("evaluates current example instances through the resolved Rust payload", () => {
-    const compiled = compileFreshCanonicalText(exampleLibrary).currentCompiled;
+    const compiled = compileFreshCanonicalText(exampleLibrary, true).currentCompiled;
     expect(compiled.diagnostics).toEqual([]);
     for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
       expect(boundsFor(compiled, evaluation, "BC")).toEqual([[60, 0, 30, 30], [90, 0, 45, 30]]);
@@ -3142,13 +3145,20 @@ describe("#1760 example authoring and dependency evaluation", () => {
   }, 20_000);
 
   it("loads and evaluates the direct example through MCP", async () => {
-    const path = resolve("test/fixtures/issue-1760/library.nui");
-    const snapshot = await loadFreshNuiDocumentSnapshot(path);
-    expect(snapshot.compileStatus).toBe("valid");
-    const ids = snapshot.currentCompiled.document!.elements.filter(element => element.name === "BC").map(element => element.id);
+    const directory = mkdtempSync(join(tmpdir(), "nui-1760-mcp-"));
+    const path = join(directory, "authored.nui");
     const rust = createRustStdioParityClient(process.cwd());
     try {
-      const result = await evaluateNuiDocument(path, { requestedElementIds: ids }, { transport: rust.evaluateInput });
+      writeFileSync(path, exampleLibrary);
+      const snapshot = await loadFreshNuiDocumentSnapshot(path, "document_evaluate", true);
+      expect(snapshot.compileStatus).toBe("valid");
+      const ids = snapshot.currentCompiled.document!.elements.filter(element => element.name === "BC").map(element => element.id);
+      const load = vi.fn(loadFreshNuiDocumentSnapshot);
+      const result = await evaluateNuiDocument(path, { requestedElementIds: ids }, {
+        transport: rust.evaluateInput, loadSnapshot: load, stagedRootScalarReferenceRoles: true
+      });
+      expect(load.mock.calls.map(call => call.slice(1))).toEqual([["document_evaluate", true], ["document_evaluate", true]]);
+      expect(result.sourceIdentity).toEqual(snapshot.sourceIdentity);
       expect(result.status).toBe("evaluated");
       expect(result.evaluation?.errors).toEqual([]);
       expect(result.evaluation?.computedGeometry?.map(geometry => {
@@ -3157,6 +3167,7 @@ describe("#1760 example authoring and dependency evaluation", () => {
       })).toEqual([[60, 0, 30, 30], [90, 0, 45, 30]]);
     } finally {
       rust.dispose();
+      rmSync(directory, { recursive: true, force: true });
     }
   }, 20_000);
 
@@ -3177,7 +3188,7 @@ describe("#1760 example authoring and dependency evaluation", () => {
       rootSource("direct", exampleImporter),
       rootSource("transitive", exampleImporter.replace("./library.nui", "./facade.nui"))
     ]) {
-      const { graph, compiled } = await compileImported(root, dependencies);
+      const { graph, compiled } = await compileImported(root, dependencies, undefined, undefined, true);
       expect(graph.valid).toBe(true);
       const savedNames = graph.nodes.get(sourceLibrary.documentId)!.artifact.parsed.statements.map(statement => statement.name);
       for (const name of ["Origin", "Sample", "Other", "Trial"]) expect(savedNames).not.toContain(name);
@@ -3194,7 +3205,7 @@ describe("#1760 example authoring and dependency evaluation", () => {
       exampleLibrary.replace("line BC = segment(start: B", "line BC = segment(start: Missing")
     ]) {
       const dependency = savedSource("library", "invalid-library", library);
-      const { context, compiled } = await compileImported(root, new Map([["direct|./library.nui", dependency]]));
+      const { context, compiled } = await compileImported(root, new Map([["direct|./library.nui", dependency]]), undefined, undefined, true);
       expect(context.valid).toBe(false);
       expect(compiled.document).toBeNull();
     }
@@ -3211,7 +3222,7 @@ it("#1760 preserves a same-root Module definition owner through Canvas transport
     "  instance One = Local()", "  instance Two = Local()", "}"
   ].join("\n");
   const deps = new Map([["root|./library.nui", savedSource("library", "library-content", exampleLibrary)]]);
-  const { graph, compiled } = await compileImported(rootSource("root", source), deps);
+  const { graph, compiled } = await compileImported(rootSource("root", source), deps, undefined, undefined, true);
   const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 1760 });
   expect(runtime).not.toBeNull();
   const transported = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(runtime))).sourceEditing?.compiled;
@@ -3230,7 +3241,7 @@ it("#1760 preserves a same-root Module definition owner through Canvas transport
   expect(patch.splices).toHaveLength(1);
   const edited = applyLineSplices(source, patch.splices);
   expect(edited).toBe(source.replace("x: 10, y: 5", "x: 19, y: 5"));
-  const revised = await compileImported(rootSource("root", edited), deps);
+  const revised = await compileImported(rootSource("root", edited), deps, undefined, undefined, true);
   const evaluation = evaluateCompiledWithRust(revised.compiled);
   expect(evaluation.errors).toEqual([]);
   expect(revised.compiled.document!.elements.filter(item => item.name === "Handle").map(item => {

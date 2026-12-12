@@ -110,6 +110,24 @@ describe("document_evaluate", () => {
     expect(result.evaluation).toBeUndefined();
   });
 
+  it("rejects an authored result when same-length Source bytes change during evaluation", async () => {
+    const source = "nui 1\nline Edge = segment(start: (0, 0), end: (10, 0))\nconst metric: number = Edge#length";
+    const filePath = await writeFixture(source);
+    const load = vi.fn(loadFreshNuiDocumentSnapshot);
+    const transport = vi.fn(async (input: EvaluateDocumentInput) => {
+      await writeFile(filePath, source.replace("(10, 0)", "(20, 0)"), "utf8");
+      return payloadFor(input);
+    });
+    const result = await evaluateNuiDocument(filePath, { includeEvaluatedElementIds: true }, {
+      loadSnapshot: load, transport, stagedRootScalarReferenceRoles: true
+    });
+
+    expect(result).toMatchObject({ status: "stale", compileStatus: "valid", rustEligible: true });
+    expect(result.evaluation).toBeUndefined();
+    expect(transport).toHaveBeenCalledOnce();
+    expect(load.mock.calls.map(call => call.slice(1))).toEqual([["document_evaluate", true], ["document_evaluate", true]]);
+  });
+
   it("filters requested geometry while preserving structured errors and warnings", async () => {
     const filePath = await writeFixture(twoPointSource);
     const snapshot = await loadFreshNuiDocumentSnapshot(filePath);
