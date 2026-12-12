@@ -119,7 +119,7 @@ describe("Rust geometry-value if/match scalar selectors", () => {
     source: string,
     evaluationLimitIndex?: number,
     selectorName?: string
-  ) => evaluateFixtureBoth(fixtureFromSource(source), evaluationLimitIndex, selectorName);
+  ) => evaluateFixtureBoth(fixtureFromSource(source, true), evaluationLimitIndex, selectorName);
 
   it("releases a directly referenced boolean if selector before the one drawable", async () => {
     const evaluated = await evaluateBoth([
@@ -215,7 +215,7 @@ describe("Rust geometry-value if/match scalar selectors", () => {
       "point Use = from(source: chosen)",
       "point Later = coordinate(x: 30, y: 40)"
     ].join("\n");
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     const fullBefore = await evaluateFixtureBoth(fixture, 2, "flag");
     const zero = await evaluateFixtureBoth(fixture, 0, "flag");
     const partial = await evaluateFixtureBoth(fixture, 1, "flag");
@@ -249,14 +249,14 @@ describe("Rust geometry-value if/match scalar selectors", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M(x: number) {",
-      "  const flag: boolean = L.length > 5",
+      "  const flag: boolean = L#length > 5",
       "  const chosen: line = if (flag) { segment(start: (0, 0), end: (10, 0)) } else { segment(start: (0, 0), end: (5, 0)) }",
       "  export line Use = from(source: chosen)",
       "  line L = segment(start: (0, 0), end: (x, 0))",
       "}",
       "instance A = M(x: 4)",
       "instance B = M(x: 9)"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
@@ -332,7 +332,7 @@ describe("Rust geometry-value if/match scalar selectors", () => {
     const evaluated = await evaluateBoth([
       "nui 1",
       "module M() {",
-      "  const flag: boolean = L.length > 5",
+      "  const flag: boolean = L#length > 5",
       "  const chosen: line = if (flag) { segment(start: (0, 0), end: (10, 0)) } else { segment(start: (0, 0), end: (5, 0)) }",
       "  export line Use = from(source: chosen)",
       "  line L = segment(start: (0, 0), end: (1 / 0, 0))",

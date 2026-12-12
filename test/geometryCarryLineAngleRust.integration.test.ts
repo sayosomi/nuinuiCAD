@@ -120,23 +120,23 @@ describe("Issue #1381 TypeScript geometry-carry lineAngle resolution through per
       "  for i in ticks carry edge: path = source {",
       "    next edge = source",
       "  }",
-      "  export const result: number = lineAngle(edge.start, LocalAxis.start)",
-      "  export const parameterControl: number = lineAngle(source.start, LocalAxis.start)",
-      "  export const propertyControl: number = edge.startAngleDeg",
+      "  export const result: number = lineAngle(edge#start, LocalAxis#start)",
+      "  export const parameterControl: number = lineAngle(source#start, LocalAxis#start)",
+      "  export const propertyControl: number = edge#startAngleDeg",
       "}",
       "instance Use = Measure(source: Curve25)",
       "instance Use40 = Measure(source: Curve40)",
-      "const result: number = Use::result",
-      "const result40: number = Use40::result",
-      "const parameterControl: number = Use::parameterControl",
-      "const propertyControl: number = Use::propertyControl",
+      "const result: number = Use.result",
+      "const result40: number = Use40.result",
+      "const parameterControl: number = Use.parameterControl",
+      "const propertyControl: number = Use.propertyControl",
       "const rootTicks: number[] = [1]",
       "for i in rootTicks carry rootEdge: path = Curve25 {",
       "  next rootEdge = Curve25",
       "}",
-      "const rootCarryAngle: number = lineAngle(rootEdge.start, Axis.start)",
-      "const rootPropertyAngle: number = rootEdge.startAngleDeg"
-    ].join("\n"));
+      "const rootCarryAngle: number = lineAngle(rootEdge#start, Axis#start)",
+      "const rootPropertyAngle: number = rootEdge#startAngleDeg"
+    ].join("\n"), true);
     expectAccepted(fixture, "Issue #1381 carry lineAngle source");
     expect(isRustEligibleFixture(fixture), "Issue #1381 Rust host eligibility").toBe(true);
 
@@ -232,11 +232,11 @@ describe("Issue #1381 TypeScript geometry-carry lineAngle resolution through per
       "  next disabledCarry = disabledCarry",
       "  next zeroCarry = zeroCarry",
       "}",
-      "const missingAngle: number = lineAngle(missingCarry.start, Axis.start)",
-      "const disabledAngle: number = lineAngle(disabledCarry.start, Axis.start)",
-      "const disabledDirectAngle: number = lineAngle(Disabled.start, Axis.start)",
-      "const zeroAngle: number = lineAngle(zeroCarry.start, Axis.start)"
-    ].join("\n"));
+      "const missingAngle: number = lineAngle(missingCarry#start, Axis#start)",
+      "const disabledAngle: number = lineAngle(disabledCarry#start, Axis#start)",
+      "const disabledDirectAngle: number = lineAngle(Disabled#start, Axis#start)",
+      "const zeroAngle: number = lineAngle(zeroCarry#start, Axis#start)"
+    ].join("\n"), true);
     expectAccepted(fixture, "unavailable and undefined carried tangent source");
     expect(isRustEligibleFixture(fixture), "failure fixture Rust host eligibility").toBe(true);
     const options = optionsFor(fixture);

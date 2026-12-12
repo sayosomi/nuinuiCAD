@@ -88,7 +88,7 @@ describe("SAY-497 escaped point geometry carry materialization through persisten
     geometryNames: readonly string[],
     scalarNames: readonly string[] = []
   ) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -184,8 +184,8 @@ point Use = from(source: p)
       "line Staged_base = from(source: Staged)",
       "move Staged(from: (1, 2), to: (10, 20))",
       "line Staged_shifted = from(source: Staged)",
-      "for i in range(min: 0, max: 1, step: 1) carry cursor: point = Staged_base.start {",
-      "  next cursor = Staged_shifted.end",
+      "for i in range(min: 0, max: 1, step: 1) carry cursor: point = Staged_base#start {",
+      "  next cursor = Staged_shifted#end",
       "}",
       "point Use = from(source: cursor)"
     ].join("\n"), ["Use"]);
@@ -225,7 +225,7 @@ for i in range(min: 0, max: 0, step: 1) carry p: point = Seed {
  next p = p
 }
 line Use = segment(start: p, end: (0, 0))
-const result: number = p.x
+const result: number = p#x
 `,
       ["Seed", "Use"],
       ["result"]
