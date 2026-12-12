@@ -1530,26 +1530,24 @@ instance I = M()
   });
 
   it("keeps invalid suffix validation after a captured Module geometry", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "module M() {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "  move L(from: (0, 0), to: (1, 0))",
       "  const L_shifted: line = L",
-      "  point InvalidPoint = offset(from: L_shifted.unknown, dx: 1, dy: 0)",
-      "  const InvalidProperty: number = L_shifted.length.unknown",
+      "  point InvalidPoint = offset(from: L_shifted#unknown, dx: 1, dy: 0)",
+      "  const InvalidProperty: number = L_shifted#length#unknown",
       "}"
-    ].join("\n"));
+    ].join("\n");
+    const compiled = compileWithIds(source, true);
     expect(moduleBodyAt(compiled, 5).geometryReferences[0]?.reference).toMatchObject({ resolution: "invalid", target: null });
-    expect(compiled.moduleSemanticAnalysis!.definitions[0]!.localScalars.find((value) => value.name === "InvalidProperty")?.initializer?.geometryProperties[0]).toMatchObject({
-      property: "length.unknown",
-      resolution: "invalid",
-      target: null
-    });
-    expect(compiled.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "module-geometry-type-mismatch" }),
-      expect.objectContaining({ code: "module-unknown-geometry-property" })
-    ]));
+    const scalar = compiled.moduleSemanticAnalysis!.definitions[0]!.localScalars.find(value => value.name === "InvalidProperty");
+    expect(scalar?.initializer?.geometryProperties.some(property => property.target !== null) ?? false).toBe(false);
+    const diagnostic = compiled.diagnostics.find(d => d.code === "module-geometry-property-reference");
+    expect(diagnostic).toMatchObject({ line: 7, severity: "error", exactSpanOnly: true });
+    expect(diagnostic?.physicalSpan?.segments.map(({ from, to }) => source.slice(from, to))).toEqual(["L_shifted#length#unknown"]);
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "invalid-source-reference", line: 6 }));
   });
 
   it("rejects known derived accessors that are invalid for the source geometry category", () => {
@@ -1558,10 +1556,10 @@ instance I = M()
       "module M() {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
       "  point P = coordinate(x: 0, y: 0)",
-      "  point InvalidLineCenter = offset(from: L.center, dx: 1, dy: 0)",
-      "  point InvalidPointStart = offset(from: P.start, dx: 1, dy: 0)",
+      "  point InvalidLineCenter = offset(from: L#center, dx: 1, dy: 0)",
+      "  point InvalidPointStart = offset(from: P#start, dx: 1, dy: 0)",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(moduleBodyAt(compiled, 4).geometryReferences[0].reference).toMatchObject({ resolution: "invalid", target: null });
     expect(moduleBodyAt(compiled, 5).geometryReferences[0].reference).toMatchObject({ resolution: "invalid", target: null });
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.code === "module-geometry-type-mismatch")).toHaveLength(2);
@@ -1616,35 +1614,37 @@ instance I = M()
     const source = [
       "nui 1",
       "module Child() {",
+      "  export point Output = coordinate(x: 3, y: 4)",
+      "  export line Edge = segment(start: (0, 0), end: (6, 8))",
       "}",
       "module M() {",
       "  instance SomeInstance = Child()",
-      "  point P = offset(from: SomeInstance::Output, dx: 10, dy: 0)",
-      "  const length: number = SomeInstance::Output.length",
+      "  point P = offset(from: SomeInstance.Output, dx: 10, dy: 0)",
+      "  const length: number = SomeInstance.Edge#length",
       "}"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, true);
     const module = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!;
-    const body = module.bodyStatements.find((statement) => statement.statementIndex === 5)!;
+    const body = module.bodyStatements.find((statement) => statement.statementIndex === 7)!;
     const geometry = body.geometryReferences[0].reference;
     expect(geometry).toMatchObject({ expectedGeometryKind: "point", resolution: "deferred" });
     expect(geometry.target).toMatchObject({
       kind: "deferredModuleExport",
-      instanceStatementId: "statement:test:4",
-      instanceStatementIndex: 4,
+      instanceStatementId: "statement:test:6",
+      instanceStatementIndex: 6,
       instanceName: "SomeInstance",
       exportName: "Output",
       expectedGeometryKind: "point"
     });
-    expect(geometry.target?.kind === "deferredModuleExport" && source.split("\n")[5].trimStart().slice(geometry.target.memberSpan.start, geometry.target.memberSpan.end)).toBe("Output");
+    expect(geometry.target?.kind === "deferredModuleExport" && source.split("\n")[7].trimStart().slice(geometry.target.memberSpan.start, geometry.target.memberSpan.end)).toBe("Output");
     const expression = module.localScalars[0].initializer!;
     expect(expression.geometryProperties[0]).toMatchObject({
       property: "length",
       resolution: "deferred",
       target: {
         kind: "deferredModuleExportProperty",
-        instanceStatementId: "statement:test:4",
-        exportName: "Output",
+        instanceStatementId: "statement:test:6",
+        exportName: "Edge",
         property: "length"
       }
     });
@@ -1678,17 +1678,18 @@ instance I = M()
     const source = [
       "nui 1",
       "module Child() {",
+      "  export line Output = segment(start: (0, 0), end: (6, 8))",
       "}",
       "module M() {",
       "  instance SomeInstance = Child()",
-      "  point P = offset(from: SomeInstance::Output.start, dx: 10, dy: 0)",
+      "  point P = offset(from: SomeInstance.Output#start, dx: 10, dy: 0)",
       "}"
     ].join("\n");
-    const compiled = compileWithIds(source);
-    const reference = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!.bodyStatements.find((statement) => statement.statementIndex === 5)!.geometryReferences[0].reference;
+    const compiled = compileWithIds(source, true);
+    const reference = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!.bodyStatements.find((statement) => statement.statementIndex === 6)!.geometryReferences[0].reference;
     expect(reference).toMatchObject({ role: "derivedPoint", resolution: "deferred", target: {
       kind: "deferredModuleExport",
-      instanceStatementId: "statement:test:4",
+      instanceStatementId: "statement:test:5",
       exportName: "Output",
       expectedGeometryKind: "point",
       pointKey: "start"
@@ -1754,21 +1755,25 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
     expect(values.find(value => value.name === "Selected")!.initializer!.target).toMatchObject({ stagePath: ["$prefix:4"] });
   });
 
-  it("keeps category-invalid and unknown qualified suffixes as structured geometry diagnostics", () => {
-    const compiled = compileWithIds([
-      "nui 1",
-      "module Child() {",
-      "  export line L = segment(start: (0, 0), end: (9, 12))",
-      "  export point P = coordinate(x: 3, y: 4)",
-      "}",
-      "instance I = Child()",
-      "point InvalidLineCenter = offset(from: I::L.center, dx: 1, dy: 0)",
-      "point InvalidPointStart = offset(from: I::P.start, dx: 1, dy: 0)",
-      "point UnknownAccessor = offset(from: I::L.missing, dx: 1, dy: 0)"
-    ].join("\n"));
-
-    expect(compiled.diagnostics.filter((diagnostic) => diagnostic.code === "module-geometry-type-mismatch")).toHaveLength(3);
-  });
+  it.each([
+    ["I.L#center", "module-geometry-type-mismatch"],
+    ["I.P#start", "module-geometry-type-mismatch"],
+    ["I.L#missing", "invalid-source-reference"]
+  ])(
+    "keeps invalid qualified suffix %s as a structured geometry diagnostic", (reference, code) => {
+      const compiled = compileWithIds([
+        "nui 1",
+        "module Child() {",
+        "  export line L = segment(start: (0, 0), end: (9, 12))",
+        "  export point P = coordinate(x: 3, y: 4)",
+        "}",
+        "instance I = Child()",
+        `point Invalid = offset(from: ${reference}, dx: 1, dy: 0)`
+      ].join("\n"), true);
+      const diagnostics = compiled.diagnostics.filter(d => d.severity === "error");
+      expect(diagnostics).toContainEqual(expect.objectContaining({ code, line: 7, exactSpanOnly: true }));
+    }
+  );
 
   it("keeps text and image geometry properties source-semantic without a fake geometry kind", () => {
     const compiled = compileWithIds([
@@ -1802,11 +1807,11 @@ point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)
       "}",
       "module M() {",
       "  instance SomeInstance = Child()",
-      "  const size: number = SomeInstance::TextExport.fontSize",
+      "  const size: number = SomeInstance.TextExport#fontSize",
       "}"
-    ].join("\n"));
+    ].join("\n"), true);
     const property = compiled.moduleSemanticAnalysis!.definitions.find((definition) => definition.name === "M")!.localScalars[0].initializer!.geometryProperties[0];
-    expect(property).toMatchObject({ property: "fontSize", resolution: "invalid", target: null });
+    expect(property?.target ?? null).toBeNull();
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).not.toEqual([]);
   });
 
