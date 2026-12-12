@@ -19,6 +19,19 @@ const errorCodes = (compiled: ReturnType<typeof compile>) =>
     .map((diagnostic) => diagnostic.code)
     .filter((code): code is string => Boolean(code));
 
+it.each(["A#length", "A.length", "A#start"])(
+  "rejects %s as a path-valued conditional branch",
+  operand => {
+    const compiled = compile([
+      "nui 1",
+      "line A = segment(start: (0, 0), end: (3, 4))",
+      `const chosen: path = if (true) { ${operand} } else { A }`
+    ].join("\n"));
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.line === 3)).toBe(true);
+  }
+);
+
 describe("#1653 point-offset source tooling", () => {
   const source = [
     "nui 1",

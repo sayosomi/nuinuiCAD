@@ -4700,7 +4700,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     addDiagnostic: (diagnostic: ModuleScalarLocalDiagnostic) => void;
   }): ModuleGeometryValueExpressionSemantic | null => {
     const raw = source.slice(node.span.start, node.span.end);
+    const isAuthoredGeometryReference = (candidate: ScalarExpressionAst): boolean =>
+      candidate.kind === "referenceAccess" && Boolean(
+        parseDslAuthoredGeometryOperandReference(source.slice(candidate.span.start, candidate.span.end)) ||
+        projectAuthoredCollectionIndex(candidate)
+      );
     switch (node.kind) {
+      case "referenceAccess":
+        if (!isAuthoredGeometryReference(node)) {
+          addDiagnostic(issue("geometry-value-reference-required", node.span,
+            "geometry value の分岐結果には既存の bare geometry reference または対応する construction を指定してください。", {
+              presentation: { key: "diagnostic.geometry-value-reference-required" }
+            }));
+          return null;
+        }
+        return { kind: "reference", span: node.span, reference: resolveReference(raw, node.span, { expectedValueType, requireOptional }) };
       case "reference":
       case "geometryProperty":
       case "collectionIndex":
@@ -4723,7 +4737,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
         let fromNode = node.from;
         while (fromNode.kind === "group") fromNode = fromNode.expression;
-        if (fromNode.kind !== "reference" && fromNode.kind !== "geometryProperty" && fromNode.kind !== "collectionIndex") {
+        if (fromNode.kind !== "reference" && fromNode.kind !== "geometryProperty" && fromNode.kind !== "collectionIndex" &&
+            !isAuthoredGeometryReference(fromNode)) {
           addDiagnostic(issue("geometry-value-reference-required", fromNode.span, "座標オフセットの左辺には point 値への参照が必要です。", {
             presentation: { key: "diagnostic.geometry-value-reference-required" }
           }));
