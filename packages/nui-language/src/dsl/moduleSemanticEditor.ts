@@ -490,6 +490,18 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     if (statement) staleStatementRanges.set(statementIndex, { from: statement.documentRange.from, to: statement.documentRange.to });
     for (const site of references) if (!site.runtimeOnly) addGeometryReference(compiled, statementIndex, site.reference, add, addSourceTarget);
   }
+  // The role parser retains each authored module member's exact split
+  // spans, even in a drawable's numeric argument. Do not reconstruct
+  // a member from the already-lowered runtime scalar identifier.
+  for (const [statementId, sites] of analysis.rootElementScalarExpressionsByStatementId) {
+    const statementIndex = indexById.get(statementId);
+    if (statementIndex === undefined) continue;
+    for (const site of sites) for (const reference of site.expression.references) {
+      if (reference.authoredMember && reference.target?.kind === "deferredModuleScalarExport") {
+        addScalarReference(statementIndex, reference, add, addSourceTarget);
+      }
+    }
+  }
   for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
     const statementIndex = indexById.get(statementId);
     if (statementIndex === undefined) continue;

@@ -1734,7 +1734,20 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       resolveAuthoredScalarMember: input.stagedRootScalarReferenceRoles ? (receiver, member, span) => {
         if (isMappedBinder(receiver.name, receiver.nameSpan)) return null;
         const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member);
-        if (!qualified) return null;
+        if (!qualified) {
+          if (ownerIndex === null) return null;
+          const lookup = resolveModuleLexicalPath(lookupIndex, ownerIndex, parseDslReferenceToken(receiver.name));
+          if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance" ||
+              moduleOwnerIndexOf(statements, lookup.declaration.statementIndex) === ownerIndex) return null;
+          return {
+            target: null, type: null, resolution: "outerCapture",
+            diagnostic: issue("module-outer-capture", member.nameRange,
+              `module body から outer module instance「${receiver.name}」を暗黙 capture できません。`, {
+                relatedSources: relatedForDeclaration(lookup.declaration),
+                presentation: { key: "diagnostic.module-outer-capture", parameters: { name: receiver.name } }
+              })
+          };
+        }
         const resolution = resolveSourceScalar(statementIndex, ownerIndex, `${receiver.name}.${member.name}`, ownerIndex, span, qualified);
         return resolution.target ? resolution : { ...resolution, blockedAuthoredMember: {
           statementId: qualified.instance.statementId,

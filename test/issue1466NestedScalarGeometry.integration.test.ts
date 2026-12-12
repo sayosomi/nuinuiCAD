@@ -81,7 +81,10 @@ const assertIdentities = (doc: LastGoodDslDocument, source: string, unitId: stri
   const idFor = (path: string) => doc.statementMap.statementIdByStatementIndex!.get(indexFor(path))!;
   for (const oracle of oracles[unitId] ?? []) {
     const consumer = doc.statements[indexFor(oracle.consumer)]!;
-    const reference = oracle.reference.replace(/^@/, "");
+    const historical = oracle.reference.replace(/^@/, "");
+    // The frozen "via" identifies an actual instance; only its public
+    // member delimiter changes. Internal paths in the oracle stay exact.
+    const reference = oracle.via ? historical.replace(/::(?=[^:]+$)/, ".") : historical;
     const from = source.indexOf(reference, consumer.documentRange.from);
     expect(from).toBeGreaterThanOrEqual(consumer.documentRange.from);
     expect(from + reference.length).toBeLessThanOrEqual(consumer.documentRange.to);
@@ -96,6 +99,16 @@ const assertIdentities = (doc: LastGoodDslDocument, source: string, unitId: stri
       : `binding:${targetId}`;
     const typed = refs.some(o => o.identity.kind === "typed" && o.identity.bindingId === typedId);
     expect(typed || (ids.includes(targetId) && (!viaId || ids.includes(viaId))), `${oracle.consumer} -> ${oracle.reference} exact authored identity`).toBe(true);
+    if (viaId) {
+      const dot = reference.lastIndexOf(".");
+      const receiver = reference.slice(0, dot).split("::").at(-1)!;
+      expect(refs).toEqual(expect.arrayContaining([
+        expect.objectContaining({ from: from + dot - receiver.length, to: from + dot,
+          identity: { kind: "module", target: { kind: "moduleInstance", statementId: viaId } } }),
+        expect.objectContaining({ from: from + dot + 1, to: from + reference.length,
+          identity: { kind: "module", target: { kind: "moduleSource", statementId: targetId } } })
+      ]));
+    }
   }
 };
 const assertShape = (actual: unknown, expected: NumericShape, context: string) => {
@@ -133,7 +146,7 @@ const assertOracle = (payload: EvaluationPayload, doc: LastGoodDslDocument, orac
   }
 };
 const evaluate = async (source: string, previous: LastGoodDslDocument | undefined, record: Record<string, unknown>) => {
-  const compiled = compileCanonicalText(previous ? { sourceText: previous.sourceLines.join("\n"), docText: previous.sourceLines.join("\n"), doc: previous } : regenerateCanonicalFromModel(emptyDocument(), 1), source);
+  const compiled = compileCanonicalText(previous ? { sourceText: previous.sourceLines.join("\n"), docText: previous.sourceLines.join("\n"), doc: previous } : regenerateCanonicalFromModel(emptyDocument(), 1, true), source, { stagedRootScalarReferenceRoles: true });
   record.source = source;
   record.compileStatus = compiled.status;
   record.diagnostics = compiled.diagnostics;
@@ -158,10 +171,10 @@ const evaluate = async (source: string, previous: LastGoodDslDocument | undefine
     const definition = current.statements[exported.statementIndex]!.enclosing!.statementIndex;
     const definitionId = namespace.allDeclarations.find(d => d.statementIndex === definition)!.statementId;
     const expectedId = moduleScalarBindingIdFor([instance.statementId], definitionId, exported.statementId);
-    const lookup = current.bindingAnalysis?.catalog.sourceNamespaceBindingResolver?.("::Copy::n", consumer.statementIndex,
+    const lookup = current.bindingAnalysis?.catalog.sourceNamespaceBindingResolver?.("::Copy.n", consumer.statementIndex,
       namespace.scopeIndex.scopeOfStatement.get(consumer.statementIndex)!);
     record.firstOwnerRoute = { expectedId, lookup };
-    expect(lookup, "absolute root instance identity at the producing resolver").toEqual({ kind: "resolved", bindingId: expectedId });
+    expect(lookup, "absolute root instance identity at the producing resolver").toMatchObject({ kind: "resolved", bindingId: expectedId });
   }
   expect(compiled.status).not.toBe("fatal");
   const doc = compiled.doc;
@@ -208,9 +221,13 @@ describe("Issue #1466 frozen nested scalar geometry", () => {
         let source = canonicalRegressionSource(unit.source);
         const legal = (legalVariants as Unit[]).find(v => v.id === unit.id);
         if (legal && unit.id === "D06") {
-          const original = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+          const original = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source, { stagedRootScalarReferenceRoles: true });
           record.originalInvalidDiagnostics = original.diagnostics;
-          expect(original.diagnostics.some(d => d.code === "module-unknown-geometry-property")).toBe(true);
+          const refusal = original.diagnostics.find(d =>
+            d.code === "module-geometry-property-reference" && d.severity === "error" && d.line === 9);
+          expect(refusal).toBeDefined();
+          const span = refusal?.physicalSpan?.segments[0];
+          expect(span ? source.slice(span.from, span.to) : "").toBe("L#endPoint#y");
           record.legalVariant = legal;
           source = canonicalRegressionSource(legal.source);
         } else if (legal) {

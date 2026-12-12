@@ -4116,8 +4116,10 @@ export const compileDslDocument = (
     const hasRootOptionalMemberOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
       .some((site) => (site.expression.optionalMembers?.length ?? 0) > 0);
     const hasRootAuthoredScalarOccurrences = options.stagedRootScalarReferenceRoles &&
-      [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
-        site.expression.references.some(reference => reference.authoredMember));
+      ([...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
+        site.expression.references.some(reference => reference.authoredMember)) ||
+       [...moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
+        sites.some(site => site.expression.references.some(reference => reference.authoredMember))));
     if (
       usableExportBindingSeeds.length > 0 || hasRootAuthoredScalarOccurrences ||
       hasRootGeometryRuntimeOccurrences ||
@@ -4177,7 +4179,9 @@ export const compileDslDocument = (
         if (!options.stagedRootScalarReferenceRoles) return [];
         const id = stableStatementIdByIndex.get(statementIndex);
         const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
-        return [...site?.expression.references ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? []]
+        const drawableReferences = id ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id)
+          ?.flatMap(entry => entry.expression.references) : undefined;
+        return [...site?.expression.references ?? [], ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? []]
           .filter(ref => ref.authoredMember && (ref.resolution === "resolved" || ref.blockedAuthoredMember));
       };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {

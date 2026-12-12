@@ -60,8 +60,8 @@
     "source": "nui 1\n// #1513 S1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 73))\narc R = corner(end1: A#end, end2: B#start, radius: 13)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "03787bd5b7a7c8509ab23c19c37ba738973976082457bf5df7e993e71ba61321": {
-    "sha256": "e2cc15baa1276aef77667ebdc4c2e8e29da7a7d0e8ffa722e6aa23f4966cb27d",
-    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  const input: number = seed * 3 - 1\n  instance Kid = Child(v: input)\n  export point P = coordinate(x: Kid::n, y: 4)\n}\ninstance Copy = Parent(seed: 5)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  const input: number = seed * 3 - 1\n  instance Kid = Child(v: input)\n  export point P = coordinate(x: Kid.n, y: 4)\n}\ninstance Copy = Parent(seed: 5)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "9f3e3fd60377729152e39c453d157bd44e60e188a8cfb5ad0db4a13ff045a42e"
   },
   "03d1deb9073fcf01c929c5c97ce1da88f44f2393aecb7e846d51a979292be6e6": {
     "sha256": "b214632f023e522bfb3febea67811756794e6e9d1a9d91a916b83be7ad471553",
@@ -72,8 +72,8 @@
     "source": "nui 1\nconst Unit: number = 528\nconst Zero: number = 0\nconst Ticks: number[] = [1]\nfor Tick in Ticks carry Total: number = Unit {\npoint Incoming = coordinate(x: Total, y: Tick)\nconst Chosen: number = if (Tick > 0) { Tick / Zero } else { Total * 2 + Tick }\nnext Total = Chosen\n}\nconst Result: number = Total\n"
   },
   "03dd75b36628989bd63eb351bb2ce840266495428e0ec5e97ec90d32c9099933": {
-    "sha256": "3f8658502c3f7c920d597c8c0b311f93ae1c660006755fb11f8413884ecd038f",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  export point P = coordinate(x: Kid::n, y: 5)\n  instance Kid = Child()\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  export point P = coordinate(x: Kid.n, y: 5)\n  instance Kid = Child()\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "8c04211e67adf3f7e7b184bd096d410632a4a335af27875a73127047cc975f34"
   },
   "040fc8f15e6fee2fd3bafa13a43f5ddb0f535b522d0e37fa72405606f87ce2d9": {
     "sha256": "a90c64a0c3aaa1e9f1d20ac4d8a4dd1709d45156ac6b021936963a21f07d7c77",
@@ -164,8 +164,8 @@
     "source": "nui 1\nconst Unit: number = 650\nconst Zero: number = 0\nconst Ticks: number[] = [1, 2]\nmodule Box(Seed: number) {\nconst Selected: point = if (Seed > 0) { coordinate(x: Seed + 3, y: 17) } else { coordinate(x: Seed / 0, y: 29) }\nexport point Mark = from(source: Selected)\n}\ninstance Dormant(enabled: false) = Box(Seed: 0)\npoint Blocked = from(source: Dormant::Mark)\nfor Tick in Ticks {\ninstance Live = Box(Seed: Tick)\npoint Observed = from(source: Live::Mark)\n}\nconst Independent: number = Unit / Zero\nconst Surviving: number = Unit + 9\n"
   },
   "0816b0707d8c481858cc3a64ae18d4f6da61b30650145da29a0b428510b3d562": {
-    "sha256": "173e1489f57b285ca97d1000cd6d2fc9bb5fa6b072ff595c56b98ae66469e3b2",
-    "source": "nui 1\nmodule Left() {\n  module Child() {\n    export const n: number = 2\n  }\n  instance Kid = Child()\n  export point P = coordinate(x: Kid::n, y: 1)\n}\nmodule Right() {\n  module Child() {\n    export const n: number = 13\n  }\n  instance Kid = Child()\n  export point P = coordinate(x: Kid::n, y: 1)\n}\ninstance A = Left()\ninstance B = Right()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Left() {\n  module Child() {\n    export const n: number = 2\n  }\n  instance Kid = Child()\n  export point P = coordinate(x: Kid.n, y: 1)\n}\nmodule Right() {\n  module Child() {\n    export const n: number = 13\n  }\n  instance Kid = Child()\n  export point P = coordinate(x: Kid.n, y: 1)\n}\ninstance A = Left()\ninstance B = Right()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "470c38055fe241c384b99250b4d18191b7398323536502fc3975493d81376837"
   },
   "084818a19923a81a79ef90c3ec5df5adb972cd168bcdf3d6c421b2e9530d02b3": {
     "sha256": "9215da963d9ebe41238ceab54e76a61fa11a0b570851feda38787a58103be012",
@@ -256,8 +256,8 @@
     "source": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (-31, -47), end: (158.47083333333333, -47))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "0d37f722b7b948afcb763f9c1c85e4ecdb986cd6cb4dfa4b7becde65ad379e09": {
-    "sha256": "3dff2b77917b14a70addadb8e3a7476aa09ccba7d938b882ae33c9c17fb187f0",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 10\n  }\n  instance Kid = Child()\n  export arc Arc = arc(center: (4, -2), radius: Kid::n, start: 0, end: -90, direction: @clockwise)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 10\n  }\n  instance Kid = Child()\n  export arc Arc = arc(center: (4, -2), radius: Kid.n, start: 0, end: -90, direction: @clockwise)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "73bacaeda68db262548b0e8d2666a2b028a5b17b63ff06308b7b01e860c9be91"
   },
   "0d3c6f634e96dc9b8bf5c76c71be9644582f2b9c3a22bf42f2fef051d5fd68ed": {
     "sha256": "fb310e54604e7e3bc68a5a49636d7042c609fb9f7926371fd561d1e29d248756",
@@ -404,8 +404,8 @@
     "source": "nui 1\nconst width: number = 19\npoint P = coordinate(x: width + 2, y: -7)\ncurve Curve = bezier(start: P, end: (width * 2, 11), startAngle: 90, startLength: 8, endAngle: 180, endLength: 5)\n"
   },
   "15464739d026a109280c1e7c928d5ae679d0da817fc73011b92ec6c03785a7c9": {
-    "sha256": "f727716fb168cb8676ee1e551cf9f63850928d8303fff8685919f8dc48745704",
-    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Kid = Child(v: seed)\n  export point P = coordinate(x: Kid::n, y: seed)\n}\ninstance Copy = Parent(seed: 3)\ninstance Other = Parent(seed: 11)\npoint Root = offset(from: Other::P, dx: -1, dy: 2)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Kid = Child(v: seed)\n  export point P = coordinate(x: Kid.n, y: seed)\n}\ninstance Copy = Parent(seed: 3)\ninstance Other = Parent(seed: 11)\npoint Root = offset(from: Other.P, dx: -1, dy: 2)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "88510450c296ee3968be13688637240bec3539abf59e42097c760a057ced9ea5"
   },
   "15891d92b8997bcbe444901d7d99c50dae791a1b2acbe0fed0e030591c9b71c5": {
     "sha256": "69787ba1243875c0c21ff9190cbe5c11214ad935f4b3853461789591b4537c33",
@@ -580,8 +580,8 @@
     "source": "nui 1\n// #1509 N2: frozen independently before evaluation\nconst width: number = 50\nconst radius: number = 50\nconst allowance: number = 4\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle SeamInk {\n width: 2px,\n color: #ab5412,\n}\nstyle MarkInk {\n width: 2px,\n color: #127a45,\n}\ngroup Piece {\n point Origin = coordinate(x: 0, y: 0)\n line Straight = segment(start: (0, 0), end: (width, 0), visible: false)\n arc Bend = arc(center: (width, radius), radius: radius, start: 270, end: 360, direction: @counterclockwise, visible: false)\n line Contour [Ink] = join(paths: [Straight, Bend], closed: false)\n line Allowance [SeamInk] = offset(sources: [Contour], distance: allowance, side: @right, closed: false)\n point Station1 = onLine(from: Contour.start, ratio: 0.52, visible: false)\n point Tip1 = tangentOffset(line: Contour, base: Station1, angle: -90, distance: 4, visible: false)\n line Mark1 [MarkInk] = segment(start: Station1, end: Tip1, visible: true)\n point Station2 = onLine(from: Contour.start, ratio: 0.83, visible: false)\n point Tip2 = tangentOffset(line: Contour, base: Station2, angle: -90, distance: 9, visible: false)\n line Mark2 [MarkInk] = segment(start: Station2, end: Tip2, visible: true)\n}\ngroup Control {\n line Calibration [Ink] = segment(start: (0, -15), end: (100, -15))\n line Sibling [Ink] = segment(start: (0, -10), end: (3, -6))\n}\ngroup Unselected {\n line Outside = segment(start: (9000, 9000), end: (9100, 9000))\n}\nlayout Pattern {\n place Piece(origin: Piece::Origin, at: (0, 0), scale: 1, angle: 0, mirror: false)\n place Control(at: (0, 0))\n}\nsvg Vector(layout: Pattern, layers: [default], margin: 3)\nprint Paper(layout: Pattern, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "1d512ca0efa0a9c89090db45bb8bd44652ea643aee3335ad648607e21c1ed828": {
-    "sha256": "cbba0e6ddf1d4b3311bb21a4448f22e2c4d812fada9c107467d6a9a7ca0af9ea",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  const alias: number = Kid::n\n  export point Direct = coordinate(x: Kid::n, y: -Kid::n)\n  point Literal = coordinate(x: 3, y: -3)\n  point Alias = coordinate(x: alias, y: -alias)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  const alias: number = Kid.n\n  export point Direct = coordinate(x: Kid.n, y: -Kid.n)\n  point Literal = coordinate(x: 3, y: -3)\n  point Alias = coordinate(x: alias, y: -alias)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "bc94ea66ee10a0060a31335968242a4044f1b8144c2b6bf1e18f3b9873b478ef"
   },
   "1e8d5cbde6b632225b77a0a90e6aca3a1f0f6cd48049d5ce1c1ccb199c24c2c7": {
     "sha256": "56cac1d05f3a246347066641804c7e04dac725964d5bbf655cea8fd16cee824a",
@@ -820,12 +820,12 @@
     "source": "nui 1\n// X2: separately frozen authority-based fixture\npoint Anchor = coordinate(x: 0, y: 0)\nline Anchur = segment(start: Anchor, end: Anchor)\ngroup Hidden {\n point Anchra = coordinate(x: 1, y: 1)\n}\nline Use = segment(start: Anchro, end: Anchor)\n"
   },
   "2e92d3e2e328229a4b2b87ec97ddd6ec9c4b3a07610972a66c09b6b2bcfb0605": {
-    "sha256": "8c1da24b729f2ce0fc98398af33ab3704f3facaebbe8f97bc342c04426d3ac96",
-    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v\n  }\n  instance Kid = Child(v: 7)\n  export point P = coordinate(x: Kid::n, y: -2)\n}\ninstance Copy = Parent()\npoint Root = from(source: Copy::P)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v\n  }\n  instance Kid = Child(v: 7)\n  export point P = coordinate(x: Kid.n, y: -2)\n}\ninstance Copy = Parent()\npoint Root = from(source: Copy.P)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "776a6c2d5388cdc49bc0127576c84ffb12e67221f8a1e86e71dc68d304c6ce98"
   },
   "2ea59395b63f23bb4e20b35e4ffd4b6cdd443c31215dcf605f28d1f875b600fe": {
-    "sha256": "633e8f36973f96d0d8d35e435f52719b918e35657c2c113521be933a811797a4",
-    "source": "nui 1\nmodule Child() {\n  export const n: number = 3\n}\ninstance Copy = Child()\ngroup G {\n  const Copy: number = 17\n  point P = coordinate(x: ::Copy::n, y: Copy)\n}\n"
+    "source": "nui 1\nmodule Child() {\n  export const n: number = 3\n}\ninstance Copy = Child()\ngroup G {\n  const Copy: number = 17\n  point P = coordinate(x: ::Copy.n, y: Copy)\n}\n",
+    "sha256": "d20b95724b3d08bc4735d03df9c24f7104e06909a5c31a1831e92c3e97d85c6e"
   },
   "2ea8e1eeebb4e9967d4d36382743886e60b165a01b7ce862763ecd0cf54d13f5": {
     "sha256": "ddfe156aa26244843ff1d4ea56271ba124a7a153eb5560c6ac3d89f0863702b6",
@@ -1124,8 +1124,8 @@
     "source": "nui 1\nconst width: number = 30\nconst factor: number = 2\nline Source = segment(start: (2, 3), end: (2 + width, 3))\ntransformCopy Copies_Copy(startPoint: (2, 3), endPoint: (10, -5), scale: factor, angleDeg: 90, mirrorX: false, parts: [Copy: Source])\npoint Tip = onLine(from: Copies_Copy::Copy.start, ratio: 0.75)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "3e493f3b60b29d9dadc7b386658b281a79a160768ffd80c9eced1a7efd6432c0": {
-    "sha256": "05acbfcd649581e97f166dd8ebbb255cd48fc62c94d8969869e1e050cb0585ae",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  line L = segment(start: (0, 0), end: (Kid::n, 4))\n  export const length: number = L.length\n  export point P = coordinate(x: length, y: L.end.y)\n}\ninstance Copy = Parent()\nconst length: number = Copy::length\npoint Root = coordinate(x: length * 2, y: 1)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  line L = segment(start: (0, 0), end: (Kid.n, 4))\n  export const length: number = L#length\n  export point P = coordinate(x: length, y: L#endPoint#y)\n}\ninstance Copy = Parent()\nconst length: number = Copy.length\npoint Root = coordinate(x: length * 2, y: 1)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "13574b4b0e14950a523b97e6d65c0445bf9386958cc3610f366e94824135ec19"
   },
   "3e4b479d4614b3bc5e5e4dc12bd9fc14dbd2c64489689bc2f959ec4b9e3d3e86": {
     "sha256": "1a44b9ccc9d88af7d127175c5b10e7aaca16c86497e820807916c03a59d42102",
@@ -1204,8 +1204,8 @@
     "source": "nui 1\npoint Control = coordinate(x: -113, y: 71)\nconst values: number[] = [6]\npoint Count = coordinate(x: values.length, y: 9)\n"
   },
   "425e18fe3f41775dc9503314feade72b768e9d18b60c76be92f3e1cbe8160c31": {
-    "sha256": "ee7221ea97b42b3d7e7f5224d1113bdddb32be67c813a773ba1e1deb3ed1a440",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  export point P = coordinate(x: Kid::n, y: 5)\n}\ninstance Copy = Parent()\npoint Root = offset(from: Copy::P, dx: 2, dy: 1)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  export point P = coordinate(x: Kid.n, y: 5)\n}\ninstance Copy = Parent()\npoint Root = offset(from: Copy.P, dx: 2, dy: 1)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "41d30def795c4104c57219829e9efce7b59d324ea5ffe133b7c852381ea92837"
   },
   "427e022253ebc8eb45ce85e4f26084cd6e313795c8d0a9c458dce41c67f566ba": {
     "sha256": "68e1c64f38e22803136f6587405f8b9b4ad2215e644e44dd4574ce43eb4383bf",
@@ -1260,8 +1260,8 @@
     "source": "nui 1\nconst Unit: number = 5\nconst Delta: number = 20\nconst Ticks: number[] = [1,2,3]\nfor Tick in Ticks carry Total: number = 3 carry Values: number[] = [5, 25] {\npoint Incoming = coordinate(x: Values[0], y: Total)\npoint Indexed = coordinate(x: Values[1], y: Tick)\nconst Mapped: number[] = for Item in Values { if (Tick > 0) { Item + Total + Tick } else { 1 / 0 } }\nnext Values = Mapped\nnext Total = if (Tick > 0) { Total + Values[1] + Tick } else { 1 / 0 }\n}\nconst Final0: number = Values[0]\nconst Final1: number = Values[1]\nconst FinalTotal: number = Total\npoint Final = coordinate(x: Final0, y: FinalTotal)\n"
   },
   "45eae3862e16310b7cb4fe640a10a1b8d0a840c222cccb7c835af3e4b06e676e": {
-    "sha256": "9001b1ebe35296a76cd90035a239791d2140580880ada60a13214387b9016e27",
-    "source": "nui 1\nmodule Child() {\n  export const n: number = 3\n}\ninstance Copy = Child()\ngroup G {\n  point P = coordinate(x: ::Copy::n, y: 0)\n}\n"
+    "source": "nui 1\nmodule Child() {\n  export const n: number = 3\n}\ninstance Copy = Child()\ngroup G {\n  point P = coordinate(x: ::Copy.n, y: 0)\n}\n",
+    "sha256": "7d012ab4a06876e3595fc9f6667518ca3c7cb986971bba6ab1a203c796d7cb10"
   },
   "4607b536384a2401b64b3428160202d2fa77e85dcb47550f70aa997c4e8e6f63": {
     "sha256": "42a71b602255af05477f1c55a3433daf16076bbfec5a0f735c6a39d2286ce678",
@@ -1452,8 +1452,8 @@
     "source": "nui 1\n\nline GuideH = segment(start: (30, 0), end: (40, 0))\nline GuideV = segment(start: (35, -5), end: (35, 5))\nedge [GuideH.end, GuideV.start](index: 0)\n\ncurve Outline = bezier(\n  start: (0, 0),\n  end: (10, 0),\n  startAngle: 0,\n  startLength: 5,\n  endAngle: 180,\n  endLength: 5,\n)\nmove Outline(from: (0, 0), to: (10, 0), scale: 1, angleDeg: 0, mirrorX: false)\nextract Extracted(\n  source: Outline,\n  parts: [\n    lower in default: start..end,\n  ],\n)\nmove Extracted::lower(\n  from: (10, 0),\n  to: (0, 0),\n  scale: 1,\n  angleDeg: 0,\n  mirrorX: false,\n)\nline Dart = segment(start: (-5, -2), end: (-5, 2))\nconst PureHit: point = intersection(line1: Extracted::lower, line2: Dart, index: 0, extensions: true)\nedge [Extracted::lower.start, Dart.end](index: 0)\nconst probe_extract: number = Extracted::lower.startPoint.x\nconst probe_dart: number = Dart.endPoint.x\n"
   },
   "4e8e424c919f0fd3147afb56747748efba3be63084feb064f3ad9cd816e101de": {
-    "sha256": "cb0fcd6aba29462bc7e9b7779af326d208ae978dcdad9e281890c82d74322694",
-    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Kid = Child(v: seed)\n  export point P = coordinate(x: Kid::n, y: 4)\n}\ninstance Copy = Parent(seed: 3)\ninstance Neighbor = Parent(seed: 19)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Kid = Child(v: seed)\n  export point P = coordinate(x: Kid.n, y: 4)\n}\ninstance Copy = Parent(seed: 3)\ninstance Neighbor = Parent(seed: 19)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "8aaf4c4a5ccbc1c1b3c2bb9275c639d9af4e312c27723d9bf831c7eb4a14177e"
   },
   "4ef1bde7fec43bb7ef8f81b7daabd2f506b1a668167c69614f4057c9e8f2e64b": {
     "sha256": "cdadb63fb632d0a70dd3fc66dd65121493c0fbe7981a15ae901b7d2d9262e514",
@@ -1900,8 +1900,8 @@
     "source": "nui 1\nconst TwinDelta: number = 8\nconst TwinUnit: number = 4\nconst TwinPadding: number = TwinUnit + TwinDelta\nconst TwinTicks: number[] = [4,12]\nmodule TwinBox(TwinSeed: number) {\nconst TwinPrivate: point = if (TwinSeed > 0) { coordinate(x: TwinSeed / 0, y: 0) } else { coordinate(x: TwinSeed + 5, y: 8) }\nconst TwinSend: point = TwinPrivate\nexport point TwinMark = from(source: TwinSend)\n}\nfor TwinTick in TwinTicks {\ninstance TwinLive = TwinBox(TwinSeed: -TwinTick)\npoint TwinConsumer = from(source: TwinLive::TwinMark)\n}\npoint TwinSurvivor = coordinate(x: TwinUnit + TwinDelta, y: 0)\n"
   },
   "64862e4b8741fc7bccfb58b410dbff39a07312a788ad2556f6bdb58cba44f941": {
-    "sha256": "c96f4c4a980ef23921b6b83da6e30fec75df2ea87c7028d88978f9b4a66bdd26",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  const alias: number = Kid::n\n  point P = coordinate(x: -alias, y: 0)\n}\ninstance Copy = Parent()\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  const alias: number = Kid.n\n  point P = coordinate(x: -alias, y: 0)\n}\ninstance Copy = Parent()\n",
+    "sha256": "2b8808214935e376d4054cda8422570cecc84080523d61df2dbb073e820307d8"
   },
   "64cfb8b2beda86e2d2ecc5655e18f804450d408b293ca6deb764232d1ff1e028": {
     "sha256": "984aef1abb5672ba6333d0fc21fdfd5ea1551205c262ae642fcec72c97c2d1c5",
@@ -1928,8 +1928,8 @@
     "source": "nui 1\n// untouched mission sentinel\npoint Base = coordinate(x: 2, y: 3)\npoint P = coordinate(x: 5, y: 7)\nline L = segment(start: Base, end: P)\n// untouched final sentinel"
   },
   "65c4e0ee89534e21db8b2b416e59a306e89bcfe1e8df63076c088bda6fd5248b": {
-    "sha256": "64a8ad908d0838bbd4a080e508de7abb8d6c3ecff3039889bf62bb3c128c613e",
-    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Off(enabled: false) = Child(v: 3)\n  instance On = Child(v: 7)\n  export point Bad = coordinate(x: Off::n, y: 1)\n  export point Good = coordinate(x: On::n, y: 2)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\nmodule Independent() {\n  module Child() {\n    export const n: number = 14\n  }\n  instance On = Child()\n  export point Good = coordinate(x: On::n, y: 2)\n}\ninstance Safe = Independent()\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Off(enabled: false) = Child(v: 3)\n  instance On = Child(v: 7)\n  export point Bad = coordinate(x: Off.n, y: 1)\n  export point Good = coordinate(x: On.n, y: 2)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\nmodule Independent() {\n  module Child() {\n    export const n: number = 14\n  }\n  instance On = Child()\n  export point Good = coordinate(x: On.n, y: 2)\n}\ninstance Safe = Independent()\n",
+    "sha256": "fd6c44145fecb61183df9af9aa54c4a46ebceed27e7bf7963eeaff8ae13cb4d5"
   },
   "65db1908f00b3297142da50891fadabab145226e4b154aafc51dc6db207edd69": {
     "sha256": "770caf9260a70e7e417c2c058480ab1f27e5dee449eee7a935544d1312151e3c",
@@ -1976,8 +1976,8 @@
     "source": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Red {\n width: 2px,\n color: #aa5612,\n}\nconst values: number[] = [11, 6]\ngroup Piece {\n point Origin = coordinate(x: 3, y: -5)\n if (values.length > 0) {\n  line Mark [Ink] = segment(start: (11, 5), end: (14, 9))\n }\n\n}\ngroup Control {\n point Ignored = coordinate(x: -1000, y: -2000)\n line Calibration [Ink] = segment(start: (-107, -31), end: (-7, -31))\n line Sibling [Red] = segment(start: (2, -11), end: (5, -7))\n}\ngroup Unselected {\n line Outside [Ink] = segment(start: (5000, 5000), end: (5100, 5000))\n}\nlayout Pattern {\n place Piece(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place Control(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg Vector(layout: Pattern, layers: [default], margin: 3)\nprint Paper(layout: Pattern, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "68154002692da897e8755377d5e2801eeac07630fef9b958641d11dde183e62f": {
-    "sha256": "a2141956c567dd1b0ab45ff767762f8577719373e3a1a399c891aede5f357a3b",
-    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  export point P = coordinate(x: Kid::n + 1, y: 4)\n  instance Kid = Child(v: seed)\n}\ninstance Left = Parent(seed: -4)\ninstance Right = Parent(seed: 9)\n"
+    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  export point P = coordinate(x: Kid.n + 1, y: 4)\n  instance Kid = Child(v: seed)\n}\ninstance Left = Parent(seed: -4)\ninstance Right = Parent(seed: 9)\n",
+    "sha256": "e9b7cd0810697d476dfa0b10cb25a20d23fda8dfba9babc7a3fe4df70a647544"
   },
   "682332be349ce9099c8439038cfb5e58594124e44a8a4d877866de1b435c03c0": {
     "sha256": "6875d101e8ab579e9eb5b210b1d8e94c5ac29e813e824b07bdecb633e6edf4ce",
@@ -2140,8 +2140,8 @@
     "source": "nui 1\n// 😀 Anchor stays in this comment.\npoint Anchor = coordinate(x: 3, y: 4)\npoint Observer = offset(from: Anchor, dx: 7, dy: -2)\npoint Control = coordinate(x: 91, y: 92)\n"
   },
   "6fde3dcefd72bdd428599f03b7cc9a4561bf467094300f28bdbaeb7abfe7b854": {
-    "sha256": "eed7ef8d182aa9e4451c1aa7d5060c14c9bb3fb3ef9a57fca5f1ba7a83415d82",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  point P = coordinate(x: Kid::n, y: 0)\n  instance Kid = Child()\n}\ninstance Copy = Parent()\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  point P = coordinate(x: Kid.n, y: 0)\n  instance Kid = Child()\n}\ninstance Copy = Parent()\n",
+    "sha256": "56a2224cfc1f59c55b64f74aa52f94f1d8b98c75e34e25094fbef5aa1464bf33"
   },
   "707bc852441b2990dbf644a62bc05ca0c514f50902c75ff2b76a6826c8d9cdeb": {
     "sha256": "2631f1baed35f23a2ce612b31dda5ebbabf5300ee7b295d6499c99fb8ef887bb",
@@ -2352,8 +2352,8 @@
     "source": "nui 1\nconst value: number = 5\nconst occupied: number = 91\ngroup Inner {\n const inner: number = 17\n point Observer = coordinate(x: value, y: inner)\n}\npoint Control = coordinate(x: occupied, y: value)\n"
   },
   "7b0758be7eafc28352269d449b393f878e5123624074e0d909bfd89c98c85997": {
-    "sha256": "3e7b703ddca63095b9f0da76e7e01316fb29c32217935d0a64d41d8137e76185",
-    "source": "nui 1\nmodule Parent() {\n  module Child(v: number = 4) {\n    export const n: number = v + 2\n  }\n  instance Default = Child()\n  instance Override = Child(v: 9)\n  export point P = coordinate(x: Default::n, y: Override::n)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child(v: number = 4) {\n    export const n: number = v + 2\n  }\n  instance Default = Child()\n  instance Override = Child(v: 9)\n  export point P = coordinate(x: Default.n, y: Override.n)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "fe9d4d5a67f86301acdaa55159fbdcfa7dfd8b650177690670d3ee4ae1557110"
   },
   "7b3fdb1094b2390d04fd63ce921c4e6896df114e6b298392e708d595246fd29d": {
     "sha256": "5264f8b560f8005e51024cae63a6cbea3f2fb675d550407bc460aeb69e5a556a",
@@ -2492,8 +2492,8 @@
     "source": "nui 1\nconst Unit: number = 5\nconst Delta: number = 101\nconst Ticks: number[] = [1, 2]\nconst Padding: number = Unit + Delta\npoint Seed0 = coordinate(x: 5, y: -101)\npoint Seed1 = coordinate(x: 8, y: 103)\npoint Seed2 = coordinate(x: 106, y: 202)\npoint Seed3 = coordinate(x: 207, y: -303)\npoint Seed4 = coordinate(x: 510, y: 707)\nconst LeftSeed: point[] = [Seed0, Seed1]\nconst RightSeed: point[] = [Seed2, Seed3, Seed4]\nconst LeftForward: point[] = LeftSeed\nconst RightForward: point[] = RightSeed\nfor Tick in Ticks carry Left: point[] = LeftForward carry Right: point[] = RightForward {\npoint IncomingLeft0 = from(source: Left[0])\npoint IncomingLeft1 = from(source: Left[1])\nconst CountLeft: number = Left.length\nconst ExtraLeft: point = if (CountLeft > 2) { Left[2] } else { Seed0 }\npoint IncomingLeft2 = from(source: ExtraLeft)\npoint IncomingLeftCount = coordinate(x: CountLeft, y: 0)\npoint IncomingRight0 = from(source: Right[0])\npoint IncomingRight1 = from(source: Right[1])\nconst CountRight: number = Right.length\nconst ExtraRight: point = if (CountRight > 2) { Right[2] } else { Seed0 }\npoint IncomingRight2 = from(source: ExtraRight)\npoint IncomingRightCount = coordinate(x: CountRight, y: 0)\nnext Left = Right\nnext Right = Left\n}\nconst FinalLeftCount: number = Left.length\nconst FinalLeft0Alias: point = Left[0]\npoint FinalLeft0 = from(source: FinalLeft0Alias)\nconst FinalLeft1Alias: point = Left[1]\npoint FinalLeft1 = from(source: FinalLeft1Alias)\nconst FinalRightCount: number = Right.length\nconst FinalRight0Alias: point = Right[0]\npoint FinalRight0 = from(source: FinalRight0Alias)\nconst FinalRight1Alias: point = Right[1]\npoint FinalRight1 = from(source: FinalRight1Alias)\nconst FinalRight2Alias: point = Right[2]\npoint FinalRight2 = from(source: FinalRight2Alias)\n"
   },
   "8345711bf65d29e53a684ae3ff98f874a76da9f69240332b6715ca6bc20850e4": {
-    "sha256": "4a216727a25f371037d902866d48d1e4f68d7172d3edaff6cc7dfa87f557d71e",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  const alias: number = Kid::n\n  point P = coordinate(x: alias, y: 0)\n  instance Kid = Child()\n}\ninstance Copy = Parent()\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  const alias: number = Kid.n\n  point P = coordinate(x: alias, y: 0)\n  instance Kid = Child()\n}\ninstance Copy = Parent()\n",
+    "sha256": "cf865ced358a79e59d2e718ec3f7549c54d47c0b4e8424a95e961a04ec287b6e"
   },
   "84094337f32b20cbb1f8260690bba1875d717adccebd01a325230a7d3b672372": {
     "sha256": "9156a3a10ae40d41883c501f745814ba8c16654c75837e7a53578172e2fb28cb",
@@ -2884,8 +2884,8 @@
     "source": "nui 1\nconst Unit: number = 699\nconst Delta: number = 110\nconst Ticks: number[] = [1, 2, 3, 4]\nconst Padding: number = Unit + Delta\nline Seed = segment(start: (Unit, 2), end: (Unit + 15, 22))\nmove Seed (from: (0, 0), to: (3, 7))\nconst Shifted: path = Seed\nmove Seed (from: (0, 0), to: (101, 203))\nline Other = segment(start: (Unit + 40, 0 - 8), end: (Unit + 56, 55))\nconst OtherBase: path = Other\nfor Tick in Ticks carry Edge: path = Shifted carry Spare: path = OtherBase {\npoint IncomingStart = from(source: Edge.start)\npoint IncomingEnd = from(source: Edge.end)\nconst SendEdge: path = Spare\nconst SendSpare: path = Edge\nnext Edge = SendEdge\nnext Spare = SendSpare\n}\nconst Routes: path[] = [Edge, Spare]\nconst ForwardRoutes: path[] = Routes\nconst Selected0: path = ForwardRoutes[0]\npath Result0 = from(source: Selected0)\npoint Start0 = from(source: Selected0.start)\npoint End0 = from(source: Selected0.end)\nconst Selected1: path = ForwardRoutes[1]\npath Result1 = from(source: Selected1)\npoint Start1 = from(source: Selected1.start)\npoint End1 = from(source: Selected1.end)\n"
   },
   "9878af3f9ecdd8e9ad3947fa815fc7effdd4b251800d84600dd343d5045fe2a9": {
-    "sha256": "f6cf01d95e7c005ab3fe80084b5ad9bd780f197afd3b398bffa58dc430c8762b",
-    "source": "nui 1\n// untouched mission sentinel\nmodule Outer(width: number) {\n  module Inner(v: number) {\n    export point P = coordinate(x: v, y: 2)\n    export const n: number = v + 1\n  }\n  instance Kid = Inner(v: width)\n  export point P = offset(from: Kid::P, dx: Kid::n, dy: 1)\n}\ninstance Copy = Outer(width: 5)\nline L = segment(start: Copy::P, end: (20, 9))\n// untouched final sentinel"
+    "source": "nui 1\n// untouched mission sentinel\nmodule Outer(width: number) {\n  module Inner(v: number) {\n    export point P = coordinate(x: v, y: 2)\n    export const n: number = v + 1\n  }\n  instance Kid = Inner(v: width)\n  export point P = offset(from: Kid.P, dx: Kid.n, dy: 1)\n}\ninstance Copy = Outer(width: 5)\nline L = segment(start: Copy.P, end: (20, 9))\n// untouched final sentinel",
+    "sha256": "233db923ce422993f3456cc39ca7fab75a6ff9423006120ac9b559856bcfdaeb"
   },
   "9887f0589e44e131baa6c84e59defc77191cebdaf0c80f8e5a0098f8544b46c2": {
     "sha256": "5b2b87c62142ab91e87d979161f67f455b1638fa6bacf20c870e1e309be7466c",
@@ -2928,8 +2928,8 @@
     "source": "nui 1\nimport \"./lib.nui\" as types\nconst r: types::R = types::R(x: 7)\nconst R: number = 23\ngroup g {\n const r: number = 29\n const n: number = r\n}\nconst n: number = r.x + R\n// r R x\n"
   },
   "9b1ef8cd74e5111fd092f2f203acbdbb21b8c24296bb9a6b683f0c0f4caeb666": {
-    "sha256": "6ef4f334e5ba14c4f3f8943ae8372cdd8b486acd1c827a883f9ad8856c3079d3",
-    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Kid = Child(v: seed)\n  export point P = coordinate(x: Kid::n, y: 4)\n}\ninstance Copy = Parent(seed: 8)\ninstance Neighbor = Parent(seed: 19)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Kid = Child(v: seed)\n  export point P = coordinate(x: Kid.n, y: 4)\n}\ninstance Copy = Parent(seed: 8)\ninstance Neighbor = Parent(seed: 19)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "ab6cdc2ac260a60b6754d7342d4a7e612f4e7a734f5a51808a95168ab4a50f32"
   },
   "9b37a377ae2f16461079cfb878b3a817fb22be370cac951a576f5dcb8b919288": {
     "sha256": "3b7cc6d2fdcd7b7f7d382901a28ef65376c5e73e2eea10ddfc03224dd327a19d",
@@ -2944,12 +2944,12 @@
     "source": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n curve Curve [Ink] = bezier(start: (0, 0), end: (10, 5), startAngle: 90, startLength: 40, endAngle: 0, endLength: 40)\n}\nlayout L {\n place G(origin: G::Origin, at: (41, -23), scale: 12, angle: 31, mirror: true)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "9ba36f6fa2b0645a487d670b5fbb9304a7cbf6df311be570a3def2ba2d1f1ab3": {
-    "sha256": "899c25979714ba1b40324fc8dff404390936f20618e629ac000efddc2459725b",
-    "source": "nui 1\nmodule Grand() {\n  module Parent() {\n    module Child() {\n      export const n: number = 8\n    }\n    instance Kid = Child()\n    export const value: number = Kid::n\n  }\n  instance Mid = Parent()\n  export point P = coordinate(x: Mid::value, y: 6)\n}\ninstance Copy = Grand()\npoint Root = from(source: Copy::P)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Grand() {\n  module Parent() {\n    module Child() {\n      export const n: number = 8\n    }\n    instance Kid = Child()\n    export const value: number = Kid.n\n  }\n  instance Mid = Parent()\n  export point P = coordinate(x: Mid.value, y: 6)\n}\ninstance Copy = Grand()\npoint Root = from(source: Copy.P)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "6182f413b304b3cc35ff9cfb87a2dce45f768004aae164aefe6539bb8f080157"
   },
   "9bbbc17a7d58d9757f612b7bce70f4804a4f9ae7ba26f3ea1dc94e89db12c365": {
-    "sha256": "86879ab5ba6daa7c8595381a47bce624c864fecbe83bfd46a9d9e143be78c460",
-    "source": "nui 1\nmodule Child() {\n  export const n: number = 3\n}\ninstance Copy = Child()\npoint P = coordinate(x: ::Copy::n, y: 0)\n"
+    "source": "nui 1\nmodule Child() {\n  export const n: number = 3\n}\ninstance Copy = Child()\npoint P = coordinate(x: ::Copy.n, y: 0)\n",
+    "sha256": "cc42f7afce1db898804f6bbbce3b38ad117caf176904c8d585be04628691ae58"
   },
   "9c5e8fa940be51e2a90480f6eca3fe75334aff4371d3e37fc43ef6f79bf3b08f": {
     "sha256": "70721a6e6abe7a503c11d92b50144fb2bd9dd19ef8f8b588db46bef590889d13",
@@ -3040,8 +3040,8 @@
     "source": "nui 1\r\nconst 縫い代: number = 12\r\nconst result: number = /* 🧵 */ 縫代 // keep\r\n"
   },
   "a048deac50fabb12016777a8b356195f836d46b2e93052b19133bc68c62b91fa": {
-    "sha256": "a7ab175e6ec3808c5bb7b139e8bde3b3cf207e46b31bfb3f2d70e44fe5827290",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  const alias: number = Kid::n\n  export point P = coordinate(x: alias, y: 5)\n}\ninstance Copy = Parent()\npoint Root = offset(from: Copy::P, dx: 2, dy: 1)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  const alias: number = Kid.n\n  export point P = coordinate(x: alias, y: 5)\n}\ninstance Copy = Parent()\npoint Root = offset(from: Copy.P, dx: 2, dy: 1)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "661ca33c35cd439ac200d47b1c33a3b2335bed8546199de15c7e721a681d711d"
   },
   "a08c1bfef1569af7747a63fa4a04bebeefc0b7d8dea6fa28ef1ce38b00606ce5": {
     "sha256": "372466a5db36ab4d58cf0ebe52b7bea56012c6de3ed9589393c7bb2d81bf6cfe",
@@ -3060,12 +3060,12 @@
     "source": "nui 1\npoint Control = coordinate(x: -113, y: 71)\nconst flag: boolean = true\nconst delta: number = 5\nconst values: number[] = if (flag) { [6 + delta] } else { [11, 17, 23] }\nconst lazy: number[] = if (flag) { [9] } else { [if (flag) { 1 / 0 } else { 8 }] }\nfor item in values {\n point Mark = coordinate(x: 2 * item, y: 4 - item)\n}\npoint Count = coordinate(x: values.length, y: lazy[0])\n"
   },
   "a0db6450572ead262d1a4e49827d90420017579788b06c707a9c2c37325a53ee": {
-    "sha256": "ce40084ec6199df240317db1490fc990d22a3ea0568c0bb3858aded05c54772d",
-    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v\n  }\n  instance Kid = Child(v: seed)\n  export const n: number = Kid::n\n  export point P = coordinate(x: Kid::n, y: 0)\n}\ninstance Copy = Parent(seed: 3)\ngroup Local {\n  instance Copy = Parent(seed: 17)\n  point P = coordinate(x: Copy::n, y: ::Copy::n)\n}\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent(seed: number) {\n  module Child(v: number) {\n    export const n: number = v\n  }\n  instance Kid = Child(v: seed)\n  export const n: number = Kid.n\n  export point P = coordinate(x: Kid.n, y: 0)\n}\ninstance Copy = Parent(seed: 3)\ngroup Local {\n  instance Copy = Parent(seed: 17)\n  point P = coordinate(x: Copy.n, y: ::Copy.n)\n}\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "d8467b0ddf3ad9de1b75c7a57bfa2194f87ce53841a6028f85a4dba2e3a34da8"
   },
   "a0ef9928ff13da3e3648782d265ea7f54f48c3e4f14d05ac43e8999e656ce283": {
-    "sha256": "4566d4febfbcecb36484b1757f77b5e12e79486157d3aefd6133ad414d08ac88",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    const base: number = 4\n    export const n: number = base * 2 + 1\n    export point Local = coordinate(x: n, y: 9)\n  }\n  instance Kid = Child()\n  export point P = coordinate(x: Kid::n, y: 9)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    const base: number = 4\n    export const n: number = base * 2 + 1\n    export point Local = coordinate(x: n, y: 9)\n  }\n  instance Kid = Child()\n  export point P = coordinate(x: Kid.n, y: 9)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "ba784fff46e3915ec010ca70ca1565f73ff849004e594b61a620940f7d52d839"
   },
   "a10be9c01d4d5d0dcc07feac138c534fcfa3ae53be14eb63d4681f84204d5a9a": {
     "sha256": "3c1da4a950f40b25e6fec89cbc2c13991cf0c9791e4f2c80bf286304624260a8",
@@ -3312,8 +3312,8 @@
     "source": "nui 1\n// #1509 O2: frozen independently before evaluation\nconst width: number = 165\nconst radius: number = 30\nconst allowance: number = 5\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle SeamInk {\n width: 2px,\n color: #ab5412,\n}\nstyle MarkInk {\n width: 2px,\n color: #127a45,\n}\ngroup Piece {\n point Origin = coordinate(x: 0, y: 0)\n line Straight = segment(start: (0, 0), end: (width, 0), visible: false)\n arc Bend = arc(center: (width, radius), radius: radius, start: 270, end: 360, direction: @counterclockwise, visible: false)\n line Contour [Ink] = join(paths: [Straight, Bend], closed: false)\n line Allowance [SeamInk] = offset(sources: [Contour], distance: allowance, side: @right, closed: false)\n point Station1 = onLine(from: Contour.start, ratio: 0.64, visible: false)\n point Tip1 = tangentOffset(line: Contour, base: Station1, angle: -90, distance: 6, visible: false)\n line Mark1 [MarkInk] = segment(start: Station1, end: Tip1, visible: true)\n}\ngroup Control {\n line Calibration [Ink] = segment(start: (0, -15), end: (100, -15))\n line Sibling [Ink] = segment(start: (0, -10), end: (3, -6))\n}\ngroup Unselected {\n line Outside = segment(start: (9000, 9000), end: (9100, 9000))\n}\nlayout Pattern {\n place Piece(origin: Piece::Origin, at: (0, 0), scale: 1, angle: 0, mirror: false)\n place Control(at: (0, 0))\n}\nsvg Vector(layout: Pattern, layers: [default], margin: 3)\nprint Paper(layout: Pattern, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "adebd5b8b5b00992fbb7ddf88bc7ff4b9248beea14365fe542919ff9c5d88453": {
-    "sha256": "198f36ec6621b0788fbb8d36c8a68f06b5a686161a10bd2a623ee53a8b0f3f49",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = -7\n  }\n  instance Kid = Child()\n  const alias: number = Kid::n\n  point Unary = coordinate(x: +alias, y: -alias)\n  point Grouped = coordinate(x: -(alias), y: alias * -1)\n}\ninstance Copy = Parent()\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = -7\n  }\n  instance Kid = Child()\n  const alias: number = Kid.n\n  point Unary = coordinate(x: +alias, y: -alias)\n  point Grouped = coordinate(x: -(alias), y: alias * -1)\n}\ninstance Copy = Parent()\n",
+    "sha256": "ed0a345c8965465eef9099249e33e30e00457d1a2a17a902433794bbfc645eb7"
   },
   "aec41844eb520ff9b1adac21edca18e87eac1b2d3e5356f9ab2d29e7980e2bf0": {
     "sha256": "fc5146057d648726f238e6e797e858fae2a9bf9f0a31b8dc3efee061581203d9",
@@ -3332,8 +3332,8 @@
     "source": "nui 1\n// Keep comments, blank lines and this exact source layout.\nimport \"./lib.nui\" as direct\nimport \"./lib.nui\" as types\nstyle Ink {\n  width: 1px,\n  color: #123456,\n}\ninstance data = types::Data()\nconst rootEdit: number = 5 // current root only\nmodule Panel(value: types::Dim, origin: types::Dim) {\n  export const out: types::Dim = types::Dim(x: value.x + origin.x, y: value.y + origin.y)\n  point Anchor = coordinate(x: out.x, y: out.y)\n  line Edge = segment(start: Anchor, end: (out.x + 11, out.y - 7))\n}\nconst first: types::Dim = types::Dim(x: 3 + rootEdit, y: 17)\nconst second: direct::Dim = direct::Dim(x: 13, y: 29)\nconst firstX: number = first.x\nconst secondY: number = second.y\ngroup Left [Ink] {\n  instance panel = Panel(value: first, origin: data::out)\n}\ngroup Right [Ink] {\n  instance panel = Panel(value: second, origin: data::out)\n}\nconst leftX: number = Left::panel::out.x\nconst rightY: number = Right::panel::out.y\ngroup Control [Ink] {\n  line Edge = segment(start: (-3, 2), end: (10, 7))\n}\ngroup Excluded [Ink] {\n  line NotSelected = segment(start: (601, -607), end: (613, -619))\n}\nlayout Sheet {\n  place Right(at: (-19, 31), scale: 1, angle: 0, mirror: false)\n  place Left(at: (7, -11), scale: 2, angle: 90, mirror: false)\n  place Control(at: (260, -40), scale: 1, angle: 0, mirror: false)\n}\nlayout Unselected {\n  place Excluded(at: (0, 0))\n}\nsvg WrongVector(layout: Unselected, layers: [default], margin: 0)\nprint WrongPaper(layout: Unselected, layers: [default], paper: a3, overlap: 0)\nsvg Vector(layout: Sheet, layers: [default], margin: 3)\nprint Paper(layout: Sheet, layers: [default], paper: a4, overlap: 10)\n\n// End sentinel.\n"
   },
   "af788597a24344b865ed012a45762f157b5f7f09b4087caff155ccd717a7c86d": {
-    "sha256": "f38e04aff91ab0235a92aff4127c05309d505da304525dec4eabcd4c1300eab2",
-    "source": "nui 1\nmodule Child() {\n  export const n: number = 7\n}\ninstance Copy = Child()\ngroup G {\n  const alias: number = ::Copy::n\n  point P = coordinate(x: alias, y: 0)\n}\n"
+    "source": "nui 1\nmodule Child() {\n  export const n: number = 7\n}\ninstance Copy = Child()\ngroup G {\n  const alias: number = ::Copy.n\n  point P = coordinate(x: alias, y: 0)\n}\n",
+    "sha256": "ddaf4d5c0f022feb05e2c648724337ab5052557f129394dd37042a9f8e9068ee"
   },
   "b01ff96597c4b99ddcf59673155478db08679583d2d6719ac341263cd853d098": {
     "sha256": "ef738c38d96d50485d790a1940918ecce561f7ff08dc97a7fdb27521dc5cd708",
@@ -3464,8 +3464,8 @@
     "source": "nui 1\nconst width: number = 101\nmodule Box(width: number) {\n  export const alias: number = width\n  group Local {\n    point Tip = coordinate(x: width, y: width)\n    const width: number = 13\n    point Sibling = coordinate(x: -7, y: 3)\n  }\n  export point P = coordinate(x: alias, y: 0)\n}\ninstance First = Box(width: 19)\ninstance Second = Box(width: 47)\npoint Read = coordinate(x: First::alias, y: Second::alias)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "b8332b40754cb4b08b17811e8c905da0c6b443e854d916aaf52ec0ef965a0cce": {
-    "sha256": "ce2b3def576f390c0181e0872c9165b66e195885617095b46856b8334544e64e",
-    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Left = Child(v: 3)\n  instance Right = Child(v: 7)\n  export point P = coordinate(x: Left::n, y: Right::n)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Left = Child(v: 3)\n  instance Right = Child(v: 7)\n  export point P = coordinate(x: Left.n, y: Right.n)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "7a9410510250fcf8afcbac751956bd8efae9ac43edccafd0e969d72de7a834ea"
   },
   "b857774af865b9447eec99581d38cc312def7c307c628dff2441c485fbcf5bba": {
     "sha256": "892c6e4ad3f1a0a99b8744d89be126523d93ca238467a26876941e7b8eea5f33",
@@ -3496,8 +3496,8 @@
     "source": "nui 1\n// Keep comments, blank lines and this exact source layout.\nimport \"./lib.nui\" as direct\nimport \"./lib.nui\" as types\nstyle Ink {\n  width: 1px,\n  color: #123456,\n}\ninstance data = types::Data()\nconst rootEdit: number = 5 // current root only\nmodule Panel(value: types::Dim) {\n  export const out: types::Dim = types::Dim(x: value.x + data::out.x, y: value.y + data::out.y)\n  point Anchor = coordinate(x: out.x, y: out.y)\n  line Edge = segment(start: Anchor, end: (out.x + 11, out.y - 7))\n}\nconst first: types::Dim = types::Dim(x: 3 + rootEdit, y: 17)\nconst second: direct::Dim = direct::Dim(x: 13, y: 29)\nconst firstX: number = first.x\nconst secondY: number = second.y\ngroup Left [Ink] {\n  instance panel = Panel(value: first)\n}\ngroup Right [Ink] {\n  instance panel = Panel(value: second)\n}\nconst leftX: number = Left::panel::out.x\nconst rightY: number = Right::panel::out.y\ngroup Control [Ink] {\n  line Edge = segment(start: (-3, 2), end: (10, 7))\n}\ngroup Excluded [Ink] {\n  line NotSelected = segment(start: (601, -607), end: (613, -619))\n}\nlayout Sheet {\n  place Right(at: (-19, 31), scale: 1, angle: 0, mirror: false)\n  place Left(at: (7, -11), scale: 2, angle: 90, mirror: false)\n  place Control(at: (260, -40), scale: 1, angle: 0, mirror: false)\n}\nlayout Unselected {\n  place Excluded()\n}\nsvg WrongVector(layout: Unselected, margin: 0)\nprint WrongPaper(layout: Unselected, paper: a3, overlap: 0)\nsvg Vector(layout: Sheet, margin: 3)\nprint Paper(layout: Sheet, paper: a4, overlap: 10)\n\n// End sentinel.\n"
   },
   "b94f5a353f2407d3e5508889094cddf2bb5725e765fb6d5d825b9ff60ac6545c": {
-    "sha256": "9b0fa2260fb5cfc4e539841485347601b3b79ca762160f6a4baed33aa0c5a911",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    const privateN: number = 3\n    export const n: number = 4\n  }\n  instance Kid = Child()\n  point P = coordinate(x: Kid::privateN, y: 0)\n}\ninstance Copy = Parent()\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    const privateN: number = 3\n    export const n: number = 4\n  }\n  instance Kid = Child()\n  point P = coordinate(x: Kid.privateN, y: 0)\n}\ninstance Copy = Parent()\n",
+    "sha256": "e66a2e7f070f177a901f4eb2ad83f0e9c172fad987506b6e3e70728e48a1a2de"
   },
   "b962640c89fdfbdcd0c0159b3d3dfc5b0a7dcf814ba819262df19b5ffdf374bb": {
     "sha256": "dd1cc5d7a91322d776ffcaf16146ca39a15a09b925bfd78cc345866f03694f6f",
@@ -3692,8 +3692,8 @@
     "source": "nui 1\n// 🧵 Pocket must remain unchanged here.\nimport \"./types.nui\" as types\nimport \"./module.nui\" as pattern\nstyle Ink {\n  width: 1px,\n  color: #123456,\n}\ninstance provider = types::Provider()\nconst rootEdit: number = 0 // independently current, never saved\nconst first: types::Measure = types::Measure(x: provider::out.x + rootEdit, y: provider::out.y)\ngroup Left [Ink] {\n  instance piece = pattern::PocketRenamed(measure: first, shift: 3)\n}\nconst second: types::Measure = types::Measure(x: provider::out.x + 19, y: provider::out.y - 11)\ngroup Right [Ink] {\n  instance piece = pattern::PocketRenamed(measure: second, shift: 7)\n}\n\ngroup Control [Ink] {\n  line Edge = segment(start: (-3, 2), end: (10, 7))\n}\ngroup Excluded [Ink] {\n  line NotSelected = segment(start: (601, -607), end: (613, -619))\n}\nlayout Sheet {\n  place Right(at: (-19, 31), scale: 1, angle: 0, mirror: false)\n  place Left(at: (7, -11), scale: 2, angle: 90, mirror: false)\n  place Control(at: (260, -40), scale: 1, angle: 0, mirror: false)\n}\nlayout Unselected {\n  place Excluded(at: (0, 0))\n}\nsvg WrongVector(layout: Unselected, layers: [default], margin: 0)\nprint WrongPaper(layout: Unselected, layers: [default], paper: a3, overlap: 0)\nsvg Vector(layout: Sheet, layers: [default], margin: 3)\nprint Paper(layout: Sheet, layers: [default], paper: a4, overlap: 10)\n// End sentinel Pocket.\n"
   },
   "c218f793e9535eea71ba2fa4229b90e6fb7cef5b2f95c97203291164ccd48083": {
-    "sha256": "d93f8a0c00c57c7f53b1a23c9bb3820db342c20d3c5cd31417564bdb3fce674d",
-    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Off(enabled: false) = Child(v: 3)\n  instance On = Child(v: 7)\n  export point Bad = coordinate(x: Off::n, y: 1)\n  export point Good = coordinate(x: On::n, y: 2)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Off(enabled: false) = Child(v: 3)\n  instance On = Child(v: 7)\n  export point Bad = coordinate(x: Off.n, y: 1)\n  export point Good = coordinate(x: On.n, y: 2)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "f3b04ffea6f2c7c6c7bb75285f11d14510874b4ea144ff256c08f30685ff574a"
   },
   "c267a8fd4cfc9c31bdb9a7ce6b347dbbfbc50cd1ec0779fc32386ce4328edad9": {
     "sha256": "b752fd6d73dfa3bf6c3c2aff17adc7a0ec946ab2e771c05457a8341172fa3b7c",
@@ -3748,8 +3748,8 @@
     "source": "nui 1\n// untouched mission sentinel\nmodule M(v: number) {\n  export point P = coordinate(x: v, y: 1)\n}\ninstance A = M(v: 2)\ninstance B = M(v: 8)\nline L = segment(start: A::P, end: B::P)\nconst read: number = A::P.x + B::P.x + A::P.x\n// untouched final sentinel"
   },
   "c5c06ac8e306157fd160ce77647629a907706f1fa25747f24525eeeacc6a478f": {
-    "sha256": "d55d19a45f1dd092fa8cdb347eb96b219faa05ec70d5c31133494e5e3cb121fa",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  // padding before consumer\n  instance Kid = Child()\n\n  // no change in lexical ownership\n  export point P = coordinate(x: Kid::n, y: 5)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  // padding before consumer\n  instance Kid = Child()\n\n  // no change in lexical ownership\n  export point P = coordinate(x: Kid.n, y: 5)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "c6d574723797bfc2330640ff09927596e464bda30235e08486a650a0661ce405"
   },
   "c5dd562112ec026538310b00cb1deb005df9ec0db663cc3c083bae64ed97a782": {
     "sha256": "62ea6bd5688f800cf55fa306a7d1ccb4a5b06df8f83acff510ab8b538f2e50c9",
@@ -3916,8 +3916,8 @@
     "source": "nui 1\nconst Unit: number = 78\nconst Delta: number = 39\nconst Padding: number = Unit + Delta\nconst Ticks: number[] = [1]\nfor Tick in Ticks carry Outer: number = 78 {\nconst Member: number = Tick + 3\nconst Items: number[] = if (Tick % 2 == 1) { [Member, 39] } else { [] }\nfor Item in Items carry Inner: number = Outer {\npoint InnerTrace = coordinate(x: Inner, y: Item)\nconst Send: number = Inner * 2 + Item\nnext Inner = Send\n}\npoint Incoming = coordinate(x: Inner, y: Outer)\nconst OuterSend: number = Inner\nnext Outer = OuterSend\n}\nconst Escaped: number = Outer\nconst FinalValues: number[] = [Escaped]\nconst Final0: number = FinalValues[0]\n"
   },
   "ceae3193290774ae3791166e4706bb228f3b9d60ebbd2aad025fa1aa4389a2b8": {
-    "sha256": "371dd9cdf06010a613373de8aefafbef5761a66adf6080aa8e0015b5b0bea220",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  line L = segment(start: (0, 0), end: (Kid::n, 4))\n  export const length: number = L.length\n  export point P = coordinate(x: length, y: L.endPoint.y)\n}\ninstance Copy = Parent()\nconst length: number = Copy::length\npoint Root = coordinate(x: length * 2, y: 1)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  line L = segment(start: (0, 0), end: (Kid.n, 4))\n  export const length: number = L#length\n  export point P = coordinate(x: length, y: L#end#y)\n}\ninstance Copy = Parent()\nconst length: number = Copy.length\npoint Root = coordinate(x: length * 2, y: 1)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "cd7cc5ee996780da21d923efea03e1760c7f29f566c2dc3755da3e66a0879b39"
   },
   "ceef6e5d80c4a5a4669df7d693a13e8a72bb389cc8368cb65745b31723c81de5": {
     "sha256": "31602dd79954f28d86a044dd65ed137c767c6be5608abd95ceffe98461ccea9f",
@@ -3948,8 +3948,8 @@
     "source": "nui 1\npoint Control = coordinate(x: -113, y: 71)\nconst points: point[] = [(2, 5), (13, -4)]\nfor pt in points {\n point Mark = from(source: pt)\n}\nline Selected = segment(start: points[0], end: (41, 29))\n"
   },
   "d059669eb66bf87ee6cd57bb07ea824e7e379d4ef5505973bbeb20c384d06651": {
-    "sha256": "9d3cab79696a7948f5a8b74b3c2e2f1fde219c555601972fa58b1af3bddc1f8b",
-    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Seen = Child(v: 3)\n  instance Hidden(visible: false) = Child(v: 7)\n  export point P = coordinate(x: Seen::n, y: Hidden::n)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child(v: number) {\n    export const n: number = v * 2\n  }\n  instance Seen = Child(v: 3)\n  instance Hidden(visible: false) = Child(v: 7)\n  export point P = coordinate(x: Seen.n, y: Hidden.n)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "26c660ec6cf51cc0ede3f77da9bad974b57b4b951c573d244ad9196c72466742"
   },
   "d09405fb6e9da9a2f6b07c2841125ae870bd8193535afa003bb89df0a4bdcd57": {
     "sha256": "ed0ea9585f6db2c4e984237c0479670372c8c74acd82ff13d0baaac62b727b0c",
@@ -4012,8 +4012,8 @@
     "source": "nui 1\n// Frozen #1470 B2\ncurve Curve = bezier(start: (40, 0), end: (0, 0), startAngle: -110.13630342824813, startLength: 31.953090617340916, endAngle: -120.25643716352927, endLength: 13.892443989449804)\npoint Result = bezierBulgePoint(source: Curve)\ncurve ControlCurve = bezier(start: (0, 0), end: (40, 0), startAngle: 85.236358309273825, startLength: 36.124783736376884, endAngle: -53.13010235415598, endLength: 15)\npoint Control = bezierBulgePoint(source: ControlCurve)\n"
   },
   "d349acf23b860db4b5785bd4e3327b5aad6edaacf3ae88925856b3ede89e0dc6": {
-    "sha256": "3adb6a8d6871ea05cce2ba322bd9d84796e7219e9ae165701444c427229cae94",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const dx: number = 3\n    export const dy: number = -4\n  }\n  instance Kid = Child()\n  point Origin = coordinate(x: 10, y: -2)\n  export point P = offset(from: Origin, dx: Kid::dx, dy: Kid::dy)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const dx: number = 3\n    export const dy: number = -4\n  }\n  instance Kid = Child()\n  point Origin = coordinate(x: 10, y: -2)\n  export point P = offset(from: Origin, dx: Kid.dx, dy: Kid.dy)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "24dba725c3d5ee714a06214b3eef96f3a07f9599036e198150eba02e10fb8875"
   },
   "d3a3653663989ec3d5d99efa313eb6a3ba88dbc10297daf521d79b9205bbb893": {
     "sha256": "e53fa3bcd27acdbb45eb29e1ae0910c9e06b917e4563eb982b695e145dc645a0",
@@ -4100,8 +4100,8 @@
     "source": "nui 1\nconst Unit: number = 97\nconst Delta: number = 13\nmodule Box(Origin: number, Fail: boolean) {\nconst Chosen: point = if (Origin > 0) { coordinate(x: 1 / 0, y: 0) } else { coordinate(x: Origin + 4, y: 13) }\nexport point Mark = from(source: Chosen)\nif (Fail) {\npoint Fault = coordinate(x: 1 / 0, y: 0)\n}\n}\ninstance One = Box(Origin: -97, Fail: true)\npoint UseOne = from(source: One::Mark)\ninstance Two = Box(Origin: -129, Fail: false)\npoint UseTwo = from(source: Two::Mark)\nconst Control: point = coordinate(x: 110, y: -4)\npoint Independent = from(source: Control)\n"
   },
   "d805e8f2a58eda2b141bbf81495aece4e59bc4ef0fa12bd214d693209ba9e2d9": {
-    "sha256": "2fb83ed3c2bae8104fc8830f74e6860c44b8de240fbe452a7ec2deec25d9d46d",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 10\n  }\n  instance Kid = Child()\n  point A = coordinate(x: 0, y: 0)\n  point B = coordinate(x: 10, y: 0)\n  export curve Curve = bezier(start: A, end: B, startAngle: 90, startLength: Kid::n, endAngle: -90, endLength: Kid::n)\n  export point Bulge = bezierBulgePoint(source: Curve, segmentIndex: 0)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 10\n  }\n  instance Kid = Child()\n  point A = coordinate(x: 0, y: 0)\n  point B = coordinate(x: 10, y: 0)\n  export curve Curve = bezier(start: A, end: B, startAngle: 90, startLength: Kid.n, endAngle: -90, endLength: Kid.n)\n  export point Bulge = bezierBulgePoint(source: Curve, segmentIndex: 0)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "5c2eb2e8f168b82252c09605599569b2a459b5e471180e0cf55aca1976ba2924"
   },
   "d80649ad12f1b271b74c4dbec5f5477fd421a4d95c480d528e13269e8e626559": {
     "sha256": "5b863e05cca423d666c22b2302b11f99044279dfd01a4ef98047f59b833e3514",
@@ -4260,8 +4260,8 @@
     "source": "nui 1\n// Keep comments, blank lines and this exact source layout.\nimport \"./lib.nui\" as direct\nimport \"./lib.nui\" as types\nstyle Ink {\n  width: 1px,\n  color: #123456,\n}\ninstance data = types::Data()\nconst rootEdit: number = 0 // current root only\nrecord Wrapper(inner: types::Dim, rows: direct::Dim[])\nconst dimension: types::Dim = types::Dim(x: data::out.x, y: data::out.y)\nconst wrapped: Wrapper = Wrapper(inner: dimension, rows: [types::Dim(x: 43, y: -47), dimension])\nconst dx: number = wrapped.rows[1].x + rootEdit\nconst dy: number = wrapped.inner.y\ngroup Pattern [Ink] {\n  point Anchor = coordinate(x: dx, y: dy)\n  line Edge = segment(start: Anchor, end: (dx + 11, dy - 7))\n}\ngroup Control [Ink] {\n  line Edge = segment(start: (-3, 2), end: (10, 7))\n}\ngroup Excluded [Ink] {\n  line NotSelected = segment(start: (601, -607), end: (613, -619))\n}\nlayout Sheet {\n  place Pattern(at: (7, -11), scale: 2, angle: 90, mirror: false)\n  place Control(at: (260, -40), scale: 1, angle: 0, mirror: false)\n}\nlayout Unselected {\n  place Excluded()\n}\nsvg WrongVector(layout: Unselected, margin: 0)\nprint WrongPaper(layout: Unselected, paper: a3, overlap: 0)\nsvg Vector(layout: Sheet, margin: 3)\nprint Paper(layout: Sheet, paper: a4, overlap: 10)\n\n// End sentinel.\n"
   },
   "e0751731c2e08b47251859540a3fedc78679d91e5f34ca91bb983bfcb6b985ab": {
-    "sha256": "8147bc969d6e1ed42e0ffff74f750edbf18ec853d09f0cfd68112d4fcb15953f",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  point P = coordinate(x: Kid::n, y: 5)\n}\ninstance Copy = Parent()\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  point P = coordinate(x: Kid.n, y: 5)\n}\ninstance Copy = Parent()\n",
+    "sha256": "d873b598bc309d1e475edd2628cf91790b88415b4a04e4c654ca0448bf2408fb"
   },
   "e09ae440f91265dceb2de4293cb83b255f62d79a71250ca98ad63ddb28784a0b": {
     "sha256": "b7be466c8b9c61cba66811e00be63c3eaf511b4eabc9953c47aeb0b60a640655",
@@ -4336,8 +4336,8 @@
     "source": "nui 1\nmodule Pocket(width: number) {\n export point Tip = coordinate(x: width, y: 0)\n}\ninstance Use = Pockte(width: 10)\n"
   },
   "e4fcc2957b2a1157b100c749e974c073950fbbe6d8850cdd2749d8e5f66f9d73": {
-    "sha256": "39ca7f352396310d5989ab57e282b2f0671280e808a21ab159b27efefd9f9f8b",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  export line L = segment(start: (1, 2), end: (Kid::n + 1, 6))\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  export line L = segment(start: (1, 2), end: (Kid.n + 1, 6))\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "7ac90fb4e842c5551dea4be5dbb88cbf9826c2c3bfd3428134438784cbcdc5a9"
   },
   "e53e25efb584a95b9e77ca4c646406f243a083add6ef990f41d403895fdf7741": {
     "sha256": "4964271e3aafb755daa82a07798d51dd69a823faf99532615ab6f0726c51de83",
@@ -4488,8 +4488,8 @@
     "source": "nui 1\nline Edge = segment(start: (2, 3), end: (17, 23))\nreverse Edge()\nconst flipped: line = Edge\nline Branch = from(source: flipped)\nreverse Branch()\npoint Observer = from(source: flipped.start)\npoint Control = from(source: Edge.start)\n"
   },
   "ed132cd45ca4c60b80c71e059b2de92f3af785ca174671d12685dc2051c6d3c1": {
-    "sha256": "890e1c65db386cd4f6d201a586a7fdfb96e9f89626abc3da01837b94d6fc6712",
-    "source": "nui 1\nmodule Child(v: number) {\n  export const n: number = v\n}\ninstance Copy = Child(v: 3)\ngroup G {\n  instance Copy = Child(v: 17)\n  point P = coordinate(x: ::Copy::n, y: Copy::n)\n}\n"
+    "source": "nui 1\nmodule Child(v: number) {\n  export const n: number = v\n}\ninstance Copy = Child(v: 3)\ngroup G {\n  instance Copy = Child(v: 17)\n  point P = coordinate(x: ::Copy.n, y: Copy.n)\n}\n",
+    "sha256": "f107c20aa4dbbd5fe262f690c4d5b030dd404530db62ca80e0541135232742ed"
   },
   "ed27c76c2bfe23404c959b39619dc49927900b491797a1021ac98dcefff144d3": {
     "sha256": "108020ca0674179d3c55a86fe3eb6819b1e3ed7fa13ba11161860946101bc106",
@@ -4636,8 +4636,8 @@
     "source": "nui 1\nconst Unit: number = 92\nconst Delta: number = 44\nconst Ticks: number[] = [92,136]\nmodule Box(Seed: number) {\nconst Private: point = if (Seed > 0) { coordinate(x: Seed + 5, y: 44) } else { coordinate(x: 1 / 0, y: 0) }\nexport point Mark = from(source: Private)\n}\nfor Tick in Ticks {\ninstance Live = Box(Seed: Tick)\npoint Consumer = from(source: Live::Mark)\n}\npoint Control = coordinate(x: Unit + Delta, y: 0)\n"
   },
   "f2ec6878da885c9170b8b74d91fe6fa32ddd1c42ed1908a3ac032759733cc286": {
-    "sha256": "a55f8252d5aecac784f008a3e24c82813c56f137f12284c4445a05603fb35de7",
-    "source": "nui 1\nmodule Child() {\n  export const n: number = 3\n}\ninstance Copy = Child()\nmodule Parent() {\n  point P = coordinate(x: ::Copy::n, y: 0)\n}\ninstance Other = Parent()\n"
+    "source": "nui 1\nmodule Child() {\n  export const n: number = 3\n}\ninstance Copy = Child()\nmodule Parent() {\n  point P = coordinate(x: ::Copy.n, y: 0)\n}\ninstance Other = Parent()\n",
+    "sha256": "fab974b6f158462277a183f48cda1658eee5a4f4204c14fe41b2d9a986bac890"
   },
   "f321fac8f86512be56f0f9093de5f8d532105620d50c04b1d83cf2e2b162fbb1": {
     "sha256": "c768cb35b5d12e6a2d41d68787db1ebb1be6503dff1b21829f575f42a3197184",
@@ -4852,8 +4852,8 @@
     "source": "nui 1\n// #1501 S1: frozen independently before product execution\nline Source = segment(start: (3, 7), end: (99, 79))\npoint Cut = coordinate(x: 38.519999999999996, y: 33.64)\nline Far = split(source: Source, at: Cut)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "fc16654febb2c58bc059b0956353a4f2c1946c6646413c7ac8817a8e5c2eca7c": {
-    "sha256": "151c8e27263d74c14c9a53c782fea11beb100d4b4c5a71693a2cdd1439a53e78",
-    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  export const value: number = Kid::n\n  export point P = coordinate(x: Kid::n, y: 4)\n}\ninstance Copy = Parent()\nconst value: number = Copy::value\npoint Root = coordinate(x: value, y: 4)\npoint Sentinel = coordinate(x: -101, y: 103)\n"
+    "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 3\n  }\n  instance Kid = Child()\n  export const value: number = Kid.n\n  export point P = coordinate(x: Kid.n, y: 4)\n}\ninstance Copy = Parent()\nconst value: number = Copy.value\npoint Root = coordinate(x: value, y: 4)\npoint Sentinel = coordinate(x: -101, y: 103)\n",
+    "sha256": "13a461f3cd37502898fd8f6aa1cc781a4989640f3295bf6fe08cd5d940d3024e"
   },
   "fc1d72dc5f397db0d374319171e3d668e6216f569d5e73861d2dd4e5c0b35282": {
     "sha256": "b98447050895685607c16c14968b514e1a09ad9a82485c7b4d4dc2db388daf00",
