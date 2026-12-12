@@ -7659,7 +7659,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         // cannot type its document-owned input. The runtime overlay must
         // still resolve the exact input slot and typecheck the whole tree.
         if (expression && (expression.type?.kind === "number" ||
-            (raw.includes(".input.") && expression.geometryProperties.some(property =>
+            (raw.includes(input.stagedRootScalarReferenceRoles ? "#input#" : ".input.") && expression.geometryProperties.some(property =>
               property.target?.kind === "deferredModuleExportProperty")))) {
           scalarSites.push({ parameterKey, span: valueSpan, expression });
         }

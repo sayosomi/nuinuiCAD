@@ -1057,6 +1057,11 @@ const lowerScalarPropertyAst = (
         const reference = semantic.references.find(ref => ref.authoredMember && ref.span.start === node.span.start && ref.span.end === node.span.end);
         if (reference) return { kind: "reference", name: reference.name, nameSpan: reference.nameSpan, span: reference.span };
         const input = projectAuthoredConstructionInput(node);
+        // The exact root slot is owned by document construction analysis.
+        // Module semantic metadata alone may not carry that slot.
+        if (input && rootInputTarget && (input.occurrenceIndex
+            ? rootInputTarget.indexed(input)
+            : rootInputTarget.unindexed(input.elementName, input.property))) return visit(input);
         if (input && semantic.geometryProperties.some(property => property.resolution === "resolved" &&
           (property.target?.kind === "constructionInputScalarSlot" ||
             (property.target?.kind === "forGroupOccurrenceProperty" && property.target.numericInputParameterKey !== undefined)) &&
@@ -1066,9 +1071,10 @@ const lowerScalarPropertyAst = (
             (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index !== null)) &&
           property.span.start === node.span.start && property.span.end === node.span.end)) return visit(indexed);
         const sourceProperty = semantic.geometryProperties.find(property =>
-          property.resolution === "resolved" &&
-          (property.target?.kind === "sourceGeometryProperty" ||
-           (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index === null)) &&
+          ((property.resolution === "resolved" &&
+            (property.target?.kind === "sourceGeometryProperty" ||
+             (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index === null))) ||
+           (property.resolution === "deferred" && property.authoredModuleMember && property.target?.kind === "deferredModuleExportProperty")) &&
           property.span.start === node.span.start && property.span.end === node.span.end);
         if (sourceProperty) return {
           kind: "geometryProperty", span: sourceProperty.span, elementName: sourceProperty.geometryName,

@@ -4529,13 +4529,17 @@ export const compileDslDocument = (
         } : undefined,
         pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
-          const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
-          return site?.expression.type ? new Map(site.expression.geometryProperties.flatMap(read =>
-            read.authoredModuleMember && read.type && read.target?.kind === "deferredModuleExportProperty"
+          if (!id) return undefined;
+          const site = moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id);
+          const sites = site ? [site] : moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id) ?? [];
+          // The exact public member can be proven before other operands in
+          // this expression acquire their document-construction bindings.
+          return new Map(sites.flatMap(site => site.expression.geometryProperties.flatMap(read =>
+            read.resolution === "deferred" && read.authoredModuleMember && read.type && read.target?.kind === "deferredModuleExportProperty"
               ? [[read.span.start, { kind: "pendingAuthoredModuleProperty" as const, property: read.property,
                   type: read.type, targetSourceOrder: read.target.instanceStatementIndex }]]
               : []
-          )) : undefined;
+          )));
         } : undefined,
         guardedInitializerMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);

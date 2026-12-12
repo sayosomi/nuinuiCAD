@@ -188,6 +188,7 @@ export const resolveGeometryPropertyMetadata = (
       const additional = authoredElement ? null : context?.additionalGeometryPropertyResolver?.({ node });
       if (additional) {
         geometryPropertyReferences.set(node.span.start, additional);
+        if (node.occurrenceIndex) visit(node.occurrenceIndex);
         return;
       }
       if (!authoredElement && context?.additionalScalarPropertyResolver?.({ node })) {

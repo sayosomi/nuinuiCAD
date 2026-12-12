@@ -1414,7 +1414,8 @@ export const analyzeTypedDeclarations = ({
       {
         currentElement: { parentGroupId: ownerContainerId ?? undefined },
         nameContext,
-        pendingAuthoredModuleProperties: !additional ? pendingAuthoredModuleProperties?.(sourceStatementIndexFor(binding)) : undefined,
+        pendingAuthoredModuleProperties: !additional || additional.sourceAuthoredExpression === "numericConstructionInput"
+          ? pendingAuthoredModuleProperties?.(sourceStatementIndexFor(binding)) : undefined,
         resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
           ? (receiver, member) => {
               const resolved = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, sourceStatementIndexFor(binding),
