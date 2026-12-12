@@ -543,9 +543,9 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
   }, 60_000);
 
   it.each(([
-    ["geometry collection property", "Paths[1].length"],
+    ["geometry collection property", "Paths[1]#length"],
     ["geometry collection argument", "distance(Points[1], Origin)"],
-    ["generated geometry property", "Generated[1].x"]
+    ["generated geometry property", "Generated[1]#x"]
   ] as const).flatMap(([route, indexed]) =>
     (["versionIndex", "carryIndex"] as const).map(site => ({ route, indexed, site }))
   ))("#2243 checks projection ownership in a $route index at $site", async ({ route, indexed, site }) => {
@@ -570,7 +570,7 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
       "  next second = picked + 23",
       "}",
       "point Probe = coordinate(x: second, y: 0)"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(fixture.compiled?.doc.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const original = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
