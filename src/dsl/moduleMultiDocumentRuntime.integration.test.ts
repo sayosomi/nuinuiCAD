@@ -9,7 +9,7 @@ import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingM
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnapshot";
 import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
