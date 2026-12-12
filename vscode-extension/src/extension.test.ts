@@ -7785,7 +7785,11 @@ describe("VS Code production document lifecycle", () => {
         })
       };
     });
-    const { VSCodeApp } = await import("../../src/vscode/VSCodeApp");
+    // Unmocking dependencies does not evict a parent module that already
+    // captured them. Keep this intentionally mocked app out of the router's cache.
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?observation-stale-selection"
+    );
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     const webviewMessages: Promise<void>[] = [];
@@ -12995,6 +12999,104 @@ describe("VS Code production document lifecycle", () => {
       await rm(folder, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("#2305 pins resolved window settings per native Canvas before its first render", async () => {
+    const source = "nui 1\npoint P = coordinate(x: 3, y: 4)";
+    const a = editorFor(documentFor("/tmp/display-a.nui", "file:///tmp/display-a.nui", source));
+    const b = editorFor(documentFor("/tmp/display-b.nui", "file:///tmp/display-b.nui", source));
+    setup(false, a);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const prefix = "nuinuiCAD.canvas.display.";
+    const user: Record<string, unknown> = { showPoints: false, showPointNames: false, showGeometryNames: true, showDirectionArrows: true };
+    let workspace: Record<string, unknown> = { showPoints: true, showDirectionArrows: false };
+    const original = mocks.getConfiguration.getMockImplementation()!;
+    const reads: string[] = [];
+    mocks.getConfiguration.mockImplementation((section?: string, scope?: unknown) => {
+      const service = original(section, scope);
+      return { ...service, get: (key: string) => {
+        if (!key.startsWith(prefix)) return service.get(key);
+        expect(scope).toBeUndefined();
+        reads.push(key);
+        const name = key.slice(prefix.length);
+        // Model VS Code's resolved get(), including explicit false.
+        return Object.hasOwn(workspace, name) ? workspace[name] : user[name];
+      } };
+    });
+    const { prepareVscodeWebviewSurface } = await import("../../src/vscode/webviewSurfaceRouter");
+    const bootstrap = (panel: TestPanel) => {
+      const document = new DOMParser().parseFromString(panel.webview.html, "text/html");
+      return document.getElementById("root")?.getAttribute("data-nuinui-canvas-display-defaults");
+    };
+    const values = () => {
+      const state = useCadUiStore.getState();
+      return [state.showCanvasPoints, state.showCanvasPointNames, state.showCanvasGeometryNames, state.showCanvasDirectionArrows];
+    };
+    let snapshot: unknown;
+    const api: VscodeWebviewApi = {
+      postMessage: vi.fn(),
+      getState: () => snapshot,
+      setState: next => { snapshot = next; }
+    };
+    const panelA = openPanelFor(a);
+    expect(bootstrap(panelA)).toBe("1010");
+    const before = [...reads];
+    expect(before).toEqual([
+      prefix + "showPoints", prefix + "showPointNames", prefix + "showGeometryNames", prefix + "showDirectionArrows"
+    ]);
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const A = () => prepareVscodeWebviewSurface("canvas", api, bootstrap(panelA));
+    let prepared = A();
+    let component: ReturnType<typeof render> | undefined;
+    try {
+      expect(values()).toEqual([true, false, true, false]);
+      expect(snapshot).toBeUndefined(); // no seed written simply for mounting
+      component = render(prepared.surface);
+      const viewport = component.container.querySelector("[data-canvas-viewport='true']");
+      const rawContext = viewport?.getAttribute("data-vscode-context");
+      expect(rawContext).toEqual(expect.any(String));
+      const context = JSON.parse(rawContext!);
+      expect(context).toMatchObject({
+        "nuinuiCAD.showCanvasPoints": true, "nuinuiCAD.showCanvasPointNames": false,
+        "nuinuiCAD.showCanvasGeometryNames": true, "nuinuiCAD.showCanvasDirectionArrows": false
+      });
+      component.unmount();
+      component = undefined;
+      workspace = {};
+      for (const listener of mocks.configurationChangeListeners) listener({
+        affectsConfiguration: (section: string) => section.startsWith("nuinuiCAD.canvas.display")
+      });
+      expect(openPanelFor(a)).toBe(panelA);
+      expect(reads).toEqual(before);
+      prepared.disposeCanvasState?.();
+      prepared = A(); // re-created renderer; the HTML is still panel A's
+      expect(values()).toEqual([true, false, true, false]);
+      expect(snapshot).toBeUndefined();
+      useCadUiStore.getState().setShowCanvasPoints(false);
+      useCadUiStore.getState().setShowCanvasDirectionArrows(true);
+      prepared.disposeCanvasState?.();
+      prepared = A();
+      expect(values()).toEqual([false, false, true, true]); // saved local toggles beat bootstrap
+      const panelB = openPanelFor(b);
+      expect(bootstrap(panelB)).toBe("0011");
+      expect(panelB).not.toBe(panelA);
+      expect(bootstrap(panelA)).toBe("1010");
+      expect(bootstrap(openOutputPreviewPanelFor(a))).toBeNull();
+
+      for (const [dispose] of panelA.onDidDispose.mock.calls) dispose();
+      workspace = { showGeometryNames: false, showDirectionArrows: "malformed" };
+      const reopened = openPanelFor(a);
+      expect(reopened).not.toBe(panelA);
+      expect(bootstrap(reopened)).toBe("0000");
+      expect(mocks.configurationUpdates).toEqual([]);
+      expect(user).toEqual({ showPoints: false, showPointNames: false, showGeometryNames: true, showDirectionArrows: true });
+    } finally {
+      component?.unmount();
+      prepared.disposeCanvasState?.();
+      useCadUiStore.setState(initialCadUiState());
+      canvas.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("#2096 keeps Canvas panel identity across reveal and isolates fresh panels from other surfaces", () => {
     const a = documentFor("/tmp/2096-a.nui", "file:///tmp/2096-a.nui", "nui 1");

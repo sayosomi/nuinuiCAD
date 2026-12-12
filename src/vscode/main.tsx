@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { canvasDisplayDefaultsDataAttribute } from "../state/canvasDisplayDefaults";
 import {
   vscodeWebviewSurfaceDataAttribute,
   type VscodeWebviewApi
@@ -19,8 +20,11 @@ setVscodeWebviewApi(api);
 const disposeEditableFocus = bindVscodeWebviewEditableFocus(api);
 
 const surfaceKind = document.documentElement.getAttribute(vscodeWebviewSurfaceDataAttribute);
-const { surface, disposeCanvasState } = prepareVscodeWebviewSurface(surfaceKind, api);
-const root = createRoot(document.getElementById("root")!);
+const rootNode = document.getElementById("root")!;
+const { surface, disposeCanvasState } = prepareVscodeWebviewSurface(
+  surfaceKind, api, rootNode.getAttribute(canvasDisplayDefaultsDataAttribute)
+);
+const root = createRoot(rootNode);
 root.render(surface);
 import.meta.hot?.dispose(() => {
   disposeCanvasState?.();

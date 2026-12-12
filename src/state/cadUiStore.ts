@@ -1,3 +1,4 @@
+import { DEFAULT_CANVAS_DISPLAY } from "./canvasDisplayDefaults";
 import { create } from "zustand";
 import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import type { NumericMeasurementKey } from "@nuinuicad/nui-language";
@@ -488,10 +489,7 @@ export const initialCadUiState = (): Omit<
   activePickModeSession: null,
   activeMeasurementInsertTarget: null,
   activePickCursor: null,
-  showCanvasPointNames: true,
-  showCanvasGeometryNames: false,
-  showCanvasPoints: true,
-  showCanvasDirectionArrows: false,
+  ...DEFAULT_CANVAS_DISPLAY,
   hiddenCanvasLayerIds: new Set(),
   canvasSelectionEligibleElementIds: null,
   generatedCanvasSelectionEligibility: null,
