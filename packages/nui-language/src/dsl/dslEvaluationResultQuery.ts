@@ -283,12 +283,15 @@ const authoredReferenceRoles = (compiled: CompiledDslDocument) =>
   (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
 
 const selectionForInitializer = (
-  compiled: CompiledDslDocument, logicalText: string, initializer: DslSpan, root: TypedScalarExpression, local: number,
+  compiled: CompiledDslDocument, logicalText: string, initializer: DslSpan, root: TypedScalarExpression,
+  selection: number | { caret: number; labelSpan: DslSpan },
   proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean,
   moduleReferenceAt?: (node: Extract<TypedScalarExpression, { kind: "reference" }>) => ModuleScalarReference | null | undefined
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
-  if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
+  const local = typeof selection === "number" ? selection : selection.caret;
+  const labelSpan = typeof selection === "number" ? undefined : selection.labelSpan;
+  if (classifyDslCaretHit(caretSpan(labelSpan ?? initializer), local, length) === "none" ||
       initializer.end - initializer.start > maxInspectionBytes || root.span.start < initializer.start ||
       root.span.end > initializer.end) return null;
   const { tokens, error } = tokenizeScalarExpression(logicalText, initializer, { rolePostfix: authoredReferenceRoles(compiled) });
@@ -296,11 +299,11 @@ const selectionForInitializer = (
   // At most the exact terminal token and the adjacent inside token can own
   // this caret. Eligibility is proved against the AST before prioritization.
   const first = lowerBound(tokens.length, index => spanOf(tokens[index]!).end < local);
-  const relevantTokens = tokens.slice(first, first + 2).filter(token =>
+  const relevantTokens = labelSpan ? [] : tokens.slice(first, first + 2).filter(token =>
     classifyDslCaretHit(caretSpan(spanOf(token)), local, length) !== "none" &&
     !(token.kind === "literal" && token.numericMetadata &&
       classifyDslCaretHit(caretSpan(token.numericMetadata.span), local, length) === "inside"));
-  if (!relevantTokens.length) return null;
+  if (!labelSpan && !relevantTokens.length) return null;
 
   type Visit = { node: TypedScalarExpression; parent?: Visit; role?: ScalarInspectionRole };
   const candidates: Array<{ visit: Visit; tokenSpan: DslSpan; span: ReturnType<typeof caretSpan> }> = [];
@@ -373,6 +376,9 @@ const selectionForInitializer = (
       }
     }
   }
+  // A constructor label selects the root only after the same bounded
+  // tokenization and whole-initializer admission as an expression token.
+  if (labelSpan) return { node: root, tokenSpan: labelSpan, path: [] };
   const selected = selectDslCaretTarget(candidates, local, length);
   if (!selected) return null;
   const { visit: match, tokenSpan: matchedSpan } = selected;
@@ -934,8 +940,8 @@ const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNul
       version.control.kind !== "linear" || version.control.ownerChain.length !== 0 || version.initialState.kind === "poisoned" ||
       !root || root.type?.kind !== type || !sameSpan(root.span, expression.ast.span)) return null;
 
-  const selected = hit.label ? { node: root, tokenSpan: field.labelSpan, path: [] }
-    : selectionForInitializer(compiled, logical.logicalText, field.valueSpan, root, local);
+  const selected = selectionForInitializer(compiled, logical.logicalText, field.valueSpan, root,
+    hit.label ? { caret: local, labelSpan: field.labelSpan } : local);
   if (!selected || !primitive(selected.node.type?.kind)) return null;
   const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
   const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
