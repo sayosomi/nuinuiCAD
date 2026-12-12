@@ -5,7 +5,7 @@ import type { ViewportSize } from "../components/canvasViewport";
 import { canvasReferenceCopyPopupFits } from "./useVSCodeCanvasReferenceCopy";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { referencePickBrowseTree, visibleReferenceCopyRows } from "./referencePickCandidatePresentation";
-import { referencePickAuthoredText, referencePickReferenceKey } from "./referencePickProtocol";
+import { referencePickAuthoredText, referencePickReferenceKey, referencePickSourceForReference } from "./referencePickProtocol";
 import { activeBrowseRow, navigateReferencePickTree, referencePickPopupCanScroll, referencePickPopupForWheel } from "./referencePickTreeNavigation";
 import { VSCodeReferencePickCandidateTree } from "./VSCodeReferencePickCandidateTree";
 
@@ -29,8 +29,8 @@ export const VSCodeCanvasReferenceCopyPopup = ({
     // not recompile, infer owners from names, or change the confirmation key.
     const authored = leaves.some(leaf => {
       const property = leaf.kind === "numericProperty" ? leaf.property : undefined;
-      return leaf.sourceText === referencePickAuthoredText(leaf.reference, property, true) &&
-        leaf.sourceText !== referencePickAuthoredText(leaf.reference, property);
+      const legacyText = referencePickSourceForReference(leaf.reference) + (property === undefined ? "" : `.${property}`);
+      return leaf.sourceText === referencePickAuthoredText(leaf.reference, property, true) && leaf.sourceText !== legacyText;
     });
     return referencePickBrowseTree(leaves.map(leaf => ({
       candidateElementId: elementId, option: leaf.presentation

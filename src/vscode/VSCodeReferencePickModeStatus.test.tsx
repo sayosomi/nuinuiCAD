@@ -22,9 +22,10 @@ const source = [
 ].join("\n");
 
 const sourceRevision = 17;
-const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
 const compiled = compileDslDocument(source, {
   preparsed: parsed,
+  stagedRootScalarReferenceRoles: true,
   assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `status-test:${index}`]))
 });
 const targetPosition = source.indexOf("line1: AB") + "line1: ".length;
@@ -140,6 +141,7 @@ describe("VSCodeReferencePickModeStatus", () => {
 
   it("shows a complete canonical numeric-property expression", () => {
     const numericSession = sessionFor({
+      stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles,
       target: {
         ...target,
         expectedGeometryInterface: "path",
@@ -174,8 +176,8 @@ describe("VSCodeReferencePickModeStatus", () => {
       />
     );
 
-    expect(screen.getByLabelText("選択した値").textContent).toBe("AB.length");
-    expect(screen.getAllByText("AB.length")).toHaveLength(1);
+    expect(screen.getByLabelText("選択した値").textContent).toBe("AB#length");
+    expect(screen.getAllByText("AB#length")).toHaveLength(1);
     expect(screen.queryByLabelText("現在の選択")).toBeNull();
     expect(screen.queryByText(/現在の値:/)).toBeNull();
     expect(screen.queryByLabelText("選択済み 1 件")).toBeNull();
