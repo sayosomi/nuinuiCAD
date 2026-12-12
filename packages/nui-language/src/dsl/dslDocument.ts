@@ -4565,9 +4565,14 @@ export const compileDslDocument = (
         authoredOrdinaryMembers: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
-          return new Map(site?.expression.geometryProperties.filter(read => read.authoredOrdinaryMember || read.authoredRecordGeometry)
+          const value = id ? moduleSemanticCompilation.rootRecordValuesByStatementId.get(id) : undefined;
+          const reads = [
+            ...site?.expression.geometryProperties ?? [],
+            ...value?.fieldExpressions.flatMap(field => field.expression?.geometryProperties ?? []) ?? []
+          ];
+          return new Map(reads.filter(read => read.authoredOrdinaryMember || read.authoredRecordGeometry)
             .map(read => [read.span.start, { authoredRecordGeometry: read.authoredRecordGeometry, span: read.span, elementName: read.geometryName, elementNameSpan: read.elementNameSpan,
-              property: read.property, propertySpan: read.propertySpan }]) ?? []);
+              property: read.property, propertySpan: read.propertySpan }]));
         } : undefined,
         pendingAuthoredModuleProperties: options.stagedRootScalarReferenceRoles ? (statementIndex) => {
           const id = stableStatementIdByIndex.get(statementIndex);

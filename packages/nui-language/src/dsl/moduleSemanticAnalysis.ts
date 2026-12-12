@@ -1772,6 +1772,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             }
             const ordinary = projectAuthoredOrdinaryMember(access);
             if (ordinary) {
+              // A lexical :: path may find a real nominal Record, but it
+              // cannot stand in for the public member of a Module instance.
+              const qualifiedRecord = receiver.name.includes("::") && !isMappedBinder(receiver.name, receiver.nameSpan)
+                ? recordSourceLookup(lookupIndex, ownerIndex, receiver.name, receiver.nameSpan)
+                : null;
+              if (qualifiedRecord?.kind === "record" && qualifiedRecord.target.kind === "deferredModuleRecordExport") {
+                return { node: ordinary, resolution: { target: null, type: null, resolution: "invalid",
+                  diagnostic: issue("module-instance-member-requires-dot", qualifiedRecord.target.memberSpan,
+                    "Module instance の公開 Record には . を使用してください。") } };
+              }
               const [first, second] = access.postfix;
               if (first?.kind === "member" && second?.kind === "member") {
                 const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, first);

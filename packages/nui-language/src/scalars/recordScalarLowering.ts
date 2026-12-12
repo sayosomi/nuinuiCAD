@@ -49,6 +49,8 @@ export type RecordScalarFieldInitializer = {
   computedReceiver?: RecordComputedReceiver;
   computedSource?: import("../dsl/dslTypes").DslStatement;
   expectedType: ScalarExpressionType;
+  /** Explicit caller-authored constructor argument, not a default or synthesized projection. */
+  authoredFieldArgument?: true;
   /** Projected scalar AST for a record-valued control-flow initializer. */
   ast?: ScalarExpressionAst;
   /** Compiler-only metadata for suppressing repeated diagnostics from the
@@ -775,6 +777,8 @@ export const planRecordScalarLowering = ({
           raw: constructorField.field.value,
           span: constructorField.field.valueSpan,
           ...(constructorField.field.defaultOrigin ? { sourceStatementIndex: constructorField.field.defaultOrigin.statementIndex } : {}),
+          ...(!constructorField.field.defaultOrigin && !constructorField.ast && constructorField.field.value !== "none"
+            ? { authoredFieldArgument: true as const } : {}),
           expectedType,
           // Omitted optional fields have no authored expression span. Keep
           // the canonical absence AST rather than reparsing the field name.

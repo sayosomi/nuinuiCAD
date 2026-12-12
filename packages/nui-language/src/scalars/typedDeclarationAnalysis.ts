@@ -92,7 +92,7 @@ export type AdditionalScalarInitializer = {
   computedReceiver?: RecordComputedReceiver;
   computedSource?: DslStatement;
   /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
-  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput";
+  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput" | "recordFieldArgument";
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -946,6 +946,7 @@ export const analyzeTypedDeclarations = ({
       ...(initializer.sourceStatementIndex === undefined ? {} : { sourceStatementIndex: initializer.sourceStatementIndex }),
       ...(initializer.computedReceiver ? { computedReceiver: initializer.computedReceiver, computedSource: initializer.computedSource } : {}),
       ...(initializer.ast ? { ast: initializer.ast } : {}),
+      ...(initializer.authoredFieldArgument ? { sourceAuthoredExpression: "recordFieldArgument" as const } : {}),
       ...(initializer.recordControlFlowProjection
         ? { recordControlFlowProjection: initializer.recordControlFlowProjection }
         : {})
@@ -1114,7 +1115,8 @@ export const analyzeTypedDeclarations = ({
       }
       const members = (!additional || additional.sourceAuthoredExpression)
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
-      const ordinary = !additional ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
+      const ordinary = !additional || additional.sourceAuthoredExpression === "recordFieldArgument"
+        ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
       if (((!additional || additional.sourceAuthoredExpression) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
         const statementIndex = sourceStatementIndexFor(binding);
         const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,
