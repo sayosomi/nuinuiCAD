@@ -6705,8 +6705,8 @@ describe("VS Code multi-document host lifecycle", () => {
       if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing exact graph state");
       expect(state.snapshot.diagnostics).toEqual([]);
       const position = root.positionAt(rootSource.indexOf("use.Outline") + "use.".length + 1);
-      const definition = await host.provideDefinition(root, position);
-      expect(definition).toMatchObject({ handled: true });
+      const definition = await host.provideDefinition(asTextDocument(root), position);
+      if (!definition.handled) throw new Error("graph did not handle authored member Definition");
       expect(definition.value).toHaveLength(1);
       expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
       expect(definition.value?.[0]?.targetSelectionRange).toMatchObject({
