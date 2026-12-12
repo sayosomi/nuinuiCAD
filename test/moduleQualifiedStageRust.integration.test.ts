@@ -47,51 +47,51 @@ describe("SAY-453 caller-qualified Module export stages over Rust stdio", () => 
       "  export const Selected: line = L_shifted",
       "}",
       "instance I = Producer()",
-      "line PlainLine = from(source: I::L)",
-      "line BaseLine = from(source: I::L_base)",
-      "line FinalLine = from(source: I::L)",
-      "line NamedLine = from(source: I::L_shifted)",
-      "path BasePath = from(source: I::P_base)",
-      "path FinalPath = from(source: I::P)",
-      "path NamedPath = from(source: I::P_pathShifted)",
-      "line SelectedLine = from(source: I::Selected)",
-      "point Start = offset(from: I::L.start, dx: 0, dy: 0)",
-      "point End = offset(from: I::L.end, dx: 0, dy: 0)",
-      "point SelectedStart = offset(from: I::Selected.start, dx: 0, dy: 0)",
-      "point SelectedEnd = offset(from: I::Selected.end, dx: 0, dy: 0)",
+      "line PlainLine = from(source: I.L)",
+      "line BaseLine = from(source: I.L_base)",
+      "line FinalLine = from(source: I.L)",
+      "line NamedLine = from(source: I.L_shifted)",
+      "path BasePath = from(source: I.P_base)",
+      "path FinalPath = from(source: I.P)",
+      "path NamedPath = from(source: I.P_pathShifted)",
+      "line SelectedLine = from(source: I.Selected)",
+      "point Start = offset(from: I.L#start, dx: 0, dy: 0)",
+      "point End = offset(from: I.L#end, dx: 0, dy: 0)",
+      "point SelectedStart = offset(from: I.Selected#start, dx: 0, dy: 0)",
+      "point SelectedEnd = offset(from: I.Selected#end, dx: 0, dy: 0)",
       "line Caller = segment(start: (0, 0), end: (9, 12))",
-      "move Caller(from: I::L.start, to: I::L.end)",
+      "move Caller(from: I.L#start, to: I.L#end)",
       "const Caller_viaExport: line = Caller"
-    ].join("\n"));
+    ].join("\n"), true);
     if (!fixture.compiled) throw new Error("expected compiled caller-qualified stage fixture");
     const analysis = fixture.compiled.doc.moduleSemanticAnalysis;
     if (!analysis) throw new Error("missing Module semantic analysis");
     const references = [...analysis.rootGeometryReferencesByStatementId.values()].flat().map((site) => site.reference);
     const referenceFor = (source: string) => references.find((reference) => reference.source === source);
     for (const member of ["L_base", "L", "L_shifted", "P_base", "P", "P_pathShifted"]) {
-      expect(referenceFor(`I::${member}`)?.target).toMatchObject({ kind: "deferredModuleExport", exportName: member });
-      expect(referenceFor(`I::${member}`)?.target).not.toHaveProperty("pointKey");
+      expect(referenceFor(`I.${member}`)?.target).toMatchObject({ kind: "deferredModuleExport", exportName: member });
+      expect(referenceFor(`I.${member}`)?.target).not.toHaveProperty("pointKey");
     }
-    expect(referenceFor("I::L.start")).toMatchObject({
+    expect(referenceFor("I.L#start")).toMatchObject({
       role: "derivedPoint",
       target: { kind: "deferredModuleExport", pointKey: "start" }
     });
-    expect(referenceFor("I::L.start")?.target).not.toHaveProperty("stagePath");
-    expect(referenceFor("I::L.end")).toMatchObject({
+    expect(referenceFor("I.L#start")?.target).not.toHaveProperty("stagePath");
+    expect(referenceFor("I.L#end")).toMatchObject({
       role: "derivedPoint",
       target: { kind: "deferredModuleExport", pointKey: "end" }
     });
-    expect(referenceFor("I::L.end")?.target).not.toHaveProperty("stagePath");
-    expect(referenceFor("I::Selected.start")).toMatchObject({
+    expect(referenceFor("I.L#end")?.target).not.toHaveProperty("stagePath");
+    expect(referenceFor("I.Selected#start")).toMatchObject({
       role: "derivedPoint",
       target: { kind: "deferredModuleExport", pointKey: "start" }
     });
-    expect(referenceFor("I::Selected.start")?.target).not.toHaveProperty("stagePath");
-    expect(referenceFor("I::Selected.end")).toMatchObject({
+    expect(referenceFor("I.Selected#start")?.target).not.toHaveProperty("stagePath");
+    expect(referenceFor("I.Selected#end")).toMatchObject({
       role: "derivedPoint",
       target: { kind: "deferredModuleExport", pointKey: "end" }
     });
-    expect(referenceFor("I::Selected.end")?.target).not.toHaveProperty("stagePath");
+    expect(referenceFor("I.Selected#end")?.target).not.toHaveProperty("stagePath");
     expect(isRustEligibleFixture(fixture)).toBe(true);
 
     const options = optionsFor(fixture);
