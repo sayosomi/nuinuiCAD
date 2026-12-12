@@ -67,13 +67,12 @@ import {
 import numericOptionsRoot from "../../test/fixtures/issue-1831/main.nui?raw";
 import numericOptionsLibrary from "../../test/fixtures/issue-1831/library.nui?raw";
 
-import archivedExampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
+import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
 import exampleImporter from "../../test/fixtures/issue-1760/importer.nui?raw";
 import exampleFacade from "../../test/fixtures/issue-1760/facade.nui?raw";
 import generatedInput from "../../test/fixtures/issue-1760/generated-input.nui?raw";
 
 // Preserve the historical fixture; only the point-axis reads change roles.
-const exampleLibrary = archivedExampleLibrary.replace(/\bbase\.([xy])\b/g, "base#$1");
 
 const rootSource = (id: string, normalizedSource: string): RootCurrentSourceSnapshot => ({
   kind: "root-current",

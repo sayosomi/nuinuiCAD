@@ -5,7 +5,7 @@ import librarySource from "../../test/fixtures/issue-1760/library.nui?raw";
 
 describe("example authoring and formal source", () => {
   it("compiles persisted example inputs and retains an opener identity across edits", () => {
-    const initial = compileFreshCanonicalText(librarySource);
+    const initial = compileFreshCanonicalText(librarySource, true);
     expect(initial.diagnostics).toEqual([]);
     expect(initial.doc.document.elements.map((element) => element.name)).toEqual(expect.arrayContaining(["Origin", "Sample", "Other", "BC"]));
     const index = initial.doc.statements.findIndex((statement) => statement.kind === "example");
