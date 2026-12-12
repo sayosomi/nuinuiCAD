@@ -8,25 +8,25 @@ import { referencePickReplacementText } from "../vscode/referencePickProtocol";
 import { evaluateElements } from "../geometry/evaluate";
 
 const base = "nui 1\nline A = segment(start: (0, 0), end: (10, 0))\n";
-const errors = (text: string) => compileDslDocument(text).diagnostics.filter((d) => d.severity === "error");
+const errors = (text: string) => compileDslDocument(text, { stagedRootScalarReferenceRoles: true }).diagnostics.filter((d) => d.severity === "error");
 const compileCurrent = (source: string) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 }, true);
   return compileDslDocument(source, {
-    preparsed: parsed,
+    preparsed: parsed, stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, i) => [i, `at-test:${i}`]))
   });
 };
 const operations = [
-  ["edge", "[A.end, B.start]", "index: 0", "endpoint", "multiple"],
-  ["extend", "A.end", "to: (15, 0)", "endpoint", "single"],
+  ["edge", "[A#end, B#start]", "index: 0", "endpoint", "multiple"],
+  ["extend", "A#end", "to: (15, 0)", "endpoint", "single"],
   ["move", "[A, B]", "from: (0, 0), to: (1, 0)", "geometry", "multiple"],
   ["mirrorMove", "[A, B]", "axis1: (0, 0), axis2: (0, 1)", "geometry", "multiple"],
   ["reverse", "A", "", "geometry", "single"]
 ] as const;
 const twoLines = base + "line B = segment(start: (10, -10), end: (10, 10))\n";
 const bareTargetFixtures = [
-  `${twoLines}edge [A.end, B.start](index: 0)`,
-  `${twoLines}extend A.end(to: (15, 0))`,
+  `${twoLines}edge [A#end, B#start](index: 0)`,
+  `${twoLines}extend A#end(to: (15, 0))`,
   `${twoLines}move [A, B](from: (0, 0), to: (1, 0))`,
   `${twoLines}mirrorMove [A, B](axis1: (0, 0), axis2: (0, 1))`,
   `${twoLines}reverse A()`
@@ -45,7 +45,7 @@ describe("canonical bare transformation targets", () => {
     const compiled = compileCurrent(source);
     expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(compiled.transformationRecipes?.[0]?.targets.map(target => target.source)).toEqual(targets.replace(/^\[|\]$/g, "").split(", "));
-    const serialized = serializeDocumentToDsl(compiled.document!, 1);
+    const serialized = serializeDocumentToDsl(compiled.document!, 1, { stagedRootScalarReferenceRoles: true });
     expect(serialized).toContain(`${operation} ${targets} (`);
     expect(errors(serialized)).toEqual([]);
     expect(evaluateElements(compiled.document!.elements, {
@@ -71,7 +71,7 @@ describe("canonical bare transformation targets", () => {
       expect(source.slice(result!.range.from, result!.range.to)).toBe(header.trimEnd());
       const replacement = referencePickReplacementText(multiplicity, role === "endpoint"
         ? operation === "edge" ? [{ base: "A", pointKey: "end" }, { base: "B", pointKey: "start" }] : [{ base: "A", pointKey: "end" }]
-        : [{ base: "A" }])!;
+        : [{ base: "A" }], true)!;
       const edited = source.slice(0, result!.range.from) + replacement + source.slice(result!.range.to);
       expect(edited).toContain(`(${args}) // comment`);
       expect(errors(edited)).toEqual([]);
@@ -100,7 +100,7 @@ describe("canonical bare transformation targets", () => {
 
   it("shares canonical owner identity across target hover, navigation, references and rename", () => {
     const source = `${base}reverse A()\nreverse A()`;
-    const session = createNuiLanguageSession(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
     const offset = source.lastIndexOf("reverse A") + "reverse ".length;
     expect(session.transformationHover(offset)?.kind).toBe("transformationTarget");
     expect(session.definition(offset)?.declarationRange).toBeDefined();
@@ -142,34 +142,54 @@ describe("canonical bare transformation targets", () => {
     const diagnostic = compiled.diagnostics.find((d) => d.code === "unresolved-transformation-target")!;
     const result = queryDslTypoSuggestions({ source: { normalizedSource: source, sourceRevision: 1 }, diagnostic,
       semantic: { sourceRevision: 1, sourceText: source, compiled } });
-    expect(result?.candidates.map((c) => c.label)).toContain("A");
+    expect(result?.candidates.map((c) => c.label)).toEqual(["A"]);
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("a");
+    expect(queryDslCompletion({
+      source: { normalizedSource: source, sourceRevision: 1 }, position: result!.replacementRange.to,
+      semantic: { sourceRevision: 1, compiled }
+    })?.candidates ?? []).toEqual([]);
+    expect(queryDslTypoSuggestions({
+      source: { normalizedSource: source, sourceRevision: 2 }, diagnostic,
+      semantic: { sourceRevision: 1, sourceText: source, compiled }
+    })).toBeNull();
     const legacy = compileCurrent(`${base}reverse @A()`);
     expect(legacy.diagnostics.some((d) => d.code === "unresolved-transformation-target")).toBe(false);
   });
 
   it("completes indexed owners without offering stage selectors", () => {
-    const source = "nui 1\nfor i in range(min: 0, max: 1, step: 1) {\nline Mark = segment(start: (0, 0), end: (10, 0))\nmove Mark(from: (0, 0), to: (1, 0))\nreverse Mark[1].\n}";
+    const source = "nui 1\nfor i in range(min: 0, max: 1, step: 1) {\nline Mark = segment(start: (0, 0), end: (10, 0))\nmove Mark(from: (0, 0), to: (1, 0))\nreverse Mark[1]\n}";
     const compiled = compileCurrent(source);
-    const result = queryDslCompletion({ source: { normalizedSource: source, sourceRevision: 1 }, position: source.indexOf("Mark[1].") + "Mark[1].".length,
+    const result = queryDslCompletion({ source: { normalizedSource: source, sourceRevision: 1 }, position: source.indexOf("Mark[1]") + "Mark[1]".length,
       semantic: { sourceRevision: 1, compiled } });
     expect(result?.candidates.map((c) => c.label)).toEqual(["Mark[1]"]);
     expect(result?.candidates.some(candidate => /base|shifted|\$prefix/.test(candidate.label))).toBe(false);
     expect(result?.candidates.some((c) => c.label.includes("final"))).toBe(false);
+    for (const suffix of [".", "#"]) {
+      const rejected = source.replace("Mark[1]", "Mark[1]" + suffix);
+      expect(queryDslCompletion({
+        source: { normalizedSource: rejected, sourceRevision: 1 },
+        position: rejected.indexOf("Mark[1]") + "Mark[1]".length + suffix.length,
+        semantic: { sourceRevision: 1, compiled: compileCurrent(rejected) }
+      })?.candidates ?? []).toEqual([]);
+    }
   });
 
   it.each(["reverse", "extend"])("keeps qualified %s completion on drawable path owners", (operation) => {
     const prefix = "nui 1\nmodule M() {\nexport point P = coordinate(x: 0, y: 0)\nexport line L = segment(start: (0, 0), end: (10, 0))\nexport const amount: number = 1\n}\ninstance front = M()\n";
-    const source = prefix + `${operation} front::`;
+    const source = prefix + `${operation} front.`;
     const compiled = compileCurrent(source);
     const result = queryDslCompletion({ source: { normalizedSource: source, sourceRevision: 1 }, position: source.length,
       semantic: { sourceRevision: 1, compiled } });
-    expect(result?.candidates.map((c) => c.label)).toEqual(operation === "extend" ? ["L.start", "L.end"] : ["L"]);
+    expect(result?.candidates.map((c) => c.label)).toEqual(operation === "extend" ? ["front.L#start", "front.L#end"] : ["front.L"]);
+    const inserted = source.slice(0, result!.replacementRange.from) + result!.candidates[0]!.sourceText +
+      source.slice(result!.replacementRange.to);
+    expect(inserted.endsWith(operation === "extend" ? "extend front.L#start" : "reverse front.L")).toBe(true);
   });
 
   it("keeps Unicode owner ranges and comments through target rename", () => {
     const source = "nui 1\nline 肩線前 = segment(start: (0, 0), end: (10, 0))\nreverse 肩線前() // keep";
     expect(errors(source)).toEqual([]);
-    const session = createNuiLanguageSession(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
     const result = session.rename(source.lastIndexOf("肩線") + 1, "脇線");
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
@@ -187,9 +207,9 @@ describe("canonical bare transformation targets", () => {
     "picks an incomplete header: %s", (marked) => {
       const source = base + marked.replace("|", "");
       const position = base.length + marked.indexOf("|");
-      const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+      const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 }, true);
       const compiled = compileDslDocument(source, {
-        preparsed: parsed,
+        preparsed: parsed, stagedRootScalarReferenceRoles: true,
         assignedStatementIds: new Map(parsed.statements.map((_, i) => [i, `at-test:${i}`]))
       });
       expect(queryDslReferencePickTarget({

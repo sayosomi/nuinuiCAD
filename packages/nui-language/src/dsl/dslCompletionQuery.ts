@@ -159,6 +159,8 @@ export type DslCompletionQueryInput = {
   source: SourceSnapshot;
   position: number;
   stagedAuthoredReferenceRoles?: true;
+  /** Exact-diagnostic typo queries rank owners after candidate enumeration. */
+  rankTransformationOwnerTypo?: true;
   semantic?: DslCompletionSemanticSnapshot;
   /** Completion-only proof for a dirty live source. The live document owns
    * syntax/context while the last-good document owns Module semantics. */
@@ -748,7 +750,8 @@ const transformationRecipesFor = (
 ): readonly TransformationRecipe[] => compiled.transformationRecipes ?? compiled.document?.transformationRecipes ?? [];
 
 const authoredTransformationTargetCandidates = (
-  compiled: CompiledDslDocument, statementIndex: number, endpoint: boolean, typedSelector: string
+  compiled: CompiledDslDocument, statementIndex: number, endpoint: boolean, typedSelector: string,
+  rankOwnerTypo?: true
 ): DslCompletionCandidate[] => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace || typedSelector.startsWith("@")) return [];
@@ -759,7 +762,7 @@ const authoredTransformationTargetCandidates = (
       const sourceText = key ? `${label}#${key}` : label;
       return { kind: "geometry", label: sourceText, sourceText, identity: key ? `${identity}:${key}` : identity };
     })
-    .filter(candidate => candidate.label.startsWith(typedSelector));
+    .filter(candidate => rankOwnerTypo || candidate.label.startsWith(typedSelector));
   const parsed = parseDslSourceReferenceAt(typedSelector, 0, typedSelector.length,
     { rolePostfix: true, allowIncompleteProperty: true });
   const reference = parsed.kind === "valid" && parsed.end === typedSelector.length ? parsed.reference : null;
@@ -801,11 +804,12 @@ const transformationTargetCandidates = (
   compiled: CompiledDslDocument,
   statementIndex: number,
   operation: string,
-  typedSelector: string
+  typedSelector: string,
+  rankOwnerTypo?: true
 ): DslCompletionCandidate[] => {
   const endpoint = operation === "edge" || operation === "extend";
   if (compiled.stagedRootScalarReferenceRoles || (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles) {
-    return uniqueCandidates(authoredTransformationTargetCandidates(compiled, statementIndex, endpoint, typedSelector));
+    return uniqueCandidates(authoredTransformationTargetCandidates(compiled, statementIndex, endpoint, typedSelector, rankOwnerTypo));
   }
   const kind: DslGeometryReferenceKind = endpoint ? "lineEndpointReference" : "lineReference";
   const geometry = sourceGeometryDeclarations(compiled, statementIndex, kind);
@@ -1587,7 +1591,8 @@ const queryCandidates = (
   compiled: CompiledDslDocument | undefined,
   exact: boolean,
   statementIndex: number,
-  recovery: DslCompletionRecoveryInput | undefined
+  recovery: DslCompletionRecoveryInput | undefined,
+  rankTransformationOwnerTypo?: true
 ) => {
   if (context.kind === "keyword" && context.candidateKind === "literal") {
     return context.options.map((label) => ({ kind: "literal" as const, label }));
@@ -1654,7 +1659,7 @@ const queryCandidates = (
   if (context.kind === "transformationStageName") return [];
   if (context.kind === "transformationTarget") {
     if (!compiled || !exact || statementIndex < 0) return [];
-    return transformationTargetCandidates(compiled, statementIndex, context.operation, input.lineText.slice(context.from, context.to));
+    return transformationTargetCandidates(compiled, statementIndex, context.operation, input.lineText.slice(context.from, context.to), rankTransformationOwnerTypo);
   }
   if (context.kind === "transformationStageReference") return [];
   if (context.kind === "declaredType") {
@@ -2053,7 +2058,7 @@ const attachModuleDocumentation = (
  * If a semantic snapshot is not proven current, syntax candidates
  * remain available while source-semantic candidates are omitted.
  */
-export const queryDslCompletion = ({ source, position, semantic, recovery: requestedRecovery, stagedAuthoredReferenceRoles: requestedAuthoredRoles }: DslCompletionQueryInput): DslCompletionQueryResult | null => {
+export const queryDslCompletion = ({ source, position, semantic, recovery: requestedRecovery, stagedAuthoredReferenceRoles: requestedAuthoredRoles, rankTransformationOwnerTypo }: DslCompletionQueryInput): DslCompletionQueryResult | null => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   const exactLocalContext = semanticIsExact(source, semantic) ? semantic?.compiled
     : recoveryIsExact(source, requestedRecovery) ? requestedRecovery?.liveCompiled : undefined;
@@ -2135,7 +2140,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       }
     }
   }
-  let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery);
+  let candidates: DslCompletionCandidate[] = queryCandidates(context, input, position, semantic, compiled, exact, statementIndex, recovery, rankTransformationOwnerTypo);
 
   // Module scalar references are intentionally additive to ordinary scalar
   // candidates, but only through the existing source semantic Module owner.
