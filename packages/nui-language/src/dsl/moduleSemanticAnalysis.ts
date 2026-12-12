@@ -5090,13 +5090,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         )
       };
     }
+    const authoredCollection = reference.authoredCollectionMember;
+    const authoredIndexedExport = (() => {
+      if (!authoredCollection) return null;
+      const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, authoredCollection.receiver, authoredCollection.member);
+      const exported = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
+      return exported?.kind === "collection" ? exported : null;
+    })();
+    // A member-shaped index can also be a Record field. A speculative
+    // public-instance probe must leave that receiver to the authored resolver.
+    if (authoredCollection && !authoredIndexedExport) return { target: null, type: null, resolution: "invalid" };
     const occurrenceCollectionType = (() => {
-      const authoredCollection = reference.authoredCollectionMember;
-      if (authoredCollection) {
-        const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, authoredCollection.receiver, authoredCollection.member);
-        const exported = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
-        return exported?.kind === "collection" ? exported.valueType : null;
-      }
+      if (authoredIndexedExport) return authoredIndexedExport.valueType;
       const path = parseDslReferenceToken(reference.elementName);
       if (path.segments.length > 1) {
         const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);

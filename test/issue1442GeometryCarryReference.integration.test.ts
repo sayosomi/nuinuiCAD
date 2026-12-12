@@ -105,7 +105,7 @@ for (const id of selectedCases) it(`${id}: compiler, TypeScript reference, and p
   const canonical = (sealedSources as Readonly<Record<string, { source: string; sha256: string } | undefined>>)[sha256(cell.source)];
   const source = canonical?.source ?? cell.source;
   if (canonical) expect(sha256(source)).toBe(canonical.sha256);
-  const result = compileCanonicalText(blank, source);
+  const result = compileCanonicalText(blank, source, canonical ? { stagedRootScalarReferenceRoles: true } : undefined);
   expect(result.status, "frozen source compiles").toBe("valid");
   expect(result.diagnostics).toEqual([]);
   const compiled = result.doc;

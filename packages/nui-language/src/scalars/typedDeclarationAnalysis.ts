@@ -178,8 +178,6 @@ const projectAuthoredInitializerAccesses = (
         if (collectionIndex) return visit(collectionIndex);
         const recordField = projectAuthoredRecordFieldCollectionIndex(node);
         if (recordField) return visit(recordField);
-        const geometry = projectAuthoredConstructionInput(node) ?? projectAuthoredIndexedGeometryProperty(node);
-        if (geometry) return visit(geometry);
         const reference = members?.get(node.span.start);
         if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
         const ordinaryProof = ordinaryMembers?.get(node.span.start);
@@ -188,6 +186,10 @@ const projectAuthoredInitializerAccesses = (
           if (ordinary) return visit({ ...ordinary, ...ordinaryProof });
           if (ordinaryProof.authoredRecordGeometry) return { kind: "geometryProperty", ...ordinaryProof };
         }
+        // The member/index spelling alone does not distinguish an exported
+        // array from an indexed Record field; retain the exact Record proof.
+        const geometry = projectAuthoredConstructionInput(node) ?? projectAuthoredIndexedGeometryProperty(node);
+        if (geometry) return visit(geometry);
         const ordinary = projectAuthoredOrdinaryMember(node);
         if (ordinary && !localBinders.has(ordinary.elementName) && resolvesLocalOrdinaryMember?.(ordinary)) return visit(ordinary);
         return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
