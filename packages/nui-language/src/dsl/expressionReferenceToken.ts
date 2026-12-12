@@ -105,10 +105,13 @@ export const expressionReferenceTokenEndingAt = (
       const selectors: (string | number)[] = [];
       let supported = true;
       const receiverMember = suffix[0];
-      const occurrenceIndex = receiverMember?.kind === "index" ? receiverMember.expression : undefined;
       const member = receiverMember?.kind === "member" && !receiverMember.optional && receiverMember.name
         ? receiverMember.name : undefined;
-      for (const part of suffix.slice(member || occurrenceIndex !== undefined ? 1 : 0, -1)) {
+      const receiverIndex = suffix[member ? 1 : 0];
+      const occurrenceIndex = receiverIndex?.kind === "index" ? receiverIndex.expression : undefined;
+      const receiverParts = Number(Boolean(member)) + Number(occurrenceIndex !== undefined);
+      // Only consume an index directly on the receiver or its one public member.
+      for (const part of suffix.slice(receiverParts, -1)) {
         if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
         else if (part.kind === "index" && selectors.length > 0 && /^\d+$/.test(part.expression)) selectors.push(Number(part.expression));
         else { supported = false; break; }

@@ -338,14 +338,13 @@ export const moduleAuthoredTerminalMemberCandidates = (
 /** Endpoint operands require a path-compatible public export, not a scalar
  * axis or an arbitrary member with the same source spelling. */
 export const moduleAuthoredGeometryMemberEndpointCandidates = (
-  compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string
+  compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string, occurrenceIndex?: string
 ): ModuleCompletionCandidate[] => {
   const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
   const exported = definition?.exports.find(entry => entry.name === member);
-  if (!definition || exported?.kind !== "geometry" ||
-      !isModuleGeometryInterfaceAssignable(exported.interfaceType, "path")) return [];
-  const identity = exportIdentityForCandidate(compiled, definition, exported);
-  return (["start", "end"] as const).map(label => ({ kind: "property", label, identity: `${identity}:${label}` }));
+  if (!definition || !exported ||
+      (exported.kind === "collection" && isDslOptionalValueType(exported.declaredValueType))) return [];
+  return moduleExportedEndpointCandidates(compiled, definition, exported, occurrenceIndex);
 };
 
 /** Numeric property catalog for one exact authored public geometry member. */
@@ -415,6 +414,15 @@ export const moduleQualifiedGeometryEndpointCandidates = (
   const definition = definitionForInstance(compiled, instance ?? null);
   const exported = definition?.exports.find((entry) => entry.name === exportName);
   if (!definition || !exported) return [];
+  return moduleExportedEndpointCandidates(compiled, definition, exported, occurrenceIndex);
+};
+
+const moduleExportedEndpointCandidates = (
+  compiled: CompiledDslDocument,
+  definition: ModuleDefinitionSemantic,
+  exported: ModuleDefinitionSemantic["exports"][number],
+  occurrenceIndex?: string
+): ModuleCompletionCandidate[] => {
   const interfaceType = occurrenceIndex
     ? exported.kind === "collection" && isDslArrayValueType(exported.valueType) && isDslGeometryValueType(exported.valueType.elementType)
       ? exported.valueType.elementType.kind

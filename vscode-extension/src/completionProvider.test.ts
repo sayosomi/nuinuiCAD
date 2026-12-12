@@ -91,10 +91,10 @@ const documentFor = (source: string, fileName = "/tmp/pattern.nui"): TestDocumen
   getText: () => source
 });
 
-const itemsFor = (source: string, line = source.split(/\r?\n/).length - 1, character?: number) => {
+const itemsFor = (source: string, line = source.split(/\r?\n/).length - 1, character?: number, stagedRootScalarReferenceRoles?: true) => {
   const document = documentFor(source);
   const normalized = source.replace(/\r\n/g, "\n");
-  const session = createLanguageAnalysisSession(source);
+  const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles });
   const provider = createNuiCompletionProvider(() => session);
   const position = new vscode.Position(line, character ?? normalized.split("\n")[line]!.length);
   const result = provider.provideCompletionItems(document as vscode.TextDocument, position, undefined as never, undefined as never) as vscode.CompletionItem[] | vscode.CompletionList;
@@ -242,7 +242,7 @@ const transientOptionalModuleSource = optionalModuleSource.replace(
   "instance Use = M(\n  v\n)"
 );
 
-const importedModuleSnapshotFor = async (source: string, librarySource: string) => {
+const importedModuleSnapshotFor = async (source: string, librarySource: string, stagedRootScalarReferenceRoles?: true) => {
   const library = {
     kind: "dependency-saved" as const,
     documentId: documentIdFromHost("provider-library"),
@@ -257,19 +257,21 @@ const importedModuleSnapshotFor = async (source: string, librarySource: string) 
   };
   const graph = await buildMultiDocumentImportGraph({
     root,
+    stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
     loader: {
       loadSavedDependency: async () => ({ status: "loaded" as const, snapshot: library })
     },
     declarationContributors: [moduleDeclarationContributor]
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
   const context = createModuleRuntimeContext(graph, analysis);
   const rootNode = graph.nodes.get(root.documentId)!;
   const compiled = compileDslDocument(source, {
     preparsed: rootNode.artifact.parsed,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
-    moduleRuntimeContext: context
+    moduleRuntimeContext: context,
+    stagedRootScalarReferenceRoles
   });
   return { sourceRevision: 1, sourceText: source, compiled };
 };
@@ -376,22 +378,22 @@ describe("VS Code native nui completion provider", () => {
     }
   });
 
-  it("offers and inserts lineAngle endpoints in either argument after a geometry member dot", () => {
+  it("offers and inserts lineAngle endpoints in either argument after a geometry #", () => {
     const validSource = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Horizontal = segment(start: A, end: B)",
-      "const value: number = lineAngle(Horizontal.start, Horizontal.end)"
+      "const value: number = lineAngle(Horizontal#start, Horizontal#end)"
     ].join("\n");
-    for (const reference of ["Horizontal.start", "Horizontal.end"]) {
-      const source = validSource.replace(reference, "Horizontal.");
-      const session = createLanguageAnalysisSession(validSource);
+    for (const reference of ["Horizontal#start", "Horizontal#end"]) {
+      const source = validSource.replace(reference, "Horizontal#");
+      const session = createLanguageAnalysisSession(validSource, { stagedRootScalarReferenceRoles: true });
       session.replaceSource(source);
       const provider = createNuiCompletionProvider(() => session);
       const document = documentFor(source);
       const line = source.split("\n")[4]!;
-      const position = line.indexOf("Horizontal.") + "Horizontal.".length;
+      const position = line.indexOf("Horizontal#" + (reference.endsWith("#start") ? "," : ")")) + "Horizontal#".length;
       const absolutePosition = source.indexOf(line) + position;
       const items = provider.provideCompletionItems(
         document as vscode.TextDocument,
@@ -408,7 +410,7 @@ describe("VS Code native nui completion provider", () => {
       });
       expect(start?.insertText).toBe("start");
       const applied = source.slice(0, absolutePosition) + start?.insertText + source.slice(absolutePosition);
-      expect(applied).toContain("Horizontal.start");
+      expect(applied).toBe(validSource.replace(reference, "Horizontal#start"));
     }
   });
 
@@ -418,17 +420,17 @@ describe("VS Code native nui completion provider", () => {
       "line Horizontal = segment(start: (0, 0), end: (10, 0))",
       "reverse Horizontal()",
       "const Horizontal_reversed: line = Horizontal",
-      "const value: number = lineAngle(Horizontal_reversed.start, Horizontal_reversed.end)"
+      "const value: number = lineAngle(Horizontal_reversed#start, Horizontal_reversed#end)"
     ].join("\n");
-    for (const completedReference of ["Horizontal_reversed.start", "Horizontal_reversed.end"]) {
-      const source = validSource.replace(completedReference, "Horizontal_reversed.st");
-      const session = createLanguageAnalysisSession(validSource);
+    for (const completedReference of ["Horizontal_reversed#start", "Horizontal_reversed#end"]) {
+      const source = validSource.replace(completedReference, "Horizontal_reversed#st");
+      const session = createLanguageAnalysisSession(validSource, { stagedRootScalarReferenceRoles: true });
       session.replaceSource(source);
       const provider = createNuiCompletionProvider(() => session);
       const document = documentFor(source);
       const lineIndex = source.split("\n").findIndex(line => line.startsWith("const value:"));
       const line = source.split("\n")[lineIndex]!;
-      const memberStart = line.indexOf("Horizontal_reversed.st") + "Horizontal_reversed.st".length - 2;
+      const memberStart = line.indexOf(completedReference.endsWith("#start") ? "Horizontal_reversed#st," : "Horizontal_reversed#st)") + "Horizontal_reversed#".length;
       const position = memberStart + 2;
       const items = provider.provideCompletionItems(
         document as vscode.TextDocument,
@@ -447,26 +449,26 @@ describe("VS Code native nui completion provider", () => {
       const absoluteMemberStart = source.indexOf(line) + memberStart;
       const absolutePosition = source.indexOf(line) + position;
       const applied = source.slice(0, absoluteMemberStart) + start?.insertText + source.slice(absolutePosition);
-      expect(applied).toContain("Horizontal_reversed.start");
+      expect(applied).toBe(validSource.replace(completedReference, "Horizontal_reversed#start"));
     }
   });
 
-  it("keeps endpoint completion after a reverse-stage dot and rejects an invalid stage prefix", () => {
+  it("keeps endpoint completion after a reverse-stage # and rejects an invalid stage prefix", () => {
     const validSource = [
       "nui 1",
       "line Horizontal = segment(start: (0, 0), end: (10, 0))",
       "reverse Horizontal()",
       "const Horizontal_reversed: line = Horizontal",
-      "const value: number = lineAngle(Horizontal_reversed.start, Horizontal_reversed.end)"
+      "const value: number = lineAngle(Horizontal_reversed#start, Horizontal_reversed#end)"
     ].join("\n");
-    const source = validSource.replace("Horizontal_reversed.start", "Horizontal_reversed.");
-    const session = createLanguageAnalysisSession(validSource);
+    const source = validSource.replace("Horizontal_reversed#start", "Horizontal_reversed#");
+    const session = createLanguageAnalysisSession(validSource, { stagedRootScalarReferenceRoles: true });
     session.replaceSource(source);
     const provider = createNuiCompletionProvider(() => session);
     const document = documentFor(source);
     const lineIndex = source.split("\n").findIndex(line => line.startsWith("const value:"));
       const line = source.split("\n")[lineIndex]!;
-    const position = line.indexOf("Horizontal_reversed.") + "Horizontal_reversed.".length;
+    const position = line.indexOf("Horizontal_reversed#") + "Horizontal_reversed#".length;
     const items = provider.provideCompletionItems(
       document as vscode.TextDocument,
       new vscode.Position(lineIndex, position),
@@ -481,22 +483,22 @@ describe("VS Code native nui completion provider", () => {
       end: { line: lineIndex, character: position }
     });
     const applied = source.slice(0, source.indexOf(line) + position) + start?.insertText + source.slice(source.indexOf(line) + position);
-    expect(applied).toContain("Horizontal_reversed.start");
+    expect(applied).toBe(validSource);
 
-    const invalidSource = validSource.replace("Horizontal_reversed.start", "Horizontal.missing.st");
-    const invalidSession = createLanguageAnalysisSession(validSource);
+    const invalidSource = validSource.replace("Horizontal_reversed#start", "Horizontal#missing#st");
+    const invalidSession = createLanguageAnalysisSession(validSource, { stagedRootScalarReferenceRoles: true });
     invalidSession.replaceSource(invalidSource);
     const invalidProvider = createNuiCompletionProvider(() => invalidSession);
-    const invalidLine = invalidSource.split("\n")[3]!;
-    const invalidPosition = invalidLine.indexOf("Horizontal.missing.st") + "Horizontal.missing.st".length;
+    const invalidLine = invalidSource.split("\n")[lineIndex]!;
+    const invalidPosition = invalidLine.indexOf("Horizontal#missing#st") + "Horizontal#missing#st".length;
     const invalidItems = invalidProvider.provideCompletionItems(
       documentFor(invalidSource) as vscode.TextDocument,
-      new vscode.Position(3, invalidPosition),
+      new vscode.Position(lineIndex, invalidPosition),
       undefined as never,
       undefined as never
     ) as vscode.CompletionItem[];
 
-    expect(invalidItems.map((item) => item.label)).not.toEqual(expect.arrayContaining(["start", "end"]));
+    expect(invalidItems.filter(item => item.label === "start" || item.label === "end")).toEqual([]);
   });
 
   it("does not offer endpoints for unresolved or point references", () => {
@@ -505,15 +507,15 @@ describe("VS Code native nui completion provider", () => {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Horizontal = segment(start: A, end: B)",
-      "const value: number = lineAngle(Horizontal.start, Horizontal.end)"
+      "const value: number = lineAngle(Horizontal#start, Horizontal#end)"
     ].join("\n");
     for (const target of ["Missing", "A"]) {
-      const source = validSource.replace("Horizontal.start", `${target}.`);
-      const session = createLanguageAnalysisSession(validSource);
+      const source = validSource.replace("Horizontal#start", `${target}#`);
+      const session = createLanguageAnalysisSession(validSource, { stagedRootScalarReferenceRoles: true });
       session.replaceSource(source);
       const provider = createNuiCompletionProvider(() => session);
       const line = source.split("\n")[4]!;
-      const position = line.indexOf(`${target}.`) + `${target}.`.length;
+      const position = line.indexOf(`${target}#`) + `${target}#`.length;
       const items = provider.provideCompletionItems(
         documentFor(source) as vscode.TextDocument,
         new vscode.Position(4, position),
@@ -529,15 +531,15 @@ describe("VS Code native nui completion provider", () => {
     const validSource = [
       "nui 1",
       "module Consumer(target: path) {",
-      "  const value: number = lineAngle(target.start, target.end)",
+      "  const value: number = lineAngle(target#start, target#end)",
       "}"
     ].join("\n");
-    const source = validSource.replace("target.start", "target.");
-    const session = createLanguageAnalysisSession(validSource);
+    const source = validSource.replace("target#start", "target#");
+    const session = createLanguageAnalysisSession(validSource, { stagedRootScalarReferenceRoles: true });
     session.replaceSource(source);
     const provider = createNuiCompletionProvider(() => session);
     const line = source.split("\n")[2]!;
-    const position = line.indexOf("target.") + "target.".length;
+    const position = line.indexOf("target#") + "target#".length;
     const items = provider.provideCompletionItems(
       documentFor(source) as vscode.TextDocument,
       new vscode.Position(2, position),
@@ -559,25 +561,40 @@ describe("VS Code native nui completion provider", () => {
       "  export const out: path[] = paths",
       "}",
       "instance Use = Forward(paths: Paths)",
-      "const result: number = lineAngle(Use::out[1].start, Axis.end)"
+      "const result: number = lineAngle(Use.out[1]#start, Axis#end)"
     ].join("\n");
-    const source = validSource;
-    const session = createLanguageAnalysisSession(source);
+    const session = createLanguageAnalysisSession(validSource, { stagedRootScalarReferenceRoles: true });
     const provider = createNuiCompletionProvider(() => session);
-    const line = source.split("\n")[9]!;
-    const position = line.indexOf("Use::out[1].") + "Use::out[1].".length;
-    const items = provider.provideCompletionItems(
-      documentFor(source) as vscode.TextDocument,
-      new vscode.Position(9, position),
-      undefined as never,
-      undefined as never
-    ) as vscode.CompletionItem[];
-
-    expect(items.map((item) => item.label)).toEqual(expect.arrayContaining(["start", "end"]));
-    expect(items.find((item) => item.label === "start")?.range).toMatchObject({
-      start: { line: 9, character: position },
-      end: { line: 9, character: position }
-    });
+    const terminal = "Use.out[1]#start";
+    const candidatesFor = (receiver: string) => {
+      const source = validSource.replace(terminal, receiver);
+      session.replaceSource(source);
+      const line = source.split("\n")[9]!;
+      const position = line.indexOf(receiver) + receiver.length;
+      expect(line.indexOf(receiver)).toBeGreaterThan(0);
+      const raw = provider.provideCompletionItems(
+        documentFor(source) as vscode.TextDocument, new vscode.Position(9, position), undefined as never, undefined as never
+      ) as vscode.CompletionItem[] | vscode.CompletionList;
+      return { source, position, items: Array.isArray(raw) ? raw : raw.items };
+    };
+    for (const receiver of ["Use.out[1]#", "Use.out[selected]#"]) {
+      const { source, position, items } = candidatesFor(receiver);
+      expect(items.map(item => item.label)).toEqual(expect.arrayContaining(["start", "end"]));
+      const start = items.find(item => item.label === "start");
+      expect(start).toMatchObject({
+        insertText: "start",
+        range: { start: { line: 9, character: position }, end: { line: 9, character: position } }
+      });
+      const offset = normalizedOffsetAt(source, new vscode.Position(9, position));
+      const completed = source.slice(0, offset) + start!.insertText + source.slice(offset);
+      expect(completed).toBe(validSource.replace(terminal, receiver + "start"));
+      session.replaceSource(completed);
+      expect(session.diagnostics().filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    }
+    for (const receiver of ["Use::out[1]#", "Use.out#", "Use.out[-1]#", "Use.missing[1]#"]) {
+      const { items } = candidatesFor(receiver);
+      expect(items.filter(item => item.label === "start" || item.label === "end")).toEqual([]);
+    }
   });
 
   it("completes endpoints on a qualified Module geometry export", () => {
@@ -587,12 +604,12 @@ describe("VS Code native nui completion provider", () => {
       "  export line Output = segment(start: (0, 0), end: (10, 0))",
       "}",
       "instance use = Maker()",
-      "const value: number = lineAngle(use::Output.start, use::Output.end)"
+      "const value: number = lineAngle(use.Output#start, use.Output#end)"
     ].join("\n");
-    const session = createLanguageAnalysisSession(source);
+    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const provider = createNuiCompletionProvider(() => session);
     const line = source.split("\n")[5]!;
-    const position = line.indexOf("use::Output.") + "use::Output.".length;
+    const position = line.indexOf("use.Output#") + "use.Output#".length;
     const items = provider.provideCompletionItems(
       documentFor(source) as vscode.TextDocument,
       new vscode.Position(5, position),
@@ -674,19 +691,19 @@ describe("VS Code native nui completion provider", () => {
     const source = [
       "nui 1",
       "module Consumer(target: path) {",
-      "  const probe: number = target.startAngleDeg",
+      "  const probe: number = target#startAngleDeg",
       "}"
     ].join("\n");
-    const snapshot = await importedModuleSnapshotFor(source, "nui 1");
+    const snapshot = await importedModuleSnapshotFor(source, "nui 1", true);
     const host = {
       completionSemanticSnapshotFor: vi.fn(async () => snapshot)
     };
     vscodeMocks.multiDocumentHost = host;
-    const session = createLanguageAnalysisSession(source);
+    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const provider = createNuiCompletionProvider(() => session);
     const document = documentFor(source);
     const line = source.split("\n")[2]!;
-    const prefix = "target.sta";
+    const prefix = "target#sta";
     const items = await provider.provideCompletionItems(
       document as vscode.TextDocument,
       new vscode.Position(2, line.indexOf(prefix) + prefix.length),
@@ -700,10 +717,10 @@ describe("VS Code native nui completion provider", () => {
       "length",
       "startAngleDeg",
       "endAngleDeg",
-      "startPoint.x",
-      "startPoint.y",
-      "endPoint.x",
-      "endPoint.y"
+      "start#x",
+      "start#y",
+      "end#x",
+      "end#y"
     ]));
     expect(labels).not.toEqual(expect.arrayContaining([
       "radius",
@@ -775,10 +792,10 @@ describe("VS Code native nui completion provider", () => {
     const source = [
       "nui 1",
       "arc A = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @clockwise)",
-      "const direction: choice(counterclockwise, clockwise) = A."
+      "const direction: choice(counterclockwise, clockwise) = A#"
     ].join("\n");
     const line = source.split("\n")[2]!;
-    const items = itemsFor(source);
+    const items = itemsFor(source, undefined, undefined, true);
     const direction = items.find((item) => item.label === "direction")!;
 
     expect(direction.kind).toBe(vscodeMocks.CompletionItemKind.Property);
@@ -958,11 +975,11 @@ describe("VS Code native nui completion provider", () => {
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "line AB = segment(start: A, end: A)",
-      "const value: number = AB.le"
+      "const value: number = AB#le"
     ].join("\n");
     const propertyLine = propertySource.split("\n")[3]!;
-    const propertyPosition = propertyLine.indexOf("AB.le") + "AB.le".length;
-    const property = itemsFor(propertySource, 3, propertyPosition).find((item) => item.label === "length")!;
+    const propertyPosition = propertyLine.indexOf("AB#le") + "AB#le".length;
+    const property = itemsFor(propertySource, 3, propertyPosition, true).find((item) => item.label === "length")!;
     expect(property.insertText).toBe("length");
     expect(property.range).toMatchObject({
       start: { line: 3, character: propertyPosition - 2 },
@@ -970,7 +987,7 @@ describe("VS Code native nui completion provider", () => {
     });
   });
 
-  it("keeps module :: and property . prefixes outside the replacement", () => {
+  it("keeps Group :: and property # prefixes outside the replacement", () => {
     const referenceSource = [
       "nui 1",
       "const width: number = 1",
@@ -996,10 +1013,10 @@ describe("VS Code native nui completion provider", () => {
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "line AB = segment(start: A, end: A)",
-      "const value: number = AB.length"
+      "const value: number = AB#length"
     ].join("\n");
     const propertyLine = propertySource.split("\n")[3]!;
-    const property = itemsFor(propertySource, 3, propertyLine.indexOf("AB.length") + "AB.length".length).find((item) => item.label === "length")!;
+    const property = itemsFor(propertySource, 3, propertyLine.indexOf("AB#length") + "AB#length".length, true).find((item) => item.label === "length")!;
     expect(property.insertText).toBe("length");
     expect(property.range).toMatchObject({ start: { line: 3, character: 25 }, end: { line: 3, character: 31 } });
   });
@@ -1323,13 +1340,13 @@ describe("#1648 native numeric construction-input completion", () => {
   it.each([false, true])("restores the complete token through the actual provider (live=%s)", async live => {
     const complete = ["nui 1",
       "line Center = segment(start: (0, 0), end: (100, 0))",
-      "point Lower = onLine(from: Center.end, distance: 10)",
-      "point Upper = onLine(from: Center.end, distance: Lower.input.distance + 28)"].join("\n");
-    const incomplete = complete.replace("Lower.input.distance + 28", "Lower.input. + 28");
+      "point Lower = onLine(from: Center#end, distance: 10)",
+      "point Upper = onLine(from: Center#end, distance: Lower#input#distance + 28)"].join("\n");
+    const incomplete = complete.replace("Lower#input#distance + 28", "Lower#input# + 28");
     const source = live ? complete : incomplete;
-    const session = createLanguageAnalysisSession(source);
+    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const provider = createNuiCompletionProvider(() => session);
-    const prefix = "Lower.input.";
+    const prefix = "Lower#input#";
     const caret = incomplete.indexOf(prefix) + prefix.length;
     const provides = (text: string) => provider.provideCompletionItems(
       documentFor(text) as vscode.TextDocument, normalizedPositionAt(text, caret), undefined as never, undefined as never

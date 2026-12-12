@@ -1753,7 +1753,7 @@ const queryCandidates = (
       const selectors = context.authoredGeometrySelectors;
       if (context.expectedGeometryEndpoint && selectors.length === 0) {
         if (context.authoredGeometryMember) return moduleAuthoredGeometryMemberEndpointCandidates(
-          compiled, statementIndex, context.elementToken, context.authoredGeometryMember
+          compiled, statementIndex, context.elementToken, context.authoredGeometryMember, context.occurrenceIndex
         ).map(moduleCandidate);
         const local = sourceGeometryEndpointCandidates(compiled, statementIndex, context.elementToken, context.occurrenceIndex);
         if (local.length > 0 || !isInsideModuleSemanticStatement(compiled, position)) return local;
