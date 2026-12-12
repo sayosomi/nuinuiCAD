@@ -21,6 +21,9 @@ import { checkResidualCompiler as checkCompiler } from "./fixtures/issue1194-d1/
 const reductions: Cell[] = [];
 import { normalizeParityPayload } from "./evaluationParitySupport";
 import { canonicalSourceFixture } from "./fixtures/issue1194-d1/canonicalSourceFixture";
+import authoredSources from "./fixtures/issue1194-d1/residual-authored-sources.json";
+const migrated: Readonly<Record<string, { source: string; saved?: Record<string, string>; sha256: string } | undefined>> =
+  authoredSources;
 
 const mode = process.env.ISSUE1194_RESIDUAL_MODE ?? "verify";
 const phase = process.env.ISSUE1194_RESIDUAL_PHASE ?? mode;
@@ -113,10 +116,10 @@ afterAll(async () => {
   if (lifecycle.primaryError) throw lifecycle.primaryError;
 }, 10_000);
 
-const compile = async (c: Cell) => {
+const compile = async (c: Cell, migratedRoles?: true) => {
   counts.compiler++;
   // These two active sources are shared with the migrated structured suite.
-  const authored = c.id === "P-geometry-direct" || c.id === "R-lazy-constructor-module" ? true : undefined;
+  const authored = migratedRoles || (c.id === "P-geometry-direct" || c.id === "R-lazy-constructor-module" ? true : undefined);
   if (!c.saved) return { compiled: compileCanonicalText(blank, c.source, {
     stagedRootScalarReferenceRoles: authored
   }).currentCompiled, graph: undefined, semantics: undefined };
@@ -130,13 +133,23 @@ const compile = async (c: Cell) => {
         kind: "dependency-saved", documentId: documentIdFromHost(path), normalizedSource: text, savedSourceFingerprint: savedSourceFingerprintFromHost(hash(text))
       } };
     } },
-    declarationContributors: [moduleDeclarationContributor]
+    declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: authored
   });
-  const semantics = analyzeMultiDocumentModuleSemantics(graph);
+  const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authored });
   const context = createModuleRuntimeContext(graph, semantics);
   const node = graph.nodes.get(rootId)!;
-  return { compiled: compileDslDocument(c.source, { preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex, moduleRuntimeContext: context }), graph, semantics };
+  return { compiled: compileDslDocument(c.source, { preparsed: node.artifact.parsed, sourceRevision: 1, stagedRootScalarReferenceRoles: authored, assignedStatementIds: node.artifact.statementIdByStatementIndex, moduleRuntimeContext: context }), graph, semantics };
 };
+
+it("does not admit a Record iteration source spelled with a geometry or lexical separator", () => {
+  for (const reference of ["B#xs", "B::xs"]) {
+    const source = ["nui 1", "record Box(xs: number[])", "const B: Box = Box(xs: [7, 19])",
+      `const Mapped: number[] = for item in ${reference} { item + 10 }`].join("\n");
+    const result = compileCanonicalText(blank, source, { stagedRootScalarReferenceRoles: true });
+    expect(result.status).toBe("fatal");
+    expect(result.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+  }
+});
 
 for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RESIDUAL_IDS || process.env.ISSUE1194_RESIDUAL_IDS.split(",").includes(c.id))) it(c.id, async () => {
   if (lifecycle.primaryError) throw lifecycle.primaryError;
@@ -149,9 +162,14 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RES
     ...(c.expectedCompilerError ? { expectedCompilerError: c.expectedCompilerError } : {}),
     savedDocumentPaths: Object.keys(c.saved ?? {}).sort() });
   let output: Awaited<ReturnType<typeof compile>>;
-  const fixture = canonicalSourceFixture(c, bundleHash);
+  const current = migrated[bundleHash(c)];
+  const fixture = current ? { ...c, source: current.source, saved: current.saved } : canonicalSourceFixture(c, bundleHash);
+  if (current) {
+    expect(Object.keys(fixture.saved ?? {}).sort()).toEqual(Object.keys(c.saved ?? {}).sort());
+    expect(bundleHash(fixture)).toBe(current.sha256);
+  }
   const canonicalSha256 = bundleHash(fixture);
-  try { output = await compile(fixture); }
+  try { output = await compile(fixture, current ? true : undefined); }
   catch (e) {
     if (e instanceof RangeError || /out of memory|stack overflow|allocation failed/i.test(String(e))) lifecycle.recordFailure("compiler-resource-error", e, { caseId: c.id });
     const row = { id: c.id, sha256, canonicalSha256, status: lifecycle.primaryError ? "BLOCKED" : "UNRESOLVED", boundary: "compiler-exception", exception: String(e), stack: e instanceof Error ? e.stack : undefined };

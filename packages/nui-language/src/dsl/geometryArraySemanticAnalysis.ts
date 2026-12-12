@@ -1201,7 +1201,9 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     localBindings?: readonly { name: string; bindingId: string }[]
   ): DslArrayMemberResolution<GenericArraySourceTarget> => {
     const requiredElement = dslRequiredValueTypeOf(expectedElement);
-    const parsedExpression = parseScalarExpression(member.text, { start: 0, end: member.text.length });
+    const parsedExpression = parseScalarExpression(member.text, { start: 0, end: member.text.length }, {
+      rolePostfix: input.stagedAuthoredEndpoint
+    });
     const ast = parsedExpression.ast;
     if (ast?.kind === "noneLiteral" && isDslOptionalValueType(expectedElement)) {
       return { kind: "resolved", value: { elementType: expectedElement, target: { kind: "scalarValue", statementId, statementIndex } } };
@@ -1526,22 +1528,31 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       },
       resolveArrayReference,
       resolveValueFor: (valueFor) => {
+        // The same dot can name a nominal Record field or a public Module
+        // slot. Use the exact Record proof before probing the instance path.
+        const recordSource = input.stagedAuthoredEndpoint
+          ? recordCollectionReferenceFor(statementIndex, valueFor.sourceText)
+          : null;
+        const authored = recordSource ? null : authoredWholeCollectionSource(statementIndex, valueFor.sourceText);
         const parsedSource = parseDslSourceReference(valueFor.sourceText);
-        const authored = authoredWholeCollectionSource(statementIndex, valueFor.sourceText);
         const sourcePath = authored?.reference.path ?? (parsedSource.kind === "valid" ? parsedSource.reference.path : null);
         if (!sourcePath || sourcePath.segments.length === 0) {
           return { kind: "invalid", diagnostic: { code: "array-value-for-source-invalid", message: "value-for の source には whole-value collection reference が必要です。", span: valueFor.sourceSpan } };
         }
         let sourceValueId = authored?.selected?.valueId ?? null;
         let sourceValueType = authored?.selected ? genericValuesByStatementIndex.get(authored.selected.exported)?.valueType ?? null : null;
-        if (!authored && sourcePath.segments.length === 1 && !sourcePath.absolute) {
+        if (recordSource && isDslArrayValueType(recordSource.valueType)) {
+          sourceValueType = recordSource.valueType;
+          sourceValueId = recordSource.targetValueId;
+        }
+        if (!sourceValueType && !authored && sourcePath.segments.length === 1 && !sourcePath.absolute) {
           const parameter = moduleParameterByName(statements, stableStatementIdByIndex, statementIndex, sourcePath.segments[0]!);
           if (parameter) {
             sourceValueType = genericModuleParametersBySlot.get(`${parameter.definitionStatementId}:${parameter.parameterIndex}`)?.valueType ?? null;
             sourceValueId = sourceValueType ? `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}` : null;
           }
         }
-        if (!authored && parsedSource.kind === "valid" && parsedSource.reference.property) {
+        if (!recordSource && !authored && parsedSource.kind === "valid" && parsedSource.reference.property) {
           const resolved = resolveArrayReference(valueFor.sourceText, valueFor.sourceSpan);
           if (resolved.kind === "resolved" && isDslArrayValueType(resolved.valueType)) {
             sourceValueType = resolved.valueType;

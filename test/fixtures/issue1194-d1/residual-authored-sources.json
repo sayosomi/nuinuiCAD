@@ -1,0 +1,123 @@
+{
+  "c96fe61e9d7b50ef939c6fbfa19596efe5673154c5922fb94a1d2bb2bccf3419": {
+    "saved": {
+      "left/library.nui": "nui 1\nrecord Inner(n: number)\nrecord Box(inner: Inner, xs: number[])\nexport module Make(n: number) {\n const B: Box = Box(inner: Inner(n: n), xs: [7, 19])\n const Local: Box = B\n export const out: Box = Local\n}\nexport module Read(b: Box) {\n export const n: number = b.inner.n\n}",
+      "right/library.nui": "nui 1\nrecord Inner(n: number)\nrecord Box(inner: Inner, xs: number[])\nexport module Make(n: number) {\n const B: Box = Box(inner: Inner(n: n), xs: [7, 19])\n const Local: Box = B\n export const out: Box = Local\n}\nexport module Read(b: Box) {\n export const n: number = b.inner.n\n}"
+    },
+    "source": "nui 1\nimport \"./left/library.nui\" as left\nimport \"./right/library.nui\" as right\ninstance A = left::Make(n: 23)\ninstance B = right::Make(n: 61)\nconst X: number = A.out.inner.n\nconst Y: number = B.out.inner.n\nconst L: number = B.out.xs.length",
+    "sha256": "523fbf688b26e15a68fba252c929a41558407151ea4c12647a8a2bb5bb5d5f7f"
+  },
+  "a0b6e4c12ac5c3e37a26cf618b565c75fa7aeeca2e3524c0614ac48d9ea3e411": {
+    "saved": {
+      "left/library.nui": "nui 1\nrecord Inner(n: number)\nrecord Box(inner: Inner, xs: number[])\nexport module Make(n: number) {\n const B: Box = Box(inner: Inner(n: n), xs: [7, 19])\n const Local: Box = B\n export const out: Box = Local\n}\nexport module Read(b: Box) {\n export const n: number = b.inner.n\n}",
+      "right/library.nui": "nui 1\nrecord Inner(n: number)\nrecord Box(inner: Inner, xs: number[])\nexport module Make(n: number) {\n const B: Box = Box(inner: Inner(n: n), xs: [7, 19])\n const Local: Box = B\n export const out: Box = Local\n}\nexport module Read(b: Box) {\n export const n: number = b.inner.n\n}",
+      "relay/forward.nui": "nui 1\nimport \"../left/library.nui\" as original\nexport original::Make"
+    },
+    "source": "nui 1\nimport \"./relay/forward.nui\" as left\nimport \"./right/library.nui\" as right\ninstance A = left::Make(n: 23)\ninstance B = right::Make(n: 61)\nconst X: number = A.out.inner.n\nconst Y: number = B.out.inner.n",
+    "sha256": "8b344b9f906e23a6c879a22aeab393d02c3962c01306b6e3e8049a060bbda736"
+  },
+  "3bc0b598d04f55a21b1f94a3c94f5ebf7b5cd655307ee800a1986a11ccd1d871": {
+    "saved": {
+      "left/library.nui": "nui 1\nrecord Inner(n: number)\nrecord Box(inner: Inner, xs: number[])\nexport module Make(n: number) {\n const B: Box = Box(inner: Inner(n: n), xs: [7, 19])\n const Local: Box = B\n export const out: Box = Local\n}\nexport module Read(b: Box) {\n export const n: number = b.inner.n\n}",
+      "right/library.nui": "nui 1\nrecord Inner(n: number)\nrecord Box(inner: Inner, xs: number[])\nexport module Make(n: number) {\n const B: Box = Box(inner: Inner(n: n), xs: [7, 19])\n const Local: Box = B\n export const out: Box = Local\n}\nexport module Read(b: Box) {\n export const n: number = b.inner.n\n}"
+    },
+    "source": "nui 1\nimport \"./left/library.nui\" as left\nimport \"./right/library.nui\" as right\ninstance A = left::Make(n: 23)\ninstance B = right::Make(n: 61)\ninstance C = left::Make(n: 97)\ninstance D = right::Make(n: 131)\ninstance RA = left::Read(b: A.out)\ninstance RB = right::Read(b: B.out)\ninstance RC = left::Read(b: C.out)\ninstance RD = right::Read(b: D.out)\nconst X: number = RA.n\nconst Y: number = RB.n\nconst Z: number = RC.n\nconst W: number = RD.n",
+    "sha256": "186eba0ab6f106b5a5943aa3bd6a6f8e9c670a9ce6d470f47bf843e1b76b0264"
+  },
+  "e1ce7d9dfec8e9895f18056b3c32359e08207b8c0419d752f900803ddfabdf40": {
+    "saved": {
+      "left/library.nui": "nui 1\nrecord Inner(n: number)\nrecord Box(inner: Inner, xs: number[])\nexport module Make(n: number) {\n const B: Box = Box(inner: Inner(n: n), xs: [7, 19])\n const Local: Box = B\n export const out: Box = Local\n}\nexport module Read(b: Box) {\n export const n: number = b.inner.n\n}",
+      "right/library.nui": "nui 1\nrecord Inner(n: number)\nrecord Box(inner: Inner, xs: number[])\nexport module Make(n: number) {\n const B: Box = Box(inner: Inner(n: n), xs: [7, 19])\n const Local: Box = B\n export const out: Box = Local\n}\nexport module Read(b: Box) {\n export const n: number = b.inner.n\n}"
+    },
+    "source": "nui 1\nimport \"./left/library.nui\" as left\nimport \"./right/library.nui\" as right\ninstance A = left::Make(n: 23)\ninstance Wrong = right::Read(b: A.out)",
+    "sha256": "b8cd09af17683bd476ed8fc3d958eb88aea335676512714e5ec330a4617f741d"
+  },
+  "35daf0d41611e46aac9cccbe25adf1bcc3e1eff74970993dac74106a7533ba0d": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Make(present: boolean) {\n const B: Box? = if (present) { Box(n: 19) }\n export const Chosen: Box = match B { none => Box(n: 1 / 0) some held => if (true) { Box(n: 47) } else { Box(n: 1 / 0) } }\n}\ninstance Use = Make(present: true)\nconst X: number = Use.Chosen.n",
+    "sha256": "fbdd10b67d75657e8950642f18ee5a5bb0bdb228a67162f868b6ca6fb4cec6f1"
+  },
+  "0df3f990587221801499f6087211bf9cee000af9b861b96e410343023dfa3868": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Make(present: boolean) {\n const B: Box? = if (present) { Box(n: 19) }\n export const Chosen: Box = match B { none => Box(n: 1 / 0) some held => if (true) { Box(n: 47) } else { Box(n: 1 / 0) } }\n}\ninstance Use = Make(present: false)\nconst X: number = Use.Chosen.n",
+    "sha256": "89ccf07d7ac4f0f2494339ccb1f0d5449d93bc0f7b3830ab8b1663b3439f49f5"
+  },
+  "e6820d32fc52e5bc819c17cbd3a6de8f6e60894bb3696117c565d85783bfce41": {
+    "source": "nui 1\nrecord Shape(p: path)\nconst P: path = polyline(points: [(0, 0), (3, 4), (3, 16)], closed: false)\nconst B: Shape = Shape(p: P)\nconst Result: path = B.p\nconst L: number = Result#length\nconst X: number = Result#end#x\nconst Y: number = Result#end#y",
+    "sha256": "66b9350ce2eebccb7465d66890c4dc47b3fffdef8cbc4fbe35eca600b02274ab"
+  },
+  "0c6f4e4366c372cc89b8496daa43f65df23604a40406871b680615c9523703a2": {
+    "source": "nui 1\nrecord Shape(p: path)\nconst P: path = polyline(points: [(0, 0), (3, 4), (3, 16)], closed: false)\nconst B: Shape = Shape(p: P)\nmodule Relay(b: Shape) {\n const Local: Shape = b\n export const out: Shape = Local\n}\ninstance Use = Relay(b: B)\nconst Result: path = Use.out.p\nconst L: number = Result#length\nconst X: number = Result#end#x\nconst Y: number = Result#end#y",
+    "sha256": "aba46f2b20c6a13a0963807c68ed63704a16443038a9a20bf8c9ab1568306118"
+  },
+  "6b2296b9c03e253e52f44543f2d25e11ad53f1342c5f299e794bfa685d027d77": {
+    "source": "nui 1\nrecord Shape(p: path)\nmodule Make(x: number, y: number) {\n const P: path = polyline(points: [(0, 0), (3, 4), (x, y)], closed: false)\n const B: Shape = Shape(p: P)\n const Local: Shape = B\n export const out: Shape = Local\n}\ninstance One = Make(x: 3, y: 16)\ninstance Two = Make(x: 11, y: 4)\nconst P: path = One.out.p\nconst Q: path = Two.out.p\nconst L: number = P#length\nconst M: number = Q#length\nconst X: number = P#end#x\nconst Y: number = Q#end#x + 10",
+    "sha256": "805da3f08fec27ee7f55ff9bd8ee761fa0416e525f01c8a7099560e6c6dd583f"
+  },
+  "fe6c89507b93d1efffad043722e61fa03dd759755bea170f368a2ad1999e1694": {
+    "source": "nui 1\nrecord Shape(p: path)\nline Edge = segment(start: (1, 2), end: (4, 6))\nconst Original: path = Edge\nmove Edge(from: (0, 0), to: (10, 20))\nconst Stage: path = Edge\nconst B: Shape = Shape(p: Stage)\nmodule Relay(b: Shape) {\n const Local: Shape = b\n export const out: Shape = Local\n}\ninstance Use = Relay(b: B)\nconst Result: path = Use.out.p\nconst L: number = Result#length\nconst X: number = Result#end#x\nconst Y: number = Result#end#y\nconst BaseX: number = Original#end#x\nconst BaseY: number = Original#end#y",
+    "sha256": "78230dc80b239eab073cd462b133b01192c8288c7a813d6090b42a65980da82f"
+  },
+  "a436470ed0d15fe1c9b1b85468ff2f11e5f1881f106695226abd56a9d08d650d": {
+    "source": "nui 1\nrecord Shape(p: path)\nmodule Make() {\n const P: path = segment(start: (0, 0), end: (11, 0))\n const B: Shape = Shape(p: P)\n export const out: Shape = B\n}\ninstance Use = Make()\nconst Result: path = Use.out.p\nconst X: number = Result#end#x",
+    "sha256": "39ed70a60aa76e4da5942b39893401b87755ca9468a07c327a8cfe23e2d350c6"
+  },
+  "9e4531cd93a718ba9db1ffc7414ef8e3b5c6c2b57c2a8ab58ecb3d0f759e6c16": {
+    "source": "nui 1\nrecord Box(xs: number[])\nconst B: Box = Box(xs: [7, 19])\nconst Mapped: number[] = for item in B.xs { item + 10 }\nconst X: number = Mapped[1]",
+    "sha256": "44709adae9b2579293c93d93847caf9541b66ae85b13c9114aba5290a2986e46"
+  },
+  "030ac0c3e79dde1b174908b8ce7a176627ecec54feea02d6ab21ce7a261ef223": {
+    "source": "nui 1\nrecord Box(xs: number[])\nmodule Make(b: Box) {\n export const Mapped: number[] = for item in b.xs { item + 10 }\n}\ninstance Use = Make(b: Box(xs: [7, 19]))\nconst X: number = Use.Mapped[1]",
+    "sha256": "85cf07addc617ee2dc90603c2b3a91c707e89cd6995cbc2eee54fa8411a85243"
+  },
+  "222aae6d4f8709e24a4748744a58011d2f661e6fcaa3610e4b56a220205a2384": {
+    "source": "nui 1\nmodule Make(n: number) {\n export const Values: number[] = if (true) { [n + 10, 1 / 0] } else { [1 / 0] }\n}\ninstance One = Make(n: 19)\ninstance Two = Make(n: 43)\nconst X: number = One.Values[0]\nconst Y: number = Two.Values[0]",
+    "sha256": "bda7dcb8dd16d7d9ee1ca90d51195d3c53c0102a404ac7b489a693e908fb6e73"
+  },
+  "70f254f031764f3d3a51ca59d1371d7148739f4be80db740992cc858d9fba458": {
+    "source": "nui 1\nrecord Packet(xs: number[], tag: number)\nconst Seed: Packet[] = [Packet(xs: [3, 5], tag: 13), Packet(xs: [17, 29, 41], tag: 53)]\nmodule Observe(Input: Packet[]) {\nconst Index: number = 0\nexport const Pick: number = Input[1].xs[1]\nexport const Tag: number = Input[1].tag\n}\ninstance Use = Observe(Input: Seed)\nconst Pick: number = Use.Pick\nconst Tag: number = Use.Tag",
+    "sha256": "4bd09078470a71eb94d2b626b810da32073b190fa03a407fd04a1b39fbe2a691"
+  },
+  "4d56bdf6ae9c217c08fcd4fb3d0507a0e1cf5c3aea64af0715f1fed4cd5d1516": {
+    "source": "nui 1\nrecord Packet(xs: number[], tag: number)\nconst Seed: Packet[] = [Packet(xs: [3, 5], tag: 13), Packet(xs: [17, 29, 41], tag: 53)]\nmodule Observe(Input: Packet[]) {\nconst Index: number = 0\nconst Mapped: Packet[] = for item in Input { Packet(xs: item.xs, tag: item.tag + 10) }\nexport const Pick: number = Mapped[Index + 1].xs[Index + 1]\nexport const Tag: number = Mapped[Index + 1].tag\n}\ninstance Use = Observe(Input: Seed)\nconst Pick: number = Use.Pick\nconst Tag: number = Use.Tag",
+    "sha256": "27c03f33ac634187dc1a0760f8be7945a16598daa1fc136bb8afaecf39dc1922"
+  },
+  "5392cc7002bc8926176ac7b1a065293d9e1f0d271ae3cd22185e711612ee34ff": {
+    "source": "nui 1\nmodule Select() {\nconst Maybe: number[]? = [11, 23]\nconst Missing: number[]? = none\nexport const Chosen: number[] = if (true) { [11, 23] } else { [1 / 0] }\nconst Absent: number[]? = if (false) { [1 / 0] }\nexport const NoneCheck: number = Absent?.length ?? 73\nexport const Other: number[] = Missing ?? [11, 23]\n}\ninstance Use = Select()\nconst Size: number = Use.Chosen.length\nconst Pick: number = Use.Chosen[1]\nconst NoneCheck: number = Use.NoneCheck\nconst OtherPick: number = Use.Other[0]",
+    "sha256": "5a46096a3646e638b9d03644c9db6029f7b5805e6f5b1e6196420e3c57720938"
+  },
+  "94d2c655c378096d99af3102f8ea0b4bab3ec2fa6ec87afe77848b133f43074a": {
+    "source": "nui 1\nmodule Select() {\nconst Maybe: number[]? = [11, 23]\nconst Missing: number[]? = none\nexport const Chosen: number[] = match Maybe { none => [1 / 0] some held => held }\nconst Absent: number[]? = match Missing { none => [11, 23] some held => held }\nexport const NoneCheck: number = Missing?.length ?? 73\nexport const Other: number[] = Absent ?? [11, 23]\n}\ninstance Use = Select()\nconst Size: number = Use.Chosen.length\nconst Pick: number = Use.Chosen[1]\nconst NoneCheck: number = Use.NoneCheck\nconst OtherPick: number = Use.Other[0]",
+    "sha256": "92688acc3db20ec88c5407bd8fc76389a6b5e8c124e76e584e98b0a1a9ffb16f"
+  },
+  "4c66820c95399959183b75a9ee617d6d9bbbab5f43b9e1f49b9f6c1aa05d6dd2": {
+    "source": "nui 1\nrecord Packet(xs: number[], tag: number)\nmodule Select() {\nconst Maybe: Packet? = Packet(xs: [11, 23], tag: 47)\nconst Missing: Packet? = none\nexport const Chosen: Packet = if (true) { Packet(xs: [11, 23], tag: 47) } else { Packet(xs: [1 / 0], tag: 1 / 0) }\nconst Absent: Packet? = if (false) { Packet(xs: [1 / 0], tag: 1 / 0) }\nexport const NoneCheck: number = Absent?.tag ?? 73\nexport const Other: Packet = Missing ?? Packet(xs: [11, 23], tag: 47)\n}\ninstance Use = Select()\nconst Size: number = Use.Chosen.xs.length\nconst Pick: number = Use.Chosen.xs[1]\nconst NoneCheck: number = Use.NoneCheck\nconst OtherPick: number = Use.Other.xs[0]\nconst Tag: number = Use.Chosen.tag",
+    "sha256": "2486622def35ee37f235065e0d5440a1d1ad149d3fe625ac1be8af1884fd0355"
+  },
+  "bae19dd9092cedf2edb609088154c900cfc9fa1ff72479b6716d50b09eeee681": {
+    "source": "nui 1\nrecord Packet(xs: number[], tag: number)\nmodule Select() {\nconst Maybe: Packet? = Packet(xs: [11, 23], tag: 47)\nconst Missing: Packet? = none\nexport const Chosen: Packet = match Maybe { none => Packet(xs: [1 / 0], tag: 1 / 0) some held => held }\nconst Absent: Packet? = match Missing { none => Packet(xs: [11, 23], tag: 47) some held => held }\nexport const NoneCheck: number = Missing?.tag ?? 73\nexport const Other: Packet = Absent ?? Packet(xs: [11, 23], tag: 47)\n}\ninstance Use = Select()\nconst Size: number = Use.Chosen.xs.length\nconst Pick: number = Use.Chosen.xs[1]\nconst NoneCheck: number = Use.NoneCheck\nconst OtherPick: number = Use.Other.xs[0]\nconst Tag: number = Use.Chosen.tag",
+    "sha256": "5254a40fbcf37fb50c488e216dd6f6ceaf3a2d424794731c03298c9d6a8be4c9"
+  },
+  "96a46fb2324e880009857e686fbd67b14eef356c14efb607ebd6a7332c2ac692": {
+    "source": "nui 1\nrecord Packet(xs: number[], tag: number)\nconst Seed: Packet = Packet(xs: [17, 29, 41], tag: 53)\nconst Input: Packet = Seed\nconst Index: number = 0\nconst Mapped: number[] = for item in Input.xs { item + 10 }\nconst Pick: number = Mapped[Index + 1]\nconst Tag: number = Input.tag",
+    "sha256": "dc57c45be76b428c9dd48f1de5e96151012bee56588327341f930f8f6c45ad87"
+  },
+  "c6de731f59d053964edeb5c68e24f3ef2ebdcae2fa6e9f24755880b668f92144": {
+    "source": "nui 1\nrecord Packet(xs: number[], tag: number)\nconst Seed: Packet = Packet(xs: [17, 29, 41], tag: 53)\nmodule Observe(Input: Packet) {\nconst Index: number = 0\nconst Mapped: number[] = for item in Input.xs { item + 10 }\nexport const Pick: number = Mapped[Index + 1]\nexport const Tag: number = Input.tag\n}\ninstance Use = Observe(Input: Seed)\nconst Pick: number = Use.Pick\nconst Tag: number = Use.Tag",
+    "sha256": "412c86cdea5d871fb5ee31a2890ea4e1751fc3647060d5c5f000ccda34adc41e"
+  },
+  "f022e37c6078a772ee3dddad5a10f331451efccd0106f9c50ce15da8b4468284": {
+    "saved": {
+      "left/library.nui": "nui 1\nrecord Box(n: number)\nexport module Make() {\n export const out: Box = Box(n: 23)\n}\nexport module Read(b: Box) {\n export const n: number = b.n\n}",
+      "right/library.nui": "nui 1\nrecord Box(n: number)\nexport module Make() {\n export const out: Box = Box(n: 61)\n}"
+    },
+    "source": "nui 1\nimport \"./left/library.nui\" as left\nimport \"./right/library.nui\" as right\ninstance A = left::Make()\ninstance RA = left::Read(b: A.out)\nconst X: number = RA.n",
+    "sha256": "5ad2bcad9247d17279072544ca7235f46ba7972fe51ed6942b23e8f0d84a6994"
+  },
+  "c44a8038fe2c2c7d8ae1996bc757721018cc3228cdeefe71449c5fc38c865730": {
+    "source": "nui 1\nmodule Read(xs: number[]) {\n export const n: number = xs[0]\n}\ninstance Use = Read(xs: [7 + 12, 1 / 0])\nconst X: number = Use.n",
+    "sha256": "32951672254991bfc8b1dda96179a993654bf9d8cb6fb46f21d8c9a4169b9030"
+  },
+  "b82a89e0a11e470b4d8365870d2d1fa69826806c8b605505faab6773f6db5f2b": {
+    "source": "nui 1\nconst P: point = coordinate(x: 9, y: 12)\nconst Values: number[] = [P#x + 10]\nconst X: number = Values[0]",
+    "sha256": "c6439d75795133c8938501caf233c699b3fd64fb470010742372ebfeba8513e9"
+  }
+}
