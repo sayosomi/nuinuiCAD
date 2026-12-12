@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compileFreshCanonicalText } from "../document/canonicalDocument";
 import { createNuiLanguageSession } from "../nuiLanguageSession";
 import { compileDslDocument } from "./dslDocument";
 import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -882,4 +883,98 @@ it("#2172 never reads instance metadata for an ordinary root declaration", () =>
   } };
   expect(queryDslEvaluationResult({ ...doc, moduleMaterialization: materialization }, { line: 5, character: 7 }))
     .toMatchObject({ expression: "7" });
+});
+
+describe("#2156 direct record constructor scalar fields", () => {
+  const lines = [
+    "nui 1",
+    "record Config(amount: number, flag: boolean, label: string, fallback: number = 99)",
+    "record Other(amount: number)",
+    "const other: Other = Other(amount: 31)",
+    "group G {",
+    "  const c: Config = Config(",
+    '    label: "", flag: false,',
+    "    amount:  5 + 7",
+    "  )",
+    "  const alias: Config = c",
+    "}"
+  ];
+  it("projects the actual field tokens and isolates the selected slot in reordered CRLF arguments", () => {
+    const input = lines.join("\r\n");
+    const result = compileFreshCanonicalText(input);
+    expect(result.diagnostics).toEqual([]);
+    if (result.status === "fatal") throw new Error("record fixture must compile");
+    const doc = result.doc;
+    const query = (line: number, character: number) => queryDslEvaluationResult(doc, { line, character });
+    const source = doc.spans.sourceMap.source;
+    const check = (line: number, token: string, selection: string, path: unknown[]) => {
+      const at = lines[line]!.indexOf(token);
+      const selected = query(line, at);
+      expect(selected?.expression, token).toBe(selection);
+      expect(selected?.selector?.targetPath).toEqual(path);
+      expect(source.slice(selected!.token.from, selected!.token.to)).toBe(token);
+      return selected!;
+    };
+    const label = check(7, "amount", "5 + 7", []);
+    expect(query(7, lines[7]!.indexOf("amount") + 6)).toEqual(label);
+    expect(check(7, "+", "5 + 7", []).selector).toEqual(label.selector);
+    expect(check(7, "5", "5", [{ role: "left" }]).owner).toEqual(label.owner);
+    expect(check(7, "7", "7", [{ role: "right" }]).owner).toEqual(label.owner);
+    expect(check(6, "flag", "false", []).owner.bindingId).not.toBe(label.owner.bindingId);
+    check(6, "false", "false", []);
+    check(6, "label", '""', []);
+    check(6, '""', '""', []);
+    expect(check(3, "amount", "31", []).owner.bindingId).not.toBe(label.owner.bindingId);
+    expect(query(7, lines[7]!.indexOf(":") + 1)).toBeNull();
+    for (const [line, token] of [[5, "Config"], [9, "alias"], [1, "fallback"], [1, "99"]] as const) {
+      expect(query(line, lines[line]!.indexOf(token)), token).toBeNull();
+    }
+  });
+});
+
+it("#2156 refuses a missing, mismatched, or ambiguous compiler slot without changing another field", () => {
+  const line = "const c: Config = Config(amount: 12, other: 12)";
+  const result = compileFreshCanonicalText(["nui 1", "record Config(amount: number, other: number)", line].join("\n"));
+  expect(result.diagnostics).toEqual([]);
+  if (result.status === "fatal") throw new Error("invalid fixture");
+  const doc = result.doc;
+  const a = { line: 2, character: line.indexOf("amount") };
+  const b = { line: 2, character: line.indexOf("other") };
+  const amount = queryDslEvaluationResult(doc, a)!;
+  const other = queryDslEvaluationResult(doc, b)!;
+  expect(amount.owner.bindingId).not.toBe(other.owner.bindingId);
+  const bindings = doc.bindingAnalysis!;
+  const versions = doc.bindingVersions!;
+  const exact = versions.versionsById.get(amount.owner.versionId)!;
+  const owner = bindings.catalog.bindingsById.get(amount.owner.bindingId)!;
+  const assertUnavailable = (candidate: typeof doc) => {
+    expect(queryDslEvaluationResult(candidate, a)).toBeNull();
+    expect(queryDslEvaluationResult(candidate, b)).toEqual(other);
+  };
+  const missing = new Map(bindings.catalog.bindingsById);
+  missing.delete(owner.id);
+  assertUnavailable({ ...doc, bindingAnalysis: { ...bindings, catalog: { ...bindings.catalog, bindingsById: missing } } });
+  assertUnavailable({ ...doc, bindingVersions: { ...versions, versionIdsByBindingId: new Map([
+    ...versions.versionIdsByBindingId, [owner.id, [amount.owner.versionId, other.owner.versionId]]
+  ]) } });
+  assertUnavailable({ ...doc, bindingVersions: { ...versions, versionsById: new Map([
+    ...versions.versionsById, [exact.id, { ...exact, bindingId: other.owner.bindingId }]
+  ]) } });
+  const donor = versions.versionsById.get(other.owner.versionId)!.initializer!;
+  assertUnavailable({ ...doc, bindingVersions: { ...versions, versionsById: new Map([
+    ...versions.versionsById, [exact.id, { ...exact, initializer: donor }]
+  ]) } });
+});
+
+it("#2156 does not turn a Module record field or a branch constructor into an ordinary root declaration", () => {
+  const lines = ["nui 1", "record Config(amount: number)",
+    "module M() {", "  const inside: Config = Config(amount: 12)", "}", "instance One = M()",
+    "if (true) {", "  const branch: Config = Config(amount: 12)", "}"];
+  const result = compileFreshCanonicalText(lines.join("\n"));
+  expect(result.diagnostics).toEqual([]);
+  if (result.status === "fatal") throw new Error("invalid fixture");
+  for (const line of [3, 7]) {
+    expect(queryDslEvaluationResult(result.doc, { line, character: lines[line]!.indexOf("amount") })).toBeNull();
+    expect(queryDslEvaluationResult(result.doc, { line, character: lines[line]!.indexOf("12") })).toBeNull();
+  }
 });

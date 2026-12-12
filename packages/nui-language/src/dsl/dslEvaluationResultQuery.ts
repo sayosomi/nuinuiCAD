@@ -10,6 +10,7 @@ import { isPointElement } from "../model/pointAnchors";
 import { argNameForParameter } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
+import { recordScalarBindingIdFor, recordScalarDeclarationVersionIdFor } from "../scalars/recordScalarLowering";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { tokenizeScalarExpression, type ScalarExpressionToken } from "../scalars/expressionTokenizer";
 import { getBuiltinFunctionDefinition, isScalarBuiltinParameterType } from "../scalars/builtinFunctions";
@@ -854,6 +855,102 @@ const queryModuleLocal = (compiled: CompiledDslDocument, site: NonNullable<Retur
   };
 };
 
+/** A constructor label selects a single authored scalar slot, not a Record
+ * value or a new runtime expression. Only the slot initializer goes on wire. */
+const queryRecordConstructorField = (compiled: CompiledDslDocument, site: NonNullable<ReturnType<typeof locateCaret>>,
+  statementIndex: number): DslEvaluationResultTarget | null => {
+  const { logical, map, local, offset } = site;
+  const statement = compiled.statements[statementIndex];
+  const namespace = compiled.sourceLexicalNamespace;
+  const boundary = ordinaryModuleBoundary(namespace, statementIndex);
+  const analysis = namespace?.recordSemanticAnalysis;
+  const carrier = statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined;
+  const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
+  const record = analysis?.valuesByStatementIndex.get(statementIndex);
+  const typeId = record?.typeIdentity;
+  if (compiled.moduleRuntimeContext || statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
+      !carrier || carrier.end - carrier.start > maxInspectionBytes || boundary?.definitionIndex !== null ||
+      compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
+      !statementId || !record || record.statementId !== statementId || record.statementIndex !== statementIndex ||
+      analysis?.valuesByStatementId.get(statementId) !== record || record.inlineCollectionMember || record.reference ||
+      !typeId || record.typeReference.resolution !== "resolved" || record.typeReference.typeIdentity !== typeId ||
+      !record.constructor || record.constructor.targetTypeIdentity !== typeId) return null;
+
+  const definition = analysis?.definitionsByStatementId.get(typeId);
+  const runtime = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.rootRecordValuesByStatementId.get(statementId);
+  const target = runtime?.target;
+  const lowered = runtime?.valueExpression;
+  if (!definition || compiled.statementMap?.statementIdByStatementIndex?.get(definition.statementIndex) !== typeId ||
+      compiled.statements[definition.statementIndex]?.kind !== "recordDefinition" ||
+      !runtime || runtime.value.statementId !== statementId || runtime.value.typeIdentity !== typeId ||
+      runtime.declaredValueType?.kind !== "record" || runtime.declaredValueType.identity !== typeId ||
+      target?.kind !== "recordValue" || target.statementId !== statementId || target.statementIndex !== statementIndex ||
+      target.typeIdentity !== typeId || lowered?.kind !== "constructor" ||
+      lowered.constructor.targetTypeIdentity !== typeId || !sameSpan(lowered.span, carrier) ||
+      !sameSpan(lowered.constructor.nameSpan, record.constructor.nameSpan)) return null;
+
+  const hits = record.constructor.fields.flatMap(field => {
+    if (field.defaultOrigin) return [];
+    return ([{ field, label: true, span: caretSpan(field.labelSpan) },
+      { field, label: false, span: caretSpan(field.valueSpan) }]);
+  });
+  const hit = selectDslCaretTarget(hits, local, logical.logicalText.length);
+  if (!hit) return null;
+  const { field } = hit;
+  const type = field.expectedType.kind;
+  const def = definition.fields[field.field.fieldIndex];
+  const sameField = (other: typeof field.field) =>
+    other.recordStatementId === typeId && other.fieldIndex === field.field.fieldIndex;
+  const matchField = (items: readonly (typeof field)[]) => {
+    const matches = items.filter(item => sameField(item.field));
+    const only = matches[0];
+    return matches.length === 1 && only && !only.defaultOrigin && only.fieldName === field.fieldName &&
+      only.expectedType.kind === type && sameSpan(only.labelSpan, field.labelSpan) &&
+      sameSpan(only.valueSpan, field.valueSpan) && only.value === field.value;
+  };
+  const expressions = runtime.fieldExpressions.filter(item => sameField(item.field));
+  const expression = expressions[0]?.expression;
+  if (!primitive(type) || !sameField(field.field) || !def || !sameField(def.identity) ||
+      def.name !== field.fieldName || def.type.kind !== type ||
+      !matchField(runtime.fields) || !matchField(lowered.constructor.fields) || expressions.length !== 1 ||
+      expressions[0]?.valueExpression?.kind !== "scalar" || expression?.type?.kind !== type || !expression.ast ||
+      !sameSpan(expression.ast.span, field.valueSpan) ||
+      logical.logicalText.slice(field.labelSpan.start, field.labelSpan.end) !== field.fieldName) return null;
+
+  const bindingId = recordScalarBindingIdFor(statementId, field.field);
+  const versionId = recordScalarDeclarationVersionIdFor(statementId, field.field);
+  const catalog = compiled.bindingAnalysis?.catalog;
+  const binding = catalog?.bindingsById.get(bindingId);
+  const versions = compiled.bindingVersions;
+  const ids = versions?.versionIdsByBindingId.get(bindingId);
+  const version = versions?.versionsById.get(versionId);
+  const root = version?.initializer;
+  if (!binding || binding.id !== bindingId || binding.kind !== "typed" || binding.mutability !== "const" ||
+      binding.statementIndex !== statementIndex || binding.nameSpan !== null || binding.declaredType?.kind !== type ||
+      binding.effectiveScopeId !== namespace?.scopeIndex.scopeOfStatement.get(statementIndex) ||
+      binding.resolutionMode !== "preResolvedOnly" || binding.declarationVersionId !== versionId ||
+      ids?.length !== 1 || ids[0] !== versionId || !version || version.id !== versionId ||
+      version.kind !== "declare" || version.bindingId !== bindingId || version.declaredType.kind !== type ||
+      version.control.kind !== "linear" || version.control.ownerChain.length !== 0 || version.initialState.kind === "poisoned" ||
+      !root || root.type?.kind !== type || !sameSpan(root.span, expression.ast.span)) return null;
+
+  const selected = hit.label ? { node: root, tokenSpan: field.labelSpan, path: [] }
+    : selectionForInitializer(compiled, logical.logicalText, field.valueSpan, root, local);
+  if (!selected || !primitive(selected.node.type?.kind)) return null;
+  const physical = physicalSpanForLogicalRange(map, logical, selected.tokenSpan);
+  const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
+
+  const ordered = versions?.requiresExecutionOrdering === true;
+  const address = { bindingId, sourceOrder: version.sourceOrder, rootSpan: root.span,
+    targetPath: selected.path, targetSpan: selected.node.span };
+  return { owner: { bindingId, versionId, statementId: versionId, type }, token,
+    expression: logical.logicalText.slice(selected.node.span.start, selected.node.span.end),
+    authored: { node: selected.node, logical }, requiresExecutionOrdering: ordered,
+    selector: ordered ? { ...address, mode: "ordered", versionId, statementId: versionId }
+      : { ...address, mode: "ordinary" } };
+};
+
 export const queryDslEvaluationResult = (
   compiled: CompiledDslDocument,
   caret: { line: number; character: number }
@@ -911,7 +1008,7 @@ export const queryDslEvaluationResult = (
   if (statementIndex === undefined) return null;
   if (statements[statementIndex]?.kind === "moduleInstance") return queryModuleParameter(compiled, site, statementIndex);
   const owner = plainDeclaration(statementIndex);
-  if (!owner) return queryModuleLocal(compiled, site, statementIndex);
+  if (!owner) return queryRecordConstructorField(compiled, site, statementIndex) ?? queryModuleLocal(compiled, site, statementIndex);
   if (spans.logicalStatementByRangeFrom.get(owner.statement.documentRange.from) !== logical) return null;
 
   let tokenSpan = owner.nameSpan;
