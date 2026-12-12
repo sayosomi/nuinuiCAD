@@ -3332,7 +3332,12 @@ line Joined = join(paths: ${paths}, closed: false)`;
   });
 
   it("publishes current Canvas geometry and recovers from invalid Source evaluation", async () => {
+    authoredCanvas.enabled = true;
     useCadDocumentStore.setState(initialCadDocumentState());
+    // Only P is geometry; the Record's M.bust remains a dotted field.
+    const authoredSource = source.replace("x: P.x,", "x: P#x,").replace("y: P.y + 10", "y: P#y + 10");
+    expect(authoredSource).toContain("x: P#x,");
+    expect(authoredSource).toContain("y: P#y + 10");
     useCadUiStore.setState(initialCadUiState());
     canvas.evaluation = null;
     const requests: EvaluateDocumentInput[] = [];
@@ -3352,14 +3357,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
     let occurrences: string[] | undefined;
     const edits = [
       { bust: 830 },
-      { sourceText: source.replace("M.bust / 32 - 8", "M.bust / 0"), invalid: true },
+      { sourceText: authoredSource.replace("M.bust / 32 - 8", "M.bust / 0"), invalid: true },
       { bust: 990 },
       { bust: 830 }
     ];
     for (const [index, edit] of edits.entries()) {
       const documentVersion = index + 1;
       const bust = edit.bust;
-      const text = edit.sourceText ?? source.replace("bust: 830", `bust: ${bust}`);
+      const text = edit.sourceText ?? authoredSource.replace("bust: 830", `bust: ${bust}`);
       await act(async () => {
         window.dispatchEvent(new MessageEvent("message", {
           data: index === 0

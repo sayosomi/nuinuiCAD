@@ -11400,7 +11400,8 @@ describe("VS Code production document lifecycle", () => {
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
       const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
       mocks.evaluateRust = rust.evaluateInput;
-      setup(false, editor, [document]);
+      copyTestReferenceRoles.staged = true;
+      setupAuthoredNativeGraph(editor, document);
       const panel = openOutputPreviewPanelFor(editor);
       const deliver = rawMessageHandlerFor(panel);
       let holdReady = false;
@@ -11448,7 +11449,7 @@ describe("VS Code production document lifecycle", () => {
           document.isDirty = true;
           document.setSourceText(scenario === "formal edit"
             ? source.replace("(10, 0)", "(20, 0)")
-            : source.replace("start: (60, 1)", "start: Missing.start"));
+            : source.replace("start: (60, 1)", "start: Missing#start"));
           act(() => emitDocumentChange(document));
           await screen.findByText("Save the Source before exporting.");
           if (scenario === "example-only error") {
@@ -11458,7 +11459,7 @@ describe("VS Code production document lifecycle", () => {
                 code: "undefined-geometry-reference",
                 message: expect.stringContaining("Missing"),
                 range: expect.objectContaining({
-                  start: expect.objectContaining({ line: document.getText().split("\n").findIndex(line => line.includes("Missing.start")) })
+                  start: expect.objectContaining({ line: document.getText().split("\n").findIndex(line => line.includes("Missing#start")) })
                 })
               })])
             ));
@@ -11525,6 +11526,7 @@ describe("VS Code production document lifecycle", () => {
         await Promise.all([...pending]);
         expect(bridgeErrors).toEqual([]);
       } finally {
+        copyTestReferenceRoles.staged = false;
         mounted.unmount();
         rust.dispose();
       }
