@@ -4,7 +4,7 @@ import type { SourceSnapshot } from "@nuinuicad/nui-language";
 import type { PickModeStatusModel } from "../components/PickModeStatus";
 import {
   referencePickReferenceKey,
-  referencePickSourceForReference
+  referencePickAuthoredText
 } from "./referencePickProtocol";
 import { referencePickSelectedText, referencePickDraftIsConfirmed } from "./referencePickCanvasSession";
 import type { VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
@@ -103,12 +103,12 @@ export const referencePickModeStatusModelFor = ({
 }): PickModeStatusModel => {
   const numericDraft = session.draft.numericProperty?.draft;
   const draftReferences = session.draft.draftReferences;
-  const references = draftReferences.map((reference) => referencePickSourceForReference(reference));
+  const references = draftReferences.map((reference) => referencePickAuthoredText(reference, undefined, session.stagedAuthoredMembers));
   const orderedDraft = session.draft.multiplicity === "multiple" && session.target?.role !== "numericPropertyBase"
     ? {
         entries: draftReferences.map((reference) => ({
           key: referencePickReferenceKey(reference),
-          label: referencePickSourceForReference(reference)
+          label: referencePickAuthoredText(reference, undefined, session.stagedAuthoredMembers)
         })),
         count: draftReferences.length,
         onMove: onMoveDraftEntry,
@@ -144,7 +144,7 @@ export const referencePickModeStatusModelFor = ({
       ? null
       : references.length > 0 ? references.join(", ") : null,
     currentValue: numericDraft
-      ? `${referencePickSourceForReference(numericDraft.reference)}.${numericDraft.property}`
+      ? referencePickAuthoredText(numericDraft.reference, numericDraft.property, session.stagedAuthoredMembers)
       : null,
     orderedDraft,
     onFinish: (!session.target || (selected && !confirmed && onInsert)) && onInsert ? onInsert : onFinish

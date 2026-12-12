@@ -49,7 +49,7 @@ import {
   type VscodeReferencePickCanvasSessionLike
 } from "./referencePickCanvasSession";
 import {
-  referencePickSourceForReference
+  referencePickAuthoredText
 } from "./referencePickProtocol";
 
 type VSCodeReferencePickOverlayProps = {
@@ -421,8 +421,8 @@ export const VSCodeReferencePickOverlay = ({
 
   const browseHits = candidateMenu?.browse ? candidateMenu.hits : null;
   const browseTree = useMemo(() => browseHits
-    ? referencePickBrowseTree(liveBrowseHits(browseHits, canvasVisibleCandidates))
-    : [], [browseHits, canvasVisibleCandidates]);
+    ? referencePickBrowseTree(liveBrowseHits(browseHits, canvasVisibleCandidates), session.stagedAuthoredMembers)
+    : [], [browseHits, canvasVisibleCandidates, session.stagedAuthoredMembers]);
   const restoreCanvasFocus = useCallback(() => canvasFocusRef.current?.focus({ preventScroll: true }), [canvasFocusRef]);
   const browseMenuIsCurrent = useCallback((menu: ReferencePickCandidateMenu) =>
     menu.browse?.request === session.request && !session.target && session.draft.status === "active",
@@ -981,7 +981,7 @@ export const VSCodeReferencePickOverlay = ({
     ].filter(Boolean).join(" · ");
     const { hit, property } = node;
     const detail = property
-      ? [`${referencePickSourceForReference(hit.option.reference)}.${property}`, referencePickPropertyHelp(property, presentation)]
+      ? [referencePickAuthoredText(hit.option.reference, property, session.stagedAuthoredMembers), referencePickPropertyHelp(property, presentation)]
       : ["正規参照"];
     return [...detail, referencePickAuthorityLabel(hit)].filter(Boolean).join(" · ");
   };
@@ -1041,7 +1041,7 @@ export const VSCodeReferencePickOverlay = ({
   const candidateOwnerDetailFor = (hit: ReferencePickCandidateMenuHit) => {
     const owners = candidateOwnersByOptionKey.get(referencePickCandidateOptionKey(hit.option));
     if (!owners || owners.size <= 1) return "";
-    const referenceName = referencePickSourceForReference(hit.option.reference);
+    const referenceName = referencePickAuthoredText(hit.option.reference, undefined, session.stagedAuthoredMembers);
     const ownerNames = [...owners].map(ownerId => candidateOwnerNamesById.get(ownerId) ?? "");
     const hasDistinctReadableOwnerNames = ownerNames.every(name => name && name !== referenceName) &&
       new Set(ownerNames).size === ownerNames.length;
@@ -1051,10 +1051,10 @@ export const VSCodeReferencePickOverlay = ({
   };
   const pointMenuCandidates = visibleCandidateMenuHits.map((hit, index) => ({
     id: `${index}-${hit.candidateElementId}-${referencePickCandidateOptionKey(hit.option)}`,
-    name: referencePickSourceForReference(hit.option.reference),
+    name: referencePickAuthoredText(hit.option.reference, undefined, session.stagedAuthoredMembers),
     detail: [
       hit.explanation ? referencePickCandidateExplanationText(hit.explanation, presentation) : "",
-      hit.option.label.trim() !== referencePickSourceForReference(hit.option.reference)
+      hit.option.label.trim() !== referencePickAuthoredText(hit.option.reference, undefined, session.stagedAuthoredMembers)
         ? hit.option.label.trim()
         : "",
       candidateOwnerDetailFor(hit)
@@ -1069,8 +1069,10 @@ export const VSCodeReferencePickOverlay = ({
     : null;
   const numericPropertyMenuCandidates = currentNumericPropertyMenu?.properties.map((property, index) => ({
     id: `${index}-${property}`,
-    name: [property, referencePickPropertyHelp(property, presentation)].filter(Boolean).join(" — "),
-    detail: referencePickSourceForReference(currentNumericPropertyMenu.reference)
+    name: [session.stagedAuthoredMembers
+      ? referencePickAuthoredText(currentNumericPropertyMenu.reference, property, session.stagedAuthoredMembers)
+      : property, referencePickPropertyHelp(property, presentation)].filter(Boolean).join(" — "),
+    detail: referencePickAuthoredText(currentNumericPropertyMenu.reference, undefined, session.stagedAuthoredMembers)
   })) ?? [];
   const geometryMenuLabel = presentation?.text(
     "canvas.referencePick.menu.geometryCandidates", "Reference Pick geometry candidates"

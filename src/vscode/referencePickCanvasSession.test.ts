@@ -25,6 +25,7 @@ import {
   removeVscodeReferencePickCanvasDraft,
   referencePickCanvasResultMatchesSession,
   referencePickHoverForCanvasOption,
+  referencePickSelectedText,
   selectVscodeReferencePickCanvasDraft,
   selectVscodeReferencePickCanvasNumericProperty,
   startVscodeReferencePickCanvasSession,
@@ -2005,4 +2006,21 @@ it("#2320 preserves an authored transformation seed and writes the published pub
   const reopened = startSession({ source: patched, ...setup(patched, "Use.Edge#end", resolved) });
   expect(reopened.result.status).toBe("started");
   expect(reopened.session?.draft.draftReferences).toEqual([member]);
+  expect(referencePickSelectedText(reopened.session!)).toBe("Use.Edge#end");
+
+  const browsing = startSession({ source: patched, ...setup(patched, "Use.Edge#end", resolved),
+    request: { ...fixture.request, mode: "browse" }
+  });
+  expect(browsing.result.status).toBe("started");
+  const selected = browsing.session?.candidates.flatMap(candidate => candidate.options)
+    .find(option => option.reference.base === "Use::Edge" && option.reference.pointKey === "end");
+  expect(selected?.reference).toEqual(member);
+
+  const numericSource = patched + "\npoint Numeric = coordinate(x: Use.Edge#length, y: 15)";
+  const numeric = setup(numericSource, "Use.Edge#length", compileAuthored(numericSource));
+  const seeded = startSession({ source: numericSource, ...numeric, request: {
+    ...numeric.request, initialNumericPropertyDraft: { reference: { base: "Use::Edge" }, property: "length" }
+  } });
+  expect(seeded.result.status).toBe("started");
+  expect(referencePickSelectedText(seeded.session!)).toBe("Use.Edge#length");
 });
