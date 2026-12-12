@@ -1170,7 +1170,7 @@ export const resolverForBody = ({
         const pointKey = site?.reference.target && "pointKey" in site.reference.target ? site.reference.target.pointKey : undefined;
         return { lineId: token.trim(), endpointKey: pointKey === "end" ? "end" : "start" };
       }
-      return fallback.resolveEndpoint(token, index, line, diagnostics, currentElement, sourceSpan);
+      return fallback.resolveEndpoint(token, index, line, diagnostics, currentElement, sourceSpan, stagedAuthoredMembers);
     }
   };
 };

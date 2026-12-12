@@ -4,12 +4,15 @@ import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluateElements } from "./evaluate";
 import { runtimeGeometryDiagnostics } from "./runtimeGeometryDiagnostics";
+import { evaluationPayloadToResult } from "./evaluationPayload";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 
 const compile = (source: string, sourceRevision = 0) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `geometry-value-runtime:${index}`]))
   });
   return compiled as LastGoodDslDocument;
@@ -428,9 +431,9 @@ describe("pure geometry construction runtime", () => {
       "const SelectedPoint: point = if (true) { A } else { between(start: A, end: B, ratio: 1 / 0) }",
       "const SelectedLine: line = match side { @left => Base @right => segment(start: (0, 0), end: (10, 0)) }",
       "const SelectedPath: path = if (true) { Base } else { arc(center: A, radius: 0, start: 0, end: 90) }",
-      "const SelectedX: number = SelectedPoint.x",
-      "const SelectedLength: number = SelectedPath.length",
-      "line Use = segment(start: SelectedPoint, end: SelectedPath.end)"
+      "const SelectedX: number = SelectedPoint#x",
+      "const SelectedLength: number = SelectedPath#length",
+      "line Use = segment(start: SelectedPoint, end: SelectedPath#end)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -519,7 +522,7 @@ describe("pure geometry construction runtime", () => {
       "}",
       "instance First = M(flag: true, side: @left, start: A, leftEnd: B, rightEnd: C)",
       "instance Second = M(flag: false, side: @right, start: A, leftEnd: B, rightEnd: C)",
-      "line Use = segment(start: First::Point, end: Second::Point)"
+      "line Use = segment(start: First.Point, end: Second.Point)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -578,8 +581,8 @@ describe("pure geometry construction runtime", () => {
       "const Offset: path = offset(sources: [Polyline], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)",
       "transformCopy Copies_Transformed(startPoint: (0, 0), endPoint: (20, 10), scale: 2, angleDeg: 90, mirrorX: true, visible: false, parts: [Transformed: Curve])",
       "transformCopy Copies_PolylineCopy(startPoint: (0, 0), endPoint: (0, 0), scale: 1, angleDeg: 0, mirrorX: false, visible: false, parts: [PolylineCopy: Polyline])",
-      "const TransformedLength: number = Copies_Transformed::Transformed.length",
-      "line CopyUse = segment(start: Copies_Transformed::Transformed.start, end: Copies_Transformed::Transformed.end)"
+      "const TransformedLength: number = Copies_Transformed.Transformed#length",
+      "line CopyUse = segment(start: Copies_Transformed.Transformed#start, end: Copies_Transformed.Transformed#end)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -656,11 +659,11 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "module M(source: path) {",
       "  transformCopy Copies_copied(startPoint: (0, 0), endPoint: (20, 10), visible: false, parts: [copied: source])",
-      "  export const output: path = Copies_copied::copied",
+      "  export const output: path = Copies_copied.copied",
       "}",
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "instance I = M(source: Base)",
-      "const Root: path = I::output"
+      "const Root: path = I.output"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -762,9 +765,9 @@ describe("pure geometry construction runtime", () => {
       "const L: line = polar(start: P, angle: 30, length: 100)",
       "const DefaultL: line = polar(start: P)",
       "const Path: path = L",
-      "const Px: number = P.x",
-      "const Ly: number = L.end.y",
-      "line Use = segment(start: P, end: Path.end)"
+      "const Px: number = P#x",
+      "const Ly: number = L#end#y",
+      "line Use = segment(start: P, end: Path#end)"
     ].join("\n"));
 
     expect(compiled.document!.elements.map((element) => element.name)).toEqual(["Base", "Use"]);
@@ -798,8 +801,8 @@ describe("pure geometry construction runtime", () => {
       "}",
       "point Base = coordinate(x: 1, y: 2)",
       "instance One = M(source: Base)",
-      "const Root: line = One::Output",
-      "line Use = segment(start: Root.start, end: Root.end)"
+      "const Root: line = One.Output",
+      "line Use = segment(start: Root#start, end: Root#end)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -824,8 +827,8 @@ describe("pure geometry construction runtime", () => {
       "point C1 = coordinate(x: 0, y: 0)",
       "point C2 = coordinate(x: 60, y: 0)",
       "instance One = M(first: C1, second: C2)",
-      "const Root: line = One::Output",
-      "line Use = segment(start: Root.start, end: Root.end)"
+      "const Root: line = One.Output",
+      "line Use = segment(start: Root#start, end: Root#end)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -891,8 +894,8 @@ describe("pure geometry construction runtime", () => {
       "}",
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "instance One = M(source: Base)",
-      "const Root: path = offset(sources: [One::Output], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)",
-      "line Use = segment(start: Root.start, end: One::Output.end)"
+      "const Root: path = offset(sources: [One.Output], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)",
+      "line Use = segment(start: Root#start, end: One.Output#end)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -911,12 +914,12 @@ describe("pure geometry construction runtime", () => {
       "const Q: point = coordinate(x: 3, y: 4)",
       "const L: line = segment(start: P, end: Q)",
       "const L2: line = L",
-      "const PX: number = P.x",
-      "const LY: number = L.end.y",
-      "const LL: number = L.length",
+      "const PX: number = P#x",
+      "const LY: number = L#end#y",
+      "const LL: number = L#length",
       "const D: number = distance(P, Q)",
       "const LD: number = lineDistance(P, L)",
-      "line Later = segment(start: L2.start, end: L2.end)"
+      "line Later = segment(start: L2#start, end: L2#end)"
     ].join("\n"));
 
     expect(result.errors).toEqual([]);
@@ -940,9 +943,9 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "const Arc: path = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
       "const DefaultArc: path = arc(center: (10, 20))",
-      "const Length: number = Arc.length",
-      "const StartX: number = Arc.start.x",
-      "line Chord = segment(start: Arc.start, end: Arc.end)",
+      "const Length: number = Arc#length",
+      "const StartX: number = Arc#start#x",
+      "line Chord = segment(start: Arc#start, end: Arc#end)",
       "line Offset = offset(sources: [Arc], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)"
     ].join("\n"));
 
@@ -977,8 +980,8 @@ describe("pure geometry construction runtime", () => {
       "const P2: point = coordinate(x: 0, y: 10)",
       "const P3: point = coordinate(x: -10, y: 0)",
       "const Through: path = through(point1: P1, point2: P2, point3: P3)",
-      "const Length: number = Through.length",
-      "line Chord = segment(start: Through.start, end: Through.end)",
+      "const Length: number = Through#length",
+      "line Chord = segment(start: Through#start, end: Through#end)",
       "line Offset = offset(sources: [Through], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)"
     ].join("\n"));
 
@@ -1015,8 +1018,8 @@ describe("pure geometry construction runtime", () => {
       "arc B = arc(center: C2, radius: 10, start: 210, end: 250)",
       `const Tangent: line = commonTangent(first: A, second: B, kind: @${kind}, side: @${side})`,
       "const Path: path = Tangent",
-      "const StartX: number = Tangent.start.x",
-      "line Use = segment(start: Tangent.start, end: Tangent.end)"
+      "const StartX: number = Tangent#start#x",
+      "line Use = segment(start: Tangent#start, end: Tangent#end)"
     ].join("\n"));
 
     const entry = compiled.geometryValueProgram?.find((candidate) => candidate.sourceStatementId === "geometry-value-runtime:5");
@@ -1112,8 +1115,8 @@ describe("pure geometry construction runtime", () => {
       "const End: point = coordinate(x: 10, y: 0)",
       "const Curve: path = bezier(start: Start, end: End, startAngle: 0, startLength: 3, endAngle: 180, endLength: 4, intermediates: [knot(point: Middle, angle: 90, incoming: 1, outgoing: 2)])",
       "const Alias: path = Curve",
-      "const Length: number = Alias.length",
-      "line Chord = segment(start: Curve.start, end: Curve.end)",
+      "const Length: number = Alias#length",
+      "line Chord = segment(start: Curve#start, end: Curve#end)",
       "line Offset = offset(sources: [Alias], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)"
     ].join("\n"));
 
@@ -1262,9 +1265,9 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "const Open: path = polyline(points: [(0, 0), (3, 4), (3, 0)], closed: false)",
       "const Closed: path = polyline(points: [(0, 0), (3, 4), (3, 0)], closed: true)",
-      "const OpenLength: number = Open.length",
-      "const ClosedLength: number = Closed.length",
-      "line Use = segment(start: Open.start, end: Closed.end)",
+      "const OpenLength: number = Open#length",
+      "const ClosedLength: number = Closed#length",
+      "line Use = segment(start: Open#start, end: Closed#end)",
       "line Offset = offset(sources: [Closed], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)"
     ].join("\n"));
 
@@ -1311,8 +1314,8 @@ describe("pure geometry construction runtime", () => {
       "line Third = segment(start: C, end: A)",
       "const Open: path = join(paths: [First, Backward], closed: false)",
       "const Closed: path = join(paths: [First, Second, Third], closed: true)",
-      "const OpenLength: number = Open.length",
-      "line Use = segment(start: Open.start, end: Closed.end)"
+      "const OpenLength: number = Open#length",
+      "line Use = segment(start: Open#start, end: Closed#end)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -1664,8 +1667,8 @@ describe("pure geometry construction runtime", () => {
       "  export const Output: path = polyline(points: [(0, 0), (0, 10), (10, 10)], closed: true)",
       "}",
       "instance One = M()",
-      "const Length: number = One::Output.length",
-      "line Use = segment(start: Root.start, end: One::Output.end)"
+      "const Length: number = One.Output#length",
+      "line Use = segment(start: Root#start, end: One.Output#end)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -1697,7 +1700,7 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "const StartAngle: number = 90",
       "const Curve: path = bezier(start: (0, 0), end: (10, 0), startAngle: StartAngle, startLength: 3, endAngle: 180, endLength: 2)",
-      "const Length: number = Curve.length"
+      "const Length: number = Curve#length"
     ].join("\n"));
 
     const curve = [...(result.computedGeometryValues?.values() ?? [])]
@@ -1717,8 +1720,8 @@ describe("pure geometry construction runtime", () => {
       "  export const Output: path = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 3, endAngle: 270, endLength: 3)",
       "}",
       "instance One = M(startAngle: 90)",
-      "const Length: number = One::Output.length",
-      "line Use = segment(start: One::Output.start, end: One::Output.end)"
+      "const Length: number = One.Output#length",
+      "line Use = segment(start: One.Output#start, end: One.Output#end)"
     ].join("\n"));
 
     expect(result.errors).toEqual([]);
@@ -1738,8 +1741,8 @@ describe("pure geometry construction runtime", () => {
       "  export const Output: point = bezierBulgePoint(source: Curve)",
       "}",
       "instance One = M()",
-      "const Root: point = One::Output",
-      "line Use = segment(start: Root, end: One::Output)"
+      "const Root: point = One.Output",
+      "line Use = segment(start: Root, end: One.Output)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -1775,12 +1778,12 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "point P3 = coordinate(x: -10, y: 0)",
       "line Base = segment(start: (10, 0), end: (0, 10))",
-      "const Through: path = through(point1: Base.start, point2: Base.end, point3: P3)",
+      "const Through: path = through(point1: Base#start, point2: Base#end, point3: P3)",
       "module M() {",
       "  export const Through: path = through(point1: (10, 0), point2: (0, 10), point3: (-10, 0))",
       "}",
       "instance One = M()",
-      "line Use = segment(start: One::Through.start, end: One::Through.end)"
+      "line Use = segment(start: One.Through#start, end: One.Through#end)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -1977,7 +1980,7 @@ describe("pure geometry construction runtime", () => {
       "const L: line = segment(start: A, end: B)",
       "const Alias: line = L",
       "point Tangent = tangentOffset(line: Alias, base: A, angle: 0, distance: 2)",
-      "point Division = onLine(from: L.end, ratio: 0.5)",
+      "point Division = onLine(from: L#end, ratio: 0.25)",
       "transformCopy Copies_Transform(startPoint: A, endPoint: B, scale: 1, angleDeg: 0, mirrorX: false, parts: [Transform: L])",
       "line Mirror = mirrorCopy(axis1: A, axis2: B, baseLines: [L])",
     ].join("\n"));
@@ -1985,13 +1988,38 @@ describe("pure geometry construction runtime", () => {
     expect(compiled.diagnostics).toEqual([]);
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get("geometry-value-runtime:5")).toMatchObject({ kind: "point", x: 2, y: 0 });
-    expect(result.computedGeometry.get("geometry-value-runtime:6")).toMatchObject({ kind: "point", x: 5, y: 0 });
+    expect(result.computedGeometry.get("geometry-value-runtime:6")).toMatchObject({ kind: "point", x: 7.5, y: 0 });
     const id = (name: string) => compiled.document!.elements.find(element => element.name === name)!.id;
     expect(result.computedGeometry.get(id("Transform"))).toMatchObject({ kind: "offsetLine" });
     expect(result.computedGeometry.has(id("Mirror"))).toBe(false);
     expect(result.mirrorCopyPreviews?.get(id("Mirror"))?.groups).toHaveLength(1);
     expect([...result.computedGeometryValues!.values()].every(({ value }) => !("elementId" in value))).toBe(true);
     expect([...result.evaluatedElementIds ?? []]).not.toContain("geometry-value-runtime:3");
+  });
+
+  it("selects either authored endpoint of the same immutable line in TS and production Rust", () => {
+    const { compiled, result } = evaluate([
+      "nui 1",
+      "const Owner: line = segment(start: (2, 4), end: (14, 4))",
+      "point NearStart = onLine(from: Owner#start, ratio: 0.25)",
+      "point NearEnd = onLine(from: Owner#end, ratio: 0.25)"
+    ].join("\n"));
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document.elements,
+      buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+    const elementId = (name: string) => compiled.document.elements.find(element => element.name === name)!.id;
+    for (const evaluation of [result, rust]) {
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.geometryValueErrors ?? []).toEqual([]);
+      expect(evaluation.computedGeometry.get(elementId("NearStart"))).toMatchObject({ kind: "point", x: 5, y: 4 });
+      expect(evaluation.computedGeometry.get(elementId("NearEnd"))).toMatchObject({ kind: "point", x: 11, y: 4 });
+    }
+    const invalid = compile([
+      "nui 1",
+      "const Owner: line = segment(start: (2, 4), end: (14, 4))",
+      "point Bad = onLine(from: Owner.end, ratio: 0.25)"
+    ].join("\n"));
+    expect(invalid.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    expect(invalid.document).toBeNull();
   });
 
   it("passes a Module-local constructed segment through tangentOffset", () => {
@@ -2046,7 +2074,7 @@ describe("pure geometry construction runtime", () => {
       "const D: point = coordinate(x: 5, y: 5)",
       "const R: line = segment(start: C, end: D)",
       "instance One = M()",
-      "point I = intersection(line1: One::Out, line2: R, index: 0, extensions: false)"
+      "point I = intersection(line1: One.Out, line2: R, index: 0, extensions: false)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -2057,8 +2085,8 @@ describe("pure geometry construction runtime", () => {
 
   it("rejects point targets in transformation target roles", () => {
     for (const [transformation, expectedCount] of [
-      ["edge [A.end, B.end] (index: 0)", 1],
-      ["extend A.end (to: (3, 0))", 1],
+      ["edge [A#end, B#end] (index: 0)", 1],
+      ["extend A#end (to: (3, 0))", 1],
       ["move A (from: (0, 0), to: (1, 0))", 1],
       ["mirrorMove A (axis1: (0, 0), axis2: (0, 1))", 1],
       ["reverse A ()", 1]
@@ -2102,7 +2130,7 @@ describe("pure geometry construction runtime", () => {
     const { compiled, result } = evaluate([
       "nui 1",
       "module M(source: point, x: number) {",
-      "  const Local: point = coordinate(x: x, y: source.y)",
+      "  const Local: point = coordinate(x: x, y: source#y)",
       "  const Edge: line = segment(start: Local, end: source)",
       "  export const Out: point = Local",
       "  export const OutEdge: line = Edge",
@@ -2110,7 +2138,7 @@ describe("pure geometry construction runtime", () => {
       "point Base = coordinate(x: 0, y: 5)",
       "instance One = M(source: Base, x: 10)",
       "instance Two = M(source: Base, x: 20)",
-      "line Use = segment(start: One::Out, end: Two::Out)"
+      "line Use = segment(start: One.Out, end: Two.Out)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -2132,8 +2160,8 @@ describe("pure geometry construction runtime", () => {
       "const M: point = between(start: A, end: B, ratio: 0.5)",
       "const D: point = between(start: A, end: B, distance: 25)",
       "const L: line = segment(start: A, end: B)",
-      "const P: point = onLine(from: L.start, ratio: 0.5)",
-      "const Q: point = onLine(from: L.end, distance: 25)",
+      "const P: point = onLine(from: L#start, ratio: 0.5)",
+      "const Q: point = onLine(from: L#end, distance: 25)",
       "line Use = segment(start: M, end: Q)"
     ].join("\n"));
 
@@ -2162,12 +2190,12 @@ describe("pure geometry construction runtime", () => {
     const { compiled, result } = evaluate([
       "nui 1",
       "module M(source: path) {",
-      "  export const Local: point = onLine(from: source.start, ratio: 0.25)",
-      "  export const Output: point = between(start: source.start, end: source.end, distance: 5)",
+      "  export const Local: point = onLine(from: source#start, ratio: 0.25)",
+      "  export const Output: point = between(start: source#start, end: source#end, distance: 5)",
       "}",
       "line Base = segment(start: (0, 0), end: (100, 0))",
       "instance One = M(source: Base)",
-      "line Use = segment(start: One::Local, end: One::Output)"
+      "line Use = segment(start: One.Local, end: One.Output)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -2349,8 +2377,8 @@ describe("pure geometry construction runtime", () => {
       "line Horizontal = segment(start: (0, 0), end: (100, 0))",
       "line Vertical = segment(start: (50, -50), end: (50, 50))",
       "instance One = M(first: Horizontal, second: Vertical)",
-      "const Root: point = One::Output",
-      "line Use = segment(start: One::Output, end: Root)"
+      "const Root: point = One.Output",
+      "line Use = segment(start: One.Output, end: Root)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -2379,7 +2407,7 @@ describe("pure geometry construction runtime", () => {
       "const B: point = coordinate(x: 0, y: 0)",
       "const Distance: point = between(start: A, end: B, distance: 1)",
       "const L: line = segment(start: A, end: B)",
-      "const OnLine: point = onLine(from: L.start, distance: 1)"
+      "const OnLine: point = onLine(from: L#start, distance: 1)"
     ].join("\n"));
 
     expect(compiled.diagnostics).toEqual([]);
@@ -2409,10 +2437,10 @@ describe("pure geometry construction runtime", () => {
       "line Vertical = segment(start: (5, -5), end: (5, 5))",
       "const points: point[] = [(0, 0), (3, 4)]",
       "const mapped: point[] = for item in points {",
-      "  if (item.x == 0) {",
+      "  if (item#x == 0) {",
       "    intersection(line1: Horizontal, line2: Vertical, index: 1 / 0)",
       "  } else {",
-      "    coordinate(x: item.x, y: item.y)",
+      "    coordinate(x: item#x, y: item#y)",
       "  }",
       "}",
       "line Use = segment(start: mapped[0], end: (20, 20))"
