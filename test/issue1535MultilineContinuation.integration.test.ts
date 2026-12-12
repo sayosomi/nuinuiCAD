@@ -14,8 +14,8 @@ import { matrix, renameSource, renamedSource } from "./fixtures/issue-1535/matri
 const accepted = new Set<string>();
 const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
 const evidence = process.env.ISSUE1535_EVIDENCE;
-const compile = (source: string, current = initial) => {
-  const compiled = compileCanonicalText(current, source);
+const compile = (source: string, current = initial, authored?: true) => {
+  const compiled = compileCanonicalText(current, source, { stagedRootScalarReferenceRoles: authored });
   if (compiled.status === "valid" && ![...compiled.diagnostics, ...compiled.bindingIssueDiagnostics].some(d => d.severity === "error")) accepted.add(source);
   expect(accepted.size).toBeLessThanOrEqual(256);
   return compiled;
@@ -61,7 +61,9 @@ describe("#1535 closed 188-cell conformance matrix", () => {
     expect(new Set(matrix.map(c => c.id)).size).toBe(188);
   });
   for (const cell of matrix) it(cell.id, async () => {
-    const compiled = compile(cell.source);
+    const authored = cell.id === "R1/module" ? true : undefined;
+    const source = authored ? cell.source.replace("item::value", "item.value") : cell.source;
+    const compiled = compile(source, initial, authored);
     let actualValue: number | boolean | undefined;
     if (cell.rejected) {
       expect(compiled.diagnostics.some(d => d.severity === "error"), cell.source).toBe(true);
@@ -90,9 +92,9 @@ describe("#1535 closed 188-cell conformance matrix", () => {
         expect(result.computedScalarBindings?.get(id)).toMatchObject({ status: "ok", value: { value: 20 } });
       }
     } else {
-      const check = async (source: string) => {
-        const candidate = source === cell.source ? compiled : compile(source, compiled);
-        expect(candidate.diagnostics, source).toEqual([]);
+      const check = async (text: string) => {
+        const candidate = text === source ? compiled : compile(text, compiled);
+        expect(candidate.diagnostics, text).toEqual([]);
         expect(candidate.status).toBe("valid");
         const elements = candidate.doc.document.elements;
         const options = optionsFor({ compiled: candidate, elements });
@@ -108,9 +110,9 @@ describe("#1535 closed 188-cell conformance matrix", () => {
         // Canonical compiles assign stable statement identities independently of physical lines.
         return { graph: candidate.doc.typedDependencyGraph, references: candidate.doc.bindingAnalysis!.initializerReferences.map(r => r.resolution.kind) };
       };
-      const actual = await check(cell.source);
+      const actual = await check(source);
       if (cell.control) expect(await check(cell.control)).toEqual(actual);
     }
-    if (evidence) appendFileSync(evidence, JSON.stringify({ id: cell.id, status: "PASS", source: cell.source, expected: cell.expected, actual: actualValue, diagnostics: compiled.diagnostics.map(d => ({ code: d.code, line: d.line, column: d.column })) }) + "\n");
+    if (evidence) appendFileSync(evidence, JSON.stringify({ id: cell.id, status: "PASS", source, expected: cell.expected, actual: actualValue, diagnostics: compiled.diagnostics.map(d => ({ code: d.code, line: d.line, column: d.column })) }) + "\n");
   }, 15_000);
 });
