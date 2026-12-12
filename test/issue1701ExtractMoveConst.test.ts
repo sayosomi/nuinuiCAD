@@ -14,7 +14,7 @@ const member = (kind: TargetKind) => kind === "extract member"
   ? "extract C(source: L, parts: [copy: start..end])"
   : kind === "transformCopy member" ? "transformCopy C(startPoint: (0, 0), parts: [copy: L])" : "";
 const recipe = (kind: TargetKind, expression: string) =>
-  `move ${kind === "ordinary line" ? "L" : "C::copy"}(from: (0, 0), to: (0, 0), angleDeg: ${expression})`;
+  `move ${kind === "ordinary line" ? "L" : "C.copy"}(from: (0, 0), to: (0, 0), angleDeg: ${expression})`;
 
 const sourceFor = (rows: string[]) => ["nui 1", ...rows.filter(Boolean)].join("\n");
 const bodyFor = (kind: TargetKind, angleBefore: boolean) =>
@@ -47,7 +47,7 @@ beforeAll(() => {
 afterAll(() => rust?.dispose());
 
 const checkGeometry = async (source: string, kind: TargetKind, unused: string[]) => {
-  const fixture = fixtureFromSource(source);
+  const fixture = fixtureFromSource(source, true);
   expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
   const compiled = fixture.compiled!.currentCompiled;
   expect(analyzeDslLintDiagnostics(compiled)
@@ -103,7 +103,7 @@ describe("M3 invalid recipe scalar inputs", () => {
   it.each(kinds.flatMap(kind => ["unresolved", "wrong type"].map(reason => ({ kind, reason }))))(
     "$kind / $reason", ({ kind, reason }) => {
       const rows = [line, member(kind), reason === "wrong type" ? 'const angle: string = "bad"' : "", recipe(kind, "angle")];
-      const compiled = compileFreshCanonicalText(sourceFor(rows));
+      const compiled = compileFreshCanonicalText(sourceFor(rows), true);
       expect(compiled.currentCompiled.document).toBeNull();
       expect(compiled.diagnostics.some(d => d.severity === "error" && (d.message.includes("angle") || d.message.includes("number")))).toBe(true);
     }
@@ -127,8 +127,8 @@ describe("#1701 placement controls", () => {
 describe("#1701 runtime dependency failure", () => {
   it.each(kinds)("withholds invalid final geometry for a %s", async (kind) => {
     const rows = [line, member(kind), "const angle: number = 1 / 0", recipe(kind, "angle"),
-      `point Dependent = offset(from: ${kind === "ordinary line" ? "L" : "C::copy"}.end, dx: 1, dy: 0)`];
-    const fixture = fixtureFromSource(sourceFor(rows));
+      `point Dependent = offset(from: ${kind === "ordinary line" ? "L" : "C.copy"}#end, dx: 1, dy: 0)`];
+    const fixture = fixtureFromSource(sourceFor(rows), true);
     expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     const reference = evaluateElementsReferencePayload(fixture.elements, options);
@@ -146,9 +146,9 @@ it("#1701 withholds a result when a required move point is disabled", async () =
   const source = sourceFor([
     line, member("extract member"),
     "point Off = coordinate(x: 0, y: 0, enabled: false)",
-    "move C::copy(from: Off, to: (0, 0), angleDeg: -45)"
+    "move C.copy(from: Off, to: (0, 0), angleDeg: -45)"
   ]);
-  const fixture = fixtureFromSource(source);
+  const fixture = fixtureFromSource(source, true);
   const options = optionsFor(fixture);
   const reference = evaluateElementsReferencePayload(fixture.elements, options);
   if (rust) expect(normalizeParityPayload(await rust.evaluate(fixture.elements, options))).toEqual(normalizeParityPayload(reference));
@@ -166,7 +166,7 @@ it.each(["-45", "1 / 0"])("#1701 publishes a Module snapshot only after its fina
     "}",
     "instance First = Shape()"
   ]);
-  const fixture = fixtureFromSource(source);
+  const fixture = fixtureFromSource(source, true);
   const options = optionsFor(fixture);
   const reference = evaluateElementsReferencePayload(fixture.elements, options);
   if (rust) expect(normalizeParityPayload(await rust.evaluate(fixture.elements, options))).toEqual(normalizeParityPayload(reference));

@@ -8051,6 +8051,22 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               continue;
             }
           }
+          const authoredListOperand = input.stagedRootScalarReferenceRoles && elementType !== "symmetricCopyLine"
+            ? parseDslAuthoredGeometryOperandReference(token.trim())
+            : null;
+          if (authoredListOperand?.postfix?.length === 1 && authoredListOperand.postfix[0]?.kind === "member") {
+            // A canonical public collection is the list operand, not a
+            // single geometry export. Keep all other target roles unchanged.
+            const collection = collectionReferenceSemantic(statementIndex, null, token, tokenSpan, {
+              kind: "array",
+              elementType: memberValueType && isDslGeometryValueType(memberValueType) ? memberValueType : { kind: "path" }
+            });
+            if (collection) {
+              sitesFor(geometryReference(token, tokenSpan, "line", null, "resolved", null,
+                "lineReferenceList", tokenSpan, collection.valueType), parameterKey, tokenSpan);
+              continue;
+            }
+          }
           const kind = referenceKind(token);
           if (kind === "module") sitesFor(resolveGeometry(statementIndex, null, token, tokenSpan, expected, { expectedValueType: memberValueType ?? undefined, role: "lineReferenceList" }), parameterKey, tokenSpan);
           else if (kind === "ordinary") sitesFor(resolveOrdinaryRootGeometry(token, tokenSpan, expected, { role: "lineReferenceList" }), parameterKey, tokenSpan);

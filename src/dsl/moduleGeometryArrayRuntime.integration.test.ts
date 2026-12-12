@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDslSnapshot } from "@nuinuicad/nui-language";
 
 const compileWithIds = (source: string, prefix = "array-module") => {
-  const parsed = parseDsl(source);
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `${prefix}:${index}`] as const))
   });
 };
@@ -133,8 +134,8 @@ describe("module geometry array runtime", () => {
       "  line Copy = offset(sources: paths, distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
       "}",
       "instance Source = Producer(paths: [A, B, A])",
-      "instance Use = Consumer(paths: Source::edges)",
-      "line RootCopy = offset(sources: Source::edges, distance: 2, side: @right, closed: false, suppressTrimWarnings: false)"
+      "instance Use = Consumer(paths: Source.edges)",
+      "line RootCopy = offset(sources: Source.edges, distance: 2, side: @right, closed: false, suppressTrimWarnings: false)"
     ].join("\n"));
 
     expect(errorsOf(compiled)).toEqual([]);
@@ -155,7 +156,7 @@ describe("module geometry array runtime", () => {
       "line L = segment(start: (0, 0), end: (10, 0))",
       "module M(points: point[]) {",
       "}",
-      "instance Use = M(points: [L.start, L.end, (1, 2)])"
+      "instance Use = M(points: [L#start, L#end, (1, 2)])"
     ].join("\n"));
 
     expect(errorsOf(compiled)).toEqual([]);
@@ -171,12 +172,12 @@ describe("module geometry array runtime", () => {
       "const L_tilted: line = L",
       "move L(from: (4, 6), to: (9, 9), angleDeg: 0)",
       "const L_turned: line = L",
-      "const selected: point[] = [L_base.start, L_tilted.end, L.start]",
+      "const selected: point[] = [L_base#start, L_tilted#end, L#start]",
       "const aliased: point[] = selected",
       "module M(points: point[]) {",
       "  line P = polyline(points: points, closed: false)",
       "}",
-      "instance Direct = M(points: [L_base.start, L_tilted.end, L.start])",
+      "instance Direct = M(points: [L_base#start, L_tilted#end, L#start])",
       "instance Alias = M(points: aliased)"
     ].join("\n"), "module-selected-point-array-stages");
 
@@ -203,7 +204,7 @@ describe("module geometry array runtime", () => {
       "nui 1",
       "line L = segment(start: (0, 0), end: (10, 0))",
       "line R = segment(start: (10, 0), end: (10, 10))",
-      "const vertices: point[] = [L.start, L.end, R.end]",
+      "const vertices: point[] = [L#start, L#end, R#end]",
       "module M(points: point[]) {",
       "  line P = polyline(points: points, closed: false)",
       "}",
