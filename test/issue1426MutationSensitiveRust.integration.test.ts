@@ -14,7 +14,7 @@ import { campaign, renamed } from "./fixtures/issue-stage6/model";
 import { independentOracle } from "./fixtures/issue-stage6/oracles";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
-const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
+const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
 // Retain both shapes: T forwards a typed array, point or scalar (S/O/X),
 // adds an unrelated declaration and reverses declaration order.
 const cases = campaign();

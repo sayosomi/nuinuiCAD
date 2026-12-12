@@ -1149,11 +1149,12 @@ export const resolverForBody = ({
       if (lowered?.kind === "value" && lowered.geometryType === "point") {
         return { mode: "geometryValue", occurrence: lowered.occurrence, ...(lowered.pointKey ? { pointKey: lowered.pointKey } : {}) };
       }
-      // The export finalizer already owns this exact member's rejection.
-      // Do not reparse its receiver as a standalone legacy geometry name.
-      const authored = stagedAuthoredMembers && site?.reference.target?.kind === "deferredModuleExport"
-        ? parseDslAuthoredGeometryOperandReference(token) : null;
-      return fallback.resolveAnchor(token, index, line, diagnostics, numeric, currentElement, sourceSpan, authored);
+      const authored = stagedAuthoredMembers ? parseDslAuthoredGeometryOperandReference(token) : null;
+      // Preserve lexical endpoints in point lists. For a public member,
+      // defer only when the exact export finalizer already owns the site.
+      const endpoint = authored?.postfix?.[0]?.kind === "member" && site?.reference.target?.kind !== "deferredModuleExport"
+        ? null : authored;
+      return fallback.resolveAnchor(token, index, line, diagnostics, numeric, currentElement, sourceSpan, endpoint);
     },
     resolveEndpoint: (token, index, line, diagnostics, currentElement, sourceSpan) => {
       const site = siteFor(token, "lineEndpointReference");

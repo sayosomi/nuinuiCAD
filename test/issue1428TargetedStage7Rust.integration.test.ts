@@ -14,7 +14,7 @@ import { campaign } from "./fixtures/issue-stage7/model";
 import { checkCompiler, checkGeometry, geometryProof, nameFor } from "./fixtures/issue-stage7/assertions";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
-const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
+const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
 // The H1 and H2 cells exercise different carry, owner and fault routes.
 // Retain their controls and each source-derived minimum for the seven repairs.
 const primaries = campaign();
@@ -77,7 +77,7 @@ async function request(wire: EvaluateDocumentInput) {
 for (const c of primaries.filter(candidate => !ids || ids.includes(candidate.id))) it(c.id, async () => {
   if (resourceError) throw resourceError;
   const compiled = compile(c);
-  expect(compiled.status).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
+  expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
   const elements = compiled.doc.document.elements, options = optionsFor({ compiled, elements }), prepared = prepareRustEvaluation(elements, options);
   const failures: string[] = [];
   const capture = (boundary: string, f: () => void) => { try { f(); } catch (e) { failures.push(`${boundary}: ${String(e)}`); } };
