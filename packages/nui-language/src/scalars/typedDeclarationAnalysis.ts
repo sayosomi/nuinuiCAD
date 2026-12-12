@@ -1474,7 +1474,9 @@ export const analyzeTypedDeclarations = ({
           ? ({ node }) => Boolean(additionalRecordPropertyResolver({ statementIndex: sourceStatementIndexFor(binding), node }))
           : undefined,
         currentSourceOrder: sourceStatementIndexFor(binding),
-        allowLaterAuthoredGeometryReceiver: additional?.sourceAuthoredExpression === "numericConstructionInput" ? true : undefined,
+        // Authored root scalars use the same geometry dependency ordering
+        // as the previous spelling; exact lexical lookup still owns the receiver.
+        allowLaterAuthoredGeometryReceiver: !additional || additional.sourceAuthoredExpression === "numericConstructionInput" ? true : undefined,
         resolveStageSelection: resolveGeometryStageSelection,
         skipPropertySpanStarts: ownedPropertySpanStarts.size > 0
           ? ownedPropertySpanStarts

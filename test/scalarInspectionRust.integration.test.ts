@@ -317,14 +317,14 @@ it.each([
 }, 90_000);
 
 it.each([false, true])("#1940 reached optional some binder resolves later geometry without changing canonical output (ordered=%s)", async ordered => {
-  const line = "const result: number = match picked { some value => value + AB.length none => 0 }";
+  const line = "const result: number = match picked { some value => value + AB#length none => 0 }";
   const lines = ["nui 1", "const picked: number? = 7", ...(ordered ? [
     "for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
     "  next total = total + 1", "}"
   ] : []), line,
   "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)", "line AB = segment(start: A, end: B)",
   "point Probe = coordinate(x: result, y: 0)"];
-  const fixture = fixtureFromSource(lines.join("\n"));
+  const fixture = fixtureFromSource(lines.join("\n"), true);
   const doc = fixture.compiled!.doc;
   const options = optionsFor(fixture);
   const target = queryDslEvaluationResult(doc, { line: lines.indexOf(line), character: line.indexOf("+") });
@@ -490,11 +490,11 @@ it.each([
 });
 
 it.each([
-  ["hidden", "line Edge = segment(start: A, end: B, visible: false)", "Edge.length", 5],
-  ["disabled", "line Edge = segment(start: A, end: B, enabled: false)", "Edge.length", null],
+  ["hidden", "line Edge = segment(start: A, end: B, visible: false)", "Edge#length", 5],
+  ["disabled", "line Edge = segment(start: A, end: B, enabled: false)", "Edge#length", null],
   ["failed", "line Edge = segment(start: A, end: A)", "lineDistance(B, Edge)", null],
-  ["degenerate tangent", "line Edge = segment(start: A, end: A)", "lineAngle(Edge.start, Edge.end)", null],
-  ["forward", "", "Later.length", 5],
+  ["degenerate tangent", "line Edge = segment(start: A, end: A)", "lineAngle(Edge#start, Edge#end)", null],
+  ["forward", "", "Later#length", 5],
   ["unrelated failure", "point Broken = coordinate(x: 1 / 0, y: 0)", "distance(A, B)", 5],
   ["unreached", "", "if (false) { distance(A, B) } else { 12 }", null],
   ["reached", "", "if (true) { distance(A, B) } else { 12 }", 5],
@@ -505,7 +505,7 @@ it.each([
     "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 3, y: 4)",
     declaration, line, "point Out = coordinate(x: result, y: 0)",
     ...(scenario === "forward" ? ["line Later = segment(start: A, end: B)"] : [])
-  ].join("\n"));
+  ].join("\n"), true);
   expect(fixture.compiled!.diagnostics.filter(item => item.severity === "error")).toEqual([]);
   const token = scenario === "hidden" || scenario === "disabled" || scenario === "forward" ? "length" :
     scenario === "failed" ? "lineDistance" : scenario === "degenerate tangent" ? "lineAngle" :
@@ -552,10 +552,10 @@ it.each([
     "  point B = coordinate(x: 3, y: 4)",
     "  const local: number = distance(A, B)",
     "}",
-    "const externalCall: number = distance(A, Use::P)",
-    "const externalProperty: number = Use::P.x"
+    "const externalCall: number = distance(A, Use.P)",
+    "const externalProperty: number = Use.P#x"
   ];
-  const fixture = fixtureFromSource(lines.join("\n"));
+  const fixture = fixtureFromSource(lines.join("\n"), true);
   expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   const doc = fixture.compiled!.doc;
   expect(doc.moduleRuntimeContext).toBeUndefined();
@@ -570,9 +570,9 @@ it.each([
   try {
     const base = await rust.evaluateInput(input);
     const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
-    const selectors = [[10, "distance", 5], [11, ".x", 3]] as const;
+    const selectors = [[10, "distance", 5], [11, "#x", 3]] as const;
     for (const [line, token, value] of selectors) {
-      const at = lines[line]!.indexOf(token) + (token === ".x" ? 1 : 0);
+      const at = lines[line]!.indexOf(token) + (token === "#x" ? 1 : 0);
       expect(queryDslEvaluationResult(doc, { line, character: at })).toBeNull();
       const proof = queryDslEvaluationResult(doc, { line, character: 7 })!.owner;
       const version = doc.bindingVersions!.versionsById.get(proof.versionId);
@@ -871,14 +871,14 @@ it.each([false, true])("#2148 inspects static drawable properties and call value
       "  next total = total + 1", "}"] : []), "group G {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 3, y: 4)",
     "  point U = coordinate(x: 0, y: 1)", "  line AB = segment(start: A, end: B)",
-    "  point C = coordinate(x: offset + AB.length, y: B.x + B.y)",
-    "  point K = coordinate(x: offset + distance(A, B), y: distance(AB.start, B))",
-    "  point P = polar(from: A, angle: angle(A, U), distance: AB.length)",
-    '  text L = label(text: "probe", anchor: A, size: AB.length)',
+    "  point C = coordinate(x: offset + AB#length, y: B#x + B#y)",
+    "  point K = coordinate(x: offset + distance(A, B), y: distance(AB#start, B))",
+    "  point P = polar(from: A, angle: angle(A, U), distance: AB#length)",
+    '  text L = label(text: "probe", anchor: A, size: AB#length)',
     "  point Disabled = coordinate(x: 3, y: 4, enabled: false)",
-    "  point Failed = coordinate(x: 3, y: Disabled.y)", "}"
+    "  point Failed = coordinate(x: 3, y: Disabled#y)", "}"
   ];
-  const f = fixtureFromSource(lines.join("\n"));
+  const f = fixtureFromSource(lines.join("\n"), true);
   const doc = f.compiled!.doc;
   const options = optionsFor(f);
   expect(f.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -898,9 +898,9 @@ it.each([false, true])("#2148 inspects static drawable properties and call value
     expect(normal.computedGeometry).toContainEqual(expect.objectContaining({ name: "K", x: 7, y: 5 }));
     expect(normal.computedGeometry).toContainEqual(expect.objectContaining({ name: "L", fontSize: 5 }));
     for (const [name, term, offset, owner, expected, row] of [
-      ["C", "length", 0, 7, 5, "AB.length"], ["C", "B.x", 2, 7, 3, "B.x"], ["C", "B.y", 2, 7, 4, "B.y"],
-      ["K", "distance(A", 0, 7, 5, "distance(A, B)"], ["K", "distance(AB", 0, 5, 5, "distance(AB.start, B)"],
-      ["P", "angle(A", 0, 90, 90, "angle(A, U)"], ["L", "length", 0, 5, 5, "AB.length"]
+      ["C", "length", 0, 7, 5, "AB#length"], ["C", "B#x", 2, 7, 3, "B#x"], ["C", "B#y", 2, 7, 4, "B#y"],
+      ["K", "distance(A", 0, 7, 5, "distance(A, B)"], ["K", "distance(AB", 0, 5, 5, "distance(AB#start, B)"],
+      ["P", "angle(A", 0, 90, 90, "angle(A, U)"], ["L", "length", 0, 5, 5, "AB#length"]
     ] as const) {
       const target = targetAt(name, term, offset);
       expect(target).not.toBeNull();
@@ -917,7 +917,7 @@ it.each([false, true])("#2148 inspects static drawable properties and call value
         .toEqual({ expression: row, value: { kind: "number", value: expected } });
     }
 
-    const blocked = targetAt("Failed", "Disabled.y", "Disabled.".length).selector;
+    const blocked = targetAt("Failed", "Disabled#y", "Disabled#".length).selector;
     expect((await rust.evaluateInput({ ...input, inspectionSelector: blocked })).inspectionResult)
       .toEqual({ selector: blocked, status: "unavailable", reason: "not-provable" });
   } finally {
@@ -926,12 +926,12 @@ it.each([false, true])("#2148 inspects static drawable properties and call value
 }, 90_000);
 
 it.each([
-  ["Module", ["module M() {", "  export point P = coordinate(x: 3, y: 4)", "}", "instance Use = M()"], "Use::P.y"],
-  ["immutable", ["const Imm: point = coordinate(x: 3, y: 4)"], "Imm.y"]
-] as const)("#2148 rejects direct forged inspection of a %s operand without changing actual geometry", async (_kind, definitions, operand) => {
+  ["Module", ["module M() {", "  export point P = coordinate(x: 3, y: 4)", "}", "instance Use = M()"], "Use.P#y"],
+  ["immutable", ["const Imm: point = coordinate(x: 3, y: 4)"], "Imm#y"]
+] as const)("#2148 rejects direct forged inspection of a %s operand without changing actual geometry", async (kind, definitions, operand) => {
   const point = `point C = coordinate(x: 3, y: ${operand})`;
-  const lines = ["nui 1", ...definitions, "point A = coordinate(x: 3, y: 4)", point, "point D = coordinate(x: 3, y: A.y)"];
-  const f = fixtureFromSource(lines.join("\n"));
+  const lines = ["nui 1", ...definitions, "point A = coordinate(x: 3, y: 4)", point, "point D = coordinate(x: 3, y: A#y)"];
+  const f = fixtureFromSource(lines.join("\n"), true);
   const doc = f.compiled!.doc;
   expect(f.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   expect(queryDslDrawableNumericEvaluationResult(doc, { line: lines.indexOf(point), character: point.lastIndexOf("y") })).toBeNull();
@@ -939,7 +939,10 @@ it.each([
     .not.toBeNull();
   const index = doc.statements.findIndex(statement => statement.name === "C");
   const id = doc.statementMap!.elementIdByStatementIndex.get(index)!;
-  const entry = doc.numericBindings?.get(`${index}:y`);
+  const entry = kind === "Module"
+    ? doc.materializedNumericBindings?.find(item => item.elementId === id && item.binding.parameterKey === "y")?.binding
+    : doc.numericBindings?.get(`${index}:y`);
+  if (kind === "Module") expect(doc.numericBindings?.has(`${index}:y`) ?? false).toBe(false);
   expect(entry?.typedExpression?.kind).toBe("geometryProperty");
   const span = entry!.typedExpression!.span;
   const selector: ScalarInspectionSelector = {
@@ -1492,14 +1495,14 @@ describe("#2178 interpolation and explicit geometry IDs", () => {
     const cases = [
       ["n+3", "5"], ["n-3", "-1"], ["n*3", "6"], ["n/2", "1"], ["n%3", "2"],
       ["n^3", "8"], ["n+3*2", "8"], ["幅+3", "5"], ["-n+3", "1"], ["n^3^2", "512"],
-      ["AB.length", "5"], ["AB.length-1", "4"], ["2+3", "5"]
+      ["AB#length", "5"], ["AB#length-1", "4"], ["2+3", "5"]
     ];
     const source = ["nui 1", "const n: number = 2", "const 幅: number = 2",
       "point A = coordinate(x: 0, y: 0, id: n+3)", "point B = coordinate(x: 3, y: 4)",
       "line AB = segment(start: n+3, end: B)",
       ...cases.map(([expression], index) => 'text T' + index + ' = label(text: "${' + expression + '}", anchor: none, size: 3)')
     ].join("\n");
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     const options = optionsFor(fixture);
     const input = buildRustEvaluationInput(fixture.elements, options);
     const path = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -1515,7 +1518,7 @@ describe("#2178 interpolation and explicit geometry IDs", () => {
         return input.textTemplates?.find(template => template.elementId === id);
       };
       expect(templateFor("2+3")?.segments).toEqual([{ kind: "hole", holeKind: "numeric", raw: "2+3" }]);
-      expect(templateFor("AB.length")?.segments).toMatchObject([{
+      expect(templateFor("AB#length")?.segments).toMatchObject([{
         kind: "hole", holeKind: "number", expression: { kind: "geometryProperty", property: "length", elementId: line.id }
       }]);
       for (const evaluated of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
