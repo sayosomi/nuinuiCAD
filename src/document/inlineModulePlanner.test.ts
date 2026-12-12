@@ -2118,3 +2118,48 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
     expect(resolved.declaration.statementId).toBe(next.statementMap?.statementIdByStatementIndex?.get(next.statements.indexOf(generated)));
   });
 });
+
+it("#2320 inlines a Record provider by exact receiver and export identities", () => {
+  const source = [
+    "nui 1", "record Pair(x: number)",
+    "module Provider(input: number) {", "  export const output: Pair = Pair(x: input)", "}",
+    "instance Source = Provider(input: 3)",
+    "instance Other = Provider(input: 8)",
+    "const Local: Pair = Pair(x: 17)",
+    "point P = coordinate(x: Source.output.x, y: 0) // keep this",
+    "point Q = coordinate(x: Other.output.x, y: Local.x)"
+  ].join("\n");
+  const { compiled, result } = plan(source, ["Source"]);
+  expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
+  if (result.status !== "planned") return;
+  const next = applyLineSplices(source, result.splices);
+  expect(next).toContain("point P = coordinate(x: Source::output.x, y: 0) // keep this");
+  expect(next).toContain("point Q = coordinate(x: Other.output.x, y: Local.x)");
+  const edited = compileCurrent(next, "inline-record-provider-after");
+  const groupIndex = edited.statements.findIndex(statement => statement.kind === "group" && statement.name === "Source");
+  const recordIndex = edited.statements.findIndex(statement => statement.kind === "typedDeclaration" &&
+    statement.name === "output" && statement.enclosing?.statementIndex === groupIndex);
+  expect(groupIndex).toBeGreaterThanOrEqual(0);
+  expect(recordIndex).toBeGreaterThan(groupIndex);
+  const groupElementId = edited.statementMap!.elementIdByStatementIndex!.get(groupIndex);
+  expect(groupElementId).toBeDefined();
+  const recordId = edited.statementMap!.statementIdByStatementIndex!.get(recordIndex);
+  const start = next.indexOf("Source::output.x");
+  const occurrences = createDslSemanticOccurrenceIndex(edited).occurrences;
+  const identityAt = (from: number, to: number) => occurrences.filter(item =>
+    item.kind === "reference" && item.from === from && item.to === to).map(item => dslSemanticIdentityKey(item.identity));
+  expect(identityAt(start, start + "Source".length)).toContain(`element:${groupElementId}`);
+  expect(identityAt(start + "Source::".length, start + "Source::output".length)).toContain(`recordValue:${recordId}`);
+  for (const document of [compiled, edited]) {
+    if (!isLastGoodDslDocument(document)) throw new Error("Expected a valid document");
+    const elements = document.document.elements;
+    const options = buildEvaluationOptions({ compiledDocument: document, evaluationLimitIndex: document.document.evaluationLimitIndex });
+    for (const evaluated of [evaluateElements(elements, options),
+      evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+      expect(evaluated.errors).toEqual([]);
+      const point = (name: string) => evaluated.computedGeometry.get(elements.find(item => item.name === name)!.id);
+      expect(point("P")).toMatchObject({ kind: "point", x: 3, y: 0 });
+      expect(point("Q")).toMatchObject({ kind: "point", x: 8, y: 17 });
+    }
+  }
+});

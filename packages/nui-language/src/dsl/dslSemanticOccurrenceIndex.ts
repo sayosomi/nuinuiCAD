@@ -560,6 +560,41 @@ const recordTypeIdentityOccurrence = (identity: string): DslSemanticIdentity => 
 const recordValueIdentityOccurrence = (identity: string): DslSemanticIdentity => ({ kind: "recordValue", statementId: identity });
 const recordFieldIdentityOccurrence = (identity: RecordFieldIdentity): DslSemanticIdentity => ({ kind: "recordField", field: identity });
 
+/** A proved local Record can be preceded by lexical Group segments. Keep
+ * those exact owner/name spans separate from the Record's own leaf. */
+const addLocalRecordValueAtPhysical = (
+  compiled: CompiledDslDocument, add: AddOccurrence, statementIndex: number,
+  from: number, to: number, statementId: string
+) => {
+  const identity = recordValueIdentityOccurrence(statementId);
+  const namespace = compiled.sourceLexicalNamespace;
+  if (compiled.stagedRootScalarReferenceRoles && namespace) {
+    const text = compiled.spans.sourceMap.source.slice(from, to);
+    const ranges = readDslReferencePathSegments(text);
+    if (ranges.kind === "valid" && ranges.end === text.length && ranges.segments.length > 1) {
+      const resolved = resolveSourceLexicalPathSegments(namespace, extractOperandLookupIndex(compiled.statements, statementIndex),
+        parseDslReferenceToken(text), { authoredRolePath: true });
+      if (resolved.lookup.kind === "resolved" && resolved.lookup.declaration.kind === "recordValue" &&
+          resolved.lookup.declaration.statementId === statementId && resolved.segments.length === ranges.segments.length) {
+        for (const [index, segment] of ranges.segments.entries()) {
+          const owner = index === ranges.segments.length - 1 ? identity : declarationIdentity(compiled, resolved.segments[index]!);
+          add("reference", from + segment.start, from + segment.end, owner);
+        }
+        return;
+      }
+    }
+  }
+  add("reference", from, to, identity);
+};
+
+const addLocalRecordValueReference = (
+  compiled: CompiledDslDocument, add: AddOccurrence, statementIndex: number,
+  nameSpan: { start: number; end: number }, statementId: string
+) => {
+  const physical = physicalRange(compiled, statementIndex, nameSpan);
+  if (physical) addLocalRecordValueAtPhysical(compiled, add, statementIndex, physical.from, physical.to, statementId);
+};
+
 const isModuleBodyStatement = (compiled: CompiledDslDocument, statementIndex: number) => {
   const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
@@ -629,8 +664,7 @@ const addRootRecordReferenceOccurrence = (
   if (!namespace || isModuleBodyStatement(compiled, statementIndex)) return;
   const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, reference.name);
   if (lookup.kind === "resolved" && lookup.declaration.kind === "recordValue") {
-    addPhysicalOccurrence(add, compiled, statementIndex, reference.span,
-      recordValueIdentityOccurrence(lookup.declaration.statementId), "reference");
+    addLocalRecordValueReference(compiled, add, statementIndex, reference.span, lookup.declaration.statementId);
     return;
   }
   const referenceRange = physicalRange(compiled, statementIndex, reference.span);
@@ -799,7 +833,7 @@ const addModuleRecordTarget = (
   nameSpan?: { start: number; end: number }
 ) => {
   if (target.kind === "recordValue") {
-    if (nameSpan) addPhysicalOccurrence(add, compiled, statementIndex, nameSpan, recordValueIdentityOccurrence(target.statementId), "reference");
+    if (nameSpan) addLocalRecordValueReference(compiled, add, statementIndex, nameSpan, target.statementId);
     return;
   }
   if (target.kind === "recordValueForBinder") {
@@ -960,7 +994,7 @@ const addSyntheticRecordFieldOccurrences = (compiled: CompiledDslDocument, add: 
         const value = records.valuesByStatementId.get(lookup.declaration.statementId);
         const definition = value?.typeIdentity ? records.definitionsByStatementId.get(value.typeIdentity) : null;
         if (!value || !definition) continue;
-        add("reference", baseRange.start, baseRange.end, recordValueIdentityOccurrence(value.statementId));
+        addLocalRecordValueAtPhysical(compiled, add, statementIndex, baseRange.start, baseRange.end, value.statementId);
         addRecordFieldPathOccurrences(definition, fieldRange.start, fieldName);
         continue;
       }

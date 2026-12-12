@@ -2300,8 +2300,9 @@ const occurrenceIsQualifiedTargetMember = (
   statementOccurrences: readonly DslSemanticOccurrence[],
   targetStatementIds: ReadonlySet<StatementIdentity>
 ): StatementIdentity | null => {
-  if (occurrence.kind !== "reference" || occurrence.identity.kind !== "module") return null;
-  if (occurrence.identity.target.kind !== "moduleSource") return null;
+  if (occurrence.kind !== "reference") return null;
+  const identity = occurrence.identity;
+  if (identity.kind !== "recordValue" && (identity.kind !== "module" || identity.target.kind !== "moduleSource")) return null;
   for (const prior of statementOccurrences) {
     if (
       prior.kind !== "reference" ||
@@ -3668,18 +3669,33 @@ const authoredInlineMemberSplices = (
 ): readonly LineSplice[] | null => {
   const selected = new Map(entries.map(entry => [entry.target.statementId, entry] as const));
   const references = createDslSemanticOccurrenceIndex(compiled).occurrences.filter(occurrence => occurrence.kind === "reference");
-  const moduleSourceAt = new Map(references.flatMap(occurrence =>
-    occurrence.identity.kind === "module" && occurrence.identity.target.kind === "moduleSource"
-      ? [[occurrence.from, occurrence.identity.target.statementId] as const] : []
-  ));
+  const memberOccurrencesAt = new Map<number, typeof references>();
+  for (const occurrence of references) {
+    const identity = occurrence.identity;
+    if (identity.kind !== "recordValue" && (identity.kind !== "module" || identity.target.kind !== "moduleSource")) continue;
+    const matches = memberOccurrencesAt.get(occurrence.from) ?? [];
+    matches.push(occurrence);
+    memberOccurrencesAt.set(occurrence.from, matches);
+  }
   const replacementsByLine = new Map<number, AbsoluteReplacement[]>();
   const seen = new Set<number>();
   for (const occurrence of references) {
     const target = occurrence.identity.kind === "module" ? occurrence.identity.target : null;
     const entry = target?.kind === "moduleInstance" ? selected.get(target.statementId) : undefined;
     if (!entry || source[occurrence.to] !== "." || seen.has(occurrence.to)) continue;
-    const member = moduleSourceAt.get(occurrence.to + 1);
-    if (!member || !entry.definition.exports.some(exported => exported.exportedStatementId === member)) return null;
+    // Public local Records are indexed as recordValue rather than
+    // moduleSource. Prove the exact member occurrence and its export in
+    // the selected receiver's definition, not just the authored name.
+    const members = memberOccurrencesAt.get(occurrence.to + 1) ?? [];
+    const matchingExports = entry.definition.exports.filter(exported => members.some(member => {
+      const identity = member.identity;
+      if (source.slice(member.from, member.to) !== exported.name) return false;
+      return identity.kind === "recordValue"
+        ? exported.kind === "record" && identity.statementId === exported.exportedStatementId
+        : identity.kind === "module" && identity.target.kind === "moduleSource" &&
+          identity.target.statementId === exported.exportedStatementId;
+    }));
+    if (matchingExports.length !== 1) return null;
     const line = starts.findIndex((start, index) =>
       start <= occurrence.to && (index === starts.length - 1 || occurrence.to < starts[index + 1]!)) + 1;
     if (line === 0 || inlineSplices.some(splice => splice.startLine <= line && line <= splice.endLine)) return null;
