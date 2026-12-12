@@ -83,6 +83,7 @@ export type ModuleScalarReferenceResolution = {
   target: ModuleSourceTarget | null;
   type: ScalarExpressionType | null;
   resolution: ModuleScalarReference["resolution"];
+  blockedAuthoredMember?: ModuleScalarReference["blockedAuthoredMember"];
   diagnostic?: ModuleScalarLocalDiagnostic;
 };
 
@@ -287,7 +288,8 @@ const resolveAndTypecheck = ({
     const found = { name: node.name, span: node.span };
     const resolution = authored ?? resolveReference(found);
     resolvedReferences.push({ ...found, nameSpan: node.nameSpan, target: resolution.target, resolution: resolution.resolution,
-      ...(authored ? { authoredMember: true as const } : {}) });
+      ...(authored ? { authoredMember: true as const } : {}),
+      ...(authored?.blockedAuthoredMember ? { blockedAuthoredMember: authored.blockedAuthoredMember } : {}) });
 
     if (resolution.diagnostic) diagnostics.push(resolution.diagnostic);
     resolvedTypes.push({ kind: "resolvedType", bindingId: null, type: resolution.target ? scalarTypeFromTarget(resolution.target, resolution) : null });

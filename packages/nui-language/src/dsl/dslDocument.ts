@@ -4106,8 +4106,11 @@ export const compileDslDocument = (
       .some((site) => site.expression.ast.kind === "collectionIndex" || site.expression.references.some((reference) => reference.collectionValueId !== undefined));
     const hasRootOptionalMemberOccurrences = [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()]
       .some((site) => (site.expression.optionalMembers?.length ?? 0) > 0);
+    const hasRootAuthoredScalarOccurrences = options.stagedRootScalarReferenceRoles &&
+      [...moduleSemanticCompilation.rootScalarExpressionsByStatementId.values()].some(site =>
+        site.expression.references.some(reference => reference.authoredMember));
     if (
-      usableExportBindingSeeds.length > 0 ||
+      usableExportBindingSeeds.length > 0 || hasRootAuthoredScalarOccurrences ||
       hasRootGeometryRuntimeOccurrences ||
       hasRootElementModuleGeometryPropertyOccurrences ||
       hasRootCollectionLengthOccurrences ||
@@ -4166,10 +4169,14 @@ export const compileDslDocument = (
         const id = stableStatementIdByIndex.get(statementIndex);
         const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
         return [...site?.expression.references ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? []]
-          .filter(ref => ref.authoredMember && ref.resolution === "resolved");
+          .filter(ref => ref.authoredMember && (ref.resolution === "resolved" || ref.blockedAuthoredMember));
       };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex) => {
-        const authored = authoredScalarReferences(statementIndex).find(ref => ref.name === name)?.target;
+        const reference = authoredScalarReferences(statementIndex).find(ref => ref.name === name);
+        if (reference?.blockedAuthoredMember) return {
+          kind: "blocked", declarationKind: "moduleInstance", ...reference.blockedAuthoredMember
+        };
+        const authored = reference?.target;
         if (authored?.kind === "deferredModuleScalarExport") {
           const instance = moduleSemanticCompilation.instancesByStatementId.get(authored.instanceStatementId);
           const definition = instance?.callee

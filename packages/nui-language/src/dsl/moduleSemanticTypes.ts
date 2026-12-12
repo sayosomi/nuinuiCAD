@@ -474,6 +474,7 @@ export type ModuleSourceTarget = ModuleScalarSourceTarget | ModuleGeometrySource
 export type ModuleScalarReference = {
   name: string;
   authoredMember?: true;
+  blockedAuthoredMember?: { statementId: string; reason: "private" | "incompatible" };
   /** Exact identifier token, excluding `@`, from the scalar AST. */
   authoredCollectionIndexSpan?: DslSpan;
   nameSpan: DslSpan;

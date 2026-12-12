@@ -3198,7 +3198,7 @@ describe("module scalar runtime integration", () => {
   });
 
   it("retains genuine Module record and scalar binding errors", () => {
-    const unknownField = compileWithIds([
+    const unknownField = compileAuthored([
       "nui 1",
       "record Config(amount: number)",
       "module Extracted(config: Config) {",
@@ -3211,7 +3211,7 @@ describe("module scalar runtime integration", () => {
     ]));
     expect(unknownField.bindingIssueDiagnostics ?? []).toEqual([]);
 
-    const unknownOptionalField = compileWithIds([
+    const unknownOptionalField = compileAuthored([
       "nui 1",
       "record Config(amount: number)",
       "module Extracted(config: Config?) {",
@@ -3223,7 +3223,7 @@ describe("module scalar runtime integration", () => {
       expect.objectContaining({ code: "module-record-field-unknown" })
     ]));
 
-    const nominalMismatch = compileWithIds([
+    const nominalMismatch = compileAuthored([
       "nui 1",
       "record Config(amount: number)",
       "record Other(amount: number)",
@@ -3236,7 +3236,7 @@ describe("module scalar runtime integration", () => {
       expect.objectContaining({ code: "module-record-reference-invalid" })
     ]));
 
-    const unguardedOptional = compileWithIds([
+    const unguardedOptional = compileAuthored([
       "nui 1",
       "record Config(amount: number)",
       "module Extracted(config: Config?) {",
@@ -3249,7 +3249,7 @@ describe("module scalar runtime integration", () => {
     ]));
     expect(unguardedOptional.bindingIssueDiagnostics ?? []).toEqual([]);
 
-    const undefinedScalar = compileWithIds([
+    const undefinedScalar = compileAuthored([
       "nui 1",
       "module Extracted() {",
       "const inside: number = missing",
@@ -4376,7 +4376,7 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
   });
 
   it("diagnoses private members without publishing them as scalar bindings", () => {
-    const scoped = compileWithIds([
+    const sourceLines = [
       "nui 1",
       "module Producer(input: number) {",
       "  const privateValue: number = input * 3",
@@ -4384,34 +4384,48 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       "}",
       "group Inside {",
       "  instance localFoo = Producer(input: 10)",
-      "  const local: number = localFoo::value",
+      "  const local: number = localFoo.value",
       "}",
-      "const outside: number = localFoo::value",
+      "const outside: number = localFoo.value",
       "instance foo = Producer(input: 20)",
-      "const privateOutside: number = foo::privateValue",
-      "const unknownOutside: number = foo::doesNotExist"
-    ].join("\n"));
+      "const privateOutside: number = foo.privateValue",
+      "const unknownOutside: number = foo.doesNotExist"
+    ];
+    const source = sourceLines.join("\n");
+    const scoped = compileAuthored(source);
     const references = scoped.bindingAnalysis?.initializerReferences.filter((reference) =>
-      reference.name === "localFoo::value" || reference.name === "foo::privateValue" || reference.name === "foo::doesNotExist"
+      reference.name === "localFoo.value" || reference.name === "foo.privateValue" || reference.name === "foo.doesNotExist"
     ) ?? [];
     expect(references).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "localFoo::value", resolution: expect.objectContaining({ kind: "undefined" }) }),
-      expect.objectContaining({ name: "foo::privateValue", resolution: expect.objectContaining({ kind: "namespace", reason: "private" }) }),
-      expect.objectContaining({ name: "foo::doesNotExist", resolution: expect.objectContaining({ kind: "namespace", reason: "incompatible" }) })
+      expect.objectContaining({ name: "foo.privateValue", resolution: expect.objectContaining({ kind: "namespace", reason: "private" }) }),
+      expect.objectContaining({ name: "foo.doesNotExist", resolution: expect.objectContaining({ kind: "namespace", reason: "incompatible" }) })
     ]));
     expect(scoped.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "module-private-member" })
+      expect.objectContaining({ code: "module-private-member", line: 12 }),
+      expect.objectContaining({ code: "module-undefined-export", line: 13 })
     ]));
-    expect(scoped.bindingAnalysis?.catalog.bindings.some((binding) => binding.name === "foo::privateValue")).toBe(false);
+    expect(scoped.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.line === 10)).toBe(true);
+    for (const [code, label] of [["module-private-member", "privateValue"], ["module-undefined-export", "doesNotExist"]]) {
+      const labels = scoped.diagnostics.filter(item => item.code === code).flatMap(item =>
+        item.physicalSpan?.segments.map(span => source.slice(span.from, span.to)) ?? []);
+      expect(labels).toContain(label);
+    }
+    expect(scoped.bindingAnalysis?.catalog.bindings.some((binding) => binding.name === "foo.privateValue")).toBe(false);
+    const inScope = compileAuthored(sourceLines.slice(0, 9).join("\n"), "in-scope-member");
+    expectValid(inScope);
+    const local = inScope.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "local");
+    expect(local).toBeDefined();
+    expect(evaluateCompiled(inScope).computedScalarBindings?.get(local!.id))
+      .toMatchObject({ status: "ok", value: { kind: "number", value: 20 } });
 
-    const unknown = compileWithIds([
+    const unknown = compileAuthored([
       "nui 1",
       "module Producer(input: number) {",
       "  const privateValue: number = input * 3",
       "  export const value: number = input * 2",
       "}",
       "instance foo = Producer(input: 20)",
-      "const unknown: number = foo::doesNotExist"
+      "const unknown: number = foo.doesNotExist"
     ].join("\n"));
     expect(unknown.diagnostics.some((diagnostic) => diagnostic.code === "module-private-member")).toBe(false);
   });

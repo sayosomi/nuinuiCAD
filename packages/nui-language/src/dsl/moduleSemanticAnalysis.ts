@@ -1734,9 +1734,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       resolveAuthoredScalarMember: input.stagedRootScalarReferenceRoles ? (receiver, member, span) => {
         if (isMappedBinder(receiver.name, receiver.nameSpan)) return null;
         const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, member);
-        return qualified
-          ? resolveSourceScalar(statementIndex, ownerIndex, `${receiver.name}.${member.name}`, ownerIndex, span, qualified)
-          : null;
+        if (!qualified) return null;
+        const resolution = resolveSourceScalar(statementIndex, ownerIndex, `${receiver.name}.${member.name}`, ownerIndex, span, qualified);
+        return resolution.target ? resolution : { ...resolution, blockedAuthoredMember: {
+          statementId: qualified.instance.statementId,
+          reason: resolution.diagnostic?.code === "module-private-member" ? "private" : "incompatible"
+        } };
       } : undefined,
       resolveAuthoredGeometryProperty: input.stagedRootScalarReferenceRoles
         ? access => {
@@ -1770,6 +1773,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               }
               const resolution = geometryPropertyResolver?.(ordinary);
               const target = resolution?.target;
+              if (resolution?.diagnostic && (resolution.diagnostic.code === "module-record-field-unknown" ||
+                  (resolution.diagnostic.code === "module-optional-value-required" && target?.kind === "recordField"))) {
+                return { node: ordinary, resolution: { ...resolution, authoredOrdinaryMember: true } };
+              }
               return resolution && target && (
                 (target.kind === "recordField" && target.record.kind !== "deferredModuleRecordExport" && isOrdinaryRecordRead(target)) || target.kind === "collectionValueLength" ||
                 target.kind === "collectionParameterLength" || target.kind === "deferredModuleCollectionExportLength"
@@ -8198,7 +8205,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         expression?.geometryBuiltinArguments.some(argument => argument.reference.resolution === "invalid");
       const retained = expression?.optionalMembers?.length || expression?.references.some(reference => reference.authoredMember) ||
         retainAuthoredBuiltinDiagnostics ? added
-        : added.filter(diagnostic => diagnostic.code === "module-optional-value-required" || diagnostic.code === "module-instance-member-requires-dot");
+        : added.filter(diagnostic => diagnostic.code === "module-optional-value-required" || diagnostic.code === "module-instance-member-requires-dot" ||
+          (diagnostic.code === "module-record-field-unknown" && expression?.geometryProperties.some(property => property.authoredOrdinaryMember)));
       if (retained.length > 0) diagnostics.push(...retained);
       if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
     }
