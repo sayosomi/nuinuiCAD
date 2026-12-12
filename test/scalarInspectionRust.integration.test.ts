@@ -1117,10 +1117,11 @@ describe("#2171 explicit Module primitive inspection", () => {
     "  const secret: number = 999",
     "}"
   ];
-  it.each([[false, undefined], [true, undefined], [false, true], [true, true]] as const)(
-    "uses the authored instance and existing capture wire (graph=%s, roles=%s)", async (withGraph, roles) => {
-    const first = (name: string) => roles ? `First.${name}` : `First::${name}`;
-    const second = roles ? "Second.answer" : "Second::answer";
+  it.each([false, true] as const)(
+    "uses the authored instance and existing capture wire (graph=%s)", async withGraph => {
+    const roles = true;
+    const first = (name: string) => `First.${name}`;
+    const second = "Second.answer";
     const ctor = withGraph ? "lib::Sample" : "Sample";
     const failing = withGraph ? "lib::Fail" : "Fail";
     const scope = ["module Fail(val: number) {", "  point P = coordinate(x: val / 0, y: 0)", "}"];

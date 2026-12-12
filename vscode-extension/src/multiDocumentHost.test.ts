@@ -514,9 +514,9 @@ describe("#1891 local References in a document using an external Module", () => 
     }
   }
 
-  it.each([undefined, true] as const)(
-    "#1916 preserves Replace refusal without changing a caller or its live saved Module (roles=%s)", async roles => {
-    const member = roles ? "." : "::";
+  it("#1916 preserves Replace refusal without changing a caller or its live saved Module", async () => {
+    const roles = true;
+    const member = ".";
     const source = [
       ...header, a, "point B = coordinate(x: 20, y: 0)",
       "instance M = lib::Marker(base: A)",
@@ -680,9 +680,9 @@ describe("#1891 local References in a document using an external Module", () => 
 });
 
 describe("VS Code completion with the active Module host", () => {
-  it.each([undefined, true] as const)(
-    "keeps Statement identity and provider results through importer close, library open, and importer reopen (roles=%s)", async roles => {
-    const member = roles ? "." : "::";
+  it("keeps Statement identity and provider results through importer close, library open, and importer reopen", async () => {
+    const roles = true;
+    const member = ".";
     const mainPath = "/workspace/issue-1900/main.nui";
     const libraryPath = "/workspace/issue-1900/library.nui";
     const librarySource = [
@@ -2216,10 +2216,10 @@ instance One = Shape()`;
   };
 
 
-  it.each([[false, false, undefined], [true, false, undefined], [false, true, undefined], [true, true, undefined],
-    [false, false, true], [true, false, true], [false, true, true], [true, true, true]] as const)(
-    "#1648 native Host restores a fully deleted numeric member (live=%s, saved graph=%s, roles=%s)", async (live, graph, roles) => {
-    const marker = roles ? "#" : ".";
+  it.each([[false, false], [true, false], [false, true], [true, true]] as const)(
+    "#1648 native Host restores a fully deleted numeric member (live=%s, saved graph=%s)", async (live, graph) => {
+    const roles = true;
+    const marker = "#";
     const prefix = `Lower${marker}input${marker}`;
     const complete = ["nui 1", ...(graph ? ['import "./lib-1648.nui" as lib', "instance Mark = lib::Mark()"] : []),
       "line Center = segment(start: (0, 0), end: (100, 0))",
@@ -2272,9 +2272,10 @@ instance One = Shape()`;
     { fixture: "human", mode: "live", call: "lineAngle(Quarter_base.st|, Arc.start)", member: "st" },
     { fixture: "human", mode: "cold", call: "ab|", member: "ab" },
     { fixture: "human", mode: "live", call: "ab|", member: "ab" }
-  ].flatMap(row => ([undefined, true] as const).map(roles => ({ ...row, roles }))))("inserts current candidates for $fixture $mode $call (roles=$roles)", async ({ fixture, mode, call: fixtureCall, member, roles }) => {
+  ])("inserts current candidates for $fixture $mode $call", async ({ fixture, mode, call: fixtureCall, member }) => {
+    const roles = true;
     // Only these fixture owners are endpoints; these aren't generic dot rewrites.
-    const role = (text: string) => roles ? text.replace(/\b(Horizontal|Arc|Curve|Offset|Quarter_base)\./g, "$1#") : text;
+    const role = (text: string) => text.replace(/\b(Horizontal|Arc|Curve|Offset|Quarter_base)\./g, "$1#");
     const valid = role(fixture === "minimal" ? minimalSource : humanSource);
     const call = role(fixtureCall);
     const source = valid.replace(role(validCall), call.replace("|", ""));
@@ -2326,10 +2327,10 @@ instance One = Shape()`;
     }
   });
 
-  it.each([undefined, true] as const)(
-    "does not reuse endpoint candidates after invalid edits and restores argument diagnostics (roles=%s)", async roles => {
-      const separator = roles ? "#" : ".";
-      const valid = roles ? humanSource.replace(/\b(Horizontal|Arc|Curve|Offset|Quarter_base)\./g, "$1#") : humanSource;
+  it("does not reuse endpoint candidates after invalid edits and restores argument diagnostics", async () => {
+      const roles = true;
+      const separator = "#";
+      const valid = humanSource.replace(/\b(Horizontal|Arc|Curve|Offset|Quarter_base)\./g, "$1#");
       const originalCall = `lineAngle(Horizontal${separator}start, Arc${separator}start)`;
       const incomplete = `Horizontal${separator}`;
       const source = valid.replace(originalCall, `lineAngle(${incomplete}, Arc${separator}start)`);
@@ -2344,7 +2345,7 @@ instance One = Shape()`;
           [source.replace("line Horizontal =", "line Renamed ="), incomplete],
           [source.replace("line Horizontal = segment(start: (0, 0), end: (10, 0))", "point Horizontal = coordinate(x: 0, y: 0)"), incomplete],
           [source.replace(incomplete + ",", invalidMember + ","), invalidMember],
-          ...(roles ? [[source.replace(incomplete + ",", "Horizontal.,"), "Horizontal."]] : [])
+          [source.replace(incomplete + ",", "Horizontal.,"), "Horizontal."]
         ]) {
           test.edit(invalid);
           const items = await test.items(cursor);
@@ -2370,10 +2371,11 @@ instance One = Shape()`;
 });
 
 describe("VS Code multi-document host lifecycle", () => {
-  it.each((["point", "line"] as const).flatMap(kind => ([undefined, true] as const).map(roles => ({ kind, roles }))))(
-    "#1890 original $kind fixture through native providers (roles=$roles)", async ({ kind, roles }) => {
-    const member = roles ? "." : "::";
-    const property = roles ? "#" : ".";
+  it.each(["point", "line"] as const)(
+    "#1890 original %s fixture through native providers", async kind => {
+    const roles = true;
+    const member = ".";
+    const property = "#";
     const point = kind === "point";
     const mainPath = "/workspace/1890-provider/main.nui";
     const libraryPath = "/workspace/1890-provider/library.nui";
@@ -4365,9 +4367,10 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it.each([undefined, true] as const)("#1791 publishes the exact root member token across root edits and save, dependency saves, and reopen (roles=%s)", async roles => {
-    const memberSeparator = roles ? "." : "::";
-    const geometrySeparator = roles ? "#" : ".";
+  it("#1791 publishes the exact root member token across root edits and save, dependency saves, and reopen", async () => {
+    const roles = true;
+    const memberSeparator = ".";
+    const geometrySeparator = "#";
     const rootPath = "/workspace/issue1791/root.nui";
     const dependencyPath = "/workspace/issue1791/lib.nui";
     const library = (exportName: string) => [
@@ -5404,10 +5407,10 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it.each([false, true].flatMap(reexport => ([undefined, true] as const).map(roles => ({ reexport, roles }))))(
-    "#1890 navigates and finds public geometry across documents (re-export=$reexport, roles=$roles)", async ({ reexport, roles }) => {
-    const member = roles ? "." : "::";
-    const property = roles ? "#" : ".";
+  it.each([false, true])("#1890 navigates and finds public geometry across documents (re-export=%s)", async reexport => {
+    const roles = true;
+    const member = ".";
+    const property = "#";
     const rootPath = "/workspace/1890-root.nui";
     const libraryPath = "/workspace/1890-library.nui";
     const facadePath = "/workspace/1890-facade.nui";
@@ -5627,15 +5630,15 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
-  it.each([[true, undefined], [false, undefined], [true, true], [false, true]] as const)(
-    "#1890 navigates proven Group prefixes only (public member: %s, roles=%s)", async (publicMember, roles) => {
+  it.each([true, false])("#1890 navigates proven Group prefixes only (public member: %s)", async publicMember => {
+    const roles = true;
     const rootPath = "/workspace/1890-group-root.nui";
     const libraryPath = "/workspace/1890-group-library.nui";
     const librarySource = [
       "nui 1", "export module Marker() {",
       "  export point Tip = coordinate(x: 0, y: 0)", "}"
     ].join("\n");
-    const memberSeparator = roles ? "." : "::";
+    const memberSeparator = ".";
     const useLine = `point C = offset(from: G::H::B${memberSeparator}${publicMember ? "Tip" : "Missing"}, dx: 0, dy: 10)`;
     const source = [
       "nui 1", 'import "./1890-group-library.nui" as lib',

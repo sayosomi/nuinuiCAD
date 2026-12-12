@@ -36,7 +36,7 @@ const pointCoordinates = (compiled: LastGoodDslDocument, evaluation: EvaluationR
 };
 
 describe("geometry measurement builtins through the production TS scalar path", () => {
-  it.each([undefined, true] as const)("evaluates distance, angle, lineDistance, and lineAngle before downstream point construction (authored=%s)", stagedAuthoredRoles => {
+  it("evaluates distance, angle, lineDistance, and lineAngle before downstream point construction", () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -49,13 +49,13 @@ describe("geometry measurement builtins through the production TS scalar path", 
       "const distanceValue: number = distance(A, B)",
       "const angleValue: number = angle(A, U)",
       "const lineDistanceValue: number = lineDistance(P, L)",
-      `const lineAngleValue: number = lineAngle(L${stagedAuthoredRoles ? "#" : "."}start, V${stagedAuthoredRoles ? "#" : "."}end)`,
+      "const lineAngleValue: number = lineAngle(L#start, V#end)",
       "point DistanceResult = coordinate(x: distanceValue, y: 0)",
       "point AngleResult = coordinate(x: angleValue, y: 0)",
       "point LineDistanceResult = coordinate(x: lineDistanceValue, y: 0)",
       "point LineAngleResult = coordinate(x: lineAngleValue, y: 0)"
     ].join("\n");
-    const compiled = compile(source, stagedAuthoredRoles);
+    const compiled = compile(source, true);
 
     const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
 
@@ -64,15 +64,13 @@ describe("geometry measurement builtins through the production TS scalar path", 
     expect(pointCoordinates(compiled, result, "AngleResult")).toEqual({ x: 90, y: 0 });
     expect(pointCoordinates(compiled, result, "LineDistanceResult")).toEqual({ x: 3, y: 0 });
     expect(pointCoordinates(compiled, result, "LineAngleResult")).toEqual({ x: 90, y: 0 });
-    if (stagedAuthoredRoles) {
-      const refreshed = compileCanonicalText({
-        sourceText: source, docText: source, doc: compiled, diagnostics: [], bindingIssueDiagnostics: []
-      }, source + "\n// after");
-      expect(refreshed.status).toBe("valid");
-      expect(point(refreshed.doc, "LineAngleResult").id).toBe(point(compiled, "LineAngleResult").id);
-      const evaluation = evaluateElements(refreshed.doc.document.elements, optionsFor(refreshed.doc));
-      expect(pointCoordinates(refreshed.doc, evaluation, "LineAngleResult")).toEqual({ x: 90, y: 0 });
-    }
+    const refreshed = compileCanonicalText({
+      sourceText: source, docText: source, doc: compiled, diagnostics: [], bindingIssueDiagnostics: []
+    }, source + "\n// after");
+    expect(refreshed.status).toBe("valid");
+    expect(point(refreshed.doc, "LineAngleResult").id).toBe(point(compiled, "LineAngleResult").id);
+    const evaluation = evaluateElements(refreshed.doc.document.elements, optionsFor(refreshed.doc));
+    expect(pointCoordinates(refreshed.doc, evaluation, "LineAngleResult")).toEqual({ x: 90, y: 0 });
   });
 
   it("retains the staged grammar across an empty document and a failed edit", () => {

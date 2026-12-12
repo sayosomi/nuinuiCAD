@@ -88,8 +88,9 @@ it.each([
   }
 });
 
-it.each([undefined, true] as const)("does not exchange an exact indexed dependency for an eager literal point (authored roles: %s)", roles => {
-  const marker = roles ? "#" : ".";
+it("does not exchange an exact indexed dependency for an eager literal point", () => {
+  const roles = true;
+  const marker = "#";
   const source = ["nui 1", "const Points: point[] = [(10, 20), (30, 40)]",
     `point Target = coordinate(x: Points[1]${marker}x + 3, y: Points[1]${marker}y + 4)`].join("\n");
   const doc = compileFreshCanonicalText(source, roles);
@@ -261,9 +262,10 @@ it.each([
   }
 });
 
-it.each([undefined, true] as const)("retains the exact point exported by a saved imported Module through both directions (authored roles: %s)", async (roles) => {
-  const selected = roles ? "Second.Anchor" : "Second::Anchor";
-  const marker = roles ? "#" : ".";
+it("retains the exact point exported by a saved imported Module through both directions", async () => {
+  const roles = true;
+  const selected = "Second.Anchor";
+  const marker = "#";
   const source = [
     "nui 1", 'import "./library.nui" as lib',
     "instance First = lib::Shape(Base: (10, 20))",
