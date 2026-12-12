@@ -58,5 +58,9 @@
   "19bff183b9ddebf2375cd9e3d6d19ba721605aff97abdb483342ed6d51a71364": {
     "source": "nui 1\nrecord Box(n: number)\nrecord Wrap(b: Box)\nmodule Make(b: Box?) {\n export const out: Wrap = match b { none => Wrap(b: Box(n: 31)) some held => Wrap(b: held) }\n}\ninstance Present = Make(b: Box(n: 19))\ninstance Absent = Make()\nconst X: number = Present.out.b.n\nconst Y: number = Absent.out.b.n",
     "sha256": "452b64acf0852737c3041e67bed66f760b44e247262a0d7ffc63906b616792f0"
+  },
+  "b0b6d343d439e6ab77bdd0344d6e734841f7a1724615ed3c98b7a243683fe713": {
+    "source": "nui 1\nrecord Box(n: number)\nmodule Relay(b: Box?) {\n export const out: Box? = b\n}\ninstance Absent = Relay()\ninstance Present = Relay(b: Box(n: 43))\nconst X: number = Absent.out?.n ?? 31\nconst Y: number = Present.out?.n ?? 31",
+    "sha256": "7224d894d615086468f6963a4d1fd6c83ae3f9b32655493bb7eced3daec3f3bc"
   }
 }
