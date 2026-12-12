@@ -919,8 +919,10 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
               initializer: paddedInitializer.slice(node.scrutinee.span.start, node.scrutinee.span.end),
               initializerSpan: node.scrutinee.span, expectedTypeReference: { ...typeReference, typeIdentity: null }, diagnostics: []
             }) : null;
-            const indexedScrutinee = (noneArm || someArm) && node.scrutinee.kind === "collectionIndex"
-              ? { name: paddedInitializer.slice(node.scrutinee.span.start, node.scrutinee.span.end), span: node.scrutinee.span, targetTypeIdentity: null }
+            const indexExpression = scrutinee.ast.kind === "collectionIndex" ? scrutinee.ast
+              : scrutinee.ast.kind === "referenceAccess" ? projectAuthoredCollectionIndex(scrutinee.ast) : null;
+            const indexedScrutinee = (noneArm || someArm) && indexExpression
+              ? { name: paddedInitializer.slice(indexExpression.span.start, indexExpression.span.end), span: indexExpression.span, targetTypeIdentity: null }
               : null;
             const optionalRecord = indexedScrutinee ? { reference: indexedScrutinee, valueType: undefined } : scrutineeLeaf?.reference && (isDslOptionalValueType(scrutineeLeaf.reference.valueType) ||
               // Qualified exports are resolved by the Module semantic owner.
@@ -931,7 +933,7 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
             return {
               kind: "match",
               span: node.span,
-              scrutinee: scrutinee.ast,
+              scrutinee: indexExpression ?? scrutinee.ast,
               ...(optionalRecord ? { optionalRecordMatch: true as const } : {}),
               arms: node.arms.map((arm) => ({
                 label: arm.label,
