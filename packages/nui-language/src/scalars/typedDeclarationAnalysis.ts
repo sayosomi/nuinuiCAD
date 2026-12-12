@@ -1121,7 +1121,16 @@ export const analyzeTypedDeclarations = ({
             // Root carry and iteration members have lexical binding proofs
             // even when the Module semantic pass has no source-site entry.
             const site = { statementIndex, node };
-            return additionalRecordPropertyResolver?.(site) != null ||
+            if (additionalRecordPropertyResolver?.(site) != null) return true;
+            // The first scalar pass can return a provisional collection
+            // carrier for old-style Module qualification. It is not proof
+            // of an authored ordinary member. Require an actual lexical
+            // collection owner before asking the lowering resolver.
+            const owner = sourceNamespace
+              ? resolveSourceLexicalPath(sourceNamespace, statementIndex, parseDslReferenceToken(node.elementName))
+              : null;
+            return owner?.kind === "resolved" &&
+              (owner.declaration.kind === "typedDeclaration" || owner.declaration.kind === "carry") &&
               additionalGeometryPropertyResolver?.(site)?.kind === "collection";
           } : undefined);
         parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
