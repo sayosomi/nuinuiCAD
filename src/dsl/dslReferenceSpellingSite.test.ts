@@ -3,7 +3,7 @@ import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, query
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 
-const compile = (normalizedSource: string, authored?: true) => {
+const compile = (normalizedSource: string, authored: true = true) => {
   const source = { normalizedSource, sourceRevision: 17 };
   const preparsed = parseDslSnapshot(source, authored);
   const assignedStatementIds = new Map(preparsed.statements.map((_, index) => [index, `site:${index}`]));
@@ -54,9 +54,9 @@ const cases = [
   ["arc Probe = through(point1: A, point2: B, point3: $)", "C", "point3", "point"],
   ['text Probe = label(text: "A", anchor: $)', "A", "anchor", "point"],
   ['image Probe = image(source: "guide.png", origin: $)', "A", "originPoint", "point"],
-  ["point Probe = onLine(from: $, distance: 2)", "AB.end", "endpoint", "endpoint"],
-  ["arc Probe = corner(end1: $, end2: BC.start, radius: 2)", "AB.end", "endpoint1", "endpoint"],
-  ["arc Probe = corner(end1: AB.end, end2: $, radius: 2)", "BC.start", "endpoint2", "endpoint"],
+  ["point Probe = onLine(from: $, distance: 2)", "AB#end", "endpoint", "endpoint"],
+  ["arc Probe = corner(end1: $, end2: BC#start, radius: 2)", "AB#end", "endpoint1", "endpoint"],
+  ["arc Probe = corner(end1: AB#end, end2: $, radius: 2)", "BC#start", "endpoint2", "endpoint"],
   ["point Probe = intersection(line1: $, line2: BC)", "AB", "line1Id", "id"],
   ["point Probe = intersection(line1: AB, line2: $)", "BC", "line2Id", "id"],
   ["point Probe = tangentOffset(line: $, base: A, angle: 0, distance: 1)", "AB", "baseLineId", "id"],
@@ -75,13 +75,13 @@ const cases = [
   ["curve Probe = bezier(start: A, end: $)", "C", "endPoint", "point"],
   ["curve Probe = bezier(start: A, end: C, intermediates: [knot(angle: 0, point: $, incoming: 1, outgoing: 2), knot(point: B, angle: 0, incoming: 1, outgoing: 2)])", "B", "intermediatePoints.0.point", "point"],
   ["curve Probe = bezier(start: A, end: C, intermediates: [knot(point: B, angle: 0, incoming: 1, outgoing: 2), knot(angle: 0, point: $, incoming: 1, outgoing: 2)])", "B", "intermediatePoints.1.point", "point"],
-  ["point Probe = offset(from: $, dx: 1, dy: 2)", "Bend.start", "fromPoint", "derived"],
-  ["point Probe = offset(from: $, dx: 1, dy: 2)", "ArcA.center", "fromPoint", "derived"]
+  ["point Probe = offset(from: $, dx: 1, dy: 2)", "Bend#start", "fromPoint", "derived"],
+  ["point Probe = offset(from: $, dx: 1, dy: 2)", "ArcA#center", "fromPoint", "derived"]
 ] as const;
 
 const slotOracle = (compiled: Compiled, ref: string, slot: string, kind: (typeof cases)[number][3]) => {
   noErrors(compiled);
-  const [name, property] = ref.split(".");
+  const [name, property] = ref.split("#");
   const [, target] = element(compiled, name!);
   const [, probe] = element(compiled, "Probe");
   const selected = slot.split(".").reduce<unknown>((at, key) => (at as Record<string, unknown>)[key], probe);
@@ -137,7 +137,7 @@ group Front {
 });
 
 describe("#2119 relative and absolute namespace controls", () => {
-  it.each([["::Front::A", 2], ["Front::A", null]] as const)(
+  it.each([["::Front::A", 2], ["Front.A", null]] as const)(
     "resolves %s across a nearer instance with the same name",
     (reference, expected) => {
       const { source, compiled } = compile(`nui 1
@@ -225,8 +225,8 @@ describe("#2119 ordinary-slot edit plans preserve exact compiler proof", () => {
     const root = `::Front::${ref}`;
     for (const [before, after, direction] of [[root, ref, "shorten"], [ref, root, "expand"]] as const) {
       const { source, compiled } = compile(placeholder.replace("$", before));
-      const [oldPath] = before.split(".");
-      const [newPath] = after.split(".");
+      const [oldPath] = before.split(/[.#]/);
+      const [newPath] = after.split(/[.#]/);
       const edit = queryDslReferenceSpellingEdits(source, compiled, from + Math.floor(oldPath!.length / 2))[direction];
       expect(edit).toEqual({ from, to: from + oldPath!.length, expectedText: oldPath, newText: newPath });
       const altered = source.normalizedSource.slice(0, edit!.from) + edit!.newText + source.normalizedSource.slice(edit!.to);
@@ -242,7 +242,7 @@ describe("#2119 named and direct geometry edits", () => {
     ["line Probe = from(source: $)", "AB"],
     ["path Probe = from(source: $)", "Bend"],
     ["const Probe: point = $", "A"],
-    ["const Probe: point = $", "AB.start"],
+    ["const Probe: point = $", "AB#start"],
     ["const Probe: line = $", "AB"],
     ["const Probe: path = $", "Bend"],
     ["extract Split(source: $, parts: [First: start..B, Second: B..end])", "AB"],
@@ -252,8 +252,8 @@ describe("#2119 named and direct geometry edits", () => {
     ["transformCopy Shift(startPoint: A, endPoint: $, parts: [First: AB, Second: BC])", "B"],
     ["transformCopy Shift(startPoint: A, endPoint: B, parts: [First: $, Second: BC])", "AB"],
     ["transformCopy Shift(startPoint: A, endPoint: B, parts: [First: AB, Second: $])", "BC"],
-    ["extract Split(source: AB, parts: [First: start..B])\n  point Probe = offset(from: $, dx: 1, dy: 2)", "Split::First.start"],
-    ["transformCopy Shift(startPoint: A, endPoint: B, parts: [First: AB, Second: BC])\n  point Probe = offset(from: $, dx: 1, dy: 2)", "Shift::Second.end"],
+    ["extract Split(source: AB, parts: [First: start..B])\n  point Probe = offset(from: $, dx: 1, dy: 2)", "Split.First#start"],
+    ["transformCopy Shift(startPoint: A, endPoint: B, parts: [First: AB, Second: BC])\n  point Probe = offset(from: $, dx: 1, dy: 2)", "Shift.Second#end"],
   ] as const)("preserves just the authored path: %s / %s", (template, ref) => {
     const placeholder = fixture(template);
     const from = placeholder.indexOf("$");
@@ -261,8 +261,8 @@ describe("#2119 named and direct geometry edits", () => {
     for (const [before, after, direction] of [[root, ref, "shorten"], [ref, root, "expand"]] as const) {
       const { source, compiled } = compile(placeholder.replace("$", before));
       directAndNamedOracle(compiled, template, ref);
-      const [oldPath] = before.split(".");
-      const [newPath] = after.split(".");
+      const [oldPath] = before.split(/[.#]/);
+      const [newPath] = after.split(/[.#]/);
       const edit = queryDslReferenceSpellingEdits(source, compiled, from + Math.floor(oldPath!.length / 2))[direction];
       expect(edit, direction).toEqual({ from, to: from + oldPath!.length, expectedText: oldPath, newText: newPath });
       const altered = source.normalizedSource.slice(0, edit!.from) + edit!.newText + source.normalizedSource.slice(edit!.to);
@@ -393,7 +393,7 @@ const materializedSourceOracle = (compiled: Compiled, declared: string, target: 
 };
 const directAndNamedOracle = (compiled: Compiled, template: string, ref: string) => {
   noErrors(compiled);
-  const [target, property] = ref.split(".");
+  const [target, property] = ref.split("#");
   if (template.startsWith("const Probe:")) {
     const index = compiled.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === "Probe");
     expect(index).toBeGreaterThan(0);
@@ -439,7 +439,7 @@ const directAndNamedOracle = (compiled: Compiled, template: string, ref: string)
     }
   }
   if (template.includes("point Probe = offset")) {
-    const part = target!.split("::").at(-1)!;
+    const part = target!.split(".").at(-1)!;
     const [, drawable] = element(compiled, part);
     const [, probe] = element(compiled, "Probe");
     expect(probe).toMatchObject({ fromPoint: { mode: "derived", elementId: drawable.id, pointKey: property } });
@@ -450,7 +450,7 @@ const compileGraph = async (normalizedSource: string) => {
   const source = { normalizedSource, sourceRevision: 17 };
   const root = { ...source, kind: "root-current" as const, documentId: documentIdFromHost("file:///spelling/root.nui") };
   const graph = await buildMultiDocumentImportGraph({
-    root, declarationContributors: [moduleDeclarationContributor],
+    root, declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true,
     loader: { loadSavedDependency: async (_importer, path) => path === "./lib.nui"
       ? { status: "loaded", snapshot: {
         kind: "dependency-saved", documentId: documentIdFromHost("file:///spelling/lib.nui"),
@@ -460,11 +460,11 @@ const compileGraph = async (normalizedSource: string) => {
       : { status: "failed", reason: "missing" } }
   });
   const artifact = graph.nodes.get(root.documentId)!.artifact;
-  const runtime = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+  const runtime = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
   expect(runtime.valid).toBe(true);
   const compiled = compileDslDocument(normalizedSource, {
     preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
-    sourceRevision: source.sourceRevision, moduleRuntimeContext: runtime
+    sourceRevision: source.sourceRevision, moduleRuntimeContext: runtime, stagedRootScalarReferenceRoles: true
   });
   noErrors(compiled);
   expect(compiled.moduleRuntimeContext?.rootDocumentId).toBe(root.documentId);
@@ -531,7 +531,7 @@ describe("#2211 review: actual knot ordinal canonical and overlay proof", () => 
 });
 
 describe("#2211 review: actual graph Root versus saved Module shadowing", () => {
-  it.each(["::Front::A", "Front::A"])("preserves effective drawable choice for %s", async reference => {
+  it.each(["::Front::A", "Front.A"])("preserves effective drawable choice for %s", async reference => {
     const text = `nui 1
 import "./lib.nui" as lib
 group Front {

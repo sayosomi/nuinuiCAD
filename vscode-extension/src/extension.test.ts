@@ -21300,7 +21300,7 @@ it.each(
     materialization: "point Probe = from(source: $)"
   };
   const reference = family === "offset" ? "AB" : "B";
-  const property = family === "offset" ? ".end" : "";
+  const property = family === "offset" ? "#end" : "";
   const from = direction === "shorten" ? `::Front::${reference}` : reference;
   const to = direction === "shorten" ? reference : `::Front::${reference}`;
   const template = [
@@ -21327,7 +21327,7 @@ it.each(
     const editor = editorFor(doc);
     editor.selection = { start: at, end: at, anchor: at, active: at };
     editor.selections = [editor.selection];
-    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    context = setupAuthoredNativeGraph(editor, doc);
     const native = doc as unknown as vscode.TextDocument;
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({

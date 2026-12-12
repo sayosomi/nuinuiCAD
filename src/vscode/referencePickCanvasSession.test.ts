@@ -48,9 +48,10 @@ const compile = (
   source: string,
   sourceRevision = HOST_REVISION,
   statementIdPrefix = "host-pick",
-  previous?: CompiledDslDocument
+  previous?: CompiledDslDocument,
+  authored?: true
 ): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   let nextId = 0;
   const reconciled = reconcileStatements({
     oldStatements: previous?.statements ?? [],
@@ -65,10 +66,14 @@ const compile = (
   });
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds
   });
 };
+
+const compileStaged = (source: string, revision = HOST_REVISION, prefix?: string) =>
+  compile(source, revision, prefix, undefined, true);
 
 const evaluate = (compiled: CompiledDslDocument): EvaluationResult => {
   if (!compiled.document || !compiled.statementMap) throw new Error("fixture did not compile");
@@ -128,12 +133,13 @@ const dualAuthorityFixture = (
   currentSource: string,
   canvasSource: string,
   normalizedSourceOffset: number,
-  reconcileFromCanvas = false
+  reconcileFromCanvas = false,
+  authored?: true
 ) => {
-  const canvasCompiled = compile(canvasSource, CANVAS_REVISION, "shared-pick");
+  const canvasCompiled = compile(canvasSource, CANVAS_REVISION, "shared-pick", undefined, authored);
   const currentCompiled = reconcileFromCanvas
-    ? compile(currentSource, HOST_REVISION, "inserted-pick", canvasCompiled)
-    : compile(currentSource, HOST_REVISION, "shared-pick");
+    ? compile(currentSource, HOST_REVISION, "inserted-pick", canvasCompiled, authored)
+    : compile(currentSource, HOST_REVISION, "shared-pick", undefined, authored);
   const target = queryDslReferencePickTarget({
     source: { normalizedSource: currentSource, sourceRevision: HOST_REVISION },
     position: normalizedSourceOffset,
@@ -856,11 +862,11 @@ reverse L()`;
     ].join("\n");
     const declarationCanvasSource = declarationSource.replace(
       "const X: number = ",
-      "const X: number = Base.length"
+      "const X: number = Base#length"
     );
     const declarationPosition = declarationSource.length;
     const declaration = startWithCanvasSnapshot(
-      dualAuthorityFixture(declarationSource, declarationCanvasSource, declarationPosition)
+      dualAuthorityFixture(declarationSource, declarationCanvasSource, declarationPosition, false, true)
     );
     expect(declaration.result.status).toBe("started");
     if (declaration.result.status !== "started") return;
@@ -874,10 +880,10 @@ reverse L()`;
       "line Base = segment(start: A, end: B)",
       "point P = coordinate(x: 0, y: )"
     ].join("\n");
-    const coordinateCanvasSource = coordinateSource.replace("y: )", "y: Base.length)");
+    const coordinateCanvasSource = coordinateSource.replace("y: )", "y: Base#length)");
     const coordinatePosition = coordinateSource.indexOf("y: )") + "y: ".length;
     const coordinate = startWithCanvasSnapshot(
-      dualAuthorityFixture(coordinateSource, coordinateCanvasSource, coordinatePosition)
+      dualAuthorityFixture(coordinateSource, coordinateCanvasSource, coordinatePosition, false, true)
     );
     expect(coordinate.result.status).toBe("started");
     if (coordinate.result.status !== "started") return;
@@ -891,9 +897,9 @@ reverse L()`;
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const host = setup(source, "Base.length");
+    const host = setup(source, "Base#length", compileStaged(source));
     const started = startSession({
       source,
       ...host,
@@ -1525,9 +1531,9 @@ reverse L()`;
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 20, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const setupResult = setup(source, "Base.length");
+    const setupResult = setup(source, "Base#length", compileStaged(source));
     const started = startSession({ source, ...setupResult });
     if (!started.session) throw new Error("session did not start");
     const candidate = started.session.candidates.find((item) => item.options.some((option) =>
@@ -1583,9 +1589,9 @@ reverse L()`;
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
       "arc Arc = arc(center: A, radius: 10, start: 0, end: 90)",
-      "point P = offset(from: A, dx: Arc.radius, dy: 0)"
+      "point P = offset(from: A, dx: Arc#radius, dy: 0)"
     ].join("\n");
-    const setupResult = setup(source, "Arc.radius");
+    const setupResult = setup(source, "Arc#radius", compileStaged(source));
     const started = startSession({ source, ...setupResult });
     if (!started.session || started.result.status !== "started") throw new Error("session did not start");
     const base = started.result.numericCandidates?.find((candidate) => candidate.reference.base === "Base");
@@ -1632,9 +1638,9 @@ reverse L()`;
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
       "arc Arc = arc(center: A, radius: 10, start: 0, end: 90)",
-      "point P = offset(from: A, dx: Arc.radius, dy: 0)"
+      "point P = offset(from: A, dx: Arc#radius, dy: 0)"
     ].join("\n");
-    const setupResult = setup(source, "Arc.radius");
+    const setupResult = setup(source, "Arc#radius", compileStaged(source));
     const started = startSession({ source, ...setupResult });
     if (!started.session) throw new Error("session did not start");
     const base = started.session.candidates.find((candidate) => candidate.options.some((option) => option.reference.base === "Base"));
@@ -1668,8 +1674,8 @@ group Lines {
       upper: Cut40..,
     ],
   )
-  move E::upper(from: (0, 0), to: (0, 10))
-  path Downstream = from(source: E::upper)
+  move E.upper(from: (0, 0), to: (0, 10))
+  path Downstream = from(source: E.upper)
   const Branch: number = if (true) {
     1
   } else {
@@ -1685,7 +1691,7 @@ group Curves {
 group Labels {
   point LabelAnchor = coordinate(x: 10, y: -10)
 }`;
-  const currentCompiled = compile(sourceText, HOST_REVISION, "nested-extract");
+  const currentCompiled = compileStaged(sourceText, HOST_REVISION, "nested-extract");
   const source = { normalizedSource: sourceText, sourceRevision: HOST_REVISION };
   const normalizedSourceOffset = sourceText.indexOf("upper: Cut40..,") + "upper: Cut40..".length;
   const target = queryDslReferencePickTarget({
@@ -1773,8 +1779,8 @@ group Labels {
   const committed = sourceText.slice(0, edit.range.from) + edit.replacement + sourceText.slice(edit.range.to);
   expect(committed).toBe(sourceText.replace("upper: Cut40..,", "upper: Cut40..Cut100,"));
   expect(committed).toContain("lower: start..Cut40,");
-  expect(committed).toContain("move E::upper(from: (0, 0), to: (0, 10))");
-  expect(committed).toContain("path Downstream = from(source: E::upper)");
+  expect(committed).toContain("move E.upper(from: (0, 0), to: (0, 10))");
+  expect(committed).toContain("path Downstream = from(source: E.upper)");
 
   const undone = committed.slice(0, edit.range.from) + committed.slice(edit.range.from + edit.replacement.length);
   expect(undone).toBe(sourceText);
@@ -1798,12 +1804,12 @@ it.each(['no target', 'incomplete offset', 'extract source', 'extract left', 'mu
   expect(compiled.spans.sourceMap.source).toBe(text);
 });
 
-it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point.%s and preserves one operand (nested=%s)", (property, nested) => {
+it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point#%s and preserves one operand (nested=%s)", (property, nested) => {
   const points = 'point tip = coordinate(x: 10, y: 20)\npoint other = coordinate(x: 40, y: 50)';
   const source = nested
-    ? `nui 1\nrecord seamSize(box: number)\nconst S: seamSize = seamSize(box: 6.3)\ngroup ear {\n${points}\ngroup box {\nconst bottom_y: number = tip.${property} - S.box\n}\n}`
-    : `nui 1\n${points}\nconst bottom_y: number = tip.${property} - 6.3`;
-  const input = setup(source, `tip.${property}`);
+    ? `nui 1\nrecord seamSize(box: number)\nconst S: seamSize = seamSize(box: 6.3)\ngroup ear {\n${points}\ngroup box {\nconst bottom_y: number = tip#${property} - S.box\n}\n}`
+    : `nui 1\n${points}\nconst bottom_y: number = tip#${property} - 6.3`;
+  const input = setup(source, `tip#${property}`, compileStaged(source));
   expect(input.compiled.diagnostics.filter(d => d.severity === 'error')).toEqual([]);
   expect(input.evaluation.errors).toEqual([]);
   const started = startSession({ source, ...input, request: { ...input.request, initialNumericPropertyDraft: { reference: { base: 'tip' }, property } } });
@@ -1819,18 +1825,21 @@ it.each([['x', false], ['y', false], ['y', true]] as const)("picks actual point.
   expect(confirmed).toMatchObject({ status: 'confirmed', resultKind: 'numericProperty', reference: { base: 'other' }, property });
   if (confirmed.resultKind !== 'numericProperty' || started.result.status !== 'started') throw new Error('numeric result missing');
   const plan = planVscodeReferencePickSourceEdit({ source: { normalizedSource: source, sourceRevision: HOST_REVISION }, compiled: input.compiled, normalizedSourceOffset: input.request.normalizedSourceOffset, targetProof: input.request.targetProof, references: [], allowedCandidateReferences: started.result.candidateReferences, allowedNumericCandidates: started.result.numericCandidates, numericProperty: { reference: confirmed.reference, property: confirmed.property } })!;
-  expect(source.slice(0, plan.range.from) + plan.replacement + source.slice(plan.range.to)).toBe(source.replace(`tip.${property}`, `other.${property}`));
+  expect(source.slice(0, plan.range.from) + plan.replacement + source.slice(plan.range.to)).toBe(source.replace(`tip#${property}`, `other#${property}`));
 });
 
 it("#1760 confirms a bound endpoint with the normal Canvas Pick session and guarded Source edit", () => {
-  const source = pickExample;
-  const fixture = setup(source, "from: first.start");
+  const source = pickExample
+    .replace("first.start", "first#start")
+    .replace("first.length", "first#length")
+    .replace("Sample::BC", "Sample.BC");
+  const fixture = setup(source, "from: first#start", compileStaged(source));
   const started = startSession({ ...fixture, source });
   if (started.result.status !== "started" || !started.session) throw new Error("reference pick did not start");
   const trial = fixture.compiled.document!.elements.find(element => element.name === "Trial")!;
   const candidate = started.session.candidates.find(item => item.elementId === trial.id);
   const option = candidate?.options.find(item => item.kind === "point" && item.reference.base === "second" && item.reference.pointKey === "end");
-  if (!candidate || !option) throw new Error("missing second.end");
+  if (!candidate || !option) throw new Error("missing second#end");
   const selected = selectVscodeReferencePickCanvasDraft(started.session, referencePickHoverForCanvasOption(candidate, option));
   const result = confirmVscodeReferencePickCanvasSession(selected).result;
   if (result?.resultKind !== "geometry") throw new Error("missing confirmed endpoint");
@@ -1842,10 +1851,10 @@ it("#1760 confirms a bound endpoint with the normal Canvas Pick session and guar
     references: result.references,
     allowedCandidateReferences: started.result.candidateReferences
   });
-  expect(edit?.replacement).toBe("second.end");
-  expect(source.slice(edit!.range.from, edit!.range.to)).toBe("first.start");
+  expect(edit?.replacement).toBe("second#end");
+  expect(source.slice(edit!.range.from, edit!.range.to)).toBe("first#start");
   const revised = source.slice(0, edit!.range.from) + edit!.replacement + source.slice(edit!.range.to);
-  const compiled = compile(revised);
+  const compiled = compileStaged(revised);
   expect(compiled.diagnostics).toEqual([]);
   const evaluation = evaluate(compiled);
   expect(evaluation.errors).toEqual([]);
