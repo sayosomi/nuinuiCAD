@@ -194,7 +194,7 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   });
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
-  const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
     if (
       !target.numericProperty ||

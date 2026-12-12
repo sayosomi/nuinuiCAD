@@ -843,7 +843,7 @@ const targetCandidateAt = (
   observeReferencePickProbe?.("targetCandidateAt", position);
   const exact = exactPositionAt(source, position, map, statementCandidates);
   if (!exact) return null;
-  exact.authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  exact.authoredRoles = compiled.stagedRootScalarReferenceRoles;
   exact.noteUnsupportedAuthoredOperand = noteUnsupportedAuthoredOperand;
   const anchor = queryCache ? cachedSourceAnchorFor(compiled, exact, queryCache) : sourceAnchorFor(compiled, exact);
   if (!anchor) return null;
@@ -1163,7 +1163,7 @@ export const queryDslReferencePickTargetResolution = ({
   const noteUnsupportedOperand = () => { unsupportedOperand = true; };
   let exactCandidate = targetCandidateAt(source, position, compiled, map, queryCache, undefined, noteUnsupportedOperand);
   if (!exactCandidate && !unsupportedOperand && position > 0 &&
-      (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles &&
+      compiled.stagedRootScalarReferenceRoles &&
       /^[,)]$/.test(source.normalizedSource[position] ?? "") && /[^\s]/.test(source.normalizedSource[position - 1]!)) {
     // At the comma or close-paren the call scanner may no longer assign the
     // preceding operand. An occupied unsupported postfix still owns this edge.

@@ -240,6 +240,8 @@ export type StatementMap = {
 };
 
 export type CompiledDslDocument = {
+  /** Parser mode of this exact Source, even when diagnostics prevent semantic analysis. */
+  stagedRootScalarReferenceRoles?: true;
   document: DslDocumentData | null;
   /**
    * 先頭のversion文だけから決まる。要素文など本文側の他のエラーとは独立。
@@ -2036,6 +2038,7 @@ export const compileDslDocument = (
   const rejectPreflight = (): CompiledDslDocument => {
     return {
       document: null,
+      ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
       majorVersion: versionValidation.majorVersion,
       statements: parsed.statements,
       statementMap: versionValidation.majorVersion === 1 && parsed.statements.some((statement) => statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "example")
@@ -6453,6 +6456,7 @@ export const compileDslDocument = (
   if (finalDiagnostics.some((item) => item.severity === "error" && item.code !== MISSING_ATTRIBUTE_VALUE_CODE && !item.isolatedExtractPart)) {
     return {
       document: null,
+      ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
       majorVersion: versionValidation.majorVersion,
       statements: parsed.statements,
       statementMap: versionValidation.majorVersion === 1 && parsed.statements.some((statement) => statement.kind === "transformation" || statement.kind === "extract")
@@ -6573,6 +6577,7 @@ export const compileDslDocument = (
   return {
     ...(numericConstructionInputReferences.size ? { numericConstructionInputReferences } : {}),
     document,
+    ...(options.stagedRootScalarReferenceRoles ? { stagedRootScalarReferenceRoles: true as const } : {}),
     majorVersion: versionValidation.majorVersion,
     statements: parsed.statements,
     statementMap,

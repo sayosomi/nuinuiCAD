@@ -29,7 +29,7 @@ export const projectIncompleteReferencePickCandidate = ({
     compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
     compiled.statementMap.sourceRevision !== source.sourceRevision
   ) return null;
-  const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const target = queryDslReferencePickTarget({
     source, position: request.normalizedSourceOffset,
     semantic: { sourceRevision: source.sourceRevision, sourceText: source.normalizedSource, compiled }

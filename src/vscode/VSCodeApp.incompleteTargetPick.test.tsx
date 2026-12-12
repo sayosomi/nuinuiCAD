@@ -23,6 +23,14 @@ import { setVscodeWebviewApi } from "./vscodeWebviewApiContext";
 import * as canvasRevisionPresentation from "../components/canvasRevisionPresentation";
 import * as candidateProjection from "./referencePickCandidateProjection";
 
+// Exercise the candidate compiler mode through the genuine Store and App.
+const authoredFixture = vi.hoisted(() => ({ enabled: false }));
+vi.mock(import("@nuinuicad/nui-language/document"), async load => {
+  const original = await load();
+  return { ...original, compileFreshCanonicalText: (source, authored) =>
+    original.compileFreshCanonicalText(source, authoredFixture.enabled ? true : authored) };
+});
+
 // Keep the production App, Store, Canvas, Pick hook and overlay. Replace only
 // the shared drawing surface/layout; pointer events still hit the real overlay.
 vi.mock("../components/DrawingCanvas", () => ({
@@ -134,7 +142,7 @@ const pickAt = (x: number, y: number, explicitOption?: string) => {
 };
 
 describe("#1538 production Source → Canvas incomplete target Pick", () => {
-  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+  afterEach(() => { authoredFixture.enabled = false; vi.unstubAllEnvs(); vi.restoreAllMocks(); });
   beforeAll(() => {
     if (!process.env.NUINUICAD_RUST_EVALUATION_BINARY) execFileSync("cargo", [
       "build", "--quiet", "--manifest-path", "rust-evaluator/Cargo.toml", "--bin", "evaluation_stdio"
@@ -555,9 +563,12 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     { operation: "move", args: "from: (0, 0), to: (1, 0)", endpoint: false, multiple: true, expected: "[A, B]" },
     { operation: "mirrorMove", args: "axis1: (0, 0), axis2: (0, 10)", endpoint: false, multiple: true, expected: "[A, B]" }
   ];
-  it.each(operations.flatMap(spec => ["cold", "warm"].flatMap(mode =>
-    ["", "[]", spec.endpoint ? "[A.end, ]" : "[A, ]"].map(hole => ({ ...spec, mode, hole }))
-  )))("$mode $operation target '$hole': cardinality, ordered confirmation and exact patch", async spec => {
+  it.each(operations.flatMap(spec => (spec.endpoint ? [false, true] : [false]).flatMap(authored =>
+    ["cold", "warm"].flatMap(mode => ["", "[]", spec.endpoint ? authored ? "[A#end, ]" : "[A.end, ]" : "[A, ]"]
+      .map(hole => ({ ...spec, mode, hole, authored })))
+  )))("$mode $operation target '$hole' authored=$authored: cardinality, ordered confirmation and exact patch", async spec => {
+    authoredFixture.enabled = spec.authored;
+    const token = (reference: string) => spec.authored ? reference.replace(".", "#") : reference;
     const api = apiFor();
     render(<VSCodeApp api={api} />);
     if (spec.mode === "warm") {
@@ -576,18 +587,19 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     expect(new Set(started.candidateReferences.map(ref => ref.base))).toEqual(new Set(["A", "B"]));
     expect(document.querySelectorAll("[data-reference-pick-visuals] circle").length > 0).toBe(spec.endpoint);
     const hasSeed = spec.hole.includes("A");
-    if (spec.multiple && hasSeed) expect(screen.getByText(spec.endpoint ? "A.end" : "A")).toBeInTheDocument();
-    if (!hasSeed || !spec.multiple) pickAt(spec.endpoint ? 0 : 4, 0, spec.endpoint ? "A.start" : "A");
+    if (spec.multiple && hasSeed) expect(screen.getByText(spec.endpoint ? token("A.end") : "A")).toBeInTheDocument();
+    if (!hasSeed || !spec.multiple) pickAt(spec.endpoint ? 0 : 4, 0, spec.endpoint ? token("A.start") : "A");
     if (spec.operation === "edge") {
       fireEvent.keyDown(window, { key: "Enter" });
       expect(results(api)).toHaveLength(1); // One endpoint cannot finish Edge.
     }
-    if (spec.multiple) pickAt(10, spec.endpoint ? 10 : -5, spec.endpoint ? "B.end" : "B");
+    if (spec.multiple) pickAt(10, spec.endpoint ? 10 : -5, spec.endpoint ? token("B.end") : "B");
     fireEvent.keyDown(window, { key: "Enter" });
     const confirmed = results(api).at(-1)!;
     expect(confirmed.status).toBe("confirmed");
     if (confirmed.status !== "confirmed" || confirmed.resultKind !== "geometry") throw new Error("Pick did not confirm geometry");
     const state = useCadDocumentStore.getState();
+    expect(state.currentCompiled.stagedRootScalarReferenceRoles).toBe(spec.authored ? true : undefined);
     const plan = planVscodeReferencePickSourceEdit({
       source: { normalizedSource: sourceText, sourceRevision: state.currentSourceRevision },
       compiled: state.currentCompiled,
@@ -596,7 +608,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
       references: confirmed.references,
       allowedCandidateReferences: started.candidateReferences
     });
-    const expected = hasSeed && spec.operation === "edge" ? "[A.end, B.end]" : spec.expected;
+    const expected = (hasSeed && spec.operation === "edge" ? "[A.end, B.end]" : spec.expected).replace(/\./g, spec.authored ? "#" : ".");
     expect(plan?.replacement).toBe(expected);
     expect(sourceText.slice(0, plan!.range.from) + plan!.replacement + sourceText.slice(plan!.range.to))
       .toBe(inserted(`${spec.operation} ${expected}(${spec.args}) // keep this comment`));

@@ -1356,7 +1356,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         verifiedLocalFrameGraphAssociation.graphIdentity.sourceRevision !== feedbackGraphSourceRevision)) return null;
       const local = currentReferencePickContext();
       if (!local?.evaluationIsCurrent) return null;
-      const authoredRoles = (local.compiled.moduleSemanticAnalysis ?? local.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+      const authoredRoles = local.compiled.stagedRootScalarReferenceRoles;
       const localLeaves = canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({
         compiled: local.compiled, evaluation: local.evaluation, selectedElementId,
         canvasEligibleElementIds: eligibleIds, stagedAuthoredMembers: authoredRoles
@@ -1516,7 +1516,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (!local?.evaluationIsCurrent || local.evaluation !== evaluation) return null;
       const eligibleOccurrences = useCadUiStore.getState().generatedCanvasSelectionEligibility;
       if (eligibleOccurrences?.get(id)?.visibilityToken !== occurrence.visibilityToken) return null;
-      const authoredRoles = (local.compiled.moduleSemanticAnalysis ?? local.compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+      const authoredRoles = local.compiled.stagedRootScalarReferenceRoles;
       const candidate = referencePickCandidateForSelectedGeneratedOccurrence({
         compiled: local.compiled, evaluation, selectedElementId: id, eligibleOccurrences, stagedAuthoredMembers: authoredRoles
       });
