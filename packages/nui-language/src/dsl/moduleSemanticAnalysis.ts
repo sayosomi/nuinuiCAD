@@ -3137,6 +3137,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ? resolveAuthoredSourceGeometryDeclaration(sourceNamespace, lookupIndex, path, authoredMember.name)
       : null;
     if (authoredMember?.kind === "member" && !memberExport && !generatedPart) {
+      const receiver = resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true });
+      if (receiver.kind === "resolved" && receiver.declaration.kind === "extract") {
+        const part = resolveSourceGeneratedPart(sourceNamespace, receiver.declaration, authoredMember.name);
+        if (part.kind === "undefined" || part.kind === "ambiguous") {
+          const name = `${base}.${authoredMember.name}`;
+          const nameSpan = { start: baseSpan.start, end: semanticSpan.start + authoredMember.nameRange.end };
+          const code = part.kind === "undefined" ? "module-undefined-geometry-reference" : "module-ambiguous-geometry-reference";
+          addLocal(statementIndex, issue(code, nameSpan, part.kind === "undefined"
+            ? `未定義のgeometry「${name}」を参照しています。`
+            : `geometry「${name}」を一意に解決できません。`, {
+              presentation: { key: `diagnostic.${code}`, parameters: { name } }
+            }));
+          return semantic(null, part.kind === "undefined" ? "undefined" : "invalid", null, derivedRole);
+        }
+      }
       addLocal(statementIndex, issue("invalid-source-reference", baseSpan,
         "geometry の member 参照には公開された instance geometry または名前付き生成部品が必要です。"));
       return semantic(null, "invalid", null, derivedRole);

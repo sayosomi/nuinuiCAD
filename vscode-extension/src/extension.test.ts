@@ -6228,7 +6228,7 @@ describe("VS Code production document lifecycle", () => {
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
       "group G2 {", "  instance I = lib::M(y: 40)", "}", ""
     ].join("\n");
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const graphHost = createVscodeModuleMultiDocumentHost(undefined, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const evaluate = vi.fn(rust.evaluateInput);
@@ -6295,9 +6295,9 @@ describe("VS Code production document lifecycle", () => {
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing selected proof");
       expect(proof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
-        "G2::I::Out", "G2::I::Out.start", "G2::I::Out.length", "G2::I::Out.startPoint.x"
+        "G2::I.Out", "G2::I.Out#start", "G2::I.Out#length", "G2::I.Out#start#x"
       ]));
-      expect(proof.leaves.every(leaf => leaf.sourceText.startsWith("G2::I::Out"))).toBe(true);
+      expect(proof.leaves.every(leaf => leaf.sourceText.startsWith("G2::I.Out"))).toBe(true);
       const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
       await command({
         webviewSection: "element", "nuinuiCAD.canvasReferenceCopyGeneration": 0,
@@ -6308,12 +6308,12 @@ describe("VS Code production document lifecycle", () => {
       await command();
       const open = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
       if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing native copy invocation");
-      const leafKey = proof.leaves.find(leaf => leaf.sourceText === "G2::I::Out.startPoint.x")!.key;
+      const leafKey = proof.leaves.find(leaf => leaf.sourceText === "G2::I.Out#start#x")!.key;
       await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
       expect(messages().at(-1)).toMatchObject({ type: "canvasReferenceCopyConfirm", requestId: open.requestId, leafKey });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("G2::I::Out.startPoint.x");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("G2::I.Out#start#x");
       const rootLine = lines.find(geometry => geometry.kind === "line" && geometry.start.y === 0)!;
       const rootOrigin = origins.get(rootLine.elementId)!;
       const openedCount = messages().filter(message => message.type === "canvasReferenceCopyOpen").length;

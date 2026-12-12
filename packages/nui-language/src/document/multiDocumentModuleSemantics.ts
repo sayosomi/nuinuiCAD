@@ -28,8 +28,8 @@ import {
   type DocumentQualifiedSourceLocation
 } from "./multiDocumentPrimitives";
 import type { MultiDocumentPublicApiEntry } from "./multiDocumentPublicApi";
-import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
-import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "../dsl/dslReferenceTokens";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticPresentation } from "../dsl/dslTypes";
 import { scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
@@ -215,15 +215,24 @@ const isolatedRootTransformCopySourceLocation = (
     site.span.start === part.sourceSpan.start && site.span.end === part.sourceSpan.end);
   if (matching.length !== 1 || matching[0].reference.resolution !== "undefined" ||
     matching[0].reference.target !== null || matching[0].reference.source !== part.source) return null;
-  const parsed = parseDslSourceReference(part.source);
+  const authored = analysis.stagedRootScalarReferenceRoles
+    ? parseDslAuthoredGeometryOperandReference(part.source) : null;
+  const parsed = authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(part.source);
   if (parsed.kind !== "valid") return null;
-  const { path, occurrenceIndex, property } = parsed.reference;
-  if (path.absolute || path.segments.length !== 2 || occurrenceIndex !== null || property !== null) return null;
-  const namespace = resolveSourceLexicalPath(node.artifact.sourceLexicalNamespace, ownership.statementIndex, {
+  const { path, occurrenceIndex, property, postfix } = parsed.reference;
+  if (path.absolute || occurrenceIndex !== null || property !== null) return null;
+  const namedPart = postfix?.[0];
+  if (analysis.stagedRootScalarReferenceRoles &&
+      (!authored || path.segments.length !== 1 || postfix?.length !== 1 || namedPart?.kind !== "member")) return null;
+  if (!analysis.stagedRootScalarReferenceRoles && path.segments.length !== 2) return null;
+  const index = node.artifact.sourceLexicalNamespace;
+  const namespace = resolveSourceLexicalPath(index, ownership.statementIndex, {
     absolute: false, segments: path.segments.slice(0, 1)
   });
   if (namespace.kind !== "resolved" || namespace.declaration.statement.kind !== "extract" ||
     namespace.declaration.statement.declaration !== "extract" || namespace.declaration.statement.enclosing) return null;
+  if (authored && namedPart?.kind === "member" &&
+      resolveSourceGeneratedPart(index, namespace.declaration, namedPart.name).kind !== "undefined") return null;
 
   return qualifySourceLocation(sourceIdentityOf(source), range);
 };

@@ -1464,16 +1464,16 @@ describe("VS Code completion with the active Module host", () => {
       "nui 1", 'import "./issue-1841-partial-library.nui" as lib', "instance N = lib::Marker()",
       "line L = segment(start: (0, 0), end: (100, 0))",
       "extract E(source: L, parts: [whole: start..end])",
-      "transformCopy C(startPoint: (0, 0), parts: [good: E::whole, bad: E::Missing])",
-      "line Dependent = segment(start: C::bad.end, end: (0, 80))"
+      "transformCopy C(startPoint: (0, 0), parts: [good: E.whole, bad: E.Missing])",
+      "line Dependent = segment(start: C.bad#end, end: (0, 80))"
     ].join("\n");
-    const repaired = source.replace("E::Missing", "E::whole");
+    const repaired = source.replace("E.Missing", "E.whole");
     const root = documentFor("/workspace/issue-1841-partial.nui", repaired);
     mocks.files.set("/workspace/issue-1841-partial-library.nui", encoder.encode(savedLibrary));
     mocks.textDocuments = [root];
     const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
     builds.mockClear();
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     host.start();
     try {
       const current = () => latestCurrentPublicationFor(root.uri.toString());
@@ -1487,12 +1487,12 @@ describe("VS Code completion with the active Module host", () => {
       }));
       const state = host.diagnosticsStateFor(asTextDocument(edited));
       if (state.status !== "current" || state.owner !== "multi-document") throw new Error("expected partial host diagnostic");
-      const from = source.indexOf("E::Missing");
+      const from = source.indexOf("E.Missing");
       expect(state.snapshot.diagnostics).toContainEqual(expect.objectContaining({
         severity: "error", code: "module-undefined-geometry-reference",
         location: {
           source: { kind: "root-current", documentId: root.uri.toString(), sourceRevision: state.snapshot.graph.rootSource.sourceRevision },
-          range: { from, to: from + "E::Missing".length }
+          range: { from, to: from + "E.Missing".length }
         }
       }));
       expect(await host.isCanvasEvaluationOnlyFor(asTextDocument(edited))).toBe(true);
@@ -1500,10 +1500,18 @@ describe("VS Code completion with the active Module host", () => {
         rootDocumentId: root.uri.toString(), graphRevision: current()!.graph.revision
       })).toBe(false);
       expect(builds).toHaveBeenCalledTimes(0);
-      const recovered = documentFor(root.fileName, repaired, { version: 3, dirty: true });
+      for (const [index, wrong] of ["E::Missing", "E.Missing#start"].entries()) {
+        const version = index + 3;
+        const invalid = documentFor(root.fileName, source.replace("E.Missing", wrong), { version, dirty: true });
+        mocks.textDocuments = [invalid];
+        mocks.changeListeners[0]!({ document: invalid });
+        await vi.waitFor(() => expect(current()).toMatchObject({ documentVersion: version, canvasRuntime: null }));
+        expect(builds).toHaveBeenCalledTimes(0);
+      }
+      const recovered = documentFor(root.fileName, repaired, { version: 5, dirty: true });
       mocks.textDocuments = [recovered];
       mocks.changeListeners[0]!({ document: recovered });
-      await vi.waitFor(() => expect(current()?.documentVersion).toBe(3));
+      await vi.waitFor(() => expect(current()?.documentVersion).toBe(5));
       expect(await host.isCanvasEvaluationOnlyFor(asTextDocument(recovered))).toBe(false);
       expect(builds).toHaveBeenCalledTimes(0);
     } finally {
