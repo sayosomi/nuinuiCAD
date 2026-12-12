@@ -4,9 +4,10 @@ import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 
 const compileWithIds = (source: string, sourceRevision = 11): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `reveal-test:${index}`]))
   });
 };
@@ -111,11 +112,11 @@ describe("queryDslCanvasRevealSourceTarget", () => {
       "  export point Public = coordinate(x: 0, y: 0)",
       "}",
       "instance Source = Producer()",
-      "point Use = offset(from: Source::Public, dx: 1, dy: 0)"
+      "point Use = offset(from: Source.Public, dx: 1, dy: 0)"
     ].join("\n");
     const compiled = compileWithIds(source);
-    const tokenStart = source.indexOf("Source::Public");
-    for (const offset of [0, 3, "Source::".length, "Source::Public".length - 1]) {
+    const tokenStart = source.indexOf("Source.Public");
+    for (const offset of [0, 3, "Source.".length, "Source.Public".length - 1]) {
       const result = queryDslCanvasRevealSourceTarget({
         source: { normalizedSource: source, sourceRevision: 11 },
         compiled,
@@ -123,7 +124,7 @@ describe("queryDslCanvasRevealSourceTarget", () => {
       });
       expect(result.status).toBe("resolved");
       if (result.status !== "resolved" || result.target.kind !== "semantic") continue;
-      expect(result.target.semantic.referenceText).toBe("Source::Public");
+      expect(result.target.semantic.referenceText).toBe("Source.Public");
     }
   });
 
@@ -131,15 +132,15 @@ describe("queryDslCanvasRevealSourceTarget", () => {
     const source = [
       "nui 1",
       "line L = segment(start: (0, 0), end: (10, 0))",
-      "const width: number = L.length"
+      "const width: number = L#length"
     ].join("\n");
-    const result = queryAt(source, "L.length", 3);
+    const result = queryAt(source, "L#length", 3);
 
     expect(result.status).toBe("resolved");
     if (result.status !== "resolved" || result.target.kind !== "semantic") return;
     expect(result.target.semantic.kind).toBe("geometry-property");
     if (result.target.semantic.kind !== "geometry-property") return;
-    expect(result.target.semantic.referenceText).toBe("L.length");
+    expect(result.target.semantic.referenceText).toBe("L#length");
     expect(result.target.semantic.reference.target?.kind).toBe("sourceGeometryProperty");
   });
 
@@ -148,9 +149,9 @@ describe("queryDslCanvasRevealSourceTarget", () => {
       "nui 1",
       "const distance: number = 5",
       "line Guide = segment(start: (0, 0), end: (10, 0))",
-      "point P = coordinate(x: Guide.length, y: distance)"
+      "point P = coordinate(x: Guide#length, y: distance)"
     ].join("\n");
-    const token = "Guide.length";
+    const token = "Guide#length";
     const tokenStart = source.lastIndexOf(token);
 
     for (let offset = 0; offset < token.length; offset += 1) {
@@ -183,11 +184,11 @@ describe("queryDslCanvasRevealSourceTarget", () => {
       "nui 1",
       "const distance: number = 5",
       "line Guide = segment(start: (0, 0), end: (10, 0))",
-      "point P = coordinate(x: Guide.length, y: distance)"
+      "point P = coordinate(x: Guide#length, y: distance)"
     ].join("\n");
     const compiled = compileWithIds(source);
     const snapshot = { normalizedSource: source, sourceRevision: 11 };
-    const token = "Guide.length";
+    const token = "Guide#length";
     const tokenStart = source.lastIndexOf(token);
     const queryAtPosition = (position: number) => queryDslCanvasRevealSourceTarget({
       source: snapshot,
@@ -239,7 +240,7 @@ describe("queryDslCanvasRevealSourceTarget", () => {
       "nui 1",
       "const distance: number = 5",
       "line Guide = segment(start: (0, 0), end: (10, 0))",
-      "point P = coordinate(x: Guide.length, y: distance)"
+      "point P = coordinate(x: Guide#length, y: distance)"
     ].join("\n");
     const result = queryAt(source, "distance");
 

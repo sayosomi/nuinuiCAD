@@ -804,7 +804,7 @@ const transformationTargetCandidates = (
   typedSelector: string
 ): DslCompletionCandidate[] => {
   const endpoint = operation === "edge" || operation === "extend";
-  if ((compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles) {
+  if (compiled.stagedRootScalarReferenceRoles || (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles) {
     return uniqueCandidates(authoredTransformationTargetCandidates(compiled, statementIndex, endpoint, typedSelector));
   }
   const kind: DslGeometryReferenceKind = endpoint ? "lineEndpointReference" : "lineReference";
@@ -2057,7 +2057,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
   const exactLocalContext = semanticIsExact(source, semantic) ? semantic?.compiled
     : recoveryIsExact(source, requestedRecovery) ? requestedRecovery?.liveCompiled : undefined;
-  const stagedAuthoredReferenceRoles = requestedAuthoredRoles ??
+  const stagedAuthoredReferenceRoles = requestedAuthoredRoles ?? exactLocalContext?.stagedRootScalarReferenceRoles ??
     (exactLocalContext?.moduleSemanticAnalysis ?? exactLocalContext?.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   const local = queryDslLocalArgumentCompletion(source, position, exactLocalContext);
   if (local) return {

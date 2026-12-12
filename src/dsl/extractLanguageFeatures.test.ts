@@ -6,11 +6,11 @@ const text = `nui 1
 line L = segment(start: (0,0), end: (100,0))
 point Cut = coordinate(x: 40, y: 0)
 extract E(source: L, parts: [lower: start..Cut, upper: Cut..end])
-reverse E::upper()
-const Value: number = E::upper.length
+reverse E.upper()
+const Value: number = E.upper#length
 `;
 const context = (source = text) => {
-  const result = compileFreshCanonicalText(source);
+  const result = compileFreshCanonicalText(source, true);
   if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
   return { result, source: { normalizedSource: source, sourceRevision: result.doc.spans.sourceMap.sourceRevision }, semantic: { sourceRevision: result.doc.spans.sourceMap.sourceRevision, compiled: result.doc } };
 };
@@ -23,7 +23,7 @@ describe("extract source language features", () => {
       from: text.indexOf("upper:"),
       to: text.indexOf("upper:") + "upper".length
     });
-    const headStart = text.lastIndexOf("E::upper");
+    const headStart = text.lastIndexOf("E.upper");
     const head = queryDslDefinition({ ...c, position: headStart });
     const extractStart = text.indexOf("extract E") + "extract ".length;
     expect(head).toEqual({
@@ -31,7 +31,9 @@ describe("extract source language features", () => {
       declarationRange: { from: extractStart, to: extractStart + 1 }
     });
     const refs = queryDslReferences({ ...c, position: text.indexOf("upper:") + 1 });
-    expect(refs?.referenceRanges).toHaveLength(2);
+    expect(refs?.referenceRanges).toEqual([text.indexOf("E.upper"), text.lastIndexOf("E.upper")].map(head => ({
+      from: head + "E.".length, to: head + "E.upper".length
+    })));
     const original = queryDslDefinition({ ...c, position: text.indexOf("source: L") + "source: ".length });
     const originalStart = text.indexOf("line L") + "line ".length;
     expect(original?.declarationRange).toEqual({ from: originalStart, to: originalStart + "L".length });
@@ -39,17 +41,17 @@ describe("extract source language features", () => {
   it("keeps an unqualified geometry reference on its existing declaration", () => {
     const source = `nui 1
 line E = segment(start: (0,0), end: (10,0))
-point Use = offset(from: E.start, dx: 1, dy: 0)
+point Use = offset(from: E#start, dx: 1, dy: 0)
 line UseBare = from(source: E)
 `;
     const c = context(source);
-    const direct = queryDslDefinition({ ...c, position: source.indexOf("E.start") });
+    const direct = queryDslDefinition({ ...c, position: source.indexOf("E#start") });
     const declarationStart = source.indexOf("line E") + "line ".length;
     expect(direct?.declarationRange).toEqual({ from: declarationStart, to: declarationStart + "E".length });
     const bare = queryDslDefinition({ ...c, position: source.indexOf("E)") });
     expect(bare?.declarationRange).toEqual({ from: declarationStart, to: declarationStart + "E".length });
   });
-  it.each([["upper:", "top", "E::top"], ["extract E", "Armhole", "Armhole::upper"]])("renames %s through the established F2 edit boundary", (token, name, expected) => {
+  it.each([["upper:", "top", "E.top"], ["extract E", "Armhole", "Armhole.upper"]])("renames %s through the established F2 edit boundary", (token, name, expected) => {
     const c = context();
     const offset = token === "extract E" ? text.indexOf(token) + 8 : text.indexOf(token) + 1;
     const plan = planDslRenameEditsResult(c, offset, name);
@@ -65,7 +67,7 @@ line UseBare = from(source: E)
   it("uses the same extract head identity and edit set from its declaration and references", () => {
     const c = context();
     const declarationFrom = text.indexOf("extract E") + "extract ".length;
-    const referenceOffsets = [text.indexOf("E::upper"), text.lastIndexOf("E::upper")];
+    const referenceOffsets = [text.indexOf("E.upper"), text.lastIndexOf("E.upper")];
     const occurrences = createDslSemanticOccurrenceIndex(c.result.doc).occurrences;
     const declarationIdentity = occurrences.find((occurrence) =>
       occurrence.kind === "declaration" && occurrence.from === declarationFrom && occurrence.to === declarationFrom + 1
@@ -94,22 +96,23 @@ line UseBare = from(source: E)
       .reduce((source, edit) => source.slice(0, edit.from) + edit.newText + source.slice(edit.to), text);
     expect(renamed).toBe(text
       .replace("extract E(", "extract Armhole(")
-      .replace("E::upper()", "Armhole::upper()")
-      .replace("E::upper.length", "Armhole::upper.length"));
+      .replace("E.upper()", "Armhole.upper()")
+      .replace("E.upper#length", "Armhole.upper#length"));
     expect(renamed).toContain("parts: [lower: start..Cut, upper: Cut..end]");
     expect(compileCanonicalText(c.result, renamed).status).toBe("valid");
   });
   it("offers qualified part completion", () => {
-    const input = `${text}\nreverse E::`;
-    const draft = compileFreshCanonicalText(input);
+    const input = `${text}\nreverse E.`;
+    const draft = compileFreshCanonicalText(input, true);
     const compiled = draft.currentCompiled;
     const c = { source: { normalizedSource: input, sourceRevision: compiled.spans.sourceMap.sourceRevision }, semantic: { sourceRevision: compiled.spans.sourceMap.sourceRevision, compiled } };
     const completion = queryDslCompletion({ ...c, position: input.length });
-    expect(completion?.candidates.map(c => c.label)).toEqual(expect.arrayContaining(["lower","upper"]));
+    expect(completion?.candidates.map(c => c.label)).toEqual(["E.lower", "E.upper"]);
+    expect(completion?.replacementRange).toEqual({ from: input.length - "E.".length, to: input.length });
   });
   it("gives a moved part a new owner identity even when both extract heads remain", () => {
     const initial = `nui 1\nline L = segment(start: (0,0), end: (100,0))\nextract One(source: L, parts: [stay: start..end, moving: start..end])\nextract Two(source: L, parts: [stay: start..end])`;
-    const before = compileFreshCanonicalText(initial);
+    const before = compileFreshCanonicalText(initial, true);
     const after = compileCanonicalText(before, initial.replace("stay: start..end, moving: start..end", "stay: start..end").replace("extract Two(source: L, parts: [stay: start..end])", "extract Two(source: L, parts: [stay: start..end, moving: start..end])"));
     expect(after.status).toBe("valid");
     expect(after.doc.document.elements.find(e => e.name === "moving")!.id).not.toBe(before.doc.document.elements.find(e => e.name === "moving")!.id);
@@ -137,14 +140,14 @@ describe("#1813 independent source and generated member occurrences (F)", () => 
       const source = `nui 1
 line L = segment(start: (0, 0), end: (10, 0))
 ${head}
-move C::${part}(from: (0, 0), to: (0, 5))
+move C.${part}(from: (0, 0), to: (0, 5))
 `;
       const c = context(source);
       expect(c.result.diagnostics.filter(d => d.severity === "error")).toEqual([]);
       const original = source.indexOf("line L") + "line ".length;
       const input = kind === "extract" ? source.indexOf("source: L") + "source: ".length : source.indexOf(": L]") + 2;
       const member = source.indexOf("parts: [") + "parts: [".length;
-      const qualified = source.indexOf("C::") + "C::".length;
+      const qualified = source.indexOf("C.") + "C.".length;
       const range = (from: number, length: number) => ({ from, to: from + length });
 
       for (const [declaration, reference, name, renamed] of [
