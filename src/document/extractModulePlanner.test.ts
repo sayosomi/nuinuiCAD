@@ -7,10 +7,11 @@ import { planExtractModule } from "@nuinuicad/nui-language/document";
 const REVISION = 73;
 
 const compileCurrent = (source: string): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, true);
   const ids = new Map(parsed.statements.map((_, index) => [index, `extract:${index}`]));
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     sourceRevision: REVISION,
     assignedElementIds: ids,
     assignedStatementIds: ids
@@ -74,7 +75,9 @@ describe("planExtractModule checkpoint 1", () => {
     ]);
     expect(result.exports.map((entry) => entry.name)).toEqual(["inside"]);
     expect(result.generatedInstance).toMatchObject({ name: "Part", moduleName: "Extracted" });
-    expect(applyLineSplices(source, result.splices)).toBe([
+    const transformed = applyLineSplices(source, result.splices);
+    compileCurrent(transformed);
+    expect(transformed).toBe([
       "nui 1",
       "const width: number = 10",
       "const height: number = 20",
@@ -82,7 +85,7 @@ describe("planExtractModule checkpoint 1", () => {
       "  export const inside: number = height + width",
       "}",
       "instance Part = Extracted(width: width, height: height)",
-      "const after: number = Part::inside * 2"
+      "const after: number = Part.inside * 2"
     ].join("\n"));
   });
 
@@ -240,7 +243,7 @@ describe("planExtractModule checkpoint 1", () => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
-      "const x: number = A.x"
+      "const x: number = A#x"
     ].join("\n");
     const { result } = plan(source, [2]);
 
@@ -254,7 +257,7 @@ describe("planExtractModule checkpoint 1", () => {
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "module Extracted(A: point) {",
-      "  const x: number = A.x",
+      "  const x: number = A#x",
       "}",
       "instance Part = Extracted(A: A)"
     ].join("\n"));
