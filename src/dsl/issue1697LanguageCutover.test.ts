@@ -10,10 +10,11 @@ import {
 } from "@nuinuicad/nui-language";
 import { moduleSemanticStableFingerprint } from "@nuinuicad/nui-language/document";
 
-const compileWithIds = (source: string, sourceRevision = 0): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+const compileWithIds = (source: string, sourceRevision = 0, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue-1697:${index}`]))
   });
 };
@@ -445,13 +446,13 @@ describe("Issue #1697 nui 1 reference and choice cutover (RED contract checkpoin
     "point A = coordinate(x: 0, y: 0)",
     "point B = coordinate(x: width, y: 0)",
     "line AB = segment(start: A, end: B)",
-    "const length: number = AB.length",
+    "const length: number = AB#length",
     "const isRight: boolean = side == @right",
     "const selected: number = match side { @left => 10 @right => 20 }"
   ].join("\n");
 
   it("RED 9a: compiles a complete nui 1 document with scalar, geometry, and choice references", () => {
-    const compiled = compileWithIds(representativeDocument);
+    const compiled = compileWithIds(representativeDocument, 0, true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document).not.toBeNull();
 

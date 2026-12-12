@@ -200,8 +200,8 @@ const lineStartsFor = (source: string): number[] => {
 const positionAtText = (document: TestDocument, source: string, token: string, offset = 0): vscode.Position =>
   document.positionAt(source.indexOf(token) + offset);
 
-const providerFor = (source: string, document: TestDocument = documentFor(source)) => {
-  const session = createLanguageAnalysisSession(source);
+const providerFor = (source: string, document: TestDocument = documentFor(source), authored?: true) => {
+  const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: authored });
   return { document, provider: createNuiRenameProvider(() => session), session };
 };
 
@@ -454,20 +454,20 @@ describe("VS Code native nui rename provider", () => {
     });
   });
 
-  it("keeps ::, dot, and property names outside rename ranges", () => {
+  it("keeps ::, #, and property names outside rename ranges", () => {
     const source = [
       "nui 1",
       "group Front {",
       "  point Shoulder = coordinate(x: 0, y: 0)",
       "}",
       "point Use = offset(from: Front::Shoulder, dx: 1, dy: 0)",
-      "point WithProperty = coordinate(x: Front::Shoulder.x, y: 0)"
+      "point WithProperty = coordinate(x: Front::Shoulder#x, y: 0)"
     ].join("\n");
-    const { document, provider } = providerFor(source);
+    const { document, provider } = providerFor(source, undefined, true);
     const qualified = "Front::Shoulder";
     const frontOffset = source.indexOf(qualified);
     const shoulderOffset = source.indexOf(qualified) + "Front::".length;
-    const propertyOffset = source.indexOf(".x") + 1;
+    const propertyOffset = source.indexOf("#x") + 1;
 
     expect(prepareAt(provider, document, document.positionAt(frontOffset))).toMatchObject({ placeholder: "Front" });
     expect(prepareAt(provider, document, document.positionAt(frontOffset))).toMatchObject({
@@ -832,13 +832,13 @@ describe("VS Code native nui rename provider", () => {
       "const result: number = width + 5",
       "point 前身頃 = coordinate(x: 0, y: 0)",
       "point 使用点 = offset(from: 前身頃, dx: 10, dy: 0)",
-      "const 前身頃X: number = 前身頃.x",
+      "const 前身頃X: number = 前身頃#x",
       "module Measure(input: point) {",
       "  point P = offset(from: input, dx: 10, dy: 0)",
       "}",
       "instance Call = Measure(input: 前身頃)"
     ].join("\n");
-    const { document, provider } = providerFor(source);
+    const { document, provider } = providerFor(source, undefined, true);
     const elementEdit = editsAt(provider, document, positionAtText(document, source, "from: 前身頃", "from: ".length), "後身頃");
     const widthEdit = editsAt(provider, document, positionAtText(document, source, "= width", "= ".length), "renamedWidth");
 
