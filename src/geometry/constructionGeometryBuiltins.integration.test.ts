@@ -18,7 +18,7 @@ const evaluateFixture = (fixture: ReturnType<typeof fixtureFromSource>) => {
   const geometry = (name: string) => result.computedGeometry.get(fixture.elements.find(element => element.name === name)!.id);
   return { fixture, result, geometry };
 };
-const evaluate = (source: string) => evaluateFixture(fixtureFromSource(source));
+const evaluate = (source: string) => evaluateFixture(fixtureFromSource(source, true));
 
 describe("geometry builtins in construction numeric arguments (#1534 / #1531)", () => {
   it("preserves explicit generated occurrence selection outside the frame", () => {
@@ -36,7 +36,7 @@ point P = coordinate(x: 0, y: 5)
 line L = segment(start: (0, 0), end: (10, 0))
 const measured: number = lineDistance(P, L)
 point Result = coordinate(x: ${direct ? "lineDistance(P, L)" : "measured"}, y: 0)
-move L(from: (0, 0), to: (Result.x, 0))`);
+move L(from: (0, 0), to: (Result#x, 0))`);
     expect(result.errors).toEqual([]);
     expect(geometry("Result")).toMatchObject({ kind: "point", x: 5, y: 0 });
     expect(geometry("L")).toMatchObject({ kind: "line", start: { x: 5, y: 0 } });
@@ -46,7 +46,7 @@ move L(from: (0, 0), to: (Result.x, 0))`);
 for i in range(min: 0, max: 1, step: 1) {
   line L = segment(start: (0, 0), end: (10, 0))
   line V = segment(start: (0, 0), end: (0, 10))
-  point Q = coordinate(x: distance(L.start, V.end) + L.length, y: lineAngle(L.start, V.end))
+  point Q = coordinate(x: distance(L#start, V#end) + L#length, y: lineAngle(L#start, V#end))
 }`);
     expect(result.errors).toEqual([]);
     const points = [...result.computedGeometry.values()].filter(g => g.kind === "point" && g.name.endsWith(" Q"));
@@ -68,7 +68,7 @@ point B = coordinate(x: 30, y: 40)`;
     const initial = evaluate(source);
     expect(initial.result.errors).toEqual([]);
     expect(initial.geometry("Result")).toMatchObject({ kind: "point", x: 50 });
-    const compiled = compileCanonicalText(initial.fixture.compiled!, source.replace("y: 40", "y: 0"));
+    const compiled = compileCanonicalText(initial.fixture.compiled!, source.replace("y: 40", "y: 0"), { stagedRootScalarReferenceRoles: true });
     expect(compiled.status).not.toBe("fatal");
     if (compiled.status === "fatal") throw new Error(JSON.stringify(compiled.diagnostics));
     const changed = evaluateFixture({ elements: compiled.doc.document.elements, compiled });
@@ -91,7 +91,7 @@ curve C = bezier(start: A, end: B, startLength: distance(A, B) / 5, startAngle: 
 line L = segment(start: (0, 0), end: (10, 0))
 const original: line = L
 move L(from: (0, 0), to: (0, 0), angleDeg: 90)
-point Result = coordinate(x: distance(original.start, L.end), y: lineAngle(original.start, L.end))`);
+point Result = coordinate(x: distance(original#start, L#end), y: lineAngle(original#start, L#end))`);
     expect(result.errors).toEqual([]);
     expect(geometry("Result")).toMatchObject({ kind: "point", x: 10, y: 90 });
   });
@@ -106,9 +106,9 @@ module Measure(a: point, b: point) {
   export curve C = bezier(start: a, end: b, intermediates: [knot(point: a, angle: angle(a, b), incoming: distance(a, b) / 5, outgoing: 10)])
 }
 instance Use = Measure(a: A, b: B)
-point Result = coordinate(x: distance(A, Use::Q), y: 0)
-line RootInline = segment(start: (distance(A, Use::Q), 0), end: A)
-curve RootCurve = bezier(start: A, end: B, intermediates: [knot(point: A, angle: angle(A, Use::Q), incoming: distance(A, Use::Q), outgoing: 10)])`);
+point Result = coordinate(x: distance(A, Use.Q), y: 0)
+line RootInline = segment(start: (distance(A, Use.Q), 0), end: A)
+curve RootCurve = bezier(start: A, end: B, intermediates: [knot(point: A, angle: angle(A, Use.Q), incoming: distance(A, Use.Q), outgoing: 10)])`);
     expect(result.errors).toEqual([]);
     const point = geometry("Result");
     expect(point?.kind).toBe("point");
@@ -130,7 +130,7 @@ curve RootCurve = bezier(start: A, end: B, intermediates: [knot(point: A, angle:
     const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), `nui 1
 point A = coordinate(x: 0, y: 0)
 line L = segment(start: (0, 0), end: (10, 0))
-point Result = coordinate(x: ${expression}, y: 0)`);
+point Result = coordinate(x: ${expression}, y: 0)`, { stagedRootScalarReferenceRoles: true });
     expect(compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
     expect(compiled.diagnostics.some(d => d.physicalSpan?.segments.length)).toBe(true);
   });
@@ -138,7 +138,7 @@ point Result = coordinate(x: ${expression}, y: 0)`);
   it.each([
     'distance(Disabled, A)',
     'lineDistance(A, Zero)',
-    'lineAngle(Zero.start, L.end)',
+    'lineAngle(Zero#start, L#end)',
     'distance(Broken, A)'
   ])("does not replace unavailable or degenerate geometry with a number: %s", expression => {
     const { result, geometry } = evaluate(`nui 1
@@ -156,13 +156,13 @@ point Result = coordinate(x: ${expression}, y: 0)`);
     const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), `nui 1
 point A = coordinate(x: distance(B, Origin), y: 0)
 point B = coordinate(x: distance(A, Origin), y: 0)
-point Origin = coordinate(x: 0, y: 0)`);
+point Origin = coordinate(x: 0, y: 0)`, { stagedRootScalarReferenceRoles: true });
     expect(compiled.status).toBe("fatal");
     expect(compiled.diagnostics.some(d => /cycle/.test(d.code ?? ""))).toBe(true);
   });
   it.each([40, 80])("all four builtins without scalar declarations and dependency edits (height=%s)", height => {
     const { result, geometry } = evaluate(`nui 1
-point Result = coordinate(x: distance(A, B) / 2 + lineDistance(B, L), y: angle(A, B) + lineAngle(L.start, V.end))
+point Result = coordinate(x: distance(A, B) / 2 + lineDistance(B, L), y: angle(A, B) + lineAngle(L#start, V#end))
 point A = coordinate(x: 0, y: 0)
 point B = coordinate(x: 30, y: ${height})
 line L = segment(start: (0, 0), end: (10, 0))

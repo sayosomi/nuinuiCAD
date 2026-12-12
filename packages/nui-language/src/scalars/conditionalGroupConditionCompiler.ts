@@ -173,6 +173,9 @@ export const compileConditionalGroupConditions = ({
         nameContext,
         currentSourceOrder: statementIndex,
         ...(authored ? authoredGeometryForStatement?.(statementIndex) : undefined),
+        // Conditions use the dependency graph, so a lexically proven later
+        // receiver is valid; its branch guard still governs the edge.
+        allowLaterAuthoredGeometryReceiver: authored ? true : undefined,
         additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
           ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex, node })
           : undefined,
