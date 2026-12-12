@@ -81,35 +81,36 @@ const moduleRootCompilationFor = (
   return { rootNode, analysis, compiled };
 };
 
-const exactModuleRootCompile = (stagedRootScalarReferenceRoles?: true): VscodeMultiDocumentSemanticRootCompiler => (graph, identityContext) => {
-  const prepared = moduleRootCompilationFor(graph, identityContext, stagedRootScalarReferenceRoles);
-  if (!prepared) return null;
-  const { rootNode, analysis, compiled } = prepared;
-  const rootAnalysis = analysis.analysesByDocument.get(graph.rootDocumentId);
-  const hasModuleStatements = rootNode.artifact.parsed.statements.some(
-    (statement) => statement.kind === "moduleDefinition" || statement.kind === "moduleInstance"
-  );
-  const compiledStatementIds = compiled.statementMap?.statementIdByStatementIndex;
-  if (!hasModuleStatements &&
-      !compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
-      compiled.spans.sourceMap.source === graph.rootSource.normalizedSource &&
-      compiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision) {
+const exactModuleRootCompile = (stagedRootScalarReferenceRoles?: true): VscodeMultiDocumentSemanticRootCompiler =>
+  function exactModuleRootCompile(graph, identityContext) {
+    const prepared = moduleRootCompilationFor(graph, identityContext, stagedRootScalarReferenceRoles);
+    if (!prepared) return null;
+    const { rootNode, analysis, compiled } = prepared;
+    const rootAnalysis = analysis.analysesByDocument.get(graph.rootDocumentId);
+    const hasModuleStatements = rootNode.artifact.parsed.statements.some(
+      (statement) => statement.kind === "moduleDefinition" || statement.kind === "moduleInstance"
+    );
+    const compiledStatementIds = compiled.statementMap?.statementIdByStatementIndex;
+    if (!hasModuleStatements &&
+        !compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
+        compiled.spans.sourceMap.source === graph.rootSource.normalizedSource &&
+        compiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision) {
+      return compiled;
+    }
+    if (
+      !rootAnalysis ||
+      (compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
+        !hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics)) ||
+      compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
+      compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
+      compiled.moduleRuntimeContext?.graph !== graph ||
+      compiled.moduleRuntimeContext?.rootDocumentId !== graph.rootDocumentId ||
+      compiled.moduleSemanticAnalysis !== rootAnalysis ||
+      !compiledStatementIds ||
+      !sameStatementIds(compiledStatementIds, rootNode.artifact.statementIdByStatementIndex)
+    ) return null;
     return compiled;
-  }
-  if (
-    !rootAnalysis ||
-    (compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
-      !hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics)) ||
-    compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
-    compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
-    compiled.moduleRuntimeContext?.graph !== graph ||
-    compiled.moduleRuntimeContext?.rootDocumentId !== graph.rootDocumentId ||
-    compiled.moduleSemanticAnalysis !== rootAnalysis ||
-    !compiledStatementIds ||
-    !sameStatementIds(compiledStatementIds, rootNode.artifact.statementIdByStatementIndex)
-  ) return null;
-  return compiled;
-};
+  };
 
 /**
  * Build the Completion-only root semantic view. The graph builder still marks
