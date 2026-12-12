@@ -14,7 +14,7 @@ import {
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import {
   createRustStdioParityClient,
-  fixtureFromSource,
+  fixtureFromSource as compileFixtureFromSource,
   normalizeParityPayload,
   optionsFor,
   runtimeDiagnosticsFor,
@@ -22,6 +22,8 @@ import {
 } from "./evaluationParitySupport";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+const fixtureFromSource = (source: string) => compileFixtureFromSource(source, true);
 
 let rustStdio: ReturnType<typeof createRustStdioParityClient>;
 
@@ -152,7 +154,7 @@ describe("Rust mapped geometry occurrence identity", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4)]",
-      "const mapped: point[] = for item in points { coordinate(x: item.x + 10, y: item.y) }",
+      "const mapped: point[] = for item in points { coordinate(x: item#x + 10, y: item#y) }",
       "line Selected = segment(start: mapped[0], end: mapped[1])"
     ].join("\n"));
     const expected = geometryValueProgramFor(fixture)
@@ -186,7 +188,7 @@ describe("Rust mapped geometry occurrence identity", () => {
       "for p in mapped carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const result: number = last.x"
+      "const result: number = last#x"
     ].join("\n");
     const { fixture, rustResult, referenceResult } = await evaluateCarryFixture(source);
 
@@ -209,8 +211,8 @@ describe("Rust mapped geometry occurrence identity", () => {
       "for p in mapped carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const resultX: number = last.x",
-      "const resultY: number = last.y"
+      "const resultX: number = last#x",
+      "const resultY: number = last#y"
     ].join("\n");
     const { fixture, rustResult, referenceResult } = await evaluateCarryFixture(source);
     const mapped = geometryValueProgramFor(fixture)
@@ -241,8 +243,8 @@ describe("Rust mapped geometry occurrence identity", () => {
       "for p in points carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const resultX: number = last.x",
-      "const resultY: number = last.y"
+      "const resultX: number = last#x",
+      "const resultY: number = last#y"
     ];
     const literal = await evaluateCarryFixture([
       "nui 1",
@@ -280,8 +282,8 @@ describe("Rust mapped geometry occurrence identity", () => {
       "for p in mapped carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const resultX: number = last.x",
-      "const resultY: number = last.y"
+      "const resultX: number = last#x",
+      "const resultY: number = last#y"
     ].join("\n");
     const padded = [
       "",
@@ -299,8 +301,8 @@ describe("Rust mapped geometry occurrence identity", () => {
       "for p in mapped carry last: point = Seed {",
       "    next last = p",
       "}",
-      "const resultX: number = last.x",
-      "const resultY: number = last.y",
+      "const resultX: number = last#x",
+      "const resultY: number = last#y",
       ""
     ].join("\n");
     const baseline = await evaluateCarryFixture(base);
@@ -322,7 +324,7 @@ describe("Rust mapped geometry occurrence identity", () => {
       "for p in mapped carry last: point = Seed {",
       "  next last = p",
       "}",
-      "const result: number = last.x"
+      "const result: number = last#x"
     ].join("\n"));
     expect(fixture.compiled?.diagnostics).toEqual([]);
     const options = optionsFor(fixture);
@@ -498,14 +500,14 @@ describe("Rust mapped geometry occurrence identity", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for item in input { coordinate(x: item.x + 1, y: item.y) }",
+      "  export const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y) }",
       "}",
       "const first: point[] = [(1, 2), (3, 4)]",
       "const second: point[] = [(10, 20), (30, 40)]",
       "instance A = MapPoints(input: first)",
       "instance B = MapPoints(input: second)",
-      "line UseA = segment(start: A::mapped[0], end: A::mapped[1])",
-      "line UseB = segment(start: B::mapped[0], end: B::mapped[1])"
+      "line UseA = segment(start: A.mapped[0], end: A.mapped[1])",
+      "line UseB = segment(start: B.mapped[0], end: B.mapped[1])"
     ].join("\n"));
     const expected = geometryValueProgramFor(fixture)
       .filter((entry) => entry.occurrence.mappedMemberIndex !== undefined);
@@ -550,7 +552,7 @@ describe("Rust mapped geometry occurrence identity", () => {
       "  export const mapped: point[] = for p in input { p }",
       "}",
       "instance A = M(input: [(1, 2)])",
-      "line Use = segment(start: A::mapped[0], end: (10, 20))"
+      "line Use = segment(start: A.mapped[0], end: (10, 20))"
     ].join("\n"));
     const options = optionsFor(fixture);
     const request = buildRustEvaluationInput(fixture.elements, options);
@@ -589,7 +591,7 @@ describe("Rust mapped geometry occurrence identity", () => {
       "  export const mapped: point[] = for p in input { p }",
       "}",
       "instance A = M(input: [(1, 2), (3, 4)])",
-      "line Use = segment(start: A::mapped[0], end: A::mapped[1])"
+      "line Use = segment(start: A.mapped[0], end: A.mapped[1])"
     ].join("\n"));
     const options = optionsFor(fixture);
     const request = buildRustEvaluationInput(fixture.elements, options);
@@ -625,7 +627,7 @@ describe("Rust mapped geometry occurrence identity", () => {
       "  export const mapped: point[] = for p in input { p }",
       "}",
       "instance A = M(input: [(1, 2), (3, 4)])",
-      "line Use = segment(start: A::mapped[0], end: A::mapped[1])"
+      "line Use = segment(start: A.mapped[0], end: A.mapped[1])"
     ];
     const withoutScalar = fixtureFromSource(source.join("\n"));
     const withScalarCompiled = compileCanonicalText(
@@ -680,14 +682,14 @@ describe("Rust mapped geometry occurrence identity", () => {
       "nui 1",
       ...moduleLines,
       `instance A = M(input: ${inputPoints})`,
-      "line Use = segment(start: A::mapped[0], end: A::mapped[1])"
+      "line Use = segment(start: A.mapped[0], end: A.mapped[1])"
     ].join("\n"));
     const named = fixtureFromSource([
       "nui 1",
       ...moduleLines,
       `const points: point[] = ${inputPoints}`,
       "instance A = M(input: points)",
-      "line Use = segment(start: A::mapped[0], end: A::mapped[1])"
+      "line Use = segment(start: A.mapped[0], end: A.mapped[1])"
     ].join("\n"));
     const inlinePayload = await evaluateRust(inline);
     const namedPayload = await evaluateRust(named);
@@ -716,8 +718,8 @@ describe("Rust mapped geometry occurrence identity", () => {
       "}",
       "instance A = M(input: [(1, 2)])",
       "instance B = M(input: [(3, 4)])",
-      "line UseA = segment(start: A::mapped[0], end: (10, 20))",
-      "line UseB = segment(start: B::mapped[0], end: (10, 20))"
+      "line UseA = segment(start: A.mapped[0], end: (10, 20))",
+      "line UseB = segment(start: B.mapped[0], end: (10, 20))"
     ].join("\n"));
     const siblingOptions = optionsFor(siblings);
     const siblingRequest = buildRustEvaluationInput(siblings.elements, siblingOptions);
@@ -760,7 +762,7 @@ describe("Rust mapped geometry occurrence identity", () => {
       "}",
       "module Wrapper(input: point[]) {",
       "  instance Inner = MapPoints(input: input)",
-      "  line Use = segment(start: Inner::mapped[0], end: (10, 20))",
+      "  line Use = segment(start: Inner.mapped[0], end: (10, 20))",
       "}",
       "instance A = Wrapper(input: [(5, 6)])",
     ].join("\n"));
@@ -796,11 +798,11 @@ describe("Rust mapped geometry occurrence identity", () => {
       "nui 1",
       "const index: number = 0",
       "module M(input: point[], delta: number) {",
-      "  export const mapped: point[] = for p in input { coordinate(x: p.x + delta, y: p.y) }",
+      "  export const mapped: point[] = for p in input { coordinate(x: p#x + delta, y: p#y) }",
       "}",
       "instance A = M(input: [(1, 2)], delta: 3)",
-      "line MapUse = segment(start: A::mapped[0], end: (10, 20))",
-      "line IndexedUse = segment(start: A::mapped[index], end: (10, 20))"
+      "line MapUse = segment(start: A.mapped[0], end: (10, 20))",
+      "line IndexedUse = segment(start: A.mapped[index], end: (10, 20))"
     ].join("\n"));
     const options = optionsFor(fixture);
     expect(options.scalarProgram ?? options.bindingVersions).toBeDefined();
