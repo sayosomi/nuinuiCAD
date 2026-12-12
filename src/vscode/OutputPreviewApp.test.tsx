@@ -395,7 +395,7 @@ const importedRoot = [
   'import "./dart_seam.nui" as dart_seam',
   "instance dart_center = dart_seam::DartCenter()",
   "line local_base = segment(start: (0, 2), end: (20, 2))",
-  "line copied = mirrorCopy(axis1: (0, 0), axis2: (20, 0), baseLines: [dart_center::center])"
+  "line copied = mirrorCopy(axis1: (0, 0), axis2: (20, 0), baseLines: [dart_center.center])"
 ].join("\n");
 
 const importedOutputRoot = [
@@ -503,6 +503,7 @@ const importedGraphPublication = async (
   };
   const graph = await buildMultiDocumentImportGraph({
     root,
+    stagedRootScalarReferenceRoles: true,
     ...(assignedStatementIds ? { rootStatementIdByStatementIndex: assignedStatementIds } : {}),
     declarationContributors: [moduleDeclarationContributor],
     loader: {
@@ -518,11 +519,12 @@ const importedGraphPublication = async (
     }
   });
   const artifact = graph.nodes.get(root.documentId)!.artifact;
-  const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+  const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
   const compiled = compileDslDocument(normalizedSource, {
     preparsed: artifact.parsed,
     assignedStatementIds: artifact.statementIdByStatementIndex,
     sourceRevision: root.sourceRevision,
+    stagedRootScalarReferenceRoles: true,
     moduleRuntimeContext: context
   });
   return {
@@ -4219,14 +4221,14 @@ describe("Output Preview application", () => {
   });
 
   it.each([
-    ["A", importedRoot, "source-reference-invalid-traversal"],
-    ["B", importedRoot.replace("[dart_center::center]", "[local_base]"), "module-unresolved-callee"]
+    ["A", importedRoot, "module-unresolved-callee"],
+    ["B", importedRoot.replace("[dart_center.center]", "[local_base]"), "module-unresolved-callee"]
   ] as const)("uses the current saved Module graph in case %s", async (_case, rootSource, baseDiagnostic) => {
     const { compiled, publication } = await importedGraphPublication(rootSource);
     expect(publication.graph.valid).toBe(true);
     expect(compiled.diagnostics).toEqual([]);
     expect(publication.canvasRuntime?.preparedRustEvaluation.rustEligible).toBe(true);
-    expect(compileFreshCanonicalText(rootSource).diagnostics[0]?.code).toBe(baseDiagnostic);
+    expect(compileFreshCanonicalText(rootSource, true).diagnostics[0]?.code).toBe(baseDiagnostic);
     render(<OutputPreviewApp api={api} />);
     postWindowMessage({
       type: "webviewPresentation",
