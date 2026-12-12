@@ -331,7 +331,8 @@ describe("Issue #2304 indexed point collection properties through production Rus
     expect(new Set(collectionIds).size).toBe(1);
   };
 
-  const verify = async (lines: string[], x: number, y: number, scalar?: Readonly<Record<string, number>>, expectPointArguments = false, authoredRoles = true) => {
+  const verify = async (lines: string[], x: number, y: number, scalar?: Readonly<Record<string, number>>, expectPointArguments = false,
+    authoredRoles = true, declarativeOrder?: readonly string[]) => {
     const fixture = fixtureFromSource(lines.join("\n"), authoredRoles ? true : undefined);
     expect(fixture.compiled?.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     const target = fixture.elements.find((element) => element.name === "Target");
@@ -339,6 +340,10 @@ describe("Issue #2304 indexed point collection properties through production Rus
     const options = optionsFor(fixture);
     const input = buildRustEvaluationInput(fixture.elements, options);
     if (expectPointArguments) checkPointArguments(input, options, target!.id);
+    if (declarativeOrder) {
+      expect(input.scalarProgram).toBeDefined();
+      expect(input.bindingVersions).toBeUndefined();
+    }
     const payloads = [
       ["TypeScript", evaluateElementsReferencePayload(fixture.elements, options)],
       ["Rust", await client.evaluateInput(input)]
@@ -347,6 +352,10 @@ describe("Issue #2304 indexed point collection properties through production Rus
       const result = evaluationPayloadToResult(payload);
       expect.soft(result.errors, engine).toEqual([]);
       expect.soft(result.computedGeometry.get(target!.id), engine).toMatchObject({ kind: "point", x, y });
+      if (declarativeOrder) {
+        expect([...result.computedGeometry.values()].map(geometry => geometry.name), engine).toEqual(declarativeOrder);
+        expect([...(result.preMutationGeometry?.values() ?? [])].map(geometry => geometry.name), engine).toEqual(declarativeOrder);
+      }
       for (const [name, value] of Object.entries(scalar ?? {})) {
         expect.soft(scalarValueFor(fixture, payload, name), `${engine} ${name}`).toMatchObject({
           status: "ok", value: { kind: "number", value }
@@ -499,6 +508,8 @@ describe("Issue #2304 indexed point collection properties through production Rus
     const target = elements.find((element) => element.name === "Target")!;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
     const payload = buildRustEvaluationInput(elements, options);
+    expect(payload.bindingVersions).toBeDefined();
+    expect(payload.scalarProgram).toBeUndefined();
     const direct = elements.find((element) => element.name === "Direct")!;
     checkPointArguments(payload, options, direct.id);
     for (const [engine, result] of [
@@ -513,18 +524,17 @@ describe("Issue #2304 indexed point collection properties through production Rus
     }
   });
 
-  it("evaluates typed indexed expressions, literal typed properties, and a lazy branch", async () => {
-    // Keep the byte-order parity oracle in its original mode until the
-    // authored scheduler emits the same geometry/pre-mutation order.
+  it.each([false, true])("keeps indexed expression and lazy branch payload order (authored roles %s)", async (authoredRoles) => {
+    const separator = authoredRoles ? "#" : ".";
     await verify([...points, "const i: number = 0", "const bad: number = -1",
       "const reordered: point[] = [Second, First, Second]",
-      "const xx: number = reordered[i + 1].x",
-      "const yy: number = reordered[2].y",
+      `const xx: number = reordered[i + 1]${separator}x`,
+      `const yy: number = reordered[2]${separator}y`,
       "const choose: boolean = true",
-      "const lazy: number = if (choose) { Points[0].x } else { Points[bad].x }",
+      `const lazy: number = if (choose) { Points[0]${separator}x } else { Points[bad]${separator}x }`,
       "const count: number = reordered.length",
       "point Target = coordinate(x: xx + 3, y: yy + 4)"
-    ], 13, 44, { xx: 10, yy: 40, lazy: 10, count: 3 }, false, false);
+    ], 13, 44, { xx: 10, yy: 40, lazy: 10, count: 3 }, false, authoredRoles, ["Second", "First", "Target"]);
   });
 
   it.each([

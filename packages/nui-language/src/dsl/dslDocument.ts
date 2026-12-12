@@ -5531,6 +5531,24 @@ export const compileDslDocument = (
         ...(moduleScalarCompilation?.controlByScopeId ?? new Map())
       ])
     : undefined;
+  // A flat root of consts and coordinate points may use Module semantic
+  // lowering to prove a point-collection index, without any runtime
+  // Module, mutation or control event requiring a timeline.
+  const declarativeRootPointIndices = Boolean(
+    options.stagedRootScalarReferenceRoles &&
+    moduleScalarCompilation &&
+    !rootRequiresExecutionOrdering &&
+    !(compiled.geometryValueProgram?.length || moduleScalarCompilation.geometryValueProgram.length) &&
+    !(compiled.transformationRecipes?.length || compiled.runtimeTransformationRecipes?.length) &&
+    parsed.statements.every(statement => !statement.enclosing && !statement.opensBlock &&
+      (statement.kind === "version" ||
+        (statement.kind === "typedDeclaration" && !statement.exported) ||
+        (statement.kind === "element" && !statement.exported &&
+          statement.type === "freePoint" && statement.construction === "coordinate"))) &&
+    [...(moduleSemanticCompilation?.rootScalarExpressionsByStatementId.values() ?? [])].some(site =>
+      site.expression.geometryProperties.some(property => property.target?.kind === "geometryCollectionIndexProperty" &&
+        property.target.elementInterfaceType === "point"))
+  );
   const bindingVersionsBase = scalarAnalysis && stableStatementIdByIndex && scalarProgram && bindingControlMetadata &&
     !allDiagnostics.some((diagnostic) => diagnostic.code === "record-constructor-missing-field")
     ? buildBindingVersionGraph({
@@ -5541,7 +5559,7 @@ export const compileDslDocument = (
         // own a canonical event position. Catalog rank is a different order.
         sourceOrderByBindingId: moduleScalarCompilation?.scalarExecutionPositionByBindingId ?? rootScalarExecutionOrder?.sourceOrderByBindingId,
         nonProgramBindingIds: geometryCarryControllerNonProgramBindingIds,
-        requiresExecutionOrdering: moduleScalarCompilation !== undefined || rootRequiresExecutionOrdering
+        requiresExecutionOrdering: (moduleScalarCompilation !== undefined && !declarativeRootPointIndices) || rootRequiresExecutionOrdering
       })
     : undefined;
   const immutableForGroups = new Map<string, import("../scalars/bindingVersions").ImmutableForGroupPlan>();
