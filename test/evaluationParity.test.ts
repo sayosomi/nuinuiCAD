@@ -551,10 +551,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         "point A = coordinate(x: 0, y: 0)",
         "point B = coordinate(x: 100, y: 0)",
         `curve Bend = bezier(start: A, startAngle: ${Math.atan2(y, x) * 180 / Math.PI}, startLength: ${Math.hypot(x, y)}, end: B, endAngle: 0, endLength: 20)`,
-        "const Current: number = Bend.length",
+        "const Current: number = Bend#length",
         "const Target: number = 120",
-        'text Readout = label(text: "direct=${Bend.length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)'
-      ].join("\n"));
+        'text Readout = label(text: "direct=${Bend#length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)'
+      ].join("\n"), true);
       expect(fixture.compiled?.diagnostics).toEqual([]);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
@@ -569,7 +569,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
 
   it("#1705 checks the zero, signed negative and intermediate Canvas oracles with actual Rust", async () => {
     for (const [name, control] of Object.entries(issue1705HandleOracle)) {
-      const fixture = fixtureFromSource(control.source);
+      const fixture = fixtureFromSource(control.source.replaceAll("Bend.length", "Bend#length"), true);
       expect(fixture.compiled?.diagnostics, name).toEqual([]);
       expect(isRustEligibleFixture(fixture), name).toBe(true);
       const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
@@ -592,13 +592,13 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       const backGroup = [
         "group Back {",
         `  line Edge = segment(start: (0, 0), end: (${back}, 0))`,
-        ...(includeConst ? ["  const via_const: number = Edge.length"] : []),
+        ...(includeConst ? ["  const via_const: number = Edge#length"] : []),
         includeConst
-          ? '  text Probe = label(text: "direct=${Edge.length} const=${via_const}", anchor: (0, 10), size: 3)'
-          : '  text Probe = label(text: "direct=${Edge.length}", anchor: (0, 10), size: 3)',
+          ? '  text Probe = label(text: "direct=${Edge#length} const=${via_const}", anchor: (0, 10), size: 3)'
+          : '  text Probe = label(text: "direct=${Edge#length}", anchor: (0, 10), size: 3)',
         "}"
       ];
-      const fixture = fixtureFromSource(["nui 1", ...(backFirst ? [...backGroup, ...frontGroup] : [...frontGroup, ...backGroup])].join("\n"));
+      const fixture = fixtureFromSource(["nui 1", ...(backFirst ? [...backGroup, ...frontGroup] : [...frontGroup, ...backGroup])].join("\n"), true);
       expect(fixture.compiled?.diagnostics).toEqual([]);
       expect(isRustEligibleFixture(fixture)).toBe(true);
       const backGroupId = fixture.elements.find(element => element.name === "Back")!.id;
@@ -638,17 +638,17 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "group Outer {",
       "  line AB = segment(start: (2, 0), end: (32, 0))",
       "  group Inner {",
-      '    text Probe = label(text: "near=${AB.length + 5} x=${AB.startPoint.x} outer=${::Outer::AB.length} root=${::AB.length} pure=${2+3}", anchor: (0, 10), size: 3)',
+      '    text Probe = label(text: "near=${AB#length + 5} x=${AB#start#x} outer=${::Outer::AB#length} root=${::AB#length} pure=${2+3}", anchor: (0, 10), size: 3)',
       "    line AB = segment(start: (3, 0), end: (23, 0))",
       "  }",
       "}",
       "line Stage = segment(start: (0, 0), end: (10, 0))",
-      "const BeforeLength: number = Stage.length",
-      'text Before = label(text: "${Stage.length}=${BeforeLength}", anchor: (0, 20), size: 3)',
+      "const BeforeLength: number = Stage#length",
+      'text Before = label(text: "${Stage#length}=${BeforeLength}", anchor: (0, 20), size: 3)',
       "move Stage(from: (0, 0), to: (10, 0), scale: 2)",
-      "const AfterLength: number = Stage.length",
-      'text After = label(text: "${Stage.length}=${AfterLength}", anchor: (0, 30), size: 3)'
-    ].join("\n"));
+      "const AfterLength: number = Stage#length",
+      'text After = label(text: "${Stage#length}=${AfterLength}", anchor: (0, 30), size: 3)'
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
@@ -686,15 +686,15 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "line Hidden = segment(start: (0, 0), end: (12, 0), visible: false)",
       "line Disabled = segment(start: (0, 0), end: (15, 0), enabled: false)",
-      "const chooseDisabled: boolean = Hidden.length < 0",
-      "const Selected: number = if (chooseDisabled) { Disabled.length } else { Hidden.length + 1 }",
-      'text VisibleLabel = label(text: "${Hidden.length}", anchor: (0, 10), size: 3)',
+      "const chooseDisabled: boolean = Hidden#length < 0",
+      "const Selected: number = if (chooseDisabled) { Disabled#length } else { Hidden#length + 1 }",
+      'text VisibleLabel = label(text: "${Hidden#length}", anchor: (0, 10), size: 3)',
       'text ConditionalLabel = label(text: "${Selected}", anchor: (0, 20), size: 3)',
-      'text BlockedLabel = label(text: "${Disabled.length}", anchor: (0, 30), size: 3)',
+      'text BlockedLabel = label(text: "${Disabled#length}", anchor: (0, 30), size: 3)',
       "line Disjoint = segment(start: (30, 0), end: (40, 0))",
       "line Broken = join(paths: [Hidden, Disjoint], closed: false)",
-      'text FailedLabel = label(text: "${Broken.length}", anchor: (0, 40), size: 3)'
-    ].join("\n"));
+      'text FailedLabel = label(text: "${Broken#length}", anchor: (0, 40), size: 3)'
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
@@ -727,7 +727,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "const First: number = 1",
       "line Edge = segment(start: (0, 0), end: (10, 0))",
       "for i in range(min: First, max: 2, step: 1) {",
-      '  text Probe = label(text: "${Edge.length + i}", anchor: (0, 10), size: 3)',
+      '  text Probe = label(text: "${Edge#length + i}", anchor: (0, 10), size: 3)',
       '  text Legacy = label(text: "${i + 100}", anchor: (0, 20), size: 3)',
       "}"
     ];
@@ -741,7 +741,7 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         ...body.map(line => "  " + line),
         "}"
       ] : body)
-    ].join("\n"));
+    ].join("\n"), true);
     const doc = fixture.compiled!.doc;
     expect(fixture.compiled?.diagnostics).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);

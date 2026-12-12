@@ -339,6 +339,9 @@ export const analyzeTextTemplate = (
       currentElement,
       currentSourceOrder: statementIndex,
       skipPropertySpanStarts: recordPropertySpanStarts,
+      // A later drawable in the nearest lexical scope already owns the
+      // template reference; dependency ordering schedules that exact target.
+      allowLaterAuthoredGeometryReceiver: authoredGeometry ? true : undefined,
       resolveAuthoredGeometryReceiver: authoredGeometry?.resolveReceiver,
       resolveStageSelection: resolveGeometryStageSelection
     });

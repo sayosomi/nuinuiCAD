@@ -60,6 +60,26 @@ const evaluateSource = (source: string, assignedStatementIds?: Map<number, strin
   return { compiled, elements, options, textElementId, result: evaluateElements(elements, options) };
 };
 
+it.each(["Edge#length", "Outer.Edge#length"])(
+  "does not rescue an authored template from an incompatible lexical owner: %s",
+  expression => {
+    const source = [
+      "nui 1",
+      "group Outer {",
+      "  line Edge = segment(start: (0, 0), end: (12, 0))",
+      "  group Inner {",
+      `    text T = label(text: "\${${expression}}", anchor: (0, 10), size: 3)`,
+      "    const Edge: number = 7",
+      "  }",
+      "}"
+    ].join("\n");
+    const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", line: 5, code: "text-template-hole-invalid"
+    }));
+  }
+);
+
 describe("Task 27 production routing: compileDslDocument -> evaluateElements/canUseRustEvaluationForElements", () => {
   it("前身頃を2枚カット: a typed string hole evaluates via the AST path", () => {
     const { result, textElementId } = evaluateSource(
