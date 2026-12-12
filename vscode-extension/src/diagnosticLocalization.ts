@@ -360,7 +360,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.missing-carry-type": { en: "A carry declaration requires a non-empty type annotation.", ja: "carry には型注釈が必要です。" },
   "diagnostic.missing-carry-initializer": { en: "A carry declaration requires an initializer.", ja: "carry には初期化式が必要です。" },
   "diagnostic.missing-for-source": { en: "A for statement requires a range(...) or collection source.", ja: "for には range(...) または collection source が必要です。" },
-  "diagnostic.malformed-transformation-target": { en: "Invalid transformation header. Use a bare target or target list, such as reverse AB(), extend AB.end(...), or move [AB, CD](...).", ja: "transformation header が不正です。reverse AB()、extend AB.end(...)、move [AB, CD](...) のように target を裸で指定してください。" },
+  "diagnostic.malformed-transformation-target": { en: "Invalid transformation header. Use a bare target or target list, such as reverse AB(), extend AB#end(...), or move [AB, CD](...).", ja: "transformation header が不正です。reverse AB()、extend AB#end(...)、move [AB, CD](...) のように target を裸で指定してください。" },
   "diagnostic.unresolved-transformation-target": { en: "Transformation target '{target}' could not be resolved as a geometry.", ja: "transformation target「{target}」を geometry として解決できません。" },
   "diagnostic.invalid-final-transformation-target": { en: "`final` cannot be used as a transformation target.", ja: "`final` は transformation target に指定できません。" },
   "diagnostic.transformation-target-kind-incompatible": { en: "The transformation target is incompatible with operation '{operation}'.", ja: "transformation target は operation「{operation}」と互換性がありません。" },
