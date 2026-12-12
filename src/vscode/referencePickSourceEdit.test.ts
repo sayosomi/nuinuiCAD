@@ -356,8 +356,8 @@ describe("planVscodeReferencePickSourceEdit", () => {
 it.each(["valid", "version", "uri", "negative", "reversed", "outside", "fraction", "old-text", "replacement", "non-reference"])("explicit text-edit proof validates %s independently of DSL semantics", kind => {
   const source = "nui 1\nextract E(source: , parts: [a: ..])";
   const at = source.indexOf("source: ") + "source: ".length;
-  const proof = { documentUri: "file:///pick.nui", documentVersion: 3, range: { from: at, to: at }, oldText: "", replacement: "A.y" };
-  const current = { documentUri: proof.documentUri, documentVersion: 3, source, canonicalText: "A.y" };
+  const proof = { documentUri: "file:///pick.nui", documentVersion: 3, range: { from: at, to: at }, oldText: "", replacement: "A#y" };
+  const current = { documentUri: proof.documentUri, documentVersion: 3, source, canonicalText: "A#y" };
   if (kind === "version") current.documentVersion++;
   if (kind === "uri") current.documentUri = "file:///other.nui";
   if (kind === "negative") proof.range.from = -1;
@@ -368,9 +368,24 @@ it.each(["valid", "version", "uri", "negative", "reversed", "outside", "fraction
   if (kind === "replacement") current.canonicalText = "B";
   if (kind === "non-reference") proof.replacement = current.canonicalText = "arbitrary text";
   const plan = planVscodeReferencePickExplicitEdit(proof, current);
-  if (kind === "valid") expect(plan).toMatchObject({ range: proof.range, replacement: "A.y" });
+  if (kind === "valid") expect(plan).toMatchObject({ range: proof.range, replacement: "A#y" });
   else expect(plan).toBeNull();
 });
+
+it.each(["A#start", "G::I.Edge#end", "Parts.Bit#start", "G::I.Edge#end#x"])(
+  "keeps full authored spelling in an exact explicit edit: %s",
+  replacement => {
+    const source = "nui 1\n";
+    const proof = { documentUri: "file:///pick.nui", documentVersion: 3,
+      range: { from: source.length, to: source.length }, oldText: "", replacement };
+    const current = { documentUri: proof.documentUri, documentVersion: 3, source, canonicalText: replacement };
+    expect(planVscodeReferencePickExplicitEdit(proof, current)).toEqual({
+      range: proof.range, replacement, caretNormalizedOffset: source.length + replacement.length
+    });
+    const trailing = replacement + " extra";
+    expect(planVscodeReferencePickExplicitEdit({ ...proof, replacement: trailing }, { ...current, canonicalText: trailing })).toBeNull();
+  }
+);
 
 it.each([
   ["line Result = segment(start: Base#start, end: (30, 0))", "Base#start", "start", "Use.Edge#start"],

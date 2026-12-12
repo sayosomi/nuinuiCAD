@@ -1,7 +1,7 @@
 // End-to-end coverage for compileDslDocument -> the shared evaluation builders
 // used by production routing. Covers escapes, typed holes, geometry graph
 // prerequisites, TypeScript reference evaluation, and Rust payload projection.
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import {
   compileDslDocument,
   geometryPropertiesIn,
@@ -17,6 +17,17 @@ import { canUseRustEvaluationForElements } from "./rustEvaluationEligibility";
 import { evaluateElements, type EvaluateElementsOptions } from "./evaluate";
 import { buildPropertyBindingRuntimeEntries } from "./propertyBindingRuntime";
 import { buildTextPropertyBindingRuntimeEntries, buildTextTemplateEntriesByElementId, toRustTextTemplateSegments } from "./textTemplateRuntime";
+
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
 
 /** Mirrors the production evaluation-options wiring exactly - the same entry
  * builders and conditional spreads - so this test exercises the real shared
@@ -82,6 +93,31 @@ it.each(["Edge#length", "Outer.Edge#length"])(
 );
 
 it.each([
+  "distance(I.P#start, A)",
+  "distance(I.P#end, A)",
+  "lineAngle(I.P#start, I.Edge#end)",
+  "lineDistance(A, I.Edge#start)"
+])("rejects an incompatible public selector in a label geometry builtin: %s", expression => {
+  const source = [
+    "nui 1",
+    "module M() {",
+    "  export point P = coordinate(x: 3, y: 4)",
+    "  export line Edge = segment(start: (0, 0), end: (0, 17))",
+    "}",
+    "instance I = M()",
+    "point A = coordinate(x: 0, y: 0)",
+    `text T = label(text: "\${${expression}}", anchor: A, size: 3)`
+  ].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+  const compiled = compileDslDocument(source, { preparsed: parsed,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `invalid-point-selector-${index}`])) });
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+    severity: "error", code: "text-template-hole-invalid", line: 8
+  }));
+});
+
+it.each([
   ["distance(Edge#start, Edge#end)", "5"],
   ["lineAngle(Horizontal#start, Vertical#end)", "90"],
   ["distance(A, B)", "5"],
@@ -89,6 +125,9 @@ it.each([
   ["distance(G::Edge#start, G::Edge#end)", "13"],
   ["distance(Parts.Bit#start, Parts.Bit#end)", "5"],
   ["distance(Saved#start, Saved#end)", "15"],
+  ["distance(m.P, A)", "5"],
+  ["distance(m.Edge#start, A)", "0"],
+  ["distance(m.Edge#end, A)", "17"],
   ["distance(m.Edge#start, m.Edge#end)", "17"],
   ["lineAngle(m.Edge#start, Vertical#end)", "0"],
   ["lineDistance(B, m.Edge)", "3"]
@@ -106,7 +145,8 @@ it.each([
     "}",
     ...(expression.includes("Saved#") ? ["const Saved: line = segment(start: (0, 0), end: (9, 12))"] : []),
     ...(expression.includes("m.") ? [
-      "module M() {", "  export line Edge = segment(start: (0, 0), end: (0, 17))", "}", "instance m = M()"
+      "module M() {", "  export point P = coordinate(x: 3, y: 4)",
+      "  export line Edge = segment(start: (0, 0), end: (0, 17))", "}", "instance m = M()"
     ] : []),
     `text T = label(text: "value=\${${expression}}", anchor: (0, 10), size: 3)`
   ].join("\n");
@@ -119,7 +159,7 @@ it.each([
   const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
     statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }, evaluationLimitIndex: undefined });
   const label = elements.find(element => element.name === "T")!;
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: `value=${expected}` });
   }
@@ -160,7 +200,7 @@ it("keeps authored label measurements on their selected stage and rejects legacy
   }
   const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
     statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     for (const [name, text] of [["Before", "5"], ["After", "10"]]) {
       expect(result.computedGeometry.get(elements.find(element => element.name === name)!.id)).toMatchObject({ kind: "text", text });
@@ -219,7 +259,7 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
       evaluationLimitIndex: undefined
     });
     const ts = evaluateElements(elements, runtimeOptions);
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, runtimeOptions));
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, runtimeOptions));
     for (const result of [ts, rust]) {
       expect(result.errors).toEqual([]);
       expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "5 / 5" });
@@ -313,7 +353,7 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
     ]);
     expect.soft(result.errors.filter((error) => error.elementId === textElement.id)).toEqual([]);
     expect.soft(result.computedGeometry.get(textElement.id)).toMatchObject({ kind: "text", text: "10" });
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options));
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
     expect(rust.errors).toEqual([]);
     expect(rust.computedGeometry.get(textElement.id)).toMatchObject({ kind: "text", text: "10" });
   });

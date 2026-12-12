@@ -892,7 +892,12 @@ it.each(['insert', 'replace', 'cancel', 'version', 'range', 'uri', 'focus', 'clo
   bridge.dispose();
 });
 
-it("uses the published author's reference for staged Browse copy and a single confirmed Source edit", async () => {
+it.each([
+  [{ base: "A", pointKey: "start" }, undefined, "A#start"],
+  [{ base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" }, pointKey: "end" }, undefined, "G::I.Out#end"],
+  [{ base: "Parts::Bit", authoredMember: { receiver: "Parts", name: "Bit" }, pointKey: "start" }, undefined, "Parts.Bit#start"],
+  [{ base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" } }, "endPoint.x", "G::I.Out#end#x"]
+] as const)("uses the published authored reference for Browse copy and one confirmed Source edit: %o", async (reference, property, expected) => {
   const source = "nui 1\r\n// value: placeholder\r\n// retained";
   const document = createDocument(source);
   const editor = createEditor(document);
@@ -902,26 +907,25 @@ it("uses the published author's reference for staged Browse copy and a single co
   mocks.textDocuments = [document];
   const bridge = createVscodeReferencePickSourceBridge({ editor: editor as never,
     languageAnalysisSession: createLanguageAnalysisSession(source), requestId: 1593, normalizedSourceOffset: from,
-    browse: true, stagedAuthoredGeometry: true, postMessage: vi.fn() });
+    browse: true, postMessage: vi.fn() });
   const request = bridge.start()!;
   const base = { type: "referencePickResult" as const, requestId: request.requestId, documentUri: request.documentUri,
     documentVersion: request.documentVersion, targetProof: request.targetProof };
-  const reference = { base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" } };
   expect(await bridge.handleResult({ ...base, status: "started", sessionMode: "browse", candidateReferences: [],
-    browseReferences: [reference], browseNumericCandidates: [{ reference, properties: ["endPoint.x"] }] })).toBe("started");
-  const chosen = { ...base, reference: { base: reference.base }, property: "endPoint.x" as const };
+    browseReferences: [reference], browseNumericCandidates: property ? [{ reference, properties: [property] }] : [] })).toBe("started");
+  const chosen = { ...base, reference: { base: reference.base, ...("pointKey" in reference ? { pointKey: reference.pointKey } : {}) }, property };
   expect(await bridge.handleResult({ ...chosen, status: "copy", property: "startPoint.x" })).toBe("rejected");
   expect(mocks.writeText).not.toHaveBeenCalled();
   expect(await bridge.handleResult({ ...chosen, status: "copy" })).toBe("active");
-  expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith("G::I.Out#end#x");
+  expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith(expected);
   expect(document.getText()).toBe(source);
   mocks.showInformationMessage.mockImplementation(async (message, _options, action) => {
-    expect(message).toContain('Insert text: "G::I.Out#end#x"');
+    expect(message).toContain(`Insert text: ${JSON.stringify(expected)}`);
     expect(document.getText()).toBe(source);
     return action;
   });
   expect(await bridge.handleResult({ ...chosen, status: "explicit-edit" })).toBe("applied");
-  expect(document.getText()).toBe(source.replace("placeholder", "G::I.Out#end#x"));
+  expect(document.getText()).toBe(source.replace("placeholder", expected));
   expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
   expect(editor.undo()).toBe(true);
   expect(document.getText()).toBe(source);

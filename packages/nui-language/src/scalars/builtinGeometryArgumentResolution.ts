@@ -70,9 +70,10 @@ export type ResolveBuiltinGeometryArgumentsInput = {
   /** Module semantic analysis may claim an already-resolved qualified geometry
    * occurrence before the ordinary source namespace lookup runs. */
   readonly additionalGeometryResolver?: (input: {
-      readonly node: Extract<ScalarExpressionAst, { kind: "reference" | "collectionIndex" | "geometryProperty" }>;
+    readonly node: Extract<ScalarExpressionAst, { kind: "reference" | "collectionIndex" | "geometryProperty" }>;
     readonly occurrenceIndex: number | null;
-      readonly expectedGeometryType: ModuleGeometryInterfaceType;
+    readonly expectedGeometryType: ModuleGeometryInterfaceType;
+    readonly geometryEndpoint?: true;
   }) => ScalarExpressionResolvedGeometryTarget | undefined;
 };
 
@@ -407,7 +408,7 @@ export const resolveBuiltinGeometryArguments = ({
 
     const stageMembers = members.slice(0, -1);
     let target: ScalarExpressionResolvedGeometryTarget | null = null;
-    const additionalTarget = additionalGeometryResolver?.({ node, occurrenceIndex: null, expectedGeometryType: "path" });
+    const additionalTarget = additionalGeometryResolver?.({ node, occurrenceIndex: null, expectedGeometryType: "path", geometryEndpoint: true });
     if (additionalTarget !== undefined) {
       if (isModuleGeometryInterfaceAssignable(additionalTarget.geometryType, "path") && !additionalTarget.pointKey) {
         target = additionalTarget;

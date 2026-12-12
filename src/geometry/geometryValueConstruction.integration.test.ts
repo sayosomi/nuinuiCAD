@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { compileDslDocument, geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
@@ -7,6 +7,17 @@ import { runtimeGeometryDiagnostics } from "./runtimeGeometryDiagnostics";
 import { evaluationPayloadToResult } from "./evaluationPayload";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
 
 const compile = (source: string, sourceRevision = 0) => {
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
@@ -2004,7 +2015,7 @@ describe("pure geometry construction runtime", () => {
       "point NearStart = onLine(from: Owner#start, ratio: 0.25)",
       "point NearEnd = onLine(from: Owner#end, ratio: 0.25)"
     ].join("\n"));
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document.elements,
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document.elements,
       buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
     const elementId = (name: string) => compiled.document.elements.find(element => element.name === name)!.id;
     for (const evaluation of [result, rust]) {

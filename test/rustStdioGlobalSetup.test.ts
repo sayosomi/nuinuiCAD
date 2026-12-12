@@ -41,7 +41,10 @@ const fixtureTargetFiles = [
   targetFile("test/recordScalarNumericFallbackRust.integration.test.ts"),
   targetFile("test/geometryValueForRust.integration.test.ts"),
   targetFile("src/geometry/authoredGeometryReferenceResolution.test.ts"),
-  targetFile("src/dsl/moduleScalarRuntime.integration.test.ts")
+  targetFile("src/dsl/moduleScalarRuntime.integration.test.ts"),
+  targetFile("src/dsl/moduleMaterialization.test.ts"),
+  targetFile("src/geometry/geometryValueConstruction.integration.test.ts"),
+  targetFile("src/geometry/textTemplateEvaluationIntegration.test.ts")
 ];
 const namedKnotTargetFile = targetFile("src/dsl/bezierNamedKnots.integration.test.ts");
 const fixtureBinaryKey = "rustFixtureParityBinaryPath";

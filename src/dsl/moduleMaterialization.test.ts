@@ -1,12 +1,23 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
+
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
 
 const parseDsl = (normalizedSource: string) => parseDslSnapshot({ normalizedSource, sourceRevision: 0 }, true);
 
@@ -51,7 +62,7 @@ extend Second.Edge#end(to: (-4, 2))`;
     expect(compiled.runtimeTransformationRecipes?.map((recipe) => recipe.targets.map(({ ownerId, canonical }) => [ownerId, canonical])))
       .toEqual([[[second.id, "Second.Edge"]], [[whole.id, "Pieces.Whole"]], [[second.id, "Second.Edge#end"]]]);
     expect(compiled.runtimeTransformationRecipes?.at(-1)?.targets[0]?.endpointKey).toBe("end");
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
       buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
     for (const result of [evaluateCompiled(compiled), rust]) {
       expect(result.errors).toEqual([]);
@@ -464,7 +475,7 @@ extend Second.Edge#end(to: (-4, 2))`;
       startPoint: { mode: "derived", elementId: anchor.id, pointKey: "start", stagePath: ["base"] },
       endPoint: { mode: "derived", elementId: anchor.id, pointKey: "start", stagePath: [anchorPrefix] }
     });
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements,
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document!.elements,
       buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
     for (const result of [evaluateCompiled(compiled), rust]) {
       expect(result.errors).toEqual([]);
@@ -628,7 +639,7 @@ instance Use = M(Base: Root)`;
   const read = references.find(site => site.reference.source === "Holder#input#from");
   expect(read?.reference.target).toMatchObject({ kind: "constructionInput",
     ownerStatementId: stableIdsFor(source).get(2), argument: "from", interfaceType: "point" });
-  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
     buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
   for (const result of [evaluateCompiled(compiled), rust]) {
     expect(result.errors).toEqual([]);
@@ -667,7 +678,7 @@ point Read = offset(from: B[0]#input#from, dx: 3, dy: 0)`, { kind: "point", x: 7
   const compiled = runtimeNames(source);
   const elements = compiled.document!.elements;
   const output = elements.find(element => element.name === "Read")!;
-  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
     buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
   for (const result of [evaluateCompiled(compiled), rust]) {
     expect(result.errors).toEqual([]);
@@ -699,7 +710,7 @@ instance Second = M(width: 8)`;
   }
   const compiled = runtimeNames(source);
   const elements = compiled.document!.elements;
-  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
     buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
   for (const result of [evaluateCompiled(compiled), rust]) {
     expect(result.errors).toEqual([]);
@@ -731,7 +742,7 @@ const PublicDirection: choice(counterclockwise, clockwise) = Use.Exported#direct
 arc PublicRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: PublicDirection)`;
   const compiled = runtimeNames(source);
   const elements = compiled.document!.elements;
-  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
     buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
   for (const result of [evaluateCompiled(compiled), rust]) {
     expect(result.errors).toEqual([]);
@@ -769,7 +780,7 @@ instance Use = Read(items: values)
 point Result = coordinate(x: Use.first, y: Use.second)`;
   const compiled = runtimeNames(source);
   const elements = compiled.document!.elements;
-  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements,
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements,
     buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined })));
   for (const result of [evaluateCompiled(compiled), rust]) {
     expect(result.errors).toEqual([]);

@@ -5522,10 +5522,14 @@ export const compileDslDocument = (
                     const row = id ? authoredTextRuntimeStatements?.get(id) : undefined;
                     const geometryType = moduleGeometryInterfaceTypeOfElement(row?.statement);
                     if (id && row?.statement.kind === "element" && isGeometryDeclarationCategory(row.statement.category) && geometryType) {
-                      const pointKey = property && input.expectedGeometryType === "point" &&
-                        isDerivedPointKeyForGeometryCategory(row.statement.category, property) ? property : undefined;
-                      if ((property === "start" || property === "end" || !property || pointKey) &&
-                          (pointKey || isModuleGeometryInterfaceAssignable(geometryType, input.expectedGeometryType))) {
+                      const derivedPoint = property && isDerivedPointKeyForGeometryCategory(row.statement.category, property);
+                      const pointKey = derivedPoint && input.expectedGeometryType === "point" ? property : undefined;
+                      // A geometryEndpoint argument retains its path carrier;
+                      // other property operands must actually resolve to a
+                      // supported derived point, never to the bare export.
+                      const endpointCarrier = input.geometryEndpoint && derivedPoint && (property === "start" || property === "end");
+                      if (pointKey || ((!property || endpointCarrier) &&
+                          isModuleGeometryInterfaceAssignable(geometryType, input.expectedGeometryType))) {
                         return {
                           kind: "drawable" as const, statementId: id, statementIndex: row.executionUnitStatementIndex,
                           geometryType: pointKey ? "point" as const : geometryType,

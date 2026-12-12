@@ -2,7 +2,7 @@ import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
   createLogicalStatementSourceMap,
-  parseDslSourceReference,
+  parseDslSourceReferenceAt,
   type SourceSnapshot
 } from "@nuinuicad/nui-language";
 import { referencePickSourceIdentityAtTarget } from "../model/referencePickCandidates";
@@ -304,7 +304,8 @@ export const planVscodeReferencePickExplicitEdit = (proof: VscodeReferencePickEx
   const { from, to } = proof.range;
   if (proof.documentUri !== current.documentUri || proof.documentVersion !== current.documentVersion ||
     !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > current.source.length ||
-    current.source.slice(from, to) !== proof.oldText || proof.replacement !== current.canonicalText ||
-    parseDslSourceReference(proof.replacement).kind !== "valid") return null;
+    current.source.slice(from, to) !== proof.oldText || proof.replacement !== current.canonicalText) return null;
+  const parsed = parseDslSourceReferenceAt(proof.replacement, 0, proof.replacement.length, { rolePostfix: true });
+  if (parsed.kind !== "valid" || parsed.end !== proof.replacement.length) return null;
   return { range: { from, to }, replacement: proof.replacement, caretNormalizedOffset: from + proof.replacement.length };
 };
