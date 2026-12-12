@@ -5,10 +5,11 @@ import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluateElements } from "./evaluate";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 
-const compile = (source: string) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 });
+const compile = (source: string, authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `say294:${index}`]))
   });
 };
@@ -200,28 +201,28 @@ describe("SAY-294 geometry value drawable materialization", () => {
       "line Head = segment(start: (2, 3), end: (12, 3))",
       "curve Bend = bezier(start: (12, 3), end: (32, 15), startAngle: 0, startLength: 6, endAngle: 0, endLength: 8)",
       "line Route = join(paths: [Head, Bend], closed: false)",
-      "point RouteEnd = from(source: Route.end)",
-      "point RouteStart = from(source: Route.start)",
+      "point RouteEnd = from(source: Route#end)",
+      "point RouteStart = from(source: Route#start)",
       "const RouteAlias: path = Route",
-      "point AliasPathEnd = from(source: RouteAlias.end)",
-      "const EndpointAlias: point = Route.end",
+      "point AliasPathEnd = from(source: RouteAlias#end)",
+      "const EndpointAlias: point = Route#end",
       "point AliasPointCopy = from(source: EndpointAlias)",
       "line Segment = segment(start: (40, 5), end: (55, 10))",
-      "point SegmentEnd = from(source: Segment.end)",
+      "point SegmentEnd = from(source: Segment#end)",
       "line Staged = segment(start: (60, 5), end: (70, 10))",
       "const Staged_base: line = Staged",
       "move Staged(from: (0, 0), to: (100, -20))",
       "const Staged_shifted: line = Staged",
-      "point BaseEnd = from(source: Staged_base.end)",
+      "point BaseEnd = from(source: Staged_base#end)",
       "point DrawablePoint = coordinate(x: 80, y: 9)",
       "point DrawablePointCopy = from(source: DrawablePoint)",
       "const PurePoint: point = coordinate(x: 90, y: 11)",
       "point PurePointCopy = from(source: PurePoint)",
       "path WholeRoute = from(source: Route)",
-      "point OnRouteEnd = onLine(from: Route.end, ratio: 0)",
-      "const EndX: number = RouteEnd.x",
-      "const EndY: number = RouteEnd.y"
-    ].join("\n"));
+      "point OnRouteEnd = onLine(from: Route#end, ratio: 0)",
+      "const EndX: number = RouteEnd#x",
+      "const EndY: number = RouteEnd#y"
+    ].join("\n"), true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const element = (name: string) => compiled.document!.elements.find((candidate) => candidate.name === name)!;
     const sourceTarget = (name: string) => compiled.geometryInputTargetsByElementId
