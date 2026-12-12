@@ -1,5 +1,5 @@
 import { encodeIdentityTuple } from "../document/identityTuple";
-import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
+import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
@@ -710,7 +710,14 @@ export const buildSourceLexicalNamespaceIndex = (
     stableStatementIdByIndex,
     ...options.recordTypes,
     stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
-    resolveDeclaration: (statementIndex, name) => resolveRecordPath(statementIndex, parseDslReferenceToken(name))
+    resolveDeclaration: (statementIndex, name) => resolveRecordPath(statementIndex, parseDslReferenceToken(name)),
+    resolveAuthoredInstanceStatementIndex: (statementIndex, receiver) => {
+      const lookup = resolveModuleLexicalPath({
+        sourceNamespace: baseIndex, stableStatementIdByIndex, parameterOverlays: recordTypeParameterOverlays
+      }, statementIndex, parseDslReferenceToken(receiver));
+      return lookup.kind === "resolved" && lookup.declaration.kind === "moduleInstance"
+        ? lookup.declaration.statementIndex : null;
+    }
   });
   const geometryArraySemanticAnalysis = analyzeGeometryArraySemantics({
     stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,

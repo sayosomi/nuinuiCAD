@@ -201,6 +201,7 @@ export type RecordSemanticAnalysisInput = {
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, string>;
   resolveDeclaration: (statementIndex: number, name: string) => SourceLexicalLookupWithExternal;
+  resolveAuthoredInstanceStatementIndex?: (statementIndex: number, receiver: string) => number | null;
   identityForDefinition?: (statementId: string) => string;
   externalDefinitions?: ReadonlyMap<string, RecordDefinitionSemantic>;
   resolveExternalDefinition?: (member: SourceLexicalExternalNamespaceMember) => RecordDefinitionSemantic | null;
@@ -572,9 +573,17 @@ const analyzeRecordValueLeaf = ({
 }): RecordValueLeafAnalysis => {
   const paddedInitializer = `${" ".repeat(initializerSpan.start)}${initializer}`;
   const parsedScalar = parseScalarExpression(paddedInitializer, initializerSpan, { rolePostfix: input.stagedAuthoredEndpoint });
-  const indexed = parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
-    : parsedScalar.ast?.kind === "referenceAccess"
-      ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) ?? projectAuthoredCollectionIndex(parsedScalar.ast) : null;
+  const publicIndex = parsedScalar.ast?.kind === "referenceAccess" ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) : null;
+  const publicReceiver = publicIndex?.authoredMember?.receiver;
+  const instanceIndex = publicReceiver
+    ? input.resolveAuthoredInstanceStatementIndex?.(statementIndex, publicReceiver.name) ?? null
+    : null;
+  // A Record field can have the same spelling as a public Module collection.
+  // Only a lexical instance in this owner can defer its indexed export proof.
+  const indexed = instanceIndex !== null && moduleOwnerIndexOf(statements, instanceIndex) === moduleOwnerIndexOf(statements, statementIndex)
+    ? publicIndex
+    : parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
+      : parsedScalar.ast?.kind === "referenceAccess" ? projectAuthoredCollectionIndex(parsedScalar.ast) : null;
   if (indexed) {
     return { constructor: null, reference: null, collectionIndex: indexed };
   }
