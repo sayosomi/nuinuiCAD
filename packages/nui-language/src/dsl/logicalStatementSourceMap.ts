@@ -205,19 +205,19 @@ const bareRhsFor = (code: string): string | null => {
 const binaryToken = (token: ScalarExpressionToken | undefined): token is Extract<ScalarExpressionToken, { kind: "operator" }> =>
   token?.kind === "operator" && token.value !== "!";
 
-const completeExpression = (text: string) =>
-  parseScalarExpression(text, { start: 0, end: text.length }, { allowOpaqueNamedCalls: true }).ast !== null;
+const completeExpression = (text: string, authoredRoles?: true) =>
+  parseScalarExpression(text, { start: 0, end: text.length }, { allowOpaqueNamedCalls: true, rolePostfix: authoredRoles }).ast !== null;
 
 /** Uses expression tokens, including word boundaries, rather than matching
  * operator-looking text inside literals, references, or comments. */
-const bareContinuation = (rhs: string, candidate: string, deeper: boolean): boolean => {
-  const current = tokenizeScalarExpression(rhs, { start: 0, end: rhs.length });
+const bareContinuation = (rhs: string, candidate: string, deeper: boolean, authoredRoles?: true): boolean => {
+  const current = tokenizeScalarExpression(rhs, { start: 0, end: rhs.length }, { rolePostfix: authoredRoles });
   if (current.error) return false;
   const last = current.tokens.at(-1);
-  const trailingBinary = binaryToken(last) && completeExpression(rhs.slice(0, last.span.start));
+  const trailingBinary = binaryToken(last) && completeExpression(rhs.slice(0, last.span.start), authoredRoles);
   const operandExpected = rhs.trim() === "" || trailingBinary;
-  if (!operandExpected && !completeExpression(rhs)) return false;
-  const next = tokenizeScalarExpression(candidate, { start: 0, end: candidate.length });
+  if (!operandExpected && !completeExpression(rhs, authoredRoles)) return false;
+  const next = tokenizeScalarExpression(candidate, { start: 0, end: candidate.length }, { rolePostfix: authoredRoles });
   const [first, second] = next.tokens;
   // Check real tokens, so quoted punctuation never becomes a structural
   // boundary. The shared keyword owner still decides statement starts.
@@ -238,7 +238,7 @@ const bareContinuation = (rhs: string, candidate: string, deeper: boolean): bool
   if (first.kind === "literal" && first.literal.kind === "choice") {
     // A call/choice is an expression; an unknown statement-leading word with
     // unrelated following tokens is not. Keep incomplete calls editable.
-    return next.tokens[1]?.kind === "leftParen" || completeExpression(candidate);
+    return next.tokens[1]?.kind === "leftParen" || completeExpression(candidate, authoredRoles);
   }
   return first.kind === "literal" || first.kind === "reference" || first.kind === "geometryProperty" ||
     first.kind === "leftParen" || first.kind === "leftBracket" || candidate.startsWith("@");
@@ -293,7 +293,7 @@ const canContinueAcrossBlank = (
  * revision; all multi-line parsing clients must consume this projection rather
  * than reimplementing continuation recognition.
  */
-export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot): LogicalStatementSourceMap => {
+export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, authoredRoles?: true): LogicalStatementSourceMap => {
   if (snapshot.normalizedSource.includes("\r")) {
     throw new Error("logicalStatementSourceMap requires LF-normalized source.");
   }
@@ -388,7 +388,7 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot): Logic
       const continuesBare = !valueControlFlowContinuation && !activatesValueControlFlowOnNextLine &&
         nesting.unmatchedOpeners.length === 0 && rhs !== null && !!bareLine?.codeText.trim() &&
         !bareLine.comments.some(comment => comment.kind === "line" && comment.text.startsWith("///")) &&
-        bareContinuation(rhs, bareLine.codeText.trim(), continuationIndent.startsWith(declarationIndent) && continuationIndent.length > declarationIndent.length);
+        bareContinuation(rhs, bareLine.codeText.trim(), continuationIndent.startsWith(declarationIndent) && continuationIndent.length > declarationIndent.length, authoredRoles);
       if (continuesBare) {
         if (line.unterminatedQuote) physicalNewlineInString ??= { line: cursor + 1, offset: lineEnd };
         for (let skipped = cursor; skipped < bareNext; skipped += 1) continuationLines.push(skipped + 1);

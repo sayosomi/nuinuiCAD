@@ -50,9 +50,9 @@ const endpointFixtures: readonly Fixture[] = [
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 50, y: 0)",
       "line ProbeLine = segment(start: A, end: B)",
-      "const turn: number = angle(ProbeLine.end, ProbeLine.start)"
+      "const turn: number = angle(ProbeLine#end, ProbeLine#start)"
     ].join("\n"),
-    operands: ["ProbeLine.end", "ProbeLine.start"]
+    operands: ["ProbeLine#end", "ProbeLine#start"]
   },
   {
     name: "B root multiline",
@@ -62,10 +62,10 @@ const endpointFixtures: readonly Fixture[] = [
       "point B = coordinate(x: 50, y: 0)",
       "line ProbeLine = segment(start: A, end: B)",
       "const turn: number =",
-      "  angle(ProbeLine.end, ProbeLine.start)",
-      "  - angle(ProbeLine.start, ProbeLine.end)"
+      "  angle(ProbeLine#end, ProbeLine#start)",
+      "  - angle(ProbeLine#start, ProbeLine#end)"
     ].join("\n"),
-    operands: ["ProbeLine.end", "ProbeLine.start", "ProbeLine.start", "ProbeLine.end"]
+    operands: ["ProbeLine#end", "ProbeLine#start", "ProbeLine#start", "ProbeLine#end"]
   },
   {
     name: "C group multiline",
@@ -76,11 +76,11 @@ const endpointFixtures: readonly Fixture[] = [
       "  point B = coordinate(x: 50, y: 0)",
       "  line ProbeLine = segment(start: A, end: B)",
       "  const turn: number =",
-      "    angle(ProbeLine.end, ProbeLine.start)",
-      "    - angle(ProbeLine.start, ProbeLine.end)",
+      "    angle(ProbeLine#end, ProbeLine#start)",
+      "    - angle(ProbeLine#start, ProbeLine#end)",
       "}"
     ].join("\n"),
-    operands: ["ProbeLine.end", "ProbeLine.start", "ProbeLine.start", "ProbeLine.end"]
+    operands: ["ProbeLine#end", "ProbeLine#start", "ProbeLine#start", "ProbeLine#end"]
   }
 ];
 
@@ -93,7 +93,7 @@ const rangesForAuthoredOperands = (source: string, operands: readonly string[]):
     const start = source.indexOf(operand, cursor);
     if (start < 0) throw new Error("missing authored operand " + operand);
     cursor = start + operand.length;
-    const identifier = operand.slice(0, operand.indexOf("."));
+    const identifier = operand.slice(0, operand.indexOf("#"));
     return { from: start, to: start + identifier.length };
   });
 };
@@ -172,7 +172,7 @@ const assertResolvedEndpointIndex = (
 
   for (const range of expectedOperandRanges) {
     expect(source.slice(range.from, range.to)).toBe(PROBE_NAME);
-    expect(source[range.to]).toBe(".");
+    expect(source[range.to]).toBe("#");
     expect(index.occurrences.filter((occurrence) =>
       occurrence.kind === "reference" &&
       occurrence.from === range.from &&
@@ -213,7 +213,7 @@ const assertResolvedEndpointIndex = (
     edit.newText === "ProbeRenamed"
   )).toBe(true);
 
-  const document = AutomationDocument.fromSource(source);
+  const document = AutomationDocument.fromSource(source, true);
   const before = document.getState().currentCompiled;
   const beforeEvaluation = evaluateCompiled(before);
   expect(beforeEvaluation.errors).toEqual([]);
@@ -242,9 +242,9 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       "point B = coordinate(x: 10, y: 0)",
       "point ProbePoint = coordinate(x: distance(A, B), y: 0)"
     ].join("\n");
-    const document = AutomationDocument.fromSource(source);
+    const document = AutomationDocument.fromSource(source, true);
     const compiled = document.getState().currentCompiled;
-    const session = createNuiLanguageSession(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
     expect(errorDiagnostics(compiled)).toEqual([]);
 
     const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
@@ -302,9 +302,9 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
   });
 
   it.each(endpointFixtures)("$name indexes each angle endpoint and preserves safe editor queries", ({ source, operands }) => {
-    const document = AutomationDocument.fromSource(source);
+    const document = AutomationDocument.fromSource(source, true);
     const compiled = document.getState().currentCompiled;
-    const session = createNuiLanguageSession(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
 
     assertResolvedEndpointIndex(source, operands, compiled, session);
   });
@@ -316,13 +316,13 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       "point B = coordinate(x: 50, y: 0)",
       "line ProbeLine = segment(start: A, end: B)",
       "line Axis = segment(start: A, end: B)",
-      "const measures: number = distance(ProbeLine.end, A) + lineAngle(ProbeLine.start, Axis.start)"
+      "const measures: number = distance(ProbeLine#end, A) + lineAngle(ProbeLine#start, Axis#start)"
     ].join("\n");
-    const document = AutomationDocument.fromSource(source);
+    const document = AutomationDocument.fromSource(source, true);
     const compiled = document.getState().currentCompiled;
-    const session = createNuiLanguageSession(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
 
-    assertResolvedEndpointIndex(source, ["ProbeLine.end", "ProbeLine.start"], compiled, session);
+    assertResolvedEndpointIndex(source, ["ProbeLine#end", "ProbeLine#start"], compiled, session);
   });
 
   it("indexes Module scalar expressions and text-template holes by their parameter identity", () => {
@@ -333,14 +333,14 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       "line ProbeLine = segment(start: A, end: B)",
       "line Axis = segment(start: A, end: B)",
       "module Measure(source: line, axis: line) {",
-      "  const turn: number = angle(source.end, source.start)",
-      "  text Label = label(text: \"turn ${lineAngle(source.start, axis.start)}\", anchor: none, size: 3)",
+      "  const turn: number = angle(source#end, source#start)",
+      "  text Label = label(text: \"turn ${lineAngle(source#start, axis#start)}\", anchor: none, size: 3)",
       "}",
       "instance Use = Measure(source: ProbeLine, axis: Axis)"
     ].join("\n");
-    const document = AutomationDocument.fromSource(source);
+    const document = AutomationDocument.fromSource(source, true);
     const compiled = document.getState().currentCompiled;
-    const session = createNuiLanguageSession(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
     expect(errorDiagnostics(compiled)).toEqual([]);
 
     const definition = compiled.moduleSemanticAnalysis?.definitions.find((candidate) => candidate.name === "Measure");
@@ -359,11 +359,11 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
     const axisBindingOffset = source.indexOf("axis: Axis", source.indexOf("instance Use"));
     const axisBindingRange = { from: axisBindingOffset, to: axisBindingOffset + "axis".length };
     const sourceOperands = rangesForAuthoredOperands(source, [
-      "source.end",
-      "source.start",
-      "source.start"
+      "source#end",
+      "source#start",
+      "source#start"
     ]).sort((a, b) => a.from - b.from);
-    const axisOperands = rangesForAuthoredOperands(source, ["axis.start"]);
+    const axisOperands = rangesForAuthoredOperands(source, ["axis#start"]);
     const sourceParameter = definition?.parameters.find((parameter) => parameter.name === "source");
     expect(sourceParameter).toBeDefined();
     if (!definition || !sourceParameter) return;
@@ -438,13 +438,13 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       parameterIndex: sourceParameter.parameterIndex
     });
 
-    const renamedSession = createNuiLanguageSession(renamedSource);
+    const renamedSession = createNuiLanguageSession(renamedSource, { stagedRootScalarReferenceRoles: true });
     const renamedParameterStart = renamedSource.indexOf("measureSource: line");
     const renamedParameterRange = { from: renamedParameterStart, to: renamedParameterStart + "measureSource".length };
     const renamedSourceOperands = rangesForAuthoredOperands(renamedSource, [
-      "measureSource.end",
-      "measureSource.start",
-      "measureSource.start"
+      "measureSource#end",
+      "measureSource#start",
+      "measureSource#start"
     ]).sort((a, b) => a.from - b.from);
     const renamedBindingStart = renamedSource.indexOf("measureSource: ProbeLine", renamedSource.indexOf("instance Use"));
     const renamedBindingRange = { from: renamedBindingStart, to: renamedBindingStart + "measureSource".length };
@@ -496,25 +496,25 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       "point B = coordinate(x: 10, y: 0)",
       "line ProbeLine = segment(start: A, end: B)",
       "record Measurement(turn: number)",
-      "const measured: Measurement = Measurement(turn: angle(ProbeLine.end, ProbeLine.start))",
-      "const values: number[] = if (angle(ProbeLine.start, ProbeLine.end) > 0) { [1] } else { [2] }",
+      "const measured: Measurement = Measurement(turn: angle(ProbeLine#end, ProbeLine#start))",
+      "const values: number[] = if (angle(ProbeLine#start, ProbeLine#end) > 0) { [1] } else { [2] }",
       "module Measure(value: Measurement) {",
       "  const copied: number = value.turn",
       "}",
-      "instance Use = Measure(value: Measurement(turn: angle(ProbeLine.end, ProbeLine.start)))"
+      "instance Use = Measure(value: Measurement(turn: angle(ProbeLine#end, ProbeLine#start)))"
     ].join("\n");
-    const document = AutomationDocument.fromSource(source);
+    const document = AutomationDocument.fromSource(source, true);
     const compiled = document.getState().currentCompiled;
-    const session = createNuiLanguageSession(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
     expect(errorDiagnostics(compiled)).toEqual([]);
 
     const operands = [
-      "ProbeLine.end",
-      "ProbeLine.start",
-      "ProbeLine.start",
-      "ProbeLine.end",
-      "ProbeLine.end",
-      "ProbeLine.start"
+      "ProbeLine#end",
+      "ProbeLine#start",
+      "ProbeLine#start",
+      "ProbeLine#end",
+      "ProbeLine#end",
+      "ProbeLine#start"
     ];
     const declaration = probeDeclarationFor(compiled);
     const expectedOperandRanges = rangesForAuthoredOperands(source, operands).sort((a, b) => a.from - b.from);
@@ -556,16 +556,16 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
     const renamedCompiled = document.getState().currentCompiled;
     expect(errorDiagnostics(renamedCompiled)).toEqual([]);
     expect(renamedCompiled.statementMap?.elementIdByStatementIndex).toEqual(compiled.statementMap?.elementIdByStatementIndex);
-    const renamedSession = createNuiLanguageSession(renamedSource);
+    const renamedSession = createNuiLanguageSession(renamedSource, { stagedRootScalarReferenceRoles: true });
     const renamedDeclarationStart = renamedSource.indexOf("line MeasureLine") + "line ".length;
     const renamedDeclarationRange = { from: renamedDeclarationStart, to: renamedDeclarationStart + "MeasureLine".length };
     const renamedOperandRanges = rangesForAuthoredOperands(renamedSource, [
-      "MeasureLine.end",
-      "MeasureLine.start",
-      "MeasureLine.start",
-      "MeasureLine.end",
-      "MeasureLine.end",
-      "MeasureLine.start"
+      "MeasureLine#end",
+      "MeasureLine#start",
+      "MeasureLine#start",
+      "MeasureLine#end",
+      "MeasureLine#end",
+      "MeasureLine#start"
     ]).sort((left, right) => left.from - right.from);
     const renamedDeclaration = renamedCompiled.sourceLexicalNamespace?.allDeclarations.find((candidate) =>
       candidate.kind === "geometry" && candidate.name === "MeasureLine"
@@ -614,12 +614,12 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
         `line ${name} = segment(start: P${index * 2}, end: P${index * 2 + 1})`
       ),
       ...names.map((name) =>
-        `const ${name}_turn: number = angle(${name}.end, ${name}.start)`
+        `const ${name}_turn: number = angle(${name}#end, ${name}#start)`
       )
     ].join("\n");
-    const document = AutomationDocument.fromSource(source);
+    const document = AutomationDocument.fromSource(source, true);
     const compiled = document.getState().currentCompiled;
-    const session = createNuiLanguageSession(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
     expect(errorDiagnostics(compiled)).toEqual([]);
     const semanticAnalysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
 
@@ -637,7 +637,7 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
         to: source.indexOf(`line ${name}`) + "line ".length + name.length
       };
       const operandRanges = ["end", "start"].map((endpoint) => {
-        const from = source.indexOf(`${name}.${endpoint}`);
+        const from = source.indexOf(`${name}#${endpoint}`);
         return { from, to: from + name.length };
       }).sort((left, right) => left.from - right.from);
       const compilerArguments = [...(semanticAnalysis?.rootScalarExpressionsByStatementId.values() ?? [])]
@@ -681,26 +681,26 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       "line ProbeLine = segment(start: A, end: B)",
       "line ProbeLineCopy = segment(start: A, end: B)",
       "const note: string = \"ProbeLine\"",
-      "const rootTurn: number = angle(ProbeLine.end, ProbeLine.start)",
+      "const rootTurn: number = angle(ProbeLine#end, ProbeLine#start)",
       "group OtherScope {",
       "  point C = coordinate(x: 20, y: 0)",
       "  point D = coordinate(x: 30, y: 0)",
       "  line ProbeLine = segment(start: C, end: D)",
-      "  const localTurn: number = angle(ProbeLine.end, ProbeLine.start)",
+      "  const localTurn: number = angle(ProbeLine#end, ProbeLine#start)",
       "}"
     ].join("\n");
-    const session = createNuiLanguageSession(source);
-    const document = AutomationDocument.fromSource(source);
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    const document = AutomationDocument.fromSource(source, true);
     const compiled = document.getState().currentCompiled;
     expect(errorDiagnostics(compiled)).toEqual([]);
 
     const rootDeclaration = source.indexOf("line ProbeLine") + "line ".length;
     const localDeclaration = source.indexOf("line ProbeLine =", rootDeclaration + PROBE_NAME.length) + "line ".length;
     const localUses = rangesForAuthoredOperands(source, [
-      "ProbeLine.end",
-      "ProbeLine.start",
-      "ProbeLine.end",
-      "ProbeLine.start"
+      "ProbeLine#end",
+      "ProbeLine#start",
+      "ProbeLine#end",
+      "ProbeLine#start"
     ]).slice(2);
     const rootRename = session.rename(rootDeclaration + 1, "RenamedLine");
     expect(rootRename.status).toBe("ok");
@@ -717,8 +717,8 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
     expect(renamed).toContain("const note: string = \"ProbeLine\"");
     expect(renamed).toContain("line ProbeLineCopy =");
     expect(renamed).toContain("line ProbeLine = segment(start: C, end: D)");
-    expect(renamed).toContain("angle(ProbeLine.end, ProbeLine.start)");
-    expect(renamed).toContain("angle(RenamedLine.end, RenamedLine.start)");
+    expect(renamed).toContain("angle(ProbeLine#end, ProbeLine#start)");
+    expect(renamed).toContain("angle(RenamedLine#end, RenamedLine#start)");
   });
 
   it("rejects builtin renames that introduce a same-scope collision", () => {
@@ -728,9 +728,9 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
       "point B = coordinate(x: 10, y: 0)",
       "line ProbeLine = segment(start: A, end: B)",
       "line Taken = segment(start: A, end: B)",
-      "const turn: number = angle(ProbeLine.end, ProbeLine.start)"
+      "const turn: number = angle(ProbeLine#end, ProbeLine#start)"
     ].join("\n");
-    const collisionSession = createNuiLanguageSession(collisionSource);
+    const collisionSession = createNuiLanguageSession(collisionSource, { stagedRootScalarReferenceRoles: true });
     expect(collisionSession.rename(collisionSource.indexOf("line ProbeLine") + "line ".length + 1, "Taken")).toEqual({
       status: "rejected",
       rejection: expect.objectContaining({ reason: "same-scope-collision", conflictingName: "Taken" })
@@ -739,8 +739,8 @@ describe("compiler-resolved geometry builtin semantic occurrences", () => {
 
   it("fails closed when the current source is invalid", () => {
     const validSource = endpointFixtures[0]!.source;
-    const session = createNuiLanguageSession(validSource);
-    const invalidSource = validSource + "\nconst broken: number = angle(Missing.end, ProbeLine.start)";
+    const session = createNuiLanguageSession(validSource, { stagedRootScalarReferenceRoles: true });
+    const invalidSource = validSource + "\nconst broken: number = angle(Missing#end, ProbeLine#start)";
     session.replaceSource(invalidSource);
 
     expect(session.rename(invalidSource.indexOf("line ProbeLine") + "line ".length + 1, "ProbeRenamed")).toEqual({

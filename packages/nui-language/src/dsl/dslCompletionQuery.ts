@@ -198,8 +198,8 @@ const lineNumberAt = (source: string, position: number) => {
   return line;
 };
 
-const logicalInputAt = (snapshot: SourceSnapshot, position: number): LogicalInput => {
-  const map = createLogicalStatementSourceMap(snapshot);
+const logicalInputAt = (snapshot: SourceSnapshot, position: number, authoredRoles?: true): LogicalInput => {
+  const map = createLogicalStatementSourceMap(snapshot, authoredRoles);
   const lineNumber = lineNumberAt(snapshot.normalizedSource, position);
   const lineStart = snapshot.normalizedSource.lastIndexOf("\n", Math.max(0, position - 1)) + 1;
   const lineEnd = snapshot.normalizedSource.indexOf("\n", position);
@@ -2067,8 +2067,8 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
       candidates: queryCandidates(modifierContext, { lineText: "", localPosition: 0, lineStart: 0, lineNumber: 1, map: createLogicalStatementSourceMap(source), statement: null }, position, semantic, semantic?.compiled, semanticIsExact(source, semantic), -1, undefined)
     };
   }
-  const strictInput = logicalInputAt(source, position);
-  const authoring = dslCallAuthoringContextAt(source, position);
+  const strictInput = logicalInputAt(source, position, stagedAuthoredReferenceRoles);
+  const authoring = dslCallAuthoringContextAt(source, position, { sourceMap: strictInput.map });
   const strictStartsInBlockComment = strictInput.statement
     ? false
     : strictInput.map.lexicalLines[strictInput.lineNumber - 1]?.startsInBlockComment ?? false;

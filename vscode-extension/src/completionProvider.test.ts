@@ -414,6 +414,28 @@ describe("VS Code native nui completion provider", () => {
     }
   });
 
+  it("uses the current authored expression across CRLF continuations for the exact endpoint replacement", () => {
+    const raw = [
+      "nui 1", "line L = segment(start: (0, 0), end: (10, 5))",
+      "const theta: number =", "  lineAngle(L#start, L#end)", "  - lineAngle(L#start, L#end)"
+    ].join("\r\n");
+    const normalized = raw.replaceAll("\r\n", "\n");
+    const line = normalized.split("\n")[4]!;
+    const index = line.indexOf("#start") + 1;
+    const items = itemsFor(raw, 4, index, true);
+    const end = items.find(item => item.label === "end");
+    expect(end).toMatchObject({ insertText: "end", range: {
+      start: { line: 4, character: index }, end: { line: 4, character: index + "start".length }
+    } });
+    const range = end!.range as vscode.Range;
+    const after = normalized.slice(0, normalizedOffsetAt(normalized, range.start)) + end!.insertText +
+      normalized.slice(normalizedOffsetAt(normalized, range.end));
+    expect(after.split("\n")[3]).toBe("  lineAngle(L#start, L#end)");
+    expect(after.split("\n")[4]).toBe("  - lineAngle(L#end, L#end)");
+    const recompiled = createLanguageAnalysisSession(after, { stagedRootScalarReferenceRoles: true });
+    expect(recompiled.diagnostics().filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  });
+
   it("inserts a partial endpoint after a selected reverse stage in either lineAngle argument", () => {
     const validSource = [
       "nui 1",

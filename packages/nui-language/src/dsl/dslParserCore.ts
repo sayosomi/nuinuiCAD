@@ -1395,7 +1395,7 @@ const decorateDiagnostic = (
 export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoint?: true): ParseDslResult => {
   const statements: DslStatement[] = [];
   const diagnostics: DslDiagnostic[] = [];
-  const sourceMap = createLogicalStatementSourceMap(snapshot);
+  const sourceMap = createLogicalStatementSourceMap(snapshot, stagedAuthoredEndpoint);
   if (sourceMap.unterminatedBlockComment) {
     diagnostics.push({
       ...diagnostic(

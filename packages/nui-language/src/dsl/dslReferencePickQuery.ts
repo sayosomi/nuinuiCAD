@@ -1112,7 +1112,7 @@ export const queryDslReferencePickTargetAtOccurrence = (
       occurrence.from >= occurrence.to || !containsRange(occurrence, position)) return null;
   const compiled = exactCompiledSemantic(source, semantic);
   if (!compiled) return null;
-  const map = createLogicalStatementSourceMap(source);
+  const map = createLogicalStatementSourceMap(source, compiled.stagedRootScalarReferenceRoles);
   const target = targetCandidateAt(source, position, compiled, map)?.target;
   return target && target.sourceAnchor.statementIndex === statementIndex &&
     target.range.from <= occurrence.from && target.range.to >= occurrence.to ? target : null;
@@ -1148,7 +1148,7 @@ export const queryDslReferencePickTargetResolution = ({
   if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length) return { kind: "none" };
   const compiled = exactCompiledSemantic(source, semantic);
   if (!compiled) return { kind: "none" };
-  const map = createLogicalStatementSourceMap(source);
+  const map = createLogicalStatementSourceMap(source, compiled.stagedRootScalarReferenceRoles);
   const line = lineRangeAt(source.normalizedSource, position);
   const statementsOnLine = map.statements.flatMap((statement, statementIndex) =>
     statement.range.from <= line.to && statement.range.to >= line.from
