@@ -2,7 +2,7 @@ import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
-import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslAuthoredGeometryOperandReference, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import { coordinateComponent } from "./dslParameterSpanScanner";
 import type { SourceLexicalLookupWithExternal } from "./sourceLexicalNamespaceIndex";
 import { geometryArrayTypeOfModuleParameter } from "./geometryArraySourceAnnotations";
@@ -389,6 +389,34 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
   const genericModuleParameters: GenericArrayModuleParameterSemantic[] = [];
   const genericModuleParametersBySlot = new Map<string, GenericArrayModuleParameterSemantic>();
   const moduleArgumentCollectionLiteralsByStatementIndex = new Map<number, Map<number, DslArrayLiteralValue<GenericArraySourceTarget>>>();
+
+  // Whole-value iteration needs the exact public collection slot, not a
+  // dotted string reinterpreted as a lexical path or a geometry property.
+  const authoredForSource = (statementIndex: number, text: string) => {
+    if (!input.stagedAuthoredEndpoint) return null;
+    const reference = parseDslAuthoredGeometryOperandReference(text);
+    const member = reference?.postfix?.[0];
+    if (!reference || reference.postfix?.length !== 1 || member?.kind !== "member") return null;
+    const receiver = input.resolvePath(statementIndex, reference.path);
+    if (receiver.kind !== "resolved" || receiver.declaration.statement.kind !== "moduleInstance" ||
+        geometryArrayModuleOwnerIndexOf(statements, receiver.declaration.statementIndex) !==
+        geometryArrayModuleOwnerIndexOf(statements, statementIndex)) return { reference, selected: null };
+    const definition = input.resolvePath(receiver.declaration.statementIndex,
+      parseDslReferenceToken(receiver.declaration.statement.moduleName));
+    if (definition.kind !== "resolved" || definition.declaration.statement.kind !== "moduleDefinition") {
+      return { reference, selected: null };
+    }
+    const matches = statements.flatMap((statement, index) => statement.kind === "typedDeclaration" &&
+      statement.exported && statement.name === member.name &&
+      statement.enclosing?.statementIndex === definition.declaration.statementIndex ? [index] : []);
+    const exported = matches[0];
+    const declaration = exported === undefined ? undefined : statements[exported];
+    if (matches.length !== 1 || exported === undefined || declaration?.kind !== "typedDeclaration" ||
+        !isDslArrayValueType(declaration.valueType)) {
+      return { reference, selected: null };
+    }
+    return { reference, selected: { exported, valueId: geometryArrayDeferredModuleExportId(receiver.declaration.statementId, member.name) } };
+  };
 
   const resolvedArrayRecordIdentity = (
     type: DslNonArrayValueType,
@@ -1058,7 +1086,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         return { kind: "resolved", targetValueId: target.statementId, type: target.type, valueType: target.declaredValueType };
       },
       resolveValueFor: (valueFor) => {
-        const sourcePath = referencePath(valueFor.sourceText);
+        const authored = authoredForSource(statementIndex, valueFor.sourceText);
+        const sourcePath = authored?.reference.path ?? referencePath(valueFor.sourceText);
         if (!sourcePath || sourcePath.segments.length === 0) {
           return {
             kind: "invalid",
@@ -1070,17 +1099,17 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
             }
           };
         }
-        let sourceValueId: string | null = null;
-        let sourceType: GeometryArrayType | null = null;
-        if (sourcePath.segments.length === 1 && !sourcePath.absolute) {
+        let sourceValueId = authored?.selected?.valueId ?? null;
+        let sourceType = authored?.selected ? valuesByStatementIndex.get(authored.selected.exported)?.type ?? null : null;
+        if (!authored && sourcePath.segments.length === 1 && !sourcePath.absolute) {
           const parameter = moduleParameterByName(statements, stableStatementIdByIndex, statementIndex, sourcePath.segments[0]!);
           if (parameter) {
             sourceType = geometryArrayTypeOfModuleParameter(parameter.parameter);
             sourceValueId = sourceType ? `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}` : null;
           }
         }
-        const lookup = sourceType ? null : input.resolvePath(statementIndex, sourcePath);
-        if (!sourceType && lookup?.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && sourcePath.segments.length === 2 && lookup.segmentIndex === 1) {
+        const lookup = sourceType || authored ? null : input.resolvePath(statementIndex, sourcePath);
+        if (!input.stagedAuthoredEndpoint && !sourceType && lookup?.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && sourcePath.segments.length === 2 && lookup.segmentIndex === 1) {
           const definitionLookup = input.resolvePath(lookup.declaration.statementIndex, parseDslReferenceToken(lookup.declaration.statement.kind === "moduleInstance" ? lookup.declaration.statement.moduleName : ""));
           if (definitionLookup.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition") {
             const exportedIndex = statements.findIndex((candidate) =>
@@ -1465,28 +1494,29 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       resolveArrayReference,
       resolveValueFor: (valueFor) => {
         const parsedSource = parseDslSourceReference(valueFor.sourceText);
-        const sourcePath = parsedSource.kind === "valid" ? parsedSource.reference.path : null;
+        const authored = authoredForSource(statementIndex, valueFor.sourceText);
+        const sourcePath = authored?.reference.path ?? (parsedSource.kind === "valid" ? parsedSource.reference.path : null);
         if (!sourcePath || sourcePath.segments.length === 0) {
           return { kind: "invalid", diagnostic: { code: "array-value-for-source-invalid", message: "value-for の source には whole-value collection reference が必要です。", span: valueFor.sourceSpan } };
         }
-        let sourceValueId: string | null = null;
-        let sourceValueType: DslArrayValueType | null = null;
-        if (sourcePath.segments.length === 1 && !sourcePath.absolute) {
+        let sourceValueId = authored?.selected?.valueId ?? null;
+        let sourceValueType = authored?.selected ? genericValuesByStatementIndex.get(authored.selected.exported)?.valueType ?? null : null;
+        if (!authored && sourcePath.segments.length === 1 && !sourcePath.absolute) {
           const parameter = moduleParameterByName(statements, stableStatementIdByIndex, statementIndex, sourcePath.segments[0]!);
           if (parameter) {
             sourceValueType = genericModuleParametersBySlot.get(`${parameter.definitionStatementId}:${parameter.parameterIndex}`)?.valueType ?? null;
             sourceValueId = sourceValueType ? `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}` : null;
           }
         }
-        if (parsedSource.kind === "valid" && parsedSource.reference.property) {
+        if (!authored && parsedSource.kind === "valid" && parsedSource.reference.property) {
           const resolved = resolveArrayReference(valueFor.sourceText, valueFor.sourceSpan);
           if (resolved.kind === "resolved" && isDslArrayValueType(resolved.valueType)) {
             sourceValueType = resolved.valueType;
             sourceValueId = resolved.targetValueId;
           }
         }
-        const lookup = sourceValueType ? null : input.resolvePath(statementIndex, sourcePath);
-        if (!sourceValueType && lookup?.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && sourcePath.segments.length === 2 && lookup.segmentIndex === 1) {
+        const lookup = sourceValueType || authored ? null : input.resolvePath(statementIndex, sourcePath);
+        if (!input.stagedAuthoredEndpoint && !sourceValueType && lookup?.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && sourcePath.segments.length === 2 && lookup.segmentIndex === 1) {
           const definitionLookup = input.resolvePath(lookup.declaration.statementIndex, parseDslReferenceToken(lookup.declaration.statement.kind === "moduleInstance" ? lookup.declaration.statement.moduleName : ""));
           if (definitionLookup.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition") {
             const exportedIndex = statements.findIndex((candidate) =>

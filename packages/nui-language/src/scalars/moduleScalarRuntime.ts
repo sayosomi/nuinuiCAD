@@ -8118,34 +8118,6 @@ export const compileModuleScalarRuntime = ({
       id => collectionValueIdFor(id, context ?? null)), arms } : undefined;
   };
 
-  const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
-  const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
-    const target = lowerGeometryInputTarget(request.target, true);
-    return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
-  });
-  const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
-  for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
-    const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
-    const consumedByModule = moduleMaterialization.originByRuntimeElementId.get(elementId)?.kind === "moduleBody";
-    for (const [parameterKey, source] of sources) {
-      if (isTargetList(source)) {
-        const lowered = source.flatMap((item) => {
-          const target = lowerGeometryInputTarget(item, consumedByModule);
-          return target ? [target] : [];
-        });
-        if (lowered.length === source.length) targets.set(parameterKey, lowered);
-      } else {
-        const lowered = lowerGeometryInputTarget(source, consumedByModule);
-        if (lowered) targets.set(parameterKey, lowered);
-      }
-    }
-    if (targets.size > 0) geometryInputTargetsByRuntimeElementId.set(elementId, targets);
-  }
-  for (const [elementId, targets] of moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId ?? []) {
-    if (geometryInputTargetsByRuntimeElementId.has(elementId)) continue;
-    geometryInputTargetsByRuntimeElementId.set(elementId, targets);
-  }
-
   const appendRecordGeometryValuePrograms = ({
     recordTarget,
     recordValueExpression,
@@ -8586,6 +8558,36 @@ export const compileModuleScalarRuntime = ({
       });
     });
   };
+
+  // A drawable input can lower a mapped geometry construction immediately.
+  // Initialize every construction lowering helper before visiting inputs.
+  const geometryInputTargetsByRuntimeElementId = new Map<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
+  const parameterOccurrenceRequests = (moduleGeometryRuntime?.parameterOccurrenceSources ?? []).flatMap(request => {
+    const target = lowerGeometryInputTarget(request.target, true);
+    return target?.kind === "forGroupOccurrence" ? [{ ...request, target }] : [];
+  });
+  const isTargetList = (source: RuntimeGeometryInputTarget | readonly RuntimeGeometryInputTarget[]): source is readonly RuntimeGeometryInputTarget[] => Array.isArray(source);
+  for (const [elementId, sources] of moduleGeometryRuntime?.geometryInputTargetSourcesByRuntimeElementId ?? []) {
+    const targets = new Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>();
+    const consumedByModule = moduleMaterialization.originByRuntimeElementId.get(elementId)?.kind === "moduleBody";
+    for (const [parameterKey, source] of sources) {
+      if (isTargetList(source)) {
+        const lowered = source.flatMap((item) => {
+          const target = lowerGeometryInputTarget(item, consumedByModule);
+          return target ? [target] : [];
+        });
+        if (lowered.length === source.length) targets.set(parameterKey, lowered);
+      } else {
+        const lowered = lowerGeometryInputTarget(source, consumedByModule);
+        if (lowered) targets.set(parameterKey, lowered);
+      }
+    }
+    if (targets.size > 0) geometryInputTargetsByRuntimeElementId.set(elementId, targets);
+  }
+  for (const [elementId, targets] of moduleGeometryRuntime?.geometryInputTargetsByRuntimeElementId ?? []) {
+    if (geometryInputTargetsByRuntimeElementId.has(elementId)) continue;
+    geometryInputTargetsByRuntimeElementId.set(elementId, targets);
+  }
 
   for (const value of moduleSemanticAnalysis.geometryValues) {
     if (value.ownerModuleDefinitionStatementId !== null) continue;

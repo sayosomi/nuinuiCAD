@@ -5587,7 +5587,7 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
   });
 
   it("keeps Module mapped collections instance-local through exports and consumers", () => {
-    const compiled = compileWithIds([
+    const compiled = compileAuthored([
       "nui 1",
       "const first: number[] = [1, 2]",
       "const second: number[] = [4, 5]",
@@ -5599,11 +5599,11 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       "}",
       "instance A = Mapper(items: first, bias: 1)",
       "instance B = Mapper(items: second, bias: 2)",
-      "const aValue: number = A::output[0]",
-      "const bValue: number = B::output[0]",
-      "const aSelected: number = A::selected",
-      "const bLength: number = B::length",
-      "const rootMapped: number[] = for x in A::output { x + 10 }",
+      "const aValue: number = A.output[0]",
+      "const bValue: number = B.output[0]",
+      "const aSelected: number = A.selected",
+      "const bLength: number = B.length",
+      "const rootMapped: number[] = for x in A.output { x + 10 }",
       "const rootMappedValue: number = rootMapped[1]",
       "const rootMappedLength: number = rootMapped.length"
     ].join("\n"), "value-for-module");
@@ -5621,6 +5621,24 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
     expect(valueFor("rootMappedValue")).toMatchObject({ status: "ok", value: { kind: "number", value: 17 } });
     expect(valueFor("rootMappedLength")).toMatchObject({ status: "ok", value: { kind: "number", value: 2 } });
   });
+
+  it.each(["Use::items", "Use#items", "Use?.items", "Use.privateItems", "Use.optionalItems", "Use.items[0]"])(
+    "refuses invalid whole public collection iteration: %s", (source) => {
+      const compiled = compileAuthored([
+        "nui 1",
+        "module M() {",
+        "  export const items: number[] = [4]",
+        "  const privateItems: number[] = [6]",
+        "  export const optionalItems: number[]? = none",
+        "}",
+        "instance Use = M()",
+        `const result: number[] = for x in ${source} { x + 1 }`
+      ].join("\n"), "new-value-for-source-negative");
+      expect(compiled.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ severity: "error", code: expect.stringMatching(/value-for-(?:source-)?invalid/) })
+      ]));
+    }
+  );
 
   it("reports invalid dynamic and statically bounded collection indexes without coercion", () => {
     const compiled = compileWithIds([
@@ -5906,7 +5924,9 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       "instance B = MapPoints(input: second)",
       "const secondIndex: number = 1",
       "line UseA = segment(start: A.mapped[0], end: A.mapped[secondIndex])",
-      "line UseB = segment(start: B.mapped[0], end: B.mapped[1])"
+      "line UseB = segment(start: B.mapped[0], end: B.mapped[1])",
+      "const Remapped: point[] = for item in A.mapped { coordinate(x: item#x + 100, y: item#y) }",
+      "line UseAgain = segment(start: Remapped[0], end: Remapped[1])"
     ].join("\n"), "geometry-value-for-module-runtime");
     expectValid(compiled);
     const result = evaluateCompiled(compiled);
@@ -5931,9 +5951,14 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
     expect(rust.computedGeometry.get(elementNamed(compiled, "UseB").id)).toMatchObject({
       kind: "line", start: { x: 11, y: 20 }, end: { x: 31, y: 40 }
     });
+    for (const evaluated of [result, rust]) {
+      expect(evaluated.computedGeometry.get(elementNamed(compiled, "UseAgain").id)).toMatchObject({
+        kind: "line", start: { x: 102, y: 2 }, end: { x: 104, y: 4 }
+      });
+    }
     const mappedOccurrences = [...(result.computedGeometryValues?.values() ?? [])]
       .filter((entry) => entry.occurrence.mappedMemberIndex !== undefined);
-    expect(new Set(mappedOccurrences.map((entry) => entry.occurrence.instancePath.join("/"))).size).toBe(2);
+    expect(new Set(mappedOccurrences.map((entry) => entry.occurrence.instancePath.join("/"))).size).toBe(3);
   });
 
   it.each(["A::out[0]", "A#out[0]", "A?.out[0]", "A.hidden[0]", "A.out[false]", "A.scalar[0]"])(
