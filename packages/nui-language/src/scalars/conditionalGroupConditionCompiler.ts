@@ -106,7 +106,7 @@ export const compileConditionalGroupConditions = ({
     if (!attr) return;
 
     const span: DslSpan = { start: attr.valueStart, end: attr.valueEnd };
-    const authored = Boolean(authoredGeometryForStatement && attr.value.includes("#"));
+    const authored = Boolean(authoredGeometryForStatement);
     const parsed = parseScalarExpression(" ".repeat(attr.valueStart) + attr.value, span, { rolePostfix: authored });
     if (!parsed.ast) return; // Not scalar-expression syntax: numeric evaluation owns it.
     const ast = parsed.ast;
@@ -154,6 +154,7 @@ export const compileConditionalGroupConditions = ({
       ast,
       statementIndex,
       catalog: bindingAnalysis.catalog,
+      resolveAuthoredRecordMembers: authored,
       referenceResolutions: references.map((_, index) => resolutionAt(index)!)
     });
     if (prepared.issues.length > 0) {
@@ -176,6 +177,7 @@ export const compileConditionalGroupConditions = ({
         // Conditions use the dependency graph, so a lexically proven later
         // receiver is valid; its branch guard still governs the edge.
         allowLaterAuthoredGeometryReceiver: authored ? true : undefined,
+        allowDirectAuthoredCollectionLength: authored ? true : undefined,
         additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
           ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex, node })
           : undefined,

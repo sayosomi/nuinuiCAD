@@ -5479,7 +5479,7 @@ line Extended = from(source: extended)`, true);
     const sourceFor = (chooseLater: boolean) => [
       "nui 1",
       `const chooseLater: boolean = ${chooseLater}`,
-      "if (if (chooseLater) { Later.length > 0 } else { false }) {",
+      "if (if (chooseLater) { Later#length > 0 } else { false }) {",
       "  point Inside = coordinate(x: 1, y: 1)",
       "}",
       "line Later = segment(start: (0, 0), end: (10, 0))"

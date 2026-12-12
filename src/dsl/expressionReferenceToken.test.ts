@@ -236,3 +236,11 @@ describe("reference spelling at the numeric source boundary", () => {
     expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "invalid-choice-literal" })]));
   });
 });
+
+it.each(["L?#", "L ?#len", "L?#end?#"] as const)("preserves a guarded selector's name-only replacement: %s", text => {
+  const from = text.lastIndexOf("?#") + 2;
+  expect(expressionReferenceTokenEndingAt(text, text.length, { authoredGeometry: true })).toMatchObject({
+    kind: "elementProperty", tokenStart: 0, elementToken: "L", optional: true,
+    from, to: text.length, query: text.slice(from), authoredGeometrySelectors: text.includes("end") ? ["end"] : []
+  });
+});

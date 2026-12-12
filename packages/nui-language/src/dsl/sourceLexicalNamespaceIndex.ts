@@ -697,13 +697,15 @@ export const buildSourceLexicalNamespaceIndex = (
     ? [{ bodyScopeId: `module:${stableStatementIdByIndex.get(statementIndex)}`, value: statement,
         parameters: statement.parameters.map((parameter, index) => ({ index, name: parameter.name, value: parameter })) }]
     : []);
-  const resolveRecordPath = (statementIndex: number, path: DslReferencePath): SourceLexicalLookupWithExternal => {
-    if (path.segments.length < 2 || path.absolute) return resolveSourceLexicalPath(baseIndex, statementIndex, path, options);
+  const resolveRecordPath = (
+    statementIndex: number, path: DslReferencePath, pathOptions: ResolveSourceLexicalPathOptions = options
+  ): SourceLexicalLookupWithExternal => {
+    if (path.segments.length < 2 || path.absolute) return resolveSourceLexicalPath(baseIndex, statementIndex, path, pathOptions);
     const first = resolveModuleLexicalDeclaration({ sourceNamespace: baseIndex, stableStatementIdByIndex,
       parameterOverlays: recordTypeParameterOverlays }, statementIndex, path.segments[0]!);
     if (first.kind === "parameter" || first.kind === "iteration") return { kind: "undefined" };
     return first.kind === "resolved"
-      ? resolveSourceLexicalPathFromDeclaration(baseIndex, first.declaration, path.segments.slice(1), options) : first;
+      ? resolveSourceLexicalPathFromDeclaration(baseIndex, first.declaration, path.segments.slice(1), pathOptions) : first;
   };
   const recordSemanticAnalysis = options.recordSemanticAnalysis ?? analyzeRecordSemantics({
     statements,
@@ -723,7 +725,9 @@ export const buildSourceLexicalNamespaceIndex = (
     stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
     statements,
     stableStatementIdByIndex,
-    resolvePath: resolveRecordPath,
+    resolvePath: (statementIndex, path) => resolveRecordPath(statementIndex, path,
+      { ...options, authoredRolePath: options.stagedAuthoredEndpoint }),
+    resolveGeneratedPart: (head, member) => resolveSourceGeneratedPart(baseIndex, head, member),
     resolveExternalRecordDefinition: options.recordTypes?.resolveExternalDefinition,
     deferImportedTypes: options.recordTypes?.deferImportedTypes,
     resolveGeometryStageSelection: options.resolveGeometryStageSelection,

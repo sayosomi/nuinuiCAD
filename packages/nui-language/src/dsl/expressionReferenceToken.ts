@@ -101,7 +101,7 @@ export const expressionReferenceTokenEndingAt = (
           ...(member ? { authoredGeometryMember: member } : {})
         };
       }
-      if (last?.kind !== "geometry" || last.optional) continue;
+      if (last?.kind !== "geometry") continue;
       const selectors: (string | number)[] = [];
       let supported = true;
       const receiverMember = suffix[0];
@@ -112,7 +112,9 @@ export const expressionReferenceTokenEndingAt = (
       const receiverParts = Number(Boolean(member)) + Number(occurrenceIndex !== undefined);
       // Only consume an index directly on the receiver or its one public member.
       for (const part of suffix.slice(receiverParts, -1)) {
-        if (part.kind === "geometry" && !part.optional) selectors.push(part.name);
+        if (part.kind === "geometry" && (last.optional
+          ? part.optional && selectors.length === 0 && (part.name === "start" || part.name === "end")
+          : !part.optional)) selectors.push(part.name);
         else if (part.kind === "index" && selectors.length > 0 && /^\d+$/.test(part.expression)) selectors.push(Number(part.expression));
         else { supported = false; break; }
       }
@@ -121,6 +123,7 @@ export const expressionReferenceTokenEndingAt = (
         kind: "elementProperty", tokenStart, tokenEnd: pos, from: last.nameRange.start, to: last.nameRange.end,
         sigil: false, elementToken: reference.pathText, elementFrom: reference.pathRange.start, elementTo: reference.pathRange.end,
         query: last.name, authoredGeometrySelectors: selectors,
+        ...(last.optional ? { optional: true as const } : {}),
         ...(occurrenceIndex !== undefined ? { occurrenceIndex } : {}),
         ...(member ? { authoredGeometryMember: member } : {})
       };

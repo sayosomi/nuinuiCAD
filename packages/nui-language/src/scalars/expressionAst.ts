@@ -356,8 +356,13 @@ export const projectAuthoredGuardedScalarAccess = (
     } };
   }
   if (!first || first.kind === "index" || !first.optional) return null;
+  // Grouping does not pick a different optional receiver. Keep the original
+  // authored receiver extent while leaving the canonical name/selector spans intact.
+  let receiver = node.receiver;
+  while (receiver.kind === "group") receiver = receiver.expression;
   const access: ScalarOptionalMemberExpressionNode = {
-    kind: "optionalMember", span: node.span, receiver: node.receiver,
+    kind: "optionalMember", span: node.span,
+    receiver: receiver === node.receiver ? receiver : { ...receiver, span: node.receiver.span },
     operatorSpan: first.markerRange, memberSpan: first.nameRange, member: first.name
   };
   if (node.postfix.length === 1) return { access, role: first.kind };

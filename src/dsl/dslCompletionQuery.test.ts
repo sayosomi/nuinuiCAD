@@ -1652,3 +1652,38 @@ it("#2320 completes only writable owners and authored endpoint selectors in muta
     expect(result?.candidates.filter(candidate => candidate.kind === "geometry").map(candidate => candidate.label).sort()).toEqual(expected);
   }
 });
+
+it.each([
+  ["Maybe?#length", "Maybe?#", "length", "length"],
+  ["Maybe ?#length", "Maybe ?#len", "length", "length"],
+  ["Maybe?#end?#x", "Maybe?#end?#", "x", "x"],
+  ["Edge?#length", "Edge?#len", "length", null],
+  ["Config?#length", "Config?#len", "length", null]
+] as const)("#2320 completes a proven optional geometry receiver without replacing the guard: %s", (expression, prefix, name, expected) => {
+  const source = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))",
+    "const Maybe: path? = Edge", "record Size(length: number)", "const Config: Size? = Size(length: 7)",
+    `const result: number = ${expression} ?? 0`
+  ].join("\n");
+  const result = exactQuery(source, prefix);
+  const from = source.lastIndexOf("?#") + 2;
+  expect(result?.category).toBe("elementParameter");
+  expect(result?.replacementRange).toEqual({ from, to: from + name.length });
+  const offered = result?.candidates.filter(candidate => candidate.kind === "property").map(candidate => candidate.label);
+  if (expected) expect(offered).toContain(expected);
+  else expect(offered).toEqual([]);
+});
+
+it.each([
+  ["const result: number = Maybe?#", "const result: number = Maybe?#", true],
+  ["module Measure(Maybe: path?) {\n const value: number = Maybe?#length ?? 0\n}", "Maybe?#len", true],
+  ["module Measure(Maybe: number?) {\n const value: number = Maybe?#length ?? 0\n}", "Maybe?#len", false]
+] as const)("#2320 applies optional completion only to the exact local receiver: %s", (tail, marker, offered) => {
+  const source = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))",
+    "const Maybe: path? = Edge", tail
+  ].join("\n");
+  const result = exactQuery(source, marker);
+  expect(result?.category).toBe("elementParameter");
+  expect(result?.candidates.some(candidate => candidate.kind === "property" && candidate.label === "length")).toBe(offered);
+});

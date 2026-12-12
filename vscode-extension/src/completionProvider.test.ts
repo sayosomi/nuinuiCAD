@@ -1444,3 +1444,26 @@ it("#2320 does not offer an automatic geometry completion for # inside a color l
     undefined as never, { triggerCharacter: "#" } as vscode.CompletionContext);
   expect(result).toEqual([]);
 });
+
+it("#2320 replaces only the name after a guarded geometry selector in the native provider", async () => {
+  const raw = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))", "const Maybe: path? = Edge",
+    "const value: number = Maybe ?#length ?? 0"
+  ].join("\r\n");
+  const normalized = raw.replaceAll("\r\n", "\n");
+  const document = documentFor(raw);
+  const session = createLanguageAnalysisSession(raw);
+  const sourceRevision = session.getSourceRevision();
+  const compiled = compileDslDocument(normalized, { sourceRevision,
+    assignedStatementIds: new Map(normalized.split("\n").map((_, index) => [index, `native-guarded-${index}`])) });
+  expect(compiled.diagnostics).toEqual([]);
+  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceText: normalized, sourceRevision, compiled })) };
+  const provider = createNuiCompletionProvider(() => session);
+  const start = raw.split("\r\n")[3]!.indexOf("?#") + 2;
+  const position = new vscode.Position(3, start);
+  const result = await provider.provideCompletionItems(document as vscode.TextDocument, position, undefined as never,
+    { triggerCharacter: "#" } as vscode.CompletionContext);
+  const items = Array.isArray(result) ? result : result?.items ?? [];
+  expect(items).toContainEqual(expect.objectContaining({ label: "length", insertText: "length",
+    range: new vscode.Range(position, new vscode.Position(3, start + "length".length)) }));
+});

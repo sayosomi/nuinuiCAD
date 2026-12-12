@@ -168,6 +168,8 @@ export type GeometryArraySemanticAnalysisInput = {
   resolveExternalRecordDefinition?: import("./recordSemanticAnalysis").RecordSemanticAnalysisInput["resolveExternalDefinition"];
   deferImportedTypes?: boolean;
   resolvePath: (statementIndex: number, path: ReturnType<typeof parseDslReferenceToken>) => SourceLexicalLookupWithExternal;
+  resolveGeneratedPart?: (head: import("./sourceLexicalNamespaceIndex").SourceLexicalDeclaration,
+    member: string) => import("./sourceLexicalNamespaceIndex").SourceLexicalLookup;
   /** Uses the compiler's canonical transformation-stage resolver for source
    * geometry references. The property suffix remains unresolved until this
    * owner decides whether it is a stage, endpoint, or invalid property. */
@@ -746,7 +748,10 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           }
         }
 
-        const lookup = input.resolvePath(statementIndex, path);
+        const owner = input.resolvePath(statementIndex, path);
+        const generatedPart = authoredMember && owner.kind === "resolved" && owner.declaration.kind === "extract"
+          ? input.resolveGeneratedPart?.(owner.declaration, authoredMember.name) : undefined;
+        const lookup = generatedPart ?? owner;
         const instance = (input.stagedAuthoredEndpoint
           ? authoredMember !== null && lookup.kind === "resolved"
           : lookup.kind === "invalidTraversal" && path.segments.length === 2 && lookup.segmentIndex === 1)
@@ -802,10 +807,10 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
             }
           }
         }
-        if (authoredMember) {
+        if (authoredMember && generatedPart?.kind !== "resolved") {
           return { kind: "invalid", diagnostic: {
             code: "geometry-array-invalid-member",
-            message: "geometry array member は現在の公開 Module geometry を参照していません。",
+            message: "geometry array member は現在の公開 Module geometry または名前付き生成 part を参照していません。",
             span: member.span
           } };
         }

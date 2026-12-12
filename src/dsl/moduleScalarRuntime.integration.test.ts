@@ -6503,3 +6503,49 @@ it("#2320 uses a nested Module's selected public geometry as a literal collectio
     expect(rejected.diagnostics.some(d => d.severity === "error")).toBe(true);
   }
 });
+
+it.each([
+  ["R?.width", 21], ["R ?.width", 21], ["(R) ?.width", 21],
+  ["L?#length", 5], ["L ?#length", 5], ["(L) ?#length", 5],
+  ["items ?.length", 2], ["R ?#width", null], ["L ?.length", null]
+] as const)("#2320 keeps spacing before the guarded operator on the canonical authored path: %s", (expression, expected) => {
+  const compiled = compileWithIds([
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))", "const L: path? = Edge",
+    "record Size(width: number)", "const R: Size? = Size(width: 21)", "const items: number[]? = [1, 2]",
+    `const result: number = ${expression} ?? 0`
+  ].join("\n"), "issue-2320-guarded-trivia");
+  if (expected === null) {
+    expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    return;
+  }
+  expectValid(compiled);
+  const id = compiled.bindingAnalysis!.catalog.bindings.find(candidate => candidate.name === "result")!.id;
+  const evaluated = evaluateCompiled(compiled);
+  expect(evaluated.errors).toEqual([]);
+  expect(evaluated.computedScalarBindings?.get(id)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+});
+
+it.each([
+  ["extract", "extract Pieces(source: Edge, parts: [Whole: start..end])", 5],
+  ["transformCopy", "transformCopy Pieces(startPoint: (0, 0), scale: 2, parts: [Whole: Edge])", 10]
+] as const)("#2320 resolves generated %s parts through typed geometry literals", (_kind, declaration, length) => {
+  const source = [
+    "nui 1", "line Edge = segment(start: (0, 0), end: (3, 4))", declaration,
+    "const edges: path[] = [Pieces.Whole]",
+    "const measured: number = edges[0]#length", "point Result = coordinate(x: edges.length, y: measured)"
+  ].join("\n");
+  const compiled = compileWithIds(source, "issue-2320-generated-array");
+  expectValid(compiled);
+  const elements = compiled.document!.elements;
+  const result = elements.find(item => item.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
+  for (const evaluation of [evaluateElements(elements, options),
+    evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.computedGeometry.get(result.id)).toMatchObject({ kind: "point", x: 1, y: length });
+  }
+  for (const invalid of ["Pieces::Whole", "Pieces.Missing", "Edge.Whole"]) {
+    const rejected = compileWithIds(source.replace("Pieces.Whole", invalid), "issue-2320-invalid-generated-array");
+    expect(rejected.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+  }
+});

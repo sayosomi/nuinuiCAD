@@ -256,7 +256,8 @@ export const tokenizeScalarExpression = (
     }
     if (options.rolePostfix && (char === "." || char === "?" || char === "#")) {
       const receiver = tokens.at(-1);
-      if ((receiver?.kind === "rightBracket" || receiver?.kind === "rightParen") && receiver.span.end === index) {
+      if ((receiver?.kind === "rightBracket" || receiver?.kind === "rightParen") &&
+          (receiver.span.end === index || (char === "?" && (source[index + 1] === "." || source[index + 1] === "#")))) {
         const postfix = readDslReferenceRolePostfix(source, index, end, referenceOptions);
         if (postfix.kind === "invalid") {
           return { tokens, error: { code: "unexpected-token", span: postfix.error.range, message: postfix.error.message } };

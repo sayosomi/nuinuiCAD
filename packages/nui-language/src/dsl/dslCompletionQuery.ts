@@ -3,6 +3,7 @@ import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./examp
 import { queryDslLocalArgumentCompletion } from "./dslLocalArgumentQueries";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { readableRecordFields } from "./recordSemanticAnalysis";
+import { isModuleLookupVisibleWithinBody, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { transformCopyDeclarationArguments } from "./dslExtractParser";
 import { bezierKnotFields } from "./dslBezierKnots";
@@ -1760,6 +1761,41 @@ const queryCandidates = (
     if (context.authoredGeometrySelectors) {
       const prefix = input.lineText.slice(context.from, input.localPosition);
       const selectors = context.authoredGeometrySelectors;
+      if (context.optional) {
+        // The guarded selector is not available on an ordinary drawable or a
+        // Record. Use the current exact lexical declaration's optional type.
+        const namespace = compiled.sourceLexicalNamespace;
+        if (!namespace || context.authoredGeometryMember || context.occurrenceIndex !== undefined ||
+            context.expectedScalarType?.kind !== "number") return [];
+        const path = parseDslReferenceToken(context.elementToken);
+        const ids = compiled.statementMap?.statementIdByStatementIndex;
+        const ownerIndex = moduleOwnerIndexOf(compiled.statements, statementIndex);
+        const owner = ownerIndex === null ? undefined :
+          namespace.allDeclarations.find(declaration => declaration.statementIndex === ownerIndex && declaration.statement.kind === "moduleDefinition");
+        if (ownerIndex !== null && (!owner || owner.statement.kind !== "moduleDefinition" || !ids)) return [];
+        const ownerScope = owner ? compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(owner.statementId)?.bodyScopeId : undefined;
+        if (owner && !ownerScope) return [];
+        const lookup = ids ? resolveModuleLexicalPath({
+          sourceNamespace: namespace, stableStatementIdByIndex: ids,
+          parameterOverlays: ownerScope && owner?.statement.kind === "moduleDefinition" ? [{
+            bodyScopeId: ownerScope, value: owner,
+            parameters: owner.statement.parameters.map((value, index) => ({ index, name: value.name, value }))
+          }] : []
+        }, statementIndex, path) : resolveSourceLexicalPath(namespace, statementIndex, path);
+        if (lookup.kind !== "resolved" && lookup.kind !== "parameter") return [];
+        if (ownerScope && !isModuleLookupVisibleWithinBody(namespace, lookup, ownerScope)) return [];
+        const type = lookup.kind === "parameter" ? lookup.parameter.value.valueType :
+          lookup.declaration.statement.kind === "typedDeclaration" ? lookup.declaration.statement.valueType : null;
+        if (!isDslOptionalValueType(type) || !isDslGeometryValueType(type.valueType)) return [];
+        const identity = lookup.kind === "parameter"
+          ? `${lookup.definition.value.statementId}:parameter:${lookup.parameter.index}` : lookup.declaration.statementId;
+        const target = numericGeometryStaticTargetForModuleInterface(type.valueType.kind);
+        return numericGeometryPropertiesForStaticTarget(target).flatMap(property =>
+          authoredGeometryPropertyCandidate(property, `${identity}:${property}`, selectors).map(candidate => ({
+            ...candidate, label: candidate.label.replaceAll("#", "?#")
+          }))
+        );
+      }
       if (context.expectedGeometryEndpoint && selectors.length === 0) {
         if (context.authoredGeometryMember) return moduleAuthoredGeometryMemberEndpointCandidates(
           compiled, statementIndex, context.elementToken, context.authoredGeometryMember, context.occurrenceIndex

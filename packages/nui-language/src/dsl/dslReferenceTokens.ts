@@ -265,7 +265,7 @@ const sourceReferenceError = (
   message: string
 ): DslSourceReferenceParseError => ({ kind: "invalid", code, range, message });
 
-/** Reads contiguous role postfixes; expression parsers may own index interiors. */
+/** Reads role postfixes; only optional markers may follow whitespace. Expression parsers may own index interiors. */
 export const readDslReferenceRolePostfix = (
   source: string,
   start: number,
@@ -276,6 +276,12 @@ export const readDslReferenceRolePostfix = (
   const postfix: DslReferencePostfix[] = [];
   let cursor = start;
   while (cursor < end) {
+    if (/\s/.test(source[cursor]!)) {
+      let next = cursor + 1;
+      while (next < end && /\s/.test(source[next]!)) next += 1;
+      if (next + 1 >= end || source[next] !== "?" || (source[next + 1] !== "." && source[next + 1] !== "#")) break;
+      cursor = next;
+    }
     const first = source[cursor];
     if (first === "[") {
       if (options.parseOccurrenceIndex === false) break;

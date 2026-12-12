@@ -48,3 +48,17 @@ describe("#2320 scalar reference token roles", () => {
     expect(tokenize("P#").error?.span).toEqual({ start: 1, end: 2 });
   });
 });
+
+it.each([["R", "?."], ["(R)", "?."], ["L", "?#"], ["(L)", "?#"]] as const)(
+  "keeps the exact marker and name offsets after receiver trivia: %s %s",
+  (receiver, marker) => {
+    const source = `${receiver} \t${marker}width ?? 0`;
+    const start = source.indexOf(marker);
+    const result = tokenize(source);
+    expect(result.error).toBeNull();
+    expect(result.tokens.find(token => token.kind === "rolePostfixProperty")).toMatchObject({
+      role: marker === "?." ? "member" : "geometry", optional: true, property: "width",
+      operatorSpan: { start, end: start + 2 }, propertySpan: { start: start + 2, end: start + 7 }
+    });
+  }
+);
