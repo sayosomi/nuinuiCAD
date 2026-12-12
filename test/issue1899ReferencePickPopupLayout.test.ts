@@ -2188,6 +2188,10 @@ describe("Issue #1899 actual-browser popup layout", () => {
     try {
       await page.evaluate(payload => {
         window.issue1899Fixture.installLegalFixture(payload);
+        // The overlap target is fixed by the fixture, not by ribbon font metrics.
+        window.issue1899Fixture.setOrdinaryRibbonPositions({
+          viewport: { x: 8, y: 8 }, display: { x: 8, y: 205 }, grid: { x: 8, y: 157 }
+        });
         window.issue1899Fixture.setScenario("ordinaryProduction");
         const root = document.getElementById("canvas-root")!;
         root.style.width = "240px";
@@ -2200,7 +2204,13 @@ describe("Issue #1899 actual-browser popup layout", () => {
         .toEqual([240, 240]);
       await waitForHostControlsSettled(page);
       const canvas = (await page.locator(".canvas-viewport").boundingBox())!;
-      await page.mouse.click(canvas.x + canvas.width / 2 - 40, canvas.y + canvas.height / 2 - 25);
+      const anchor = { x: canvas.x + canvas.width / 2 - 40, y: canvas.y + canvas.height / 2 - 25 };
+      const hit = await page.evaluate(({ x, y }) => {
+        const front = document.elementFromPoint(x, y);
+        return { drawing: Boolean(front?.closest(".canvas-drawing-layer")), target: front?.outerHTML.slice(0, 250) };
+      }, anchor);
+      expect(hit.drawing, JSON.stringify(hit)).toBe(true);
+      await page.mouse.click(anchor.x, anchor.y);
       const popup = page.locator(".canvas-viewport > .canvas-overlap-candidate-menu--ordinary");
       await expect.poll(() => popup.getByRole("option").count()).toBe(20);
       const bounds = await popup.evaluate(el => {
