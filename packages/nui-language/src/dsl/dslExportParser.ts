@@ -56,6 +56,9 @@ const shiftedDeclaration = (
   ...statement,
   keywordSpan: { start: statement.keywordSpan.start + offset, end: statement.keywordSpan.end + offset },
   nameSpan: shiftedSpan(statement.nameSpan, offset),
+  ...(statement.layerReferenceSpan ? {
+    layerReferenceSpan: { start: statement.layerReferenceSpan.start + offset, end: statement.layerReferenceSpan.end + offset }
+  } : {}),
   choiceOptionSpans: statement.choiceOptionSpans.map((span) => ({ start: span.start + offset, end: span.end + offset })),
   payloadSpans: Object.fromEntries(
     Object.entries(statement.payloadSpans).map(([key, span]) => [key, { start: span.start + offset, end: span.end + offset }])

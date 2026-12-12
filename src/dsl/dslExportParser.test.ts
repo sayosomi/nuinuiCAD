@@ -9,6 +9,21 @@ import { parseDslExportStatement, parseDslExportedGeometryStatement } from "@nui
 import { parseDsl } from "@nuinuicad/nui-language";
 
 describe("DSL exported geometry parser", () => {
+  it("#2165 projects an exported const Layer token independently of its type and multiline value", () => {
+    const source = [
+      "nui 1", "module Piece() {", "  layer Ink",
+      "  export const Anchor: point in Ink = coordinate(",
+      "    x: 3, y: 4", "  )", "}"
+    ].join("\n");
+    const result = parseDsl(source);
+    expect(result.diagnostics).toEqual([]);
+    const declaration = result.statements.find(item => item.kind === "typedDeclaration");
+    expect(declaration).toMatchObject({ exported: true, valueType: { kind: "point" }, layerReference: "Ink" });
+    const from = source.indexOf("in Ink") + 3;
+    expect(declaration?.layerReferencePhysicalSpan?.segments).toEqual([{ from, to: from + 3 }]);
+    expect(declaration?.initializer).toMatch(/^coordinate\(.*x: 3, y: 4.*\)$/s);
+  });
+
   it.each(DSL_GEOMETRY_DECLARATION_CATEGORIES)("accepts canonical geometry category: %s", (category) => {
     const construction = constructionCandidatesFor(category)[0]?.construction;
     expect(construction).toBeDefined();

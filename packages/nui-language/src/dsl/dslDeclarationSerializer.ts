@@ -24,5 +24,6 @@ export const serializeTypedDeclaration = (
 ): string => {
   const type = statement.valueType ? typeText(statement.valueType) : "";
   const exportPrefix = statement.exported ? "export " : "";
-  return `${exportPrefix}${statement.bindingKind} ${formatDslName(statement.name)}: ${type} = ${statement.initializer}`;
+  const layer = statement.layerReference === undefined ? "" : ` in ${formatDslName(statement.layerReference)}`;
+  return `${exportPrefix}${statement.bindingKind} ${formatDslName(statement.name)}: ${type}${layer} = ${statement.initializer}`;
 };

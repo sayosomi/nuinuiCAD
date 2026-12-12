@@ -1,5 +1,6 @@
 import type { DslSpan } from "./dslTypes";
-import type { DslValueType } from "./dslValueTypes";
+import { isDslGeometryValueType, type DslValueType } from "./dslValueTypes";
+import { parseLayerMembership, topLevelWordIndex } from "./dslCallParser";
 import { unquoteDslString } from "./dslTokens";
 import {
   parseDslDeclaredValueType,
@@ -37,6 +38,9 @@ export type DslTypedDeclarationStatement = {
   /** Optional source-owned step/bounds metadata for a `number(...)` type annotation. */
   /** Raw, unparsed initializer source text - never evaluated || re-quoted. */
   initializer: string;
+  /** Authored Source-only Layer; no runtime membership is created for a const. */
+  layerReference?: string;
+  layerReferenceSpan?: DslSpan;
   payloadSpans: Record<string, DslSpan>;
   args: [];
   attrs: [];
@@ -144,8 +148,10 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
       presentation: { key: `diagnostic.${MISSING_DECLARED_TYPE_CODE}` }
     });
   }
+  const headerEnd = equals >= 0 ? equals : rest.end;
+  const layerAt = colon >= 0 ? topLevelWordIndex(logicalText, "in", colon + 1, headerEnd) : -1;
   const typeSpan: DslSpan =
-    colon >= 0 ? trimSpan(logicalText, colon + 1, equals >= 0 ? equals : rest.end) : { start: rest.end, end: rest.end };
+    colon >= 0 ? trimSpan(logicalText, colon + 1, layerAt >= 0 ? layerAt : headerEnd) : { start: rest.end, end: rest.end };
   if (colon >= 0 && typeSpan.start === typeSpan.end) {
     diagnostics.push({
       message: `${keyword} には型注釈(: 型)が必要です。`,
@@ -178,6 +184,16 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
       ? { valueType: null, choiceOptionSpans: [] }
       : parseDslDeclaredValueType(logicalText, typeSpan, diagnostics);
 
+  const layerClause = layerAt < 0 ? null : trimSpan(logicalText, layerAt, headerEnd);
+  const layer = layerClause ? parseLayerMembership(logicalText, layerClause, diagnostics) : {};
+  const layerEligible = isDslGeometryValueType(parsedType.valueType);
+  if (layerClause && parsedType.valueType && !layerEligible && layer.layerReference !== undefined) {
+    diagnostics.push({
+      code: "layer-membership-const-type-ineligible",
+      message: "const のレイヤー指定は単一の point・line・path 型に限られます。",
+      span: layerClause
+    });
+  }
 
   const payloadSpans: Record<string, DslSpan> = {};
   if (name.nameSpan) payloadSpans.name = name.nameSpan;
@@ -191,6 +207,7 @@ export const parseDslTypedDeclarationStatement = (logicalText: string): DslDecla
       ...name,
       keywordSpan,
       valueType: parsedType.valueType,
+      ...(layerEligible ? layer : {}),
       choiceOptionSpans: parsedType.choiceOptionSpans,
       initializer: logicalText.slice(initializerSpan.start, initializerSpan.end),
       payloadSpans,

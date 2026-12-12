@@ -335,7 +335,7 @@ type ParsedNameWithModifiers = ReturnType<typeof parseName> & {
   layerReferenceSpan?: DslSpan;
 };
 
-const parseLayerMembership = (
+export const parseLayerMembership = (
   source: string,
   span: DslSpan,
   diagnostics: DslCallDiagnostic[]

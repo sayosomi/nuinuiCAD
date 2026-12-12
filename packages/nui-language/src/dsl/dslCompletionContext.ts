@@ -47,7 +47,9 @@ import type { ScalarType } from "../scalars/types";
 import type { DslModifierCompletionContext } from "./dslModifierCompletionContext";
 import { typedGeometryPropertyCompletionContextAt } from "./dslTypedGeometryPropertyCompletionContext";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
-import { parseNameWithModifiers } from "./dslCallParser";
+import { parseNameWithModifiers, topLevelWordIndex } from "./dslCallParser";
+import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
+import { isDslGeometryValueType } from "./dslValueTypes";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 
 export type DslCompletionContext =
@@ -531,6 +533,18 @@ const layerReferenceContextAt = (code: string, pos: number): DslCompletionContex
     const head = parseNameWithModifiers(code, { start, end: layerAt }, diagnostics, allowLayerMembership);
     return head.name && diagnostics.length === 0 ? referenceAt(layerAt + 2, end) : null;
   };
+  const declaration = /^\s*(?:export\s+)?(const)\s+/.exec(code);
+  if (declaration) {
+    const declarationStart = declaration[0].lastIndexOf("const");
+    const positions = scanDslNesting(code).topLevelPositions;
+    const headerEnd = [...positions].find(index => code[index] === "=") ?? code.length;
+    const layerAt = topLevelWordIndex(code, "in", declaration[0].length, headerEnd);
+    if (layerAt < 0 || pos <= layerAt + 2 || pos > headerEnd || !/\s/.test(code[layerAt + 2] ?? "")) return null;
+    const prefix = parseDslTypedDeclarationStatement(code.slice(declarationStart, layerAt));
+    if (!prefix.statement?.name || !isDslGeometryValueType(prefix.statement.valueType) ||
+        prefix.diagnostics.some(diagnostic => diagnostic.code !== "missing-declaration-initializer")) return null;
+    return referenceAt(layerAt + 2, headerEnd);
+  }
   const keyword = /^\s*(?:export\s+)?(point|line|path|curve|arc|text|image|extract|transformCopy|group|instance|print|svg)\s+/.exec(code);
   if (!keyword) return null;
   const kind = keyword[1]!;
