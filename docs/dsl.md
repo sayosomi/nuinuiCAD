@@ -278,7 +278,7 @@ transformCopy Copied(
 )
 ```
 
-`Copied::shoulder` and `Copied::side` are separate drawable paths. Each
+`Copied.shoulder` and `Copied.side` are separate drawable paths. Each
 source keeps its direction, primitives and closedness. The common transform
 translates, optionally reflects about the destination vertical, scales, and
 then rotates. Omit `endPoint` to transform about `startPoint` without a

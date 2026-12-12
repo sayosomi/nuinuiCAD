@@ -6,7 +6,7 @@ reached through a qualified namespace path such as `Front::Hem`, subject to
 the usual lexical and activity rules. `if` and `for` create unnamed
 lexical scopes; their children have no user-visible `::` path and follow the
 normal block-scope rules. Modules are closed scopes: callers can reach only
-declarations marked `export`, through an instance path such as `front::Hem`.
+declarations marked `export`, through an instance path such as `front.Hem`.
 
 ```text
 group Front {
@@ -87,7 +87,7 @@ materialized during the iteration may feed a `next` expression.
 Drawable declarations inside a `for` create ordered runtime occurrences under
 their source/template declaration. Use `Name[index]` to address one
 occurrence, where `index` is a finite, integral, non-negative numeric
-expression; `Name[index].property` reads a property from that occurrence.
+expression; `Name[index]#length` reads the length of a line-like occurrence.
 Nested statement-for expansions preserve the complete occurrence path. A bare
 `Name` is accepted only when exactly one occurrence is available and otherwise
 reports an unavailable/ambiguous occurrence rather than choosing zero.
