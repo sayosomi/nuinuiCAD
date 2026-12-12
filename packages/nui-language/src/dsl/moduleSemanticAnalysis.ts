@@ -1947,6 +1947,23 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 }
               };
             }
+            if (lookup.kind === "iteration" && !path.absolute && path.segments.length === 1 &&
+                lookup.valueType && isDslGeometryValueType(lookup.valueType)) {
+              const property = sourceNumericGeometryPropertyForStaticTarget(
+                numericGeometryStaticTargetForModuleInterface(lookup.valueType.kind), selectors);
+              if (!property) return unsupportedOnKnownGeometry();
+              const node = {
+                kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
+                elementNameSpan: receiver.nameSpan, property: property.replace(/^(start|end)Point\.([xy])$/, "$1.$2"),
+                propertySpan: { start: propertyStart.nameRange.start, end: access.span.end }
+              };
+              const resolution = geometryPropertyResolver?.(node);
+              const target = resolution?.target;
+              return resolution && target?.kind === "geometryValueForBinder" &&
+                target.binderId === `binding:iteration:${lookup.statementId}` &&
+                target.statementId === lookup.statementId && target.statementIndex === lookup.statementIndex
+                ? { node, resolution } : null;
+            }
             if (lookup.kind === "parameter") {
               const interfaceType = moduleGeometryInterfaceTypeOf(lookup.parameter.parameter.type);
               if (!interfaceType) return null;

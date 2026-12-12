@@ -310,4 +310,30 @@ describe("SAY-474 Module collection carry indexing through persistent Rust stdio
       expect(points.find(geometry => geometry.name === "Present")).toMatchObject({ kind: "point", x: 7, y: 10 });
     }
   }, 60_000);
+
+  it("reads authored immutable and drawable Module exports through their canonical carriers", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "module Provider() {",
+      "  export const Published: point = coordinate(x: 11, y: 23)",
+      "  export line Edge = segment(start: (0, 0), end: (9, 12))",
+      "}",
+      "instance Source = Provider()",
+      "point Qualified = coordinate(x: Source.Published#x, y: Source.Published#y)",
+      "point Length = coordinate(x: Source.Edge#length, y: 0)"
+    ].join("\n"), true);
+    expect(fixture.compiled?.doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
+    const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
+    expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
+    for (const payload of [tsPayload, rustPayload]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const points = [...result.computedGeometry.values()].filter(geometry => geometry.kind === "point");
+      expect(points.find(geometry => geometry.name === "Qualified")).toMatchObject({ kind: "point", x: 11, y: 23 });
+      expect(points.find(geometry => geometry.name === "Length")).toMatchObject({ kind: "point", x: 15, y: 0 });
+    }
+  }, 60_000);
 });

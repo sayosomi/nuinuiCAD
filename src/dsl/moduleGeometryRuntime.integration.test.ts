@@ -9,7 +9,6 @@ import { buildEvaluationOptions } from "../geometry/productionEvaluationContext"
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   geometryValueOccurrenceKey,
-  propertyBindingOccurrenceKey,
   resolveTypedDependencyGraphRuntime,
   sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
@@ -764,16 +763,17 @@ describe("module geometry runtime", () => {
   });
 
   it("resolves a direct geometry collection parameter as a Module loop source", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "const points: point[] = [(1, 2), (3, 4)]",
       "module M(items: point[]) {",
       "  for item in items {",
-      "    point Mark = coordinate(x: item.x, y: item.y)",
+      "    point Mark = coordinate(x: item#x, y: item#y)",
       "  }",
       "}",
       "instance Use = M(items: points)"
-    ].join("\n"), "module-geometry-parameter-collection-for-group");
+    ].join("\n");
+    const compiled = compileWithIds(source, "module-geometry-parameter-collection-for-group", true);
     expectValid(compiled);
     const loop = compiled.document!.elements.find((element) => element.type === "forGroup");
     expect(loop).toMatchObject({
@@ -787,6 +787,18 @@ describe("module geometry runtime", () => {
     const result = evaluateCompiled(compiled);
     expect(result.errors).toEqual([]);
     expect(result.forGroupGeneratedRows?.filter((row) => row.forGroupId === loop.id)).toHaveLength(2);
+    expect([...result.computedGeometry.values()].filter((geometry) => geometry.kind === "point")
+      .map((geometry) => [geometry.x, geometry.y])).toEqual([[1, 2], [3, 4]]);
+    for (const invalid of [
+      source.replace("item#x", "item.x"),
+      source.replace("item#x", "item#length"),
+      source.replace("item#x", "::item#x"),
+      source.replace("  }\n}", "  }\n  point Outside = coordinate(x: item#x, y: 0)\n}")
+    ]) {
+      const rejected = compileWithIds(invalid, "module-geometry-iteration-invalid", true);
+      expect(rejected.document).toBeNull();
+      expect(errorsOf(rejected).length).toBeGreaterThan(0);
+    }
   });
 
   it("selects conditional geometry collections for length, indexed, and whole-list consumers", () => {
@@ -1337,14 +1349,14 @@ describe("module geometry runtime", () => {
       `instance ${instanceName} = ${moduleName}()`,
       ...(aliasFirst
         ? [
-            `const Alias: point = ${instanceName}::Published`,
-            `point Qualified = coordinate(x: ${instanceName}::Published.x, y: ${instanceName}::Published.y)`,
-            "point Aliased = coordinate(x: Alias.x, y: Alias.y)"
+            `const Alias: point = ${instanceName}.Published`,
+            `point Qualified = coordinate(x: ${instanceName}.Published#x, y: ${instanceName}.Published#y)`,
+            "point Aliased = coordinate(x: Alias#x, y: Alias#y)"
           ]
         : [
-            `point Qualified = coordinate(x: ${instanceName}::Published.x, y: ${instanceName}::Published.y)`,
-            `const Alias: point = ${instanceName}::Published`,
-            "point Aliased = coordinate(x: Alias.x, y: Alias.y)"
+            `point Qualified = coordinate(x: ${instanceName}.Published#x, y: ${instanceName}.Published#y)`,
+            `const Alias: point = ${instanceName}.Published`,
+            "point Aliased = coordinate(x: Alias#x, y: Alias#y)"
           ])
     ].join("\n");
     const variants = [
@@ -1353,13 +1365,17 @@ describe("module geometry runtime", () => {
     ] as const;
 
     for (const [index, variant] of variants.entries()) {
-      const compiled = compileWithIds(sourceFor(variant), `say445-module-${index}`);
+      const compiled = compileWithIds(sourceFor(variant), `say445-module-${index}`, true);
       expectValid(compiled);
       const qualified = named(compiled, "Qualified");
       const qualifiedIndex = [...(compiled.statementMap?.elementIdByStatementIndex ?? [])]
         .find(([, elementId]) => elementId === qualified.id)?.[0] ?? -1;
+      expect(qualifiedIndex).toBeGreaterThanOrEqual(0);
       for (const property of ["x", "y"] as const) {
-        const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(qualifiedIndex, property));
+        const matching = compiled.materializedNumericBindings?.filter(({ elementId, binding }) =>
+          elementId === qualified.id && binding.parameterKey === property);
+        expect(matching).toHaveLength(1);
+        const binding = matching?.[0]?.binding;
         expect(binding, JSON.stringify({ qualifiedIndex, numericBindingKeys: [...(compiled.numericBindings?.keys() ?? [])] })).toBeDefined();
         expect(binding?.references).toEqual([]);
         expect(binding?.typedExpression).toMatchObject({
@@ -1398,15 +1414,18 @@ describe("module geometry runtime", () => {
       "  export line B = segment(start: (0, 0), end: (9, 12))",
       "}",
       "instance I = M()",
-      "point P = coordinate(x: I::B.length, y: 0)"
-    ].join("\n"), "say451-qualified-length");
+      "point P = coordinate(x: I.B#length, y: 0)"
+    ].join("\n"), "say451-qualified-length", true);
     expectValid(compiled);
 
     const caller = named(compiled, "P");
     const callerIndex = [...(compiled.statementMap?.elementIdByStatementIndex ?? [])]
       .find(([, elementId]) => elementId === caller.id)?.[0];
     if (callerIndex === undefined) throw new Error("missing SAY-451 caller statement index");
-    const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(callerIndex, "x"));
+    const matching = compiled.materializedNumericBindings?.filter(({ elementId, binding }) =>
+      elementId === caller.id && binding.parameterKey === "x");
+    expect(matching).toHaveLength(1);
+    const binding = matching?.[0]?.binding;
     const callerStatementId = compiled.statementMap?.statementIdByStatementIndex?.get(callerIndex);
     const callerSites = callerStatementId
       ? compiled.moduleSemanticAnalysis?.rootElementScalarExpressionsByStatementId.get(callerStatementId)
