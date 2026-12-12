@@ -1802,6 +1802,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               const [first, second] = access.postfix;
               if (first?.kind === "member" && second?.kind === "member") {
                 const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, receiver, first);
+                if (!qualified && !isMappedBinder(receiver.name, receiver.nameSpan)) {
+                  const capture = authoredInstanceOuterCapture(lookupIndex, ownerIndex, receiver.name, first.nameRange);
+                  if (capture) return { node: ordinary, resolution: {
+                    target: null, type: null, resolution: "outerCapture", diagnostic: capture
+                  } };
+                }
                 if (qualified) {
                   const property = ordinary.property.slice(first.name.length + 1);
                   const base = `${receiver.name}.${first.name}`;

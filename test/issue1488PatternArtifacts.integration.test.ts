@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { MultiDocumentGraphCoordinator, SavedDocumentArtifactCache, buildMultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { graphInput, compileGraph, id, saved } from "./issue1486Support";
+import { authoredGraphInput as graphInput, compileAuthoredGraph as compileGraph, id, saved } from "./issue1486Support";
 import type { EvaluationResult } from "../src/types/geometry";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { prepareRustEvaluation, evaluatePreparedRust, type RustEvaluationTransport } from "../src/geometry/rustEvaluationRunner";
@@ -20,13 +20,20 @@ import reducers from "./fixtures/issue-1488/reducers.json";
 import rejectedAt from "./fixtures/issue-1488/rejected-missing-at.json";
 import rejectedCapture from "./fixtures/issue-1488/rejected-outer-capture.json";
 import historicalQueries from "./fixtures/issue1486/primary.json";
-import { buildRecordImport } from "./issue1439Support";
+import { buildRecordImport as buildRecordImportWithRole } from "./issue1439Support";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { idsFor } from "./issue1486Support";
 
 import { compare, runtimePath, checkFile } from "./patternArtifactAssertions";
 import { canonicalRegressionFiles, canonicalRegressionSource } from "./canonicalRegressionSource";
 
+const authoredRecordSource = (archived: string) => {
+  const source = canonicalRegressionSource(archived)
+    .replace(/\b((?:Left|Right)::(?:panel|p)|p)::out\b/g, "$1.out");
+  return /^instance data\s*=/m.test(source) ? source.replaceAll("data::out", "data.out") : source;
+};
+const buildRecordImport = (source: string, dependencies: Record<string, string>) =>
+  buildRecordImportWithRole(source, dependencies, undefined, true);
 type Cell = typeof matrix[number];
 type Bundle = ReturnType<typeof compileGraph>;
 type Oracle = Cell["expected"];
@@ -185,9 +192,9 @@ for (let root = 1; root <= 4; root++) it(`R${root}: saved/current/cache → cano
   const independentGraph = coordinator.graphForRoot(id("independent.nui"))!;
   const currentMatrix = matrix.map(cell => ({
     ...cell,
-    source: canonicalRegressionSource(cell.source),
+    source: authoredRecordSource(cell.source),
     saved: { ...cell.saved, ...canonicalRegressionFiles(cell.saved) },
-    dirty: canonicalRegressionSource(cell.dirty)
+    dirty: authoredRecordSource(cell.dirty)
   }));
   const build = async (cell: Cell, source = cell.source, revision = cell.sourceRevision) => {
     const files = { ...cell.saved, "root.nui": source };
@@ -280,12 +287,12 @@ for (let root = 1; root <= 4; root++) it(`R${root}: saved/current/cache → cano
         const wrongInstance = structuredClone(cell);
         wrongInstance.expected.geometry["Left::panel::Edge"] = structuredClone(cell.expected.geometry["Right::panel::Edge"]);
         expect(() => checkGeometry(doc, result, wrongInstance)).toThrow();
-        const exampleSource = sourceWithPanelExample(cell.source, "value: first, origin: data::out");
+        const exampleSource = authoredRecordSource(sourceWithPanelExample(cell.source, "value: first, origin: data::out"));
         const exampleGraph = await buildMultiDocumentImportGraph({
           ...graphInput({ ...cell.saved, "root.nui": exampleSource }, "root.nui", cell.sourceRevision), cache
         });
         const example = documentFor(compileGraph(exampleGraph));
-        expect(example.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+        expect(example.diagnostics.filter(item => item.severity === "error"), JSON.stringify(example.diagnostics)).toEqual([]);
         const prepared = prepareRustEvaluation(example.document.elements, buildEvaluationOptions({ compiledDocument: example }));
         expect(prepared.rustEligible).toBe(true);
         const exampleResult = await evaluatePreparedRust(prepared, transport);
@@ -344,18 +351,18 @@ for (let root = 1; root <= 4; root++) it(`R${root}: saved/current/cache → cano
 }, 120000);
 
 for (const archived of reducers) {
-  const row = { ...archived, source: canonicalRegressionSource(archived.source), saved: canonicalRegressionFiles(archived.saved) };
+  const row = { ...archived, source: authoredRecordSource(archived.source), saved: canonicalRegressionFiles(archived.saved) };
   it(`${row.id}: ${row.family}`, async () => {
     const b = await buildRecordImport(row.source, row.saved);
     const record: Record<string, unknown> = { id: row.id, sourceHash: sha(archived.source), oracleHash: sha(JSON.stringify(row.expected)), errors: b.errors }; records.push(record);
     expect(b.graph.valid).toBe(true);
-    expect(b.analysis.valid).toBe(true);
+    expect(b.analysis.valid, JSON.stringify(b.analysis.diagnostics)).toBe(true);
     expect(b.errors).toEqual([]);
     const doc = b.compiled as LastGoodDslDocument;
     if (row.id === "M2" || row.id === "X2") {
       if (row.id === "X2") {
         const source = sourceWithPanelExample(row.source, "v: r");
-        const local = compileDslDocument(source, { sourceRevision: 1, assignedStatementIds: idsFor("root.nui", source) }) as LastGoodDslDocument;
+        const local = compileDslDocument(source, { sourceRevision: 1, assignedStatementIds: idsFor("root.nui", source, true), stagedRootScalarReferenceRoles: true }) as LastGoodDslDocument;
         expect(local.diagnostics).toEqual([]);
         const prepared = prepareRustEvaluation(local.document.elements, buildEvaluationOptions({ compiledDocument: local }));
         expect(prepared.rustEligible).toBe(true);
@@ -384,21 +391,21 @@ for (const archived of reducers) {
 
 it("F1 private grouped record export fails closed", async () => {
   const row = reducers[0];
-  const b = await buildRecordImport(canonicalRegressionSource(row.source).replace("export const out", "const out"), canonicalRegressionFiles(row.saved));
+  const b = await buildRecordImport(authoredRecordSource(row.source).replace("export const out", "const out"), canonicalRegressionFiles(row.saved));
   expect(b.errors.length).toBeGreaterThan(0);
 });
 
 it("retains all rejected drafts as grammar/closed-scope controls", async () => {
   for (const cell of rejectedAt) {
-    const b = await buildRecordImport(canonicalRegressionSource(cell.source), canonicalRegressionFiles(cell.saved));
+    const b = await buildRecordImport(authoredRecordSource(cell.source), canonicalRegressionFiles(cell.saved));
     expect(b.graph.valid).toBe(false);
     expect(b.graph.nodes.get(b.graph.rootDocumentId)!.sourceDiagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "settings-missing-named-argument", severity: "error" })
     ]));
   }
   for (const cell of rejectedCapture) {
-    const b = await buildRecordImport(canonicalRegressionSource(cell.source), canonicalRegressionFiles(cell.saved));
+    const b = await buildRecordImport(authoredRecordSource(cell.source), canonicalRegressionFiles(cell.saved));
     expect(b.analysis.valid).toBe(false);
-    expect(b.analysis.diagnostics.some(d => d.message.includes("outer module instance"))).toBe(true);
+    expect(b.analysis.diagnostics.some(d => d.message.includes("outer module instance")), JSON.stringify(b.analysis.diagnostics)).toBe(true);
   }
 });
