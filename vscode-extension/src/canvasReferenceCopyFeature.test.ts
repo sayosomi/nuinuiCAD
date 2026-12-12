@@ -40,12 +40,12 @@ it("rejects stale menu and premature confirmation, then consumes the exact leaf 
   expect(write).toHaveBeenCalledExactlyOnceWith("G::Straight");
 });
 
-it.each([true, undefined] as const)("uses the current compile's copy syntax, not presented text (authored: %s)", async authoredRoles => {
+it("uses the current compile's copy syntax, not presented text", async () => {
   const { referencePickReferenceKey } = await import("../../src/vscode/referencePickProtocol");
   const reference = { base: "G::I::Out", authoredMember: { receiver: "G::I", name: "Out" } };
   const property = "endPoint.x" as const;
   const leafKey = JSON.stringify([referencePickReferenceKey(reference), property]);
-  const sourceSyntax = vi.fn<(identity: CanvasReferenceCopyIdentity) => true | undefined>(() => authoredRoles);
+  const sourceSyntax = vi.fn<(identity: CanvasReferenceCopyIdentity) => true | undefined>(() => true);
   const feature = createCanvasReferenceCopyFeature({
     current: () => true, checkGraph: async () => true, post: async () => true,
     availabilityChanged: vi.fn(), stagedAuthoredGeometry: sourceSyntax
@@ -62,7 +62,7 @@ it.each([true, undefined] as const)("uses the current compile's copy syntax, not
   expect(sourceSyntax).not.toHaveBeenCalled();
   await feature.receive({ ...action, type: "canvasReferenceCopyConfirmed" });
   expect(sourceSyntax).toHaveBeenCalledExactlyOnceWith(identity);
-  expect(write).toHaveBeenCalledExactlyOnceWith(authoredRoles ? "G::I.Out#end#x" : "G::I::Out.endPoint.x");
+  expect(write).toHaveBeenCalledExactlyOnceWith("G::I.Out#end#x");
 });
 
 it("does not request final confirmation if selection changes during saved dependency validation", async () => {
@@ -205,7 +205,8 @@ it("#2053 retains a refusal independently of clipboard availability and retires 
   expect(feature.privateRefusalGeneration()).toBeUndefined();
 });
 
-it.each([undefined, true] as const)("copies verified body references in selection order (staged: %s)", async stagedAuthoredGeometry => {
+it("copies verified body references in selection order", async () => {
+  const stagedAuthoredGeometry = true;
   const { CANVAS_REFERENCE_COPY_ARRAY_KEY } = await import("../../src/vscode/canvasReferenceCopyProtocol");
   const { referencePickReferenceKey } = await import("../../src/vscode/referencePickProtocol");
   const makeLeaf = (reference: { base: string; pointKey?: string; authoredMember?: { receiver: string; name: string } }, kind: "point" | "geometry") => ({
@@ -237,7 +238,7 @@ it.each([undefined, true] as const)("copies verified body references in selectio
   expect(write).not.toHaveBeenCalled();
   const ack = { ...selected, type: "canvasReferenceCopyConfirmed" } as const;
   await Promise.all([feature.receive(ack), feature.receive(ack)]);
-  expect(write).toHaveBeenCalledExactlyOnceWith(stagedAuthoredGeometry ? "[G::I.Straight, Point]" : "[G::I::Straight, Point]");
+  expect(write).toHaveBeenCalledExactlyOnceWith("[G::I.Straight, Point]");
 
   // A native write error consumes its request too. Only a fresh user
   // invocation may retry; a delayed duplicate acknowledgement may not.

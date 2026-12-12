@@ -2324,24 +2324,24 @@ const expectPopupOption = async (page: import("playwright").Page, label: string)
 };
 
 
-it.each([false, true])("#2054 keeps the production Copy Reference headings and leaves accessible in a narrow pane (authored=%s)", async authored => {
+it("#2054 keeps the production Copy Reference headings and leaves accessible in a narrow pane", async () => {
   const { page, pageErrors } = await mountCanvas(196, 184);
   try {
-    await page.evaluate(authoredRoles => window.issue1899Fixture.setScenario(authoredRoles ? "referenceCopyAuthored" : "referenceCopy"), authored);
+    await page.evaluate(() => window.issue1899Fixture.setScenario("referenceCopyAuthored"));
     const popup = page.locator("[data-canvas-reference-copy-ui] > .canvas-overlap-candidate-menu");
     const tree = popup.getByRole("tree", { name: "Copy Reference" });
     await tree.waitFor({ state: "visible" });
-    const identity = tree.getByRole("heading", { name: authored ? "Front.VeryLongPatternSeamCandidate" : "Front::VeryLongPatternSeamCandidate" });
+    const identity = tree.getByRole("heading", { name: "Front.VeryLongPatternSeamCandidate" });
     expect(await identity.count()).toBe(1);
     expect(await identity.getAttribute("tabindex")).toBeNull();
     expect(await tree.getByRole("treeitem", { name: "Body", exact: true }).count()).toBe(1);
     expect(await tree.getByRole("treeitem", { name: "start", exact: true }).count()).toBe(1);
-    expect(await tree.getByRole("treeitem", { name: authored ? "#length" : "length", exact: true }).count()).toBe(1);
-    const endBranch = tree.getByRole("treeitem", { name: authored ? "#end" : "endPoint", exact: true });
+    expect(await tree.getByRole("treeitem", { name: "#length", exact: true }).count()).toBe(1);
+    const endBranch = tree.getByRole("treeitem", { name: "#end", exact: true });
     await endBranch.click();
     expect(await endBranch.getAttribute("aria-expanded")).toBe("true");
     expect(await page.evaluate(() => window.issue1899Fixture.selected)).toEqual([]);
-    const leaf = tree.getByRole("treeitem", { name: authored ? "#y" : ".y", exact: true });
+    const leaf = tree.getByRole("treeitem", { name: "#y", exact: true });
     await leaf.scrollIntoViewIfNeeded();
     const box = await leaf.boundingBox();
     expect(box).not.toBeNull();

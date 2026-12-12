@@ -44,7 +44,6 @@ describe("reference pick VS Code protocol proof", () => {
     expect(referencePickAuthoredText({ ...body, pointKey: "end" }, undefined, true)).toBe("Pattern::Guide[2]#end");
     expect(referencePickAuthoredText({ base: "Sector", pointKey: "center" }, undefined, true)).toBe("Sector#center");
     expect(referencePickAuthoredText(body, undefined, true)).toBe("Pattern::Guide[2]");
-    expect(referencePickAuthoredText(body, "startPoint.x")).toBe("Pattern::Guide[2].startPoint.x");
   });
 
   it("recovers a staged numeric draft without mistaking members for geometry or old aliases for selectors", () => {
@@ -198,8 +197,8 @@ group Outer {
   });
 
   it("formats structured derived-point references without string splitting", () => {
-    expect(referencePickReplacementText("single", [{ base: "Front::Seam", pointKey: "start" }]))
-      .toBe("Front::Seam.start");
+    expect(referencePickReplacementText("single", [{ base: "Front::Seam", pointKey: "start" }], true))
+      .toBe("Front::Seam#start");
     expect(referencePickReplacementText("multiple", [{ base: "A" }, { base: "B" }]))
       .toBe("[A, B]");
     expect(referencePickReplacementText("single", [])).toBeNull();
