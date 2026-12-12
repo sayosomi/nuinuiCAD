@@ -86,7 +86,7 @@ describe("Issue #1393 selected stages in geometry path arrays", () => {
   afterAll(() => rustStdio?.dispose());
 
   const evaluateBoth = async (source: string, compareNormalizedPayload = true) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
@@ -109,7 +109,7 @@ describe("Issue #1393 selected stages in geometry path arrays", () => {
       "move L(from: (0, 0), to: (0, 0), angleDeg: 30)",
       "const L_tilted: line = L",
       "const Paths: path[] = [L_base]",
-      "const result: number = lineAngle(Paths[0].start, Axis.start)"
+      "const result: number = lineAngle(Paths[0]#start, Axis#start)"
     ].join("\n") + "\n");
 
     const semantic = fixture.compiled!.doc.sourceLexicalNamespace!.geometryArraySemanticAnalysis!;
@@ -149,13 +149,13 @@ describe("Issue #1393 selected stages in geometry path arrays", () => {
       "const zero: number = 0",
       "const one: number = 1",
       "const two: number = 2",
-      "const directBase: number = lineAngle(Direct[zero].start, Axis.start)",
-      "const directNamed: number = lineAngle(Direct[one].end, Axis.start)",
-      "const directFinal: number = lineAngle(Direct[two].start, Axis.start)",
-      "const aliasBase: number = lineAngle(ImmutableAlias[zero].start, Axis.start)",
-      "const aliasNamed: number = lineAngle(ImmutableAlias[one].end, Axis.start)",
-      "const aliasFinal: number = lineAngle(ImmutableAlias[two].start, Axis.start)",
-      "const endpoints: point[] = [C_base.start, C_tilted.end, C.start]",
+      "const directBase: number = lineAngle(Direct[zero]#start, Axis#start)",
+      "const directNamed: number = lineAngle(Direct[one]#end, Axis#start)",
+      "const directFinal: number = lineAngle(Direct[two]#start, Axis#start)",
+      "const aliasBase: number = lineAngle(ImmutableAlias[zero]#start, Axis#start)",
+      "const aliasNamed: number = lineAngle(ImmutableAlias[one]#end, Axis#start)",
+      "const aliasFinal: number = lineAngle(ImmutableAlias[two]#start, Axis#start)",
+      "const endpoints: point[] = [C_base#start, C_tilted#end, C#start]",
       "const Lines: line[] = [L]",
       "const Covariant: path[] = Lines",
       "module Producer() {",
@@ -169,18 +169,18 @@ describe("Issue #1393 selected stages in geometry path arrays", () => {
       "instance Source = Producer()",
       "module Measure(paths: path[], axis: line) {",
       "  const Local: path[] = paths",
-      "  export const angle: number = lineAngle(Local[0].start, axis.start)",
-      "  export const namedAngle: number = lineAngle(Local[1].end, axis.start)",
-      "  export const finalAngle: number = lineAngle(Local[2].start, axis.start)",
+      "  export const angle: number = lineAngle(Local[0]#start, axis#start)",
+      "  export const namedAngle: number = lineAngle(Local[1]#end, axis#start)",
+      "  export const finalAngle: number = lineAngle(Local[2]#start, axis#start)",
       "}",
       "instance UseBase = Measure(paths: [C_base, C_tilted, C], axis: Axis)",
-      "instance UseQualified = Measure(paths: [Source::Exported_base, Source::Exported_tilted, Source::Exported], axis: Axis)",
-      "const moduleBase: number = UseBase::angle",
-      "const moduleNamed: number = UseBase::namedAngle",
-      "const moduleFinal: number = UseBase::finalAngle",
-      "const qualifiedBase: number = UseQualified::angle",
-      "const qualifiedNamed: number = UseQualified::namedAngle",
-      "const qualifiedFinal: number = UseQualified::finalAngle"
+      "instance UseQualified = Measure(paths: [Source.Exported_base, Source.Exported_tilted, Source.Exported], axis: Axis)",
+      "const moduleBase: number = UseBase.angle",
+      "const moduleNamed: number = UseBase.namedAngle",
+      "const moduleFinal: number = UseBase.finalAngle",
+      "const qualifiedBase: number = UseQualified.angle",
+      "const qualifiedNamed: number = UseQualified.namedAngle",
+      "const qualifiedFinal: number = UseQualified.finalAngle"
     ].join("\n") + "\n");
 
     const semantic = fixture.compiled!.doc.sourceLexicalNamespace!.geometryArraySemanticAnalysis!;
@@ -295,16 +295,16 @@ describe("Issue #1393 selected stages in geometry path arrays", () => {
       "const Base: path = L_base",
       "const Tilted: path = L_tilted",
       "const Final: path = L",
-      "const DirectPoints: point[] = [L_base.start, L_tilted.end, L.start]",
+      "const DirectPoints: point[] = [L_base#start, L_tilted#end, L#start]",
       "const AliasPoints: point[] = DirectPoints",
-      "const ValuePoints: point[] = [Base.start, Tilted.end, Final.start]",
+      "const ValuePoints: point[] = [Base#start, Tilted#end, Final#start]",
       "line DirectPolyline = polyline(points: DirectPoints, closed: false)",
       "line AliasPolyline = polyline(points: AliasPoints, closed: false)",
       "line ValuePolyline = polyline(points: ValuePoints, closed: false)",
       "module PolylineFromPoints(points: point[]) {",
       "  export line Out = polyline(points: points, closed: false)",
       "}",
-      "instance UseInline = PolylineFromPoints(points: [L_base.start, L_tilted.end, L.start])",
+      "instance UseInline = PolylineFromPoints(points: [L_base#start, L_tilted#end, L#start])",
       "instance UseAlias = PolylineFromPoints(points: AliasPoints)"
     ].join("\n") + "\n", false);
 
@@ -396,25 +396,32 @@ describe("Issue #1393 selected stages in geometry path arrays", () => {
   }, 120_000);
 
   it("keeps point-only members, invalid-property diagnostics, covariance, and Module visibility rules", () => {
-    const compile = (source: string) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const compile = (source: string) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     const badPointToPath = compile([
       "nui 1",
       "line L = segment(start: (0, 0), end: (10, 0))",
-      "const Bad: path[] = [L.start]"
+      "const Bad: path[] = [L#start]"
     ].join("\n"));
     expect(badPointToPath.diagnostics).toContainEqual(expect.objectContaining({
       severity: "error", code: "geometry-array-member-type-mismatch"
     }));
 
-    const badProperty = compile([
+    const badPropertySource = [
       "nui 1",
       "line L = segment(start: (0, 0), end: (10, 0))",
-      "move L as tilted (from: (0, 0), to: (0, 0), angleDeg: 15)",
+      "move L(from: (0, 0), to: (0, 0), angleDeg: 15)",
+      "const L_tilted: line = L",
       "const MissingStage: path[] = [L.unknown]",
-      "const MissingProperty: path[] = [L_tilted.width]"
-    ].join("\n"));
-    expect(badProperty.diagnostics.filter((diagnostic) => diagnostic.code === "geometry-array-member-type-mismatch")).toHaveLength(1);
-    expect(badProperty.diagnostics.find((diagnostic) => diagnostic.code === "geometry-array-member-type-mismatch")?.message).toContain("property");
+      "const MissingProperty: path[] = [L_tilted#width]"
+    ].join("\n");
+    const badProperty = compile(badPropertySource);
+    expect(badProperty.status).toBe("fatal");
+    const invalidMembers = badProperty.diagnostics.filter((diagnostic) => diagnostic.code === "geometry-array-invalid-member");
+    expect(invalidMembers.map(diagnostic => diagnostic.physicalSpan?.segments.map(({ from, to }) =>
+      badPropertySource.slice(from, to)))).toEqual([["L.unknown"], ["L_tilted#width"]]);
+    expect(compile(badPropertySource.replace("move L(", "move L as tilted (")).diagnostics).toContainEqual(
+      expect.objectContaining({ severity: "error", code: "malformed-transformation-target", line: 3 })
+    );
 
     const modulePrivacy = compile([
       "nui 1",
@@ -423,8 +430,8 @@ describe("Issue #1393 selected stages in geometry path arrays", () => {
       "  export const visibleValue: number = 2",
       "}",
       "instance Use = M()",
-      "const visible: number = Use::visibleValue",
-      "const private: number = Use::privateValue"
+      "const visible: number = Use.visibleValue",
+      "const private: number = Use.privateValue"
     ].join("\n"));
     expect(modulePrivacy.diagnostics).toContainEqual(expect.objectContaining({
       severity: "error", code: "module-private-member"

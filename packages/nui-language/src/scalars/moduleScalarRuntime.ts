@@ -6676,7 +6676,9 @@ export const compileModuleScalarRuntime = ({
         resolvedGeometryType,
         loweredIndex,
         sourceTarget.collectionValueId,
-        sourceTarget.targetSourceOrder
+        moduleSemanticAnalysis.stagedRootScalarReferenceRoles && sourceTarget.targetSourceOrder >= 0
+          ? executionPositionForValue([], sourceTarget.targetSourceOrder)
+          : sourceTarget.targetSourceOrder
       );
       if (!lowered) {
         recordUnresolvedGeometryEndpoint(occurrence, rootGeometryEndpointOwnerFor(occurrence));
