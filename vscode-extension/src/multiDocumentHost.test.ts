@@ -435,14 +435,14 @@ describe("#1891 local References in a document using an external Module", () => 
     currentGraph: (valid?: boolean, afterRevision?: number) => Promise<NonNullable<ReturnType<typeof latestCurrentGraphFor>>>;
     expectReferences: (origins: readonly Leaf[], declaration: Leaf | undefined, usages: readonly Leaf[]) => Promise<void>;
     changeRoot: (source: string) => void;
-  }) => Promise<void>) {
+  }) => Promise<void>, roles?: true) {
     const root = documentFor(rootPath, source);
     const libraryUri = `file://${libraryPath}`;
     mocks.files.set(libraryPath, encoder.encode(librarySource));
     mocks.files.set(rootPath, encoder.encode(source));
     mocks.textDocuments = [root];
-    const host = createVscodeModuleMultiDocumentHost();
-    const singleDocument = vi.fn(() => createLanguageAnalysisSession(root.getText()));
+    const host = createVscodeModuleMultiDocumentHost(undefined, roles);
+    const singleDocument = vi.fn(() => createLanguageAnalysisSession(root.getText(), { stagedRootScalarReferenceRoles: roles }));
     const provider = createNuiReferenceProvider(singleDocument);
     const currentGraph = async (valid = true, afterRevision = -1) => {
       return await vi.waitFor(() => {
@@ -514,18 +514,20 @@ describe("#1891 local References in a document using an external Module", () => 
     }
   }
 
-  it("#1916 preserves Replace refusal without changing a caller or its live saved Module", async () => {
+  it.each([undefined, true] as const)(
+    "#1916 preserves Replace refusal without changing a caller or its live saved Module (roles=%s)", async roles => {
+    const member = roles ? "." : "::";
     const source = [
       ...header, a, "point B = coordinate(x: 20, y: 0)",
       "instance M = lib::Marker(base: A)",
-      c, "point Foreign = offset(from: M::Tip, dx: 5, dy: 0)"
+      c, `point Foreign = offset(from: M${member}Tip, dx: 5, dy: 0)`
     ].join("\n");
 
     await withRoot(source, async ({ root, host, currentGraph }) => {
       const document = asTextDocument(root);
       expect(activeVscodeMultiDocumentHost()).toBe(host);
       const libraryUri = vscode.Uri.file(libraryPath);
-      const positions = [new vscode.Position(6, 23), new vscode.Position(5, 31), new vscode.Position(7, 32)];
+      const positions = [new vscode.Position(6, 23), new vscode.Position(5, 31), new vscode.Position(7, 29 + ("M" + member).length)];
       const savedLibrary = () => vscode.workspace.fs.readFile(libraryUri);
       const sourceIdentities = async () => {
         const definitions = await Promise.all(positions.map(position => host.provideDefinition(document, position)));
@@ -560,7 +562,7 @@ describe("#1891 local References in a document using an external Module", () => 
       const edit = vi.fn();
       const editor = { document, selection: { active: positions[0] }, edit };
       mocks.activeEditor = editor as unknown as vscode.TextEditor;
-      const session = createLanguageAnalysisSession(document.getText());
+      const session = createLanguageAnalysisSession(document.getText(), { stagedRootScalarReferenceRoles: roles });
       const sessionFor = vi.fn(() => session);
       mocks.registerCommand.mockImplementation(() => disposable());
       const feature = registerVscodeGeometryReferenceRetargetFeature({ languageAnalysisSessionFor: sessionFor });
@@ -594,7 +596,7 @@ describe("#1891 local References in a document using an external Module", () => 
       } finally {
         feature.dispose();
       }
-    });
+    }, roles);
   });
 
   it("finds local A at both ordinary and imported-instance usages, including on the settled graph", async () => {
@@ -678,7 +680,9 @@ describe("#1891 local References in a document using an external Module", () => 
 });
 
 describe("VS Code completion with the active Module host", () => {
-  it("keeps Statement identity and provider results through importer close, library open, and importer reopen", async () => {
+  it.each([undefined, true] as const)(
+    "keeps Statement identity and provider results through importer close, library open, and importer reopen (roles=%s)", async roles => {
+    const member = roles ? "." : "::";
     const mainPath = "/workspace/issue-1900/main.nui";
     const libraryPath = "/workspace/issue-1900/library.nui";
     const librarySource = [
@@ -694,7 +698,7 @@ describe("VS Code completion with the active Module host", () => {
       "",
       "point A = coordinate(x: 0, y: 0)",
       "instance B = lib::Marker(base: A)",
-      "point C = offset(from: B::Tip, dx: 0, dy: 10)"
+      `point C = offset(from: B${member}Tip, dx: 0, dy: 10)`
     ].join("\n");
     const library = documentFor(libraryPath, librarySource);
     const main = documentFor(mainPath, mainSource);
@@ -705,7 +709,7 @@ describe("VS Code completion with the active Module host", () => {
       vscode.Uri.file(mainPath) as unknown as TestUri
     ]);
     mocks.textDocuments = [main];
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, roles);
     const currentGraphFor = (document: TestDocument) => (
       host as unknown as {
         rootByDocumentId: Map<string, { graph: MultiDocumentImportGraph<unknown> | null }>;
@@ -2358,7 +2362,10 @@ instance One = Shape()`;
 });
 
 describe("VS Code multi-document host lifecycle", () => {
-  it.each(["point", "line"] as const)("#1890 original %s fixture through native providers", async kind => {
+  it.each((["point", "line"] as const).flatMap(kind => ([undefined, true] as const).map(roles => ({ kind, roles }))))(
+    "#1890 original $kind fixture through native providers (roles=$roles)", async ({ kind, roles }) => {
+    const member = roles ? "." : "::";
+    const property = roles ? "#" : ".";
     const point = kind === "point";
     const mainPath = "/workspace/1890-provider/main.nui";
     const libraryPath = "/workspace/1890-provider/library.nui";
@@ -2370,9 +2377,9 @@ describe("VS Code multi-document host lifecycle", () => {
     const mainSource = [
       "nui 1", 'import "./library.nui" as lib', "",
       ...(point ? ["point A = coordinate(x: 0, y: 0)", "instance B = lib::Marker(base: A)",
-        "point C = offset(from: B::Tip, dx: 0, dy: 10)"]
-        : ["instance B = lib::Marker()", "line L = from(source: B::Edge)",
-          "point P = offset(from: B::Edge.start, dx: 0, dy: 10)"])
+        `point C = offset(from: B${member}Tip, dx: 0, dy: 10)`]
+        : ["instance B = lib::Marker()", `line L = from(source: B${member}Edge)`,
+          `point P = offset(from: B${member}Edge${property}start, dx: 0, dy: 10)`])
     ].join("\n");
     const main = documentFor(mainPath, mainSource);
     const library = documentFor(libraryPath, librarySource);
@@ -2381,7 +2388,7 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.textDocuments = [main];
     mocks.findFiles.mockResolvedValue([main.uri, library.uri]);
 
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, roles);
     host.start();
     try {
       await vi.waitFor(() => {
@@ -2391,7 +2398,7 @@ describe("VS Code multi-document host lifecycle", () => {
         });
       });
 
-      const session = (doc: vscode.TextDocument) => createLanguageAnalysisSession(doc.getText());
+      const session = (doc: vscode.TextDocument) => createLanguageAnalysisSession(doc.getText(), { stagedRootScalarReferenceRoles: roles });
       const definition = createNuiDefinitionProvider(session);
       const references = createNuiReferenceProvider(session);
       const rename = createNuiRenameProvider(session);
@@ -2401,9 +2408,11 @@ describe("VS Code multi-document host lifecycle", () => {
       const range = (path: string, span: vscode.Range) =>
         [path, span.start.line, span.start.character, span.end.line, span.end.character];
       const memberDecl = point ? [libraryPath, 3, 15, 3, 18] : [libraryPath, 3, 14, 3, 18];
-      const memberUses = point ? [[mainPath, 5, 26, 5, 29]]
-        : [[mainPath, 4, 25, 4, 29], [mainPath, 5, 26, 5, 30]];
-      const usePositions = point ? [position(5, 26)] : [position(4, 25), position(5, 26)];
+      const memberColumnDelta = member.length - "::".length;
+      const memberUses = point ? [[mainPath, 5, 26 + memberColumnDelta, 5, 29 + memberColumnDelta]]
+        : [[mainPath, 4, 25 + memberColumnDelta, 4, 29 + memberColumnDelta], [mainPath, 5, 26 + memberColumnDelta, 5, 30 + memberColumnDelta]];
+      const usePositions = point ? [position(5, 26 + memberColumnDelta)]
+        : [position(4, 25 + memberColumnDelta), position(5, 26 + memberColumnDelta)];
       const declPos = point ? position(3, 15) : position(3, 14);
       const instanceDecl = point ? [mainPath, 4, 9, 4, 10] : [mainPath, 3, 9, 3, 10];
       const instanceUse = point ? position(5, 23) : position(4, 22);
@@ -5387,7 +5396,10 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
-  it.each([false, true])("#1890 navigates and finds public geometry across documents (re-export: %s)", async reexport => {
+  it.each([false, true].flatMap(reexport => ([undefined, true] as const).map(roles => ({ reexport, roles }))))(
+    "#1890 navigates and finds public geometry across documents (re-export=$reexport, roles=$roles)", async ({ reexport, roles }) => {
+    const member = roles ? "." : "::";
+    const property = roles ? "#" : ".";
     const rootPath = "/workspace/1890-root.nui";
     const libraryPath = "/workspace/1890-library.nui";
     const facadePath = "/workspace/1890-facade.nui";
@@ -5406,26 +5418,26 @@ describe("VS Code multi-document host lifecycle", () => {
       "nui 1",
       `import "./1890-${reexport ? "facade" : "library"}.nui" as lib`,
       "instance B = lib::Marker()",
-      "point T = offset(from: B::Tip, dx: 0, dy: 10)",
-      "line L = from(source: B::Edge)",
-      "point P = offset(from: B::Edge.start, dx: 0, dy: 10)",
-      "const size: number = B::Edge.length",
-      "const Copy: line = B::Value",
+      `point T = offset(from: B${member}Tip, dx: 0, dy: 10)`,
+      `line L = from(source: B${member}Edge)`,
+      `point P = offset(from: B${member}Edge${property}start, dx: 0, dy: 10)`,
+      `const size: number = B${member}Edge${property}length`,
+      `const Copy: line = B${member}Value`,
       "module Consumer(e: line) {",
       "  line L = from(source: e)",
       "}",
-      "instance C = Consumer(e: B::Edge)",
+      `instance C = Consumer(e: B${member}Edge)`,
       "const Seeds: point[] = [(1, 2)]",
-      "const ByTip: point[] = for item in Seeds { offset(from: B::Tip, dx: item.x, dy: 0) }",
+      `const ByTip: point[] = for item in Seeds { offset(from: B${member}Tip, dx: item${property}x, dy: 0) }`,
       "instance Other = lib::Unrelated()",
-      "line OtherEdge = from(source: Other::Edge)"
+      `line OtherEdge = from(source: Other${member}Edge)`
     ].join("\n");
     const unopenedSource = [
       "nui 1", 'import "./1890-library.nui" as lib',
       "instance X = lib::Marker()",
       "instance Y = lib::Marker()",
-      "line U = from(source: X::Edge)",
-      "point V = offset(from: Y::Edge.start, dx: 0, dy: 5)"
+      `line U = from(source: X${member}Edge)`,
+      `point V = offset(from: Y${member}Edge${property}start, dx: 0, dy: 5)`
     ].join("\n");
     const root = documentFor(rootPath, rootSource);
     const unopened = documentFor(unopenedPath, unopenedSource);
@@ -5436,7 +5448,7 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.textDocuments = [root];
     mocks.findFiles.mockResolvedValue([root.uri, library.uri, unopened.uri, ...(reexport ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
 
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, roles);
     host.start();
     try {
       await vi.waitFor(() => expect(host.diagnosticsStateFor(root).status).toBe("current"));
@@ -5449,33 +5461,33 @@ describe("VS Code multi-document host lifecycle", () => {
       const lines = rootSource.split("\n");
       const location = (path: string, line: number, from: number, to: number) => ({ path, line, from, to });
       const origin = (line: number, word: string) => {
-        const column = lines[line]!.indexOf(word) + "B::".length;
+        const column = lines[line]!.indexOf(word) + ("B" + member).length;
         return new vscode.Position(line, column);
       };
-      const memberPos = origin(4, "B::Edge");
+      const memberPos = origin(4, `B${member}Edge`);
       const definition = async (pos: vscode.Position) => {
         const result = await host.provideDefinition(root, pos);
         return result.value?.map(link => location(link.targetUri.fsPath,
           link.targetSelectionRange.start.line, link.targetSelectionRange.start.character, link.targetSelectionRange.end.character));
       };
-      expect.soft(await definition(new vscode.Position(4, memberPos.character - 3))).toEqual([location(rootPath, 2, 9, 10)]);
+      expect.soft(await definition(new vscode.Position(4, memberPos.character - ("B" + member).length))).toEqual([location(rootPath, 2, 9, 10)]);
       for (const line of [3, 13]) {
-        expect.soft(await definition(origin(line, "B::Tip"))).toEqual([location(libraryPath, 2, 15, 18)]);
+        expect.soft(await definition(origin(line, `B${member}Tip`))).toEqual([location(libraryPath, 2, 15, 18)]);
       }
       for (const line of [4, 5, 6, 11]) {
-        expect.soft(await definition(origin(line, "B::Edge"))).toEqual([location(libraryPath, 3, 14, 18)]);
+        expect.soft(await definition(origin(line, `B${member}Edge`))).toEqual([location(libraryPath, 3, 14, 18)]);
       }
-      expect.soft(await definition(origin(7, "B::Value"))).toEqual([location(libraryPath, 4, 15, 20)]);
+      expect.soft(await definition(origin(7, `B${member}Value`))).toEqual([location(libraryPath, 4, 15, 20)]);
       expect.soft(await definition(new vscode.Position(6, lines[6]!.indexOf("length")))).toBeUndefined();
 
       const declEdge = location(libraryPath, 3, 14, 18);
       const internalEdge = location(libraryPath, 4, 29, 33);
       const usages = [4, 5, 6, 11].map(line => {
-        const position = origin(line, "B::Edge");
+        const position = origin(line, `B${member}Edge`);
         return location(rootPath, line, position.character, position.character + 4);
       });
       const unopenedUsages = [4, 5].map(line => {
-        const column = unopenedSource.split("\n")[line]!.indexOf("::Edge") + 2;
+        const column = unopenedSource.split("\n")[line]!.indexOf(member + "Edge") + member.length;
         return location(unopenedPath, line, column, column + 4);
       });
       const allUses = [internalEdge, ...usages, ...unopenedUsages];
@@ -5544,7 +5556,7 @@ describe("VS Code multi-document host lifecycle", () => {
       expect.soft(await host.prepareRename(privateLibrary, privatePosition)).toEqual({ handled: true, value: undefined });
       expect.soft(await host.provideRenameEdits(privateLibrary, privatePosition, "Renamed")).toEqual({ handled: true, value: undefined });
       expect(await host.provideRenameEdits(root, memberPos, "Renamed")).toEqual({ handled: true, value: undefined });
-      const fallback = vi.fn(() => createLanguageAnalysisSession(privateSource));
+      const fallback = vi.fn(() => createLanguageAnalysisSession(privateSource, { stagedRootScalarReferenceRoles: roles }));
       const provider = createNuiRenameProvider(fallback);
       await expect.soft(provider.provideRenameEdits!(
         privateLibrary as unknown as vscode.TextDocument, privatePosition, "Renamed", undefined as never
@@ -5571,9 +5583,9 @@ describe("VS Code multi-document host lifecycle", () => {
       // Apply the returned source edits to a fresh graph and compare against
       // authored expected source, not an oracle derived from the proof.
       const expectedSources = new Map([
-        [rootPath, rootSource.replaceAll("B::Edge", "B::Renamed")],
+        [rootPath, rootSource.replaceAll(`B${member}Edge`, `B${member}Renamed`)],
         [libraryPath, librarySource.replace("export line Edge", "export line Renamed").replace("Value: line = Edge", "Value: line = Renamed")],
-        [unopenedPath, unopenedSource.replace("X::Edge", "X::Renamed").replace("Y::Edge", "Y::Renamed")]
+        [unopenedPath, unopenedSource.replace(`X${member}Edge`, `X${member}Renamed`).replace(`Y${member}Edge`, `Y${member}Renamed`)]
       ]);
       const apply = (document: typeof root) => (fromUse ?? []).filter(edit => edit.uri.fsPath === document.fileName)
         .map(edit => ({ from: document.offsetAt(edit.range.start), to: document.offsetAt(edit.range.end), text: edit.newText }))
@@ -5587,7 +5599,7 @@ describe("VS Code multi-document host lifecycle", () => {
       });
       host.dispose();
       mocks.textDocuments = applied;
-      const resultHost = createVscodeModuleMultiDocumentHost();
+      const resultHost = createVscodeModuleMultiDocumentHost(undefined, roles);
       resultHost.start();
       try {
         for (const doc of applied) {
