@@ -21,7 +21,10 @@ afterAll(() => { client?.dispose(); });
 it("F04 holdout removes only Module-loop frame-owned lazy scheduling; ownership oracle and literal control", async () => {
   const regression = regressions.find(r => r.id === "F04-unexecuted-Module-frame-value")!;
   for (const [kind, source] of [["control", regression.control], ["holdout", regression.source]]) {
-    const compiled = compileCanonicalText(initial, canonicalRegressionSource(source));
+    const canonical = canonicalRegressionSource(source);
+    const authored = canonical.replace("from(source: Live::Mark)", "from(source: Live.Mark)");
+    expect(authored).not.toBe(canonical);
+    const compiled = compileCanonicalText(initial, authored, { stagedRootScalarReferenceRoles: true });
     expect(compiled.status).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
     const fixture = { compiled, elements: compiled.doc.document.elements }, options = optionsFor(fixture);
     const prepared = prepareRustEvaluation(fixture.elements, options);
