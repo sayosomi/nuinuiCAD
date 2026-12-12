@@ -15,11 +15,11 @@ group Motif {
   point A = intersection(line1: Outline, line2: Guide, index: 0)
   point B = intersection(line1: Outline, line2: Guide, index: 1)
   extract Sides(source: Outline, parts: [RightSide: A..B, LeftSide: B..A, ReversePart: A..B])
-  reverse Sides::ReversePart()
+  reverse Sides.ReversePart()
   reverse Outline()
   extract Backward(source: Outline, parts: [ReversedSource: A..B])
   line Chord = segment(start: B, end: A)
-  line Fill[Fabric] in Finish = join(paths: [Sides::RightSide, Chord], closed: true)
+  line Fill[Fabric] in Finish = join(paths: [Sides.RightSide, Chord], closed: true)
 }
 layout Sheet {
   place Motif(at: (10,20))
@@ -30,7 +30,7 @@ svg Vector(layout: Sheet, layers: [Finish], margin: 0)`;
 const at = (x: number, y: number) => ({ x: expect.closeTo(x, 8), y: expect.closeTo(y, 8) });
 
 it("#2266 preserves a closed authored Bezier's complementary directed intervals and output plans in both engines", async () => {
-  const fixture = fixtureFromSource(source);
+  const fixture = fixtureFromSource(source, true);
   const doc = fixture.compiled!.doc;
   const options = optionsFor(fixture);
   const rust = createRustStdioParityClient(process.cwd());
@@ -88,7 +88,7 @@ it.each([
   const fixture = fixtureFromSource(`nui 1
 arc Ring = arc(center: (0, 0), radius: ${radius}, start: ${start}, end: ${start + 360})
 point Q = coordinate(x: 0, y: ${radius})
-extract Sections(source: Ring, parts: [Quarter: start..Q, Rest: Q..end, Same: start..end])`);
+extract Sections(source: Ring, parts: [Quarter: start..Q, Rest: Q..end, Same: start..end])`, true);
   expect(fixture.compiled!.doc.diagnostics).toEqual([]);
   const options = optionsFor(fixture);
   const rust = createRustStdioParityClient(process.cwd());
@@ -125,10 +125,10 @@ it("#2266 treats an authored full-circle endpoint point and the sentinel as one 
   };
   const fixture = fixtureFromSource(`nui 1
 arc Ring = arc(center: (0, 0), radius: 10, start: 10000000045, end: 10000000405)
-point E = from(source: Ring.end)
+point E = from(source: Ring#end)
 point Q = coordinate(${polar(55)})
 point Near = coordinate(${polar(325.002)})
-extract Sections(source: Ring, parts: [A: E..Q, B: Q..E, C: end..Q, D: Q..end, NearPart: Near..Q, Same: E..end])`);
+extract Sections(source: Ring, parts: [A: E..Q, B: Q..E, C: end..Q, D: Q..end, NearPart: Near..Q, Same: E..end])`, true);
   expect(fixture.compiled!.doc.diagnostics).toEqual([]);
   const options = optionsFor(fixture);
   const rust = createRustStdioParityClient(process.cwd());

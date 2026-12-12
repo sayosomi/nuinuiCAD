@@ -25,7 +25,7 @@ describe("Canvas occurrence presentation", () => {
   it("keeps one surviving shape through a rename and repeated errors, then replaces it on repair", () => {
     const input = (name: string, start: string, length: number) =>
       `nui 1\nline ${name} = segment(start: ${start}, end: (${length}, 0))\nline Healthy = segment(start: (0, 0), end: (0, 10))`;
-    const document = AutomationDocument.fromSource(input("Probe", "(0, 0)", 20));
+    const document = AutomationDocument.fromSource(input("Probe", "(0, 0)", 20), true);
     let history: CanvasShapeHistory | undefined;
     const reconcile = () => {
       const current = evaluateCurrent(document);
@@ -36,27 +36,27 @@ describe("Canvas occurrence presentation", () => {
     expect(reconcile().retained).toEqual([]);
     document.replaceSource(input("Renamed", "(0, 0)", 20));
     expect(reconcile().retained).toEqual([]);
-    document.replaceSource(input("Renamed", "Missing.start", 40));
+    document.replaceSource(input("Renamed", "Missing#start", 40));
     const failed = reconcile();
     expect(failed.retained).toEqual([expect.objectContaining({ name: "Renamed", length: 20 })]);
     expect([...failed.evaluation.computedGeometry.values()].map(shape => shape.name)).toEqual(["Healthy"]);
-    document.replaceSource(input("Renamed", "OtherMissing.start", 60));
+    document.replaceSource(input("Renamed", "OtherMissing#start", 60));
     expect(reconcile().retained).toEqual(failed.retained);
     expect(history?.shapes.size).toBe(2);
     document.replaceSource(input("Renamed", "(0, 0)", 60));
     expect(reconcile().retained).toEqual([]);
-    document.replaceSource(input("Renamed", "Missing.start", 70));
+    document.replaceSource(input("Renamed", "Missing#start", 70));
     expect(reconcile().retained).toEqual([expect.objectContaining({ name: "Renamed", length: 60 })]);
   });
 
   it("forgets a deleted occurrence even when no evaluation runs before its name is recreated", () => {
-    const document = AutomationDocument.fromSource("nui 1\nline Probe = segment(start: (0, 0), end: (20, 0))");
+    const document = AutomationDocument.fromSource("nui 1\nline Probe = segment(start: (0, 0), end: (20, 0))", true);
     const initial = evaluateCurrent(document);
     const { history } = reconcileCanvasErrorShapes(undefined, initial.source, initial.evaluation);
     document.replaceSource("nui 1\n");
     const afterDeletion = pruneCanvasShapeHistory(history, evaluateCurrent(document).source);
     expect(afterDeletion.shapes.size).toBe(0);
-    document.replaceSource("nui 1\nline Probe = segment(start: Missing.start, end: (20, 0))");
+    document.replaceSource("nui 1\nline Probe = segment(start: Missing#start, end: (20, 0))", true);
     const recreated = evaluateCurrent(document);
     expect(reconcileCanvasErrorShapes(afterDeletion, recreated.source, recreated.evaluation).retained).toEqual([]);
     expect(reconcileCanvasErrorShapes(history, recreated.source, recreated.evaluation).retained).toEqual([]);
@@ -71,10 +71,10 @@ describe("Canvas occurrence presentation", () => {
       "  line Probe = segment(start: (i, 0), end: (i, 20))",
       "}"
     ].join("\n");
-    const document = AutomationDocument.fromSource(source);
+    const document = AutomationDocument.fromSource(source, true);
     const initial = evaluateCurrent(document);
     const { history } = reconcileCanvasErrorShapes(undefined, initial.source, initial.evaluation);
-    const failedSource = source.replace("start: (i, 0)", "start: Missing.start");
+    const failedSource = source.replace("start: (i, 0)", "start: Missing#start");
     document.replaceSource(failedSource);
     const failed = evaluateCurrent(document);
     const result = reconcileCanvasErrorShapes(history, failed.source, failed.evaluation);
