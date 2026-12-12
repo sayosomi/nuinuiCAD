@@ -29,7 +29,7 @@ import { canvasLayerSourceDocumentFor } from "../model/canvasLayerPresentation";
 import type { CanvasLayerSourceDocument } from "../model/canvasLayerPresentation";
 import type { DslReferencePickTarget, LogicalStatement, LogicalStatementSourceMap } from "@nuinuicad/nui-language";
 import {
-  anchorReferenceElementId, hasIsolatedRootTransformCopyFailure, parseDslSourceReference, physicalSpanForLogicalRange, sourceOwnerForRuntimeElementId
+  anchorReferenceElementId, hasIsolatedRootTransformCopyFailure, parseDslAuthoredEndpointReference, parseDslSourceReference, physicalSpanForLogicalRange, sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import type {
   DuplicateSnapshotRuntimeSourceOwnership,
@@ -462,9 +462,12 @@ const provenMissingSegmentEndpointsFor = (
       const range = operand?.segments[0];
       if (operand?.segments.length !== 1 || range?.from !== target.range.from || range?.to !== target.range.to) continue;
     }
-    const parsed = parseDslSourceReference(logical.logicalText.slice(argument.start, argument.end));
-    if (parsed.kind !== "valid") continue;
-    const reference = parsed.reference;
+    const operandText = logical.logicalText.slice(argument.start, argument.end);
+    const legacy = compiled.stagedRootScalarReferenceRoles ? null : parseDslSourceReference(operandText);
+    const reference = compiled.stagedRootScalarReferenceRoles
+      ? parseDslAuthoredEndpointReference(operandText)
+      : legacy?.kind === "valid" ? legacy.reference : null;
+    if (!reference) continue;
     if (reference.path.absolute || reference.path.segments.length !== 1 || reference.occurrenceIndex !== null ||
       reference.path.segments[0] !== anchor.elementId || reference.property !== anchor.pointKey ||
       (reference.property !== "start" && reference.property !== "end")) continue;

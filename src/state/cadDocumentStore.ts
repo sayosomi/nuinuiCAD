@@ -67,6 +67,8 @@ export type CadDocumentState = {
   currentSourceRevision: number;
   /** Exact-current authoring product, including fatal Source. Never a rendering fallback. */
   currentCompiled: CompiledDslDocument;
+  /** Uses the exact current parser mode, even after a fatal source attempt. */
+  stagedRootScalarReferenceRoles?: true;
   /** Metadata for the latest source revision. Subscribers receive every transition synchronously. */
   sourceUpdate: SourceUpdate;
   /** Last successful compile; never null. */
@@ -287,6 +289,7 @@ const canonicalFields = (value: CanonicalDocumentValue | TextCompileResult) => {
   return {
     sourceText: value.sourceText,
     currentCompiled,
+    stagedRootScalarReferenceRoles: currentCompiled.stagedRootScalarReferenceRoles,
     currentSourceRevision: currentCompiled.spans.sourceMap.sourceRevision,
     doc: value.doc,
     docText: value.docText,

@@ -6905,15 +6905,16 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it.each(["start", "end"] as const)("#1743 target-bound repairs current partial Missing.%s through the registered command", async key => {
+  it.each(["start", "end"] as const)("#1743 target-bound repairs current partial Missing#%s through the registered command", async key => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-target-")));
     const rootPath = join(directory, "stage8.nui");
     const libraryPath = join(directory, "mini_lib.nui");
-    const repaired = issue1743Stage8.replace("segment(start: Base", "segment(start: (35, 0)");
-    const source = repaired.replace("Visible.start", `Missing.${key}`);
-    const operandFrom = source.indexOf(`Missing.${key}`);
-    const operandTo = operandFrom + `Missing.${key}`.length;
-    const host = createVscodeModuleMultiDocumentHost();
+    const repaired = issue1743Stage8.replace("Visible.start", "Visible#start").replace("segment(start: Base", "segment(start: (35, 0)");
+    const source = repaired.replace("Visible#start", `Missing#${key}`);
+    const operandFrom = source.indexOf(`Missing#${key}`);
+    const operandTo = operandFrom + `Missing#${key}`.length;
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
@@ -6949,7 +6950,9 @@ describe("VS Code production document lifecycle", () => {
       };
       selectOperand();
       mocks.evaluateRust = vi.fn(rust.evaluateInput);
-      setup(false, editor, [doc], undefined, () => host.start());
+      copyTestReferenceRoles.staged = true;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
       const snippets: { from: number; to: number; text: string }[] = [];
       const applySource = (text: string, reason?: number) => {
@@ -7046,7 +7049,7 @@ describe("VS Code production document lifecycle", () => {
         expect(request.initialDraftReferences).toBeUndefined();
         expect(request.targetProof).toMatchObject({
           role: "geometry", expectedGeometryInterface: "point", multiplicity: "single",
-          range: { from: operandFrom, to: operandTo }, oldText: `Missing.${key}`
+          range: { from: operandFrom, to: operandTo }, oldText: `Missing#${key}`
         });
         expect(request.graphSnapshot!.graphRevision).toBe(expectedGraphRevision);
         expect(request.graphSnapshot!.session.draft.draftReferences).toEqual([]);
@@ -7111,7 +7114,7 @@ describe("VS Code production document lifecycle", () => {
         type: "referencePickResult", status: "confirmed", requestId: accepted.requestId,
         references: [{ base: "Visible", pointKey: "start" }]
       }));
-      expect(snippets).toEqual([{ from: operandFrom, to: operandTo, text: "Visible.start" }]);
+      expect(snippets).toEqual([{ from: operandFrom, to: operandTo, text: "Visible#start" }]);
       const recovered = await publicationFor(false);
       const recovery = await rust.evaluateInput(recovered.canvasRuntime!.preparedRustEvaluation.input);
       expect(recovery.errors).toEqual([]);
@@ -7154,7 +7157,7 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
         type: "canvasFrameDrawn", documentVersion: doc.version
       })));
-      const bare = repaired.replace("Visible.start", "Missing");
+      const bare = repaired.replace("Visible#start", "Missing");
       await act(async () => applySource(bare));
       const stale = await vi.waitFor(() => {
         const row = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
@@ -7200,7 +7203,9 @@ describe("VS Code production document lifecycle", () => {
       mounted?.unmount();
       setVscodeWebviewApi(previousApi);
       panel?.dispose();
+      copyTestReferenceRoles.staged = false;
       host.dispose();
+      registry.dispose();
       rust.dispose();
       await Promise.allSettled(pending);
       restore.forEach(spy => spy.mockRestore());

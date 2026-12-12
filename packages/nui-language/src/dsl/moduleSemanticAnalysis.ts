@@ -3515,7 +3515,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(pointTarget, "resolved", null, derivedRole, actualValueType ?? undefined);
     }
     if (lookup.kind === "undefined") {
-      addLocal(statementIndex, issue("module-undefined-geometry-reference", baseSpan, `未定義のgeometry「${base}」を参照しています。`, { presentation: { key: "diagnostic.module-undefined-geometry-reference", parameters: { name: base } } }));
+      // For an ordinary segment's simple missing endpoint, the drawable
+      // compiler owns the exact dangling anchor and warning. No semantic
+      // target is granted, and qualified/indexed/member references stay fatal.
+      const danglingSegmentEndpoint = Boolean(authoredOperand && ownerIndex === null &&
+        statement?.kind === "element" && statement.type === "line" && statement.construction === "segment" &&
+        role === "pointReference" && !path.absolute && path.segments.length === 1 &&
+        reference.occurrenceIndex === null && authoredOperand.postfix?.length === 1 &&
+        (pointKey === "start" || pointKey === "end"));
+      if (!danglingSegmentEndpoint) addLocal(statementIndex, issue("module-undefined-geometry-reference", baseSpan, `未定義のgeometry「${base}」を参照しています。`, { presentation: { key: "diagnostic.module-undefined-geometry-reference", parameters: { name: base } } }));
       return semantic(null, "undefined", null, derivedRole);
     }
     if (lookup.kind === "iteration") {
