@@ -114,7 +114,7 @@ afterAll(async () => {
 
 const compile = async (c: Cell) => {
   counts.compiler++;
-  const result = compileCanonicalText(blank, c.source);
+  const result = compileCanonicalText(blank, c.source, { stagedRootScalarReferenceRoles: true });
   return { compiled: result.currentCompiled, result };
 };
 

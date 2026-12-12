@@ -124,7 +124,7 @@ import type { DslDiagnostic, DslEnclosing, DslStatement, ParseDslResult } from "
 import type { DslValueType } from "./dslValueTypes";
 import { makeAuthoredNumericExpression } from "../geometry/numericExpressions";
 import { coordinateComponent } from "./dslParameterSpanScanner";
-import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslModelIdToken, formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredEndpointReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { DSL_INDENT, formatDslName, splitDslList } from "./dslTokens";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
@@ -5634,9 +5634,12 @@ export const compileDslDocument = (
   const geometryTargetForCarryExpression = (
     raw: string,
     statementIndex: number,
-    carryBindingId: BindingId
+    carryBindingId: BindingId,
+    sourceSpan?: { start: number; end: number }
   ): ScalarExpressionResolvedGeometryTarget | null => {
-    const parsedReference = parseDslSourceReference(raw.trim());
+    const authoredEndpoint = options.stagedRootScalarReferenceRoles ? parseDslAuthoredEndpointReference(raw.trim()) : null;
+    const parsedReference = authoredEndpoint ? { kind: "valid" as const, reference: authoredEndpoint }
+      : parseDslSourceReference(raw.trim());
     if (parsedReference.kind !== "valid" || parsedReference.reference.occurrenceIndex !== null) return null;
     const iterationName = parsedReference.reference.path.segments.length === 1
       ? parsedReference.reference.path.segments[0]
@@ -5679,6 +5682,33 @@ export const compileDslDocument = (
     const pointKey = rawPointKey ?? (selectedGeometryProperty === "start" || selectedGeometryProperty === "end"
       ? selectedGeometryProperty
       : undefined);
+    if (options.stagedRootScalarReferenceRoles && pointKey && lookup.kind === "resolved") {
+      const { declaration } = lookup;
+      const receiver = declaration.statement;
+      const receiverType = declaration.kind === "typedDeclaration" && receiver.kind === "typedDeclaration"
+        ? dslRequiredValueTypeOf(receiver.valueType)?.kind
+        : declaration.kind === "carry" && receiver.kind === "element"
+          ? dslRequiredValueTypeOf(receiver.forCarries?.find(candidate => candidate.name === declaration.name)?.valueType)?.kind
+          : declaration.kind === "geometry" && receiver.kind === "element" ? receiver.category : undefined;
+      const pathReceiver = receiverType === "line" || receiverType === "path" || receiverType === "arc" || receiverType === "curve";
+      if (receiverType === "point" || (pathReceiver && !authoredEndpoint)) {
+        const propertySpan = parsedReference.reference.propertyRange;
+        const logicalSpan = sourceSpan && propertySpan ? {
+          start: sourceSpan.start + propertySpan.start, end: sourceSpan.start + propertySpan.end
+        } : sourceSpan;
+        carryCollectionDiagnostics.push({
+          severity: "error",
+          line: parsed.statements[statementIndex]?.line ?? 1,
+          column: (logicalSpan?.start ?? 0) + 1,
+          code: "invalid-source-reference",
+          message: receiverType === "point" ? "点に始点・終点はありません。" : "始点・終点の参照には # を使用してください。",
+          presentation: { key: "diagnostic.invalid-source-reference", parameters: { reference: raw.trim() } },
+          ...(logicalSpan ? { logicalSpan } : {}),
+          statementIndex
+        });
+        return null;
+      }
+    }
     const stagePathFor = (ownerId: ElementId) => stageSelectionFor(ownerId).stagePath;
     const propertyFieldPath = parsedReference.reference.property && !pointKey
       ? [parsedReference.reference.property]
@@ -5720,7 +5750,7 @@ export const compileDslDocument = (
             currentSpan = field.valueSpan;
             const fieldType = field.expectedType;
             if (index === fieldPath.length - 1 && isDslGeometryValueType(dslRequiredValueTypeOf(fieldType))) {
-              return geometryTargetForCarryExpression(currentRaw, lookup.declaration.statementIndex, carryBindingId);
+              return geometryTargetForCarryExpression(currentRaw, lookup.declaration.statementIndex, carryBindingId, currentSpan);
             }
             const nested = dslRequiredValueTypeOf(fieldType);
             if (!nested || nested.kind !== "record") break;
@@ -5791,7 +5821,7 @@ export const compileDslDocument = (
             currentSpan = field.valueSpan;
             const fieldType = field.expectedType;
             if (index === propertyFieldPath.length - 1 && isDslGeometryValueType(dslRequiredValueTypeOf(fieldType))) {
-              return geometryTargetForCarryExpression(currentRaw, lookup.declaration.statementIndex, carryBindingId);
+              return geometryTargetForCarryExpression(currentRaw, lookup.declaration.statementIndex, carryBindingId, currentSpan);
             }
             const nested = dslRequiredValueTypeOf(fieldType);
             if (!nested || nested.kind !== "record") break;
@@ -5910,7 +5940,7 @@ export const compileDslDocument = (
           elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map()
         }).find((entry) => entry.sourceStatementId === sourceStatementId)?.construction;
       if (!sourceConstruction) return rootExecutionOrderGeometryTarget(geometryTargetForCarryExpression(
-        controllerRawFor(next.expression, next.expressionSpan, node.span), next.statementIndex, declaration.bindingId
+        controllerRawFor(next.expression, next.expressionSpan, node.span), next.statementIndex, declaration.bindingId, node.span
       ));
       const construction = captureGeometryCarryProgram(
         sourceConstruction, moduleScalarCompilation?.geometryValueProgram ?? compiled.geometryValueProgram ?? [],
@@ -5923,7 +5953,7 @@ export const compileDslDocument = (
         if (construction.target.kind === "forGroupOccurrence" && construction.target.index === null) {
           const target = construction.target;
           const local = geometryTargetForCarryExpression(
-            controllerRawFor(next.expression, next.expressionSpan, node.span), next.statementIndex, declaration.bindingId
+            controllerRawFor(next.expression, next.expressionSpan, node.span), next.statementIndex, declaration.bindingId, node.span
           );
           const owner = compiled.elementIdsByStatementIndex?.get(declaration.ownerStatementIndex);
           if (local && compiled.elements.find(element => element.id === target.templateElementId)?.parentGroupId === owner) {
@@ -5943,7 +5973,7 @@ export const compileDslDocument = (
     }
     const raw = controllerRawFor(next.expression, next.expressionSpan, node.span);
     return rootExecutionOrderGeometryTarget(
-      geometryTargetForCarryExpression(raw, next.statementIndex, declaration.bindingId)
+      geometryTargetForCarryExpression(raw, next.statementIndex, declaration.bindingId, node.span)
     );
   };
   const geometryTargetsInCarryPlan = (
@@ -5986,7 +6016,7 @@ export const compileDslDocument = (
       );
       if (!next) continue;
       const initializerTarget = rootExecutionOrderGeometryTarget(
-        geometryTargetForCarryExpression(declaration.initializer, declaration.ownerStatementIndex, declaration.bindingId)
+        geometryTargetForCarryExpression(declaration.initializer, declaration.ownerStatementIndex, declaration.bindingId, declaration.initializerSpan)
       );
       const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan,
         { rolePostfix: options.stagedRootScalarReferenceRoles });
