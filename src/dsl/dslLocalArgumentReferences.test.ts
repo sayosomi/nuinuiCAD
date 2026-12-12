@@ -34,7 +34,7 @@ describe("#1661 local argument syntax boundary", () => {
 });
 
 
-const compile = (text: string) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), `nui 1\n${text}`);
+const compile = (text: string, authored?: true) => compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, authored), `nui 1\n${text}`);
 const endpoints = "start: (0, 0), end: (100, 0)";
 const receiver = (args: string) => `curve Probe = bezier(${endpoints}, ${args})`;
 
@@ -399,12 +399,12 @@ it.each([
   ["arc A = through(point1: (0, 0), point2: (5, 5), point3: (10, 0), start: 15, end: .start * 4)", "end: .start * 4", "end: 60"],
   ["line Base = segment(start: (0, 0), end: (100, 0))\npoint T = tangentOffset(line: Base, base: (0, 0), angle: 15, distance: .angle)", "distance: .angle", "distance: 15"],
   ["curve Base = bezier(start: (0, 0), end: (100, 0))\npoint Tip = bezierExtremePoint(source: Base, segmentIndex: 0, direction: .segmentIndex)", "direction: .segmentIndex", "direction: 0"],
-  ["line A = segment(start: (0, 0), end: (90, 0))\nline B = segment(start: (90, 0), end: (90, 70))\narc C = corner(end1: A.end, end2: B.start, radius: 12, index: .radius * 0)", "index: .radius * 0", "index: 0"],
+  ["line A = segment(start: (0, 0), end: (90, 0))\nline B = segment(start: (90, 0), end: (90, 70))\narc C = corner(end1: A#end, end2: B#start, radius: 12, index: .radius * 0)", "index: .radius * 0", "index: 0"],
 ] as const)("#1677 matches a manually computed literal control for %s", (source, localValue, literalValue) => {
   const control = source.replace(localValue, literalValue);
   expect(control).not.toBe(source);
   const geometry = (text: string) => {
-    const compiled = compile(text);
+    const compiled = compile(text, true);
     expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
     if (compiled.status === "fatal") throw new Error("invalid fixture");
     const result = evaluateElements(compiled.doc.document.elements, buildEvaluationOptions({
