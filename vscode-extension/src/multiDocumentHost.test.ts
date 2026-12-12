@@ -7074,15 +7074,15 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
-  it.each(["start", "end"] as const)("#1743 keeps current partial Missing.%s separate from stale proof", async missingKey => {
+  it.each(["start", "end"] as const)("#1743 keeps current partial Missing#%s separate from stale proof", async missingKey => {
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string") throw new Error("expected shared Rust prebuild");
-    const source = issue1743Stage8.replace("Visible.start", "Missing." + missingKey) +
-      "\nline Follower = segment(start: Probe.start, end: (140, 0))\n";
+    const source = issue1743Stage8.replace("Visible.start", "Missing#" + missingKey) +
+      "\nline Follower = segment(start: Probe#start, end: (140, 0))\n";
     const root = documentFor("/workspace/issue-1743-current-partial.nui", source);
     mocks.files.set("/workspace/mini_lib.nui", encoder.encode(issue1743MiniLib));
     mocks.textDocuments = [root];
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     host.start();
     try {
@@ -7115,12 +7115,13 @@ describe("VS Code multi-document host lifecycle", () => {
     if (typeof binary !== "string") throw new Error("expected shared Rust prebuild");
     const rootPath = "/workspace/issue-1743-stage8.nui";
     const libraryPath = "/workspace/mini_lib.nui";
-    let text = issue1743Stage8;
+    const authored = issue1743Stage8.replace("Visible.start", "Visible#start");
+    let text = authored;
     const root = { ...documentFor(rootPath, text), getText: () => text };
     mocks.files.set(libraryPath, encoder.encode(issue1743MiniLib));
     mocks.textDocuments = [root];
     const document = asTextDocument(root);
-    const host = createVscodeModuleMultiDocumentHost();
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     host.start();
     try {
@@ -7136,7 +7137,7 @@ describe("VS Code multi-document host lifecycle", () => {
       );
       expect(oldLine).toBeDefined();
       expect(oldPoint).toBeDefined();
-      text = issue1743Stage8.replace("Visible.start", "Missing");
+      text = authored.replace("Visible#start", "Missing");
       root.version += 1;
       root.isDirty = true;
       for (const listener of mocks.changeListeners) listener({ document: root });
@@ -7145,7 +7146,7 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(continuity).not.toBeNull();
       if (!continuity) throw new Error("expected adjacent exact continuity");
       expect(continuity.oldPrepared).toBe(oldPrepared);
-      for (const [elementId, literal] of [[oldLine!.elementId, "Visible.start"], [oldPoint!.elementId, "N::Tip"]] as const) {
+      for (const [elementId, literal] of [[oldLine!.elementId, "Visible#start"], [oldPoint!.elementId, "N.Tip"]] as const) {
         const proof = proveStaleCanvasReference({
           continuity, accepted: { prepared: oldPrepared, evaluation }, elementId,
           oldCanvasEligibleElementIds: new Set([elementId])

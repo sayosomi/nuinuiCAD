@@ -444,24 +444,29 @@ const contextMenuAtWorldPoint = (view: ReturnType<typeof render>, world: { x: nu
   fireEvent.contextMenu(viewport, { button: 2, clientX: screen.x, clientY: screen.y });
 };
 
+// Preserve the recorded Human source. Only its geometry receiver delimiters
+// change for the authored-mode hook replay; the Record field and oracles do not.
+const authoredHookSource = (text: string) => text.replace("x: P.x,", "x: P#x,").replace("y: P.y + 10", "y: P#y + 10");
+
 // The same graph-backed compiler products used by the VS Code root, even
 // without imports. This deliberately does not substitute a model-only fixture.
-const compileRoot = async (text: string): Promise<LastGoodDslDocument> => {
+const compileRoot = async (original: string): Promise<LastGoodDslDocument> => {
+  const text = authoredHookSource(original);
   const root = {
     kind: "root-current" as const, documentId: documentIdFromHost("file:///tmp/issue1541.nui"),
     normalizedSource: text, sourceRevision: 1
   };
   const graph = await buildMultiDocumentImportGraph({
-    root, declarationContributors: [moduleDeclarationContributor],
+    root, stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
     loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) }
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
   const context = createModuleRuntimeContext(graph, analysis);
   expect(graph.valid && analysis.valid && context.valid).toBe(true);
   const artifact = graph.nodes.get(root.documentId)!.artifact;
   const compiled = compileDslDocument(text, {
     preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
-    sourceRevision: 1, moduleRuntimeContext: context
+    sourceRevision: 1, stagedRootScalarReferenceRoles: true, moduleRuntimeContext: context
   });
   expect(compiled.diagnostics).toEqual([]);
   expect(compiled.document).not.toBeNull();
@@ -2758,7 +2763,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
     }
   }, 30000);
 
-  it("evaluates the exact Human fixture through the actual hook projection", async () => {
+  it("replays the Human geometry fixture in authored mode through the actual hook projection", async () => {
     const compiled = await compileRoot(source);
     const elements = compiled.document.elements;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
