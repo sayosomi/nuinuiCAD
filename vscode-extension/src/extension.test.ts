@@ -46,6 +46,7 @@ import {
   type RootCurrentSourceSnapshot
 } from "@nuinuicad/nui-language/workspace";
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
+import { createOpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { NuiRuntimeEvaluationService } from "./runtimeEvaluationService";
 import { LEGACY_CANVAS_THEME } from "../../src/components/canvasTheme";
 import {
@@ -302,6 +303,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const copyCompilerTrace = vi.hoisted(() => ({ host: 0, webview: 0 }));
+const copyTestReferenceRoles = vi.hoisted(() => ({ staged: false }));
 
 const observationInstrumentation = vi.hoisted(() => ({
   diagnosticCallSites: [] as string[],
@@ -342,7 +344,9 @@ vi.mock("@nuinuicad/nui-language/document", async (importOriginal) => {
     ...actual,
     compileFreshCanonicalText: (...args: Parameters<typeof actual.compileFreshCanonicalText>) => {
       copyCompilerTrace.webview += 1;
-      return actual.compileFreshCanonicalText(...args);
+      return copyTestReferenceRoles.staged
+        ? actual.compileFreshCanonicalText(args[0], true)
+        : actual.compileFreshCanonicalText(...args);
     }
   };
 });
@@ -351,8 +355,8 @@ vi.mock("./languageAnalysisSession", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./languageAnalysisSession")>();
   return {
     ...actual,
-    createLanguageAnalysisSession: (sourceText: string) => {
-      const session = actual.createLanguageAnalysisSession(sourceText);
+    createLanguageAnalysisSession: (...args: Parameters<typeof actual.createLanguageAnalysisSession>) => {
+      const session = actual.createLanguageAnalysisSession(...args);
       observationInstrumentation.languageSessions.push(session);
       const getDiagnostics = session.getDiagnostics.bind(session);
       session.getDiagnostics = () => {
@@ -3080,7 +3084,11 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
-  ])("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, reuseInactiveDefinitionTab, expected }) => {
+  ].flatMap(row => {
+    const baseline = { ...row, stagedRoles: false };
+    if (!["#1761 imported", "#1761 standalone", "#1797 generated local"].includes(row.name)) return [baseline];
+    return [baseline, { ...row, name: row.name + " (authored roles)", stagedRoles: true }];
+  }))("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, reuseInactiveDefinitionTab, stagedRoles, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3128,7 +3136,13 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", library.split("\n").slice(1).join("\n").replace("export module", "module"),
       "instance Root = M(y: 0)", ""
     ].join("\n") : ["nui 1", "line Straight = segment(start: (0, 0), end: (10, 0))", ...ordinaryProbeLines, ""].join("\n");
-    const graphHost = createVscodeModuleMultiDocumentHost();
+    const registry = stagedRoles ? createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true }) : undefined;
+    const graphHost = createVscodeModuleMultiDocumentHost(registry, stagedRoles ? true : undefined);
+    const publicSpellings: Readonly<Record<string, string>> = {
+      "Root::Out": "Root.Out", "G1::I::Out": "G1::I.Out", "G2::I::Out": "G2::I.Out"
+    };
+    const displayed = (literal: string) => stagedRoles ? publicSpellings[literal] ?? literal : literal;
+    const copied = (literal: string) => displayed(literal) + (stagedRoles ? "#start" : ".start");
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const evaluate = vi.fn(rust.evaluateInput);
@@ -3226,7 +3240,13 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       mocks.evaluateRust = evaluate;
       mocks.writeReferenceClipboard.mockClear();
-      setup(false, editor, [document], undefined, () => graphHost.start());
+      copyTestReferenceRoles.staged = stagedRoles;
+      setup(false, editor, [document], undefined,
+        () => { registry?.start(); graphHost.start(); },
+        (context, focus) => {
+          if (registry) context.subscriptions.push(registry);
+          activate(context, focus, registry);
+        });
       panel = openPanelFor(editor);
       const handle = messageHandlerFor(panel);
       const toHost: VscodeToExtensionMessage[] = [];
@@ -3456,7 +3476,7 @@ describe("VS Code production document lifecycle", () => {
       const openAndChoose = async (literal: string, context?: object) => {
         await act(async () => { await (context ? command(context) : command()); });
         const popup = await screen.findByRole("tree", { name: "Copy Reference" });
-        const leaf = await findCopyReferenceLeaf(popup, literal, "start");
+        const leaf = await findCopyReferenceLeaf(popup, displayed(literal), "start");
         await act(async () => { fireEvent.click(leaf); });
       };
       const select = async (id: string) => {
@@ -3483,7 +3503,7 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiCopy")).toBe(true));
         await act(async () => { await command({ canvasCopyShortcut: true }); await Promise.all([...pending]); });
         await vi.waitFor(() => expect(mocks.writeReferenceClipboard)
-          .toHaveBeenCalledExactlyOnceWith("[Root::Out, G1::I::Out, G2::I::Out]"));
+          .toHaveBeenCalledExactlyOnceWith(stagedRoles ? "[Root.Out, G1::I.Out, G2::I.Out]" : "[Root::Out, G1::I::Out, G2::I::Out]"));
         expect(counts()).toEqual(beforeCopy);
         beforeQueries = selectedQuery.mock.calls.length;
         mocks.writeReferenceClipboard.mockClear();
@@ -4124,7 +4144,7 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { for (const result of results!) postToView(result); });
         await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
         await openAndChoose("Straight", publicBinding.args as object | undefined);
-        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("Straight.start"));
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(copied("Straight")));
         await act(async () => { await commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); await Promise.all([...pending]); });
         await showEmptyNotice("explicit clear", en);
 
@@ -4171,7 +4191,7 @@ describe("VS Code production document lifecycle", () => {
           expect(context).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanCopyReference": true });
           if (generated) expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
           await openAndChoose(subject.literal, context);
-          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${subject.literal}.start`));
+          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(copied(subject.literal)));
           await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
           if (subject === subjects[0]) {
             firstProof = outgoingProofs().findLast(m => m.identity?.runtimeElementId === subject.id);
@@ -4214,7 +4234,7 @@ describe("VS Code production document lifecycle", () => {
             expect(after, "equivalent visibility must not retire or recompute selected proof").toEqual(before);
           }
         }
-        expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [`${literal}.start`]));
+        expect(mocks.writeReferenceClipboard.mock.calls).toEqual(expected.map(literal => [copied(literal)]));
         expect(selectedQuery.mock.calls.slice(beforeQueries).map(([input]) => input.selectedElementId))
           .toEqual(subjects.map(subject => subject.id));
         if (isReplayFixture && firstProof && subjects.length > 1) {
@@ -4694,7 +4714,7 @@ describe("VS Code production document lifecycle", () => {
         expect(navigationEffects()).toEqual(beforeFocus);
         expect(mocks.showErrorMessage.mock.calls).toHaveLength(beforeCancel);
         await openAndChoose(name);
-        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${name}.start`));
+        await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(copied(name)));
         expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(beforeFocus.writes + 1);
         holdRefusalCheck = false;
         await assertExactDefinition(generated ? "Over =" : "OB =");
@@ -4782,7 +4802,7 @@ describe("VS Code production document lifecycle", () => {
             expect(toView.slice(receivedCount)).toContainEqual(expect.objectContaining({
               type: "canvasReferenceCopyProofResult", generation: replacedGeneration,
               leaves: expect.arrayContaining([expect.objectContaining({
-                sourceText: wrongReference === "ordinal" ? "Mark[1].start" : "DifferentMark[2].start"
+                sourceText: wrongReference === "ordinal" ? copied("Mark[1]") : copied("DifferentMark[2]")
               })])
             }));
           });
@@ -4810,7 +4830,7 @@ describe("VS Code production document lifecycle", () => {
         await select(last.id);
         await openAndChoose(last.literal);
         await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written + 1));
-        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith("Mark[2].start");
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(copied("Mark[2]"));
       }
       if (generated && imported) {
         const last = subjects.at(-1)!;
@@ -4992,7 +5012,7 @@ describe("VS Code production document lifecycle", () => {
               const found = currentProof();
               expect(toView.slice(afterEditViewOffset)).toContainEqual(expect.objectContaining({
                 type: "canvasReferenceCopyProofResult", generation: found.generation,
-                leaves: expect.arrayContaining([expect.objectContaining({ sourceText: `${current.literal}.start` })])
+                leaves: expect.arrayContaining([expect.objectContaining({ sourceText: copied(current.literal) })])
               }));
               return found;
             });
@@ -5038,7 +5058,7 @@ describe("VS Code production document lifecycle", () => {
             written += 1;
             await vi.waitFor(() => {
               expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
-              expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(`${current.literal}.start`);
+              expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(copied(current.literal));
               expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
             });
             phase = "hold confirmation for saved-graph invalidation";
@@ -5314,6 +5334,7 @@ describe("VS Code production document lifecycle", () => {
       }
       expect(errors).toEqual([]);
     } finally {
+      copyTestReferenceRoles.staged = false;
       stopUiObservation?.();
       mounted?.unmount();
       setVscodeWebviewApi(previousApi ?? { postMessage: () => undefined });

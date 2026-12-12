@@ -100,6 +100,34 @@ it("preserves qualified headings and exact ordinal leaves when one display selec
   expect(onChoose).toHaveBeenCalledExactlyOnceWith(display[1]!.key);
 });
 
+it("displays the proven public member spelling without changing Copy identity", () => {
+  const reference = { base: "G::I::Edge", authoredMember: { receiver: "G::I", name: "Edge" } };
+  const endpoint = { ...reference, pointKey: "start" };
+  const edgeLeaves = [reference, endpoint].map((ref, index) => ({
+    ...leaves[0]!,
+    reference: ref,
+    key: JSON.stringify([referencePickReferenceKey(ref), null]),
+    sourceText: index ? "G::I.Edge#start" : "G::I.Edge",
+    presentation: { kind: "geometry", label: "Edge", reference: ref }
+  } satisfies CanvasReferenceCopyLeaf));
+  const numeric: CanvasReferenceCopyLeaf = {
+    ...propertyLeaves[1]!,
+    reference,
+    key: JSON.stringify([referencePickReferenceKey(reference), "startPoint.x"]),
+    sourceText: "G::I.Edge#start#x",
+    presentation: { ...propertyLeaves[1]!.presentation, reference }
+  };
+  const { onChoose } = fixture([...edgeLeaves, numeric]);
+  const group = screen.getByRole("group", { name: "G::I.Edge" });
+  expect(screen.queryByRole("heading", { name: "G::I::Edge" })).toBeNull();
+  fireEvent.click(within(group).getByRole("treeitem", { name: "start" }));
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith(edgeLeaves[1]!.key);
+  fireEvent.click(within(group).getByRole("treeitem", { name: "#start" }));
+  expect(onChoose).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(group).getByRole("treeitem", { name: "#x" }));
+  expect(onChoose).toHaveBeenLastCalledWith(numeric.key);
+});
+
 it("cancels on Escape or outside pointer without activating a leaf or selecting behind the popup", () => {
   const first = fixture();
   fireEvent.keyDown(screen.getByRole("tree"), { key: "Escape" });
