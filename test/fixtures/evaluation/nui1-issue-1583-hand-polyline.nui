@@ -43,9 +43,9 @@ group hand {
     intermediates: [knot(point: tip, angle: 0, incoming: 3.970575729656327, outgoing: 3.515793827293661)],
   )
   group box {
-    const left_x: number =  base_upper.x - S.box
-    const right_x: number =  base_lower.x + S.box
-    const bottom_y: number = tip.y - S.box
+    const left_x: number =  base_upper#x - S.box
+    const right_x: number =  base_lower#x + S.box
+    const bottom_y: number = tip#y - S.box
     point left_bottom = coordinate(
       x: left_x,
       y: bottom_y
@@ -54,7 +54,7 @@ group hand {
       x: right_x,
       y: bottom_y
     )
-    const top_y: number = base_lower.y + S.wide + 2.7
+    const top_y: number = base_lower#y + S.wide + 2.7
     point left_top = coordinate(
       x: left_x,
       y: top_y

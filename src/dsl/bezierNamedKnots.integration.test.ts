@@ -150,7 +150,7 @@ move Curve(from: (0, 0), to: (10, -5))`;
 
   it("matches the production Rust boundary for the named-knot evaluation fixture", () => {
     const source = readFileSync(new URL("../../test/fixtures/evaluation/nui1-bezier-named-knots.nui", import.meta.url), "utf8");
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled!.diagnostics).toEqual([]);
     const ts = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
     const rust = evaluateWithProvidedRust(fileURLToPath(new URL("../../", import.meta.url)), fixture);

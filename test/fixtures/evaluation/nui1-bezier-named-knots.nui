@@ -14,9 +14,9 @@ curve Curve = bezier(
     knot(outgoing: 5, incoming: 3, angle: 0, point: Next),
   ],
 )
-point First = coordinate(x: Curve.intermediatePoints[1].x, y: Curve.intermediatePoints[1].incomingHandleAngleDeg)
-point Second = coordinate(x: Curve.intermediatePoints[2].x, y: Curve.intermediatePoints[2].outgoingHandleLength)
-point Length = coordinate(x: Curve.length, y: 0)
+point First = coordinate(x: Curve#intermediatePoints[1]#x, y: Curve#intermediatePoints[1]#incomingHandleAngleDeg)
+point Second = coordinate(x: Curve#intermediatePoints[2]#x, y: Curve#intermediatePoints[2]#outgoingHandleLength)
+point Length = coordinate(x: Curve#length, y: 0)
 const Pure: path = bezier(start: Start, end: End, startAngle: 0, startLength: 2, endAngle: 90, endLength: 3, intermediates: [knot(point: Middle, angle: 90, incoming: 2, outgoing: 4)])
 path PureRendered = from(source: Pure)
 record Handles(angle: number, incoming: number, outgoing: number)

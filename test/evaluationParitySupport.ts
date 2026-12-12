@@ -41,7 +41,7 @@ export const fixtureFromSource = (source: string, stagedRootScalarReferenceRoles
 
 export const readParityFixture = (repoRoot: string, name: string): EvaluationFixture => {
   const source = readFileSync(join(evaluationFixtureDir(repoRoot), name), "utf8");
-  return fixtureFromSource(source);
+  return fixtureFromSource(source, isCurrentReleaseFixture(name) ? true : undefined);
 };
 
 export const optionsFor = (fixture: EvaluationFixture): EvaluateElementsOptions => {

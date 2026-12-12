@@ -4,8 +4,8 @@ point A = coordinate(x: 0, y: 0)
 point B = coordinate(x: 3, y: 4)
 line AB = segment(start: A, end: B)
 point Marker = coordinate(x: 1, y: 1)
-for i in range(min: 0, max: 1, step: 1) carry value: number = AB.length carry mirror: number = 0 carry label: string = "old" carry flag: boolean = false carry side: choice(right, left) = @right {
-  next value = AB.length + 2
+for i in range(min: 0, max: 1, step: 1) carry value: number = AB#length carry mirror: number = 0 carry label: string = "old" carry flag: boolean = false carry side: choice(right, left) = @right {
+  next value = AB#length + 2
   next label = "new"
   next flag = true
   next side = @left

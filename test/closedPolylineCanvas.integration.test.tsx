@@ -13,11 +13,7 @@ import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./ev
 
 const readFixture = (name: string) => readFileSync(join(process.cwd(), "test/fixtures/evaluation", name), "utf8");
 const shortSource = readFixture("nui1-issue-1583-closed-polyline.nui");
-const handSource = readFixture("nui1-issue-1583-hand-polyline.nui")
-  .replace("base_upper.x - S.box", "base_upper#x - S.box")
-  .replace("base_lower.x + S.box", "base_lower#x + S.box")
-  .replace("tip.y - S.box", "tip#y - S.box")
-  .replace("base_lower.y + S.wide", "base_lower#y + S.wide");
+const handSource = readFixture("nui1-issue-1583-hand-polyline.nui");
 const vertices = [
   { x: Number("138.87235478117314"), y: -34.11916140334289 },
   { x: 161.4297012951825, y: -34.11916140334289 },

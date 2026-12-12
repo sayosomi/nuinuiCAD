@@ -8451,6 +8451,21 @@ line Extended = from(source: extended)`);
 
     expect(normalizeParityPayload(rustPayload)).toEqual(normalizeParityPayload(tsPayload));
 
+    // Independent coordinate and terminal-text oracles for the migrated
+    // scalar carry initializer and update, not just agreement between engines.
+    if (name === "nui1-typed-geometry-properties.nui" || name === "nui1-linear-mutation-terminal.nui") {
+      const outputName = name === "nui1-typed-geometry-properties.nui" ? "C" : "Label";
+      const output = fixture.elements.find(element => element.name === outputName);
+      if (!output) throw new Error(`missing carry oracle output ${outputName}`);
+      for (const payload of [tsPayload, rustPayload]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors).toEqual([]);
+        expect(evaluated.computedGeometry.get(output.id)).toMatchObject(outputName === "C"
+          ? { kind: "point", x: 15, y: 0 }
+          : { kind: "text", text: "new 7" });
+      }
+    }
+
     if (!isCurrentReleaseFixture(name)) return;
     expect(isRustEligibleFixture(fixture), `${name} must use the production Rust route`).toBe(true);
     expect(normalizeParityPayload(runtimeDiagnosticsFor(fixture, rustPayload))).toEqual(
