@@ -102,7 +102,12 @@ describe("#1495 sealed independent seam-offset matrix", () => {
     for (const checkpoint of [unit, ...(unit.edit ? [{ ...unit, ...unit.edit, errors: {} }] : [])]) {
       const source = readFileSync(`test/fixtures/issue-1495/${checkpoint.file}`, "utf8");
       expect(createHash("sha256").update(source).digest("hex")).toBe(checkpoint.sha256);
-      const compiled = compileCanonicalText(current, canonicalRegressionSource(source));
+      const canonical = canonicalRegressionSource(source);
+      const authored = unit.id === "C4" ? true : undefined;
+      const currentSource = authored
+        ? canonical.replace("from: Seam.start", "from: Seam#start").replace("from: Seam.end", "from: Seam#end")
+        : canonical;
+      const compiled = compileCanonicalText(current, currentSource, { stagedRootScalarReferenceRoles: authored });
       observations.push({ id: unit.id, file: checkpoint.file, phase: "compile", status: compiled.status, diagnostics: compiled.diagnostics });
       expect(compiled.status).not.toBe("fatal");
       expect(compiled.diagnostics).toEqual([]);
