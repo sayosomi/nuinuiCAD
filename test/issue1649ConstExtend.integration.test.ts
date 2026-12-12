@@ -5,7 +5,7 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { createRustStdioParityClient, normalizeParityPayload } from "./evaluationParitySupport";
-import { bundle } from "./issue1486Support";
+import { authoredBundle } from "./issue1486Support";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
 
@@ -14,8 +14,14 @@ const fixtureDir = join(repoRoot, "test", "fixtures", "issue-1649");
 const rootName = "notch_repro_test.nui";
 const libraryName = "notch_repro_lib.nui";
 const fixtureFiles = () => ({
-  [rootName]: canonicalRegressionSource(readFileSync(join(fixtureDir, rootName), "utf8")),
+  // Replay only geometry selectors; the archived drawing, Group paths,
+  // import qualifiers and numeric oracles remain independent and unchanged.
+  [rootName]: canonicalRegressionSource(readFileSync(join(fixtureDir, rootName), "utf8"))
+    .replace("bottom_outer.y", "bottom_outer#y")
+    .replaceAll(/\b(center|bottom)\.end\b/g, "$1#end"),
   [libraryName]: canonicalRegressionSource(readFileSync(join(fixtureDir, libraryName), "utf8"))
+    .replaceAll(/\b(side1|side2)\.end\b/g, "$1#end")
+    .replaceAll("center.endAngleDeg", "center#endAngleDeg")
 });
 
 const upperOnlyFiles = () => {
@@ -72,11 +78,11 @@ const root_end2: point = intersection(
   line2: trim,
   extensions: false,
 )
-extend root_side2.end(to: root_end2)
+extend root_side2#end(to: root_end2)
 `;
 
 const compile = async (files = fixtureFiles(), revision = 1) => {
-  const imported = await bundle(files, rootName, revision);
+  const imported = await authoredBundle(files, rootName, revision);
   expect(imported.graph.valid, JSON.stringify(imported.graph.diagnostics)).toBe(true);
   expect(imported.analysis.valid, JSON.stringify(imported.analysis.diagnostics)).toBe(true);
   expect(imported.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
@@ -120,9 +126,9 @@ const side2Measurements = (
   fixture: Awaited<ReturnType<typeof compile>>,
   result: ReturnType<typeof evaluationPayloadToResult>
 ) => (fixture.options.transformationRecipes ?? [])
-  .filter(recipe => recipe.construction === "extend" && recipe.targets.some(target => target.source === "side2.end"))
+  .filter(recipe => recipe.construction === "extend" && recipe.targets.some(target => target.source === "side2#end"))
   .map(recipe => {
-    const target = recipe.targets.find(candidate => candidate.source === "side2.end");
+    const target = recipe.targets.find(candidate => candidate.source === "side2#end");
     const geometry = target ? result.computedGeometry.get(target.ownerId) : undefined;
     if (!geometry || geometry.kind !== "line") throw new Error(`missing side2 result for recipe ${recipe.id}`);
     return {
@@ -141,7 +147,7 @@ const extendMeasurements = (
 ) => (fixture.options.transformationRecipes ?? [])
   .flatMap((recipe, recipeIndex) => {
     if (recipe.construction !== "extend") return [];
-    const target = recipe.targets.find(candidate => candidate.source.endsWith(".end"));
+    const target = recipe.targets.find(candidate => candidate.source.endsWith("#end"));
     const geometry = target ? result.computedGeometry.get(target.ownerId) : undefined;
     if (!target || !geometry || geometry.kind !== "line") return [];
     return [{
@@ -198,7 +204,7 @@ const assertSide2OccurrenceIdentity = (
   expectedInstances = 2
 ) => {
   const recipes = (fixture.options.transformationRecipes ?? []).flatMap((recipe, recipeIndex) =>
-    recipe.construction === "extend" && recipe.targets.some(target => target.source === "side2.end")
+    recipe.construction === "extend" && recipe.targets.some(target => target.source === "side2#end")
       ? [{ recipe, recipeIndex }]
       : []
   );
@@ -216,7 +222,7 @@ const assertSide2OccurrenceIdentity = (
     const plan = fixture.options.transformationDependencyPlans?.find(candidate => candidate.recipeIndex === recipeIndex);
     const recipeValueEdge = fixture.options.typedDependencyGraph?.edges.find(edge =>
       edge.from.kind === "transformation-recipe" &&
-      edge.from.ownerId === recipe.targets.find(target => target.source === "side2.end")?.ownerId &&
+      edge.from.ownerId === recipe.targets.find(target => target.source === "side2#end")?.ownerId &&
       edge.to.kind === "geometry-value" && edge.to.id === occurrenceKey
     );
     expect(programEntry?.occurrence).toEqual(occurrence);
