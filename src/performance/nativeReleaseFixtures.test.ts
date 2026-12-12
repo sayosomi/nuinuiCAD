@@ -19,7 +19,16 @@ import { loadNativeReleaseFixture, NATIVE_RELEASE_FIXTURE_IDS } from "../../scri
 
 const fixtureDirectory = resolve("performance/fixtures");
 
-const compileFixture = async (fixture: ReturnType<typeof loadNativeReleaseFixture>, source = fixture.root.source) => {
+const authoredFixtureSource = (id: typeof NATIVE_RELEASE_FIXTURE_IDS[number], source: string) =>
+  id === "interactive-medium-v3" || id === "interactive-large-v3"
+    ? source.replace("Benchmark::DragCurve.length", "Benchmark::DragCurve#length")
+    : source;
+
+const compileFixture = async (
+  fixture: ReturnType<typeof loadNativeReleaseFixture>,
+  source = fixture.root.source,
+  authored?: true
+) => {
   const root = {
     kind: "root-current" as const,
     documentId: documentIdFromHost("file:///fixture/root.nui"),
@@ -28,6 +37,7 @@ const compileFixture = async (fixture: ReturnType<typeof loadNativeReleaseFixtur
   };
   const graph = await buildMultiDocumentImportGraph({
     root,
+    stagedAuthoredEndpoint: authored,
     declarationContributors: [moduleDeclarationContributor],
     loader: {
       async loadSavedDependency(importer, path) {
@@ -44,7 +54,7 @@ const compileFixture = async (fixture: ReturnType<typeof loadNativeReleaseFixtur
       }
     }
   });
-  const semantics = analyzeMultiDocumentModuleSemantics(graph);
+  const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authored });
   const runtime = createModuleRuntimeContext(graph, semantics);
   expect(graph.valid).toBe(true);
   expect(graph.nodes.size).toBe(fixture.files.length);
@@ -52,6 +62,7 @@ const compileFixture = async (fixture: ReturnType<typeof loadNativeReleaseFixtur
   const artifact = graph.nodes.get(root.documentId)!.artifact;
   const compiled = compileDslDocument(root.normalizedSource, {
     preparsed: artifact.parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: artifact.statementIdByStatementIndex,
     sourceRevision: root.sourceRevision,
     moduleRuntimeContext: runtime
@@ -64,7 +75,7 @@ const compileFixture = async (fixture: ReturnType<typeof loadNativeReleaseFixtur
 describe("native release capture fixture matrix", () => {
   it.each(NATIVE_RELEASE_FIXTURE_IDS)("compiles %s through the canonical graph", async (id) => {
     const fixture = loadNativeReleaseFixture(fixtureDirectory, id);
-    await compileFixture(fixture);
+    await compileFixture(fixture, authoredFixtureSource(id, fixture.root.source), true);
     if (id === "release-imported-large-v1") {
       expect(fixture.root.source.match(/^instance Panel\d+ = pattern::Panel/gm)).toHaveLength(256);
       expect(fixture.files[1]?.name).toBe("panel-library.nui");
@@ -79,10 +90,10 @@ const prebuiltReleaseBinary = process.env.NUINUICAD_RUST_EVALUATION_BINARY;
 it.skipIf(!prebuiltReleaseBinary).each(NATIVE_RELEASE_FIXTURE_IDS)(
   "checks the %s geometry oracle with persistent Rust stdio (not release latency)", async (id) => {
     const fixture = loadNativeReleaseFixture(fixtureDirectory, id);
-    const source = fixture.root.source;
+    const source = authoredFixtureSource(id, fixture.root.source);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: prebuiltReleaseBinary! });
     const evaluate = async (text: string) => {
-      const { graph, compiled } = await compileFixture(fixture, text);
+      const { graph, compiled } = await compileFixture(fixture, text, true);
       const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 1 });
       if (fixture.files.length > 1) expect(runtime).toMatchObject({ graphRevision: 1 });
       const prepared = runtime?.preparedRustEvaluation ?? prepareRustEvaluation(
