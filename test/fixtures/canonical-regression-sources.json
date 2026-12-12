@@ -56,8 +56,8 @@
     "source": "nui 1\nconst TwinDelta: number = 15\nconst TwinUnit: number = 22\nconst TwinPadding: number = TwinDelta + TwinUnit\nmodule TwinBox(TwinOrigin: number, TwinFail: boolean) {\nconst TwinX: number = TwinOrigin + 5\nconst TwinChoices: number[] = if (TwinOrigin > 0) { [] } else { [TwinX, 15] }\nconst TwinChosen: point = coordinate(x: TwinChoices[0], y: TwinChoices[1])\nconst TwinSend: point = TwinChosen\nexport point TwinMark = from(source: TwinSend)\nif (TwinFail) {\npoint TwinFault = coordinate(x: 1 / 0, y: 0)\n}\n}\ninstance TwinOne = TwinBox(TwinOrigin: -22, TwinFail: true)\npoint TwinUseOne = from(source: TwinOne::TwinMark)\ninstance TwinTwo = TwinBox(TwinOrigin: -56, TwinFail: false)\npoint TwinUseTwo = from(source: TwinTwo::TwinMark)\nconst TwinControl: point = coordinate(x: 37, y: -5)\npoint TwinIndependent = from(source: TwinControl)\n"
   },
   "0366fda6d14400fef3292938581bcceee705f59935d81ecc919a128d8e8bf5e2": {
-    "sha256": "34dc0684489494806d1ffc7cf3f82cc6c100292f54a75e8f854dccb2a646164b",
-    "source": "nui 1\n// #1513 S1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 73))\narc R = corner(end1: A.end, end2: B.start, radius: 13)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "72424b317e75f61d55eeaff33378e0448aa31e0bbd9f0352d6be15248f67b46c",
+    "source": "nui 1\n// #1513 S1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 73))\narc R = corner(end1: A#end, end2: B#start, radius: 13)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "03787bd5b7a7c8509ab23c19c37ba738973976082457bf5df7e993e71ba61321": {
     "sha256": "e2cc15baa1276aef77667ebdc4c2e8e29da7a7d0e8ffa722e6aa23f4966cb27d",
@@ -228,8 +228,8 @@
     "source": "nui 1\nconst values: number[] = [2, 7]\nconst position: number = 1\ngroup Nested {\n const j: number = 0\n point P = coordinate(x: values[position], y: 0)\n}\n"
   },
   "0b3cd66df82baa697614713c872f4555543ad45cdf459cc3a5c81bb6d355942f": {
-    "sha256": "22011f8f15b3d371b32f2733a212dad85fa5a5c3f31aed174a899ae981e0fef9",
-    "source": "nui 1\n// #1513 X3: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60), enabled: false)\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "86d9920d07e61f45f6d86a9baab1c8eb12b40613e991df92493577e642937b60",
+    "source": "nui 1\n// #1513 X3: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60), enabled: false)\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "0b5a26a625bb73b4e38be1061ed7629ddd857186bc59970a105e6a6fe2dcdf76": {
     "sha256": "ad68f9858274ab3e62a05d2c651a8e46fd02e914d2922a884d734a860f9923ab",
@@ -244,8 +244,8 @@
     "source": "nui 1\r\nconst width: number = 30\r\nconst rise: number = 40\r\npoint A = coordinate(x: 2, y: -3)\r\npoint B = coordinate(\r\n  x: width + 2,\r\n  y: rise - 3,\r\n)\r\nline Edge = segment(start: A, end: B)\r\nconst measured: number = Edge.length\r\npoint Read = coordinate(x: measured, y: 11)\r\nline Control = segment(start: (201, -103), end: (238, -103))\r\n"
   },
   "0c71584e35a577388052a2bf22bd7dbea6611ed95f0110dc6f7a25fa0e703c73": {
-    "sha256": "efa1e861b9046148e604a5e3d29a5b6779d3b0948245d2c87e09529332d99768",
-    "source": "nui 1\n// #1513 F3: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 20))\narc R = corner(end1: A.end, end2: B.start, radius: 30)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "36d2cac868cce229c7cd933a4dc547786537e031708c69ba55431dfe56c16a4f",
+    "source": "nui 1\n// #1513 F3: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 20))\narc R = corner(end1: A#end, end2: B#start, radius: 30)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "0cd6934f044a9ba65ecfa7c949e08d1995388b811c7b5e9893619ed088fb259b": {
     "sha256": "52f25ed2ef2ce70be0e2a4194966d8dd6cae85a0e462d20f8d1ead140e35404f",
@@ -508,8 +508,8 @@
     "source": "nui 1\n// #1509 C1: frozen independently before evaluation\nconst width: number = 62\nconst radius: number = 45\nconst allowance: number = 4\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle SeamInk {\n width: 2px,\n color: #ab5412,\n}\nstyle MarkInk {\n width: 2px,\n color: #127a45,\n}\ngroup Piece {\n point Origin = coordinate(x: 0, y: 0)\n line Straight = segment(start: (0, 0), end: (width, 0), visible: false)\n arc Bend = arc(center: (width, radius), radius: radius, start: 270, end: 360, direction: @counterclockwise, visible: false)\n line Contour [Ink] = join(paths: [Straight, Bend], closed: false)\n line Allowance [SeamInk] = offset(sources: [Contour], distance: allowance, side: @right, closed: false)\n point Station1 = onLine(from: Contour.start, ratio: 0.64, visible: false)\n point Tip1 = tangentOffset(line: Contour, base: Station1, angle: -90, distance: 6, visible: false)\n line Mark1 [MarkInk] = segment(start: Station1, end: Tip1, visible: true)\n}\ngroup Control {\n line Calibration [Ink] = segment(start: (0, -15), end: (100, -15))\n line Sibling [Ink] = segment(start: (0, -10), end: (3, -6))\n}\ngroup Unselected {\n line Outside = segment(start: (9000, 9000), end: (9100, 9000))\n}\nlayout Pattern {\n place Piece(origin: Piece::Origin, at: (0, 0), scale: 1, angle: 0, mirror: false)\n place Control(at: (0, 0))\n}\nsvg Vector(layout: Pattern, layers: [default], margin: 3)\nprint Paper(layout: Pattern, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "19d7811834fe7e096503840d1b3e70119494007835e1a6194449a461c87435cc": {
-    "sha256": "1ca7d519a046cb2608f6799305d5fd0c8e4fa4ebb53f52b515e221411a7ba379",
-    "source": "nui 1\n// #1513 C4: oracle frozen before evaluation\ncurve A = bezier(start: (0, 0), end: (120, 0), startAngle: 0, startLength: 30, endAngle: 0, endLength: 40)\ncurve B = bezier(start: (50, -70), end: (50, 80), startAngle: 90, startLength: 40, endAngle: 90, endLength: 30)\narc R = corner(end1: A.end, end2: B.start, radius: 12)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "ea38655d0e43743d4bf7bf97b9b77a5f52f95c011123ac79bb17aa65c77b1d98",
+    "source": "nui 1\n// #1513 C4: oracle frozen before evaluation\ncurve A = bezier(start: (0, 0), end: (120, 0), startAngle: 0, startLength: 30, endAngle: 0, endLength: 40)\ncurve B = bezier(start: (50, -70), end: (50, 80), startAngle: 90, startLength: 40, endAngle: 90, endLength: 30)\narc R = corner(end1: A#end, end2: B#start, radius: 12)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "19ea4c14da12e3bafed2ef45be23cb60e41d5c8494271535a93082fc181b6a3c": {
     "sha256": "3291e72449aea5e35ba93a963370b34ab4c0e45eed512ca9789062f3ce80e43e",
@@ -772,8 +772,8 @@
     "source": "nui 1\nimport \"./lib.nui\" as types\nconst r: types::R = types::R(x: 7)\nimport \"./other.nui\" as other\nconst s: other::R = other::R(x: 13)\nconst n: number = r.x + s.x\n"
   },
   "2b02ad7104d8978e28b0c52d9dec26fee4067783ded330440d3ad2ec9beb6d9d": {
-    "sha256": "6691ff41de857fbfbd56f3da5ded4e83b8367e5a0db76163d4c869b142ed9232",
-    "source": "nui 1\n// #1513 X2: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A.end, end2: B.start, radius: 10, enabled: false)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "f0492b23d19ef460fbf2b9c9039372f92d22b8bd66eaa56bdba10c24ff9066ad",
+    "source": "nui 1\n// #1513 X2: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A#end, end2: B#start, radius: 10, enabled: false)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "2b51a473b7b4f57322dbbcb930de2b62d0c5a3746871dedce1b0d79696612f45": {
     "sha256": "b7f86021da8f4cba0aeab6395e749320dc2c703d5069c8d63032f1b12040e8c3",
@@ -1136,8 +1136,8 @@
     "source": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Red {\n width: 2px,\n color: #aa5612,\n}\nconst flag: boolean = false\nconst delta: number = 0\nconst values: number[] = if (flag) { [6 + delta] } else { [11, 17, 23] }\nconst count: number = values.length\ngroup Piece {\n point Origin = coordinate(x: 3, y: -5)\n if (count > 0) {\n for i in range(min: 0, max: count - 1, step: 1, showGenerated: true) {\n  const item: number = values[i]\n  line Mark [Ink] = segment(start: (2 * item, 4 - item), end: (2 * item + 3, 8 - item))\n }\n }\n}\ngroup Control {\n point Ignored = coordinate(x: -1000, y: -2000)\n line Calibration [Ink] = segment(start: (-107, -31), end: (-7, -31))\n line Sibling [Red] = segment(start: (2, -11), end: (5, -7))\n}\ngroup Unselected {\n line Outside [Ink] = segment(start: (5000, 5000), end: (5100, 5000))\n}\nlayout Pattern {\n place Piece(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place Control(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg Vector(layout: Pattern, layers: [default], margin: 3)\nprint Paper(layout: Pattern, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "3f3565a5fa546df0b30bf234179f43d8d9067231192acde1139192eb572cb00e": {
-    "sha256": "104dff793db00cada67140a1eea2b135e59929d90be7ae18203ec721a8d57314",
-    "source": "nui 1\n// #1513 R3: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nconst A_base: line = A\nline B = segment(start: (100, 0), end: (100, 60))\nextend A.end(to: (100, 0))\nconst A_Kept: line = A\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nconst Original: line = A_base\nconst Named: line = A_Kept\nconst Final: line = A\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "90710486f54afe5f850e17d0c55c676a9ec3ddf0de7d073bbba500123b64c6f5",
+    "source": "nui 1\n// #1513 R3: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nconst A_base: line = A\nline B = segment(start: (100, 0), end: (100, 60))\nextend A#end(to: (100, 0))\nconst A_Kept: line = A\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nconst Original: line = A_base\nconst Named: line = A_Kept\nconst Final: line = A\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "3f518ef0c4f05bcf78ca8cd7ee697a1cffd2375ed60d21f5bd3d600dc7a508c0": {
     "sha256": "3cc0d4209392041b8d2f7c66c9825ee71c93f5d62be8fbbdbbdf7e178193ffe7",
@@ -1164,8 +1164,8 @@
     "source": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Red {\n width: 2px,\n color: #aa5612,\n}\ngroup Piece {\n point Origin = coordinate(x: 3, y: -5)\n for i in range(min: 1, max: 1, step: 2, showGenerated: true) {\n  line Mark [Ink] = segment(start: (7 + 11 * i, 3 - 9 * i), end: (7 + 11 * i + 5, 3 - 9 * i))\n }\n}\ngroup Control {\n point Ignored = coordinate(x: -1000, y: -2000)\n line Calibration [Ink] = segment(start: (-107, -31), end: (-7, -31))\n line Sibling [Red] = segment(start: (2, -11), end: (5, -7))\n}\ngroup Unselected {\n line Outside [Ink] = segment(start: (5000, 5000), end: (5100, 5000))\n}\nlayout Pattern {\n place Piece(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place Control(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg Vector(layout: Pattern, layers: [default], margin: 3)\nprint Paper(layout: Pattern, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "404aeb62ecd9688db1503cdaf052b003e6ee7162fc0e6c39b4d81074c0d8b833": {
-    "sha256": "6edbb73b566d8f36248b81ce6eea301245062d1ef2e1d5a9a0ce42d989acc1a7",
-    "source": "nui 1\n// #1513 R2: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A.end, end2: B.start, radius: 8)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "887f50f12962dddd0df84bc801961ede16396725cbb2d9db2c94c51f5ca83baf",
+    "source": "nui 1\n// #1513 R2: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A#end, end2: B#start, radius: 8)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "407d977548317bb4a4bfaaaef167475036dd6abbf5391b19d5d98658e9b232bb": {
     "sha256": "ebcda5d7c703d520ec5fa34a190e501218b45c9f96d684fc7b1fc6dc88acb675",
@@ -1852,12 +1852,12 @@
     "source": "nui 1\nconst Unit: number = 81\nconst Delta: number = 16\nconst Ticks: number[] = [1]\nfor Tick in Ticks carry Outer: number[] = [81, 16] {\nconst Member: number = Tick + 4\nconst Items: number[] = if (Tick % 2 == 1) { [Member, 16] } else { [] }\nfor Item in Items carry Inner: number[] = Outer {\nconst First: number = Inner[0]\nconst Second: number = Inner[1]\npoint InnerTrace = coordinate(x: First, y: Second)\nconst NewFirst: number = Inner[0] + Item\nconst NewSecond: number = Inner[1] + Tick\nconst Replacement: number[] = [NewFirst, NewSecond]\nnext Inner = Replacement\n}\nconst After: number = Inner[0]\nconst Before: number = Outer[0]\npoint Incoming = coordinate(x: After, y: Before)\nnext Outer = Inner\n}\nconst FinalValues: number[] = Outer\nconst Final0: number = FinalValues[0]\nconst Final1: number = FinalValues[1]\n"
   },
   "61ed27541568901be7de54496cd3a109ab8fa19b5a9b9b18a14a9f0bc07d4c67": {
-    "sha256": "84168145410e887d656ac1e3760b07862e5f40dcf3c077f747bed036418ddbfb",
-    "source": "nui 1\n// #1513 C3: oracle frozen before evaluation\nline Lead = segment(start: (-40, 0), end: (0, 0))\nline Tail = segment(start: (0, 0), end: (100, 0))\nline A = offset(sources: [Lead, Tail], distance: 10, side: @right, closed: false)\nline B = segment(start: (100, -10), end: (100, -80))\narc R = corner(end1: A.end, end2: B.start, radius: 8)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "e4d29357fabf3d56c23a4d0937f35cb0a8cef427a3899e494ef650b0c0038249",
+    "source": "nui 1\n// #1513 C3: oracle frozen before evaluation\nline Lead = segment(start: (-40, 0), end: (0, 0))\nline Tail = segment(start: (0, 0), end: (100, 0))\nline A = offset(sources: [Lead, Tail], distance: 10, side: @right, closed: false)\nline B = segment(start: (100, -10), end: (100, -80))\narc R = corner(end1: A#end, end2: B#start, radius: 8)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "61edb78cc4ef3c36819764b9aca052ef350a78ffd0c33be3dadc27a9b8ffa30e": {
-    "sha256": "14de7cc91a14b4a6b0b8dac033b4e325bdce7a6f332ad3d6567a26cc1f13e8b6",
-    "source": "nui 1\n// #1513 R1-recover: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A.end, end2: B.start, radius: 3)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "ff45fa867253bab80838906f601dae3d5a5349a0d98fc4bce83f9006a395d476",
+    "source": "nui 1\n// #1513 R1-recover: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A#end, end2: B#start, radius: 3)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "622f169b7bd9a134a3ebd5e0305bf27e8502ed28b45f936ef18f875d65df3b59": {
     "sha256": "a9c3fa988a20c1ad4c6b6a5dcad308aa15e030e41fef0f6db5065c117fe42334",
@@ -1872,8 +1872,8 @@
     "source": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n line Edge [Ink] = segment(start: (0, 0), end: (51, 15))\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "6330593cc32660434618a21165d71903c432326550972c49bf3d093dd1d5eabe": {
-    "sha256": "d507a5c93875a659f7f66c460066da186786e150a2f8011ef31d234385c84955",
-    "source": "nui 1\n// #1513 R2-change: oracle frozen before evaluation\nline A = segment(start: (0, 10), end: (120, 10))\nline B = segment(start: (120, 10), end: (160, 70))\narc R = corner(end1: A.end, end2: B.start, radius: 8)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "bf65144e4486b23c7a0df41b95a1a9361066842a0cd51556a1648fccb2c5863d",
+    "source": "nui 1\n// #1513 R2-change: oracle frozen before evaluation\nline A = segment(start: (0, 10), end: (120, 10))\nline B = segment(start: (120, 10), end: (160, 70))\narc R = corner(end1: A#end, end2: B#start, radius: 8)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "6338d185f06454c46d148ac7580512d9031f3c427be53f43efa05058ed0376e2": {
     "sha256": "39686f47c094977675b8c417f55b10fc19464b8702386addaf3c780763a6e567",
@@ -2304,8 +2304,8 @@
     "source": "nui 1\n// 🧵 Pocket must remain unchanged here.\nimport \"./types.nui\" as types\nimport \"./facade.nui\" as pattern\nstyle Ink {\n  width: 1px,\n  color: #123456,\n}\ninstance provider = types::Provider()\nconst rootEdit: number = 0 // independently current, never saved\nrecord Wrapper(inner: types::Measure, rows: types::Measure[])\nconst dimension: types::Measure = types::Measure(x: provider::out.x, y: provider::out.y)\nconst wrapped: Wrapper = Wrapper(inner: dimension, rows: [types::Measure(x: 43, y: -47), dimension])\nconst first: types::Measure = types::Measure(x: wrapped.rows[1].x + rootEdit, y: wrapped.inner.y)\ngroup Left [Ink] {\n  instance piece = pattern::Pocket(measure: first, shift: 7)\n}\n\ngroup Control [Ink] {\n  line Edge = segment(start: (-3, 2), end: (10, 7))\n}\ngroup Excluded [Ink] {\n  line NotSelected = segment(start: (601, -607), end: (613, -619))\n}\nlayout Sheet {\n  place Left(at: (7, -11), scale: 2, angle: 90, mirror: false)\n  place Control(at: (260, -40), scale: 1, angle: 0, mirror: false)\n}\nlayout Unselected {\n  place Excluded(at: (0, 0))\n}\nsvg WrongVector(layout: Unselected, layers: [default], margin: 0)\nprint WrongPaper(layout: Unselected, layers: [default], paper: a3, overlap: 0)\nsvg Vector(layout: Sheet, layers: [default], margin: 3)\nprint Paper(layout: Sheet, layers: [default], paper: a4, overlap: 10)\n// End sentinel Pocket.\n"
   },
   "794bfbd3ba8f340079ed70697f705ee1ebdf363ab8b0a152b4a97722990415b3": {
-    "sha256": "b053b0e8bb1a049305fb1466a6d3e48449cfd1a338ce8da11304efee84a31335",
-    "source": "nui 1\n// #1513 R1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A.end, end2: B.start, radius: 4)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "49ca120611b5a07e5f6ed6854057958fc7877744c871e4748fe27a7da5a6b11c",
+    "source": "nui 1\n// #1513 R1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A#end, end2: B#start, radius: 4)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "79580f9df9645ce12a677498e2172143ca3329af13ef00d0a21e525f1718a5ed": {
     "sha256": "f7b4d96d252b321c4e3c1f35943836e8b6d08fa9d68386d11e7cc0f2c049c76c",
@@ -2472,8 +2472,8 @@
     "source": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Hidden {\n visible: false,\n}\nstyle Fill {\n width: 2px,\n color: #123456,\n fill: #eebb99,\n fillOpacity: 0.35,\n}\ngroup G {\n point Origin = coordinate(x: 3, y: -4)\n text Label = label(text: \"日\", anchor: (5, 2), size: 4)\n}\nlayout L {\n place G(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg S(layout: L, layers: [default], margin: 3)\nprint P(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)\n"
   },
   "81d05b758e7c7a3dae402376a6bf58ab56b5ca3120ab19fb8ac73ad854bdd29f": {
-    "sha256": "0772433a05badf2d93a2ab124ebbc434fc7536ea39c142ae8e4f014bd7d0fca4",
-    "source": "nui 1\n// #1513 X5: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\ncurve B = bezier(start: (100, 0), end: (100, 10), startAngle: 90, startLength: 3, endAngle: 90, endLength: 3)\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "cc9dbfb72c7ebedf1fb219dc342195e2894934ec6c7a044a3b646d411f290f89",
+    "source": "nui 1\n// #1513 X5: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\ncurve B = bezier(start: (100, 0), end: (100, 10), startAngle: 90, startLength: 3, endAngle: 90, endLength: 3)\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "81d917871f41b17429d446891b6240295df80e53331ec1247765c780eb243e06": {
     "sha256": "8a68cd3cf93c3c6c695a2d281feb1948320eba04991c962965ad6ca5828388a3",
@@ -3252,8 +3252,8 @@
     "source": "nui 1\n// Plush panel: mm, Y-up; independent fixed-width control.\nmodule Panel(width: number, row: number) {\n  point A = coordinate(x: 0, y: row)\n  point B = offset(from: A, dx: width, dy: 0)\n  point N0 = offset(from: A, dx: width / 2, dy: 0)\n  point N1 = offset(from: N0, dx: 0, dy: -2)\n  line Edge = segment(start: A, end: B)\n  curve Curve = bezier(start: A, end: B, startAngle: 90, startLength: 12, endAngle: 270, endLength: 12)\n  line Seam = offset(sources: [Edge], distance: 3, side: @left, closed: false)\n  line Notch = segment(start: N0, end: N1)\n  const seamLength: number = Seam.length\n  const curveLength: number = Curve.length\n}\npoint ControlA = coordinate(x: 0, y: 20)\npoint ControlB = offset(from: ControlA, dx: 40, dy: 0)\npoint ControlN0 = offset(from: ControlA, dx: 40 / 2, dy: 0)\npoint ControlN1 = offset(from: ControlN0, dx: 0, dy: -2)\nline ControlEdge = segment(start: ControlA, end: ControlB)\ncurve ControlCurve = bezier(start: ControlA, end: ControlB, startAngle: 90, startLength: 12, endAngle: 270, endLength: 12)\nline ControlSeam = offset(sources: [ControlEdge], distance: 3, side: @left, closed: false)\nline ControlNotch = segment(start: ControlN0, end: ControlN1)\nconst ControlseamLength: number = ControlSeam.length\nconst ControlcurveLength: number = ControlCurve.length\n"
   },
   "abcdcf79688843009fd7497a9c1e5c5ac3427b992b9ca7af7bb74cf275b1de9d": {
-    "sha256": "cf305ac3a8e3184212b9909bebce00bfb66f8f528ae36a0d1719a125227800c7",
-    "source": "nui 1\n// #1513 S4: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A.end, end2: B.start, radius: 10)\npoint Consumer = coordinate(x: R.length, y: A.length + B.length)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "7d830efe71af648b416512ce5098d62fb549e18a663f5015daa8555fba0437c2",
+    "source": "nui 1\n// #1513 S4: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A#end, end2: B#start, radius: 10)\npoint Consumer = coordinate(x: R#length, y: A#length + B#length)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "ac07c1f253d9a84e61e0ac6dc69b41920eba28a0e180943195a76c0ad76a9253": {
     "sha256": "a3cc8e6ebcf1e82f33686880b9f605f0f91ab5ffce07cb695e1fbce7331e2c99",
@@ -3268,8 +3268,8 @@
     "source": "nui 1\nconst width: number = 55\nline Source = segment(start: (0, 0), end: (width, 0))\nmove Source(from: (0, 0), to: (10, 5), scale: 2, angleDeg: 90, mirrorX: false)\nconst Source_shifted: line = Source\npath Selected = from(source: Source_shifted)\nconst measured: number = Source_shifted.length\nconst endpoint: number = Selected.endPoint.y\npoint Read = coordinate(x: measured, y: endpoint)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "ac45b6b863ca09137719380d783dcf556a05ae86caee28231762f523910a9f4b": {
-    "sha256": "2fe768ca2bb98aace67163b665c9ac1ae2fa7916dcacdda68b44319280c50e59",
-    "source": "nui 1\n// #1513 R1-collapse: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "3dc974dbcabd98a0dce695e6530c1e5d286acb930a00596e722e6c72ba40af0a",
+    "source": "nui 1\n// #1513 R1-collapse: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "ac5856f212d56aa6e4f1fe6f97306f0025b30f7f24aa8dcea09088faed3ebe5f": {
     "sha256": "52b77a0bf523124122ffdff41732da497d813b8527359e6a41e4d5b8b720aaae",
@@ -3388,8 +3388,8 @@
     "source": "nui 1\nconst RenamedDelta: number = 11\nconst RenamedUnit: number = 546\nconst RenamedTicks: number[] = []\nmodule RenamedBox(RenamedOrigin: number, RenamedSteps: number[]) {\nline RenamedSeed = segment(start: (RenamedOrigin, 2), end: (RenamedOrigin + 15, 22))\nmove RenamedSeed (from: (0, 0), to: (3, 7))\nconst RenamedShifted: path = RenamedSeed\nmove RenamedSeed (from: (0, 0), to: (101, 203))\nline RenamedOther = segment(start: (RenamedOrigin + 40, 0 - 8), end: (RenamedOrigin + 64, 0 - 1))\nconst RenamedOtherBase: path = RenamedOther\nfor RenamedTick in RenamedSteps carry RenamedEdge: path = RenamedShifted carry RenamedSpare: path = RenamedOtherBase {\npoint RenamedIncomingStart = from(source: RenamedEdge.start)\npoint RenamedIncomingEnd = from(source: RenamedEdge.end)\nnext RenamedEdge = RenamedSpare\nnext RenamedSpare = RenamedEdge\n}\nexport const RenamedOut: path = RenamedEdge\n}\nmodule RenamedRelay(RenamedOrigin: number, RenamedSteps: number[]) {\ninstance RenamedChild = RenamedBox(RenamedOrigin: RenamedOrigin, RenamedSteps: RenamedSteps)\nexport const RenamedOut: path = RenamedChild::RenamedOut\n}\ninstance RenamedOne = RenamedRelay(RenamedOrigin: 546, RenamedSteps: RenamedTicks)\ninstance RenamedTwo = RenamedRelay(RenamedOrigin: 664, RenamedSteps: RenamedTicks)\nconst RenamedRoutes: path[] = [RenamedOne::RenamedOut, RenamedTwo::RenamedOut]\nconst RenamedSelected0: path = RenamedRoutes[0]\npath RenamedResult0 = from(source: RenamedSelected0)\npoint RenamedStart0 = from(source: RenamedSelected0.start)\npoint RenamedEnd0 = from(source: RenamedSelected0.end)\nconst RenamedSelected1: path = RenamedRoutes[1]\npath RenamedResult1 = from(source: RenamedSelected1)\npoint RenamedStart1 = from(source: RenamedSelected1.start)\npoint RenamedEnd1 = from(source: RenamedSelected1.end)\n"
   },
   "b321ac6330bd1c52b0b29bd601e94ab11189f2938366775f42ba32f787a28429": {
-    "sha256": "1f35a26c429935d950964fba384ed07f8cfc03c04b6ef20e12997f20c8c0c400",
-    "source": "nui 1\n// #1513 X1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A.end, end2: B.start, radius: 5e-08)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "1e46285bf8da817781b58f79ff145eaa443a9a8ce7b766cd7a3b3681fceac7d1",
+    "source": "nui 1\n// #1513 X1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A#end, end2: B#start, radius: 5e-08)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "b387a2f4115cef7cc2335cc80f1dcec2b7c83db7c8ebd125ce2606655959be6b": {
     "sha256": "d258fc7ff8312a87f6633a7f68bb084f118105e96158c560888f672791ab6f10",
@@ -3504,16 +3504,16 @@
     "source": "nui 1\nmodule Box(Origin: number, Fail: boolean) {\nexport point Prefix = coordinate(x: Origin, y: 1)\nconst Side: choice(fail, valid) = if (Fail) { @fail } else { @valid }\nconst Bad: line = segment(start: (1 / 0,8), end: (1 / 0 + 3,8 + 4))\nconst Good0: line = segment(start: (Origin + 2,8), end: (Origin + 2 + 3,8 + 4))\nconst Good1: line = segment(start: (Origin + 17,24), end: (Origin + 17 + 3,24 + 4))\nconst Other: line = segment(start: (Origin + 40,24), end: (Origin + 40 + 3,24 + 4))\nconst Chosen: line[] = match Side { @fail => [Bad,Other] @valid => [Good0,Good1] }\nconst Ticks: number[] = [1]\nfor Tick in Ticks carry Carried: line[] = Chosen {\nconst First: line = Carried[0]\nconst Second: line = Carried[1]\nconst Swap: line[] = [Second,First]\nnext Carried = Swap\n}\nconst Final0: line = Carried[0]\nconst Final1: line = Carried[1]\nexport line Mark = segment(start: Final0.end, end: Final1.start)\n}\ngroup Sleeping(enabled: false) {\ninstance Dormant = Box(Origin: 1 / 0, Fail: true)\n}\ninstance One = Box(Origin: 16, Fail: true)\nline UseOne = from(source: One::Mark)\ninstance Two = Box(Origin: 57, Fail: false)\nline UseTwo = from(source: Two::Mark)\npoint Survivor = coordinate(x: 40, y: -8)\n"
   },
   "b97f4d2f79600e6e40c46110c0f746bf0968e78906f8c161cb599d3e2ba524b4": {
-    "sha256": "37fb910912d144c82a6c074106ff1d5c686aad37fad7839311f5959ccba8a21e",
-    "source": "nui 1\n// #1513 C4-curved: oracle frozen before evaluation\ncurve A = bezier(start: (0, 0), end: (120, 0), startAngle: 0.019098592463672185, startLength: 30.00000166666662, endAngle: 0.014323944579855075, endLength: 40.00000124999998)\ncurve B = bezier(start: (50, -70), end: (50, 80), startAngle: 89.98567605542014, startLength: 40.00000124999998, endAngle: 89.98090140753634, endLength: 30.00000166666662)\narc R = corner(end1: A.end, end2: B.start, radius: 12)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "77718f92b06486f74f8cbb7c7411998605b8301f8d17a5054fbeefb9fc3d749c",
+    "source": "nui 1\n// #1513 C4-curved: oracle frozen before evaluation\ncurve A = bezier(start: (0, 0), end: (120, 0), startAngle: 0.019098592463672185, startLength: 30.00000166666662, endAngle: 0.014323944579855075, endLength: 40.00000124999998)\ncurve B = bezier(start: (50, -70), end: (50, 80), startAngle: 89.98567605542014, startLength: 40.00000124999998, endAngle: 89.98090140753634, endLength: 30.00000166666662)\narc R = corner(end1: A#end, end2: B#start, radius: 12)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "b9879192f005faa244c7a9bcab3aa61c5a86ffef9b8b69e1e4ad6953c61188d9": {
     "sha256": "a1ba26dd8370534ec8df96ed4086d25d0392ceb6970fac9c6303566a8aea3ea6",
     "source": "nui 1\n// #1511 T1-start-out: frozen independently before product execution\nline A = segment(start: (3, 7), end: (99, 79))\nextend A.start(to: (-29, -17))\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "b98db735a9c302e33f00b5cf5bbfe42e47b53500887ca8a1fa7a6209cc325e71": {
-    "sha256": "f2bc6c12411be05ae8c220ba71c775e8da6be732dacc498fe95141780f8a9065",
-    "source": "nui 1\n// #1513 S2: oracle frozen before evaluation\nline A = segment(start: (100, 0), end: (0, 0))\nline B = segment(start: (0, 0), end: (40, 69.28203230275508))\narc R = corner(end1: A.end, end2: B.start, radius: 7)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "d4bb501b1f3935938426f06257748f6a0ec68a1e8b01a063425e32893577fbbb",
+    "source": "nui 1\n// #1513 S2: oracle frozen before evaluation\nline A = segment(start: (100, 0), end: (0, 0))\nline B = segment(start: (0, 0), end: (40, 69.28203230275508))\narc R = corner(end1: A#end, end2: B#start, radius: 7)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "ba19ba151efedd657a13038051b4facf9c48ece0cfdf655e769cd2c761a46fe2": {
     "sha256": "4d3a1360be8d17fc4822a1221445b9abe00669cd39fd9291b6e869d4634117a7",
@@ -3532,8 +3532,8 @@
     "source": "nui 1\n// X4: separately frozen authority-based fixture\nconst side: choice(left, right) = if (true) { @left } else { @wrong } // preserve\n"
   },
   "baaeeeceb92465446f8491711cc1e2dc0cb3389f29c9371adeba88a616011e30": {
-    "sha256": "fe81aaedf933ea1575a225a33a757682660823508790b0855cfc0a8d9077dd22",
-    "source": "nui 1\n// #1513 C1: oracle frozen before evaluation\ncurve A = bezier(start: (0, 0), end: (100, 0), startAngle: 1.9091524329963763, startLength: 30.01666203960727, endAngle: 1.9091524329963763, endLength: 30.01666203960727)\nline B = segment(start: (50, -50), end: (50, 50))\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "3bffd056f4116377dd78e94fb5bf4c7b851fd3e85dab5badfa4fab00f064b7d0",
+    "source": "nui 1\n// #1513 C1: oracle frozen before evaluation\ncurve A = bezier(start: (0, 0), end: (100, 0), startAngle: 1.9091524329963763, startLength: 30.01666203960727, endAngle: 1.9091524329963763, endLength: 30.01666203960727)\nline B = segment(start: (50, -50), end: (50, 50))\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "bae1ed2458ea17e11e5b65cb505cbefbcece880762d500a6b6747bb7b22fe3d9": {
     "sha256": "1fba2e8aabebe47edc96ceba51a9d6a5afde8169420da32bafac5bbaa5ef6239",
@@ -3608,8 +3608,8 @@
     "source": "nui 1\n// Plush panel: mm, Y-up; independent fixed-width control.\nconst width: number = 48\nmodule Panel(width: number, row: number) {\n  point A = coordinate(x: 0, y: row)\n  point B = offset(from: A, dx: width, dy: 0)\n  point N0 = offset(from: A, dx: width / 2, dy: 0)\n  point N1 = offset(from: N0, dx: 0, dy: -2)\n  line Edge = segment(start: A, end: B)\n  curve Curve = bezier(start: A, end: B, startAngle: 90, startLength: 12, endAngle: 270, endLength: 12)\n  line Seam = offset(sources: [Edge], distance: 3, side: @left, closed: false)\n  line Notch = segment(start: N0, end: N1)\n  const seamLength: number = Seam.length\n  const curveLength: number = Curve.length\n}\npoint ControlA = coordinate(x: 0, y: 20)\npoint ControlB = offset(from: ControlA, dx: 40, dy: 0)\npoint ControlN0 = offset(from: ControlA, dx: 40 / 2, dy: 0)\npoint ControlN1 = offset(from: ControlN0, dx: 0, dy: -2)\nline ControlEdge = segment(start: ControlA, end: ControlB)\ncurve ControlCurve = bezier(start: ControlA, end: ControlB, startAngle: 90, startLength: 12, endAngle: 270, endLength: 12)\nline ControlSeam = offset(sources: [ControlEdge], distance: 3, side: @left, closed: false)\nline ControlNotch = segment(start: ControlN0, end: ControlN1)\nconst ControlseamLength: number = ControlSeam.length\nconst ControlcurveLength: number = ControlCurve.length\ninstance I0 = Panel(width: 56, row: -40)\ninstance I1 = Panel(width: width, row: -80)\ninstance I2 = Panel(width: width, row: -120)\n"
   },
   "be559468aea382a64d01a05a87ab5e0cc3af5da71a159f10664a73b74bda449e": {
-    "sha256": "bebb7f0a918b403ce06661413a994fc6e87b05388bc0447443fe64550b630bcc",
-    "source": "nui 1\n// #1513 S3: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (90, 0))\nline B = segment(start: (0, 0), end: (-60, 103.92304845413263))\narc R = corner(end1: A.start, end2: B.start, radius: 9)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "230600191cb9a8c035e8a6bdcf5048a8c1a120aaa82a72340233d9dd927e1eef",
+    "source": "nui 1\n// #1513 S3: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (90, 0))\nline B = segment(start: (0, 0), end: (-60, 103.92304845413263))\narc R = corner(end1: A#start, end2: B#start, radius: 9)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "be8df412b40af74b24cc2cad8e3a552276f1f39be589eb2e3ebade532f0f08db": {
     "sha256": "0301e3425de42eaf1f0ac1ad95286a215be9c89c33f401943e8eb3d096f4d1d7",
@@ -3672,8 +3672,8 @@
     "source": "nui 1\nconst width: number = 30\nconst rise: number = 40\npoint A = coordinate(x: 2, y: -3)\npoint B = coordinate(\n  x: width + 2,\n  y: rise - 3,\n)\nline Edge = segment(start: A, end: B)\nconst measured: number = Edge.length\npoint Read = coordinate(x: measured, y: 11)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "c0f528d4c873fe4f5227fa3979d47a70c37ef6e07244b24e971db50a3d6d3546": {
-    "sha256": "dbac380bf424bf3a8415ca34caaf1899fce8b5a4f2c13a886eef3cc4fbe01f71",
-    "source": "nui 1\n// #1513 Reducer1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (20, 0))\nline B = segment(start: (20, 0), end: (20, 3))\narc R = corner(end1: A.end, end2: B.start, radius: 3)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "92697f7679c4ef091e7dc1900375f6fabf56625d6c29747a0718812d664d9e0b",
+    "source": "nui 1\n// #1513 Reducer1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (20, 0))\nline B = segment(start: (20, 0), end: (20, 3))\narc R = corner(end1: A#end, end2: B#start, radius: 3)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "c1393c009ab4db07e4b385b711889f2727f78b8c6b483193c193762c743bbf41": {
     "sha256": "84af9010d50b78af2cc29922cce7001a69c09a5e6a9b5e1bbb107ff0c112a554",
@@ -3724,8 +3724,8 @@
     "source": "nui 1\nconst RenamedDelta: number = 109\nconst RenamedUnit: number = 5\nconst RenamedTicks: number[] = [1, 2]\nmodule RenamedBox(RenamedOrigin: number, RenamedSteps: number[]) {\nline RenamedSeed = segment(start: (RenamedOrigin, 2), end: (RenamedOrigin + 15, 22))\nmove RenamedSeed (from: (0, 0), to: (3, 7))\nconst RenamedShifted: path = RenamedSeed\nmove RenamedSeed (from: (0, 0), to: (101, 203))\nline RenamedOther = segment(start: (RenamedOrigin + 40, 0 - 8), end: (RenamedOrigin + 56, 55))\nconst RenamedOtherBase: path = RenamedOther\nfor RenamedTick in RenamedSteps carry RenamedEdge: path = RenamedShifted carry RenamedSpare: path = RenamedOtherBase {\npoint RenamedIncomingStart = from(source: RenamedEdge.start)\npoint RenamedIncomingEnd = from(source: RenamedEdge.end)\nnext RenamedEdge = RenamedSpare\nnext RenamedSpare = RenamedEdge\n}\nexport const RenamedOut: path = RenamedEdge\n}\nmodule RenamedRelay(RenamedOrigin: number, RenamedSteps: number[]) {\ninstance RenamedChild = RenamedBox(RenamedOrigin: RenamedOrigin, RenamedSteps: RenamedSteps)\nexport const RenamedOut: path = RenamedChild::RenamedOut\n}\ninstance RenamedOne = RenamedRelay(RenamedOrigin: 5, RenamedSteps: RenamedTicks)\ninstance RenamedTwo = RenamedRelay(RenamedOrigin: 221, RenamedSteps: RenamedTicks)\nconst RenamedRoutes: path[] = [RenamedOne::RenamedOut, RenamedTwo::RenamedOut]\nconst RenamedSelected0: path = RenamedRoutes[0]\npath RenamedResult0 = from(source: RenamedSelected0)\npoint RenamedStart0 = from(source: RenamedSelected0.start)\npoint RenamedEnd0 = from(source: RenamedSelected0.end)\nconst RenamedSelected1: path = RenamedRoutes[1]\npath RenamedResult1 = from(source: RenamedSelected1)\npoint RenamedStart1 = from(source: RenamedSelected1.start)\npoint RenamedEnd1 = from(source: RenamedSelected1.end)\n"
   },
   "c4b8ecab6f24dbc6c7ea909f6f53433f34af4148d5058e0d393e543abe6ef951": {
-    "sha256": "7cd560752a252627e5b4c477cfe6ffc718fdd107e8211b4a75fa589ae490888c",
-    "source": "nui 1\n// #1513 F2: oracle frozen before evaluation\nline A = segment(start: (90, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 70))\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "1db1e819048e96120696c2400f3dbe8ae410be0359d54bed76036f106638a2e4",
+    "source": "nui 1\n// #1513 F2: oracle frozen before evaluation\nline A = segment(start: (90, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 70))\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "c4ba7a820a0bab29ae4a91c0d830a791831f735c116cd5b8ac192f6aaba35980": {
     "sha256": "4ece01613850672156f4536a48466b2d938a940cd75eefe4527d6b1798ea3d64",
@@ -3784,8 +3784,8 @@
     "source": "nui 1\nconst RenamedDelta: number = 12\nconst RenamedUnit: number = 38\nmodule RenamedBox(RenamedOrigin: number, RenamedFail: boolean) {\nconst RenamedChosen: point = if (RenamedOrigin > 0) { coordinate(x: RenamedOrigin + 2, y: 7) } else { coordinate(x: 1 / 0, y: 0) }\nexport point RenamedMark = from(source: RenamedChosen)\nif (RenamedFail) {\npoint RenamedFault = coordinate(x: 1 / 0, y: 0)\n}\n}\ninstance RenamedOne = RenamedBox(RenamedOrigin: 38, RenamedFail: false)\npoint RenamedUseOne = from(source: RenamedOne::RenamedMark)\ninstance RenamedTwo = RenamedBox(RenamedOrigin: 63, RenamedFail: false)\npoint RenamedUseTwo = from(source: RenamedTwo::RenamedMark)\ninstance RenamedFailed = RenamedBox(RenamedOrigin: 101, RenamedFail: true)\npoint RenamedUseFailed = from(source: RenamedFailed::RenamedMark)\npoint RenamedIndependent = coordinate(x: 50, y: -12)\n"
   },
   "c7d44d43a61bd9cbec2ef139efcc97e0ff50800120eecf3fce3e4afcae608115": {
-    "sha256": "fbea1cf1c296e2b665a5ffec3482ec7b18ccac261d4bd4a6a44bb0d904a8806d",
-    "source": "nui 1\n// #1513 X4: oracle frozen before evaluation\ncurve A = bezier(start: (0, 0), end: (100, 0), startAngle: 0, startLength: 30, endAngle: 0, endLength: 30)\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "c57d0623f3161e9f9c05371dafb75970abf8c2fa7f8ad44d928af810ef0e1d03",
+    "source": "nui 1\n// #1513 X4: oracle frozen before evaluation\ncurve A = bezier(start: (0, 0), end: (100, 0), startAngle: 0, startLength: 30, endAngle: 0, endLength: 30)\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "c7ddd8b9760a84f181703ae73f6e29503a9a9cb2e957ad83e7e3b322d0a222b9": {
     "sha256": "8d1f7990a654ec1aa7954d97b67dc848d59056744c57b40a3772ed917dd8911c",
@@ -3900,8 +3900,8 @@
     "source": "nui 1\nconst Unit: number = 9\nconst Zero: number = 0\nconst Ticks: number[] = [1, 2]\nmodule Box(Seed: number) {\nconst Selected: point = if (Seed > 0) { coordinate(x: Seed + 3, y: 17) } else { coordinate(x: Seed / 0, y: 29) }\nexport point Mark = from(source: Selected)\n}\ninstance Dormant(enabled: true) = Box(Seed: 0)\npoint Blocked = from(source: Dormant::Mark)\nfor Tick in Ticks {\ninstance Live = Box(Seed: Tick)\npoint Observed = from(source: Live::Mark)\n}\nconst Independent: number = Unit / Zero\nconst Surviving: number = Unit + 9\n"
   },
   "cd9e86d44bbeb524284f2d18e970499c4571e91cfb23f660ea4a09b3ca15c62f": {
-    "sha256": "2a417303c1914aa813ce4d72e838ac50838a7ef3f4f086447c2cd5223b0b6d29",
-    "source": "nui 1\n// #1513 Reducer2: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (14, 0))\nline B = segment(start: (14, 0), end: (14, 7))\narc R = corner(end1: A.end, end2: B.start, radius: 2e-08)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "bae6fa3e2173d6cc0adf7778054831e3ae78fc8240f5866a68aeced53c2235cb",
+    "source": "nui 1\n// #1513 Reducer2: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (14, 0))\nline B = segment(start: (14, 0), end: (14, 7))\narc R = corner(end1: A#end, end2: B#start, radius: 2e-08)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "cdc1ad568a19cdf0334143ce1456abfdea3dfc5d72ddbcbb75adbd27af0c63bd": {
     "sha256": "5a3038d6e112c3dd45fbe8238cbd287cb4ccc3376e9d2bfc0d600f6934d8c420",
@@ -4104,8 +4104,8 @@
     "source": "nui 1\nmodule Parent() {\n  module Child() {\n    export const n: number = 10\n  }\n  instance Kid = Child()\n  point A = coordinate(x: 0, y: 0)\n  point B = coordinate(x: 10, y: 0)\n  export curve Curve = bezier(start: A, end: B, startAngle: 90, startLength: Kid::n, endAngle: -90, endLength: Kid::n)\n  export point Bulge = bezierBulgePoint(source: Curve, segmentIndex: 0)\n}\ninstance Copy = Parent()\npoint Sentinel = coordinate(x: -101, y: 103)\n"
   },
   "d80649ad12f1b271b74c4dbec5f5477fd421a4d95c480d528e13269e8e626559": {
-    "sha256": "08d886056cd1e597144f582f25e3ab3fd026ed30f1e22aeb6383b3ffcf06dfd0",
-    "source": "nui 1\n// #1513 C2: oracle frozen before evaluation\narc A = arc(center: (0, 1000000.0), radius: 1000000.0, start: 270, end: 270.01, direction: @counterclockwise)\nline B = segment(start: (174.53292431333682, 0.01523087089783104), end: (174.53292431333682, 70))\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "5b863e05cca423d666c22b2302b11f99044279dfd01a4ef98047f59b833e3514",
+    "source": "nui 1\n// #1513 C2: oracle frozen before evaluation\narc A = arc(center: (0, 1000000.0), radius: 1000000.0, start: 270, end: 270.01, direction: @counterclockwise)\nline B = segment(start: (174.53292431333682, 0.01523087089783104), end: (174.53292431333682, 70))\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "d82b9859c334b608e8f60cb18730ce36070a9420afbbf3aff776a5e9d9dcc622": {
     "sha256": "a25a58762dafedf0c8da12da7041eb0f7c669fc4e98fc3b6f1a813073a1a5c63",
@@ -4236,8 +4236,8 @@
     "source": "nui 1\npoint Control = coordinate(x: -113, y: 71)\nconst n: number = 4\nconst selected: number = 3\nfor i in range(min: 0, max: n - 1, step: 1) {\n line Edge = segment(start: (17 * i, -3 * i), end: (17 * i + 5 + 2 * i, -3 * i))\n}\nconst measured: number = Edge[selected].length\npoint Read = coordinate(x: measured, y: Edge[selected].endPoint.x)\npoint Tip = offset(from: Edge[selected].end, dx: 7, dy: -11)\n"
   },
   "df1c1e86f325402315a879a10811e89174a3ff0ae08d23ab523fe045384dd179": {
-    "sha256": "3635cfdf6461bf908192290e3423e32b46719f47a56c623f5eae5001de757920",
-    "source": "nui 1\n// #1513 R4: oracle frozen before evaluation\ngroup First {\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A.end, end2: B.start, radius: 10)\n}\ngroup Second {\nline A = segment(start: (-50, -20), end: (40, -20))\nline B = segment(start: (40, -20), end: (40, 70))\narc R = corner(end1: A.end, end2: B.start, radius: 6)\n}\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "c66a321167e73cea537d6a00c73a24425607b7cc07c5cc80e606d5fa5d00dc9c",
+    "source": "nui 1\n// #1513 R4: oracle frozen before evaluation\ngroup First {\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A#end, end2: B#start, radius: 10)\n}\ngroup Second {\nline A = segment(start: (-50, -20), end: (40, -20))\nline B = segment(start: (40, -20), end: (40, 70))\narc R = corner(end1: A#end, end2: B#start, radius: 6)\n}\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "df5c82342121c6d73e6a1dc130d691d33640b9f0771d74c439a1617cb7d2a42a": {
     "sha256": "902bfc78cd10a53621c4228e88063ce62ea91e44887da35fac7ee6800df9e338",
@@ -4392,8 +4392,8 @@
     "source": "nui 1\nconst Unit: number = 11\nconst Delta: number = 7\nconst Ticks: number[] = [1,2,3]\nfor Tick in Ticks carry Total: number = 7 carry Values: number[] = [11, 18] {\npoint Incoming = coordinate(x: Values[0], y: Total)\npoint Indexed = coordinate(x: Values[1], y: Tick)\nconst Mapped: number[] = for Item in Values { if (Tick > 0) { Item + Total + Tick } else { 1 / 0 } }\nnext Total = if (Tick > 0) { Total + Values[1] + Tick } else { 1 / 0 }\nnext Values = Mapped\n}\nconst Final0: number = Values[0]\nconst Final1: number = Values[1]\nconst FinalTotal: number = Total\npoint Final = coordinate(x: Final0, y: FinalTotal)\n"
   },
   "e745ca398b73b757ff9a685a2e1b30bad5c81bce72381fcfd65e991bfd844bf5": {
-    "sha256": "112f487c3776bc911ab479467e96dca12fef2aa69dd19d2f60a9843e01e4a846",
-    "source": "nui 1\n// #1513 R3-distinct: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nconst A_base: line = A\nline B = segment(start: (100, 0), end: (100, 60))\nextend A.end(to: (120, 0))\nconst A_Kept: line = A\narc R = corner(end1: A.end, end2: B.start, radius: 10)\nconst Original: line = A_base\nconst Named: line = A_Kept\nconst Final: line = A\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "82db183ae8b06b81930f24065e051433812d442438432c697de3bd5bd2a7f5eb",
+    "source": "nui 1\n// #1513 R3-distinct: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nconst A_base: line = A\nline B = segment(start: (100, 0), end: (100, 60))\nextend A#end(to: (120, 0))\nconst A_Kept: line = A\narc R = corner(end1: A#end, end2: B#start, radius: 10)\nconst Original: line = A_base\nconst Named: line = A_Kept\nconst Final: line = A\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "e77bf2238df50dd01fd8170afccca01c49ba181a61423b1458d424351d29af80": {
     "sha256": "2a157f825a8050963a5c92a9b559e1df824c9edc8e123d71cd3851c6b31ccc1c",
@@ -4512,8 +4512,8 @@
     "source": "nui 1\n// #1495 B2; sealed before production evaluation\ncurve Curve = bezier(start: (0, 0), end: (60, 20), startAngle: 63.43494882292201, startLength: 33.54101966249684, endAngle: -14.036243467926479, endLength: 20.615528128088304)\nconst Curve_base: path = Curve\nline S0 = segment(start: (60, 20), end: (60, 70))\nconst S0_base: line = S0\nline Seam = offset(sources: [Curve_base, S0_base], distance: 2, side: @right, closed: false, suppressTrimWarnings: false)\nreverse Curve ()\nreverse S0 ()\nline Reversed = offset(sources: [S0, Curve], distance: 2, side: @left, closed: false, suppressTrimWarnings: false)\nline Control = segment(start: (201, -103), end: (238, -103))\nline ControlOffset = offset(sources: [Control], distance: 7, side: @right)\n"
   },
   "edf749cd30ed1fc9a8440e89de8022ef0fe882a2cd567f29ffd1c676810a657c": {
-    "sha256": "f34edde4cf9a2590c025340694e9347f1c3b7e2e27fea6f7b8e37c659bbc8592",
-    "source": "nui 1\n// #1513 F4: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A.end, end2: B.start, radius: 10, index: 0.5)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "585c40555380cf5ed125b4286e26389ddf0e0246a3445ef4a5a81722ee5b240a",
+    "source": "nui 1\n// #1513 F4: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 60))\narc R = corner(end1: A#end, end2: B#start, radius: 10, index: 0.5)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "edfa497a481d5d714ec1c0b25352f7271779e664c5854123c31df587fc96bc7c": {
     "sha256": "2af50d54290632c7d714440f6f54b3f083cfd9539796a0760b6361784bd7b54a",
@@ -4560,8 +4560,8 @@
     "source": "nui 1\nstyle Ink {\n width: 2px,\n color: #123456,\n}\nstyle Red {\n width: 2px,\n color: #aa5612,\n}\ngroup Piece {\n point Origin = coordinate(x: 3, y: -5)\n for i in range(min: 0, max: 1, step: 1, showGenerated: true) {\n  line Mark [Ink] = segment(start: (11 + 17 * i, 5 + 13 * i), end: (14 + 17 * i, 9 + 13 * i))\n }\n}\ngroup Control {\n point Ignored = coordinate(x: -1000, y: -2000)\n line Calibration [Ink] = segment(start: (-107, -31), end: (-7, -31))\n line Sibling [Red] = segment(start: (2, -11), end: (5, -7))\n}\ngroup Unselected {\n line Outside [Ink] = segment(start: (5000, 5000), end: (5100, 5000))\n}\nlayout Pattern {\n place Piece(at: (0, 0), scale: 1, angle: 0, mirror: false)\n place Piece(at: (140, 11), scale: 1, angle: 0, mirror: false)\n place Control(at: (0, 0), scale: 1, angle: 0, mirror: false)\n}\nsvg Vector(layout: Pattern, layers: [default], margin: 3)\nprint Paper(layout: Pattern, layers: [default], paper: a3, orientation: landscape, overlap: 0)\n"
   },
   "efd4364c0d129f0e913c4fc113747e75776c912878ceca8e3a8abfd303dc5be7": {
-    "sha256": "4bb396919ed577c1cc89018a9814ac7152dc7851b6bffccb68ab82edce1db774",
-    "source": "nui 1\n// #1513 F1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A.end, end2: B.start, radius: 10)\npoint Consumer = onLine(from: R.start, ratio: 0.5)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
+    "sha256": "ea6d46a502deba7d952c6c38f8155a119ebe4d297acee6b929cd89b988f07c5e",
+    "source": "nui 1\n// #1513 F1: oracle frozen before evaluation\nline A = segment(start: (0, 0), end: (100, 0))\nline B = segment(start: (100, 0), end: (100, 10))\narc R = corner(end1: A#end, end2: B#start, radius: 10)\npoint Consumer = onLine(from: R#start, ratio: 0.5)\nline Control = segment(start: (201, -103), end: (238, -103))\n"
   },
   "efd95fb4f563367d7b0b34fe6abf05fada93ba7d2f268d1c0a878ddf4e9c2afc": {
     "sha256": "dd6c8d3c36cab1b722130fd327edcf4806beb006b89e690f87ab2f05c41fefc8",
