@@ -1,9 +1,9 @@
 import { queryDslDefinition } from "@nuinuicad/nui-language";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { buildRecordImport } from "./issue1439Support";
+import { buildRecordImport as compileRecordImport } from "./issue1439Support";
 import { SavedDocumentArtifactCache } from "@nuinuicad/nui-language/workspace";
-import { createRustStdioParityClient, fixtureFromSource, normalizeParityPayload } from "./evaluationParitySupport";
+import { createRustStdioParityClient, fixtureFromSource as compileFixtureFromSource, normalizeParityPayload } from "./evaluationParitySupport";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -37,6 +37,9 @@ const readAuthoredReplay = (name: string) => {
   }
   return source;
 };
+const buildRecordImport = (source: string, saved: Record<string, string>, cache?: SavedDocumentArtifactCache) =>
+  compileRecordImport(source, saved, cache, true);
+const fixtureFromSource = (source: string) => compileFixtureFromSource(source, true);
 let rust: ReturnType<typeof createRustStdioParityClient>;
 beforeAll(() => { rust = createRustStdioParityClient(process.cwd()); }, 120_000);
 afterAll(() => { rust?.dispose(); });
@@ -44,7 +47,7 @@ afterAll(() => { rust?.dispose(); });
 for (const rootName of ["root.nui", "same-document.nui", "wrappers.nui"]) it(`preserves ${rootName} nested fields, collections, optionals and asymmetric Modules in reference and persistent Rust`, async () => {
   const { graph, analysis, compiled, errors } = await buildRecordImport(readAuthoredReplay(rootName), Object.fromEntries(
     ["seam.nui", "facade.nui", "modules.nui"].map(name => [name, readAuthoredReplay(name)])
-  ), undefined, true);
+  ));
   expect(graph.valid, JSON.stringify([...graph.nodes.values()].map(n => ({ id: n.documentId, errors: n.sourceDiagnostics })))).toBe(true);
   expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
   expect(errors).toEqual([]);
@@ -90,7 +93,7 @@ it.each([
   const root = `${readAuthoredReplay(fixture).trimEnd()}\n${statement}`;
   const { graph, analysis, errors } = await buildRecordImport(root, Object.fromEntries(
     ["seam.nui", "facade.nui", "modules.nui"].map(name => [name, readAuthoredReplay(name)])
-  ), undefined, true);
+  ));
   const line = root.split("\n").length;
   const graphSourceErrors = graph.nodes.get(graph.rootDocumentId)?.sourceDiagnostics ?? [];
   expect(errors.some(issue => issue.line === line) ||
@@ -103,7 +106,7 @@ it.each([
 });
 
 it("same-document control uses the ordinary compiler", () => {
-  expect(() => fixtureFromSource(readAuthoredReplay("same-document.nui"), true)).not.toThrow();
+  expect(() => fixtureFromSource(readAuthoredReplay("same-document.nui"))).not.toThrow();
 });
 
 it.each([false, true])("#1658 record construction (defaulted=%s) uses the correct values", async (defaulted) => {
@@ -158,7 +161,7 @@ it("#1658 resolves a same-document default before a Module caller's shadowing pa
     "  export const width: number = seam.wide",
     "}",
     "instance Front = Draft(pad: 100)",
-    "const result: number = Front::width"
+    "const result: number = Front.width"
   ].join("\n"));
   const compiled = fixture.compiled!.doc;
   const options = buildEvaluationOptions({ compiledDocument: compiled });
@@ -214,7 +217,7 @@ it.each([[7, false], [13, false], [7, true]])("#1658 uses the saved definition t
       "  export const width: number = seam.wide",
       "}",
       "instance Front = Draft(seam: F::Seam())",
-      "const result: number = Front::width"
+      "const result: number = Front.width"
     ] : [
       "const seam: F::Seam = F::Seam()",
       "const result: number = seam.wide"
@@ -254,7 +257,7 @@ it("#1658 materializes point, nested record, and collection defaults", async () 
     "const seam: Seam = Seam()",
     "const width: number = seam.corner.width",
     "const count: number = seam.xs.length",
-    "point Result = coordinate(x: seam.origin.x, y: seam.origin.y)"
+    "point Result = coordinate(x: seam.origin#x, y: seam.origin#y)"
   ].join("\n"));
   const compiled = fixture.compiled!.doc;
   const options = buildEvaluationOptions({ compiledDocument: compiled });
@@ -291,7 +294,7 @@ it.each([
     "const seam: S::Seam = S::Seam()",
     "const width: number = seam.corner.width",
     "const count: number = seam.xs.length",
-    "point Result = coordinate(x: seam.origin.x, y: seam.origin.y)"
+    "point Result = coordinate(x: seam.origin#x, y: seam.origin#y)"
   ].join("\n");
   const { graph, analysis, compiled, errors } = await buildRecordImport(root, {
     ...(facade ? { "facade.nui": 'nui 1\nimport "./seam.nui" as Source\nexport Source::Seam' } : {}),
@@ -519,10 +522,10 @@ it("#1659 an imported computed expression closes over its defining Source throug
     "}",
     "instance fromRoot = Draft(value: first)",
     "instance fromInline = Draft(value: F::Seam(wide: 10))",
-    "const c: number = fromRoot::width",
-    "const d: number = fromInline::width",
-    "const e: number = fromInline::out.notch",
-    "const aliased: F::Seam = fromInline::out",
+    "const c: number = fromRoot.width",
+    "const d: number = fromInline.width",
+    "const e: number = fromInline.out.notch",
+    "const aliased: F::Seam = fromInline.out",
     "const f: number = aliased.double"
   ].join("\n");
   const cache = new SavedDocumentArtifactCache();
@@ -573,8 +576,8 @@ it("#1658 gives line, path, and choice defaults their declared immutable value s
     "  side: choice(left, right) = @left,",
     ")",
     "const cut: Cut = Cut()",
-    "const length: number = cut.edge.length",
-    "const outlineLength: number = cut.outline.length",
+    "const length: number = cut.edge#length",
+    "const outlineLength: number = cut.outline#length",
     "const firstSide: boolean = cut.side == @left"
   ].join("\n"));
   const compiled = fixture.compiled!.doc;
@@ -678,16 +681,16 @@ it.each(["match", "for"] as const)("#1658 defaults remain bound through %s and a
   }
 });
 
-it("#1658 does not conflate identically positioned geometry reads in a caller condition and a default", async () => {
-  const definition = "record Seam(width: number = Edge.length)";
-  const condition = "const firstLong: Seam = if (Edge.length > 50) {";
+it.each([[100, 7], [10, 3]])("#1658 keeps identically positioned caller and default reads distinct (caller length=%s)", async (callerLength, expected) => {
+  const definition = "record Seam(width: number = Edge#length)";
+  const condition = "const firstLong: Seam = if (Edge#length > 50) {";
   expect(definition.indexOf("Edge")).toBe(condition.indexOf("Edge"));
   const fixture = fixtureFromSource([
     "nui 1",
     "line Edge = segment(start: (0, 0), end: (7, 0))",
     definition,
     "group G {",
-    "  line Edge = segment(start: (0, 0), end: (100, 0))",
+    `  line Edge = segment(start: (0, 0), end: (${callerLength}, 0))`,
     `  ${condition}`,
     "    Seam()",
     "  } else {",
@@ -706,7 +709,7 @@ it("#1658 does not conflate identically positioned geometry reads in a caller co
     expect(result.errors).toEqual([]);
     const point = fixture.elements.find(element => element.name === "Result");
     expect(point).toBeDefined();
-    expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: 7, y: 0 });
+    expect(result.computedGeometry.get(point!.id)).toMatchObject({ x: expected, y: 0 });
   }
 });
 

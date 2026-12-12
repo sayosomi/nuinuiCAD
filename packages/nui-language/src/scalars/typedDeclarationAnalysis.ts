@@ -92,7 +92,7 @@ export type AdditionalScalarInitializer = {
   computedReceiver?: RecordComputedReceiver;
   computedSource?: DslStatement;
   /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
-  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput" | "recordFieldArgument";
+  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault";
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -903,7 +903,7 @@ export const analyzeTypedDeclarations = ({
         declarationVersionId: id,
         resolutionMode: "preResolvedOnly"
       });
-      recordDefaultInitializers.push({ bindingId: id, raw: source.text, span: source.span });
+      recordDefaultInitializers.push({ bindingId: id, raw: source.text, span: source.span, sourceAuthoredExpression: "recordFieldDefault" });
     }
   }
   if (recordAnalysis) for (const definition of recordAnalysis.definitionsByStatementIndex.values()) {
@@ -946,7 +946,8 @@ export const analyzeTypedDeclarations = ({
       ...(initializer.sourceStatementIndex === undefined ? {} : { sourceStatementIndex: initializer.sourceStatementIndex }),
       ...(initializer.computedReceiver ? { computedReceiver: initializer.computedReceiver, computedSource: initializer.computedSource } : {}),
       ...(initializer.ast ? { ast: initializer.ast } : {}),
-      ...(initializer.authoredFieldArgument ? { sourceAuthoredExpression: "recordFieldArgument" as const } : {}),
+      ...(initializer.authoredFieldArgument ? { sourceAuthoredExpression: "recordFieldArgument" as const }
+        : initializer.authoredFieldDefault ? { sourceAuthoredExpression: "recordFieldDefault" as const } : {}),
       ...(initializer.recordControlFlowProjection
         ? { recordControlFlowProjection: initializer.recordControlFlowProjection }
         : {})
@@ -1113,7 +1114,7 @@ export const analyzeTypedDeclarations = ({
         if (reference.name === "self") diagnostics.push(compileDiagnostic(spans, statement, reference.span,
           "record-computed-bare-self", "計算フィールドでは self をフィールドへの参照としてのみ使用できます。"));
       }
-      const members = (!additional || additional.sourceAuthoredExpression)
+      const members = (!additional || additional.sourceAuthoredExpression && additional.sourceAuthoredExpression !== "recordFieldDefault")
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional || additional.sourceAuthoredExpression === "recordFieldArgument"
         ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;

@@ -51,6 +51,8 @@ export type RecordScalarFieldInitializer = {
   expectedType: ScalarExpressionType;
   /** Explicit caller-authored constructor argument, not a default or synthesized projection. */
   authoredFieldArgument?: true;
+  /** A local default retains its definition as the lexical Source owner. */
+  authoredFieldDefault?: true;
   /** Projected scalar AST for a record-valued control-flow initializer. */
   ast?: ScalarExpressionAst;
   /** Compiler-only metadata for suppressing repeated diagnostics from the
@@ -779,6 +781,8 @@ export const planRecordScalarLowering = ({
           ...(constructorField.field.defaultOrigin ? { sourceStatementIndex: constructorField.field.defaultOrigin.statementIndex } : {}),
           ...(!constructorField.field.defaultOrigin && !constructorField.ast && constructorField.field.value !== "none"
             ? { authoredFieldArgument: true as const } : {}),
+          ...(constructorField.field.defaultOrigin && !constructorField.ast
+            ? { authoredFieldDefault: true as const } : {}),
           expectedType,
           // Omitted optional fields have no authored expression span. Keep
           // the canonical absence AST rather than reparsing the field name.

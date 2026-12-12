@@ -900,7 +900,7 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
         const parseExpression = (node: ScalarExpressionAst, recordBinders: ReadonlyMap<string, RecordValueReferenceSemantic> = new Map()): RecordValueExpressionSemantic | null => {
           const raw = paddedInitializer.slice(node.span.start, node.span.end);
           if (node.kind === "valueIf") {
-            const condition = parseScalarExpression(paddedInitializer, node.condition.span);
+            const condition = parseScalarExpression(paddedInitializer, node.condition.span, { rolePostfix: input.stagedAuthoredEndpoint });
             for (const error of condition.diagnostics) diagnostics.push(diagnostic(statement, error.span, error.code, error.message));
             if (!condition.ast) return null;
             return {
