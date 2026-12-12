@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,9 +10,18 @@ import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput, type EvaluateDocumentInput } from "../src/geometry/rustEvaluationInput";
 import { createRustStdioParityClient, fixtureFromSource, isRustEligibleFixture, optionsFor } from "./evaluationParitySupport";
 import cases from "./fixtures/issue1408/cases.json";
+import canonicalSources from "./fixtures/issue1408/canonical-sources.json";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const sourceFor = (id: string) => readFileSync(join(root, "test/fixtures/issue1408", `${id}.nui`), "utf8");
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+const sourceFor = (id: string) => {
+  const original = readFileSync(join(root, "test/fixtures/issue1408", `${id}.nui`), "utf8");
+  const canonical = (canonicalSources as Record<string, (typeof canonicalSources)["R01"] | undefined>)[id];
+  if (!canonical) throw new Error(`Missing canonical fixture for ${id}`);
+  expect(sha256(original), id).toBe(canonical.originalSha256);
+  expect(sha256(canonical.source), id).toBe(canonical.sha256);
+  return canonical.source;
+};
 type Target = ScalarExpressionResolvedGeometryTarget | GeometryInputTarget |
   { kind: "geometryInputTarget"; target: GeometryInputTarget };
 
@@ -73,7 +83,7 @@ describe("Issue #1408 generated occurrence, selected stage and Module carry", ()
   afterAll(() => rust?.dispose());
 
   const evaluate = async (source: string) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled?.diagnostics.filter((d) => d.severity === "error"), source).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
@@ -154,7 +164,7 @@ describe("Issue #1408 generated occurrence, selected stage and Module carry", ()
 
   it("rejects a missing occurrence index at the Module parameter boundary", () => {
     const source = sourceFor("R01").replace("Generated_flipped[0]", "Generated");
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source, { stagedRootScalarReferenceRoles: true });
     expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
       severity: "error", code: "module-undefined-geometry-reference", physicalSpan: expect.any(Object)
     }));
