@@ -254,12 +254,12 @@ describe("Task 23 standard property runtime, end-to-end through the real compile
       "point Z1 = coordinate(x: 0, y: 0)",
       "point Z2 = coordinate(x: 3, y: 4)",
       "line D = segment(start: Z1, end: Z2, enabled: false)",
-      "const 有効: boolean = D.length > 0",
+      "const 有効: boolean = D#length > 0",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
       "line Off = offset(sources: [AB], distance: 5, side: @right, closed: 有効, suppressTrimWarnings: false)"
-    ].join("\n"));
+    ].join("\n"), true);
 
     const result = evaluateElements(compiled.document.elements, {
       scalarProgram: compiled.scalarProgram,

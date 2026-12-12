@@ -5,8 +5,8 @@ import type { GeometryInputTarget } from "../types/geometry";
 import type { EvaluateElementsOptions } from "./evaluate";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 
-const compile = (source: string): LastGoodDslDocument => {
-  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+const compile = (source: string, authored?: true): LastGoodDslDocument => {
+  const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, authored), source);
   if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
   return result.doc;
 };
@@ -37,9 +37,9 @@ const numericReferenceSource = [
   "line AB = segment(start: A, end: B)",
   "arc Arc = arc(center: A, radius: 10, start: 0, end: 90)",
   "curve Bez = bezier(start: A, end: C)",
-  "point Measured = coordinate(x: AB.length, y: Arc.endAngleDeg)",
-  "point Multi = coordinate(x: AB.startPoint.x, y: Bez.startPoint.y)",
-  "point Combined = coordinate(x: AB.length + Arc.radius, y: Bez.endHandleLength)"
+  "point Measured = coordinate(x: AB#length, y: Arc#endAngleDeg)",
+  "point Multi = coordinate(x: AB#start#x, y: Bez#start#y)",
+  "point Combined = coordinate(x: AB#length + Arc#radius, y: Bez#endHandleLength)"
 ].join("\n");
 
 const controlSource = [
@@ -153,7 +153,7 @@ describe("buildEvaluationOptions", () => {
     expect(propertyOptions.geometryValueProgram?.find(entry => entry.construction.kind === "transformCopy")?.construction)
       .toMatchObject({ kind: "transformCopy", mirrorX: { kind: "reference" } });
 
-    const numericCompiled = compile(numericReferenceSource);
+    const numericCompiled = compile(numericReferenceSource, true);
     const numericOptions = optionsFor(numericCompiled);
     expect(entryKeys(numericCompiled, numericOptions.numericBindingEntries)).toEqual(expect.arrayContaining([
       "Measured:x",
