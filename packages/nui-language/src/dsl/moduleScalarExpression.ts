@@ -40,6 +40,7 @@ export type ModuleGeometryPropertyReferenceInput = {
   occurrenceIndexSpan?: DslSpan;
   occurrenceRange?: DslSpan;
   authoredIndexed?: true;
+  authoredCollectionMember?: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>["authoredCollectionMember"];
   /** Optional chaining may traverse the one general optional wrapper while
    * ordinary `.` access remains non-unwrapping. */
   allowOptionalTraversal?: boolean;
@@ -364,12 +365,14 @@ const resolveAndTypecheck = ({
           return resolve(constructionInput, boundNames, collectionMatchBinders);
         }
         const indexed = projectAuthoredIndexedGeometryProperty(node);
-        if (indexed && resolveGeometryProperty) {
+        if (indexed && resolveGeometryProperty &&
+            (!indexed.authoredCollectionMember || !boundNames.has(indexed.authoredCollectionMember.receiver.name))) {
           const resolution = resolveGeometryProperty({
             ...indexed, collectionMatchBinders: [...collectionMatchBinders.values()]
           });
           if (resolution.target?.kind === "geometryCollectionIndexProperty" ||
-              (resolution.target?.kind === "forGroupOccurrenceProperty" && resolution.target.index !== null)) {
+              (resolution.target?.kind === "forGroupOccurrenceProperty" && resolution.target.index !== null) ||
+              resolution.diagnostic?.code === "module-unknown-geometry-property") {
             return resolve(indexed, boundNames, collectionMatchBinders, resolution);
           }
         }

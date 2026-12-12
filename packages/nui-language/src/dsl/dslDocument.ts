@@ -4325,6 +4325,34 @@ export const compileDslDocument = (
         const property = matched?.property;
         const target = property?.target;
         if (!property?.type || !target) return null;
+        if (node.authoredCollectionMember && target.kind === "geometryCollectionIndexProperty" &&
+            property.resolution === "resolved" && node.occurrenceIndex &&
+            (property.span.start === node.span.start && property.span.end === node.span.end ||
+              matched && property.span.start - matched.site.span.start === node.span.start &&
+                property.span.end - matched.site.span.start === node.span.end)) {
+          // The semantic expression already proved the public instance member.
+          // Keep that collection identity and let the scalar checker lower the
+          // real authored index in its binding scope.
+          return {
+            kind: "geometryCollectionIndex",
+            target: {
+              kind: "geometryCollectionIndex",
+              statementId: target.collectionValueId,
+              statementIndex: target.targetSourceOrder,
+              geometryType: target.elementInterfaceType === "point" ? "point" : "path",
+              collectionValueId: target.collectionValueId,
+              collectionLength: target.collectionLength,
+              targetSourceOrder: target.targetSourceOrder,
+              index: null,
+              ...(target.stagePath ? { stagePath: target.stagePath } : {})
+            },
+            targetSourceOrder: target.targetSourceOrder,
+            declaredMemberGeometryType: target.elementInterfaceType,
+            property: target.property,
+            ...(target.pointKey ? { pointKey: target.pointKey } : {}),
+            type: property.type
+          };
+        }
         if (
           target.kind === "recordField" &&
           (target.record.kind === "deferredModuleRecordExport" || target.record.kind === "recordValue") &&

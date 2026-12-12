@@ -5091,6 +5091,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
     const occurrenceCollectionType = (() => {
+      const authoredCollection = reference.authoredCollectionMember;
+      if (authoredCollection) {
+        const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex, authoredCollection.receiver, authoredCollection.member);
+        const exported = qualified?.kind === "deferred" ? qualifiedCollectionExportFor(qualified) : null;
+        return exported?.kind === "collection" ? exported.valueType : null;
+      }
       const path = parseDslReferenceToken(reference.elementName);
       if (path.segments.length > 1) {
         const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);

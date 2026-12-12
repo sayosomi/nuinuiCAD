@@ -200,17 +200,23 @@ export const projectAuthoredRecordFieldCollectionIndex = (
 
 /** Syntactic projection only; callers must prove the indexed geometry receiver. */
 export const projectAuthoredIndexedGeometryProperty = (node: ScalarReferenceAccessNode): ScalarGeometryPropertyReferenceNode | null => {
-  const [index, property, axis] = node.postfix;
-  if (index?.kind !== "index" || property?.kind !== "geometry" || property.optional ||
-      node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
-  const endpoint = node.postfix.length === 3 && axis?.kind === "geometry" && !axis.optional &&
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
+  const leading = node.postfix[0];
+  const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+  const selectors = member ? node.postfix.slice(1) : node.postfix;
+  const [index, property, axis] = selectors;
+  if (index?.kind !== "index" || property?.kind !== "geometry" || property.optional) return null;
+  const endpoint = selectors.length === 3 && axis?.kind === "geometry" && !axis.optional &&
     (property.name === "start" || property.name === "end") && (axis.name === "x" || axis.name === "y");
-  if (node.postfix.length !== 2 && !endpoint) return null;
+  if (selectors.length !== 2 && !endpoint) return null;
+  const { name, nameSpan } = node.receiver;
   return {
-    kind: "geometryProperty", span: node.span, elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+    kind: "geometryProperty", span: node.span, elementName: member ? `${name}.${member.name}` : name,
+    elementNameSpan: member ? { start: nameSpan.start, end: member.nameRange.end } : nameSpan,
     property: endpoint ? `${property.name}.${axis.name}` : property.name,
     propertySpan: { start: property.nameRange.start, end: endpoint ? axis.nameRange.end : property.nameRange.end },
-    authoredIndexed: true, occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range
+    authoredIndexed: true, occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range,
+    ...(member ? { authoredCollectionMember: { receiver: { name, nameSpan }, member: { name: member.name, nameRange: member.nameRange } } } : {})
   };
 };
 
@@ -268,6 +274,7 @@ export interface ScalarCollectionIndexNode {
 export interface ScalarGeometryPropertyReferenceNode {
   readonly kind: "geometryProperty";
   readonly authoredIndexed?: true;
+  readonly authoredCollectionMember?: ScalarCollectionIndexNode["authoredMember"];
   readonly span: ScalarSpan;
   readonly elementNameSpan: ScalarSpan;
   readonly propertySpan: ScalarSpan;
