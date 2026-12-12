@@ -503,7 +503,7 @@ const importedGraphPublication = async (
   };
   const graph = await buildMultiDocumentImportGraph({
     root,
-    stagedRootScalarReferenceRoles: true,
+    stagedAuthoredEndpoint: true,
     ...(assignedStatementIds ? { rootStatementIdByStatementIndex: assignedStatementIds } : {}),
     declarationContributors: [moduleDeclarationContributor],
     loader: {

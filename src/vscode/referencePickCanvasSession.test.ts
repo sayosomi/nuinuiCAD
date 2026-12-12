@@ -369,7 +369,7 @@ group Outer {
 `;
     const libraryUri = "file:///library.nui";
     const graph = await buildMultiDocumentImportGraph({
-      stagedRootScalarReferenceRoles: true,
+      stagedAuthoredEndpoint: true,
       root: {
         kind: "root-current",
         documentId: documentIdFromHost(DOCUMENT_URI),

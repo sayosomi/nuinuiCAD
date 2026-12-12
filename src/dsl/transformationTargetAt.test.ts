@@ -45,7 +45,7 @@ describe("canonical bare transformation targets", () => {
     const compiled = compileCurrent(source);
     expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(compiled.transformationRecipes?.[0]?.targets.map(target => target.source)).toEqual(targets.replace(/^\[|\]$/g, "").split(", "));
-    const serialized = serializeDocumentToDsl(compiled.document!, 1, { stagedRootScalarReferenceRoles: true });
+    const serialized = serializeDocumentToDsl(compiled.document!, 1, { stagedAuthoredEndpoints: true });
     expect(serialized).toContain(`${operation} ${targets} (`);
     expect(errors(serialized)).toEqual([]);
     expect(evaluateElements(compiled.document!.elements, {
