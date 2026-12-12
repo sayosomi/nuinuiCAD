@@ -35,6 +35,27 @@ const exactQuery = (
 const sourceSlice = (source: string, range: { from: number; to: number }) => source.slice(range.from, range.to);
 
 describe("queryDslDefinition", () => {
+  it("#2165 resolves an annotated exported const to its definition-local Layer", () => {
+    const source = [
+      "nui 1", "layer Ink", "module Piece() {", "  layer Ink",
+      "  export const Anchor: point in Ink = coordinate(x: 3, y: 4)", "}",
+      "instance A = Piece()", "point B = offset(from: A.Anchor, dx: 1, dy: 0)"
+    ].join("\n");
+    const compiled = compileWithIds(source, 7);
+    expect(compiled.diagnostics).toEqual([]);
+    const reference = source.indexOf("in Ink") + 3;
+    const declaration = source.indexOf("  layer Ink") + "  layer ".length;
+    const input = { source: { normalizedSource: source, sourceRevision: 7 }, semantic: { sourceRevision: 7, compiled }, position: reference + 1 };
+    expect(queryDslDefinition(input)).toEqual({
+      declarationRange: { from: declaration, to: declaration + 3 },
+      referenceRange: { from: reference, to: reference + 3 }
+    });
+    expect(queryDslReferences(input)).toMatchObject({
+      declarationRange: { from: declaration, to: declaration + 3 },
+      referenceRanges: [{ from: reference, to: reference + 3 }]
+    });
+  });
+
   it("returns the exact ordinary geometry reference and declaration identifiers", () => {
     const source = [
       "nui 1",

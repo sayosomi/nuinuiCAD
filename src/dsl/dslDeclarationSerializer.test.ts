@@ -12,6 +12,14 @@ const declarationOf = (source: string): Extract<DslStatement, { kind: "typedDecl
 };
 
 describe("serializeTypedDeclaration", () => {
+  it("#2165 preserves explicit Layer selection and initializer text independently", () => {
+    const source = "export const  A: point  in  Guide = coordinate(x: 3,  y: 4)";
+    expect(serializeTypedDeclaration(declarationOf(source)))
+      .toBe("export const A: point in Guide = coordinate(x: 3,  y: 4)");
+    expect(serializeTypedDeclaration(declarationOf("const A: point in default = (3, 4)")))
+      .toBe("const A: point in default = (3, 4)");
+  });
+
   it("emits canonical const + type text for every declared type", () => {
     expect(serializeTypedDeclaration(declarationOf("const x: number = 12"))).toBe("const x: number = 12");
     expect(serializeTypedDeclaration(declarationOf('const y: string = "front"'))).toBe('const y: string = "front"');

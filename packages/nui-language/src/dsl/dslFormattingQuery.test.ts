@@ -54,6 +54,28 @@ const applyEdits = (
 const formatText = (source: string, options: DslFormattingOptions = defaultOptions) =>
   applyEdits(source, format(source, options));
 
+it("#2165 keeps the annotated const and exact Layer identity after formatting and reopen", () => {
+  const source = [
+    "nui 1", "layer Guide", "group G {",
+    "const A : point in Guide = coordinate(x: 3, y: 4)",
+    "line L = segment(start: (0, 0), end: A)", "}"
+  ].join("\n");
+  const formatted = formatText(source);
+  expect(formatted).toMatch(/^ {2}const A\s*:\s*point in Guide = coordinate\(/m);
+  const reopened = compileFreshCanonicalText(formatted);
+  expect(reopened.status).not.toBe("fatal");
+  if (reopened.status === "fatal") return;
+  const compiled = reopened.doc;
+  const index = compiled.statements.findIndex(item => item.kind === "typedDeclaration");
+  expect(compiled.statements[index]?.kind === "typedDeclaration"
+    && compiled.statements[index].initializer.replace(/\s/g, "")).toBe("coordinate(x:3,y:4,)");
+  const layer = compiled.sourceLexicalNamespace?.layerDeclarations.find(item => item.name === "Guide");
+  expect(layer).toBeDefined();
+  expect(compiled.sourceLexicalNamespace?.layerMembershipsByStatementIndex.get(index))
+    .toMatchObject({ layerIdentity: layer!.statementId, explicit: true });
+  expect(compiled.statementMap?.elementIdByStatementIndex.has(index)).toBe(false);
+});
+
 const expectNonOverlappingEdits = (edits: ReturnType<typeof queryDslFormatting>) => {
   const ordered = [...edits].sort((left, right) => left.range.from - right.range.from);
   for (let index = 1; index < ordered.length; index += 1) {

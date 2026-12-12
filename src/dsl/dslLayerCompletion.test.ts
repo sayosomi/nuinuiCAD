@@ -23,6 +23,53 @@ const layers = "nui 1\nlayer outline\nlayer seam\nlayer guide\n";
 const line = "line L in | = segment(start: (0, 0), end: (10, 0))";
 
 describe("lexical Layer reference completion (#1581)", () => {
+  it("#2165 completes the actual Layer slot after a legal declaration name in", () => {
+    const input = layers + "const in : point in se|am = coordinate(x: 3, y: 4)";
+    const { source, compiled, result } = query(input);
+    expect(compiled.diagnostics).toEqual([]);
+    expect(result?.category).toBe("layerReference");
+    const target = source.indexOf("in seam") + 3;
+    expect(result?.replacementRange).toEqual({ from: target, to: target + 4 });
+    expect(result?.candidates).toEqual([expect.objectContaining({ label: "seam", kind: "layer" })]);
+    const ordinary = "nui 1\nrecord in(width: number)\nconst Probe: i|n = in(width: 4)";
+    expect(query(ordinary).result?.category).not.toBe("layerReference");
+  });
+
+  it("#2165 retains incomplete exported Layer completion and refuses initializer in", () => {
+    const exported = "nui 1\nmodule M() {\n  layer seam\n  export const in : point in | = (3, 4)\n}";
+    const { result } = query(exported);
+    expect(result?.category).toBe("layerReference");
+    expect(result?.replacementRange).toEqual({ from: exported.indexOf("|"), to: exported.indexOf("|") });
+    expect(result?.candidates.map(item => item.label)).toEqual(["default", "seam"]);
+
+    const unfinished = layers + "const in : point in |";
+    expect(query(unfinished).result?.candidates.map(item => item.label)).toEqual(["default", "outline", "seam", "guide"]);
+
+    const initializer = layers + "const A: point[] = [(3, 4) for i in se|am]";
+    expect(query(initializer).result?.category).not.toBe("layerReference");
+  });
+
+  it("#2165 completes only the singular const Layer token and preserves the initializer", () => {
+    const { source, result } = query(layers + "const A: point in se|om = coordinate(x: 3, y: 4)");
+    expect(result?.category).toBe("layerReference");
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("seom");
+    expect(result?.candidates.map(item => item.label)).toEqual(["seam"]);
+    const candidate = result!.candidates[0]!;
+    const { from, to } = result!.replacementRange;
+    const completed = source.slice(0, from) + dslCompletionInsertionTextFor(candidate, result!.category, result!.replacementRange, source) + source.slice(to);
+    const compiled = compile(completed);
+    expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const index = compiled.statements.findIndex(statement => statement.kind === "typedDeclaration");
+    expect(compiled.sourceLexicalNamespace?.layerMembershipsByStatementIndex.get(index))
+      .toMatchObject({ layerName: "seam", layerIdentity: candidate.identity, explicit: true });
+    expect(compiled.statements[index]).toMatchObject({ initializer: "coordinate(x: 3, y: 4)" });
+    expect(compiled.statementMap?.elementIdByStatementIndex.has(index)).toBe(false);
+  });
+
+  it.each(["number", "point?", "point[]"])("#2165 never offers Layers for %s", type => {
+    expect(query(layers + `const A: ${type} in | = (3, 4)`).result?.category).not.toBe("layerReference");
+  });
+
   it("offers the independent oracle and resolves the selected drawable to seam", () => {
     const { source, result } = query(layers + line);
     expect(result?.category).toBe("layerReference");
