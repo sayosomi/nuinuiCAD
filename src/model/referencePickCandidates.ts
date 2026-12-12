@@ -120,40 +120,48 @@ export const referencePickSourceIdentityAtTarget = (
 ): ReferencePickSourceIdentity | null => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return null;
-  const resolution = resolveSourceLexicalPathSegments(
-    namespace,
-    target.sourceAnchor.statementIndex,
-    parseDslReferenceToken(reference.base)
-  );
-  if (resolution.lookup.kind === "resolved" && resolution.lookup.declaration.kind === "geometry") {
-    return {
-      declarationStatementId: resolution.lookup.declaration.statementId,
-      moduleInstanceStatementIds: resolution.segments
-        .filter((declaration) => declaration.kind === "moduleInstance")
-        .map((declaration) => declaration.statementId)
-    };
+  const authored = compiled.stagedRootScalarReferenceRoles;
+  const member = authored ? reference.authoredMember : undefined;
+  const useIndex = target.sourceAnchor.statementIndex;
+  const path = parseDslReferenceToken(reference.base);
+  const pathOptions = { authoredRolePath: authored };
+
+  if (!member) {
+    const resolution = resolveSourceLexicalPathSegments(namespace, useIndex, path, pathOptions);
+    const declaration = resolution.lookup.kind === "resolved" ? resolution.lookup.declaration : null;
+    const valueType = declaration?.statement.kind === "typedDeclaration" ? declaration.statement.valueType : null;
+    const typedGeometry = authored && compiled.document && (reference.occurrenceIndex === undefined
+      ? valueType
+      : valueType?.kind === "array" ? valueType.elementType : null);
+    if (declaration && (declaration.kind === "geometry" ||
+        typedGeometry && (typedGeometry.kind === "point" || typedGeometry.kind === "line" || typedGeometry.kind === "path"))) {
+      return {
+        declarationStatementId: declaration.statementId,
+        moduleInstanceStatementIds: resolution.segments
+          .filter((declaration) => declaration.kind === "moduleInstance")
+          .map((declaration) => declaration.statementId)
+      };
+    }
+    if (authored || path.segments.length < 2) return null;
   }
 
-  // The Source lexical resolver intentionally stops at a Module instance:
-  // its exported member is resolved by Module semantics. Resolve the instance
-  // prefix through that same lexical owner, then use the compiler's resolved
-  // callee/export records to identify the exact declaration. This keeps
-  // absolute and target-relative spellings tied to one materialization while
-  // leaving separate instances distinct.
-  const path = parseDslReferenceToken(reference.base);
-  if (path.segments.length < 2) return null;
-  const instancePath = resolveSourceLexicalPathSegments(
-    namespace,
-    target.sourceAnchor.statementIndex,
-    { absolute: path.absolute, segments: path.segments.slice(0, -1) }
-  );
-  if (instancePath.lookup.kind !== "resolved" || instancePath.lookup.declaration.kind !== "moduleInstance") return null;
+  const receiver = member ? parseDslReferenceToken(member.receiver)
+    : { absolute: path.absolute, segments: path.segments.slice(0, -1) };
+  if (member && formatDslReferencePath({ absolute: receiver.absolute, segments: [...receiver.segments, member.name] }) !== reference.base) return null;
+  const instancePath = resolveSourceLexicalPathSegments(namespace, useIndex, receiver, pathOptions);
+  if (instancePath.lookup.kind !== "resolved") return null;
+  if (member && instancePath.lookup.declaration.kind === "extract") {
+    const generated = resolveSourceGeneratedPart(namespace, instancePath.lookup.declaration, member.name);
+    return generated.kind === "resolved" && generated.declaration.kind === "geometry"
+      ? { declarationStatementId: generated.declaration.statementId, moduleInstanceStatementIds: [] } : null;
+  }
+  if (instancePath.lookup.declaration.kind !== "moduleInstance") return null;
   const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(instancePath.lookup.declaration.statementId);
   if (!instance?.callee || instance.calleeResolution !== "resolved") return null;
   const definition = instance.callee.definition ??
     compiled.moduleRuntimeContext?.definitionFor(instance.callee.definitionIdentity) ??
     compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(instance.callee.definitionStatementId);
-  const exported = definition?.exports.find((entry) => entry.kind === "geometry" && entry.name === path.segments.at(-1));
+  const exported = definition?.exports.find((entry) => entry.kind === "geometry" && entry.name === (member?.name ?? path.segments.at(-1)));
   if (!exported) return null;
   const moduleInstances = instancePath.segments.filter((declaration) => declaration.kind === "moduleInstance");
   const moduleInstanceIdentityKeys = moduleInstances.map((declaration) => {

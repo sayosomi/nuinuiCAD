@@ -255,6 +255,12 @@ export const referencePickReferenceKey = (
   ...(reference.occurrenceIndex === undefined ? [] : [String(reference.occurrenceIndex)])
 ]);
 
+/** Source equality distinguishes lexical :: traversal from a public/generated dot
+ * member. The separate wire key above remains the published-candidate ID. */
+export const referencePickAuthoredReferenceKey = (reference: CanonicalGeometrySourceReference): string =>
+  JSON.stringify([referencePickReferenceKey(reference), reference.authoredMember
+    ? [reference.authoredMember.receiver, reference.authoredMember.name] : null]);
+
 export const isCanonicalReferencePickReference = (
   reference: CanonicalGeometrySourceReference
 ): boolean => {

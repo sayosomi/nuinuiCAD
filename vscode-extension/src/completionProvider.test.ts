@@ -1471,3 +1471,42 @@ it.each([
   expect(items).toContainEqual(expect.objectContaining({ label: "length", insertText: "length",
     range: new vscode.Range(position, new vscode.Position(row, start + "length".length)) }));
 });
+
+it.each(["", "end"] as const)("#2320 automatically completes # on a mutation header and applies an exact selector: %s", async (existing) => {
+  const row = "extend A#" + existing + "(to: (25, 0))";
+  const raw = ["nui 1", "line A = segment(start: (0, 0), end: (20, 0))", row].join("\r\n");
+  const normalized = raw.replaceAll("\r\n", "\n");
+  const document = documentFor(raw);
+  const session = createLanguageAnalysisSession(raw);
+  const sourceRevision = session.getSourceRevision();
+  const compiled = compileDslDocument(normalized, { sourceRevision });
+  vscodeMocks.multiDocumentHost = { completionSemanticSnapshotFor: vi.fn(async () => ({ sourceText: normalized, sourceRevision, compiled })) };
+  const pos = "extend A#".length;
+  const result = await createNuiCompletionProvider(() => session).provideCompletionItems(
+    document as vscode.TextDocument, new vscode.Position(2, pos), undefined as never, { triggerCharacter: "#" } as vscode.CompletionContext);
+  const items = Array.isArray(result) ? result : result?.items ?? [];
+  expect(items).toContainEqual(expect.objectContaining({ label: "A#end", insertText: "A#end",
+    range: new vscode.Range(new vscode.Position(2, "extend ".length), new vscode.Position(2, pos + existing.length)) }));
+  const edited = normalized.slice(0, normalized.lastIndexOf(row)) + row.slice(0, "extend ".length) +
+    "A#end" + row.slice(pos + existing.length);
+  expect(compileDslDocument(edited).diagnostics).toEqual([]);
+});
+
+it("#2320 accepts the native # trigger for a proven construction-input operand, not a comment", async () => {
+  const raw = [
+    "nui 1",
+    "point P = coordinate(x: 0, y: 0)",
+    "line A = segment(start: P, end: (20, 0))",
+    "point Copy = offset(from: A#input#start, dx: 2, dy: 0)",
+    "// extend A#"
+  ].join("\n");
+  const document = documentFor(raw);
+  const session = createLanguageAnalysisSession(raw);
+  const provider = createNuiCompletionProvider(() => session);
+  const request = (line: number, column: number) => provider.provideCompletionItems(document as vscode.TextDocument,
+    new vscode.Position(line, column), undefined as never, { triggerCharacter: "#" } as vscode.CompletionContext);
+  const result = await request(3, "point Copy = offset(from: A#input#".length);
+  const items = Array.isArray(result) ? result : result?.items ?? [];
+  expect(items).toContainEqual(expect.objectContaining({ label: "start", insertText: "A#input#start" }));
+  expect(await request(4, "// extend A#".length)).toEqual([]);
+});

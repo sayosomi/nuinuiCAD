@@ -5,6 +5,7 @@ import {
   parseDslSourceReference,
   type SourceSnapshot
 } from "@nuinuicad/nui-language";
+import { referencePickSourceIdentityAtTarget } from "../model/referencePickCandidates";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import { isNumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import {
@@ -12,6 +13,7 @@ import {
   multilineReferencePickList,
   referencePickAuthoredText,
   referencePickReferenceKey,
+  referencePickAuthoredReferenceKey,
   referencePickReplacementText,
   referencePickSeedReferences,
   referencePickTargetMatchesProof,
@@ -49,8 +51,9 @@ const multilineReplacement = (
   const list = multilineReferencePickList(proof, authoredRoles);
   if (!list) return null;
   const { text, code, entries, hasComments } = list;
-  const keys = entries.map(entry => referencePickReferenceKey(entry.reference));
-  const desired = references.map(referencePickReferenceKey);
+  const sourceKey = authoredRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
+  const keys = entries.map(entry => sourceKey(entry.reference));
+  const desired = references.map(sourceKey);
   if (keys.length === desired.length && keys.every((key, index) => key === desired[index])) return text;
   const edits: { from: number; to: number; value: string }[] = [];
   const insert = (from: number, value: string) => edits.push({ from, to: from, value });
@@ -65,7 +68,14 @@ const multilineReplacement = (
   let reordered = false;
   let previous = -1;
   for (let index = 0; index < desired.length; index += 1) {
-    const matched = keys.findIndex((key, candidate) => key === desired[index] && !used.has(candidate));
+    let matched = keys.findIndex((key, candidate) => key === desired[index] && !used.has(candidate));
+    if (matched < 0 && authoredRoles) {
+      // Explicitly selecting a proven spelling can repair its old separator
+      // in place, but must not keep the wrong-role source text verbatim.
+      const selected = referencePickReferenceKey(references[index]!);
+      matched = entries.findIndex((entry, candidate) =>
+        !used.has(candidate) && referencePickReferenceKey(entry.reference) === selected);
+    }
     if (matched < 0) continue;
     selection[index] = matched;
     used.add(matched);
@@ -107,6 +117,10 @@ const multilineReplacement = (
         if (entry.comma !== null) removeToken(entry.comma, entry.comma + 1);
       }
       continue;
+    }
+    if (!reordered && keys[index] !== desired[selectedIndex]) {
+      if (text.slice(entry.from, entry.to) !== code.slice(entry.from, entry.to)) return null;
+      replace(entry.from, entry.to, spell(references[selectedIndex]!));
     }
     const needsComma = selectedIndex < desired.length - 1 || trailing;
     if (needsComma && entry.comma === null) insert(entry.to, ",");
@@ -154,7 +168,7 @@ const multilineReplacement = (
   // seed the draft. Unsupported trivia/placement therefore fails closed.
   const checked = multilineReferencePickList({ ...proof, oldText: replacement }, authoredRoles);
   return checked?.entries.length === desired.length &&
-    checked.entries.every((entry, index) => referencePickReferenceKey(entry.reference) === desired[index])
+    checked.entries.every((entry, index) => sourceKey(entry.reference) === desired[index])
     ? replacement : null;
 };
 
@@ -225,13 +239,18 @@ export const planVscodeReferencePickSourceEdit = ({
   if (!references.every((reference) => referenceMatchesTargetShape(targetProof, reference))) return null;
 
   const authoredSeeds = referencePickSeedReferences(targetProof, authoredRoles);
-  const candidateKeys = new Set(allowedCandidateReferences.map(referencePickReferenceKey));
+  const sourceKey = authoredRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
+  const candidateKeys = new Set(allowedCandidateReferences.map(sourceKey));
   if (target.syntax === "transformationTarget" && (!authoredSeeds || authoredSeeds.some(reference =>
-    !candidateKeys.has(referencePickReferenceKey(reference))
+    !candidateKeys.has(sourceKey(reference))
   ))) return null;
   const allowed = new Map<string, CanonicalGeometrySourceReference>();
   if (target.syntax !== "transformationTarget" && target.multiplicity === "multiple") {
-    for (const seed of authoredSeeds ?? []) allowed.set(referencePickReferenceKey(seed), seed);
+    for (const seed of authoredSeeds ?? []) {
+      if (!authoredRoles || candidateKeys.has(sourceKey(seed)) || referencePickSourceIdentityAtTarget(compiled, target, seed)) {
+        allowed.set(referencePickReferenceKey(seed), seed);
+      }
+    }
   }
   for (const candidate of allowedCandidateReferences) allowed.set(referencePickReferenceKey(candidate), candidate);
   const selected: CanonicalGeometrySourceReference[] = [];

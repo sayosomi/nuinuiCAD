@@ -139,10 +139,18 @@ export const createNuiCompletionProvider = (
       sourceRevision: session.getSourceRevision()
     };
     const projectResult = (querySource: SourceSnapshot, result: DslCompletionQueryResult | null) => {
-      if (!result || (context?.triggerCharacter === "#" &&
-          (result.context.kind !== "elementParameter" || !result.context.authoredGeometrySelectors))) return [];
-      const items = projectDslCompletionItems(querySource.normalizedSource, result, displayLanguageFor(),
-        normalizedOffsetAt(querySource.normalizedSource, position));
+      if (!result) return [];
+      const queryPosition = normalizedOffsetAt(querySource.normalizedSource, position);
+      if (context?.triggerCharacter === "#") {
+        const completionContext = result.context;
+        const geometrySelector = completionContext.kind === "elementParameter" && completionContext.authoredGeometrySelectors;
+        const geometryPrefix = querySource.normalizedSource.slice(result.replacementRange.from, queryPosition);
+        const geometryTarget = (completionContext.kind === "transformationTarget" || completionContext.kind === "parameter") &&
+          geometryPrefix.endsWith("#") && result.candidates.some(candidate =>
+            candidate.kind === "geometry" && candidate.sourceText?.startsWith(geometryPrefix));
+        if (!geometrySelector && !geometryTarget) return [];
+      }
+      const items = projectDslCompletionItems(querySource.normalizedSource, result, displayLanguageFor(), queryPosition);
       // Prefix-filtered results must be re-queried as the native prefix changes.
       return result.category === "layerReference" ? new vscode.CompletionList(items, true) : items;
     };

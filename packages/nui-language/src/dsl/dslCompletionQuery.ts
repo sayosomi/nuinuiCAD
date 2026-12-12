@@ -1262,13 +1262,28 @@ const moduleCandidatesAt = (
   statementIndex: number,
   recovery: DslCompletionRecoveryInput | undefined
 ) => {
-  if (context.kind === "moduleQualifiedMember" && compiled && exact) {
+  if (context.kind === "moduleQualifiedMember" && !context.authoredModuleMember && compiled && exact) {
+    const authored = compiled.stagedRootScalarReferenceRoles ??
+      (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
     const sourceCandidates = sourceGeometryQualifiedMembers(
       compiled,
       statementIndex,
       context.qualifiedInstanceName,
       context.expectedGeometryKind
     );
+    if (authored) {
+      // :: traverses lexical namespaces, never a public Module instance
+      // or a generated-part owner. Their authored completion lane uses dot.
+      const namespace = compiled.sourceLexicalNamespace;
+      const qualifier = namespace && resolveSourceLexicalPath(namespace, statementIndex,
+        parseDslReferenceToken(context.qualifiedInstanceName), { authoredRolePath: true });
+      if (qualifier?.kind !== "resolved" || qualifier.declaration.kind === "extract") return [];
+      return (sourceCandidates ?? []).map(candidate => {
+        if (context.expectedGeometryKind !== "lineEndpointReference") return candidate;
+        const label = candidate.label.replace(/\.(start|end)$/, "#$1");
+        return { ...candidate, label, sourceText: label };
+      });
+    }
     if (sourceCandidates !== null && sourceCandidates.length > 0) return sourceCandidates;
   }
   const moduleKind = context.kind === "moduleCallee"
@@ -1308,6 +1323,7 @@ const moduleCandidatesAt = (
       ...(currentDefinitionParameters ? { currentDefinitionParameters } : {}),
       ...(context.kind === "moduleQualifiedMember" ? {
         qualifiedInstanceName: context.qualifiedInstanceName,
+        ...(context.authoredModuleMember ? { authoredModuleMember: true as const } : {}),
         ...(context.targetSyntax ? { expectedGeometryInterfaceType: "path" as const } : {}),
         ...(context.expectedScalarType ? { expectedScalarType: context.expectedScalarType } : {}),
         ...(expectedRecordTypeIdentity ? { expectedRecordTypeIdentity } : {})
@@ -2263,6 +2279,12 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   );
 
   const logicalRange = replacementRangeInLogicalText(input.lineText, context);
+  if (stagedAuthoredReferenceRoles && (context.kind === "transformationTarget" ||
+      (context.kind === "moduleQualifiedMember" && context.targetSyntax))) {
+    const selector = parseDslSourceReferenceAt(input.lineText, logicalRange.from, input.lineText.length,
+      { rolePostfix: true, allowIncompleteProperty: true });
+    if (selector.kind === "valid" && selector.end >= logicalRange.to) logicalRange.to = selector.end;
+  }
   if (context.kind === "elementParameter" && candidates.length > 0 &&
       candidates.every((candidate) => candidate.authoredNumericInput === "argument") &&
       input.lineText.slice(logicalRange.from, logicalRange.to).startsWith("input.")) {
@@ -2272,7 +2294,8 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
   }
   if (candidates.some((candidate) => candidate.authoredNumericInput) ||
       (context.kind === "parameter" && stagedAuthoredReferenceRoles && context.parameter.definition.kind === "lineEndpointReference") ||
-      (context.kind === "elementParameter" && (context.authoredGeometrySelectors || context.authoredMemberAccess))) {
+      (context.kind === "elementParameter" && (context.authoredGeometrySelectors || context.authoredMemberAccess)) ||
+      (context.kind === "moduleQualifiedMember" && context.authoredModuleMember)) {
     // The prefix ends at the caret for candidate selection. Applying the
     // candidate replaces the rest of that identifier, not adjacent syntax.
     const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];

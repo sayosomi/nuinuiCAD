@@ -3,6 +3,7 @@ import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-lan
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
   queryDslCompletion,
+  dslCompletionInsertionTextFor,
   type DslCompletionQueryResult
 } from "@nuinuicad/nui-language";
 import { createNuiLanguageSession } from "@nuinuicad/nui-language";
@@ -1119,11 +1120,11 @@ describe("queryDslCompletion", () => {
     expect(labels(lineArgument)).toContain("L");
     expect(labels(lineArgument)).not.toContain("P");
 
-    const qualifiedSource = source.replace("instance Call = Broad(input: L, )", "point X = offset(from: Source::Public, dx: 1, dy: 0)");
-    const qualified = exactQuery(qualifiedSource, "Source::", "Source::".length);
-    expect(qualified?.category).toBe("moduleQualifiedMember");
+    const qualifiedSource = source.replace("instance Call = Broad(input: L, )", "point X = offset(from: Source.Public, dx: 1, dy: 0)");
+    const qualified = exactQuery(qualifiedSource, "Source.", "Source.".length);
+    expect(qualified?.category).toBe("elementParameter");
     expect(labels(qualified)).toEqual(["Public"]);
-    expect(qualified?.replacementRange.from).toBe(qualifiedSource.indexOf("Source::") + "Source::".length);
+    expect(qualified?.replacementRange.from).toBe(qualifiedSource.indexOf("Source.") + "Source.".length);
   });
 
   it("keeps the visible callee range and later Module definitions", () => {
@@ -1182,7 +1183,7 @@ describe("queryDslCompletion", () => {
     expect(labels(exactQuery(source, "LineArg = LineConsumer(input: "))).toEqual(["lineParam"]);
   });
 
-  it.each([false, true])("filters qualified public scalar exports for receiving arguments (nested=%s)", nested => {
+  it.each([false, true])("filters authored public scalar exports for receiving arguments (nested=%s)", nested => {
     const definitions = [
       "nui 1",
       "module Producer() {",
@@ -1194,11 +1195,11 @@ describe("queryDslCompletion", () => {
       "module Consumer(input: number) {",
       "}"
     ];
-    const calls = ["instance A = Producer()", "instance B = Consumer(input: A::)"];
+    const calls = ["instance A = Producer()", "instance B = Consumer(input: A.)"];
     const source = definitions.concat(nested ? ["module Parent() {", ...calls.map(call => `  ${call}`), "}"] : calls).join("\n");
-    expect(labels(exactQuery(source, "A::"))).toEqual(["value"]);
-    const complete = source.replace("A::", "A::value");
-    expect(labels(exactQuery(complete, "A::"))).toEqual(["value"]);
+    expect(labels(exactQuery(source, "A."))).toEqual(["value"]);
+    const complete = source.replace("A.", "A.value");
+    expect(labels(exactQuery(complete, "A."))).toEqual(["value"]);
   });
 
   it("replaces only the continued Module argument label and excludes consumed labels", () => {
@@ -1441,10 +1442,10 @@ describe("queryDslCompletion", () => {
       '  export const wrong: Other = Other(x: 2, label: "other")',
       "}",
       'instance Use = Inner(input: Pair(x: 5, label: "inline"))',
-      "const copy: Pair = Use::output"
+      "const copy: Pair = Use.output"
     ].join("\n");
 
-    const qualifiedRecord = exactQuery(source, "const copy: Pair = Use::output", "const copy: Pair = Use::".length);
+    const qualifiedRecord = exactQuery(source, "const copy: Pair = Use.output", "const copy: Pair = Use.".length);
     expect(qualifiedRecord?.category).toBe("moduleQualifiedMember");
     expect(labels(qualifiedRecord)).toEqual(["output"]);
     expect(qualifiedRecord?.candidates[0]?.kind).toBe("record");
@@ -1632,7 +1633,7 @@ it("#2320 completes only writable owners and authored endpoint selectors in muta
     "  line Private = segment(start: (0, 1), end: (5, 1))", "}",
     "instance M = Maker()", "line A = segment(start: (0, 0), end: (20, 0))",
     "extract Cut(source: A, parts: [Part: start..end])",
-    "extend A#end(to: (25, 0))", "extend M.Edge#end(to: (15, 0))", "reverse Cut.Part()"
+    "extend A#end(to: (25, 0))", "extend M.Edge#end(to: (15, 0))", "reverse Cut.Part()", "extend Cut.Part#end(to: (30, 0))"
   ].join("\n");
   const sourceRevision = 21;
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
@@ -1641,15 +1642,22 @@ it("#2320 completes only writable owners and authored endpoint selectors in muta
   expect(compiled.diagnostics).toEqual([]);
   const query = (prefix: string) => queryDslCompletion({ source: { normalizedSource: source, sourceRevision },
     semantic: { sourceRevision, compiled }, position: source.indexOf(prefix) + prefix.length });
-  for (const [prefix, expected] of [
-    ["extend A#", ["A#end", "A#start"]],
-    ["extend M.", ["M.Edge#end", "M.Edge#start"]],
-    ["reverse Cut.", ["Cut.Part"]]
+  for (const [prefix, existing, selected, expected] of [
+    ["extend A#e", "A#end", "A#end", ["A#end"]],
+    ["extend M.", "M.Edge#end", "M.Edge#end", ["M.Edge#end", "M.Edge#start"]],
+    ["reverse Cut.", "Cut.Part", "Cut.Part", ["Cut.Part"]],
+    ["extend Cut.Part#", "Cut.Part#end", "Cut.Part#end", ["Cut.Part#end", "Cut.Part#start"]]
   ] as const) {
     const result = query(prefix);
-    expect(result?.replacementRange).toEqual({ from: source.indexOf(prefix) + prefix.indexOf(" ") + 1,
-      to: source.indexOf(prefix) + prefix.length });
+    const from = source.indexOf(prefix) + prefix.indexOf(" ") + 1;
+    expect(result?.replacementRange).toEqual({ from, to: from + existing.length });
     expect(result?.candidates.filter(candidate => candidate.kind === "geometry").map(candidate => candidate.label).sort()).toEqual(expected);
+    const candidate = result?.candidates.find(item => item.label === selected);
+    if (!result || !candidate) throw new Error("Expected a writable target");
+    const insert = dslCompletionInsertionTextFor(candidate, result.category, result.replacementRange, source);
+    const edited = source.slice(0, from) + insert + source.slice(result.replacementRange.to);
+    expect(edited).toBe(source);
+    expect(compileWithIds(edited).diagnostics).toEqual([]);
   }
 });
 
@@ -1713,4 +1721,44 @@ it.each([
   expect(result?.category).toBe("elementParameter");
   expect(result?.replacementRange).toEqual({ from, to: from + (expression.endsWith("?#") ? 0 : "length".length) });
   expect(result?.candidates.some(candidate => candidate.kind === "property" && candidate.label === "length")).toBe(expected);
+});
+
+
+it("#2320 does not complete a retired instance namespace but retains current Module and Group spellings", () => {
+  const head = [
+    "nui 1", "module Maker() {", "  export const Width: number = 10", "}",
+    "instance I = Maker()", "group G {", "  point Pin = coordinate(x: 0, y: 0)", "}"
+  ].join("\n");
+  for (const expression of ["I::", "I::Wi"]) {
+    const source = head + `\nconst result: number = ${expression}`;
+    expect(labels(exactQuery(source, expression))).not.toContain("Width");
+  }
+  for (const [tail, marker, label, final] of [
+    ["const result: number = I.Wi", "I.Wi", "Width", "const result: number = I.Width"],
+    ["point X = offset(from: G::Pi, dx: 0, dy: 0)", "G::Pi", "Pin", "point X = offset(from: G::Pin, dx: 0, dy: 0)"]
+  ] as const) {
+    const source = head + "\n" + tail;
+    const result = exactQuery(source, marker);
+    const candidate = result?.candidates.find(item => item.label === label);
+    if (!result || !candidate) throw new Error(`Missing ${label}`);
+    const inserted = dslCompletionInsertionTextFor(candidate, result.category, result.replacementRange, source);
+    const { from, to } = result.replacementRange;
+    const edited = source.slice(0, from) + inserted + source.slice(to);
+    expect(edited).toBe(head + "\n" + final);
+    expect(compileWithIds(edited).diagnostics).toEqual([]);
+  }
+});
+
+it("#2320 replaces a lexical Group selector suffix without changing spacing or arguments", () => {
+  const source = [
+    "nui 1", "group Pack {", "  line Edge = segment(start: (0, 0), end: (20, 0))", "}",
+    "extend Pack::Edge#end (to: (25, 0))"
+  ].join("\n");
+  const result = exactQuery(source, "extend Pack::");
+  const candidate = result?.candidates.find(item => item.label === "Edge#end");
+  if (!result || !candidate) throw new Error("Expected the Group's exact endpoint");
+  const { from, to } = result.replacementRange;
+  expect(source.slice(from, to)).toBe("Edge#end");
+  expect(source.slice(0, from) + dslCompletionInsertionTextFor(candidate, result.category, result.replacementRange, source) + source.slice(to)).toBe(source);
+  expect(compileWithIds(source).diagnostics).toEqual([]);
 });

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import {
@@ -940,3 +943,32 @@ it.each([
     expect(queryAt(source, compiled, from, sourceRevision, sourceRevision - 1)).toBeNull();
   }
 });
+
+it.each([["values[0]", 7], ["Use.paths[0]#length", 6]] as const)(
+  "#2320 keeps the exact whole indexed numeric Pick operand at every caret: %s",
+  (operand, expected) => {
+    const source = [
+      "nui 1", "const values: number[] = [7, 9]",
+      "module Make() {", "  line Edge = segment(start: (0, 0), end: (6, 0))",
+      "  export const paths: path[] = [Edge]", "}", "instance Use = Make()",
+      `const selected: number = ${operand}`, `point Result = coordinate(x: selected, y: 0)`
+    ].join("\n");
+    const compiled = compileWithIds(source);
+    expectNoCompilerErrors(compiled);
+    const from = source.indexOf(operand);
+    for (const position of [from, from + 1, from + operand.indexOf("[") + 1, from + operand.length]) {
+      expect(queryAt(source, compiled, position)).toMatchObject({
+        role: "numericPropertyBase", range: { from, to: from + operand.length },
+        numericProperty: { kind: "propertySelectionRequired" }
+      });
+    }
+    expect(compiled.document).not.toBeNull();
+    const elements = compiled.document!.elements;
+    const result = evaluateElements(elements, buildEvaluationOptions({
+      compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+    }));
+    expect(result.errors).toEqual([]);
+    const point = elements.find(element => element.name === "Result")!;
+    expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: 0 });
+  }
+);

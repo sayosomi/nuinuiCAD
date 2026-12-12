@@ -335,7 +335,7 @@ describe("referencePickCandidates", () => {
       "transformCopy C(startPoint: (2, 3), parts: [Part: Edge])",
       "line Use = offset(sources: [M.Part], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
     ].join("\n");
-    const compiled = compileSource(source, true);
+    const compiled = compileSource(source);
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a compiled document");
     const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
@@ -359,6 +359,19 @@ describe("referencePickCandidates", () => {
     ]));
     expect(targetValues).toEqual(expect.arrayContaining(["G::Part", "M.Part", "E.Part", "C.Part"]));
     expect([...browse, ...targetValues].some(text => /Private|[MEC]::Part/.test(text))).toBe(false);
+    const actual = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles })
+      .flatMap(candidate => candidate.options.map(option => option.reference));
+    for (const [label, wrong] of [
+      ["G::Part", { base: "G::Part", authoredMember: { receiver: "G", name: "Part" } }],
+      ["M.Part", { base: "M::Part" }],
+      ["E.Part", { base: "E::Part" }],
+      ["C.Part", { base: "C::Part" }]
+    ] as const) {
+      const canonical = actual.find(reference => referencePickAuthoredText(reference) === label);
+      expect(canonical).toBeDefined();
+      expect(referencePickSourceIdentityAtTarget(compiled, target, canonical!)).not.toBeNull();
+      expect(referencePickSourceIdentityAtTarget(compiled, target, wrong)).toBeNull();
+    }
   });
 
   it("uses lexical declaration identity to distinguish shadowed candidate references", () => {

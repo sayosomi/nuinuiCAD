@@ -40,7 +40,7 @@ import { declaredTypeCompletionContextAt } from "./dslDeclaredTypeCompletionCont
 import { numericLiteralOptionCompletionContextAt } from "./dslNumericTypeOptionsCompletionContext";
 import { propertyScalarValueCompletionContext, type PropertyScalarValueCompletionContext } from "./dslPropertyScalarCompletionContext";
 import { templateHoleContentSpanAt } from "./dslTemplateHoleCompletionContext";
-import { dslModuleCompletionContextAt, dslModuleParameterTypeCompletionContextAt } from "./dslModuleCompletionContext";
+import { authoredModuleMemberCompletionContextAt, dslModuleCompletionContextAt, dslModuleParameterTypeCompletionContextAt } from "./dslModuleCompletionContext";
 import { scalarExpressionCompletionContextAt, type ScalarExpressionCompletionContext } from "../scalars/scalarExpressionPositionClassifier";
 import type { DslSpan } from "./dslTypes";
 import type { ScalarType } from "../scalars/types";
@@ -90,7 +90,7 @@ export type DslCompletionContext =
   | { kind: "moduleParameterType"; from: number; to: number }
   | { kind: "moduleArgumentLabel"; from: number; to: number; argumentIndex: number }
   | { kind: "moduleArgumentValue"; from: number; to: number; argumentIndex: number }
-  | { kind: "moduleQualifiedMember"; from: number; to: number; qualifiedInstanceName: string; argumentIndex?: number; expectedScalarType?: ScalarType; expectedRecordTypeName?: string; expectedGeometryKind?: DslGeometryReferenceKind; geometryArrayContext?: GeometryArrayCompletionContext; targetSyntax?: boolean }
+  | { kind: "moduleQualifiedMember"; from: number; to: number; qualifiedInstanceName: string; authoredModuleMember?: true; argumentIndex?: number; expectedScalarType?: ScalarType; expectedRecordTypeName?: string; expectedGeometryKind?: DslGeometryReferenceKind; geometryArrayContext?: GeometryArrayCompletionContext; targetSyntax?: boolean }
   | { kind: "moduleReference"; from: number; to: number }
   | { kind: "transformationTarget"; from: number; to: number; operation: string; targetList: boolean }
   | { kind: "transformationAs"; from: number; to: number; operation: string }
@@ -725,7 +725,7 @@ export const dslCompletionContextAt = (
   const moduleParameterTypeContext = dslModuleParameterTypeCompletionContextAt(code, pos);
   if (moduleParameterTypeContext) return moduleParameterTypeContext;
 
-  const moduleContext = dslModuleCompletionContextAt(code, pos);
+  const moduleContext = dslModuleCompletionContextAt(code, pos, authoredGeometry);
   if (moduleContext) return moduleContext;
 
   const qualified = code.slice(0, pos).match(new RegExp(`[^\\s"'#=()[\\]{},;:.]+::[^\\s"'#=()[\\]{},;:.]*$`));
@@ -752,7 +752,11 @@ export const dslCompletionContextAt = (
   }
 
   const recordInitializerContext = recordDeclarationInitializerCompletionContextAt(code, pos);
-  if (recordInitializerContext) return recordInitializerContext;
+  if (recordInitializerContext) {
+    const member = authoredGeometry ? authoredModuleMemberCompletionContextAt(code, recordInitializerContext.initializerFrom, pos) : null;
+    if (member) return { ...member, expectedRecordTypeName: recordInitializerContext.recordTypeName };
+    return recordInitializerContext;
+  }
 
   const conditionContext = conditionalExpressionCompletionContextAt(code, pos);
   if (conditionContext) return conditionContext;

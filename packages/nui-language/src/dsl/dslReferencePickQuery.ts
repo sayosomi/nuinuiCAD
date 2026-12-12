@@ -127,6 +127,7 @@ type ExactPosition = {
   statementIndex: number;
   logicalPosition: number;
   authoredRoles?: true;
+  provenIndexedOperand?: boolean;
   noteUnsupportedAuthoredOperand?: () => void;
 };
 
@@ -406,7 +407,8 @@ const numericOperandTarget = (
   logicalPosition: number,
   expressionSpan: DslSpan,
   authoredRoles?: true,
-  noteUnsupportedAuthoredOperand?: () => void
+  noteUnsupportedAuthoredOperand?: () => void,
+  provenIndexedOperand = false
 ): NumericOperandTarget | null => {
   if (logicalPosition < expressionSpan.start || logicalPosition > expressionSpan.end) return null;
   const expectation: PickExpectation = {
@@ -433,8 +435,18 @@ const numericOperandTarget = (
     const matched = hit[0];
     if (matched) {
       const first = matched.postfix[0];
-      const selectors = first?.kind === "index" || (first?.kind === "member" && !first.optional)
-        ? matched.postfix.slice(1) : matched.postfix;
+      const memberReceiver = first?.kind === "member" && !first.optional;
+      const receiverOffset = memberReceiver ? 1 : 0;
+      const receiverIndex = matched.postfix[receiverOffset]?.kind === "index";
+      const selectors = matched.postfix.slice(receiverOffset + Number(receiverIndex));
+      // The full current numeric compile proves the collection and public slot.
+      // A receiver occurrence is not an index into a geometry property.
+      if (receiverIndex && (memberReceiver || selectors.length === 0)) {
+        if (!provenIndexedOperand) return unsupported();
+        if (selectors.length === 0) return {
+          expectation, range: matched.range, numericProperty: { kind: "propertySelectionRequired" }
+        };
+      }
       const names = selectors.flatMap<string | number>(part => part.kind === "geometry" && !part.optional
         ? [part.name]
         : part.kind === "index" && /^[1-9]\d*$/.test(part.expression) ? [Number(part.expression)] : []);
@@ -621,7 +633,7 @@ const numericTargetInSpan = (
   anchor: DslReferencePickSourceAnchor,
   span: DslSpan
 ): DslReferencePickTarget | null => {
-  const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, span, exact.authoredRoles, exact.noteUnsupportedAuthoredOperand);
+  const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, span, exact.authoredRoles, exact.noteUnsupportedAuthoredOperand, exact.provenIndexedOperand);
   if (!numeric) return null;
   const range = physicalRangeForLogical(exact, numeric.range, position);
   if (!range) return null;
@@ -765,7 +777,7 @@ const typedDeclarationTarget = (
         return equals < 0 ? null : { start: equals + 1, end: exact.statement.logicalText.length };
       })();
   if (!expressionSpan) return null;
-  const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, expressionSpan, exact.authoredRoles, exact.noteUnsupportedAuthoredOperand);
+  const numeric = numericOperandTarget(exact.statement.logicalText, exact.logicalPosition, expressionSpan, exact.authoredRoles, exact.noteUnsupportedAuthoredOperand, exact.provenIndexedOperand);
   if (!numeric) return null;
   const emptyInitializer = !existing && numeric.range.start === numeric.range.end;
   const numericRange = emptyInitializer
@@ -844,6 +856,7 @@ const targetCandidateAt = (
   const exact = exactPositionAt(source, position, map, statementCandidates);
   if (!exact) return null;
   exact.authoredRoles = compiled.stagedRootScalarReferenceRoles;
+  exact.provenIndexedOperand = compiled.document !== null;
   exact.noteUnsupportedAuthoredOperand = noteUnsupportedAuthoredOperand;
   const anchor = queryCache ? cachedSourceAnchorFor(compiled, exact, queryCache) : sourceAnchorFor(compiled, exact);
   if (!anchor) return null;

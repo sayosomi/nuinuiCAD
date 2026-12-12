@@ -444,3 +444,52 @@ it.each([
   const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
   expect(compileAuthored(patched).diagnostics).toEqual([]);
 });
+
+it.each([
+  [{ base: "I::Edge", authoredMember: { receiver: "I", name: "Edge" } }, "I.Edge", "I::Edge"],
+  [{ base: "G::Edge" }, "G::Edge", "G.Edge"],
+  [{ base: "E::Whole", authoredMember: { receiver: "E", name: "Whole" } }, "E.Whole", "E::Whole"]
+] as const)("#2320 does not retain a wrong-role multiline seed when explicitly selecting %s", (canonical, allowedText, wrongText) => {
+  const head = [
+    "nui 1", "line A = segment(start: (0, 0), end: (4, 0))", "line B = segment(start: (4, 0), end: (8, 0))",
+    "group G {", "  line Edge = segment(start: (8, 0), end: (12, 0))", "}",
+    "module Make() {", "  export line Edge = segment(start: (8, 0), end: (12, 0))", "}",
+    "instance I = Make()", "extract E(source: A, parts: [Whole: start..end])"
+  ].join("\n");
+  const ordinary = { base: "B" };
+  for (const spelling of [wrongText, allowedText]) {
+    const text = head + `\nline J = join(paths: [\n    ${spelling}, // keep this\n    B,\n  ], closed: false) // outside`;
+    const source = { normalizedSource: text, sourceRevision: REVISION };
+    const { compiled, proof } = fixture(text, spelling + ", //");
+    if (spelling === wrongText) {
+      const seeds = referencePickSeedReferences(proof, true);
+      expect(seeds).toHaveLength(2);
+      expect(planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
+        normalizedSourceOffset: proof.range.from, references: seeds!, allowedCandidateReferences: [ordinary] })).toBeNull();
+    }
+    const plan = planVscodeReferencePickSourceEdit({ source, compiled, targetProof: proof,
+      normalizedSourceOffset: proof.range.from, references: [canonical, ordinary], allowedCandidateReferences: [canonical, ordinary] });
+    expect(plan?.range).toEqual(proof.range);
+    expect(plan?.replacement).toBe(`[\n    ${allowedText}, // keep this\n    B,\n  ]`);
+    const patched = text.slice(0, plan!.range.from) + plan!.replacement + text.slice(plan!.range.to);
+    expect(patched).toBe(text.replace(spelling + ", //", allowedText + ", //"));
+  }
+});
+
+it("#2320 preserves a proved indexed collection seed that is not a published bare candidate", () => {
+  const list = "[\n    paths[0], // keep occurrence\n    B,\n  ]";
+  const text = [
+    "nui 1", "line A = segment(start: (0, 0), end: (4, 0))",
+    "line B = segment(start: (4, 0), end: (8, 0))",
+    "const paths: path[] = [A]", `line J = join(paths: ${list}, closed: false)`
+  ].join("\n");
+  const { compiled, proof } = fixture(text, "paths[0], //");
+  expect(compiled.diagnostics).toEqual([]);
+  const plan = planVscodeReferencePickSourceEdit({
+    source: { normalizedSource: text, sourceRevision: REVISION }, compiled, targetProof: proof,
+    normalizedSourceOffset: proof.range.from, references: [{ base: "paths", occurrenceIndex: 0 }, { base: "B" }],
+    allowedCandidateReferences: [{ base: "B" }]
+  });
+  expect(plan?.range).toEqual(proof.range);
+  expect(plan?.replacement).toBe(list);
+});

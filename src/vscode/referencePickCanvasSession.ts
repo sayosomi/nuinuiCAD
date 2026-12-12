@@ -35,6 +35,7 @@ import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCa
 import type { EvaluationResult } from "../types/geometry";
 import {
   referencePickReferenceKey,
+  referencePickAuthoredReferenceKey,
   referencePickAuthoredText,
   referencePickSeedReferences,
   referencePickTargetMatchesProof,
@@ -397,9 +398,8 @@ const candidateReferenceForSeed = (
   compiled: CompiledDslDocument,
   target: DslReferencePickTarget
 ): CanonicalGeometrySourceReference | null => {
-  const exact = candidateReferences.find((candidate) =>
-    referencePickReferenceKey(candidate) === referencePickReferenceKey(seed)
-  );
+  const seedKey = compiled.stagedRootScalarReferenceRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
+  const exact = candidateReferences.find((candidate) => seedKey(candidate) === seedKey(seed));
   if (exact) return exact;
   if (!isCanonicalReferencePickReference(seed)) return null;
   const seedIdentity = referencePickSourceIdentityAtTarget(compiled, target, seed);

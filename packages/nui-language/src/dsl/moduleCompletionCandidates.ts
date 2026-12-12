@@ -71,6 +71,7 @@ export type ModuleCompletionRequest = {
   sourceText?: string;
   logicalCursorPosition?: number;
   qualifiedInstanceName?: string;
+  authoredModuleMember?: true;
   liveStatementText?: string;
   /** Logical value span supplied by the live module argument context. */
   argumentValueSpan?: { start: number; end: number };
@@ -289,8 +290,15 @@ const moduleDefinitionForAuthoredReceiver = (
 ): ModuleDefinitionSemantic | null => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return null;
-  const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(receiver), { authoredRolePath: true });
-  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance") return null;
+  const path = parseDslReferenceToken(receiver);
+  const owner = currentModuleDefinition(compiled, statementIndex);
+  const input = owner ? lexicalInput(compiled, owner) : null;
+  const scopedLookup = input ? resolveModuleLexicalPath(input, statementIndex, path) : null;
+  if (owner && (scopedLookup?.kind !== "resolved" ||
+      !isModuleLookupVisibleWithinBody(namespace, scopedLookup, owner.bodyScopeId))) return null;
+  const lookup = scopedLookup ?? resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true });
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance" ||
+      resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: true }).kind !== "resolved") return null;
   const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(lookup.declaration.statementId);
   if (!instance || instance.calleeResolution !== "resolved") return null;
   const definition = definitionForInstance(compiled, instance);
@@ -1693,9 +1701,10 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
       ? resolved.lookup.declaration.statementId
       : null;
   })();
-  if (!instanceStatementId) return [];
-  const instance = analysis.instancesByStatementId.get(instanceStatementId);
-  const definition = definitionForInstance(compiled, instance ?? null);
+  const instance = instanceStatementId ? analysis.instancesByStatementId.get(instanceStatementId) : null;
+  const definition = request.authoredModuleMember && request.qualifiedInstanceName
+    ? moduleDefinitionForAuthoredReceiver(compiled, statementIndex, request.qualifiedInstanceName)
+    : definitionForInstance(compiled, instance ?? null);
   if (!definition) return [];
   const arrayContext = geometryArrayContextForRequest(compiled, statementIndex, request);
   if (arrayContext) {
@@ -1767,7 +1776,7 @@ export const moduleCompletionCandidates = (request: ModuleCompletionRequest): Mo
   if (declarationArrayContext && request.kind !== "qualifiedMember") {
     return geometryArrayCandidates(request.compiled, statementIndex, declarationArrayContext, request);
   }
-  if (request.kind === "qualifiedMember") {
+  if (request.kind === "qualifiedMember" && !request.authoredModuleMember) {
     const sourceArrayCandidates = sourceQualifiedGeometryArrayCompletions(request.compiled, statementIndex, request);
     if (sourceArrayCandidates !== null) return sourceArrayCandidates;
   }
