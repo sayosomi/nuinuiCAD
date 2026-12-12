@@ -110,19 +110,19 @@ const buildSay433TypeScriptCases = () => {
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "const BaseOne: line = A",
-      "const DirectBaseLength: number = A.length",
+      "const DirectBaseLength: number = A#length",
       "move A(from: (0, 0), to: (10, 0), scale: 2)",
       "const NamedOne: line = A",
-      "const DirectNamedLength: number = A.length",
+      "const DirectNamedLength: number = A#length",
       "move A(from: (10, 0), to: (20, 0), scale: 2)",
       "const FinalAlias: line = A",
-      "const DirectFinalLength: number = A.length",
+      "const DirectFinalLength: number = A#length",
       ...(reverseAliases ? [...aliases].reverse() : aliases),
       ...(insertUnrelated ? ["const Independent: number = 17"] : []),
-      ...["BaseOne", "BaseTwo", "NamedOne", "NamedTwo", "FinalAlias"].map(name => `const ${name}Length: number = ${name}.length`)
+      ...["BaseOne", "BaseTwo", "NamedOne", "NamedTwo", "FinalAlias"].map(name => `const ${name}Length: number = ${name}#length`)
     ];
     const source = lines.join(padded ? "\n// preserved padding\n\n" : "\n");
-    const fixture = fixtureFromSource(source), options = optionsFor(fixture);
+    const fixture = fixtureFromSource(source, true), options = optionsFor(fixture);
     const owner = fixture.elements.find(element => element.name === "A")!;
     const entries = options.geometryValueProgram!;
     const graph = fixture.compiled!.doc.typedDependencyGraph!;

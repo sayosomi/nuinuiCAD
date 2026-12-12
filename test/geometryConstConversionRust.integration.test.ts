@@ -21,9 +21,9 @@ afterAll(() => rust?.dispose());
 
 const documentFor = (normalizedSource: string) => {
   const source = { normalizedSource, sourceRevision: 1 };
-  const preparsed = parseDslSnapshot(source);
+  const preparsed = parseDslSnapshot(source, true);
   return { source, compiled: compileDslDocument(normalizedSource, {
-    preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `rust1624:${index}`]))
+    preparsed, stagedRootScalarReferenceRoles: true, assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `rust1624:${index}`]))
   }) };
 };
 
@@ -110,7 +110,7 @@ describe("geometry/const conversion through production Rust", () => {
     ["point", "point", "offset(from: Tip, dx: 2, dy: 3)", ""],
     ["point", "point", "polar(from: Origin, angle: 35, distance: 4)", ""],
     ["point", "point", "between(start: Origin, end: Tip, ratio: 0.5)", ""],
-    ["point", "point", "onLine(from: Baseline.start, ratio: 0.5)", ""],
+    ["point", "point", "onLine(from: Baseline#start, ratio: 0.5)", ""],
     ["point", "point", "intersection(line1: Baseline, line2: Cross, index: 0)", ""],
     ["point", "point", "tangentOffset(line: Baseline, base: Origin, angle: 90, distance: 2)", ""],
     ["point", "point", "bezierExtremePoint(source: Guide, direction: 90, segmentIndex: 0)", ""],

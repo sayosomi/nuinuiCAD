@@ -343,7 +343,11 @@ export const verifyGeometryConstConversionSemantics = (
   }
   const after = compiled.moduleRuntimeContext
     ? compileSourceSemanticRenameCandidate(proposedSource, compiled)
-    : compileDslDocument(proposedSource, { assignedStatementIds: ids, sourceRevision: revision });
+    : compileDslDocument(proposedSource, {
+        assignedStatementIds: ids,
+        sourceRevision: revision,
+        stagedRootScalarReferenceRoles: compiled.stagedRootScalarReferenceRoles
+      });
   if (!exactDocument(after) || after.spans.sourceMap.sourceRevision !== revision ||
       after.spans.sourceMap.source !== proposedSource ||
       after.statements.length !== compiled.statements.length ||
