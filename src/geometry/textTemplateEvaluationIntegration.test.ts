@@ -9,6 +9,9 @@ import {
   resolveGeometryPropertyMetadata,
   typecheckScalarExpression
 } from "@nuinuicad/nui-language";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
+import { evaluationPayloadToResult } from "./evaluationPayload";
+import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { canUseRustEvaluationForElements } from "./rustEvaluationEligibility";
 import { evaluateElements, type EvaluateElementsOptions } from "./evaluate";
 import { buildPropertyBindingRuntimeEntries } from "./propertyBindingRuntime";
@@ -74,6 +77,47 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
     );
     expect(result.errors).toHaveLength(0);
     expect(result.computedGeometry.get(textElementId!)).toMatchObject({ kind: "text", text: "寸法=12.346mm" });
+  });
+
+  it("keeps ordinary Record fields and authored geometry properties distinct in the same label", () => {
+    const source = [
+      "nui 1",
+      "record SeamSettings(width: number)",
+      "const settings: SeamSettings = SeamSettings(width: 5)",
+      "line Seam = segment(start: (0, 0), end: (settings.width, 0))",
+      'text T = label(text: "${settings.width} / ${Seam#length}", anchor: none, size: 3)'
+    ].join("\n");
+    const options = { stagedRootScalarReferenceRoles: true as const, assignedStatementIds: new Map([
+      [1, "test:record"], [2, "test:settings"], [3, "test:seam"], [4, "test:label"]
+    ]) };
+    const compiled = compileDslDocument(source, options);
+    expect(compiled.diagnostics).toEqual([]);
+    const elements = compiled.document!.elements;
+    const label = elements.find(element => element.name === "T")!;
+    const line = elements.find(element => element.name === "Seam")!;
+    const template = compiled.textTemplates?.values().next().value;
+    const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "settings.width");
+    expect(binding).toBeDefined();
+    expect(template?.dependencies).toEqual([expect.objectContaining({ bindingId: binding!.id, name: "settings.width" })]);
+    expect(template?.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ expression: expect.objectContaining({ kind: "reference", bindingId: binding!.id }) }),
+      expect.objectContaining({ expression: expect.objectContaining({ kind: "geometryProperty", elementId: line.id, property: "length" }) })
+    ]));
+    const runtimeOptions = buildEvaluationOptions({
+      compiledDocument: { ...compiled, document: compiled.document!, statementMap: compiled.statementMap!, majorVersion: 1 },
+      evaluationLimitIndex: undefined
+    });
+    const ts = evaluateElements(elements, runtimeOptions);
+    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, runtimeOptions));
+    for (const result of [ts, rust]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: "5 / 5" });
+    }
+
+    for (const invalid of ["settings#width", "Seam.length", "settings.missing"]) {
+      const rejected = compileDslDocument(source.replace("settings.width}", invalid + "}"), options);
+      expect(rejected.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error" })]));
+    }
   });
 
   it("resolves a group-qualified geometry property into the text hole, graph edge, and Rust payload", () => {

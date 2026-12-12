@@ -36,7 +36,7 @@ import {
   unresolvedReferenceMessage
 } from "./typedDeclarationAnalysis";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
-import type { ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarGeometryPropertyReferenceNode } from "./expressionAst";
 import type { TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { IDENTIFIER_PATTERN, scanScalarLiteral, type ScalarSpan } from "./literalScanner";
@@ -144,23 +144,36 @@ const optionLikeListSpans = (expression: string): Array<ScalarSpan & { afterNumb
   }).sort((a, b) => a.start - b.start);
 };
 
-const recordPropertySpanStartsFor = (
+const recordPropertiesFor = (
   ast: ScalarExpressionAst,
   bindingAnalysis: BindingAnalysis | undefined,
   statementIndex: number
-): ReadonlySet<number> => {
+) => {
   const catalog = bindingAnalysis?.catalog;
   const scopeId = catalog?.scopeIndex.scopeOfStatement.get(statementIndex) ?? catalog?.scopeIndex.rootScopeId;
   const recordPropertySpanStarts = new Set<number>();
+  const authoredRecordMembers = new Map<number, ScalarGeometryPropertyReferenceNode>();
+  const recordProperty = (node: ScalarGeometryPropertyReferenceNode): boolean => {
+    const lookup = catalog?.sourceNamespaceBindingResolver?.(`${node.elementName}.${node.property}`, statementIndex, scopeId!);
+    return lookup?.kind === "resolved" || (lookup?.kind === "blocked" && lookup.declarationKind === "recordValue");
+  };
   const visit = (node: ScalarExpressionAst): void => {
     switch (node.kind) {
-      case "geometryProperty": {
-        const lookup = catalog?.sourceNamespaceBindingResolver?.(`${node.elementName}.${node.property}`, statementIndex, scopeId!);
-        if (lookup?.kind === "resolved" || (lookup?.kind === "blocked" && lookup.declarationKind === "recordValue")) {
+      case "referenceAccess": {
+        // The catalog, not the dot spelling, decides whether a field is
+        // owned by a Record. Do not project geometry selectors or indexes.
+        const member = node.postfix.every(part => part.kind === "member")
+          ? projectAuthoredOrdinaryMember(node) : null;
+        if (member && recordProperty(member)) {
           recordPropertySpanStarts.add(node.span.start);
+          authoredRecordMembers.set(node.span.start, member);
         }
+        for (const part of node.postfix) if (part.kind === "index") visit(part.index);
         return;
       }
+      case "geometryProperty":
+        if (recordProperty(node)) recordPropertySpanStarts.add(node.span.start);
+        return;
       case "unary": visit(node.operand); return;
       case "binary": visit(node.left); visit(node.right); return;
       case "group": visit(node.expression); return;
@@ -171,7 +184,7 @@ const recordPropertySpanStartsFor = (
     }
   };
   visit(ast);
-  return recordPropertySpanStarts;
+  return { recordPropertySpanStarts, authoredRecordMembers };
 };
 
 /**
@@ -321,7 +334,7 @@ export const analyzeTextTemplate = (
       continue;
     }
     const ast = hole.ast;
-    const recordPropertySpanStarts = recordPropertySpanStartsFor(ast, bindingAnalysis, statementIndex);
+    const { recordPropertySpanStarts, authoredRecordMembers } = recordPropertiesFor(ast, bindingAnalysis, statementIndex);
     const geometryResolution = resolveGeometryPropertyMetadata(ast, elements, sourceOrderByElementId, {
       currentElement,
       currentSourceOrder: statementIndex,
@@ -421,6 +434,7 @@ export const analyzeTextTemplate = (
           ast,
           statementIndex,
           catalog: bindingAnalysis.catalog,
+          authoredRecordMembers,
           referenceResolutions
         })
       : null;

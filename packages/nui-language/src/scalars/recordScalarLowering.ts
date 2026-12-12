@@ -1190,6 +1190,7 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   catalog,
   referenceResolutions,
   skipPropertySpanStarts = new Set<number>(),
+  authoredRecordMembers,
   additionalPropertyIssue
 }: {
   ast: ScalarExpressionAst;
@@ -1197,6 +1198,7 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   catalog: BindingCatalog;
   referenceResolutions: readonly (BindingResolution | ScalarExpressionResolvedReference)[];
   skipPropertySpanStarts?: ReadonlySet<number>;
+  authoredRecordMembers?: ReadonlyMap<number, Extract<ScalarExpressionAst, { kind: "geometryProperty" }>>;
   additionalPropertyIssue?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => RecordScalarPropertyIssue | null;
 }): PreparedRecordScalarExpression => {
   const referencesBySpanStart = new Map<number, ScalarExpressionResolvedReference>();
@@ -1248,8 +1250,11 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   const classify = (node: ScalarExpressionAst): void => {
     switch (node.kind) {
       case "referenceAccess": {
-        const projected = projectAuthoredConstructionInput(node);
+        const projected = authoredRecordMembers?.get(node.span.start) ?? projectAuthoredConstructionInput(node);
         if (projected) classify(projected);
+        else if (authoredRecordMembers?.size) {
+          for (const part of node.postfix) if (part.kind === "index") classify(part.index);
+        }
         return;
       }
       case "geometryProperty":
@@ -1289,7 +1294,7 @@ export const prepareRecordScalarExpressionFromCatalog = ({
         return node;
       }
       case "referenceAccess": {
-        const projected = projectAuthoredConstructionInput(node);
+        const projected = authoredRecordMembers?.get(node.span.start) ?? projectAuthoredConstructionInput(node);
         if (projected) return rewrite(projected, boundNames);
         // The drawable binding collector already captured index dependencies.
         // Preserve their order even for an access the semantic owner rejects.
