@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "fixtures": [
     {
-      "id": "interactive-medium-v3",
-      "file": "interactive-medium-v3.nui",
-      "hash": "sha256:74dca7bf6d55fc3db8552e9d62fedb2614cc825056c42ee924bfeea83e3d0f3a",
+      "id": "interactive-medium-v4",
+      "file": "interactive-medium-v4.nui",
+      "hash": "sha256:c53ab33236f43edcff57fab9ce3c5119894b0984167c0d3d26a95cb1947aad2b",
       "workload": {
         "forGroupIterations": 50,
         "generatedGeometryPerIteration": 4
@@ -34,9 +34,9 @@
       }
     },
     {
-      "id": "interactive-large-v3",
-      "file": "interactive-large-v3.nui",
-      "hash": "sha256:dea6d97deb3c5ba1124b2d31df14eb8e2fdba6360f60b4635f23d697209726fa",
+      "id": "interactive-large-v4",
+      "file": "interactive-large-v4.nui",
+      "hash": "sha256:fffdd23dbe530b547addd7753d7b45ebb9b933e64cc15b797083b1cbe5c66b66",
       "workload": {
         "forGroupIterations": 250,
         "generatedGeometryPerIteration": 4
@@ -66,9 +66,9 @@
       }
     },
     {
-      "id": "dependency-chain-250-v2",
-      "file": "dependency-chain-250-v2.nui",
-      "hash": "sha256:7afb075f37772cafff7f6d37fcc6c83e4ecec098bfb70238a110555c997e67e5",
+      "id": "dependency-chain-250-v3",
+      "file": "dependency-chain-250-v3.nui",
+      "hash": "sha256:2731c9c5ab24816a9a0fcaf42b2c9bc7452d2cf72a2686b9dd31da08e24f19bd",
       "workload": {
         "forGroupIterations": 1,
         "generatedGeometryPerIteration": 250
@@ -98,9 +98,9 @@
       }
     },
     {
-      "id": "dependency-chain-1000-v2",
-      "file": "dependency-chain-1000-v2.nui",
-      "hash": "sha256:1b0539242deefd67fbab5b0504633533721cd3e73d7c51362bfcaafd06a88e0e",
+      "id": "dependency-chain-1000-v3",
+      "file": "dependency-chain-1000-v3.nui",
+      "hash": "sha256:b81916e9f579f839fb85cac36a64b104b56b32b3444ce4c95f9d959c0c8c40a3",
       "workload": {
         "forGroupIterations": 1,
         "generatedGeometryPerIteration": 1000

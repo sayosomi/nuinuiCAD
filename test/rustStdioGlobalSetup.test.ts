@@ -31,7 +31,8 @@ const migratedTargetFiles = [
   targetFile("src/output/outputCore.issue1748.integration.test.ts"),
   targetFile("test/issue1493ModuleEvaluation.integration.test.ts"),
   targetFile("test/scalarInspectionRust.integration.test.ts"),
-  targetFile("test/issue2094DynamicVisibleRust.integration.test.ts")
+  targetFile("test/issue2094DynamicVisibleRust.integration.test.ts"),
+  targetFile("mcp-server/test/documentEvaluation.test.ts")
 ];
 const allTargetFiles = [...existingTargetFiles, outputPreviewFile, ...migratedTargetFiles];
 const binaryKey = "rustStdioParityBinaryPath";
@@ -44,7 +45,8 @@ const fixtureTargetFiles = [
   targetFile("src/dsl/moduleScalarRuntime.integration.test.ts"),
   targetFile("src/dsl/moduleMaterialization.test.ts"),
   targetFile("src/geometry/geometryValueConstruction.integration.test.ts"),
-  targetFile("src/geometry/textTemplateEvaluationIntegration.test.ts")
+  targetFile("src/geometry/textTemplateEvaluationIntegration.test.ts"),
+  targetFile("src/document/inlineModulePlanner.test.ts")
 ];
 const namedKnotTargetFile = targetFile("src/dsl/bezierNamedKnots.integration.test.ts");
 const fixtureBinaryKey = "rustFixtureParityBinaryPath";

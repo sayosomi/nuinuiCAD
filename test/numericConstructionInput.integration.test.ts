@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { commitModelBridge, compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
-import { emptyDocument, queryDslFormatting } from "@nuinuicad/nui-language";
+import { emptyDocument, queryDslDefinition, queryDslFormatting } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { createRustStdioParityClient, fixtureFromSource as parityFixtureFromSource, optionsFor } from "./evaluationParitySupport";
@@ -40,6 +40,42 @@ describe("numeric construction inputs", () => {
       errors: [ts.errors, native.errors]
     };
   };
+
+  it.each([
+    ["xs[Selector#input#x]", 20],
+    ["xs[indices[Selector#input#x]]", 10]
+  ] as const)("reads a root construction input nested in a collection index: %s", async (expression, expected) => {
+    const source = [
+      "nui 1",
+      "point Selector = coordinate(x: 1, y: 0)",
+      "const xs: number[] = [10, 20]",
+      "const indices: number[] = [1, 0]",
+      `const Read: number = ${expression}`,
+      "point Result = coordinate(x: Read, y: 0)"
+    ].join("\n");
+    const fixture = fixtureFromSource(source);
+    const compiled = fixture.compiled!.currentCompiled;
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const memberFrom = source.indexOf("#input#x") + "#input#".length;
+    const declarationFrom = source.indexOf("coordinate(x:") + "coordinate(".length;
+    expect(queryDslDefinition({ source: { normalizedSource: source, sourceRevision }, position: memberFrom,
+      semantic: { sourceRevision, sourceText: source, compiled } })).toEqual({
+      referenceRange: { from: memberFrom, to: memberFrom + 1 },
+      declarationRange: { from: declarationFrom, to: declarationFrom + 1 }
+    });
+    const binding = fixture.compiled!.doc.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "Read");
+    const point = fixture.elements.find(element => element.name === "Result");
+    if (!binding || !point) throw new Error("Missing exact fixture outputs");
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const native = await rust.evaluate(fixture.elements, options);
+    for (const payload of [ts, native]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedScalarBindings?.get(binding.id)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+      expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: 0 });
+    }
+  });
 
   it.each(["before", "after"])("#2320 evaluates an authored input in its producer branch with geometry declared %s", async (position) => {
     const datum = "point Datum = coordinate(x: 9, y: 0)";

@@ -4,7 +4,7 @@ import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { canvasLayerVisibilityKeyForName, projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, inject, it, vi } from "vitest";
 import { dslDocument } from "@nuinuicad/nui-language";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
@@ -18,6 +18,17 @@ import {
   type InlineModulePolicy,
   type InlineModuleTargetIdentity
 } from "@nuinuicad/nui-language/document";
+
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
 
 const REVISION = 167;
 const DEFAULT_POLICY: InlineModulePolicy = {
@@ -555,7 +566,7 @@ describe("planInlineModule Checkpoint 1", () => {
       if (!isLastGoodDslDocument(current)) throw new Error("expected valid optional geometry Source");
       const { elements, evaluationLimitIndex } = current.document;
       const options = buildEvaluationOptions({ compiledDocument: current, evaluationLimitIndex });
-      const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options));
+      const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
       for (const result of [evaluateElements(elements, options), rust]) {
         expect(result.errors).toEqual([]);
         expect(elements.filter(element => element.name === "P").map(element =>
@@ -2155,7 +2166,7 @@ it("#2320 inlines a Record provider by exact receiver and export identities", ()
     const elements = document.document.elements;
     const options = buildEvaluationOptions({ compiledDocument: document, evaluationLimitIndex: document.document.evaluationLimitIndex });
     for (const evaluated of [evaluateElements(elements, options),
-      evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+      evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
       expect(evaluated.errors).toEqual([]);
       const point = (name: string) => evaluated.computedGeometry.get(elements.find(item => item.name === name)!.id);
       expect(point("P")).toMatchObject({ kind: "point", x: 3, y: 0 });

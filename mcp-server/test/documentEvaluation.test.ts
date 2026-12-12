@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
 import { loadFreshNuiDocumentSnapshot } from "../src/documentSnapshot";
@@ -130,7 +130,11 @@ describe("document_evaluate", () => {
       if (!element) throw new Error(`missing current authored geometry ${name}`);
       return element.id;
     });
-    const rust = createRustStdioParityClient(process.cwd());
+    const prebuiltBinaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+      throw new Error("rustStdioParityBinaryPath was not provided as a non-empty path");
+    }
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
     try {
       const transport = vi.fn(rust.evaluateInput);
       const result = await evaluateNuiDocument(filePath, { requestedElementIds: desiredIds }, {

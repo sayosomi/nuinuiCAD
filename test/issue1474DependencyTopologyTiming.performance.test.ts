@@ -9,7 +9,7 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { actualValues, checkValues, compile, hash, initial, loadCheckpoint, manifest, metrics, type Oracle } from "./issue1474DependencyTopologySupport";
 
-type Case = { id: string; source: string; previous: CanonicalDocumentValue; oracle?: Oracle };
+type Case = { id: string; source: string; previous: CanonicalDocumentValue; oracle?: Oracle; archivedSourceHash?: string };
 type Stage = { wallMs: number; workerCpuMs: number };
 const records: unknown[] = [];
 let rust: RustEvaluationProcess;
@@ -56,7 +56,7 @@ function caseFor(id: string, revision = 0): Case {
     previous = compile(loadCanonicalCheckpoint(checkpoint).source, previous);
   }
   const { source, oracle } = loadCanonicalCheckpoint(unit.checkpoints[revision]);
-  return { id: `${id}-r${revision + 1}`, source, oracle, previous };
+  return { id: `${id}-r${revision + 1}`, source, oracle, previous, archivedSourceHash: unit.checkpoints[revision].sha256 };
 }
 
 function loadCanonicalCheckpoint(checkpoint: (typeof manifest.units)[number]["checkpoints"][number]) {
@@ -66,7 +66,11 @@ function loadCanonicalCheckpoint(checkpoint: (typeof manifest.units)[number]["ch
   for (const name of markers) {
     assert.match(name!, ordinaryReference, `unclassified historical #1474 marker @${name}`);
   }
-  const source = loaded.source.replace(/@(Sum\d+_\d+|Leaf\d+|Producer\d*|Root\d*|Join\d+|Left\d+|Right\d+)/g, "$1");
+  // loadCheckpoint already verifies the sealed raw source and numerical oracle.
+  // Only the known historical Left/Right endpoint spelling is projected.
+  const source = loaded.source
+    .replace(/@((?:Left|Right)\d+)\.(start|end)Point\.([xy])\b/g, "$1#$2#$3")
+    .replace(/@(Sum\d+_\d+|Leaf\d+|Producer\d*|Root\d*|Join\d+|Left\d+|Right\d+)/g, "$1");
   return { ...loaded, source };
 }
 
@@ -96,6 +100,7 @@ async function runCase(testCase: Case) {
     computedGeometryCount: result.computedGeometry.size, scalarOutputCount: result.computedScalarBindings?.size ?? 0,
     generatedRowCount: result.forGroupGeneratedRows?.length ?? 0,
     sourceRevision: compiled.doc.statementMap.sourceRevision, sourceHash: hash(testCase.source),
+    ...(testCase.archivedSourceHash ? { archivedSourceHash: testCase.archivedSourceHash } : {}),
     predecessorHash: hash(testCase.previous.sourceText)
   };
 }
@@ -143,9 +148,9 @@ describe("#1474 opt-in frozen paired stage timing (no machine-time CI threshold)
       it("five warmups per case", async () => {
         const [left, right] = pair.split(":");
         cases = right === "edit" ? [caseFor(left), caseFor(left, 1)]
-          : pair === "chain250:chain1000" ? [controlFor("dependency-chain-250-v2"), controlFor("dependency-chain-1000-v2")]
-          : right === "broad" ? [caseFor(left), controlFor("interactive-large-v3")]
-          : right === "chain1000" ? [caseFor(left), controlFor("dependency-chain-1000-v2")]
+          : pair === "chain250:chain1000" ? [controlFor("dependency-chain-250-v3"), controlFor("dependency-chain-1000-v3")]
+          : right === "broad" ? [caseFor(left), controlFor("interactive-large-v4")]
+          : right === "chain1000" ? [caseFor(left), controlFor("dependency-chain-1000-v3")]
           : [caseFor(left), caseFor(right)];
         for (let i = 0; i < 5; i++) for (const testCase of cases) await runCase(testCase);
         before = sampleChild();

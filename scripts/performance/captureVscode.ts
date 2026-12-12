@@ -321,7 +321,7 @@ const captureNativeRelease = async (options: CaptureVscodeOptions): Promise<void
   // config shape; original scenarios and their fixture hashes are untouched.
   const manifest = JSON.parse(readFileSync(resolve(fixtureDirectory, "manifest.json"), "utf8")) as unknown;
   assertBenchmarkFixtureManifest(manifest);
-  const legacyFixture = manifestEntryFor(manifest, "interactive-medium-v3");
+  const legacyFixture = manifestEntryFor(manifest, "interactive-medium-v4");
   const scratch = mkdtempSync(join(os.tmpdir(), NATIVE_CANVAS_RELEASE_SANDBOX_PREFIX));
   let launch: VscodeLaunchHandle | undefined;
   try {

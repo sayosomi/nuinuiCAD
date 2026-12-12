@@ -160,10 +160,11 @@ export const rootNumericConstructionInputs = ({
       switch (node.kind) {
         case "referenceAccess": {
           const projected = projectAuthoredConstructionInput(node);
-          if (projected) {
-            add(projected);
-            if (projected.occurrenceIndex) visit(projected.occurrenceIndex);
-          }
+          if (projected) add(projected);
+          // The outer access may be a collection read or another role.
+          // Its index expressions still own independent input reads.
+          visit(node.receiver);
+          for (const postfix of node.postfix) if (postfix.kind === "index") visit(postfix.index);
           break;
         }
         case "geometryProperty": add(node); if (node.occurrenceIndex) visit(node.occurrenceIndex); break;
