@@ -29,51 +29,6 @@ export const hasGeometryBuiltinCall = (source: string, rolePostfix?: true): bool
       signature.parameters.some(parameter => !isScalarBuiltinParameterType(parameter.type))));
 };
 
-/** Adapt only arguments in actual geometry-builtin slots to the existing
- * resolver's endpoint carrier. Other accesses keep their authored AST. */
-export const projectAuthoredBuiltinEndpointArguments = (ast: ScalarExpressionAst): ScalarExpressionAst => {
-  const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
-    switch (node.kind) {
-      case "call": {
-        const signature = getBuiltinFunctionDefinition(node.name)?.signatures.find(candidate =>
-          candidate.callingStyle === "positional"
-            ? candidate.parameters.length === node.args.length && node.args.every(arg => arg.kind === "positional")
-            : node.args.every(arg => arg.kind === "named"));
-        return { ...node, args: node.args.map((arg, index) => {
-          const expression = visit(arg.expression);
-          const parameter = signature?.callingStyle === "named" && arg.kind === "named"
-            ? signature.parameters.find(parameter => parameter.name === arg.name)?.type
-            : signature?.parameters[index]?.type;
-          const acceptsEndpoint = parameter === "point" || (parameter && typeof parameter !== "string" && parameter.kind === "geometryEndpoint");
-          if (!acceptsEndpoint || expression.kind !== "referenceAccess" || expression.receiver.kind !== "reference" ||
-              expression.receiver.localArgumentDotSpan) return { ...arg, expression };
-          const indexPart = expression.postfix[0]?.kind === "index" ? expression.postfix[0] : undefined;
-          const tail = indexPart ? expression.postfix.slice(1) : expression.postfix;
-          const endpoint = tail[0];
-          if (tail.length !== 1 || endpoint?.kind !== "geometry" || endpoint.optional ||
-              (endpoint.name !== "start" && endpoint.name !== "end" && !(endpoint.name === "center" && parameter === "point"))) return { ...arg, expression };
-          return { ...arg, expression: {
-            kind: "geometryProperty", span: expression.span, elementName: expression.receiver.name,
-            elementNameSpan: expression.receiver.nameSpan, property: endpoint.name, propertySpan: endpoint.nameRange,
-            ...(indexPart ? { occurrenceIndex: indexPart.index, occurrenceIndexSpan: indexPart.index.span, occurrenceRange: indexPart.range } : {})
-          } };
-        }) };
-      }
-      case "unary": return { ...node, operand: visit(node.operand) };
-      case "binary": return { ...node, left: visit(node.left), right: visit(node.right) };
-      case "group": return { ...node, expression: visit(node.expression) };
-      case "valueIf": return { ...node, condition: visit(node.condition), thenBranch: visit(node.thenBranch),
-        elseBranch: node.elseBranch ? visit(node.elseBranch) : null };
-      case "valueMatch": return { ...node, scrutinee: visit(node.scrutinee), arms: node.arms.map(arm => ({ ...arm, expression: visit(arm.expression) })) };
-      case "referenceAccess": return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
-        part.kind === "index" ? { ...part, index: visit(part.index) } : part) };
-      case "collectionIndex": return { ...node, index: visit(node.index) };
-      default: return node;
-    }
-  };
-  return visit(ast);
-};
-
 export type BuiltinGeometryArgumentResolutionIssueCode =
   | "builtin-geometry-argument-invalid"
   | "builtin-geometry-type-mismatch";
@@ -101,6 +56,8 @@ export type ResolveBuiltinGeometryArgumentsInput = {
    * but are not geometry arguments themselves. */
   readonly collectionIndexBaseReferenceOccurrenceIndexes?: ReadonlySet<number>;
   readonly sourceDeclarationsByStatementId: ReadonlyMap<string, SourceLexicalDeclaration>;
+  /** The template reference collector walks authored postfix index expressions. */
+  readonly collectAuthoredAccessIndices?: true;
   /** Root source lexical lookup for a geometry property base name. This is
    * deliberately separate from scalar reference occurrences: a
    * geometryProperty never becomes a fake scalar reference. */
@@ -183,6 +140,7 @@ export const resolveBuiltinGeometryArguments = ({
   collectionIndexBaseReferenceOccurrenceIndexes,
   optionalCollectionMatchReferenceStarts,
   sourceDeclarationsByStatementId,
+  collectAuthoredAccessIndices,
   additionalGeometryResolver,
   resolveSourceGeometryPath,
   resolveGeometryStageSelection
@@ -517,7 +475,9 @@ export const resolveBuiltinGeometryArguments = ({
         if (node.occurrenceIndex) visit(node.occurrenceIndex, boundNames);
         return;
       case "referenceAccess":
-        for (const part of node.postfix) if (part.kind === "index") visit(part.index, boundNames);
+        if (collectAuthoredAccessIndices) {
+          for (const part of node.postfix) if (part.kind === "index") visit(part.index, boundNames);
+        }
         return;
       case "recordFieldCollectionIndex":
         if (node.receiver.occurrenceIndex) visit(node.receiver.occurrenceIndex, boundNames);

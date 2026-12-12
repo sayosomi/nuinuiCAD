@@ -1,5 +1,5 @@
 import {
-  hasGeometryBuiltinCall, projectAuthoredBuiltinEndpointArguments, resolveBuiltinGeometryArguments,
+  hasGeometryBuiltinCall, resolveBuiltinGeometryArguments,
   type ResolveBuiltinGeometryArgumentsInput
 } from "./builtinGeometryArgumentResolution";
 // Parses the canonical `label(text: ...)` raw string value into a
@@ -207,6 +207,7 @@ type AuthoredTextTemplateGeometry = {
   builtinContext?: Pick<ResolveBuiltinGeometryArgumentsInput,
     "sourceDeclarationsByStatementId" | "resolveSourceGeometryPath" | "resolveGeometryStageSelection" | "additionalGeometryResolver">;
   elementIdForStatementIndex?: (index: number) => ElementId | undefined;
+  isRuntimeDrawableId?: (id: ElementId) => boolean;
 };
 
 export const analyzeTextTemplate = (
@@ -233,7 +234,7 @@ export const analyzeTextTemplate = (
       const parsed = parseScalarExpression(source, raw.contentSpan, { rolePostfix: authoredGeometry ? true : undefined });
       const authoredGeometryBuiltin = !!authoredGeometry?.builtinContext &&
         hasGeometryBuiltinCall(source.slice(raw.contentSpan.start, raw.contentSpan.end), true);
-      const ast = parsed.ast && authoredGeometryBuiltin ? projectAuthoredBuiltinEndpointArguments(parsed.ast) : parsed.ast;
+      const ast = parsed.ast;
       const references = ast ? authoredGeometry
         ? collectScalarExpressionReferences(ast, { authoredReceiversAreBoundSeparately: true })
         : collectReferences(ast) : [];
@@ -351,7 +352,7 @@ export const analyzeTextTemplate = (
     const builtinResolution = hole.authoredGeometryBuiltin && authoredGeometry?.builtinContext
       ? resolveBuiltinGeometryArguments({
         ...authoredGeometry.builtinContext,
-        ast, statementIndex,
+        ast, statementIndex, collectAuthoredAccessIndices: true,
         scalarReferenceResolutions: hole.references.map(({ name }, index) => {
           const existing = resolutionAt(holeIndex, index);
           if (existing) return existing;
@@ -368,7 +369,7 @@ export const analyzeTextTemplate = (
       continue;
     }
     const runtimeGeometry = (target: ScalarExpressionResolvedGeometryTarget | null): ScalarExpressionResolvedGeometryTarget | null => {
-      if (!target || (target.kind && target.kind !== "drawable")) return target;
+      if (!target || (target.kind && target.kind !== "drawable") || authoredGeometry?.isRuntimeDrawableId?.(target.statementId)) return target;
       const id = authoredGeometry?.elementIdForStatementIndex?.(target.statementIndex);
       return id ? { ...target, statementId: id } : target;
     };

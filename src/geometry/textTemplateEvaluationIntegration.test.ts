@@ -6,6 +6,7 @@ import {
   compileDslDocument,
   geometryPropertiesIn,
   parseScalarExpression,
+  parseDslSnapshot,
   resolveGeometryPropertyMetadata,
   typecheckScalarExpression
 } from "@nuinuicad/nui-language";
@@ -85,24 +86,33 @@ it.each([
   ["lineAngle(Horizontal#start, Vertical#end)", "90"],
   ["distance(A, B)", "5"],
   ["distance(A, Edge#end)", "5"],
-  ["distance(G::Edge#start, G::Edge#end)", "13"]
+  ["distance(G::Edge#start, G::Edge#end)", "13"],
+  ["distance(Parts.Bit#start, Parts.Bit#end)", "5"],
+  ["distance(Saved#start, Saved#end)", "15"],
+  ["distance(m.Edge#start, m.Edge#end)", "17"],
+  ["lineAngle(m.Edge#start, Vertical#end)", "0"],
+  ["lineDistance(B, m.Edge)", "3"]
 ])("evaluates authored geometry builtin %s in a root label", (expression, expected) => {
   const source = [
     "nui 1",
     "point A = coordinate(x: 0, y: 0)",
     "point B = coordinate(x: 3, y: 4)",
     "line Edge = segment(start: A, end: B)",
+    ...(expression.includes("Parts.") ? ["extract Parts(source: Edge, parts: [Bit: start..end])"] : []),
     "line Horizontal = segment(start: (0, 0), end: (5, 0))",
     "line Vertical = segment(start: (0, 0), end: (0, 6))",
     "group G {",
     "  line Edge = segment(start: (0, 0), end: (5, 12))",
     "}",
+    ...(expression.includes("Saved#") ? ["const Saved: line = segment(start: (0, 0), end: (9, 12))"] : []),
+    ...(expression.includes("m.") ? [
+      "module M() {", "  export line Edge = segment(start: (0, 0), end: (0, 17))", "}", "instance m = M()"
+    ] : []),
     `text T = label(text: "value=\${${expression}}", anchor: (0, 10), size: 3)`
   ].join("\n");
-  const compiled = compileDslDocument(source, {
-    stagedRootScalarReferenceRoles: true,
-    assignedStatementIds: new Map(source.split("\n").map((_, index) => [index, `authored-template-builtin-${index}`]))
-  });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `label-builtin-${index}`])) });
   expect(compiled.diagnostics).toEqual([]);
   if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("Expected a compiled document");
   const elements = compiled.document.elements;
@@ -112,6 +122,17 @@ it.each([
   for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: `value=${expected}` });
+  }
+  if (expression.includes("m.Edge")) {
+    for (const invalid of ["m::Edge", "m.Private", "m.Missing"]) {
+      const wrong = source.replace("  export line Edge", "  line Private = segment(start: (0, 0), end: (0, 90))\n  export line Edge")
+        .replace("m.Edge", invalid);
+      const invalidParsed = parseDslSnapshot({ normalizedSource: wrong, sourceRevision: 0 }, true);
+      const rejected = compileDslDocument(wrong, { preparsed: invalidParsed, stagedRootScalarReferenceRoles: true,
+        assignedStatementIds: new Map(invalidParsed.statements.map((_, index) => [index, `invalid-label-builtin-${index}`])) });
+      expect(rejected.document).toBeNull();
+      expect(rejected.diagnostics).toContainEqual(expect.objectContaining({ code: "text-template-hole-invalid", severity: "error" }));
+    }
   }
 });
 

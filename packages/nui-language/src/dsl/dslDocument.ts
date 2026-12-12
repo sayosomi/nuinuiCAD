@@ -75,7 +75,8 @@ import {
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
-import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
+import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
+import { isDerivedPointKeyForGeometryCategory } from "../model/pointAnchors";
 import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
@@ -5467,6 +5468,9 @@ export const compileDslDocument = (
   const authoredTextDeclarations = options.stagedRootScalarReferenceRoles && sourceLexicalNamespace
     ? new Map(sourceLexicalNamespace.allDeclarations.map(declaration => [declaration.statementId, declaration] as const))
     : undefined;
+  const authoredTextRuntimeStatements = authoredTextDeclarations && compiled.moduleMaterialization
+    ? new Map(compiled.moduleMaterialization.executionStatements.map(row => [row.runtimeElementId, row] as const))
+    : undefined;
   const textTemplateCompilation = hasCompilableGeometryStatements
     ? compileTextTemplates({
         statements: parsed.statements,
@@ -5478,9 +5482,18 @@ export const compileDslDocument = (
         authoredGeometryForStatement: options.stagedRootScalarReferenceRoles
           ? statementIndex => ({
               elementIdForStatementIndex: index => compiled.elementIdsByStatementIndex?.get(index),
+              isRuntimeDrawableId: id => authoredTextRuntimeStatements?.has(id) ?? false,
               builtinContext: authoredTextDeclarations && sourceLexicalNamespace ? {
                 sourceDeclarationsByStatementId: authoredTextDeclarations,
                 resolveSourceGeometryPath: name => {
+                  const authored = parseDslAuthoredGeometryOperandReference(name);
+                  const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
+                  if (authored && member?.kind === "member" && !member.optional) {
+                    const declaration = resolveAuthoredSourceGeometryDeclaration(
+                      sourceLexicalNamespace, statementIndex, authored.path, member.name
+                    );
+                    return declaration ? { kind: "resolved", declaration } : { kind: "undefined" };
+                  }
                   const lookup = resolveSourceLexicalPath(
                     sourceLexicalNamespace, statementIndex, parseDslReferenceToken(name), { authoredRolePath: true }
                   );
@@ -5492,8 +5505,41 @@ export const compileDslDocument = (
                   return id ? resolveGeometryStageSelection({ elementId: id, useStatementIndex: statementIndex, members })
                     : { stagePath: ["final"], propertyPath: members };
                 },
-                additionalGeometryResolver: rootGeometryBuiltinResolver
-                  ? input => rootGeometryBuiltinResolver({ ...input, statementIndex }) : undefined
+                additionalGeometryResolver: input => {
+                  const target = rootGeometryBuiltinResolver?.({ ...input, statementIndex });
+                  const node = input.node;
+                  if (target || (node.kind !== "geometryProperty" && node.kind !== "reference") ||
+                      (node.kind === "geometryProperty" && node.occurrenceIndex) || (node.kind === "reference" && node.localArgumentDotSpan)) return target;
+                  const property = node.kind === "geometryProperty" ? node.property : "";
+                  const receiver = parseDslAuthoredGeometryOperandReference(node.kind === "geometryProperty" ? node.elementName : node.name);
+                  const member = receiver?.postfix?.length === 1 ? receiver.postfix[0] : undefined;
+                  if (receiver && member?.kind === "member" && !member.optional) {
+                    const id = compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(
+                      statementIndex, receiver.path, member.name
+                    );
+                    const row = id ? authoredTextRuntimeStatements?.get(id) : undefined;
+                    const geometryType = moduleGeometryInterfaceTypeOfElement(row?.statement);
+                    if (id && row?.statement.kind === "element" && isGeometryDeclarationCategory(row.statement.category) && geometryType) {
+                      const pointKey = property && input.expectedGeometryType === "point" &&
+                        isDerivedPointKeyForGeometryCategory(row.statement.category, property) ? property : undefined;
+                      if ((property === "start" || property === "end" || !property || pointKey) &&
+                          (pointKey || isModuleGeometryInterfaceAssignable(geometryType, input.expectedGeometryType))) {
+                        return {
+                          kind: "drawable" as const, statementId: id, statementIndex: row.executionUnitStatementIndex,
+                          geometryType: pointKey ? "point" as const : geometryType,
+                          ...(pointKey ? { pointKey } : {}),
+                          stagePath: resolveGeometryStageSelection({ elementId: id, useStatementIndex: statementIndex, members: [] }).stagePath
+                        };
+                      }
+                    }
+                  } else if (node.kind === "geometryProperty" && input.expectedGeometryType === "point" && (node.property === "start" || node.property === "end")) {
+                    const base = rootGeometryBuiltinResolver?.({
+                      ...input, statementIndex, expectedGeometryType: "path"
+                    });
+                    if (base?.kind === "geometryValue") return { ...base, geometryType: "point", pointKey: node.property };
+                  }
+                  return undefined;
+                }
               } : undefined,
               resolveReceiver: (receiver, member) => {
                 const declaration = sourceLexicalNamespace && resolveAuthoredSourceGeometryDeclaration(
