@@ -2,7 +2,12 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import {
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor,
+  savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
 import { createRef } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,11 +16,16 @@ import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
 import type { CadElement, EvaluationResult } from "../types/geometry";
+import * as referenceCandidates from "../model/referencePickCandidates";
+import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { initialCadDocumentState, useCadDocumentStore } from "../state/cadDocumentStore";
 import { initialCadUiState, useCadUiStore } from "../state/cadUiStore";
 import { VSCodeDrawingCanvas, type VSCodeDrawingCanvasHandle } from "./VSCodeDrawingCanvas";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity } from "./canvasReferenceCopyProtocol";
-import type { VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
+import {
+  canvasRuntimePresentationFor, projectVscodeMultiDocumentCanvasRuntime,
+  type VscodeMultiDocumentCanvasRuntimePresentation
+} from "./multiDocumentRuntimeTransport";
 import { canvasPointerBoundaryFallbackShouldRun } from "../components/DrawingCanvas";
 import { worldToScreen } from "../components/canvasViewport";
 import { buildIssue1651ImportedModuleCanvasEditFixture } from "./testSupport/issue1651ImportedModuleCanvasEditFixture";
@@ -299,6 +309,197 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
 
+  it("#2102 labels each generated line with its selected Copy Reference root", async () => {
+    const source = [
+      "nui 1",
+      "for k in range(min: -100, max: 100, step: 100, showGenerated: true) {",
+      "  line Mark = segment(start: (k, 0), end: (k, 30))",
+      "}"
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+    const doc = useCadDocumentStore.getState();
+    expect(doc.currentCompiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const evaluation = evaluateElementsReference(doc.elements, buildEvaluationOptions({
+      compiledDocument: doc.doc, evaluationLimitIndex: undefined
+    }));
+    expect(evaluation.errors).toEqual([]);
+    const lines = [...evaluation.computedGeometry.values()].flatMap(geometry => geometry.kind === "line"
+      ? [geometry] : []).sort((a, b) => a.start.x - b.start.x);
+    expect(lines.map(line => [line.start.x, line.start.y, line.end.x, line.end.y]))
+      .toEqual([[-100, 0, -100, 30], [0, 0, 0, 30], [100, 0, 100, 30]]);
+    const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
+    const ui = useCadUiStore.getState();
+    ui.setCanvasViewport({ panX: 0, panY: 0, zoom: 2 });
+    ui.setShowCanvasGeometryNames(true);
+    const graphIdentity = { hostDocumentUri: "file:///root.nui", graphRevision: 9, sourceRevision: 29 };
+    const show = (identity: typeof graphIdentity | null = null, associated = false) => <VSCodeDrawingCanvas
+      evaluation={evaluation}
+      evaluationState={evaluationState(evaluation, doc.compiledDocumentRevision, doc.compiledDocumentRevision)}
+      canvasFocusRef={createRef<HTMLDivElement>()}
+      documentVersion={5}
+      hostRootDocumentId="file:///root.nui"
+      feedbackGraphIdentity={identity}
+      verifiedLocalFrameGraphAssociation={associated ? { normalizedSource: source, graphIdentity } : null}
+      surfaceFeedbackIncarnationId="canvas-incarnation"
+      postCanonicalSourceText={vi.fn()}
+      postCanvasReferenceCopy={post}
+      isCanvasReferenceCopyAuthorityCurrent={identity => identity.normalizedSource === source}
+      currentReferencePickAuthorityFor={() => null}
+    />;
+    const resolveRoots = vi.spyOn(referenceCandidates, "generatedCanvasReferenceRoots");
+    try {
+      const view = render(show());
+      expect(resolveRoots).toHaveBeenCalledTimes(1);
+      const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+      for (const [ordinal, line] of lines.entries()) {
+        const point = worldToScreen(
+          { x: line.start.x, y: 15 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport
+        );
+        clickRenderedGeometry(viewport, { clientX: point.x, clientY: point.y }, 100 + ordinal);
+        const root = `Mark[${ordinal}]`;
+        await waitFor(() => expect(post.mock.calls.some(([message]) =>
+          message.type === "canvasReferenceCopyProof" && message.identity !== null && message.identity.runtimeElementId === line.elementId &&
+          message.localLeaves?.some(leaf => leaf.sourceText === root)
+        )).toBe(true));
+        const label = [...view.container.querySelectorAll<SVGTextElement>("[data-element-identity]")]
+          .find(node => node.dataset.elementIdentity === line.elementId);
+        expect.soft(label?.textContent).toBe(root);
+      }
+      act(() => ui.setCanvasViewport({ panX: 11, panY: 8, zoom: 3 }));
+      act(() => ui.setShowCanvasGeometryNames(false));
+      act(() => ui.setShowCanvasGeometryNames(true));
+      fireEvent.pointerMove(viewport, { clientX: 250, clientY: 180, pointerId: 999, buttons: 0 });
+      expect(resolveRoots).toHaveBeenCalledTimes(1);
+      const names = () => lines.map(line => [...view.container.querySelectorAll<SVGTextElement>("[data-element-identity]")]
+        .find(node => node.dataset.elementIdentity === line.elementId)?.textContent);
+      view.rerender(show(graphIdentity, true));
+      expect(names()).toEqual(["Mark[0]", "Mark[1]", "Mark[2]"]);
+      view.rerender(show(graphIdentity));
+      expect(names()).toEqual(["[k=-100] Mark", "[k=0] Mark", "[k=100] Mark"]);
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+    } finally {
+      resolveRoots.mockRestore();
+    }
+  });
+
+
+  it.each(["full", "root-only"] as const)(
+    "#2102 carries compiled roots through the %s graph without rebuilding the Webview namespace",
+    async mode => {
+      const uri = "file:///workspace/2102.nui";
+      const dependencyUri = "file:///workspace/dep.nui";
+      const rootId = documentIdFromHost(uri);
+      const sourceRevision = 17;
+      const graphRevision = 43;
+      const source = [
+        "nui 1",
+        'import "./dep.nui" as dep',
+        ...(mode === "full" ? ["instance I = dep::Sample()"]
+          : ["const settings: dep::Config = dep::Config(width: 20)", "const w: number = settings.width"]),
+        "for k in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+        `  line Mark = segment(start: (k * 20, 0), end: (k * 20, ${mode === "full" ? "20" : "w"}))`,
+        "}"
+      ].join("\n");
+      const dependency = mode === "full" ? [
+        "nui 1",
+        "export module Sample() {",
+        "  point Anchor = coordinate(x: 55, y: 52)",
+        "  for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+        "    line Private = segment(start: (0, 50), end: (0, 60))",
+        "  }", "}"
+      ].join("\n") : "nui 1\nexport record Config(width: number)";
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision },
+        declarationContributors: [moduleDeclarationContributor],
+        loader: { async loadSavedDependency(_importer, path) {
+          return path === "./dep.nui" ? {
+            status: "loaded",
+            snapshot: {
+              kind: "dependency-saved", documentId: documentIdFromHost(dependencyUri),
+              savedSourceFingerprint: savedSourceFingerprintFromHost(`sha256:2102-${mode}`),
+              normalizedSource: dependency
+            }
+          } : { status: "failed", reason: "missing" };
+        } }
+      });
+      expect(graph.valid).toBe(true);
+      const root = graph.nodes.get(rootId)!;
+      const semantics = analyzeMultiDocumentModuleSemantics(graph);
+      expect(semantics.diagnostics).toEqual([]);
+      const compiled = compileDslDocument(source, {
+        preparsed: root.artifact.parsed,
+        assignedStatementIds: root.artifact.statementIdByStatementIndex,
+        sourceRevision,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, semantics)
+      });
+      expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Expected current graph document");
+      const snapshot = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision });
+      if (!snapshot) throw new Error("Expected runtime snapshot");
+      expect(Boolean(snapshot.rootOnly)).toBe(mode === "root-only");
+      const presentation = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(snapshot)));
+      const template = compiled.document.elements.find(item => item.name === "Mark")!;
+      expect(template.type).toBe("line");
+      expect([...presentation.generatedReferenceRoots?.keys() ?? []]).toEqual([template.id]);
+      const rootProof = presentation.generatedReferenceRoots!.get(template.id)!;
+      expect(rootProof.reference.base).toBe("Mark");
+      expect(presentation.sourceEditing?.compiled).not.toHaveProperty("sourceLexicalNamespace");
+      const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: undefined
+      }));
+      expect(evaluation.errors).toEqual([]);
+      const occurrences = evaluation.forGroupGeneratedRows!.filter(row => row.templateElementId === template.id);
+      expect(occurrences).toHaveLength(3);
+      expect(occurrences.map(row => evaluation.computedGeometry.get(row.generatedElementId)))
+        .toEqual([0, 20, 40].map(x => expect.objectContaining({ kind: "line", start: expect.objectContaining({x, y: 0}) })));
+      useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+      useCadUiStore.getState().setShowCanvasGeometryNames(true);
+      const state = evaluationState(evaluation, graphRevision, graphRevision);
+      const renderGraph = (runtime: VscodeMultiDocumentCanvasRuntimePresentation, frameSourceRevision = sourceRevision) =>
+        <VSCodeDrawingCanvas
+          evaluation={evaluation}
+          evaluationState={state}
+          canvasFocusRef={createRef<HTMLDivElement>()}
+          documentVersion={5}
+          hostRootDocumentId={uri}
+          feedbackGraphIdentity={{ hostDocumentUri: uri, graphRevision, sourceRevision: frameSourceRevision }}
+          multiDocumentRuntimePresentation={runtime}
+          postCanonicalSourceText={vi.fn()}
+          currentReferencePickAuthorityFor={() => null}
+        />;
+      const view = render(renderGraph(presentation));
+      const label = (id: string) => [...view.container.querySelectorAll<SVGTextElement>("[data-element-identity]")]
+        .find(node => node.dataset.elementIdentity === id)?.textContent;
+      const roots = () => occurrences.map(row => label(row.generatedElementId));
+      expect(roots()).toEqual(["Mark[0]", "Mark[1]", "Mark[2]"]);
+      if (mode === "full") {
+        const privateRows = evaluation.forGroupGeneratedRows!.filter(row => row.templateElementId !== template.id);
+        expect(privateRows).toHaveLength(2);
+        const eligibleOccurrences = indexGeneratedCanvasSelection({
+          elements: compiled.document.elements, evaluation, frame: {}
+        });
+        for (const row of privateRows) {
+          expect(eligibleOccurrences.has(row.generatedElementId)).toBe(true);
+          expect(referenceCandidates.referencePickCandidateForSelectedGeneratedOccurrence({
+            compiled, evaluation, selectedElementId: row.generatedElementId, eligibleOccurrences
+          })).toBeNull();
+        }
+        expect(privateRows.map(row => label(row.generatedElementId))).toEqual(["[k=0] Private", "[k=1] Private"]);
+      }
+      const computed = ["[k=0] Mark", "[k=1] Mark", "[k=2] Mark"];
+      const mismatched = new Map([[template.id, { ...rootProof, sourceStatementId: "different-statement" }]]);
+      view.rerender(renderGraph({ ...presentation, generatedReferenceRoots: mismatched }));
+      expect(roots()).toEqual(computed);
+      view.rerender(renderGraph({ ...presentation, generatedReferenceRoots: undefined }));
+      expect(roots()).toEqual(computed);
+      view.rerender(renderGraph(presentation, sourceRevision + 1));
+      expect(roots()).not.toEqual(["Mark[0]", "Mark[1]", "Mark[2]"]);
+      view.rerender(renderGraph(presentation));
+      expect(roots()).toEqual(["Mark[0]", "Mark[1]", "Mark[2]"]);
+    }
+  );
+
+
   it("#2055 labels each current nested generated Point by identity without changing selection", async () => {
     const source = [
       "nui 1",
@@ -338,7 +539,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const labelFor = (id: string) => labels().find(label => label.getAttribute("data-element-identity") === id);
     const generatedLabels = () => labels().filter(label => [...idsAtX.values()].includes(label.dataset.elementIdentity!));
     const assertAnchors = () => {
-      for (const [x, name] of [[0, "[j=0] P"], [1, "[j=1] P"], [10, "[j=0] P"], [11, "[j=1] P"]] as const) {
+      for (const [x, name] of [[0, "P[0]"], [1, "P[1]"], [10, "P[2]"], [11, "P[3]"]] as const) {
         const label = labelFor(idsAtX.get(x)!);
         const anchor = worldToScreen({ x, y: 5 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
         expect(label).toHaveTextContent(name);
@@ -380,7 +581,15 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     hoverAt(0.5, 5, 2);
     const hoverMenu = () => view.container.querySelector(".canvas-hover-identity-candidate-menu");
     const popupNames = () => Array.from(hoverMenu()?.querySelectorAll("strong") ?? [], option => option.textContent);
-    await waitFor(() => expect(popupNames()).toEqual(["[j=1] P"]));
+    await waitFor(() => expect(popupNames()).toEqual(["P[1]"]));
+    const midpoint = worldToScreen({ x: 0.5, y: 5 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+    clickRenderedGeometry(viewport, { clientX: midpoint.x, clientY: midpoint.y }, 85);
+    const overlapMenu = () => viewport.querySelector(".canvas-overlap-candidate-menu--ordinary");
+    const options = [...overlapMenu()?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? []];
+    expect(options.map(option => option.querySelector("strong")?.textContent).sort()).toEqual(["P[0]", "P[1]"]);
+    fireEvent.keyDown(options[0]!, { key: "ArrowDown" });
+    fireEvent.keyDown(options[0]!, { key: "Escape" });
+    expect(overlapMenu()).toBeNull();
     expect(useCadUiStore.getState().selectionSubject).toMatchObject({
       kind: "generated", generatedElementId: idsAtX.get(0)
     });

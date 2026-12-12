@@ -7,7 +7,10 @@ import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds, evaluationWithCanvasPresentationVisibility } from "../geometry/canvasDrawingBounds";
 import { canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import type { CanvasReferenceCopyFromWebview, CanvasReferenceCopyIdentity, CanvasReferenceCopyToWebview } from "./canvasReferenceCopyProtocol";
-import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence } from "../model/referencePickCandidates";
+import {
+  generatedCanvasReferenceName, generatedCanvasReferenceRoots,
+  referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence
+} from "../model/referencePickCandidates";
 import { canvasReferenceCopyPopupFits, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
@@ -1156,6 +1159,42 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       sourceText,
       currentSourceRevision
     ]);
+    const localGeneratedNameCompiled = useMemo(() => {
+      if (multiDocumentRuntimePresentation || !generatedFrameIsCurrent || !evaluation.forGroupGeneratedRows?.length || awaitingHostGraph ||
+          (hasFeedbackGraphIdentity && !generatedFrameGraphIdentity)) return undefined;
+      const context = currentReferencePickContext();
+      return context?.evaluationIsCurrent && context.evaluation === evaluation ? context.compiled : undefined;
+    }, [awaitingHostGraph, currentReferencePickContext, evaluation, generatedFrameGraphIdentity, generatedFrameIsCurrent,
+      hasFeedbackGraphIdentity, multiDocumentRuntimePresentation]);
+    const localGeneratedReferenceRoots = useMemo(() => localGeneratedNameCompiled
+      ? generatedCanvasReferenceRoots(localGeneratedNameCompiled) : undefined, [localGeneratedNameCompiled]);
+    const generatedDisplayNames = useMemo(() => {
+      if (!generatedHits?.size || !generatedFrameIsCurrent || awaitingHostGraph) return undefined;
+      const graph = multiDocumentRuntimePresentation;
+      const graphRoots = graph && graphSourceEditingIsCurrent && !graph.evaluationOnly &&
+        generatedFrameGraphIdentity?.graphRevision === graph.graphRevision &&
+        generatedFrameGraphIdentity.sourceRevision === graph.rootSourceRevision &&
+        generatedFrameGraphIdentity.hostDocumentUri === graph.rootDocumentId
+        ? graph.generatedReferenceRoots : undefined;
+      const roots = graph ? graphRoots : localGeneratedReferenceRoots;
+      if (!roots?.size) return undefined;
+      const statementMap = graph?.sourceEditing?.compiled.statementMap;
+      const result = new Map<ElementId, string>();
+      for (const [id, proof] of generatedHits) {
+        if (graph) {
+          const root = roots.get(proof.templateElementId);
+          const index = statementMap?.byElementId.get(proof.templateElementId)?.statementIndex;
+          if (!root || index === undefined ||
+              statementMap?.elementIdByStatementIndex.get(index) !== proof.templateElementId ||
+              statementMap.statementIdByStatementIndex?.get(index) !== root.sourceStatementId ||
+              graph.moduleMaterialization.originByRuntimeElementId.has(proof.templateElementId)) continue;
+        }
+        const name = generatedCanvasReferenceName(roots, proof, evaluation.computedGeometry.get(id));
+        if (name !== undefined) result.set(id, name);
+      }
+      return result;
+    }, [awaitingHostGraph, evaluation, generatedFrameGraphIdentity, generatedFrameIsCurrent, generatedHits,
+      graphSourceEditingIsCurrent, localGeneratedReferenceRoots, multiDocumentRuntimePresentation]);
     const prepareCandidateSnapshot = useCallback(async (
       request: VscodeReferencePickStartRequest,
       current: VscodeReferencePickCurrentContext
@@ -2260,6 +2299,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasReferenceCopyPopupOpen: Boolean(referenceCopy.popup),
       generatedSelection: generatedHits ? {
         eligible: generatedHits,
+        displayNames: generatedDisplayNames,
         highlightedElementId: generatedHighlight,
         highlightedElementIds: generatedHighlights,
         onSelect: (elementId, selectionMode = "replace") => {
@@ -2718,6 +2758,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       referenceCopy.choose,
       referenceCopy.cancel,
       generatedHits,
+      generatedDisplayNames,
       generatedHighlight,
       generatedHighlights,
       currentSelectionGeneration,

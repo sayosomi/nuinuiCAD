@@ -153,6 +153,8 @@ export type CanvasHostAdapter = {
   /** Read-only hits kept out of the ordinary edit/drag element set. */
   generatedSelection?: {
     eligible: GeneratedCanvasSelectionIndex;
+    /** Optional proven display names; never an interaction or selection authority. */
+    displayNames?: ReadonlyMap<ElementId, string>;
     highlightedElementId: ElementId | null;
     highlightedElementIds?: readonly ElementId[];
     onSelect: (id: ElementId, mode?: CanvasSelectionMode) => void;
