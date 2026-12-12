@@ -1,4 +1,4 @@
-import { issue1705HandleOracle } from "./fixtures/evaluation/issue1705HandleOracle";
+import { issue1705AuthoredHandleOracle } from "./fixtures/evaluation/issue1705HandleOracle";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -569,8 +569,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
   }, 30000);
 
   it("#1705 checks the zero, signed negative and intermediate Canvas oracles with actual Rust", async () => {
-    for (const [name, control] of Object.entries(issue1705HandleOracle)) {
-      const fixture = fixtureFromSource(control.source.replaceAll("Bend.length", "Bend#length"), true);
+    for (const [name, control] of Object.entries(issue1705AuthoredHandleOracle)) {
+      const fixture = fixtureFromSource(control.source, true);
       expect(fixture.compiled?.diagnostics, name).toEqual([]);
       expect(isRustEligibleFixture(fixture), name).toBe(true);
       const input = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));

@@ -1,4 +1,4 @@
-import { issue1705HandleOracle } from "../../test/fixtures/evaluation/issue1705HandleOracle";
+import { issue1705AuthoredHandleOracle } from "../../test/fixtures/evaluation/issue1705HandleOracle";
 import { createRef, useState, type ComponentProps, type ReactElement } from "react";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -822,7 +822,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
       "nui 1",
       "line L = segment(start: (0, 0), end: (100, 0))",
       "extract E(source: L, parts: [whole: start..end])",
-      "transformCopy C(startPoint: (0, 0), parts: [good: E::whole, bad: E::whole])",
+      "transformCopy C(startPoint: (0, 0), parts: [good: E.whole, bad: E.whole])",
       "line Independent = segment(start: (0, 0), end: (0, 20))"
     ].join("\n");
     const currentEvaluation = () => {
@@ -832,7 +832,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
       }));
       return { evaluation, evaluationState: makeEvaluationState(evaluation, compiledDocumentRevision, { status: "ready" }) };
     };
-    act(() => useCadDocumentStore.getState().replaceTextDocument(initial, { currentFilePath: null, dirtySinceSave: false }));
+    act(() => useCadDocumentStore.getState().replaceTextDocument(initial, { currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true }));
     const props = {
       hostRootDocumentId: "file:///local-1742.nui", canvasFocusRef: createRef<HTMLDivElement>(),
       postCanonicalSourceText: vi.fn(), currentReferencePickAuthorityFor: () => null
@@ -840,7 +840,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
     const view = render(<VSCodeDrawingCanvas {...props} {...currentEvaluation()} />);
     expect(mocks.retainedErrorGeometry).toEqual([]);
 
-    const invalid = initial.replace("bad: E::whole", "bad: E::Missing").replace("(0, 20)", "(0, 40)");
+    const invalid = initial.replace("bad: E.whole", "bad: E.Missing").replace("(0, 20)", "(0, 40)");
     act(() => useCadDocumentStore.getState().commitText(invalid, "editor", { cursorLineAtBurstStart: null }));
     const current = currentEvaluation();
     expect(current.evaluation.errors).toHaveLength(1);
@@ -2604,8 +2604,8 @@ describe("Canvas drag frame continuity", () => {
     const previewModule = await import("../geometry/bezierDragLabelPreview");
     const acquire = vi.spyOn(previewModule, "prepareBezierDragLabels");
     const project = vi.spyOn(previewModule, "renderBezierDragLabels");
-    const source = dragSource + '\nconst Current: number = Bend.length\nconst Target: number = 120\n' +
-      'text Readout = label(text: "direct=${Bend.length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)' +
+    const source = dragSource + '\nconst Current: number = Bend#length\nconst Target: number = 120\n' +
+      'text Readout = label(text: "direct=${Bend#length} current=${Current} target=${Target}", anchor: (0, -20), size: 3)' +
       Array.from({ length: 24 }, (_, n) => `\ntext Fixed${n} = label(text: "fixed-${n}", anchor: (0, -${100 + n}), size: 3)`).join("");
     const formal = () => {
       const state = useCadDocumentStore.getState();
@@ -2620,7 +2620,7 @@ describe("Canvas drag frame continuity", () => {
       return { evaluation, label: label.text };
     };
     const loadSource = (text: string) =>
-      useCadDocumentStore.getState().replaceTextDocument(text, { currentFilePath: null, dirtySinceSave: false });
+      useCadDocumentStore.getState().replaceTextDocument(text, { currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true });
     const deltas = [[10, 10], [20, 20], [30, 30]] as const;
     const expected = deltas.map(([dx, dy]) => {
       // Equivalent source, evaluated through the normal compiler and evaluator.
@@ -2630,7 +2630,7 @@ describe("Canvas drag frame continuity", () => {
       return formal().label;
     });
     expect(new Set(expected).size).toBe(3);
-    const { negative, zero } = issue1705HandleOracle;
+    const { negative, zero } = issue1705AuthoredHandleOracle;
     expect(source.startsWith(negative.source.replace("startLength: -30", "startLength: 25"))).toBe(true);
     expect(source.startsWith(zero.source.replace("startLength: 0", "startLength: 25"))).toBe(true);
     loadSource(source);
@@ -2798,10 +2798,10 @@ describe("Canvas drag frame continuity", () => {
 
   it("#1705 previews the actually drawn intermediate Bezier handle only", () => {
     const drawing = useRealCanvas();
-    const { middleBefore, middleAfter } = issue1705HandleOracle;
+    const { middleBefore, middleAfter } = issue1705AuthoredHandleOracle;
     const source = middleBefore.source;
     const formal = (text: string) => {
-      useCadDocumentStore.getState().replaceTextDocument(text, { currentFilePath: null, dirtySinceSave: false });
+      useCadDocumentStore.getState().replaceTextDocument(text, { currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true });
       const state = useCadDocumentStore.getState();
       expect(state.currentCompiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
       const evaluation = evaluateElements(state.doc.document.elements, buildEvaluationOptions({

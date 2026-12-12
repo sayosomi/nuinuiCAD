@@ -153,7 +153,7 @@ export type CadDocumentState = {
   replaceDocument: (document: DslDocumentData, filePath: string | null) => void;
   replaceTextDocument: (
     sourceText: string,
-    options: { currentFilePath: string | null; dirtySinceSave: boolean }
+    options: { currentFilePath: string | null; dirtySinceSave: boolean; stagedRootScalarReferenceRoles?: true }
   ) => void;
   markDocumentSaved: (filePath: string, savedSourceText: string) => void;
   recordCanvasSelection: (previousSelection: SelectionSnapshot) => void;
@@ -845,7 +845,7 @@ export const useCadDocumentStore = create<CadDocumentState>((set, get) => ({
       selectionAnchorElementId: null
     };
     set((state) => {
-      const compiled = compileFreshCanonicalText(sourceText);
+      const compiled = compileFreshCanonicalText(sourceText, options.stagedRootScalarReferenceRoles);
       selectionElements = compiled.doc.document.elements;
       return {
         ...canonicalFields(compiled),
