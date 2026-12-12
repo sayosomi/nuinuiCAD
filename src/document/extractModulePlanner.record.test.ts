@@ -7,10 +7,11 @@ import { applyLineSplices } from "@nuinuicad/nui-language/document";
 const REVISION = 219;
 
 const compileCurrent = (source: string, idPrefix = "extract-record"): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, true);
   const ids = new Map(parsed.statements.map((_, index) => [index, `${idPrefix}:${index}`]));
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     sourceRevision: REVISION,
     assignedElementIds: ids,
     assignedStatementIds: ids
@@ -177,22 +178,36 @@ describe("planExtractModule record-valued interfaces", () => {
       "  export const output: Config = Config(amount: 7)",
       "}",
       "instance Source = Provider()",
-      "const inside: number = Source::output.amount + 1"
+      "const inside: number = Source.output.amount + 1"
     ].join("\n");
     const result = plan(source, ["inside"]);
 
     expect(result.status).toBe("planned");
     if (result.status !== "planned") return;
     expect(result.dependencies.map((dependency) => [dependency.name, dependency.type, dependency.typeText, dependency.argumentSource])).toEqual([
-      ["output", null, "Config", "Source::output"]
+      ["output", null, "Config", "Source.output"]
     ]);
     const transformed = expectCleanTransformedSource(source, result);
     expect(transformed).toContain([
       "module Extracted(output: Config) {",
       "  const inside: number = output.amount + 1",
       "}",
-      "instance Part = Extracted(output: Source::output)"
+      "instance Part = Extracted(output: Source.output)"
     ].join("\n"));
+  });
+
+  it("does not combine record exports from two instances of one Module", () => {
+    const source = [
+      "nui 1",
+      "record Config(amount: number)",
+      "module Provider(value: number) {",
+      "  export const output: Config = Config(amount: value)",
+      "}",
+      "instance First = Provider(value: 7)",
+      "instance Second = Provider(value: 12)",
+      "const inside: number = First.output.amount + Second.output.amount"
+    ].join("\n");
+    expect(plan(source, ["inside"])).toMatchObject({ status: "rejected", code: "unrepresentable-dependency" });
   });
 
   it("exports a selected record const and rewrites an outside field reference through the generated instance", () => {
@@ -210,7 +225,7 @@ describe("planExtractModule record-valued interfaces", () => {
     expect(result.exports.map((entry) => entry.name)).toEqual(["inside"]);
     const transformed = expectCleanTransformedSource(source, result);
     expect(transformed).toContain(
-      "const after: number = Part::inside.amount"
+      "const after: number = Part.inside.amount"
     );
   });
 
@@ -236,7 +251,7 @@ describe("planExtractModule record-valued interfaces", () => {
       "  export const inside: Config = config",
       "}",
       "instance Part = Extracted(config: config)",
-      "const after: number = Part::inside.amount"
+      "const after: number = Part.inside.amount"
     ].join("\n"));
   });
 

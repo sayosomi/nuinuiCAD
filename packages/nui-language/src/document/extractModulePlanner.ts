@@ -239,13 +239,39 @@ const applyAbsoluteReplacements = (
   return result;
 };
 
+/** A dot joins a record export to its exact instance, not to an
+ * unrelated record field or a matching display name. */
+const authoredRecordInstanceReceiver = (
+  compiled: CompiledDslDocument,
+  source: string,
+  occurrences: readonly DslSemanticOccurrence[],
+  member: DslSemanticOccurrence
+): DslSemanticOccurrence | undefined => {
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (!analysis?.stagedRootScalarReferenceRoles || source[member.from - 1] !== ".") return undefined;
+  const identity = member.identity;
+  const memberId = identity.kind === "recordValue" ? identity.statementId
+    : identity.kind === "module" && identity.target.kind === "moduleSource" ? identity.target.statementId : undefined;
+  if (!memberId) return undefined;
+  const receivers = occurrences.filter(candidate => {
+    if (candidate.kind !== "reference" || candidate.to !== member.from - 1 ||
+        candidate.identity.kind !== "module" || candidate.identity.target.kind !== "moduleInstance") return false;
+    const callee = analysis.instancesByStatementId.get(candidate.identity.target.statementId)?.callee;
+    const exports = callee && analysis.definitionsByStatementId.get(callee.definitionStatementId)?.exports;
+    return exports?.some(exported => exported.kind === "record" && exported.exportedStatementId === memberId);
+  });
+  return receivers.length === 1 ? receivers[0] : undefined;
+};
+
 const sourcePathRangeForOccurrence = (
   source: string,
   occurrences: readonly DslSemanticOccurrence[],
-  occurrence: DslSemanticOccurrence
+  occurrence: DslSemanticOccurrence,
+  compiled?: CompiledDslDocument
 ): SourcePathRange => {
-  let firstSegmentFrom = occurrence.from;
-  let cursor = occurrence.from;
+  const receiver = compiled && authoredRecordInstanceReceiver(compiled, source, occurrences, occurrence);
+  let firstSegmentFrom = receiver?.from ?? occurrence.from;
+  let cursor = firstSegmentFrom;
   while (true) {
     const prior = occurrences.find((candidate) =>
       candidate.kind === "reference" &&
@@ -1494,10 +1520,16 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
     argumentSource: string;
     recordFieldProofs: RecordFieldDependencyProof[];
     sourceOwnerKey: string;
+    recordInstanceId?: StatementIdentity;
   }>();
   const movedIterationReferences = new Map<StatementIdentity, number>();
 
+  const recordReceivers = new Set(selectedReferences.flatMap(occurrence => {
+    const receiver = authoredRecordInstanceReceiver(compiled, source, occurrenceIndex.occurrences, occurrence);
+    return receiver ? [receiver] : [];
+  }));
   for (const occurrence of selectedReferences) {
+    if (recordReceivers.has(occurrence)) continue;
     if (occurrence.identity.kind === "recordType") continue;
     if (
       occurrence.kind === "reference" &&
@@ -1596,9 +1628,16 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
     }
 
     const key = dslSemanticIdentityKey(dependencyIdentity);
-    const path = sourcePathRangeForOccurrence(source, occurrenceIndex.occurrences, dependencyOccurrence);
+    const path = sourcePathRangeForOccurrence(source, occurrenceIndex.occurrences, dependencyOccurrence, compiled);
+    const receiver = authoredRecordInstanceReceiver(compiled, source, occurrenceIndex.occurrences, dependencyOccurrence);
+    const recordInstanceId = receiver?.identity.kind === "module" && receiver.identity.target.kind === "moduleInstance"
+      ? receiver.identity.target.statementId : undefined;
     const current = dependencyByIdentity.get(key);
     if (current) {
+      if (current.recordInstanceId !== recordInstanceId) {
+        return reject("unrepresentable-dependency",
+          "異なる Module instance の record export を同じ parameter に統合できません。");
+      }
       current.occurrences.push(dependencyOccurrence);
       if (recordFieldProof) current.recordFieldProofs.push(recordFieldProof);
     }
@@ -1608,7 +1647,8 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
         occurrences: [dependencyOccurrence],
         argumentSource: source.slice(path.argumentFrom, path.to),
         recordFieldProofs: recordFieldProof ? [recordFieldProof] : [],
-        sourceOwnerKey: semanticOwnerKey(compiled, dependencyIdentity)
+        sourceOwnerKey: semanticOwnerKey(compiled, dependencyIdentity),
+        ...(recordInstanceId ? { recordInstanceId } : {})
       });
     }
   }
@@ -1687,7 +1727,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       return reject("unsafe-rewrite", "generated record parameter name を dependency identity へ結び付けられません。");
     }
     for (const occurrence of dependency.occurrences) {
-      const path = sourcePathRangeForOccurrence(source, occurrenceIndex.occurrences, occurrence);
+      const path = sourcePathRangeForOccurrence(source, occurrenceIndex.occurrences, occurrence, compiled);
       internalReplacements.push({
         from: path.rewriteFrom,
         to: path.to,
