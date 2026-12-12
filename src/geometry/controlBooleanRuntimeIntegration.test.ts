@@ -11,7 +11,7 @@ import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluateElements } from "./evaluate";
 
 const compileCanonical = (source: string): LastGoodDslDocument => {
-  const baseline = regenerateCanonicalFromModel(emptyDocument(), 1);
+  const baseline = regenerateCanonicalFromModel(emptyDocument(), 1, true);
   const result = compileCanonicalText(baseline, source);
   expect(result.status).not.toBe("fatal");
   return result.doc;
@@ -87,7 +87,7 @@ describe("Task 25 conditionalGroup.condition, end-to-end through the real compil
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
-      "if (AB.length > 0) {",
+      "if (AB#length > 0) {",
       "  point Then = coordinate(x: 0, y: 0)",
       "} else {",
       "  point Else = coordinate(x: 1, y: 1)",
@@ -102,7 +102,7 @@ describe("Task 25 conditionalGroup.condition, end-to-end through the real compil
   it("schedules a forward geometry-property condition through the canonical graph", () => {
     const compiled = compileCanonical([
       "nui 1",
-      "if (AB.length > 0) {",
+      "if (AB#length > 0) {",
       "  point Then = coordinate(x: 0, y: 0)",
       "} else {",
       "  point Else = coordinate(x: 1, y: 1)",
@@ -140,7 +140,7 @@ describe("Task 25 conditionalGroup.condition, end-to-end through the real compil
       "point Z1 = coordinate(x: 0, y: 0)",
       "point Z2 = coordinate(x: 3, y: 4)",
       "line D = segment(start: Z1, end: Z2, enabled: false)",
-      "const flag: boolean = D.length > 0",
+      "const flag: boolean = D#length > 0",
       "if (flag) {",
       "  point A = coordinate(x: 0, y: 0)",
       "} else {",
@@ -293,7 +293,7 @@ describe("Task 25 forGroup.showGenerated, end-to-end through the real compiler",
       "point Z1 = coordinate(x: 0, y: 0)",
       "point Z2 = coordinate(x: 3, y: 4)",
       "line D = segment(start: Z1, end: Z2, enabled: false)",
-      "const 表示: boolean = D.length > 0",
+      "const 表示: boolean = D#length > 0",
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line AB = segment(start: A, end: B)",
