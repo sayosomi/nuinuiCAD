@@ -323,6 +323,7 @@ export type VscodeToExtensionMessage =
       display: CanvasRefusalDisplayIdentity | null }
   | { type: "canvasMissingDefinitionDisplay"; documentVersion: number; incarnationId: string; gate: number;
       display: CanvasRefusalDisplayIdentity | null }
+  | { type: "canvasDefinitionRefusalFocusLost"; documentVersion: number; incarnationId: string }
   | { type: "canvasOperationRefusalChecked"; requestId: number; documentVersion: number; incarnationId: string; current: boolean; phase?: "final" }
   | {
       type: "canvasCoordinatePointCreationState";
@@ -503,7 +504,9 @@ export type ExtensionToVscodeMessage =
   | { type: "focusCanvas"; requestId: number }
   | { type: "canvasOverlapFocusLost"; documentVersion: number; incarnationId: string; menuToken: number }
   | { type: "canvasOperationRefusalCheck"; requestId: number; documentVersion: number; incarnationId: string;
-      reason: "overlap" | "private-module" | "missing-dependency" | "no-copy-selection" | "multi-copy-selection"; operation: "copy" | "source-definition"; gate: number; phase?: "final" }
+      reason: "overlap" | "private-module" | "missing-dependency" | "no-copy-selection" | "multi-copy-selection" | "no-definition-selection" | "multi-definition-selection"; operation: "copy" | "source-definition"; gate: number; phase?: "final";
+      definitionFrame?: { graphRevision: number; sourceRevision: number; compiledDocumentRevision: number;
+        evaluationRevision: number; evaluationRequestRevision: number } }
   | {
       type: "canvasHistoryResult";
       direction: "undo" | "redo";
