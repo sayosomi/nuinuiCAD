@@ -62,7 +62,8 @@ export const numericSourceForModuleValue = (
     site.expression.geometryProperties.some(({ target }) => target?.kind === "constructionInputScalarSlot" ||
       (target?.kind === "forGroupOccurrenceProperty" && target.numericInputParameterKey !== undefined));
 
-  const { tokens } = tokenizeScalarExpression(value.expression, { start: 0, end: value.expression.length });
+  const { tokens } = tokenizeScalarExpression(value.expression, { start: 0, end: value.expression.length },
+    { rolePostfix: site.expression.authoredReferenceRoles });
   const matches = tokens.filter((token) => token.kind === "reference");
   const references = semanticReferencesUsedByAst(site.expression);
 

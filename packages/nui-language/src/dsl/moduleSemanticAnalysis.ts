@@ -1965,8 +1965,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             };
             const resolution = geometryPropertyResolver?.(node);
             const target = resolution?.target;
-            return resolution && target?.kind === "sourceGeometryProperty" &&
-              target.statementId === lookup.declaration.statementId ? { node, resolution } : null;
+            // An unindexed drawable in the same frame can resolve to the
+            // current occurrence. Retain that owner instead of demanding a
+            // static element property or substituting a concrete ordinal.
+            return resolution && target &&
+              (target.kind === "sourceGeometryProperty" || (target.kind === "forGroupOccurrenceProperty" && target.index === null)) &&
+              target.statementId === lookup.declaration.statementId && target.statementIndex === lookup.declaration.statementIndex
+              ? { node, resolution } : null;
           }
         : undefined,
       resolveOptionalMember: optionalMemberResolver.current

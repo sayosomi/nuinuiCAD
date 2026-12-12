@@ -39,6 +39,33 @@ describe("numeric construction inputs", () => {
     };
   };
 
+  it.each(["before", "after"])("#2320 evaluates an authored input in its producer branch with geometry declared %s", async (position) => {
+    const datum = "point Datum = coordinate(x: 9, y: 0)";
+    const fixture = fixtureFromSource([
+      "nui 1",
+      ...(position === "before" ? [datum] : []),
+      "const Choose: boolean = true",
+      "const Zero: number = 0",
+      "if (Choose) {",
+      "  point Read = coordinate(x: Lower#input#x + 1, y: 10)",
+      "  point Lower = coordinate(x: Datum#x, y: 0, enabled: false)",
+      "} else {",
+      "  point ReadInactive = coordinate(x: LowerInactive#input#x + 1, y: 20)",
+      "  point LowerInactive = coordinate(x: 1 / Zero, y: 0, enabled: false)",
+      "}",
+      ...(position === "after" ? [datum] : [])
+    ].join("\n"), true);
+    const options = optionsFor(fixture);
+    const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
+    const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
+    for (const result of [ts, native]) {
+      expect(result.errors).toEqual([]);
+      const ids = new Set(fixture.elements.filter(element => (element.name === "Read" || element.name === "ReadInactive")).map(element => element.id));
+      const outputs = [...result.computedGeometry.values()].filter(geometry => ids.has(geometry.elementId));
+      expect(outputs).toEqual([expect.objectContaining({ kind: "point", x: 10, y: 10 })]);
+    }
+  });
+
   it.each([[5, 67], [10, 62]])("reads the authored %s mm input through both evaluators", async (lower, x) => {
     const expected = [{ kind: "point", x, y: 0 }, { kind: "point", x, y: 0 }];
     const literalControl = await evaluate(String(lower), lower + " + 28");
@@ -511,19 +538,21 @@ describe("numeric construction inputs", () => {
     }
   });
 
-  it("preserves a live sibling geometry dependency beside a Module frame input", async () => {
+  it.each([undefined, true] as const)("preserves a live sibling geometry dependency beside a Module frame input (authored: %s)", async (authored) => {
+    const input = authored ? "Lower#input#x" : "Lower.input.x";
+    const sibling = authored ? "Sibling#x" : "Sibling.x";
     const fixture = fixtureFromSource([
       "nui 1",
       "module Pattern() {",
       "  for i in range(min: 2, max: 4, step: 2) {",
       "    point Sibling = coordinate(x: i * 10, y: 1)",
-      "    point Upper = coordinate(x: Lower.input.x + Sibling.x, y: 2)",
+      `    point Upper = coordinate(x: ${input} + ${sibling}, y: 2)`,
       "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
       "  }",
       "  export point Anchor = coordinate(x: 0, y: 0)",
       "}",
       "instance I = Pattern()"
-    ].join("\n"));
+    ].join("\n"), authored);
     const options = optionsFor(fixture);
     const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
     const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
@@ -535,36 +564,44 @@ describe("numeric construction inputs", () => {
     }
   });
 
-  it.each(["i + 5", "Lower.input.x"])("keeps a generated Module geometry cycle through %s", input => {
+  it.each(["direct", "input"].flatMap(kind => ([undefined, true] as const).map(authored => ({ kind, authored }))))(
+    "keeps a generated Module geometry cycle through $kind with authored syntax $authored", ({ kind, authored }) => {
+    const input = kind === "direct" ? "i + 5" : authored ? "Lower#input#x" : "Lower.input.x";
+    const forward = authored ? "SecondRead#x" : "SecondRead.x";
+    const back = authored ? "Upper#x" : "Upper.x";
     const source = [
       "nui 1",
       "module Pattern() {",
       "  for i in range(min: 2, max: 4, step: 2) {",
       "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
-      `    point Upper = coordinate(x: ${input} + SecondRead.x, y: 0)`,
-      "    point SecondRead = coordinate(x: Upper.x, y: 0)",
+      `    point Upper = coordinate(x: ${input} + ${forward}, y: 0)`,
+      `    point SecondRead = coordinate(x: ${back}, y: 0)`,
       "  }",
       "  export point Anchor = coordinate(x: 0, y: 0)",
       "}",
       "instance I = Pattern()"
     ].join("\n");
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, authored), source);
     expect(compiled.diagnostics.map(d => d.code)).toContain("dependency-cycle");
   });
 
-  it.each(["false", "i < 0"])("compiles a Module cycle that is guarded by %s and never taken", async guard => {
+  it.each(["false", "i < 0"].flatMap(guard => ([undefined, true] as const).map(authored => ({ guard, authored }))))(
+    "compiles a Module cycle guarded by $guard with authored syntax $authored", async ({ guard, authored }) => {
+    const input = authored ? "Lower#input#x" : "Lower.input.x";
+    const forward = authored ? "SecondRead#x" : "SecondRead.x";
+    const back = authored ? "Upper#x" : "Upper.x";
     const fixture = fixtureFromSource([
       "nui 1",
       "module Pattern() {",
       "  for i in range(min: 2, max: 4, step: 2) {",
-      `    point Upper = coordinate(x: if (${guard}) { SecondRead.x } else { Lower.input.x }, y: 2)`,
-      "    point SecondRead = coordinate(x: Upper.x, y: 3)",
+      `    point Upper = coordinate(x: if (${guard}) { ${forward} } else { ${input} }, y: 2)`,
+      `    point SecondRead = coordinate(x: ${back}, y: 3)`,
       "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
       "  }",
       "  export point Anchor = coordinate(x: 0, y: 0)",
       "}",
       "instance I = Pattern()"
-    ].join("\n"));
+    ].join("\n"), authored);
     const options = optionsFor(fixture);
     const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));
     const native = evaluationPayloadToResult(await rust.evaluate(fixture.elements, options));
@@ -668,20 +705,23 @@ describe("numeric construction inputs", () => {
     expect(result.diagnostics.map(d => d.code)).toContain("dependency-cycle");
   });
 
-  it("preserves qualified author scope and its geometry measurement dependencies inside a Module", async () => {
+  it.each([undefined, true] as const)("preserves qualified author scope and its geometry measurement dependencies (authored: %s)", async (authored) => {
+    const gauge = authored ? "Gauge#length" : "Gauge.length";
+    const authoredMark = authored ? "Author::Mark#input#x" : "Author::Mark.input.x";
+    const output = authored ? "Instance.Public#x" : "Instance::Public.x";
     const fixture = fixtureFromSource([
       "nui 1",
       "module Pattern(width: number) {",
       "  group Author {",
       "    const width: number = 2",
       "    line Gauge = segment(start: (0, 0), end: (6, 8))",
-      "    point Mark = coordinate(x: width + Gauge.length, y: 0)",
+      `    point Mark = coordinate(x: width + ${gauge}, y: 0)`,
       "  }",
-      "  export point Public = coordinate(x: Author::Mark.input.x + width, y: 0)",
+      `  export point Public = coordinate(x: ${authoredMark} + width, y: 0)`,
       "}",
       "instance Instance = Pattern(width: 7)",
-      "point Read = coordinate(x: Instance::Public.x, y: 0)"
-    ].join("\n"));
+      `point Read = coordinate(x: ${output}, y: 0)`
+    ].join("\n"), authored);
     const id = fixture.elements.find(element => element.name === "Read")?.id;
     if (!id) throw new Error("Missing Read declaration");
     const options = optionsFor(fixture);
@@ -866,19 +906,21 @@ describe("numeric construction inputs", () => {
     }
   });
 
-  it("uses the selected generated input, not the index or resulting geometry", async () => {
+  it.each([undefined, true] as const)("uses the selected generated input, not its index or resulting geometry (authored: %s)", async (authored) => {
+    const endpoint = authored ? "Center#end" : "Center.end";
+    const input = authored ? "#input#distance" : ".input.distance";
     const fixture = fixtureFromSource([
       "nui 1",
       "line Center = segment(start: (0, 0), end: (100, 0))",
-      "point First = onLine(from: Center.end, distance: Lower[0].input.distance + 1)",
+      `point First = onLine(from: ${endpoint}, distance: Lower[0]${input} + 1)`,
       "for i in range(min: 2, max: 4, step: 2) {",
-      "  point Lower = onLine(from: Center.end, distance: i + 5, enabled: false)",
+      `  point Lower = onLine(from: ${endpoint}, distance: i + 5, enabled: false)`,
       "}",
       "const Pick: number = 1",
-      "const Selected: number = Lower[Pick].input.distance",
-      "point Second = onLine(from: Center.end, distance: Selected + 1)",
+      `const Selected: number = Lower[Pick]${input}`,
+      `point Second = onLine(from: ${endpoint}, distance: Selected + 1)`,
       ""
-    ].join("\n"));
+    ].join("\n"), authored);
     expect(fixture.compiled?.diagnostics.filter(d => d.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     const ts = evaluationPayloadToResult(evaluateElementsReferencePayload(fixture.elements, options));

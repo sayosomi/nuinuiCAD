@@ -1065,6 +1065,16 @@ const lowerScalarPropertyAst = (
         if (indexed && semantic.geometryProperties.some(property => (property.target?.kind === "geometryCollectionIndexProperty" ||
             (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index !== null)) &&
           property.span.start === node.span.start && property.span.end === node.span.end)) return visit(indexed);
+        const sourceProperty = semantic.geometryProperties.find(property =>
+          property.resolution === "resolved" &&
+          (property.target?.kind === "sourceGeometryProperty" ||
+           (property.target?.kind === "forGroupOccurrenceProperty" && property.target.index === null)) &&
+          property.span.start === node.span.start && property.span.end === node.span.end);
+        if (sourceProperty) return {
+          kind: "geometryProperty", span: sourceProperty.span, elementName: sourceProperty.geometryName,
+          elementNameSpan: sourceProperty.elementNameSpan, property: sourceProperty.property,
+          propertySpan: sourceProperty.propertySpan
+        };
         const recordGeometry = semantic.geometryProperties.find(property => property.authoredRecordGeometry &&
           property.span.start === node.span.start && property.span.end === node.span.end);
         if (recordGeometry) return {

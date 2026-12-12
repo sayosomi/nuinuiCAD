@@ -3071,7 +3071,7 @@ export const compileDslDocument = (
     if (!initializerSpan) return [];
     return [{
       bindingId: mapped.binderId,
-      authoredValueForBody: true as const,
+      sourceAuthoredExpression: "valueForBody" as const,
       raw: statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start),
       span: mapped.bodySpan,
       expectedType: resultElementType

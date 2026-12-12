@@ -17,7 +17,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -91,8 +91,8 @@ export type AdditionalScalarInitializer = {
   sourceStatementIndex?: number;
   computedReceiver?: RecordComputedReceiver;
   computedSource?: DslStatement;
-  /** Source-authored root value-for body, not a synthesized Record field. */
-  authoredValueForBody?: true;
+  /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
+  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput";
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -176,8 +176,8 @@ const projectAuthoredInitializerAccesses = (
         if (collectionIndex) return visit(collectionIndex);
         const recordField = projectAuthoredRecordFieldCollectionIndex(node);
         if (recordField) return visit(recordField);
-        const indexed = projectAuthoredIndexedGeometryProperty(node);
-        if (indexed) return visit(indexed);
+        const geometry = projectAuthoredConstructionInput(node) ?? projectAuthoredIndexedGeometryProperty(node);
+        if (geometry) return visit(geometry);
         const reference = members?.get(node.span.start);
         if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
         const ordinaryProof = ordinaryMembers?.get(node.span.start);
@@ -1090,7 +1090,7 @@ export const analyzeTypedDeclarations = ({
     const parsed = additional?.ast
       ? { ok: true as const, value: { ast: additional.ast, references: collectTypedDeclarationReferences(additional.ast) } }
       : additional
-      ? parseInitializerSource(spans, statement, binding.id, additional.raw, additional.span, additional.authoredValueForBody ? stagedRootScalarReferenceRoles : undefined)
+      ? parseInitializerSource(spans, statement, binding.id, additional.raw, additional.span, additional.sourceAuthoredExpression ? stagedRootScalarReferenceRoles : undefined)
       : statement.kind === "typedDeclaration"
         ? parseInitializer(spans, statement, binding.id, stagedRootScalarReferenceRoles)
         : { ok: false as const, diagnostics: [compileDiagnostic(spans, statement, statement.keywordSpan, "scalar-program-missing-initializer", "型付きbindingの初期化式を取得できません。", { bindingId: binding.id })] };
@@ -1100,10 +1100,10 @@ export const analyzeTypedDeclarations = ({
         if (reference.name === "self") diagnostics.push(compileDiagnostic(spans, statement, reference.span,
           "record-computed-bare-self", "計算フィールドでは self をフィールドへの参照としてのみ使用できます。"));
       }
-      const members = (!additional || additional.authoredValueForBody)
+      const members = (!additional || additional.sourceAuthoredExpression)
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
-      if (((!additional || additional.authoredValueForBody) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
+      if (((!additional || additional.sourceAuthoredExpression) && stagedRootScalarReferenceRoles) || members?.size || ordinary?.size) {
         const ast = projectAuthoredInitializerAccesses(parsed.value.ast, members, ordinary,
           !additional ? authoredPublicCollections?.(sourceStatementIndexFor(binding)) : undefined);
         parsedByBindingId.set(binding.id, { ast, references: collectTypedDeclarationReferences(ast) });
@@ -1444,6 +1444,7 @@ export const analyzeTypedDeclarations = ({
           ? ({ node }) => Boolean(additionalRecordPropertyResolver({ statementIndex: sourceStatementIndexFor(binding), node }))
           : undefined,
         currentSourceOrder: sourceStatementIndexFor(binding),
+        allowLaterAuthoredGeometryReceiver: additional?.sourceAuthoredExpression === "numericConstructionInput" ? true : undefined,
         resolveStageSelection: resolveGeometryStageSelection,
         skipPropertySpanStarts: ownedPropertySpanStarts.size > 0
           ? ownedPropertySpanStarts

@@ -25,6 +25,8 @@ export type GeometryPropertyResolutionIssue = {
 
 export type TypedGeometryPropertyResolutionContext = {
   currentElement?: Pick<CadElement, "parentGroupId">;
+  /** A drawable's numeric construction runs by geometry dependency, not text position. */
+  allowLaterAuthoredGeometryReceiver?: true;
   /** Canonical owner lookup for an authored receiver or its one named member,
    * never a search by model id or a reinterpretation of member separators. */
   resolveAuthoredGeometryReceiver?: (
@@ -162,7 +164,8 @@ export const resolveGeometryPropertyMetadata = (
           return;
         }
       }
-      if (!authoredElement || useOrder === undefined || targetOrder === undefined || targetOrder >= useOrder) {
+      if (!authoredElement || useOrder === undefined || targetOrder === undefined ||
+          (targetOrder === useOrder || (targetOrder > useOrder && !context?.allowLaterAuthoredGeometryReceiver))) {
         reject(member?.nameRange ?? receiver.nameSpan);
         return;
       }

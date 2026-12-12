@@ -1073,5 +1073,5 @@ export const parseAndCheckModuleScalarExpression = ({
     earlierCallArguments
   });
   diagnostics.push(...checked.diagnostics);
-  return checked.semantic;
+  return rolePostfix && checked.semantic ? { ...checked.semantic, authoredReferenceRoles: true } : checked.semantic;
 };

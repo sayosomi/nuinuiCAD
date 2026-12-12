@@ -151,7 +151,10 @@ export const rootNumericConstructionInputs = ({
         declaredType: { kind: "number" }, declarationVersionId: id,
         resolutionMode: "preResolvedOnly", catalogOrder: "source"
       });
-      initializers.set(id, { bindingId: id, raw: owner.metadata.authored.source, span: owner.metadata.authored.sourceSpan });
+      initializers.set(id, {
+        bindingId: id, raw: owner.metadata.authored.source, span: owner.metadata.authored.sourceSpan,
+        sourceAuthoredExpression: stagedRootScalarReferenceRoles ? "numericConstructionInput" : undefined
+      });
     };
     const visit = (node: ScalarExpressionAst): void => {
       switch (node.kind) {
