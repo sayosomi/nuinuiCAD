@@ -471,7 +471,8 @@ export const buildModuleGeometryArrayRuntime = ({
       parameterValueCache.set(key, null);
       return null;
     }
-    const parsed = parseGeometryArrayExpression(argument.value);
+    const authoredRoles = instanceSource.moduleSemanticAnalysis.stagedRootScalarReferenceRoles;
+    const parsed = parseGeometryArrayExpression(argument.value, undefined, authoredRoles);
     for (const issue of parsed.diagnostics) {
       addDiagnostic(runtimeDiagnostic(
         statement,
@@ -522,7 +523,11 @@ export const buildModuleGeometryArrayRuntime = ({
           } else members.push({ interfaceType: "point", alias: null, anchor: coordinateAnchor(coordinate) ?? undefined });
           continue;
         }
-        const sourceReference = parsedSourceReference(member.text);
+        const authoredReference = authoredRoles ? parseDslAuthoredGeometryOperandReference(member.text) : null;
+        const authoredMember = authoredReference?.postfix?.[0]?.kind === "member" &&
+          authoredReference.occurrenceIndex === null ? authoredReference.postfix[0] : null;
+        const lexical = authoredReference ? null : parsedSourceReference(member.text);
+        const sourceReference = authoredReference ?? (authoredRoles && lexical?.property ? null : lexical);
         if (!sourceReference) {
           addDiagnostic(runtimeDiagnostic(statement, span, "geometry-array-invalid-member", "geometry array member は geometry reference または coordinate point で指定してください。"));
           continue;
@@ -549,7 +554,7 @@ export const buildModuleGeometryArrayRuntime = ({
         const invalidPropertyFor = (propertyPath: readonly string[]) => propertyPath.length > 0 && pointKeyFor(propertyPath) === null;
 
         const ownerIndex = moduleOwnerIndexOf(instanceSource.statements, instance.statementIndex);
-        if (path.segments.length === 1 && !path.absolute && ownerIndex !== null) {
+        if (!authoredMember && path.segments.length === 1 && !path.absolute && ownerIndex !== null) {
           const owner = instanceSource.statements[ownerIndex];
           if (owner?.kind === "moduleDefinition") {
             const parameterIndexInOwner = owner.parameters.findIndex((candidate) => candidate.name === path.segments[0]);
@@ -617,8 +622,13 @@ export const buildModuleGeometryArrayRuntime = ({
           }
         }
 
-        const lookup = resolveSourceLexicalPath(instanceSource.sourceNamespace, instance.statementIndex, path);
-        if (lookup.kind === "resolved") {
+        const lookup = resolveSourceLexicalPath(instanceSource.sourceNamespace, instance.statementIndex, path,
+          authoredRoles ? { authoredRolePath: true } : {});
+        const instanceOwner = (lookup.kind === "resolved" || lookup.kind === "invalidTraversal") &&
+          lookup.declaration.kind === "moduleInstance" ? lookup.declaration : null;
+        const exportName = authoredMember && lookup.kind === "resolved" ? authoredMember.name
+          : !authoredRoles && lookup.kind === "invalidTraversal" && path.segments.length === 2 ? path.segments[1]! : null;
+        if (lookup.kind === "resolved" && !authoredMember) {
           const declaration = lookup.declaration.statement;
           if (declaration.kind === "typedDeclaration" && isDslGeometryValueType(declaration.valueType)) {
             const interfaceType = declaration.valueType.kind;
@@ -705,16 +715,19 @@ export const buildModuleGeometryArrayRuntime = ({
           });
           continue;
         }
-        if (lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
-          const child = childContextFor(callerPath, lookup.declaration.statementId);
-          const exportEntry = child ? exportsByPath.get(pathKey(child.path))?.get(path.segments[1]!) : undefined;
+        if (instanceOwner && exportName) {
+          // The authored dot belongs to the caller's proved instance. Look up
+          // only that runtime child and its exported value, not the spelling
+          // of the receiver or a different document's public member.
+          const child = childContextFor(callerPath, instanceOwner.statementId);
+          const exportEntry = child ? exportsByPath.get(pathKey(child.path))?.get(exportName) : undefined;
           if (!exportEntry) {
             addDiagnostic(runtimeDiagnostic(
               statement,
               span,
               "module-undefined-export",
-              `module export「${path.segments[1]}」が見つかりません。`,
-              { target: path.segments[1]! }
+              `module export「${exportName}」が見つかりません。`,
+              { target: exportName }
             ));
             continue;
           }
@@ -734,7 +747,7 @@ export const buildModuleGeometryArrayRuntime = ({
               statement,
               span,
               "geometry-array-member-type-mismatch",
-              `module export「${path.segments[1]}」の property「${propertyPath.join(".")}」を解決できません。`,
+              `module export「${exportName}」の property「${propertyPath.join(".")}」を解決できません。`,
               { member: member.text, expected: "point[] または geometry stage", actual: `${interfaceType}.${propertyPath.join(".")}` }
             ));
             continue;
@@ -744,7 +757,7 @@ export const buildModuleGeometryArrayRuntime = ({
               statement,
               span,
               "geometry-array-member-type-mismatch",
-              `module export「${path.segments[1]}」の derived point「${pointKey}」を解決できません。`,
+              `module export「${exportName}」の derived point「${pointKey}」を解決できません。`,
               { member: member.text, expected: "point[]", actual: `derived point ${pointKey}` }
             ));
             continue;
