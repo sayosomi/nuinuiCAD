@@ -216,8 +216,12 @@ const normalizedTransformationNumeric = (
   elements: readonly CadElement[],
   nameContext: ElementNameContext,
   stageDeclarations: ReadonlySet<string>,
-  statementIndex: number
+  statementIndex: number,
+  stagedAuthoredEndpoint?: true
 ) => {
+  // A role-bearing operand is proved by the typed recipe-slot compiler.
+  // Passing its text through the legacy tokenizer can fabricate an ElementId.
+  if (stagedAuthoredEndpoint && source.includes("#")) return makeNumericExpression(source);
   const normalized = normalizeNumericExpressionInput(source, [...elements], undefined, nameContext);
   const value = makeNumericExpression(normalized);
   if (typeof value !== "object") return value;
@@ -651,7 +655,7 @@ const compileTransformationOperation = ({
       createIntermediateId: createDefaultIntermediateId,
       majorVersion: undefined,
       stagedRootScalarReferenceRoles: stagedAuthoredEndpoint,
-      normalizeNumeric: (source) => normalizedTransformationNumeric(source, elements, index.nameContext, stageDeclarations, statementIndex),
+      normalizeNumeric: (source) => normalizedTransformationNumeric(source, elements, index.nameContext, stageDeclarations, statementIndex, stagedAuthoredEndpoint),
       resolveAnchor: stageAwareAnchorResolver({ stageDeclarations, statementIndex, sourceNamespace, resolveArgumentAnchor, stagedAuthoredEndpoint })
     }
   );

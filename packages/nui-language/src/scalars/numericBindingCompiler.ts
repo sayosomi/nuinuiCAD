@@ -1004,7 +1004,8 @@ export const compileNumericBindings = ({
       references.sort((a, b) => a.span.start - b.span.start);
     }
     if (!rejected && (references.length || typedExpression)) {
-      if (candidate.transformationIdentity && references.length === 0) continue;
+      if (candidate.transformationIdentity && references.length === 0 &&
+          !(stagedRootScalarReferenceRoles && typedExpression && candidate.source.includes("#"))) continue;
       const binding: CompiledNumericBinding = {
         parameterKey: candidate.parameterKey,
         expression: candidate.expression,

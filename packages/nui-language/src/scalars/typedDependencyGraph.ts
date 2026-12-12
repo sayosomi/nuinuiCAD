@@ -2458,11 +2458,16 @@ export const buildTypedDependencyGraph = ({
         stagePath: ["base"]
       };
     });
-    const argumentDependencies = dedupe(operationDependencies(recipe.operation),
+    const recipeScalarBindings = (transformationNumericBindings ?? []).filter((binding) => binding.recipeId === recipe.id);
+    const typedArgumentDependencies = recipeScalarBindings.flatMap(({ binding }) =>
+      binding.typedExpression && binding.expression.includes("#")
+        ? geometryPropertiesIn(binding.typedExpression).flatMap(reference =>
+            reference.elementId && !reference.lazy ? [{ ownerId: reference.elementId, stagePath: reference.stagePath ?? ["final"] }] : [])
+        : []);
+    const argumentDependencies = dedupe([...operationDependencies(recipe.operation), ...typedArgumentDependencies],
       (dependency) => `${dependency.ownerId}|${dependency.stagePath.join(".")}`);
     const geometryValuePrerequisites = dedupe(pointAnchorsIn(recipe.operation).flatMap(anchor => anchor.mode === "geometryValue" ? [anchor.occurrence] : []), geometryValueOccurrenceKey);
     for (const occurrence of geometryValuePrerequisites) addGeometryValueDependency(recipeEndpoint, occurrence, null, []);
-    const recipeScalarBindings = (transformationNumericBindings ?? []).filter((binding) => binding.recipeId === recipe.id);
     const scalarPrerequisites = dedupe(
       recipeScalarBindings.flatMap((binding) => binding.binding.references.map((reference) => reference.bindingId)),
       (bindingId) => bindingId
