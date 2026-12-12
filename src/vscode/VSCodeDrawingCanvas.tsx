@@ -1,3 +1,4 @@
+import { isEditableFocusTarget } from "./webviewEditableFocus";
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
 import type { CanvasDragReleaseReceipt } from "../components/canvasHostAdapter";
@@ -1735,6 +1736,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       };
       const onFocusIn = (event: FocusEvent) => {
         if (isCanvasFocusTarget(event.target)) {
+          // The shared editable-focus publisher can coalesce a same-turn return.
+          if (event.target instanceof Element && isEditableFocusTarget(event.target)) {
+            retireDefinitionRefusalFocus?.();
+          }
           if (!currentEmptyCopyOffer.current) refresh();
         } else retireEmptyCopyOffer();
       };

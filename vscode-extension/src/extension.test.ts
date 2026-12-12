@@ -3556,6 +3556,40 @@ describe("VS Code production document lifecycle", () => {
           id === explainDefId ? "no-definition-selection" : "multi-definition-selection").requestId });
         return delayedRefusal!;
       };
+      const expectEditableFocusRetiresDefinitionReply = async (id: string) => {
+        const checkbox = viewport.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        expect(checkbox).toBeInstanceOf(HTMLInputElement);
+        const { bindVscodeWebviewEditableFocus } = await import("../../src/vscode/webviewEditableFocus");
+        const owner = viewport.ownerDocument;
+        let disposeFocusBridge!: () => void;
+        await act(async () => {
+          viewport.focus();
+          disposeFocusBridge = bindVscodeWebviewEditableFocus(api, owner);
+          await Promise.all([...pending]);
+        });
+        try {
+          const held = await holdDefinitionRefusalReply(id);
+          const notices = mocks.showErrorMessage.mock.calls.length;
+          const beforeFocus = toHost.length;
+          await act(async () => {
+            checkbox!.focus();
+            expect(owner.activeElement).toBe(checkbox);
+            viewport.focus();
+            expect(owner.activeElement).toBe(viewport);
+            await Promise.all([...pending]);
+          });
+          // The ordinary editable-focus bridge samples after the round trip.
+          expect(toHost.slice(beforeFocus).filter(m => m.type === "webviewEditableFocus")).toEqual([]);
+          await act(async () => {
+            await handle(held);
+            await Promise.all([...pending]);
+          });
+          expect.soft(mocks.showErrorMessage, `${id}: stale ACK after editable focus round trip`)
+            .toHaveBeenCalledTimes(notices);
+        } finally {
+          disposeFocusBridge();
+        }
+      };
       if (multiCopyProbe) {
         const pointer = (x: number, y: number) => worldToScreen({ x, y }, { width: 500, height: 400 },
           useCadUiStore.getState().canvasViewport);
@@ -3708,6 +3742,7 @@ describe("VS Code production document lifecycle", () => {
             await invokeDefinition(defId); // Public Palette dispatch uses no arguments.
             expect(mocks.showErrorMessage).toHaveBeenLastCalledWith("nuinuiCAD: 定義に移動するには、図形を1つだけ選択してください。");
             mocks.displayLanguage = "en";
+            if (snapshotProbe) await expectEditableFocusRetiresDefinitionReply(defId);
             const beforeRetirement = notices();
             await act(async () => { viewport.focus(); });
             const beforeBlur = await holdDefinitionRefusalReply(defId);
@@ -4131,6 +4166,7 @@ describe("VS Code production document lifecycle", () => {
         };
         await showEmptyDefinitionNotice("nuinuiCAD: Select an element to go to its definition.");
         expect(runInNewContext(manifest.commands.find(row => row.command === defId)!.enablement, f12Context())).toBe(false);
+        await expectEditableFocusRetiresDefinitionReply(explainDefId);
         const beforeDefinitionABA = mocks.showErrorMessage.mock.calls.length;
         const heldDefinitionABA = await holdDefinitionRefusalReply(explainDefId);
         await act(async () => {
