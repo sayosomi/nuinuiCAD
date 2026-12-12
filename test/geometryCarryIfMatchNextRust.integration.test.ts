@@ -102,7 +102,7 @@ describe("SAY-496 geometry carry conditional next plans through persistent Rust 
   afterAll(() => rustStdio?.dispose());
 
   const evaluateBoth = async (source: string) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -149,7 +149,7 @@ describe("SAY-496 geometry carry conditional next plans through persistent Rust 
       " next p = match side { @left => p @right => Seed }",
       "}",
       "path Use = from(source: p)",
-      "const result: number = p.length"
+      "const result: number = p#length"
     ].join("\n"));
     const pathCarry = geometryCarries(matchPath.fixture)[0];
     expect(pathCarry?.nextTarget.kind).toBe("match");
@@ -285,8 +285,8 @@ describe("SAY-496 geometry carry conditional next plans through persistent Rust 
       "line Staged_base = from(source: Staged)",
       "move Staged(from: (1, 2), to: (10, 20))",
       "line Staged_shifted = from(source: Staged)",
-      "for i in range(min: 0, max: 0, step: 1) carry cursor: point = Staged_base.start {",
-      "  next cursor = if (true) { Staged_base.start } else { Staged_shifted.end }",
+      "for i in range(min: 0, max: 0, step: 1) carry cursor: point = Staged_base#start {",
+      "  next cursor = if (true) { Staged_base#start } else { Staged_shifted#end }",
       "}",
       "point Use = from(source: cursor)"
     ].join("\n"));
@@ -347,7 +347,7 @@ describe("SAY-496 geometry carry conditional next plans through persistent Rust 
       " next p = p",
       "}",
       "path Use = from(source: p)",
-      "const result: number = p.length"
+      "const result: number = p#length"
     ].join("\n"));
     for (const payload of [path.tsPayload, path.rustPayload]) {
       expect(geometryFor(path.fixture, payload, "Use")).toMatchObject({
@@ -365,7 +365,7 @@ describe("SAY-496 geometry carry conditional next plans through persistent Rust 
       " next p = p",
       "}",
       "line Use = segment(start: p, end: (0, 0))",
-      "const result: number = p.x"
+      "const result: number = p#x"
     ].join("\n"));
     for (const payload of [point.tsPayload, point.rustPayload]) {
       expect(geometryFor(point.fixture, payload, "Use")).toMatchObject({

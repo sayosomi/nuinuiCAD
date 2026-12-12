@@ -2993,7 +2993,8 @@ export const compileDslDocument = (
         (candidate.fieldPath?.join(".") ?? "") === (declaration.fieldPath?.join(".") ?? "")
       );
       if (!next || !includeStatement(parsed.statements[next.statementIndex]!, next.statementIndex)) continue;
-      const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan);
+      const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan,
+        { rolePostfix: options.stagedRootScalarReferenceRoles });
       if (!parsedNext.ast) continue;
       const ownerId = declaration.bindingId;
       const scopeId = sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(next.statementIndex) ??

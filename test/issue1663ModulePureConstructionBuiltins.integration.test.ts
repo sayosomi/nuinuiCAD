@@ -22,7 +22,7 @@ instance test = Repro(base: A)
 `;
 
 const compileSource = (source: string) =>
-  compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+  compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
 
 const errorDiagnostics = (source: string) =>
   compileSource(source).diagnostics.filter((diagnostic) => diagnostic.severity === "error");
@@ -84,10 +84,10 @@ describe("Issue #1663 Module pure construction geometry builtins", () => {
   it("accepts geometry builtin operands in the exact pure polar reproduction and evaluates (-3, 0)", () => {
     const { fixture, result } = evaluateValidSource(purePolarAngleSource.replace(
       "  )\n}\n\npoint A",
-      "  )\n  export const reverseX: number = tip_reverse.x\n  export const reverseY: number = tip_reverse.y\n}\n\npoint A"
+      "  )\n  export const reverseX: number = tip_reverse#x\n  export const reverseY: number = tip_reverse#y\n}\n\npoint A"
     ).replace(
       "instance test = Repro(base: A)",
-      "instance test = Repro(base: A)\npoint Observed = coordinate(x: test::reverseX, y: test::reverseY)"
+      "instance test = Repro(base: A)\npoint Observed = coordinate(x: test.reverseX, y: test.reverseY)"
     ));
 
     expectPurePointValue(result, -3, 0);
@@ -104,7 +104,7 @@ module Repro(base: point) {
 }
 point A = coordinate(x: 0, y: 0)
 instance test = Repro(base: A)
-point Observed = coordinate(x: test::directionOutput, y: 0)
+point Observed = coordinate(x: test.directionOutput, y: 0)
 `);
 
     expectElementPoint(fixture, result, "Observed", 180, 0);
@@ -148,12 +148,12 @@ module Repro(base: point) {
   } else {
     coordinate(x: 99, y: 99)
   }
-  export const selectedX: number = selected.x
-  export const selectedY: number = selected.y
+  export const selectedX: number = selected#x
+  export const selectedY: number = selected#y
 }
 point A = coordinate(x: 0, y: 0)
 instance test = Repro(base: A)
-point Observed = coordinate(x: test::selectedX, y: test::selectedY)
+point Observed = coordinate(x: test.selectedX, y: test.selectedY)
 `);
 
     expectPurePointValue(result, -3, 0);
