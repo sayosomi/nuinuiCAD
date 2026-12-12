@@ -12,7 +12,7 @@ import {
 import type { ComputedPoint } from "../types/geometry";
 
 const compile = (source: string): CanonicalDocumentValue => {
-  const result = compileFreshCanonicalText(source);
+  const result = compileFreshCanonicalText(source, true);
   if (result.status === "fatal") throw new Error(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
   return result;
 };
@@ -44,7 +44,7 @@ reverse L()`);
     const applied = applyCoordinatePointConversionPlan(plan, snapshot);
     expect(applied.status).toBe("applied");
     if (applied.status !== "applied") return;
-    expect(applied.document.sourceText).toMatch(/from: L\.end,\s+dx: 20,\s+dy: 30/);
+    expect(applied.document.sourceText).toMatch(/from: L#end,\s+dx: 20,\s+dy: 30/);
     expect(snapshotFor(applied.document).evaluation.computedGeometry.get(targetId)).toMatchObject({ x: 120, y: 30 });
   });
   it("finds a shared legal base and preserves the target source identity when converting XY", () => {
@@ -126,7 +126,7 @@ reverse L()`);
     const document = compile([
       "nui 1",
       "line AB = segment(start: (0, 0), end: (10, 0))",
-      "point Target = coordinate(x: AB.length, y: 0)"
+      "point Target = coordinate(x: AB#length, y: 0)"
     ].join("\n"));
     const targetId = elementId(document, "Target");
 
@@ -234,10 +234,10 @@ reverse L()`);
     );
 
     expect(moduleBase).toBeDefined();
-    expect(moduleBase?.referencesByTargetId.get(targetId)).toEqual({ base: "Root::Out", pointKey: "start" });
+    expect(moduleBase?.referencesByTargetId.get(targetId)).toEqual({ base: "Root::Out", pointKey: "start", authoredMember: { receiver: "Root", name: "Out" } });
     if (!moduleBase) return;
     const plan = planCoordinatePointConversion({ snapshot, targetIds: [targetId], base: moduleBase, mode: "xy" });
-    expect(plan.splices.flatMap((splice) => splice.replacementLines).join("\n")).toContain("from: Root::Out.start");
+    expect(plan.splices.flatMap((splice) => splice.replacementLines).join("\n")).toContain("from: Root.Out#start");
     const applied = applyCoordinatePointConversionPlan(plan, snapshot);
     expect(applied.status).toBe("applied");
     if (applied.status !== "applied") return;
