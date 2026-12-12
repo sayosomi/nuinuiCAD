@@ -392,7 +392,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
 
   // Whole-value iteration needs the exact public collection slot, not a
   // dotted string reinterpreted as a lexical path or a geometry property.
-  const authoredForSource = (statementIndex: number, text: string) => {
+  const authoredWholeCollectionSource = (statementIndex: number, text: string) => {
     if (!input.stagedAuthoredEndpoint) return null;
     const reference = parseDslAuthoredGeometryOperandReference(text);
     const member = reference?.postfix?.[0];
@@ -404,7 +404,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     const definition = input.resolvePath(receiver.declaration.statementIndex,
       parseDslReferenceToken(receiver.declaration.statement.moduleName));
     if (definition.kind !== "resolved" || definition.declaration.statement.kind !== "moduleDefinition") {
-      return { reference, selected: null };
+      return { reference, selected: null, deferredValueId: definition.kind === "external"
+        ? geometryArrayDeferredModuleExportId(receiver.declaration.statementId, member.name) : undefined };
     }
     const matches = statements.flatMap((statement, index) => statement.kind === "typedDeclaration" &&
       statement.exported && statement.name === member.name &&
@@ -990,6 +991,14 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         const recordCollection = recordCollectionReferenceFor(statementIndex, sourceText);
         const recordCollectionType = recordCollection ? geometryArrayTypeOfDslValueType(recordCollection.valueType) : null;
         if (recordCollection && recordCollectionType) return { kind: "resolved", ...recordCollection, type: recordCollectionType };
+        const authored = authoredWholeCollectionSource(statementIndex, sourceText);
+        if (authored) {
+          if (authored.deferredValueId) return { kind: "deferred", targetValueId: authored.deferredValueId };
+          const selected = authored.selected;
+          const target = selected ? valuesByStatementIndex.get(selected.exported) : undefined;
+          return target && selected ? { kind: "resolved", targetValueId: selected.valueId, type: target.type, valueType: target.declaredValueType }
+            : { kind: "invalid", diagnostic: { code: "geometry-array-reference-not-array", message: `公開 geometry array「${sourceText}」を解決できません。`, span: sourceSpan } };
+        }
         const path = referencePath(sourceText);
         if (!path || path.segments.length === 0) {
           return { kind: "invalid", diagnostic: { code: "geometry-array-invalid-reference", message: "geometry array alias の参照が不正です。", span: sourceSpan } };
@@ -1020,7 +1029,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         }
         const lookup = input.resolvePath(statementIndex, path);
         if (
-          lookup.kind === "invalidTraversal" &&
+          !input.stagedAuthoredEndpoint && lookup.kind === "invalidTraversal" &&
           lookup.declaration.kind === "moduleInstance" &&
           path.segments.length === 2 &&
           lookup.segmentIndex === 1
@@ -1086,7 +1095,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         return { kind: "resolved", targetValueId: target.statementId, type: target.type, valueType: target.declaredValueType };
       },
       resolveValueFor: (valueFor) => {
-        const authored = authoredForSource(statementIndex, valueFor.sourceText);
+        const authored = authoredWholeCollectionSource(statementIndex, valueFor.sourceText);
         const sourcePath = authored?.reference.path ?? referencePath(valueFor.sourceText);
         if (!sourcePath || sourcePath.segments.length === 0) {
           return {
@@ -1360,6 +1369,14 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     const resolveArrayReference: ResolveDslArrayExpressionInput<GenericArraySourceTarget>["resolveArrayReference"] = (sourceText, sourceSpan, localBindings) => {
         const recordCollection = recordCollectionReferenceFor(statementIndex, sourceText);
         if (recordCollection) return { kind: "resolved", ...recordCollection };
+        const authored = authoredWholeCollectionSource(statementIndex, sourceText);
+        if (authored) {
+          if (authored.deferredValueId) return { kind: "deferred", targetValueId: authored.deferredValueId };
+          const selected = authored.selected;
+          const target = selected ? genericValuesByStatementIndex.get(selected.exported) : undefined;
+          return target && selected ? { kind: "resolved", targetValueId: selected.valueId, valueType: target.declaredValueType }
+            : { kind: "invalid", diagnostic: { code: "array-reference-not-array", message: `公開 collection「${sourceText}」を解決できません。`, span: sourceSpan } };
+        }
         const path = referencePath(sourceText);
         if (!path || path.segments.length === 0) return { kind: "invalid", diagnostic: { code: "array-invalid-reference", message: "array alias の参照が不正です。", span: sourceSpan } };
         const lookup = input.resolvePath(statementIndex, path);
@@ -1383,7 +1400,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
             return { kind: "resolved", targetValueId: `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}`, valueType };
           }
         }
-        if (lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2 && lookup.segmentIndex === 1) {
+        if (!input.stagedAuthoredEndpoint && lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2 && lookup.segmentIndex === 1) {
           const instance = lookup.declaration.statement.kind === "moduleInstance" ? lookup.declaration.statement : null;
           if (!instance) return { kind: "deferred", targetValueId: geometryArrayDeferredModuleExportId(lookup.declaration.statementId, path.segments[1]!) };
           const definitionLookup = input.resolvePath(lookup.declaration.statementIndex, parseDslReferenceToken(instance.moduleName));
@@ -1494,7 +1511,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       resolveArrayReference,
       resolveValueFor: (valueFor) => {
         const parsedSource = parseDslSourceReference(valueFor.sourceText);
-        const authored = authoredForSource(statementIndex, valueFor.sourceText);
+        const authored = authoredWholeCollectionSource(statementIndex, valueFor.sourceText);
         const sourcePath = authored?.reference.path ?? (parsedSource.kind === "valid" ? parsedSource.reference.path : null);
         if (!sourcePath || sourcePath.segments.length === 0) {
           return { kind: "invalid", diagnostic: { code: "array-value-for-source-invalid", message: "value-for の source には whole-value collection reference が必要です。", span: valueFor.sourceSpan } };

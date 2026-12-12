@@ -1943,9 +1943,9 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
       "module Consumer(paths: path[]) {",
       "}",
       "instance producer = Producer()",
-      "instance Use = Consumer(paths: producer::exportedPaths)"
+      "instance Use = Consumer(paths: producer.exportedPaths)"
     ].join("\n");
-    const { compiled, result } = plan(source, ["Use"]);
+    const { compiled, result } = plan(source, ["Use"], {}, true);
     const exported = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find((value) =>
       value.name === "exportedPaths" && value.exported
     );
@@ -1954,9 +1954,9 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
     if (result.status !== "planned") return;
 
     const nextSource = applyLineSplices(source, result.splices);
-    expect(nextSource).toContain("const paths: path[] = producer::exportedPaths");
-    expect(nextSource.match(/const paths: path\[\] = producer::exportedPaths/g)).toHaveLength(1);
-    const next = compileCurrent(nextSource, "inline-array-export-next");
+    expect(nextSource).toContain("const paths: path[] = producer.exportedPaths");
+    expect(nextSource.match(/const paths: path\[\] = producer.exportedPaths/g)).toHaveLength(1);
+    const next = compileCurrent(nextSource, "inline-array-export-next", true);
     const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
     const generated = next.statements.find((statement) =>
       statement.kind === "typedDeclaration" &&

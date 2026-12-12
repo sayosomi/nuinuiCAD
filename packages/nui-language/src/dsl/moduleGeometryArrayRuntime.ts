@@ -1115,11 +1115,21 @@ export const buildModuleGeometryArrayRuntime = ({
     currentPath: readonly string[],
     visited: ReadonlySet<string>
   ): RuntimeResult {
+    const runtimeSource = sourceForPath(currentPath);
+    const ownerIndex = moduleOwnerIndexOf(runtimeSource.statements, statementIndex);
+    const authored = runtimeSource.moduleSemanticAnalysis.stagedRootScalarReferenceRoles;
+    const candidate = authored ? parseDslAuthoredGeometryOperandReference(source.trim()) : null;
+    const member = candidate?.postfix?.length === 1 ? candidate.postfix[0] : undefined;
+    if (candidate && member?.kind === "member") {
+      const receiver = resolveSourceLexicalPath(runtimeSource.sourceNamespace, statementIndex, candidate.path, { authoredRolePath: true });
+      return receiver.kind === "resolved" && receiver.declaration.kind === "moduleInstance" &&
+        moduleOwnerIndexOf(runtimeSource.statements, receiver.declaration.statementIndex) === ownerIndex
+        ? lowerArrayExport(currentPath, receiver.declaration.statementId, member.name, visited)
+        : { value: null, actualType: null };
+    }
     const reference = parsedSourceReference(source);
     const path = reference && !reference.property && reference.occurrenceIndex === null ? reference.path : null;
     if (!path || path.segments.length === 0) return { value: null, actualType: null };
-    const runtimeSource = sourceForPath(currentPath);
-    const ownerIndex = moduleOwnerIndexOf(runtimeSource.statements, statementIndex);
     if (path.segments.length === 1 && !path.absolute && ownerIndex !== null) {
       const owner = runtimeSource.statements[ownerIndex];
       const definitionId = runtimeSource.stableStatementIdByIndex.get(ownerIndex);
@@ -1150,7 +1160,7 @@ export const buildModuleGeometryArrayRuntime = ({
           }
         : { value: null, actualType: null };
     }
-    if (lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
+    if (!authored && lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
       return lowerArrayExport(currentPath, lookup.declaration.statementId, path.segments[1]!, visited);
     }
     return { value: null, actualType: null };

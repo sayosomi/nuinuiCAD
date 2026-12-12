@@ -17,6 +17,7 @@ import {
   type ModuleSemanticTarget
 } from "./moduleSemanticEditor";
 import {
+  parseDslAuthoredGeometryOperandReference,
   parseDslAuthoredTransformationTarget,
   parseDslReferenceToken,
   parseDslSourceReference,
@@ -1095,20 +1096,35 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     if (!physical) return;
     const source = compiled.spans.sourceMap.source;
     const ranges = readDslReferencePathSegments(source, physical.from, physical.to);
-    if (ranges.kind !== "valid" || ranges.segments.length !== 2) return;
-    const instanceRange = ranges.segments[0];
-    if (instanceRange) add("reference", instanceRange.start, instanceRange.end, {
-      kind: "module",
-      target: { kind: "moduleInstance", statementId: instanceStatementId }
-    });
-    const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(instanceStatementId);
+    if (ranges.kind !== "valid") return;
+    const semantic = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+    const authored = semantic?.stagedRootScalarReferenceRoles;
+    const statement = compiled.statements[statementIndex];
+    const logical = statement ? compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) : undefined;
+    const token = authored && logical
+      ? parseDslAuthoredGeometryOperandReference(logical.logicalText.slice(span.start, span.end)) : null;
+    const member = token?.postfix?.[0];
+    const markedMember = member?.kind === "member" && member.name === exportName ? member : null;
+    if (authored ? !markedMember : ranges.segments.length !== 2) return;
+    const instanceRange = authored ? ranges.segments.at(-1) : ranges.segments[0];
+    const memberPhysical = markedMember ? physicalRange(compiled, statementIndex,
+      { start: span.start + markedMember.nameRange.start, end: span.start + markedMember.nameRange.end }) : null;
+    const exportRange = authored ? memberPhysical && { start: memberPhysical.from, end: memberPhysical.to } : ranges.segments[1];
+    const instanceIdentity: DslSemanticIdentity = {
+      kind: "module", target: { kind: "moduleInstance", statementId: instanceStatementId }
+    };
+    if (authored && ranges.segments.length > 1) {
+      addQualifiedPathOccurrences(compiled, add, statementIndex, parsed.pathSpan, instanceIdentity);
+    } else if (instanceRange) {
+      add("reference", instanceRange.start, instanceRange.end, instanceIdentity);
+    }
+    const instance = semantic?.instancesByStatementId.get(instanceStatementId);
     const callee = instance?.callee;
     const foreign = callee?.definitionDocumentId !== undefined &&
       callee.definitionDocumentId !== compiled.moduleSemanticAnalysis?.documentId;
     if (foreign) {
       const target = moduleSourceTargetForDeferredGeometry(compiled, { instanceStatementId, exportName });
-      const member = ranges.segments[1];
-      if (target && member) add("reference", member.start, member.end, semanticIdentityForModuleTarget(compiled, target));
+      if (target && exportRange) add("reference", exportRange.start, exportRange.end, semanticIdentityForModuleTarget(compiled, target));
       return;
     }
     const definitionIndex = callee?.definitionStatementIndex;
@@ -1119,7 +1135,6 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
           value.exported &&
           value.name === exportName
         ) ?? null;
-    const exportRange = ranges.segments[1];
     if (exportRange && exported) {
       add("reference", exportRange.start, exportRange.end, geometryArrayValueIdentity(compiled, exported.statementId));
     }

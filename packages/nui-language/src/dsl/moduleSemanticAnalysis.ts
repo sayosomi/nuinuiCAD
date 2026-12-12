@@ -7835,6 +7835,23 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     expectedType: import("./dslValueTypes").DslArrayValueType,
     allowOptionalReference = false
   ): Extract<ModuleArgumentSemantic, { kind: "collection" }> | null {
+    const text = source.trim();
+    const authored = input.stagedRootScalarReferenceRoles ? parseDslAuthoredGeometryOperandReference(text) : null;
+    const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
+    if (authored && member?.kind === "member") {
+      const baseStart = span.start + Math.max(0, source.indexOf(text));
+      const exact = (range: DslSpan) => ({ start: baseStart + range.start, end: baseStart + range.end });
+      const qualified = resolveAuthoredInstanceExport(statementIndex, ownerIndex,
+        { name: authored.pathText, nameSpan: exact(authored.pathRange) },
+        { name: member.name, nameRange: exact(member.nameRange) });
+      const exported = qualified ? qualifiedCollectionExportFor(qualified) : null;
+      return qualified && exported?.kind === "collection" &&
+        (!isDslOptionalValueType(exported.declaredValueType) || allowOptionalReference) &&
+        isDslNonArrayValueTypeAssignable(exported.valueType.elementType, expectedType.elementType)
+        ? { kind: "collection", source, span, valueType: exported.valueType,
+            targetValueId: geometryArrayDeferredModuleExportId(qualified.instance.statementId, qualified.exportName) }
+        : null;
+    }
     const parsed = parseDslSourceReference(source.trim());
     if (parsed.kind !== "valid" || parsed.reference.property || parsed.reference.occurrenceIndex !== null) return null;
     const path = parseDslReferenceToken(parsed.reference.pathText);
@@ -7857,7 +7874,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
     }
     const lookup = resolveSourceLexicalPath(sourceNamespace, statementIndex, path);
-    if (lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
+    if (!input.stagedRootScalarReferenceRoles && lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && path.segments.length === 2) {
       const qualified = resolveQualifiedModuleExport(statementIndex, ownerIndex, parsed.reference.pathText, span, parsed.reference.pathRange.start);
       if (qualified?.kind === "deferred") {
         const exported = qualifiedCollectionExportFor(qualified);

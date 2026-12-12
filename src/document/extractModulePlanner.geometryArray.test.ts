@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, createDslSemanticOccurrenceIndex, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { planExtractModule } from "@nuinuicad/nui-language/document";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
 
 const REVISION = 75;
 
-const compileCurrent = (source: string): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+const compileCurrent = (source: string, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, authored);
   const ids = new Map(parsed.statements.map((_, index) => [index, `extract-array:${index}`]));
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     sourceRevision: REVISION,
     assignedElementIds: ids,
     assignedStatementIds: ids
@@ -27,8 +28,8 @@ const statementIdAt = (compiled: CompiledDslDocument, index: number): string => 
   return id;
 };
 
-const plan = (source: string, selectedIndexes: readonly number[]) => {
-  const compiled = compileCurrent(source);
+const plan = (source: string, selectedIndexes: readonly number[], authored?: true) => {
+  const compiled = compileCurrent(source, authored);
   return planExtractModule({
     source: { normalizedSource: source, sourceRevision: REVISION },
     compiled,
@@ -48,7 +49,7 @@ describe("planExtractModule checkpoint 3 geometry arrays", () => {
       "const after: path[] = moved"
     ].join("\n");
 
-    const result = plan(source, [3]);
+    const result = plan(source, [3], true);
     expect(result.status).toBe("planned");
     if (result.status !== "planned") return;
 
@@ -56,7 +57,8 @@ describe("planExtractModule checkpoint 3 geometry arrays", () => {
       ["source", "line[]", "source"]
     ]);
     expect(result.exports.map((entry) => entry.name)).toEqual(["moved"]);
-    expect(applyLineSplices(source, result.splices)).toBe([
+    const nextSource = applyLineSplices(source, result.splices);
+    expect(nextSource).toBe([
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "const source: line[] = [A]",
@@ -64,8 +66,30 @@ describe("planExtractModule checkpoint 3 geometry arrays", () => {
       "  export const moved: path[] = source",
       "}",
       "instance Part = Extracted(source: source)",
-      "const after: path[] = Part::moved"
+      "const after: path[] = Part.moved"
     ].join("\n"));
+    const next = compileCurrent(nextSource, true);
+    const part = next.moduleSemanticAnalysis?.instances.find(instance => instance.name === "Part");
+    const moved = next.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find(array => array.name === "moved");
+    const after = next.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find(array => array.name === "after");
+    expect(part?.statementId).toBeDefined();
+    expect(moved?.statementId).toBeDefined();
+    expect(after?.value).toMatchObject({ kind: "alias", targetValueId: JSON.stringify(["module-array-export", part?.statementId, "moved"]) });
+    const receiverStart = nextSource.indexOf("Part.moved");
+    const occurrences = createDslSemanticOccurrenceIndex(next).occurrences;
+    expect(occurrences).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "reference", from: receiverStart, to: receiverStart + 4,
+        identity: { kind: "module", target: { kind: "moduleInstance", statementId: part?.statementId } } }),
+      expect.objectContaining({ kind: "reference", from: receiverStart + 5, to: receiverStart + 10,
+        identity: { kind: "module", target: { kind: "moduleSource", statementId: moved?.statementId } } })
+    ]));
+    for (const bad of ["Part::moved", "Part#moved", "Part?.moved", "Part.missing"]) {
+      const text = nextSource.replace("Part.moved", bad);
+      const parsed = parseDslSnapshot({ normalizedSource: text, sourceRevision: REVISION }, true);
+      expect(compileDslDocument(text, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+        assignedStatementIds: new Map(parsed.statements.map((_, i) => [i, `bad-array:${i}`]))
+      }).diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
   });
 
   it("extracts a direct point-array literal without inventing runtime scalar semantics when authored identity is available", () => {
