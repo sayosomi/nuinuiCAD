@@ -111,9 +111,8 @@ afterAll(async () => {
 
 const compile = async (c: Cell) => {
   counts.compiler++;
-  // The M1 source is shared with the migrated sixth residual suite.
   if (!c.saved) return { compiled: compileCanonicalText(blank, c.source, {
-    stagedRootScalarReferenceRoles: c.id === "M1" ? true : undefined
+    stagedRootScalarReferenceRoles: true
   }).currentCompiled, graph: undefined, semantics: undefined };
   const rootId = documentIdFromHost("/issue1194/root.nui");
   const graph = await buildMultiDocumentImportGraph({
@@ -125,12 +124,12 @@ const compile = async (c: Cell) => {
         kind: "dependency-saved", documentId: documentIdFromHost(path), normalizedSource: text, savedSourceFingerprint: savedSourceFingerprintFromHost(hash(text))
       } };
     } },
-    declarationContributors: [moduleDeclarationContributor]
+    declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: true
   });
-  const semantics = analyzeMultiDocumentModuleSemantics(graph);
+  const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
   const context = createModuleRuntimeContext(graph, semantics);
   const node = graph.nodes.get(rootId)!;
-  return { compiled: compileDslDocument(c.source, { preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex, moduleRuntimeContext: context }), graph, semantics };
+  return { compiled: compileDslDocument(c.source, { preparsed: node.artifact.parsed, sourceRevision: 1, assignedStatementIds: node.artifact.statementIdByStatementIndex, stagedRootScalarReferenceRoles: true, moduleRuntimeContext: context }), graph, semantics };
 };
 
 for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RESIDUAL5_IDS || process.env.ISSUE1194_RESIDUAL5_IDS.split(",").includes(c.id))) it.skipIf(mode === "verify" && Boolean(c.deferred))(c.id, async () => {
