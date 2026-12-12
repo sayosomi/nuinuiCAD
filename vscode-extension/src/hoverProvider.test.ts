@@ -245,10 +245,10 @@ describe("VS Code native nui Hover provider", () => {
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
       "point B = offset(from: A, dx: 2 + 3, dy: 0)",
-      "const Width: number = B.input.dx"
+      "const Width: number = B#input#dx"
     ].join("\r\n");
     const document = documentFor(source);
-    const session = createLanguageAnalysisSession(source);
+    const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const evaluateCurrent = vi.fn();
     const provider = createNuiHoverProvider(
       () => session,
