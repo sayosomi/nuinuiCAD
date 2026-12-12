@@ -23,6 +23,7 @@ export type CoordinatePointConversionSession = {
   targetIds: readonly ElementId[];
   sourceText: string;
   sourceRevision: number;
+  stagedAuthoredGeometry?: true;
   targets: readonly CoordinatePointConversionTarget[];
   baseCandidates: readonly CoordinatePointConversionBaseCandidate[];
   selectedBaseKey: string | null;
@@ -103,6 +104,7 @@ export const startCoordinatePointConversionSession = ({
       targetIds: uniqueTargetIds,
       sourceText: snapshot.document.sourceText,
       sourceRevision: snapshot.document.doc.statementMap.sourceRevision,
+      stagedAuthoredGeometry: snapshot.document.doc.stagedRootScalarReferenceRoles,
       targets,
       baseCandidates,
       selectedBaseKey: null,
@@ -130,7 +132,7 @@ export const selectCoordinatePointConversionBase = (
   return {
     ...session,
     selectedBaseKey: baseKey,
-    query: sourceReferenceText(reference ?? null) ?? baseKey,
+    query: sourceReferenceText(reference ?? null, session.stagedAuthoredGeometry) ?? baseKey,
     error: null
   };
 };
@@ -158,7 +160,7 @@ const suggestionFor = (
   const reference = session.targetIds
     .map((targetId) => candidate.referencesByTargetId.get(targetId))
     .find((value) => value !== undefined);
-  const canonicalToken = sourceReferenceText(reference ?? null);
+  const canonicalToken = sourceReferenceText(reference ?? null, session.stagedAuthoredGeometry);
   if (!canonicalToken) return null;
   const aliases = [canonicalToken, canonicalToken.replace(/^@/, ""), candidate.key, candidate.sourceElementId]
     .filter((value) => value.length > 0);
@@ -209,7 +211,7 @@ export const coordinatePointConversionBaseForInput = (
     const reference = session.targetIds
       .map((targetId) => candidate.referencesByTargetId.get(targetId))
       .find((value) => value !== undefined);
-    const token = sourceReferenceText(reference ?? null);
+    const token = sourceReferenceText(reference ?? null, session.stagedAuthoredGeometry);
     if (!token) return false;
     const normalizedToken = normalized(token);
     return normalizedToken === normalizedInput || normalizedToken.replace(/^@/, "") === normalizedInput.replace(/^@/, "");
@@ -227,7 +229,7 @@ export const coordinatePointConversionReferenceSuggestions = (
   const reference = session.targetIds
     .map((targetId) => candidate.referencesByTargetId.get(targetId))
     .find((value) => value !== undefined);
-  const canonicalToken = sourceReferenceText(reference ?? null);
+  const canonicalToken = sourceReferenceText(reference ?? null, session.stagedAuthoredGeometry);
   if (!canonicalToken || candidate.anchor.mode === "coordinate") return [];
   if (candidate.anchor.mode === "geometryValue") return [];
   const pickRef: PickRef = candidate.anchor.mode === "reference"

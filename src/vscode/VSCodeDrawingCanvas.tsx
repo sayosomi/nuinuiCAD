@@ -2208,7 +2208,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const conversionDraft = isCoordinatePointConversionPickTarget(activePointPickTarget) && activePickModeSession?.kind === "point"
       ? activePickModeSession.draft.find(entry => entry.kind === "point") : undefined;
     const conversionDraftLabel = conversionDraft?.kind === "point"
-      ? sourceReferenceText(conversionDraft.sourceReference ?? null) ??
+      ? sourceReferenceText(conversionDraft.sourceReference ?? null, coordinatePointConversionSession?.stagedAuthoredGeometry) ??
         pointAnchorName(conversionDraft.anchor, canvasPresentation.elements)
       : null;
 

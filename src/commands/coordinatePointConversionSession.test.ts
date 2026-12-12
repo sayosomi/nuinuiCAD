@@ -69,6 +69,26 @@ describe("coordinate point conversion session", () => {
       .toBe(elementId(document, "Base"));
   });
 
+  it("uses authored endpoint syntax in searchable and typed base choices", () => {
+    const document = compileFreshCanonicalText([
+      "nui 1",
+      "line L = segment(start: (0, 0), end: (100, 0))",
+      "point Target = coordinate(x: 120, y: 30)"
+    ].join("\n"), true);
+    expect(document.status).toBe("valid");
+    const result = startCoordinatePointConversionSession({
+      requestId: 7, documentUri: "file:///tmp/pattern.nui", documentVersion: 10,
+      mode: "xy", origin: "source", targetIds: [elementId(document, "Target")],
+      snapshot: snapshotFor(document)
+    });
+    if (result.status !== "started") throw new Error("missing conversion session");
+    expect(coordinatePointConversionBaseSuggestions(result.session, "L#end")[0])
+      .toMatchObject({ canonicalToken: "L#end", displayLabel: "L#end" });
+    expect(coordinatePointConversionBaseForInput(result.session, "L#end")?.anchor)
+      .toMatchObject({ mode: "derived", elementId: elementId(document, "L"), pointKey: "end" });
+    expect(coordinatePointConversionBaseForInput(result.session, "L.end")).toBeNull();
+  });
+
   it("selects only legal shared candidates and keeps the selected base in the session", () => {
     const document = compile([
       "nui 1",

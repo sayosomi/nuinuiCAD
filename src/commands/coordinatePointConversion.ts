@@ -359,13 +359,15 @@ const legalCandidatesFor = (
   const pickTarget = pickTargetFor(target, compiled);
   if (!pickTarget) return new Map();
   return new Map(
-    referencePickCandidates({ compiled, evaluation: snapshot.evaluation, target: pickTarget, includeHidden: true })
+    referencePickCandidates({ compiled, evaluation: snapshot.evaluation, target: pickTarget, includeHidden: true,
+      stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles })
       .flatMap((candidate) => candidate.options
         .filter((option): option is ReferencePickPointOption => option.kind === "point")
         .map((option) => [pointCandidateKey(option), { option, sourceElementId: candidate.elementId }] as const))
       .filter(([key, candidate]) => {
         const anchorElementId = anchorReferenceElementId(candidate.option.anchor);
         return anchorElementId !== target.targetId &&
+          sourceReferenceText(candidate.option.reference, compiled.stagedRootScalarReferenceRoles) !== null &&
           (anchorElementId === null || !targetIds.has(anchorElementId)) &&
           Number.isFinite(candidate.option.point.x) && Number.isFinite(candidate.option.point.y) &&
           key.length > 0;
@@ -453,7 +455,7 @@ const rewriteStatement = (
     .filter((arg) => arg.key !== null && arg.key !== "x" && arg.key !== "y")
     .map((arg) => ({ key: arg.key!, text: rawArgumentText(logical.logicalText, arg)! }))
     .filter((arg): arg is { key: string; text: string } => Boolean(arg.text));
-  const reference = sourceReferenceText(baseReference);
+  const reference = sourceReferenceText(baseReference, compiled.stagedRootScalarReferenceRoles);
   if (!reference) return null;
   const dx = target.currentPoint.x - basePoint.x;
   const dy = target.currentPoint.y - basePoint.y;

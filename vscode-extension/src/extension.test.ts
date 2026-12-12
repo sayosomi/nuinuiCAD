@@ -2616,7 +2616,7 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     { gesture: "button overlap", useEnter: false, overlap: true },
-    { gesture: "button chooses Use.end instead of coincident Base", useEnter: false, overlap: true, derived: true },
+    { gesture: "button chooses Use#end instead of coincident Base", useEnter: false, overlap: true, derived: true },
     { gesture: "Enter overlap", useEnter: true, overlap: true },
     { gesture: "Enter single control", useEnter: true, overlap: false },
     { gesture: "Enter new Canvas", useEnter: true, overlap: true, newlyOpened: true },
@@ -2668,7 +2668,8 @@ describe("VS Code production document lifecycle", () => {
       emitDocumentChange(doc, undefined, replacements);
       return true;
     });
-    const host = createVscodeModuleMultiDocumentHost();
+    const registry = derived ? createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true }) : undefined;
+    const host = createVscodeModuleMultiDocumentHost(registry, derived ? true : undefined);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const previousApi = vscodeWebviewApi();
@@ -2692,7 +2693,9 @@ describe("VS Code production document lifecycle", () => {
     try {
       await writeFile(path, source);
       mocks.evaluateRust = rust.evaluateInput;
-      setup(false, editor, [doc], undefined, () => host.start());
+      copyTestReferenceRoles.staged = derived === true;
+      setup(false, editor, [doc], undefined, () => { registry?.start(); host.start(); },
+        (context, focus) => { if (registry) context.subscriptions.push(registry); activate(context, focus, registry); });
       const command = commandHandlerFor(polar
         ? "nuinuiCAD.convertPointToAngleDistanceOffset" : "nuinuiCAD.convertPointToXYOffset")!;
       mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string }[]) => items.find(item => item.kind === "canvas"));
@@ -3010,7 +3013,7 @@ describe("VS Code production document lifecycle", () => {
       expect(writes, confirmation).toHaveLength(1);
       expect(writes[0]).toMatchObject({ expectedDocumentVersion: 1, coordinatePointConversionRequestId: start?.requestId });
       if (derived) {
-        expect(writes[0]!.sourceText).toMatch(/point Other = offset\(\s*from: Use\.end,\s*dx: 6,\s*dy: 8/);
+        expect(writes[0]!.sourceText).toMatch(/point Other = offset\(\s*from: Use#end,\s*dx: 6,\s*dy: 8/);
       } else if (polar) {
         expect(writes[0]!.sourceText).toMatch(/point Target = polar\(\s*from: Base,\s*angle: 53\.130102[0-9]*,\s*distance: 5/);
       } else {
@@ -3018,7 +3021,7 @@ describe("VS Code production document lifecycle", () => {
       }
       await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1));
       expect(doc.getText()).toBe(writes[0]!.sourceText);
-      const compiled = compileDslDocument(doc.getText());
+      const compiled = compileDslDocument(doc.getText(), { stagedRootScalarReferenceRoles: derived ? true : undefined });
       expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
       const target = compiled.document.elements.find(element => element.name === targetName)!;
       const geometry = evaluateElementsReference(compiled.document.elements,
@@ -3046,10 +3049,12 @@ describe("VS Code production document lifecycle", () => {
         expect(editor.edit).toHaveBeenCalledTimes(1);
       }
     } finally {
+      copyTestReferenceRoles.staged = false;
       mounted?.unmount();
       await Promise.allSettled([...jobs]);
       panel?.dispose();
       host.dispose();
+      registry?.dispose();
       await rust.dispose();
       if (previousApi) setVscodeWebviewApi(previousApi);
       documentFocus?.mockRestore();

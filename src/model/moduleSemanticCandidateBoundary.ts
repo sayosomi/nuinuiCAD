@@ -455,10 +455,15 @@ export const pointAnchorForSourceReference = (
 };
 
 export const sourceReferenceText = (
-  reference: CanonicalGeometrySourceReference | null
-) => reference
-  ? `${sourceReferenceBaseText(reference)}${reference.pointKey ? `${reference.authoredMember ? "#" : "."}${reference.pointKey}` : ""}`
-  : null;
+  reference: CanonicalGeometrySourceReference | null,
+  authoredGeometry?: true
+) => {
+  if (!reference) return null;
+  const base = sourceReferenceBaseText(reference);
+  if (!reference.pointKey) return base;
+  if (authoredGeometry && !["start", "end", "center"].includes(reference.pointKey)) return null;
+  return `${base}${authoredGeometry || reference.authoredMember ? "#" : "."}${reference.pointKey}`;
+};
 
 export const sourceReferenceForElement = ({
   element,

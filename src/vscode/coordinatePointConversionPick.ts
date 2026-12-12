@@ -27,13 +27,14 @@ export const coordinatePointConversionBaseKeyForPick = ({
   anchor: PointAnchor;
   sourceReference?: CanonicalGeometrySourceReference;
 }): string | null => {
-  const sourceText = sourceReference ? sourceReferenceText(sourceReference) : null;
+  const sourceText = sourceReference ? sourceReferenceText(sourceReference, session.stagedAuthoredGeometry) : null;
+  if (sourceReference && !sourceText) return null;
   return session.baseCandidates.find((candidate) => {
     if (!anchorEquals(candidate.anchor, anchor)) return false;
     if (!sourceText) return true;
     const candidateReference = session.targetIds
       .map((targetId) => candidate.referencesByTargetId.get(targetId))
       .find((value) => value !== undefined);
-    return sourceReferenceText(candidateReference ?? null) === sourceText;
+    return sourceReferenceText(candidateReference ?? null, session.stagedAuthoredGeometry) === sourceText;
   })?.key ?? null;
 };
