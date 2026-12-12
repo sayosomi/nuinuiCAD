@@ -45,8 +45,8 @@ import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import { queryDslCanvasSourceDefinitionQualified } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
-import { formatDslSourceReference } from "@nuinuicad/nui-language";
-import { parseDslReferenceToken, parseDslSourceReference } from "@nuinuicad/nui-language";
+import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
+import { parseDslAuthoredGeometryOperandReference, parseDslReferenceToken } from "@nuinuicad/nui-language";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import {
   canvasLayerVisibleElementIds,
@@ -281,18 +281,18 @@ describe("M2 imported materialized path recipe scopes", () => {
   }, 20_000);
 });
 
-const issue1702Library = savedSource("issue-1702-copy2-library", "sha256:issue-1702-copy2-library", `nui 1\nexport module Copy2() {\n  point Origin = coordinate(x: 0, y: 0)\n  line Source = segment(start: (0, 0), end: (10, 0))\n  transformCopy Copy(startPoint: Origin, visible: false, parts: [transformed: Source])\n  export path copy2 = from(source: Copy::transformed)\n}`);
+const issue1702Library = savedSource("issue-1702-copy2-library", "sha256:issue-1702-copy2-library", `nui 1\nexport module Copy2() {\n  point Origin = coordinate(x: 0, y: 0)\n  line Source = segment(start: (0, 0), end: (10, 0))\n  transformCopy Copy(startPoint: Origin, visible: false, parts: [transformed: Source])\n  export path copy2 = from(source: Copy.transformed)\n}`);
 
-const issue1702Root = (copy2Target: string) => rootSource("issue-1702-copy2-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper.start\n    ](index: 0)\n  }\n}`);
+const issue1702Root = (copy2Target: string) => rootSource("issue-1702-copy2-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}`);
 
-const issue1702ShadowRoot = (copy2Target: string) => rootSource("issue-1702-shadow-root", `nui 1\nimport "./copy2_lib.nui" as lib\ninstance corner = lib::Copy2()\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper.start\n    ](index: 0)\n  }\n}\ngroup other {\n  instance corner = lib::Copy2()\n}`);
+const issue1702ShadowRoot = (copy2Target: string) => rootSource("issue-1702-shadow-root", `nui 1\nimport "./copy2_lib.nui" as lib\ninstance corner = lib::Copy2()\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}\ngroup other {\n  instance corner = lib::Copy2()\n}`);
 
 const compileIssue1702Edge = async (copy2Target: string) => {
   const root = issue1702Root(copy2Target);
   const imported = await compileImported(root, new Map([[
     `${root.documentId}|./copy2_lib.nui`,
     issue1702Library
-  ]]));
+  ]]), undefined, undefined, true);
   return { root, ...imported };
 };
 
@@ -301,7 +301,7 @@ const compileIssue1702ShadowEdge = async (copy2Target: string) => {
   const imported = await compileImported(root, new Map([[
     `${root.documentId}|./copy2_lib.nui`,
     issue1702Library
-  ]]));
+  ]]), undefined, undefined, true);
   return { root, ...imported };
 };
 
@@ -310,8 +310,9 @@ const issue1702TargetOwner = (
   libraryDocumentId: typeof issue1702Library.documentId,
   selector: string
 ) => {
-  const parsed = parseDslSourceReference(selector);
-  if (parsed.kind !== "valid" || parsed.reference.path.segments.length < 2) {
+  const reference = parseDslAuthoredGeometryOperandReference(selector);
+  const exportedMember = reference?.postfix?.[0];
+  if (!reference || exportedMember?.kind !== "member" || reference.property !== "end") {
     throw new Error(`expected a qualified endpoint selector: ${selector}`);
   }
   const edgeStatementIndex = compiled.statements.findIndex(statement =>
@@ -324,10 +325,7 @@ const issue1702TargetOwner = (
   const instanceLookup = resolveSourceLexicalPath(
     compiled.sourceLexicalNamespace,
     edgeStatementIndex,
-    {
-      absolute: parsed.reference.path.absolute,
-      segments: parsed.reference.path.segments.slice(0, -1)
-    }
+    reference.path, { authoredRolePath: true }
   );
   expect(instanceLookup.kind).toBe("resolved");
   if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance") {
@@ -341,7 +339,7 @@ const issue1702TargetOwner = (
     ? compiled.moduleRuntimeContext.definitionFor(instance.callee.definitionIdentity)
     : null) ?? instance.callee.definition;
   if (!definition) throw new Error(`expected the exact Module definition identity for ${selector}`);
-  const exportName = parsed.reference.path.segments.at(-1)!;
+  const exportName = exportedMember.name;
   const exported = definition.exports.find(candidate => candidate.kind === "geometry" && candidate.name === exportName);
   if (!exported || exported.kind !== "geometry") throw new Error(`expected a public geometry export ${exportName}`);
   const entry = compiled.moduleMaterialization.executionStatements.find(candidate =>
@@ -780,31 +778,31 @@ describe("multi-document module runtime", () => {
   }, 125_000);
 
   it("compiles and evaluates a fully-qualified Module export edge target (#1702)", async () => {
-    const { compiled } = await compileIssue1702Edge("body_front::seam::corner::copy2.end");
+    const { compiled } = await compileIssue1702Edge("body_front::seam::corner.copy2#end");
     const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
     expect(errors, JSON.stringify(compiled.diagnostics, null, 2)).toEqual([]);
     expect(compiled.document).not.toBeNull();
     if (!compiled.document) return;
-    issue1702TargetOwner(compiled, issue1702Library.documentId, "body_front::seam::corner::copy2.end");
+    issue1702TargetOwner(compiled, issue1702Library.documentId, "body_front::seam::corner.copy2#end");
     assertIssue1702Geometry(compiled, evaluateCompiled(compiled));
     assertIssue1702Geometry(compiled, evaluateCompiledWithRust(compiled));
   });
 
   it("keeps the short Module export edge selector as a working control (#1702)", async () => {
-    const { compiled } = await compileIssue1702Edge("corner::copy2.end");
+    const { compiled } = await compileIssue1702Edge("corner.copy2#end");
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document).not.toBeNull();
     if (!compiled.document) return;
-    issue1702TargetOwner(compiled, issue1702Library.documentId, "corner::copy2.end");
+    issue1702TargetOwner(compiled, issue1702Library.documentId, "corner.copy2#end");
     assertIssue1702Geometry(compiled, evaluateCompiled(compiled));
     assertIssue1702Geometry(compiled, evaluateCompiledWithRust(compiled));
   });
 
   it("preserves lexical shadowing, distinct same-name instances, and absolute Module qualification (#1702)", async () => {
     for (const selector of [
-      "body_front::seam::corner::copy2.end",
-      "corner::copy2.end",
-      "::body_front::seam::corner::copy2.end"
+      "body_front::seam::corner.copy2#end",
+      "corner.copy2#end",
+      "::body_front::seam::corner.copy2#end"
     ]) {
       const { compiled } = await compileIssue1702ShadowEdge(selector);
       expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error"), selector).toEqual([]);
@@ -855,12 +853,12 @@ describe("multi-document module runtime", () => {
   it("compiles an edge selector produced from a fully-qualified Reference Pick candidate (#1671)", async () => {
     const root = rootSource("issue-1702-pick-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    // Reference Pick edge insertion point\n  }\n}`);
     const dependencies = new Map([[`${root.documentId}|./copy2_lib.nui`, issue1702Library]]);
-    const picked = await compileImported(root, dependencies);
+    const picked = await compileImported(root, dependencies, undefined, undefined, true);
     expect(picked.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(picked.compiled.document).not.toBeNull();
     if (!picked.compiled.document) return;
     const pickEvaluation = evaluateCompiled(picked.compiled);
-    const candidate = referencePickCandidates({ compiled: picked.compiled, evaluation: pickEvaluation, target: null })
+    const candidate = referencePickCandidates({ compiled: picked.compiled, evaluation: pickEvaluation, target: null, stagedAuthoredMembers: true })
       .find(item => item.options.some(option =>
         option.kind === "point" &&
         option.reference.base === "body_front::seam::corner::copy2" &&
@@ -871,16 +869,14 @@ describe("multi-document module runtime", () => {
     );
     expect(endpoint?.kind).toBe("point");
     if (!endpoint || endpoint.kind !== "point") return;
-    const pickedReference = parseDslSourceReference(`${endpoint.reference.base}.${endpoint.reference.pointKey}`);
-    expect(pickedReference.kind).toBe("valid");
-    if (pickedReference.kind !== "valid") return;
-    const selector = formatDslSourceReference(pickedReference.reference);
-    expect(selector).toBe("body_front::seam::corner::copy2.end");
+    const selector = referencePickAuthoredText(endpoint.reference, undefined, true);
+    expect(parseDslAuthoredGeometryOperandReference(selector)).not.toBeNull();
+    expect(selector).toBe("body_front::seam::corner.copy2#end");
     const rootWithEdge = rootSource("issue-1702-pick-root", root.normalizedSource.replace(
       "    // Reference Pick edge insertion point",
-      `    edge [\n      ${selector},\n      upper.start\n    ](index: 0)`
+      `    edge [\n      ${selector},\n      upper#start\n    ](index: 0)`
     ));
-    const { compiled } = await compileImported(rootWithEdge, dependencies);
+    const { compiled } = await compileImported(rootWithEdge, dependencies, undefined, undefined, true);
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
     expect(compiled.document).not.toBeNull();
     if (!compiled.document) return;
@@ -905,17 +901,22 @@ describe("multi-document module runtime", () => {
       )).not.toBe(true);
     };
 
-    const invalid = await compileIssue1702Edge("body_front::missing::corner::copy2.end");
-    const invalidParsed = parseDslSourceReference("body_front::missing::corner::copy2.end");
-    expect(invalidParsed.kind).toBe("valid");
+    const invalid = await compileIssue1702Edge("body_front::missing::corner.copy2#end");
+    const invalidParsed = parseDslAuthoredGeometryOperandReference("body_front::missing::corner.copy2#end");
+    expect(invalidParsed).not.toBeNull();
     expect(invalid.compiled.diagnostics.some(diagnostic => diagnostic.code === "unresolved-transformation-target")).toBe(true);
     expectRejectedEdge(invalid.compiled);
 
-    const ambiguousRoot = rootSource("issue-1702-ambiguous-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\nline upper = segment(start: (5, -10), end: (5, 10))\nedge [body_front::seam::corner::copy2.end, upper.start](index: 0)`);
+    for (const selector of ["corner::copy2#end", "corner.copy2.end"]) {
+      const legacy = await compileIssue1702Edge(selector);
+      expectRejectedEdge(legacy.compiled);
+    }
+
+    const ambiguousRoot = rootSource("issue-1702-ambiguous-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\ngroup body_front {\n  group seam {\n    instance corner = lib::Copy2()\n  }\n}\nline upper = segment(start: (5, -10), end: (5, 10))\nedge [body_front::seam::corner.copy2#end, upper#start](index: 0)`);
     const ambiguous = await compileImported(ambiguousRoot, new Map([[
       `${ambiguousRoot.documentId}|./copy2_lib.nui`,
       issue1702Library
-    ]]));
+    ]]), undefined, undefined, true);
     const ambiguousEdgeIndex = ambiguous.compiled.statements.findIndex(statement =>
       statement.kind === "transformation" && statement.construction === "edge"
     );
@@ -928,13 +929,13 @@ describe("multi-document module runtime", () => {
     expectRejectedEdge(ambiguous.compiled);
 
     const privateLibrary = savedSource("issue-1702-private-library", "sha256:issue-1702-private-library", `nui 1\nexport module Public() {\n  export line Visible = segment(start: (0, 0), end: (10, 0))\n  line Private = segment(start: (0, 10), end: (10, 10))\n}`);
-    const privateRoot = (selector: string, id: string) => rootSource(id, `nui 1\nimport "./private_lib.nui" as lib\ngroup G {\n  line upper = segment(start: (5, -10), end: (5, 10))\n  instance corner = lib::Public()\n  edge [${selector}, upper.start](index: 0)\n}`);
-    for (const [selector, id] of [["corner::Private.end", "issue-1702-private-root"], ["corner::Missing.end", "issue-1702-missing-root"]]) {
+    const privateRoot = (selector: string, id: string) => rootSource(id, `nui 1\nimport "./private_lib.nui" as lib\ngroup G {\n  line upper = segment(start: (5, -10), end: (5, 10))\n  instance corner = lib::Public()\n  edge [${selector}, upper#start](index: 0)\n}`);
+    for (const [selector, id] of [["corner.Private#end", "issue-1702-private-root"], ["corner.Missing#end", "issue-1702-missing-root"]]) {
       const rootForExport = privateRoot(selector, id);
       const compiled = await compileImported(rootForExport, new Map([[
         `${rootForExport.documentId}|./private_lib.nui`,
         privateLibrary
-      ]]));
+      ]]), undefined, undefined, true);
       expect(
         compiled.compiled.diagnostics.some(diagnostic => diagnostic.code === "unresolved-transformation-target"),
         `${selector}: ${JSON.stringify(compiled.compiled.diagnostics, null, 2)}`
