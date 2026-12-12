@@ -26,7 +26,8 @@ import { collectScalarExpressionReferences } from "./expressionReferenceCollecto
 import { isScalarTypeAssignable } from "./scalarAssignability";
 import { dslRequiredValueTypeOf, isDslOptionalValueType, scalarTypeOfDslValueType } from "../dsl/dslValueTypes";
 import type { ScalarType } from "./types";
-import type { TypedScalarExpression } from "./typedExpressionAst";
+import type { ScalarExpressionAst } from "./expressionAst";
+import type { ScalarExpressionResolvedGeometryProperty, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { resolveGeometryPropertyMetadata } from "./typedGeometryPropertyResolution";
 import { createElementNameContext } from "../model/elementNames";
@@ -90,6 +91,10 @@ export type CompilePropertyBindingsInput = {
   includeStatement?: DslStatementInclusion;
   authoredGeometryForStatement?: (statementIndex: number) =>
     Pick<NonNullable<Parameters<typeof resolveGeometryPropertyMetadata>[3]>, "resolveAuthoredGeometryReceiver">;
+  additionalGeometryPropertyResolver?: (input: {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  }) => ScalarExpressionResolvedGeometryProperty | null;
   resolveGeometryStageSelection?: (input: { elementId: ElementId; useStatementIndex: number; members: readonly string[] }) => TransformationStageSelection;
 };
 
@@ -187,6 +192,7 @@ export const compilePropertyBindings = ({
   spans,
   includeStatement,
   authoredGeometryForStatement,
+  additionalGeometryPropertyResolver,
   resolveGeometryStageSelection
 }: CompilePropertyBindingsInput): PropertyBindingCompilation => {
   const elementsById = new Map(elements.map((element) => [element.id, element]));
@@ -336,6 +342,9 @@ export const compilePropertyBindings = ({
         nameContext,
         currentSourceOrder: candidate.statementIndex,
         ...authoredGeometryForStatement?.(candidate.statementIndex),
+        additionalGeometryPropertyResolver: additionalGeometryPropertyResolver
+          ? ({ node }) => additionalGeometryPropertyResolver({ statementIndex: candidate.statementIndex, node })
+          : undefined,
         resolveStageSelection: resolveGeometryStageSelection
       }
     );

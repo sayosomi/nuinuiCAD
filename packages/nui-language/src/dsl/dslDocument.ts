@@ -1,7 +1,7 @@
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
 import { createGraphExternalNamespaceResolver } from "../document/multiDocumentImportGraph";
-import { numericGeometryPropertySupportedByStaticTarget } from "../geometry/numericGeometryProperties";
+import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForElementInDocument } from "../geometry/numericGeometryProperties";
 import { documentRecordTypeIdentity } from "./recordSemanticAnalysis";
 import {
   createElementNameContext,
@@ -76,7 +76,7 @@ import {
 } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
-import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE } from "./moduleSemanticAnalysis";
+import { analyzeModuleSemantics, EXAMPLE_OCCURRENCE_INACCESSIBLE, isMaterializedForGroupTemplate } from "./moduleSemanticAnalysis";
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometrySourceTarget, type ModuleScalarExpressionSemantic, type ModuleScalarSourceTarget, type ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ModuleMaterialization } from "./moduleMaterialization";
@@ -5332,6 +5332,40 @@ export const compileDslDocument = (
       members,
       recipes: compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? []
     });
+  const authoredGeometryForStatement = options.stagedRootScalarReferenceRoles
+    ? (statementIndex: number) => ({
+        resolveAuthoredGeometryReceiver: (receiver: { name: string }, member?: { name: string }) => {
+          const declaration = sourceLexicalNamespace && resolveAuthoredSourceGeometryDeclaration(
+            sourceLexicalNamespace, statementIndex, parseDslReferenceToken(receiver.name), member?.name);
+          return declaration ? propertyBindingElementIds.get(declaration.statementIndex) ?? null : null;
+        }
+      }) : undefined;
+  const authoredPropertyOperand = ({ statementIndex, node }: {
+    statementIndex: number;
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
+  }): ScalarExpressionResolvedGeometryProperty | null => {
+    if (!options.stagedRootScalarReferenceRoles || !sourceLexicalNamespace || !node.authoredIndexed || !node.occurrenceIndex) return null;
+    const proven = moduleGeometryPropertyResolver?.({ statementIndex, node });
+    if (proven) return proven;
+    if (node.authoredCollectionMember || geometryArrayModuleOwnerIndexOf(parsed.statements, statementIndex) !== null) return null;
+    const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, parseDslReferenceToken(node.elementName),
+      { authoredRolePath: true });
+    if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
+        lookup.declaration.statementIndex >= statementIndex) return null;
+    const owner = lookup.declaration.statementIndex;
+    if (!isMaterializedForGroupTemplate(parsed.statements, owner)) return null;
+    const elementId = propertyBindingElementIds.get(owner);
+    const element = compiled.elements.find(candidate => candidate.id === elementId);
+    const axis = /^(start|end)\.([xy])$/.exec(node.property);
+    const property = axis ? axis[1] + "Point." + axis[2] : node.property;
+    if (!element || !numericGeometryPropertySupportedByStaticTarget(
+      numericGeometryStaticTargetForElementInDocument(element, compiled.elements), property
+    )) return null;
+    return { kind: "forGroupOccurrence", templateElementId: element.id, index: null,
+      property: axis?.[2] ?? property, ...(axis ? { pointKey: axis[1]! } : {}),
+      targetSourceOrder: owner, type: { kind: "number" },
+      stagePath: resolveGeometryStageSelection({ elementId: element.id, useStatementIndex: statementIndex, members: [] }).stagePath };
+  };
   const propertyBindingCompilation = scalarAnalysis
     ? compilePropertyBindings({
         statements: parsed.statements,
@@ -5340,14 +5374,8 @@ export const compileDslDocument = (
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
         spans,
         includeStatement,
-        authoredGeometryForStatement: options.stagedRootScalarReferenceRoles
-          ? statementIndex => ({
-              resolveAuthoredGeometryReceiver: (receiver, member) => {
-                const declaration = sourceLexicalNamespace && resolveAuthoredSourceGeometryDeclaration(
-                  sourceLexicalNamespace, statementIndex, parseDslReferenceToken(receiver.name), member?.name);
-                return declaration ? propertyBindingElementIds.get(declaration.statementIndex) ?? null : null;
-              }
-            }) : undefined,
+        authoredGeometryForStatement,
+        additionalGeometryPropertyResolver: options.stagedRootScalarReferenceRoles ? authoredPropertyOperand : undefined,
         resolveGeometryStageSelection
       })
     : undefined;
@@ -5396,6 +5424,7 @@ export const compileDslDocument = (
         bindingAnalysis: scalarAnalysis.bindingAnalysis,
         spans,
         includeStatement,
+        authoredGeometryForStatement,
         additionalGeometryPropertyResolver: ({ statementIndex, node }) =>
           moduleGeometryPropertyResolver?.({ statementIndex, node }) ??
           rootGeometryValuePropertyResolver?.({ statementIndex, node }) ??
