@@ -20,7 +20,13 @@ const executionCases = [...cases].sort((a, b) => unitOrder(a.id).localeCompare(u
 const rust = process.env.ISSUE1456_RUST === "1";
 const evidence = process.env.ISSUE1456_EVIDENCE;
 const compile = (c: Frozen) => {
-  const result = compileFreshCanonicalText(canonicalRegressionSource(c.source));
+  const canonical = canonicalRegressionSource(c.source);
+  const endpoint = (c.id === "O5" || c.id === "R1") && c.variant === "forward" ? "Later.start"
+    : c.id === "R2" && c.variant === "generated-order" ? "First.end"
+    : null;
+  const source = endpoint ? canonical.replace(`start: ${endpoint},`, `start: ${endpoint.replace(".", "#")},`) : canonical;
+  if (endpoint) expect(source).not.toBe(canonical);
+  const result = compileFreshCanonicalText(source, endpoint ? true : undefined);
   if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
   expect(result.doc.diagnostics.filter(d => d.severity === "error"), `${c.id}/${c.variant} compiler`).toEqual([]);
   return result.doc;

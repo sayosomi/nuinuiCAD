@@ -52,9 +52,18 @@ let resourceError: Error | undefined;
 let spawnCount = 0;
 const observations: object[] = [];
 const compiled = new Map<Frozen, ReturnType<typeof compile>>();
+const hasAuthoredEndpoint = (c: Frozen) => c.id === "R3" || (c.id === "S1" && c.variant === "dependent");
+const currentFixtureSource = (c: Frozen) => {
+  const canonical = scopedStyleRegressionSource(c.source);
+  if (!hasAuthoredEndpoint(c)) return canonical;
+  const source = canonical.replace("start: Later.start,", "start: Later#start,");
+  expect(source).not.toBe(canonical);
+  return source;
+};
+
 const compile = (c: Frozen) => {
   expect(hash(c.source)).toBe(c.sha256);
-  const r = compileFreshCanonicalText(scopedStyleRegressionSource(c.source));
+  const r = compileFreshCanonicalText(currentFixtureSource(c), hasAuthoredEndpoint(c) ? true : undefined);
   if (r.status === "fatal") throw new Error(`${c.id}/${c.variant} ${JSON.stringify(r.diagnostics)}`);
   expect(r.doc.diagnostics.filter(d => d.severity === "error"), `${c.id}/${c.variant}`).toEqual([]);
   return r.doc;
@@ -482,9 +491,9 @@ describe("Issue 1458 actual production encoded physical artifacts", () => {
     for (const c of cases.filter(c => c.id === id)) {
       if (id === "R8" && c.variant === "after") {
         const before = cases.find(x => x.id === id && x.variant === "before")!;
-        const beforeSource = scopedStyleRegressionSource(before.source);
-        const afterSource = scopedStyleRegressionSource(c.source);
-        const current = compileFreshCanonicalText(beforeSource);
+        const beforeSource = currentFixtureSource(before);
+        const afterSource = currentFixtureSource(c);
+        const current = compileFreshCanonicalText(beforeSource, hasAuthoredEndpoint(before) ? true : undefined);
         const line = beforeSource.split("\n").findIndex(s => s.includes("line Edge"));
         const patch = commitLineSplicePatch(current, [{ startLine: line + 1, endLine: line + 1, replacementLines: [afterSource.split("\n")[line]] }]);
         expect(patch.status).toBe("committed");
