@@ -3512,6 +3512,84 @@ describe("VS Code production document lifecycle", () => {
         beforeQueries = selectedQuery.mock.calls.length;
         mocks.writeReferenceClipboard.mockClear();
       }
+      const defId = "nuinuiCAD.goToSourceDefinition";
+      const explainDefId = "nuinuiCAD.explainEmptyCanvasDefinitionShortcut";
+      const definitionManifest = (multiCopyProbe || emptyCopyProbe)
+        ? (JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
+          contributes: {
+            keybindings: { command: string; key: string; mac: string; when: string }[];
+            commands: { command: string; enablement?: string }[];
+            menus: Record<string, { command: string }[]>;
+          };
+        }).contributes : undefined;
+      const f12Context = (surface = "nuinuiCAD.canvas", inputFocus = false, terminalFocus = false) => ({
+        activeWebviewPanelId: surface, inputFocus, terminalFocus,
+        nuinuiCAD: Object.fromEntries([
+          "canvasHasSelection", "canvasHasMultipleSelection", "canvasCanDefineGeneratedSelection",
+          "canvasCanExplainOverlap", "canvasCanExplainMissingDefinition", "canvasCanExplainEmptyDefinition",
+          "canvasCanExplainMultiDefinition", "webviewEditableFocus"
+        ].map(key => [key, latestContextValueFor("nuinuiCAD." + key) === true]))
+      });
+      const enabledF12 = (mac: boolean, values = f12Context()) => definitionManifest!.keybindings.filter(item => {
+        const enablement = definitionManifest!.commands.find(row => row.command === item.command)?.enablement;
+        return (mac ? item.mac : item.key) === "f12" &&
+          runInNewContext(item.when, values, { timeout: 100 }) === true &&
+          (!enablement || runInNewContext(enablement, values, { timeout: 100 }) === true);
+      }).map(item => item.command);
+      const invokeDefinition = async (id: string, ...args: unknown[]) => act(async () => {
+        await commandHandlerFor(id)!(...args);
+        await Promise.all([...pending]);
+      });
+      const definitionCheck = (reason: "no-definition-selection" | "multi-definition-selection") => {
+        const check = [...toView].reverse().find(m => m.type === "canvasOperationRefusalCheck");
+        if (!check || check.type !== "canvasOperationRefusalCheck" || !check.definitionFrame) {
+          throw new Error("Missing captured definition frame");
+        }
+        expect(check).toMatchObject({ reason, operation: "source-definition" });
+        return check;
+      };
+      const holdDefinitionRefusalReply = async (id: string) => {
+        delayedRefusal = undefined;
+        holdRefusalCheck = true;
+        try { await invokeDefinition(id); } finally { holdRefusalCheck = false; }
+        expect(delayedRefusal).toMatchObject({ current: true, requestId: definitionCheck(
+          id === explainDefId ? "no-definition-selection" : "multi-definition-selection").requestId });
+        return delayedRefusal!;
+      };
+      const expectEditableFocusRetiresDefinitionReply = async (id: string) => {
+        const checkbox = viewport.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        expect(checkbox).toBeInstanceOf(HTMLInputElement);
+        const { bindVscodeWebviewEditableFocus } = await import("../../src/vscode/webviewEditableFocus");
+        const owner = viewport.ownerDocument;
+        let disposeFocusBridge!: () => void;
+        await act(async () => {
+          viewport.focus();
+          disposeFocusBridge = bindVscodeWebviewEditableFocus(api, owner);
+          await Promise.all([...pending]);
+        });
+        try {
+          const held = await holdDefinitionRefusalReply(id);
+          const notices = mocks.showErrorMessage.mock.calls.length;
+          const beforeFocus = toHost.length;
+          await act(async () => {
+            checkbox!.focus();
+            expect(owner.activeElement).toBe(checkbox);
+            viewport.focus();
+            expect(owner.activeElement).toBe(viewport);
+            await Promise.all([...pending]);
+          });
+          // The ordinary editable-focus bridge samples after the round trip.
+          expect(toHost.slice(beforeFocus).filter(m => m.type === "webviewEditableFocus")).toEqual([]);
+          await act(async () => {
+            await handle(held);
+            await Promise.all([...pending]);
+          });
+          expect.soft(mocks.showErrorMessage, `${id}: stale ACK after editable focus round trip`)
+            .toHaveBeenCalledTimes(notices);
+        } finally {
+          disposeFocusBridge();
+        }
+      };
       if (multiCopyProbe) {
         const pointer = (x: number, y: number) => worldToScreen({ x, y }, { width: 500, height: 400 },
           useCadUiStore.getState().canvasViewport);
@@ -3630,16 +3708,79 @@ describe("VS Code production document lifecycle", () => {
             expect(notices()).toBe(noticeCount);
 
           }
+          // #2183: all three canonical multi subjects use the public F12
+          // command; the ordinary projection alone is not the authority.
+          await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiDefinition")).toBe(true));
+          const definitionNotices = notices();
+          const definitionClipboard = mocks.writeReferenceClipboard.mock.calls.length;
+          const definitionSubject = useCadUiStore.getState().selectionSubject;
           const caret = editor.selection;
           const shows = mocks.showTextDocument.mock.calls.length;
           const requests = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
-          await act(async () => {
-            await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
-            await Promise.all([...pending]);
-          });
+          expect(enabledF12(true)).toEqual([defId]);
+          expect(enabledF12(false)).toEqual([defId]);
+          expect(enabledF12(true, f12Context("nuinuiCAD.canvas", true))).toEqual([]);
+          expect(enabledF12(true, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
+          const beforeDefinitionWork = counts();
+          const beforeDefinitionQuery = queried();
+          await invokeDefinition(enabledF12(true)[0]!);
+          const ack = [...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked")!;
+          expect(ack).toMatchObject({ current: true, requestId: definitionCheck("multi-definition-selection").requestId });
+          await handle(ack);
+          expect(counts()).toEqual(beforeDefinitionWork);
+          expect(queried()).toBe(beforeDefinitionQuery);
+          expect(mocks.showErrorMessage.mock.calls.slice(definitionNotices)).toEqual([[
+            "nuinuiCAD: To go to the definition, select exactly one element."
+          ]]);
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(definitionClipboard);
+          expect(useCadUiStore.getState().selectionSubject).toBe(definitionSubject);
           expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(requests);
           expect(editor.selection).toBe(caret);
           expect(mocks.showTextDocument.mock.calls).toHaveLength(shows);
+          if (literal === "[RailA, Mark[1]]") {
+            mocks.displayLanguage = "ja";
+            await invokeDefinition(defId); // Public Palette dispatch uses no arguments.
+            expect(mocks.showErrorMessage).toHaveBeenLastCalledWith("nuinuiCAD: 定義に移動するには、図形を1つだけ選択してください。");
+            mocks.displayLanguage = "en";
+            if (snapshotProbe) await expectEditableFocusRetiresDefinitionReply(defId);
+            const beforeRetirement = notices();
+            await act(async () => { viewport.focus(); });
+            const beforeBlur = await holdDefinitionRefusalReply(defId);
+            const outsideCanvas = window.document.createElement("button");
+            window.document.body.append(outsideCanvas);
+            try {
+              await act(async () => {
+                outsideCanvas.focus();
+                viewport.focus();
+                await Promise.all([...pending]);
+              });
+              await handle(beforeBlur);
+              expect(notices()).toBe(beforeRetirement);
+              expect(useCadUiStore.getState().selectionSubject).toBe(definitionSubject);
+            } finally { outsideCanvas.remove(); }
+            await invokeDefinition(defId, menu);
+            expect(notices()).toBe(beforeRetirement);
+            const held = await holdDefinitionRefusalReply(defId);
+            const check = definitionCheck("multi-definition-selection");
+            const frame = check.definitionFrame!;
+            await act(async () => {
+              postToView({ ...check, requestId: check.requestId + 10_000,
+                definitionFrame: { ...frame, evaluationRevision: frame.evaluationRevision + 1 } });
+              await Promise.all([...pending]);
+            });
+            expect([...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked"))
+              .toMatchObject({ current: false, requestId: check.requestId + 10_000 });
+
+            await click(...first);
+            await click(30, 5, true);
+            await vi.waitFor(() => expect(enabledF12(true)).toEqual([defId]));
+            expect(useCadUiStore.getState().selectionSubject).not.toBe(definitionSubject);
+            await handle(held);
+            expect(notices()).toBe(beforeRetirement);
+            await click(...first);
+            await click(...last, true);
+          }
+
           expect(toView.filter(m => m.type === "canvasReferenceCopyOpen" && m.batch !== true)).toHaveLength(0);
         }
 
@@ -4003,6 +4144,39 @@ describe("VS Code production document lifecycle", () => {
         expect(runInNewContext(enablement, context())).toBe(false);
         expect(manifest.menus.commandPalette.find(item => item.command === id)?.when).toBe("activeWebviewPanelId == 'nuinuiCAD.canvas'");
         expect(manifest.menus["webview/context"].filter(item => item.command === id).every(item => !item.when.includes("blank"))).toBe(true);
+        // The platform condition is intersected with the contributed command precondition.
+        await vi.waitFor(() => expect(emptyGate()).toBe(true));
+        expect(enabledF12(true)).toEqual([explainDefId]);
+        expect(enabledF12(false)).toEqual([explainDefId]);
+        expect(enabledF12(true, f12Context("nuinuiCAD.outputPreview"))).toEqual([]);
+        expect(enabledF12(true, f12Context(""))).toEqual([]);
+        expect(enabledF12(true, f12Context("nuinuiCAD.canvas", true))).toEqual([]);
+        expect(enabledF12(false, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
+        expect(manifest.commands.some(row => row.command === explainDefId)).toBe(false);
+        expect(Object.values(definitionManifest!.menus).flat().some(row => row.command === explainDefId)).toBe(false);
+        const showEmptyDefinitionNotice = async (expected: string) => {
+          const before = effects();
+          const notices = mocks.showErrorMessage.mock.calls.length;
+          await invokeDefinition(enabledF12(true)[0]!);
+          const ack = [...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked")!;
+          expect(ack).toMatchObject({ current: true, requestId: definitionCheck("no-definition-selection").requestId });
+          await handle(ack);
+          expect(mocks.showErrorMessage.mock.calls.slice(notices)).toEqual([[expected]]);
+          expect(effects()).toEqual(before);
+        };
+        await showEmptyDefinitionNotice("nuinuiCAD: Select an element to go to its definition.");
+        expect(runInNewContext(manifest.commands.find(row => row.command === defId)!.enablement, f12Context())).toBe(false);
+        await expectEditableFocusRetiresDefinitionReply(explainDefId);
+        const beforeDefinitionABA = mocks.showErrorMessage.mock.calls.length;
+        const heldDefinitionABA = await holdDefinitionRefusalReply(explainDefId);
+        await act(async () => {
+          useCadUiStore.getState().setSelectedElementId(subjects[0]!.id);
+          useCadUiStore.getState().setSelectedElementId(null);
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(() => expect(enabledF12(true)).toEqual([explainDefId]));
+        await handle(heldDefinitionABA);
+        expect(mocks.showErrorMessage).toHaveBeenCalledTimes(beforeDefinitionABA);
         const noDirectNotice = mocks.showErrorMessage.mock.calls.length;
         await act(async () => { await command(publicBinding.args); await Promise.all([...pending]); });
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(noDirectNotice);
@@ -4161,6 +4335,7 @@ describe("VS Code production document lifecycle", () => {
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(beforeLayer);
         mocks.displayLanguage = "ja";
         await showEmptyNotice("layer OFF", ja);
+        await showEmptyDefinitionNotice("nuinuiCAD: 定義に移動する図形を選択してください。");
         await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility("source-layer:builtin:default"); });
         empty();
         expect(emptyGate()).toBe(true);
@@ -21404,7 +21579,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
   };
   const manifestIds = Object.values(inventory).flatMap(ids => ids.split(" ").map(id => "nuinuiCAD." + id));
-  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
+  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
     .map(id => "nuinuiCAD." + id);
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };

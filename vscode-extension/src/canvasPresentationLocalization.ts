@@ -6,6 +6,14 @@ import {
 } from "./localization";
 
 export const canvasPresentationTranslationCatalog = {
+  "canvas.definitionNoSelection": {
+    en: "nuinuiCAD: Select an element to go to its definition.",
+    ja: "nuinuiCAD: 定義に移動する図形を選択してください。"
+  },
+  "canvas.definitionMultipleSelection": {
+    en: "nuinuiCAD: To go to the definition, select exactly one element.",
+    ja: "nuinuiCAD: 定義に移動するには、図形を1つだけ選択してください。"
+  },
   "canvas.dragSourcePlacement": {
     en: "nuinuiCAD: The drag was not applied. Keep the drawing active and open its Source in a separate editor group, then retry.",
     ja: "nuinuiCAD: ドラッグを反映できませんでした。Canvas を開いたまま、対応する Source を別のエディターグループで表示してからやり直してください。"

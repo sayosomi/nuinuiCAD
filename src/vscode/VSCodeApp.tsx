@@ -542,6 +542,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     lastEmptyCopyDisplay.current = display;
     api.postMessage({ type: "canvasEmptyCopyOffer", gate, display, documentVersion, incarnationId: surfaceFeedbackIncarnationId });
   }, [api, surfaceFeedbackIncarnationId]);
+  const retireDefinitionRefusalFocus = useCallback(() => {
+    const documentVersion = latestHostDocumentVersionRef.current;
+    if (documentVersion !== null) {
+      api.postMessage({ type: "canvasDefinitionRefusalFocusLost", documentVersion, incarnationId: surfaceFeedbackIncarnationId });
+    }
+  }, [api, surfaceFeedbackIncarnationId]);
   const multiDocumentRuntimeSnapshot = useMemo<VscodeMultiDocumentCanvasRuntimeSnapshot | null>(() => {
     if (!currentHostGraph?.canvasRuntime) return null;
     const { canvasRuntime: runtime, graph } = currentHostGraph;
@@ -2695,11 +2701,26 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const message = event.data;
       if (rustTransport.handleMessage(message)) return;
       if (message.type === "canvasOperationRefusalCheck") {
+        const carriesDefinitionSelection = message.reason === "no-definition-selection" ||
+          message.reason === "multi-definition-selection";
+        const definitionFrameIsCurrent = () => {
+          const frame = message.definitionFrame;
+          const publication = multiDocumentGraphPublicationRef.current;
+          const runtime = multiDocumentRuntimePresentationRef.current;
+          const revision = runtime?.graphRevision ?? currentAuthoritativeDocument(message.documentVersion)?.state.compiledDocumentRevision;
+          const evaluation = evaluationStateRef.current;
+          return !!frame && publication?.status === "current" && publication.graph.valid &&
+            publication.documentVersion === message.documentVersion &&
+            publication.graph.revision === frame.graphRevision && publication.graph.rootSource.sourceRevision === frame.sourceRevision &&
+            revision === frame.compiledDocumentRevision && evaluation.evaluationRevision === frame.evaluationRevision &&
+            evaluation.evaluationRequestRevision === frame.evaluationRequestRevision;
+        };
         const current = message.incarnationId === surfaceFeedbackIncarnationId &&
           message.documentVersion === latestHostDocumentVersionRef.current &&
           currentHostSourceAuthorityFor(message.documentVersion) !== null &&
           !isEditableFocusTarget(document.activeElement) &&
           canvasHistoryInFlightRef.current === null &&
+          (!carriesDefinitionSelection || definitionFrameIsCurrent()) &&
           (message.reason === "overlap"
             ? drawingCanvasRef.current?.hasProvisionalOverlap?.(message.gate) === true
             : message.reason === "missing-dependency" && message.operation === "source-definition"
@@ -2717,7 +2738,11 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
               : message.reason === "multi-copy-selection" && message.operation === "copy"
                 ? message.gate === nativeSelectionGenerationRef.current &&
                   drawingCanvasRef.current?.hasCurrentMultiCopyRefusal?.() === true
-                : message.reason === "no-copy-selection" && message.operation === "copy"
+                : message.reason === "multi-definition-selection" && message.operation === "source-definition"
+                  ? message.gate === nativeSelectionGenerationRef.current &&
+                    drawingCanvasRef.current?.hasCurrentMultiDefinitionRefusal?.() === true
+                : ((message.reason === "no-copy-selection" && message.operation === "copy") ||
+                    (message.reason === "no-definition-selection" && message.operation === "source-definition"))
                 ? (() => {
                     const display = lastEmptyCopyDisplay.current;
                     const publication = multiDocumentGraphPublicationRef.current;
@@ -3792,6 +3817,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         currentSelectionGeneration={currentSelectionGeneration}
         emptyCopyDisplay={emptyCopyDisplay}
         publishEmptyCopyDisplay={publishEmptyCopyDisplay}
+        retireDefinitionRefusalFocus={retireDefinitionRefusalFocus}
         missingDefinitionDisplay={missingDefinitionDisplay}
         publishMissingDefinitionDisplay={publishMissingDefinitionDisplay}
         feedbackGraphIdentity={multiDocumentGraphPublication?.status === "current" &&
