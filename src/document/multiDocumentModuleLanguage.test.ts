@@ -144,8 +144,9 @@ const directFixture = async () => {
 };
 
 describe("#1890 coordinated public member proof", () => {
-  it.each([undefined, true] as const)("preserves document ownership and rejects truncated or forged occurrence universes (authored = %s)", async (authored) => {
-    const member = authored ? "." : "::";
+  it("preserves document ownership and rejects truncated or forged occurrence universes", async () => {
+    const authored = true;
+    const member = ".";
     const memberText = [
       "nui 1", "export module Marker() {",
       "  export point Tip = coordinate(x: 2, y: 3)", "}"

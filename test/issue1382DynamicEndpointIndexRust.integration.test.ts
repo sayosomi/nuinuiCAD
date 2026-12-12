@@ -2,7 +2,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  buildRootScalarExecutionOrder,
   emptyDocument,
   moduleScalarBindingIdFor,
   remapTypedExpressionSourceOrders
@@ -210,7 +209,7 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
     }
   }, 120_000);
 
-  it.each([["legacy", undefined], ["authored", true]] as const)("remaps nested numeric collection indexes on the %s execution clock", async (_mode, authored) => {
+  it("remaps nested numeric collection indexes on the authored execution clock", async () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "line Axis = segment(start: (30, 30), end: (40, 30))",
@@ -222,7 +221,7 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
       "  next count = count",
       "}",
       "const result: number = lineAngle(Paths[selectors[0]]#start, Axis#end)"
-    ].join("\n").replace(/#/g, authored ? "#" : "."), authored);
+    ].join("\n"), true);
     expectAccepted(fixture, "Issue #1382 nested numeric collection index source");
     expect(isRustEligibleFixture(fixture), "Issue #1382 nested-index Rust host eligibility").toBe(true);
 
@@ -236,35 +235,20 @@ describe("Issue #1382 dynamic geometry endpoint indexes through persistent Rust 
     }
 
     const compiled = fixture.compiled;
-    const catalog = compiled?.doc.bindingAnalysis?.catalog;
-    if (!compiled || !catalog) throw new Error("Issue #1382 scalar binding catalog missing");
-    const executionOrder = buildRootScalarExecutionOrder(catalog, compiled.doc.statements.length);
+    if (!compiled) throw new Error("Issue #1382 compiled source missing");
     const selectorsBinding = rootBindingFor(fixture, "selectors");
     const pathsBinding = rootBindingFor(fixture, "Paths");
-    const selectorsSourceOrder = executionOrder.sourceOrderByStatementIndex.get(selectorsBinding.statementIndex);
-    const pathsSourceOrder = executionOrder.sourceOrderByStatementIndex.get(pathsBinding.statementIndex);
-    if (selectorsSourceOrder === undefined || pathsSourceOrder === undefined) {
-      throw new Error("Issue #1382 remapped source-order metadata missing");
-    }
 
     expect(endpoint.target.collectionValueId).toBe(compiled.doc.statementMap.statementIdByStatementIndex?.get(pathsBinding.statementIndex));
     expect(endpoint.target.index.collectionValueId).toBe(compiled.doc.statementMap.statementIdByStatementIndex?.get(selectorsBinding.statementIndex));
-    if (authored) {
-      // Root Module lowering emits Axis, Diagonal, prefix, selectors, and
-      // then the loop boundary. The geometry-only declaration consumes no
-      // event and is captured half a step before that next event.
-      expect(selectorsBinding.statementIndex).not.toBe(3);
-      expect(pathsBinding.statementIndex).not.toBe(3.5);
-      expect(endpoint.target.statementIndex).toBe(3.5);
-      expect(endpoint.target.targetSourceOrder).toBe(3.5);
-      expect(endpoint.target.index.targetSourceOrder).toBe(3);
-    } else {
-      expect(selectorsSourceOrder).not.toBe(selectorsBinding.statementIndex);
-      expect(pathsSourceOrder).not.toBe(pathsBinding.statementIndex);
-      expect(endpoint.target.statementIndex).toBe(pathsSourceOrder);
-      expect(endpoint.target.targetSourceOrder).toBe(pathsSourceOrder);
-      expect(endpoint.target.index.targetSourceOrder).toBe(selectorsSourceOrder);
-    }
+    // Root Module lowering emits Axis, Diagonal, prefix, selectors, and
+    // then the loop boundary. The geometry-only declaration consumes no
+    // event and is captured half a step before that next event.
+    expect(selectorsBinding.statementIndex).not.toBe(3);
+    expect(pathsBinding.statementIndex).not.toBe(3.5);
+    expect(endpoint.target.statementIndex).toBe(3.5);
+    expect(endpoint.target.targetSourceOrder).toBe(3.5);
+    expect(endpoint.target.index.targetSourceOrder).toBe(3);
     expect(remapTypedExpressionSourceOrders(
       resultCall,
       (sourceOrder) => sourceOrder + 100,

@@ -554,21 +554,14 @@ describe("general numeric typed binding runtime", () => {
     expect(diagnostics.every(diagnostic => diagnostic.line === 4)).toBe(true);
   });
 
-  describe("Rule R self-reference fall-through (review fix: no more `continue` on self-name)", () => {
-    it("compiles A.length (no typed binding) to sigil-free self-referencing IR and fails at evaluation, not normalize", () => {
-      const compiled = compile(["nui 1", "point A = coordinate(x: 0, y: A.length)"].join("\n"));
-      const a = point(compiled, "A");
-      const yValue = a.type === "freePoint" ? a.y : undefined;
-      expect(yValue).toEqual({ kind: "expression", expression: `${a.id}.length` });
-
-      const result = evaluateElements(compiled.document.elements, optionsFor(compiled));
-      expect(result.errors).toEqual([
-        expect.objectContaining({
-          elementId: a.id,
-          message: "A の数値式を評価できません。A.length はこのgeometry targetでは公開されていません。"
-        })
-      ]);
-    });
-
+  it("rejects an unsupported length property on a point without a typed binding", () => {
+    for (const operand of ["A#length", "A.length"]) {
+      const source = ["nui 1", `point A = coordinate(x: 0, y: ${operand})`].join("\n");
+      const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
+      expect(result.status).toBe("fatal");
+      expect(result.diagnostics).toContainEqual(expect.objectContaining({
+        severity: "error", line: 2, code: "numeric-binding-unresolved"
+      }));
+    }
   });
 });

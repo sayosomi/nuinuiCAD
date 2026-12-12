@@ -524,17 +524,16 @@ describe("Issue #2304 indexed point collection properties through production Rus
     }
   });
 
-  it.each([false, true])("keeps indexed expression and lazy branch payload order (authored roles %s)", async (authoredRoles) => {
-    const separator = authoredRoles ? "#" : ".";
+  it("keeps indexed expression and lazy branch payload order", async () => {
     await verify([...points, "const i: number = 0", "const bad: number = -1",
       "const reordered: point[] = [Second, First, Second]",
-      `const xx: number = reordered[i + 1]${separator}x`,
-      `const yy: number = reordered[2]${separator}y`,
+      "const xx: number = reordered[i + 1]#x",
+      "const yy: number = reordered[2]#y",
       "const choose: boolean = true",
-      `const lazy: number = if (choose) { Points[0]${separator}x } else { Points[bad]${separator}x }`,
+      "const lazy: number = if (choose) { Points[0]#x } else { Points[bad]#x }",
       "const count: number = reordered.length",
       "point Target = coordinate(x: xx + 3, y: yy + 4)"
-    ], 13, 44, { xx: 10, yy: 40, lazy: 10, count: 3 }, false, authoredRoles, ["Second", "First", "Target"]);
+    ], 13, 44, { xx: 10, yy: 40, lazy: 10, count: 3 }, false, true, ["Second", "First", "Target"]);
   });
 
   it.each([

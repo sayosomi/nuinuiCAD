@@ -25,9 +25,9 @@ const libraryId = documentIdFromHost("file:///workspace/mini_lib.nui");
 const compileStage8 = async (
   normalizedSource: string, sourceRevision: number,
   retained: Pick<BuildMultiDocumentImportGraphInput, "rootStatementIdByStatementIndex" | "savedDependencyStatementIdsForDocument"> = {},
-  librarySource = miniLib, authored = true
+  librarySource = miniLib
 ) => {
-  const authoredRoles = authored ? true : undefined;
+  const authoredRoles = true;
   const graph = await buildMultiDocumentImportGraph({
     ...retained,
     stagedAuthoredEndpoint: authoredRoles,
@@ -115,19 +115,14 @@ describe("#1743 stale Canvas reference proof", () => {
     })).toBeNull();
   });
 
-  it.each([false, true] as const)("keeps only the unaffected dependency closure (authored separators: %s)", async authoredRoles => {
-    const initial = authoredRoles ? stage8 : legacyStage8;
-    const old = await compileStage8(initial, 1, {}, miniLib, authoredRoles);
+  it("keeps only the unaffected authored dependency closure", async () => {
+    const old = await compileStage8(stage8, 1);
     const rootIds = old.graph.nodes.get(rootId)!.artifact.statementIdByStatementIndex;
     const depIds = old.graph.nodes.get(libraryId)!.artifact.statementIdByStatementIndex;
     const ids = { rootStatementIdByStatementIndex: rootIds, savedDependencyStatementIdsForDocument: () => depIds };
-    const source = initial.replace(authoredRoles ? "Visible#start" : "Visible.start", "Missing");
-    const current = await compileStage8(source, 2, ids, miniLib, authoredRoles);
-    const changed = await compileStage8(source.replace("x: 0, y: 0", "x: 1, y: 0"), 2, ids, miniLib, authoredRoles);
-    const incompatible = await compileStage8(source, 2, ids, miniLib, !authoredRoles);
-    expect(old.compiled.stagedRootScalarReferenceRoles).toBe(authoredRoles ? true : undefined);
-    expect(current.compiled.stagedRootScalarReferenceRoles).toBe(old.compiled.stagedRootScalarReferenceRoles);
-    expect(incompatible.compiled.stagedRootScalarReferenceRoles).not.toBe(old.compiled.stagedRootScalarReferenceRoles);
+    const source = stage8.replace("Visible#start", "Missing");
+    const current = await compileStage8(source, 2, ids);
+    const changed = await compileStage8(source.replace("x: 0, y: 0", "x: 1, y: 0"), 2, ids);
     const oldExact = exactStaleReferenceCompile(old.compiled)!;
     const currentExact = exactStaleReferenceCompile(current.compiled)!;
     const changedExact = exactStaleReferenceCompile(changed.compiled)!;
@@ -146,8 +141,8 @@ describe("#1743 stale Canvas reference proof", () => {
     const evaluation = evaluateElementsReference(document.elements, options);
     const continuity = { oldCompiled: old.compiled, currentCompiled: current.compiled, oldPrepared: prepared, isCurrent: () => true };
     for (const [elementId, literal] of [
-      [lineId, authoredRoles ? "Visible#start" : "Visible.start"],
-      [tipId, authoredRoles ? "N.Tip" : "N::Tip"]
+      [lineId, "Visible#start"],
+      [tipId, "N.Tip"]
     ] as const) {
       const request = {
         continuity, elementId, accepted: { prepared, evaluation },
@@ -158,8 +153,6 @@ describe("#1743 stale Canvas reference proof", () => {
       if (result.status !== "unverified") throw Error(result.reason);
       expect(result.leaves.map(leaf => leaf.sourceText)).toContain(literal);
       expect(proveStaleCanvasReference({ ...request, continuity: { ...continuity, currentCompiled: changed.compiled } }))
-        .toEqual({ status: "refused", reason: "contradicted-reference" });
-      expect(proveStaleCanvasReference({ ...request, continuity: { ...continuity, currentCompiled: incompatible.compiled } }))
         .toEqual({ status: "refused", reason: "contradicted-reference" });
       expect(proveStaleCanvasReference({ ...request, continuity: { ...continuity, isCurrent: () => false } }))
         .toEqual({ status: "refused", reason: "stale-proof" });

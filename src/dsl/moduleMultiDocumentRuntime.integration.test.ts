@@ -3429,10 +3429,26 @@ it("#2320 carries authored endpoint recipes through a saved Module graph without
   ].join("\n"));
   const dependencies = new Map([[root.documentId + "|./library.nui", library]]);
   const cache = new SavedDocumentArtifactCache();
-  const previous = await compileImported(root, dependencies, cache);
-  expect(previous.graph.diagnostics.map(diagnostic => diagnostic.code)).toContain("import-invalid-source");
-  expect(cache.get(library.documentId, library.savedSourceFingerprint)!.parsed.diagnostics.map(diagnostic => diagnostic.code))
-    .toContain("malformed-transformation-target");
+  const legacyLibrary = savedSource("authored-recipe-library", "authored-recipe-library-old-spelling",
+    library.normalizedSource.replace("extend Edge#end(to: Guide#end)", "extend Edge.end(to: Guide.end)"));
+  const legacyDependencies = new Map([[root.documentId + "|./library.nui", legacyLibrary]]);
+  const previous = await compileImported(root, legacyDependencies, cache, undefined, true);
+  // The dot is grammatically a member separator. The current saved
+  // artifact is rejected semantically because Edge is not a member owner.
+  const invalid = expect.objectContaining({
+    code: "module-semantic-invalid",
+    presentation: { key: "diagnostic.invalid-source-reference" },
+    location: expect.objectContaining({ source: expect.objectContaining({
+      documentId: library.documentId,
+      savedSourceFingerprint: legacyLibrary.savedSourceFingerprint
+    }) })
+  });
+  expect(previous.semantics.diagnostics).toContainEqual(invalid);
+  expect(previous.compiled.diagnostics).toContainEqual(expect.objectContaining({
+    severity: "error", code: "module-unresolved-callee"
+  }));
+  expect(cache.get(library.documentId, legacyLibrary.savedSourceFingerprint, true)?.source)
+    .toEqual(legacyLibrary);
   const { graph, compiled } = await compileImported(root, dependencies, cache, undefined, true);
   expect(graph.nodes.get(library.documentId)!.artifact.parsed.diagnostics).toEqual([]);
   expect(graph.valid).toBe(true);
@@ -3447,6 +3463,7 @@ it("#2320 carries authored endpoint recipes through a saved Module graph without
     expect(evaluation.computedGeometry.get(edge.id)).toMatchObject({ kind: "line", end: { x: 21, y: 0 } });
     expect(evaluation.computedGeometry.get(use.id)).toMatchObject({ kind: "line", end: { x: 21, y: 0 } });
   }
-  const legacyAgain = await compileImported(root, dependencies, cache);
-  expect(legacyAgain.graph.diagnostics.map(diagnostic => diagnostic.code)).toContain("import-invalid-source");
+  const legacyAgain = await compileImported(root, legacyDependencies, cache, undefined, true);
+  expect(legacyAgain.semantics.diagnostics).toContainEqual(invalid);
+  expect(legacyAgain.compiled.diagnostics).toEqual(previous.compiled.diagnostics);
 });
