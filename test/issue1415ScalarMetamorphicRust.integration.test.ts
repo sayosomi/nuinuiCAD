@@ -53,7 +53,7 @@ describe("Issue #1415 scalar metamorphic regression", () => {
   const counts = { compiler: 0, reference: 0, production: 0 };
   const started = Date.now();
   // Count actual source submissions, not this fixed empty-document setup.
-  const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
+  const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
   beforeAll(() => {
     const binaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binaryPath !== "string" || !binaryPath) {
@@ -101,9 +101,14 @@ describe("Issue #1415 scalar metamorphic regression", () => {
     // Infrastructure failures stop new requests, including native shrinking.
     if (resourceError || closeError) throw resourceError ?? closeError;
     counts.compiler++;
-    const compiled = compileCanonicalText(initial, program.source);
-    expect(compiled.diagnostics, program.source).toEqual([]);
-    expect(compiled.status, program.source).toBe("valid");
+    // Model instances identify the only public member sites changed in the replay.
+    // Keep the generator, seeded input, and independent identity map intact.
+    const source = (program.module?.instances ?? []).reduce(
+      (text, instance) => text.replaceAll(instance.name + "::value", instance.name + ".value"), program.source
+    );
+    const compiled = compileCanonicalText(initial, source);
+    expect(compiled.diagnostics, source).toEqual([]);
+    expect(compiled.status, source).toBe("valid");
     const fixture = { compiled, elements: compiled.doc.document.elements, evaluationLimitIndex: compiled.doc.document.evaluationLimitIndex };
     const options = optionsFor(fixture);
     const prepared = prepareRustEvaluation(fixture.elements, options);

@@ -15,7 +15,7 @@ import { finalRepairCandidates } from "./fixtures/issue-stage4/finalRepairs";
 import { repairCandidates } from "./fixtures/issue-stage4/repairs";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
-const initial = regenerateCanonicalFromModel(emptyDocument(), 1);
+const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
 const cases = [
   // Each E case already crosses every limit. E-B-02/03 duplicate the
   // rename/alias mechanisms of E-B-00/01 with different numeric seeds.
@@ -80,7 +80,12 @@ describe("Issue #1421 evaluator boundary and repaired-defect regressions", () =>
   function compile(c: Candidate) {
     if (resourceError) throw resourceError;
     counts.compiler++;
-    return compileCanonicalText(initial, canonicalRegressionSource(c.program.source));
+    // Only the active authored public Module operand changes. The sealed
+    // runtime owner names in the independent oracle remain qualified by ::.
+    const source = canonicalRegressionSource(c.program.source)
+      .replace(/\b(One|Two|Healthy|Failed)::Mark\b/g, "$1.Mark")
+      .replace(/\b(RenamedOne|RenamedTwo|RenamedFailed)::RenamedMark\b/g, "$1.RenamedMark");
+    return compileCanonicalText(initial, source);
   }
 
   function checkIndependentOracle(c: Candidate) {
@@ -106,7 +111,7 @@ describe("Issue #1421 evaluator boundary and repaired-defect regressions", () =>
     const capture = (boundary: string, action: () => void) => { try { action(); } catch (error) { failures.push(`${boundary}: ${String(error)}`); } };
     try {
       const compiled = compile(c);
-      expect(compiled.status).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
+      expect(compiled.status, JSON.stringify(compiled.diagnostics.map(d => [d.code, compiled.sourceText.split("\n")[d.line - 1]]))).toBe("valid"); expect(compiled.diagnostics).toEqual([]);
       const fixture = { compiled, elements: compiled.doc.document.elements };
       const p = c.program;
       if (cases.includes(c.id) && c.stratum === "E") capture("compiler/authored conditional Fault owners", () => {
