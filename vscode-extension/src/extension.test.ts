@@ -840,7 +840,8 @@ const issue1654GraphSnapshotFor = async (
   sourceText = document.getText(),
   documentVersion = document.version,
   graphRevision = 41,
-  dependencySource = issue1654ProbeSource
+  dependencySource = issue1654ProbeSource,
+  authored?: true
 ) => {
   const root: RootCurrentSourceSnapshot = {
     kind: "root-current",
@@ -862,9 +863,9 @@ const issue1654GraphSnapshotFor = async (
           ? { status: "loaded", snapshot: dependency }
           : { status: "failed", reason: "missing" }
     },
-    declarationContributors: [moduleDeclarationContributor]
+    declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: authored
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authored });
   const moduleRuntimeContext = createModuleRuntimeContext(graph, analysis);
   const rootNode = graph.nodes.get(root.documentId);
   if (!rootNode) throw new Error("missing #1654 imported graph root");
@@ -872,10 +873,11 @@ const issue1654GraphSnapshotFor = async (
     preparsed: rootNode.artifact.parsed,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
-    moduleRuntimeContext
+    moduleRuntimeContext,
+    stagedRootScalarReferenceRoles: authored
   });
   if (!graph.valid || !analysis.valid || !moduleRuntimeContext.valid || compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
-    throw new Error("invalid #1654 imported Module graph snapshot");
+    throw new Error(`invalid #1654 imported Module graph snapshot: ${JSON.stringify({ graph: graph.diagnostics, analysis: analysis.diagnostics, compiled: compiled.diagnostics })}`);
   }
   return {
     documentVersion,
@@ -6001,7 +6003,8 @@ describe("VS Code production document lifecycle", () => {
     const libraryPath = join(directory, "library.nui");
     const source = 'nui 1\nimport "./library.nui" as lib\ninstance Root = lib::M()\npoint A = coordinate(x: 0, y: 0)\npoint B = offset(from: A, dx: 10, dy: 0)\n\n';
     const library = "nui 1\nexport module M() {\n  export line Out = segment(start: (0, 0), end: (10, 0))\n}\n";
-    const host = createVscodeModuleMultiDocumentHost();
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
@@ -6022,7 +6025,8 @@ describe("VS Code production document lifecycle", () => {
       };
       select(source.length);
       mocks.evaluateRust = evaluate;
-      setup(false, editor, [document], undefined, () => host.start());
+      setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
       const canvas = panel = openPanelFor(editor);
       let acceptsGraph: boolean | Promise<boolean> = true;
@@ -6065,7 +6069,7 @@ describe("VS Code production document lifecycle", () => {
         expect(request.mode).toBe(mode);
         expect(request.graphSnapshot?.graphRevision).toBe(expectedRevision);
         if (mode === "browse") {
-          expect(request.graphSnapshot?.result.browseReferences).toContainEqual({ base: "Root::Out" });
+          expect(request.graphSnapshot?.result.browseReferences).toContainEqual({ base: "Root::Out", authoredMember: { receiver: "Root", name: "Out" } });
         } else {
           expect(request.graphSnapshot?.result.candidateReferences).toContainEqual({ base: "A" });
         }
@@ -6218,6 +6222,7 @@ describe("VS Code production document lifecycle", () => {
       joinGraphRequest.mockRestore();
       panel?.dispose();
       host.dispose();
+      registry.dispose();
       rust.dispose();
       await rm(directory, { recursive: true, force: true });
     }
@@ -8178,12 +8183,12 @@ describe("VS Code production document lifecycle", () => {
       "point After = offset(from: Inside, dx: 3, dy: 4)"
     ] : [
       "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
-      "instance Copy = Stamp()", "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
+      "instance Copy = Stamp()", "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)"
     ]).join(newline);
     const expected = (extract ? [
       "nui 1", "point Base = coordinate(x: 10, y: 20)", "module PartModule(Base: point) {",
       "  export point Inside = offset(from: Base, dx: 1, dy: 2)", "}",
-      "instance Part = PartModule(Base: Base)", "point After = offset(from: Part::Inside, dx: 3, dy: 4)"
+      "instance Part = PartModule(Base: Base)", "point After = offset(from: Part.Inside, dx: 3, dy: 4)"
     ] : [
       "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
       "group Copy {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
@@ -8195,7 +8200,7 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     const caret = document.positionAt(source.indexOf(extract ? "point Inside" : "instance Copy") + 2);
     editor.selection = { start: caret, end: caret, active: caret, anchor: caret };
-    setup(false, editor, [document]);
+    setupAuthoredNativeGraph(editor, document);
     mocks.showInputBox.mockResolvedValue("Part");
     mocks.showQuickPick.mockResolvedValue({ label: "Use module name: PartModule" });
     editor.edit.mockImplementationOnce(async (run: (builder: TestEditor["editBuilder"]) => void) => {
@@ -8246,7 +8251,7 @@ describe("VS Code production document lifecycle", () => {
     const source = [
       "nui 1", 'import "./library.nui" as lib',
       "point A = coordinate(x: 0, y: 0)", "instance M = lib::Marker(base: A)",
-      "point Read = offset(from: M::Tip, dx: 3, dy: 0)"
+      "point Read = offset(from: M.Tip, dx: 3, dy: 0)"
     ].join("\n");
     const otherSource = "nui 1\npoint Unrelated = coordinate(x: 7, y: 8)";
     const document = documentFor(root, `file://${root}`, source);
@@ -8255,7 +8260,8 @@ describe("VS Code production document lifecycle", () => {
     const otherPath = join(directory, "elsewhere", "main.nui");
     const other = documentFor(otherPath, `file://${otherPath}`, otherSource);
     const otherEditor = editorFor(other);
-    const host = createVscodeModuleMultiDocumentHost();
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
     const textDocument = document as unknown as vscode.TextDocument;
     const runOnCurrent = async (libraryBytes: string) => {
       for (const command of ["nuinuiCAD.inlineModuleInstance", "nuinuiCAD.extractModule"]) {
@@ -8279,12 +8285,13 @@ describe("VS Code production document lifecycle", () => {
     try {
       await writeFile(root, source);
       await writeFile(library, marker);
-      setup(false, editor, [document, other], undefined, () => host.start());
+      setup(false, editor, [document, other], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.visibleTextEditors = [editor, otherEditor];
       await vi.waitFor(() => expect(host.diagnosticsStateFor(textDocument)).toMatchObject({
         status: "current", owner: "multi-document", snapshot: { diagnostics: [] }
       }));
-      const tip = document.positionAt(source.indexOf("M::Tip") + "M::".length);
+      const tip = document.positionAt(source.indexOf("M.Tip") + "M.".length);
       expect(await host.provideDefinition(textDocument, tip)).toMatchObject({
         handled: true, value: [{ targetUri: { fsPath: library } }]
       });
@@ -10300,12 +10307,17 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", 'import "./probe.nui" as probe',
       "group G {",
       "  instance dart_center = probe::DartCenter()",
-      "  line copied = mirrorCopy(axis1: (0, 0), axis2: (20, 0), baseLines: [dart_center::center])",
+      "  line copied = mirrorCopy(axis1: (0, 0), axis2: (20, 0), baseLines: [dart_center.center])",
       "}"
     ].join("\n");
     const populated = `${noOutputs}\nlayout L {\n  place G(at: (0, 0))\n}\nsvg Probe(layout: L, layers: [default], margin: 1)`;
     const document = documentFor("/tmp/import-output-roundtrip.nui", "file:///tmp/import-output-roundtrip.nui", noOutputs);
     document.languageId = "nui";
+    for (const spelling of ["dart_center.unknown", "dart_center.center#start", "dart_center::center"]) {
+      await expect(issue1654GraphSnapshotFor(document,
+        noOutputs.replace("dart_center.center", spelling), document.version, 1, dependency, true))
+        .rejects.toThrow(/invalid #1654 imported Module graph snapshot/);
+    }
     const editor = editorFor(document);
     const uri = document.uri.toString();
     let diagnosticState: VscodeMultiDocumentDiagnosticsState = { status: "building", documentVersion: 1, rootGeneration: 1 };
@@ -10314,7 +10326,7 @@ describe("VS Code production document lifecycle", () => {
       publishVscodeMultiDocumentGraphPublication(uri, publication);
     };
     const publishCurrent = async (revision: number, saved = dependency) => {
-      const semantic = await issue1654GraphSnapshotFor(document, document.getText(), document.version, revision, saved);
+      const semantic = await issue1654GraphSnapshotFor(document, document.getText(), document.version, revision, saved, true);
       const { compiled } = semantic;
       const graph = compiled.moduleRuntimeContext!.graph;
       const canvasRuntime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: revision });
@@ -21344,6 +21356,17 @@ it.each(
   }
 });
 
+const setupAuthoredNativeGraph = (editor: TestEditor, document: TestDocument) => {
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
+  return setup(false, editor, [document], undefined,
+    () => { registry.start(); graphHost.start(); },
+    (context, focus) => {
+      context.subscriptions.push(registry, graphHost);
+      activate(context, focus, registry);
+    });
+};
+
 it("#2171 shows only the selected public scalar or authored argument through native saved graph and real Rust", async () => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2171-native-")));
   const path = join(folder, "root.nui");
@@ -21362,8 +21385,8 @@ it("#2171 shows only the selected public scalar or authored argument through nat
     "nui 1", 'import "./library.nui" as lib', 'import "./other.nui" as other', "const caller: number = 10",
     'instance First = lib::Sample(value: abs(caller - 20), flag: false, word: "")',
     "instance Second(visible: false) = other::Sample(value: 19)", "instance Default = lib::Sample()",
-    "const Number: number = First::answer + Second::answer",
-    "const Status: boolean = First::active", "const Caption: string = First::label",
+    "const Number: number = First.answer + Second.answer",
+    "const Status: boolean = First.active", "const Caption: string = First.label",
     "instance Ordered = lib::Geometry(value: spreadAngle(length: 20, spread: 10))",
     "instance Reordered = lib::Geometry(value: spreadAngle(spread: 10, length: 20))"
   ];
@@ -21407,7 +21430,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
       pickers.push(picker);
       return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
     };
-    setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    setupAuthoredNativeGraph(editor, document);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
     const nativeDoc = document as unknown as vscode.TextDocument;
     await vi.waitFor(() => expect(host?.diagnosticsStateFor(nativeDoc)).toMatchObject({
@@ -21429,12 +21452,12 @@ it("#2171 shows only the selected public scalar or authored argument through nat
       await picker.accept?.();
     };
     for (const [line, name, result, expr, copy] of [
-      [7, "First::answer", "11", "First::answer", "11"],
-      [7, "Second::answer", "21", "Second::answer", "21"],
+      [7, "First.answer", "11", "First.answer", "11"],
+      [7, "Second.answer", "21", "Second.answer", "21"],
       [4, "abs", "10", "abs(caller - 20)", "10"],
       [4, "-", "-10", "caller - 20", "-10"],
-      [8, "First::active", "false", "First::active", "false"],
-      [9, "First::label", '""', "First::label", ""]
+      [8, "First.active", "false", "First.active", "false"],
+      [9, "First.label", '""', "First.label", ""]
     ] as const) {
       const picker = await show(line, name);
       expect(picker.items).toEqual([expect.objectContaining({ label: result, description: `= ${expr}` })]);
@@ -21456,7 +21479,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
       .toEqual([expect.objectContaining({ label: "10", description: "= 10" })]);
     for (const malformed of ["duplicate", "missing", "null-geometry"] as const) {
       corruption = malformed;
-      const picker = await show(7, "First::answer");
+      const picker = await show(7, "First.answer");
       expect.soft(picker.items[0]?.label, malformed).toBe("Close");
       if (picker.items[0]?.label === "Close") await choose(picker);
     }
@@ -21466,7 +21489,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
     await choose(invalid);
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(6);
     corruption = undefined;
-    const fresh = await show(7, "Second::answer");
+    const fresh = await show(7, "Second.answer");
     expect(fresh.items[0]?.label).toBe("21");
     await writeFile(otherDependency, library.replace("value + 1", "value + 12"));
     await choose(fresh);
@@ -21488,8 +21511,8 @@ it.each(["round trip", "pending dependency"] as const)(
     "nui 1", 'import "./library.nui" as lib',
     "instance First = lib::Marker(Base: (20, 20))",
     "instance Second = lib::Marker(Base: (55, 37))",
-    "point Target = coordinate(x: Second::Anchor.x - 10, y: Second::Anchor.y + 4)",
-    "line Witness = segment(start: First::Anchor, end: Target)"
+    "point Target = coordinate(x: Second.Anchor#x - 10, y: Second.Anchor#y + 4)",
+    "line Witness = segment(start: First.Anchor, end: Target)"
   ].join("\n");
   const document = documentFor(path, `file://${path}`, source);
   document.languageId = "nui";
@@ -21520,10 +21543,10 @@ it.each(["round trip", "pending dependency"] as const)(
     await writeFile(path, source);
     await writeFile(libraryPath, [
       "nui 1", "export module Marker(Base: point) {",
-      "  export point Anchor = coordinate(x: Base.x, y: Base.y)", "}"
+      "  export point Anchor = coordinate(x: Base#x, y: Base#y)", "}"
     ].join("\n"));
     mocks.evaluateRust = input => rust.evaluateInput(input);
-    context = setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    context = setupAuthoredNativeGraph(editor, document);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
       status: "current", owner: "multi-document", documentVersion: 1
@@ -21559,7 +21582,7 @@ it.each(["round trip", "pending dependency"] as const)(
         host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> },
         "savedFileChanged"
       );
-      await writeFile(libraryPath, "nui 1\nexport module Marker(Base: point) {\n  export point Other = coordinate(x: Base.x, y: Base.y)\n}\n");
+      await writeFile(libraryPath, "nui 1\nexport module Marker(Base: point) {\n  export point Other = coordinate(x: Base#x, y: Base#y)\n}\n");
       let release!: () => void;
       const gate = new Promise<void>(resolve => { release = resolve; });
       readSavedFile.mockImplementationOnce(async uri => {
@@ -21598,7 +21621,7 @@ it.each(["round trip", "pending dependency"] as const)(
       ({ from: document.offsetAt(range.start), to: document.offsetAt(range.end), replacement }))
       .sort((a, b) => b.from - a.from)
       .reduce((raw, { from, to, replacement }) => raw.slice(0, from) + replacement + raw.slice(to), source);
-    expect(rewritten).toContain("offset(from: Second::Anchor, dx: -10, dy: 4)");
+    expect(rewritten).toContain("offset(from: Second.Anchor, dx: -10, dy: 4)");
     document.setSourceText(rewritten);
     document.version++;
     selectTarget(rewritten);
@@ -21617,7 +21640,7 @@ it.each(["round trip", "pending dependency"] as const)(
     expect(editor.edit).toHaveBeenCalledTimes(2);
     expect(editor.edit).toHaveBeenLastCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
     expect(editor.editBuilder.replace.mock.calls.some(([, replacement]) =>
-      typeof replacement === "string" && replacement.includes("Second::Anchor.x - 10"))).toBe(true);
+      typeof replacement === "string" && replacement.includes("Second.Anchor#x - 10"))).toBe(true);
   } finally {
     setDslCompilerEntryObserverForTest();
     readSavedFile.mockRestore();

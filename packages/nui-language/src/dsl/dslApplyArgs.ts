@@ -405,8 +405,13 @@ export const applyArgs = (
       // geometry interface analysis. Do not let the legacy ElementId lookup
       // turn an optional, broad-path, or forward source into an unrelated
       // invalid-source-reference diagnostic before that authority runs.
+      const authoredPostfix = resolvers.stagedRootScalarReferenceRoles
+        ? parseDslAuthoredGeometryOperandReference(source)?.postfix : undefined;
+      // An authored `.center` may be a line export, not a derived point.
+      // Preserve the member token for the role-specific semantic resolver.
       if (materializationSource(parameterKey) ||
-          (resolvers.stagedRootScalarReferenceRoles && parseDslAuthoredConstructionInputReference(source))) return source.trim();
+          (resolvers.stagedRootScalarReferenceRoles && parseDslAuthoredConstructionInputReference(source)) ||
+          (authoredPostfix?.some(part => part.kind === "member" || part.kind === "geometry"))) return source.trim();
       const resolvedId = resolveId(source, resolvers.index, resolvers.line, diagnostics, next, sourceSpan);
       const target = resolvers.index.elementsById.get(resolvedId);
       if (rejectMirrorCopyPreviewReference(target?.id ?? null, sourceSpan)) return "";
