@@ -904,10 +904,22 @@ const validateMutationBoundaries = (
 const sourceReferenceSequencesByStatementId = (
   compiled: CompiledDslDocument,
   index: DslSemanticOccurrenceIndex,
-  excludedStatementIds: ReadonlySet<StatementIdentity>
+  excludedStatementIds: ReadonlySet<StatementIdentity>,
+  generatedReceiver?: { instanceId: StatementIdentity; ownerKeys: ReadonlySet<string> }
 ): ReadonlyMap<StatementIdentity, readonly string[]> => {
   const source = compiled.spans.sourceMap.source;
-  const references = canonicalFinalReferenceOccurrences(source, index.occurrences);
+  const finalReferences = canonicalFinalReferenceOccurrences(source, index.occurrences);
+  const byStart = new Map(finalReferences.map(occurrence => [occurrence.from, occurrence]));
+  const references = finalReferences.filter(occurrence => {
+    if (!generatedReceiver || occurrence.identity.kind !== "module" ||
+        occurrence.identity.target.kind !== "moduleInstance" ||
+        occurrence.identity.target.statementId !== generatedReceiver.instanceId ||
+        source[occurrence.to] !== ".") return true;
+    const member = byStart.get(occurrence.to + 1);
+    // Permit only the newly introduced receiver for a proven moved export.
+    // Existing instance receivers remain part of the outside-resolution check.
+    return !member || !generatedReceiver.ownerKeys.has(semanticOwnerKey(compiled, member.identity));
+  });
   const result = new Map<StatementIdentity, string[]>();
 
   for (const [statementIndex, statementId] of compiled.statementMap?.statementIdByStatementIndex ?? []) {
@@ -1362,6 +1374,7 @@ export const canExtractModuleSourceTargets = (
 
 export const planExtractModule = (input: ExtractModulePlanInput): ExtractModulePlanResult => {
   const { source: snapshot, compiled, moduleName, instanceName } = input;
+  const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
   const admission = admitExtractModuleTargets(input, { moduleName, instanceName });
   if (admission.status === "rejected") return admission;
   const { statementMap, namespace, source, ordered, first, firstScope, firstModuleOwnerIndex, containingModuleDefinition, selectedIndexSet } = admission;
@@ -1778,7 +1791,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       outsideReplacements.push({
         from: path.rewriteFrom,
         to: path.to,
-        text: `${formatDslName(instanceName)}::${formatDslName(statement.name)}`
+        text: `${formatDslName(instanceName)}${authoredRoles ? "." : "::"}${formatDslName(statement.name)}`
       });
     }
     exports.push({ identityKey, name: statement.name, statementId, statementIndex });
@@ -1836,7 +1849,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   }
 
   const nextRevision = snapshot.sourceRevision + 1;
-  const parsed = parseDslSnapshot({ normalizedSource: candidateSource, sourceRevision: nextRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: candidateSource, sourceRevision: nextRevision }, authoredRoles);
   const reconciled = reconcileStatements({
     oldStatements: compiled.statements,
     oldLines: compiled.sourceLines,
@@ -1848,6 +1861,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   const nextCompiled = compileDslDocument(candidateSource, {
     preparsed: parsed,
     sourceRevision: nextRevision,
+    stagedRootScalarReferenceRoles: authoredRoles,
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds
   });
@@ -2338,7 +2352,11 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   // remain fail closed.
   // Outside-resolution comparison stays the final guard.
   const oldSequences = sourceReferenceSequencesByStatementId(compiled, occurrenceIndex, movedIds);
-  const nextSequences = sourceReferenceSequencesByStatementId(nextCompiled, nextOccurrenceIndex, movedIds);
+  const nextSequences = sourceReferenceSequencesByStatementId(nextCompiled, nextOccurrenceIndex, movedIds, authoredRoles ? {
+    instanceId: generatedInstance.statementId,
+    ownerKeys: new Set(exports.flatMap(entry => [`statement:${entry.statementId}`, entry.identityKey,
+      dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId: entry.statementId } })]))
+  } : undefined);
   const recordExportIdentityTransitions = new Set(
     exports.flatMap((entry) => {
       const statement = compiled.statements[entry.statementIndex];

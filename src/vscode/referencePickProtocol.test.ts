@@ -16,10 +16,11 @@ import {
 
 const REVISION = 71;
 
-const targetAt = (source: string, fragment: string) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+const targetAt = (source: string, fragment: string, authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, authored);
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `pick-protocol:${index}`]))
   });
   const fragmentStart = source.indexOf(fragment);
@@ -49,9 +50,9 @@ describe("reference pick VS Code protocol proof", () => {
   it("recovers a staged numeric draft without mistaking members for geometry or old aliases for selectors", () => {
     const text = [
       "nui 1", "line Edge = segment(start: (0, 0), end: (10, 0))",
-      "point Result = coordinate(x: Edge.length, y: 0)"
+      "point Result = coordinate(x: Edge#length, y: 0)"
     ].join("\n");
-    const { target } = targetAt(text, "Edge.length");
+    const { target } = targetAt(text, "Edge#length", true);
     const proof = referencePickTargetProofFor(text, target)!;
     expect(referencePickNumericPropertyDraftFor({ ...proof, oldText: "::G::Use.Edge#end#x" }, true))
       .toEqual({ reference: { base: "::G::Use::Edge", authoredMember: { receiver: "::G::Use", name: "Edge" } }, property: "endPoint.x" });
@@ -133,14 +134,14 @@ group Outer {
       "point A = coordinate(x: 0, y: 0)",
       "point B = coordinate(x: 10, y: 0)",
       "line Base = segment(start: A, end: B)",
-      "point P = offset(from: A, dx: Base.length, dy: 0)"
+      "point P = offset(from: A, dx: Base#length, dy: 0)"
     ].join("\n");
-    const { target } = targetAt(source, "Base.length");
+    const { target } = targetAt(source, "Base#length", true);
     const proof = referencePickTargetProofFor(source, target)!;
 
     expect(proof.range).toEqual({ from: target.range.from, to: target.range.to });
-    expect(source.slice(proof.range.from, proof.range.to)).toBe("Base.length");
-    expect(source.slice(proof.activationRange.from, proof.activationRange.to)).toBe(" dx: Base.length");
+    expect(source.slice(proof.range.from, proof.range.to)).toBe("Base#length");
+    expect(source.slice(proof.activationRange.from, proof.activationRange.to)).toBe(" dx: Base#length");
     expect(proof.numericProperty).toEqual({ kind: "propertySelectionRequired" });
     expect(referencePickTargetMatchesProof(source, target, proof)).toBe(true);
     expect(referencePickTargetMatchesProof(source.replace("length", "endAngleDeg"), target, proof)).toBe(false);
@@ -149,32 +150,32 @@ group Outer {
       numericProperty: null
     })).toBe(false);
 
-    expect(referencePickNumericPropertyDraftFor(proof)).toEqual({
+    expect(referencePickNumericPropertyDraftFor(proof, true)).toEqual({
       reference: { base: "Base" },
       property: "length"
     });
-    expect(referencePickNumericPropertyDraftFor({ ...proof, oldText: "20" })).toBeNull();
-    expect(referencePickNumericPropertyDraftFor({ ...proof, oldText: "scalarValue" })).toBeNull();
+    expect(referencePickNumericPropertyDraftFor({ ...proof, oldText: "20" }, true)).toBeNull();
+    expect(referencePickNumericPropertyDraftFor({ ...proof, oldText: "scalarValue" }, true)).toBeNull();
   });
 
   it("preserves an occurrence selector through numeric pick proofs and replacements", () => {
     const source = [
       "nui 1",
       "line Mark = segment(start: (0, 0), end: (10, 0))",
-      "point P = offset(from: Mark[0].start, dx: Mark[1].length, dy: 0)"
+      "point P = offset(from: Mark[0]#start, dx: Mark[1]#length, dy: 0)"
     ].join("\n");
-    const { target } = targetAt(source, "Mark[1].length");
+    const { target } = targetAt(source, "Mark[1]#length", true);
     const proof = referencePickTargetProofFor(source, target)!;
 
-    expect(proof.oldText).toBe("Mark[1].length");
-    expect(referencePickNumericPropertyDraftFor(proof)).toEqual({
+    expect(proof.oldText).toBe("Mark[1]#length");
+    expect(referencePickNumericPropertyDraftFor(proof, true)).toEqual({
       reference: { base: "Mark", occurrenceIndex: "1" },
       property: "length"
     });
     expect(referencePickSourceForReference({ base: "Mark", occurrenceIndex: 1, pointKey: "start" }))
       .toBe("Mark[1].start");
-    expect(referencePickReplacementText("single", [{ base: "Mark", occurrenceIndex: 1, pointKey: "start" }]))
-      .toBe("Mark[1].start");
+    expect(referencePickReplacementText("single", [{ base: "Mark", occurrenceIndex: 1, pointKey: "start" }], true))
+      .toBe("Mark[1]#start");
   });
 
   it("parses current list references as draft seed without losing Japanese names", () => {

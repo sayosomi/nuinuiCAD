@@ -3,14 +3,18 @@ import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-lan
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { planExtractModule } from "@nuinuicad/nui-language/document";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
 const REVISION = 74;
 
-const compileCurrent = (source: string): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+const compileCurrent = (source: string, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, authored);
   const ids = new Map(parsed.statements.map((_, index) => [index, `extract-geometry:${index}`]));
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     sourceRevision: REVISION,
     assignedElementIds: ids,
     assignedStatementIds: ids
@@ -27,8 +31,8 @@ const statementIdAt = (compiled: CompiledDslDocument, index: number): string => 
   return id;
 };
 
-const plan = (source: string, selectedIndexes: readonly number[]) => {
-  const compiled = compileCurrent(source);
+const plan = (source: string, selectedIndexes: readonly number[], authored?: true) => {
+  const compiled = compileCurrent(source, authored);
   return planExtractModule({
     source: { normalizedSource: source, sourceRevision: REVISION },
     compiled,
@@ -44,10 +48,11 @@ describe("planExtractModule checkpoint 2 direct geometry", () => {
       "nui 1",
       "point Base = coordinate(x: 10, y: 20)",
       "point Inside = offset(from: Base, dx: 1, dy: 2)",
-      "point After = offset(from: Inside, dx: 3, dy: 4)"
+      "point After = offset(from: Inside, dx: 3, dy: 4)",
+      "point Observed = coordinate(x: Inside#x, y: Inside#y)"
     ].join("\n");
 
-    const result = plan(source, [2]);
+    const result = plan(source, [2], true);
     expect(result.status).toBe("planned");
     if (result.status !== "planned") return;
 
@@ -55,15 +60,28 @@ describe("planExtractModule checkpoint 2 direct geometry", () => {
       ["Base", "point", "Base"]
     ]);
     expect(result.exports.map((entry) => entry.name)).toEqual(["Inside"]);
-    expect(applyLineSplices(source, result.splices)).toBe([
+    const candidate = applyLineSplices(source, result.splices);
+    expect(candidate).toBe([
       "nui 1",
       "point Base = coordinate(x: 10, y: 20)",
       "module Extracted(Base: point) {",
       "  export point Inside = offset(from: Base, dx: 1, dy: 2)",
       "}",
       "instance Part = Extracted(Base: Base)",
-      "point After = offset(from: Part::Inside, dx: 3, dy: 4)"
+      "point After = offset(from: Part.Inside, dx: 3, dy: 4)",
+      "point Observed = coordinate(x: Part.Inside#x, y: Part.Inside#y)"
     ].join("\n"));
+    const compiled = compileCurrent(candidate, true);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("expected a compiled extracted Module");
+    const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(evaluation.errors).toEqual([]);
+    for (const [name, x, y] of [["After", 14, 26], ["Observed", 11, 22]] as const) {
+      const element = compiled.document.elements.find(entry => entry.name === name);
+      expect(element).toBeDefined();
+      expect(evaluation.computedGeometry.get(element!.id)).toMatchObject({ kind: "point", x, y });
+    }
   });
 
   it("classifies direct geometry dependencies as strict line or broad path from existing Module semantics", () => {
@@ -71,11 +89,11 @@ describe("planExtractModule checkpoint 2 direct geometry", () => {
       "nui 1",
       "line Guide = segment(start: (0, 0), end: (10, 0))",
       "curve Bezier = bezier(start: (0, 0), end: (10, 10))",
-      "point FromLine = offset(from: Guide.start, dx: 1, dy: 0)",
+      "point FromLine = offset(from: Guide#start, dx: 1, dy: 0)",
       "line FromPath = offset(sources: [Bezier], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
     ].join("\n");
 
-    const result = plan(source, [3, 4]);
+    const result = plan(source, [3, 4], true);
     expect(result.status).toBe("planned");
     if (result.status !== "planned") return;
 
