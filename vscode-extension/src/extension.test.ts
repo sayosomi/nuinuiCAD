@@ -7785,7 +7785,11 @@ describe("VS Code production document lifecycle", () => {
         })
       };
     });
-    const { VSCodeApp } = await import("../../src/vscode/VSCodeApp");
+    // Unmocking dependencies does not evict a parent module that already
+    // captured them. Keep this intentionally mocked app out of the router's cache.
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?observation-stale-selection"
+    );
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     const webviewMessages: Promise<void>[] = [];
@@ -13048,7 +13052,9 @@ describe("VS Code production document lifecycle", () => {
       expect(snapshot).toBeUndefined(); // no seed written simply for mounting
       component = render(prepared.surface);
       const viewport = component.container.querySelector("[data-canvas-viewport='true']");
-      const context = JSON.parse(viewport?.getAttribute("data-vscode-context") ?? "{}");
+      const rawContext = viewport?.getAttribute("data-vscode-context");
+      expect(rawContext).toEqual(expect.any(String));
+      const context = JSON.parse(rawContext!);
       expect(context).toMatchObject({
         "nuinuiCAD.showCanvasPoints": true, "nuinuiCAD.showCanvasPointNames": false,
         "nuinuiCAD.showCanvasGeometryNames": true, "nuinuiCAD.showCanvasDirectionArrows": false
