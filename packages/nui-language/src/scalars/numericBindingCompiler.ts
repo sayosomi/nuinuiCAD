@@ -778,6 +778,7 @@ export const compileNumericBindings = ({
           statementIndex: candidate.statementIndex,
           catalog: bindingAnalysis.catalog,
           referenceResolutions: scalarTypecheckReferences,
+          resolveAuthoredRecordMembers: stagedRootScalarReferenceRoles,
           additionalPropertyIssue: additionalPropertyIssue
             ? node => additionalPropertyIssue({ statementIndex: candidate.statementIndex, node })
             : undefined

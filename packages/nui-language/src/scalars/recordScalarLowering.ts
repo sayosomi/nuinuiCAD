@@ -26,10 +26,11 @@ import type {
   BindingCatalog,
   BindingId,
   BindingSeed,
+  SourceNamespaceBindingLookup,
   SourceNamespaceBindingResolver
 } from "./bindingCatalog";
 import type { BindingResolution } from "./bindingResolution";
-import { projectAuthoredConstructionInput, type ScalarExpressionAst, type ScalarValueMatchArmNode } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarValueMatchArmNode } from "./expressionAst";
 import { parseScalarExpression } from "./expressionParser";
 import type { ScalarExpressionResolvedReference } from "./typedExpressionAst";
 import type { ScalarExpressionType } from "./types";
@@ -922,7 +923,7 @@ export const recordScalarSourceBindingResolverFor = ({
   const bindingId = plan.fieldBindingIdsByAccessPathByValueStatementId.get(value.statementId)?.get(recordFieldPathKey(member.fieldPath))
     ?? (member.fieldPath.length === 1 ? plan.fieldBindingIdsByValueStatementId.get(value.statementId)?.get(member.field.fieldIndex) : undefined);
   return bindingId
-    ? { kind: "resolved", bindingId }
+    ? { kind: "resolved", bindingId, declarationKind: "recordValue" }
     : {
         kind: "blocked",
         reason: "incompatible",
@@ -1201,6 +1202,7 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   referenceResolutions,
   skipPropertySpanStarts = new Set<number>(),
   authoredRecordMembers,
+  resolveAuthoredRecordMembers = false,
   additionalPropertyIssue
 }: {
   ast: ScalarExpressionAst;
@@ -1209,6 +1211,7 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   referenceResolutions: readonly (BindingResolution | ScalarExpressionResolvedReference)[];
   skipPropertySpanStarts?: ReadonlySet<number>;
   authoredRecordMembers?: ReadonlyMap<number, Extract<ScalarExpressionAst, { kind: "geometryProperty" }>>;
+  resolveAuthoredRecordMembers?: boolean;
   additionalPropertyIssue?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => RecordScalarPropertyIssue | null;
 }): PreparedRecordScalarExpression => {
   const referencesBySpanStart = new Map<number, ScalarExpressionResolvedReference>();
@@ -1216,7 +1219,12 @@ export const prepareRecordScalarExpressionFromCatalog = ({
   const issues: RecordScalarPropertyIssue[] = [];
   const scopeId = catalog.scopeIndex.scopeOfStatement.get(statementIndex) ?? catalog.scopeIndex.rootScopeId;
 
-  const visitProperty = (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => {
+  const lookupProperty = (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) =>
+    catalog.sourceNamespaceBindingResolver?.(`${node.elementName}.${node.property}`, statementIndex, scopeId);
+  const visitProperty = (
+    node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>,
+    provenLookup?: SourceNamespaceBindingLookup
+  ) => {
     if (skipPropertySpanStarts.has(node.span.start)) return;
     const issue = additionalPropertyIssue?.(node);
     if (issue) {
@@ -1224,11 +1232,7 @@ export const prepareRecordScalarExpressionFromCatalog = ({
       issues.push(issue);
       return;
     }
-    const lookup = catalog.sourceNamespaceBindingResolver?.(
-      `${node.elementName}.${node.property}`,
-      statementIndex,
-      scopeId
-    );
+    const lookup = provenLookup ?? lookupProperty(node);
     if (lookup?.kind === "resolved") {
       // Occurrence-qualified construction inputs are not ordinary root slots.
       if (node.occurrenceIndex && isRootNumericConstructionInputBinding(lookup.bindingId)) return;
@@ -1257,10 +1261,22 @@ export const prepareRecordScalarExpressionFromCatalog = ({
     }
   };
 
+  const projectedRecordMembers = new Map<number, Extract<ScalarExpressionAst, { kind: "geometryProperty" }>>();
   const classify = (node: ScalarExpressionAst): void => {
     switch (node.kind) {
       case "referenceAccess": {
         const projected = authoredRecordMembers?.get(node.span.start) ?? projectAuthoredConstructionInput(node);
+        if (!projected && resolveAuthoredRecordMembers && node.postfix.every(part => part.kind === "member")) {
+          // A dot is not an owner proof. Reuse only the canonical Record
+          // field decision, leaving geometry and other member lanes intact.
+          const member = projectAuthoredOrdinaryMember(node);
+          const lookup = member ? lookupProperty(member) : null;
+          if (member && lookup?.declarationKind === "recordValue") {
+            projectedRecordMembers.set(node.span.start, member);
+            visitProperty(member, lookup);
+            return;
+          }
+        }
         if (projected) classify(projected);
         else if (authoredRecordMembers?.size) {
           for (const part of node.postfix) if (part.kind === "index") classify(part.index);
@@ -1304,7 +1320,8 @@ export const prepareRecordScalarExpressionFromCatalog = ({
         return node;
       }
       case "referenceAccess": {
-        const projected = authoredRecordMembers?.get(node.span.start) ?? projectAuthoredConstructionInput(node);
+        const projected = authoredRecordMembers?.get(node.span.start) ?? projectedRecordMembers.get(node.span.start)
+          ?? projectAuthoredConstructionInput(node);
         if (projected) return rewrite(projected, boundNames);
         // The drawable binding collector already captured index dependencies.
         // Preserve their order even for an access the semantic owner rejects.
