@@ -2023,7 +2023,7 @@ it("#2320 preserves root element identity and authored endpoint/property selecto
   expect(compiledAfter.document?.elements.find(element => element.name === "Seam")?.id)
     .toBe(compiledBefore.document?.elements.find(element => element.name === "L")?.id);
   const exact = compiledAfter as LastGoodDslDocument;
-  const result = evaluateElements(exact.document.elements, buildEvaluationOptions({ compiledDocument: exact }));
+  const result = evaluateElements(exact.document.elements, buildEvaluationOptions({ compiledDocument: exact, evaluationLimitIndex: exact.document.evaluationLimitIndex }));
   expect(result.errors).toEqual([]);
   const geometry = (name: string) => result.computedGeometry.get(exact.document.elements.find(element => element.name === name)!.id);
   expect(geometry("Start")).toMatchObject({ kind: "point", x: 1, y: 0 });
