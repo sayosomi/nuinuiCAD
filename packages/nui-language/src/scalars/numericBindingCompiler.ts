@@ -802,6 +802,7 @@ export const compileNumericBindings = ({
             nameContext,
             currentSourceOrder: candidate.statementIndex,
             allowLaterAuthoredGeometryReceiver: stagedRootScalarReferenceRoles,
+            allowDirectAuthoredCollectionLength: stagedRootScalarReferenceRoles,
             resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
               ? (receiver, member) => {
                   const declaration = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, candidate.statementIndex,

@@ -591,6 +591,13 @@ const checkNode = (
         if (indexed.occurrenceIndex) checkNode(indexed.occurrenceIndex, NUMBER_TYPE, state);
       }
       const member = leading?.kind === "member" && !leading.optional ? leading : undefined;
+      if (resolved?.kind === "collection" && node.receiver.kind === "reference" &&
+          !node.receiver.localArgumentDotSpan && member?.name === "length" && node.postfix.length === 1) {
+        return checkNode({
+          kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
+          elementNameSpan: node.receiver.nameSpan, property: "length", propertySpan: member.nameRange
+        }, expectedType, state);
+      }
       const first = node.postfix[member ? 1 : 0];
       if (resolved && ("elementId" in resolved || resolved.kind === "geometryValue" || resolved.kind === "pendingAuthoredModuleProperty" ||
           resolved.kind === "geometryCarry" || (!member && (resolved.kind === "geometryValueForBinder" ||

@@ -40,6 +40,9 @@ export type TypedGeometryPropertyResolutionContext = {
   additionalGeometryPropertyResolver?: (input: {
     node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>;
   }) => ScalarExpressionResolvedGeometryProperty | null;
+  /** Numeric construction slots can consume a proven direct collection
+   * receiver. Typed declarations have a separate authored-member owner. */
+  allowDirectAuthoredCollectionLength?: true;
   /** Closed scalar-record frontend hook. A claimed property is rewritten by
    * the record lowering owner and must not fall through to CAD element-name
    * diagnostics during the shared geometry-property sweep. */
@@ -129,6 +132,18 @@ export const resolveGeometryPropertyMetadata = (
         geometryPropertyReferences.set(input.span.start, null);
         issues.push({ span, message: "ジオメトリ属性と受け手が一致しません。" });
       };
+      if (context?.allowDirectAuthoredCollectionLength && receiver.kind === "reference" &&
+          !receiver.localArgumentDotSpan && !receiver.name.includes("::") && !localBinders.has(receiver.name) &&
+          member?.name === "length" && postfix.length === 1) {
+        const proof = context?.additionalGeometryPropertyResolver?.({ node: {
+          kind: "geometryProperty", span: input.span, elementName: receiver.name, elementNameSpan: receiver.nameSpan,
+          property: "length", propertySpan: member.nameRange
+        } });
+        if (proof?.kind === "collection") {
+          geometryPropertyReferences.set(input.span.start, proof);
+          return;
+        }
+      }
       if (receiver.kind !== "reference" || receiver.localArgumentDotSpan || first?.kind !== "geometry") {
         reject(leading && leading.kind !== "index" ? leading.markerRange : receiver.span);
         return;
