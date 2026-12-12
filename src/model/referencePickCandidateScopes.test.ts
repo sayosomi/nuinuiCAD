@@ -22,9 +22,10 @@ import generatedInputFixture from "../../test/fixtures/issue-1760/generated-inpu
 const REVISION = 52;
 
 const compileSource = (source: string): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: REVISION }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `pick-scope:${index}`]))
   });
 };
@@ -147,14 +148,15 @@ describe("referencePickCandidates source scope", () => {
       const chosen = selectVscodeReferencePickCanvasDraft(cleared, referencePickHoverForCanvasOption(hit, option));
       const { result } = confirmVscodeReferencePickCanvasSession(chosen);
       if (result?.resultKind !== "geometry") throw new Error("shadowed Pick did not confirm");
-      expect(result.references).toEqual([{ base }]);
+      const receiver = absolute ? "::G::Nested::I" : "G::Nested::I";
+      expect(result.references).toEqual([{ base, authoredMember: { receiver, name: "Out" } }]);
       const edit = planVscodeReferencePickSourceEdit({
         source: sourceSnapshot, compiled, normalizedSourceOffset: position, targetProof: proof,
         references: result.references, allowedCandidateReferences: opened.result.candidateReferences
       });
       expect(edit).not.toBeNull();
       const changed = source.slice(0, edit!.range.from) + edit!.replacement + source.slice(edit!.range.to);
-      expect(changed).toBe(source.replace("[InnerBase]", `[${base}]`));
+      expect(changed).toBe(source.replace("[InnerBase]", `[${receiver}.Out]`));
       const recompiled = compileSource(changed);
       expect(recompiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
       const updated = evaluate(recompiled);
@@ -210,7 +212,7 @@ describe("referencePickCandidates source scope", () => {
       "}",
       "module Parent() {",
       "  instance C1 = Child()",
-      "  line Use = offset(sources: [C1::Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+      "  line Use = offset(sources: [C1.Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
       "}",
       "instance P1 = Parent()",
       "instance P2 = Parent()"
@@ -218,7 +220,7 @@ describe("referencePickCandidates source scope", () => {
     const compiled = compileSource(source);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
-    const references = bases(source, compiled, "sources: [C1::Out]");
+    const references = bases(source, compiled, "sources: [C1.Out]");
     expect(references.filter((base) => base === "C1::Out")).toHaveLength(2);
     expect(references.some((base) => base.includes("P1"))).toBe(false);
     expect(references.some((base) => base.includes("P2"))).toBe(false);
@@ -253,8 +255,8 @@ it("Browse qualifies group-local Module exports and preserves target-bound relat
     "instance Root = M()",
     "group G1 {",
     "  instance I = M()",
-    "  const Proof: line = I::Out",
-    "  line Use = offset(sources: [I::Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+    "  const Proof: line = I.Out",
+    "  line Use = offset(sources: [I.Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
     "  line Ordinary = segment(start: (0, 30), end: (20, 30))",
     "}",
     "group G2 {",
@@ -268,7 +270,7 @@ it("Browse qualifies group-local Module exports and preserves target-bound relat
   expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   const evaluation = evaluate(compiled);
   expect(evaluation.errors).toEqual([]);
-  const candidates = referencePickCandidates({ compiled, evaluation, target: null });
+  const candidates = referencePickCandidates({ compiled, evaluation, target: null, stagedAuthoredMembers: true });
   const names = candidates.flatMap(candidate => candidate.options.map(option => option.reference.base));
 
   expect(names).toContain("Root::Out");
@@ -307,13 +309,15 @@ it("Browse qualifies group-local Module exports and preserves target-bound relat
   expect(compiled.moduleMaterialization.originByRuntimeElementId.get(g2.elementId)?.instancePath.at(-1)).toBe(g2InstanceId);
   expect(compiled.moduleMaterialization.originByRuntimeElementId.get(root.elementId)?.instancePath.at(-1)).toBe(rootInstanceId);
   expect(g1.elementId).not.toBe(g2.elementId);
-  expect(g1.options).toContainEqual(expect.objectContaining({ reference: { base: "G1::I::Out", pointKey: "end" } }));
+  expect(g1.options).toContainEqual(expect.objectContaining({ reference: { base: "G1::I::Out", authoredMember: { receiver: "G1::I", name: "Out" }, pointKey: "end" } }));
 
-  expect(bases(source, compiled, "sources: [I::Out]")).toContain("I::Out");
+  expect(bases(source, compiled, "sources: [I.Out]")).toContain("I::Out");
 });
 
 describe("#1760 example Canvas picks", () => {
-  const source = pickExample;
+  // Keep the archived fixture untouched; only project authored selectors.
+  const source = pickExample.replace("first.start", "first#start")
+    .replace("first.length", "first#length").replace("Sample::BC", "Sample.BC");
 
   it("offers relative public and private members inside the definition", () => {
     const compiled = compileSource(source);
@@ -348,18 +352,18 @@ describe("#1760 example Canvas picks", () => {
       if (!target) throw new Error(`missing target for ${fragment}`);
       return referencePickCandidates({ compiled, evaluation, target }).find(candidate => candidate.elementId === trialId)?.options;
     };
-    expect(optionsAt("from: first.start", "from: ")).toEqual(expect.arrayContaining([
+    expect(optionsAt("from: first#start", "from: ")).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "point", reference: { base: "first", pointKey: "start" }, point: expect.objectContaining({ x: 0, y: 0 }) }),
       expect.objectContaining({ kind: "point", reference: { base: "first", pointKey: "end" }, point: expect.objectContaining({ x: 20, y: 0 }) })
     ]));
-    expect(optionsAt("x: first.length", "x: ")).toContainEqual(expect.objectContaining({
+    expect(optionsAt("x: first#length", "x: ")).toContainEqual(expect.objectContaining({
       kind: "numericProperty", reference: { base: "first" }, properties: expect.arrayContaining(["length"])
     }));
   });
 
   it("qualifies an accessible export and keeps example references out of root", () => {
     const compiled = compileSource(source);
-    const references = bases(source, compiled, "sources: [Sample::BC]");
+    const references = bases(source, compiled, "sources: [Sample.BC]");
     expect(references).toContain("Sample::BC");
     expect(references).not.toContain("Private");
     expect(bases(source, compiled, "sources: [Root]")).not.toContain("Sample::BC");
