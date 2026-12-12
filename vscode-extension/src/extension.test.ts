@@ -5043,18 +5043,25 @@ describe("VS Code production document lifecycle", () => {
               expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
               expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
               heldProofResults = undefined;
-              await act(async () => { postToView(result!); });
+              // Resume normal delivery, including a same-document proof that
+              // may have superseded the held generation during the redraw.
+              await act(async () => { for (const queued of held) postToView(queued); });
             }
 
             phase = "accepted by Webview";
             await vi.waitFor(() => {
-              expect(currentProof().generation).toBe(proof.generation);
-              expect(deliveredProofGenerations.slice(afterEditDeliveryOffset)).toContain(proof.generation);
+              const latest = currentProof();
+              expect(latest.generation).toBeGreaterThanOrEqual(proof.generation);
+              expect(toView.slice(afterEditViewOffset)).toContainEqual(expect.objectContaining({
+                type: "canvasReferenceCopyProofResult", generation: latest.generation,
+                leaves: expect.arrayContaining([expect.objectContaining({ sourceText: copied(current.literal) })])
+              }));
+              expect(deliveredProofGenerations.slice(afterEditDeliveryOffset)).toContain(latest.generation);
               // Resample the Webview's public context, not the previous menu's dataset.
               fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
               expect(JSON.parse(viewport.dataset.vscodeContext!)).toMatchObject({
                 "nuinuiCAD.canvasCanCopyReference": true,
-                "nuinuiCAD.canvasReferenceCopyGeneration": proof.generation
+                "nuinuiCAD.canvasReferenceCopyGeneration": latest.generation
               });
             });
             phase = "current clipboard write";

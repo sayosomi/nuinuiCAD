@@ -56,7 +56,7 @@ describe("Canvas occurrence presentation", () => {
     document.replaceSource("nui 1\n");
     const afterDeletion = pruneCanvasShapeHistory(history, evaluateCurrent(document).source);
     expect(afterDeletion.shapes.size).toBe(0);
-    document.replaceSource("nui 1\nline Probe = segment(start: Missing#start, end: (20, 0))", true);
+    document.replaceSource("nui 1\nline Probe = segment(start: Missing#start, end: (20, 0))");
     const recreated = evaluateCurrent(document);
     expect(reconcileCanvasErrorShapes(afterDeletion, recreated.source, recreated.evaluation).retained).toEqual([]);
     expect(reconcileCanvasErrorShapes(history, recreated.source, recreated.evaluation).retained).toEqual([]);
