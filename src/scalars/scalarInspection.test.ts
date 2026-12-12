@@ -182,9 +182,9 @@ it.each([false, true])("#1939 only executes one selected TypeScript observer, wi
 it("#1939 TypeScript discards transient frames before retrying the same selected owner", () => {
   const source = [
     "nui 1", "point P = coordinate(x: 17, y: 0)",
-    "const input: number = P.x", "const result: number = input"
+    "const input: number = P#x", "const result: number = input"
   ].join("\n");
-  const fixture = fixtureFromSource(source);
+  const fixture = fixtureFromSource(source, true);
   expect(fixture.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
   const compiled = fixture.compiled!.doc;
   const proof = queryDslEvaluationResult(compiled, { line: 3, character: 7 })!.owner;
