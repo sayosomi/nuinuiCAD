@@ -5464,6 +5464,9 @@ export const compileDslDocument = (
   // declarations still needs its text templates scanned for escape/brace
   // structure (only reference resolution itself needs a binding catalog,
   // && gracefully has none here).
+  const authoredTextDeclarations = options.stagedRootScalarReferenceRoles && sourceLexicalNamespace
+    ? new Map(sourceLexicalNamespace.allDeclarations.map(declaration => [declaration.statementId, declaration] as const))
+    : undefined;
   const textTemplateCompilation = hasCompilableGeometryStatements
     ? compileTextTemplates({
         statements: parsed.statements,
@@ -5474,6 +5477,24 @@ export const compileDslDocument = (
         includeStatement,
         authoredGeometryForStatement: options.stagedRootScalarReferenceRoles
           ? statementIndex => ({
+              elementIdForStatementIndex: index => compiled.elementIdsByStatementIndex?.get(index),
+              builtinContext: authoredTextDeclarations && sourceLexicalNamespace ? {
+                sourceDeclarationsByStatementId: authoredTextDeclarations,
+                resolveSourceGeometryPath: name => {
+                  const lookup = resolveSourceLexicalPath(
+                    sourceLexicalNamespace, statementIndex, parseDslReferenceToken(name), { authoredRolePath: true }
+                  );
+                  return lookup.kind === "external" ? { kind: "undefined" } : lookup;
+                },
+                resolveGeometryStageSelection: ({ statementId, members }) => {
+                  const index = authoredTextDeclarations.get(statementId)?.statementIndex;
+                  const id = index === undefined ? undefined : compiled.elementIdsByStatementIndex?.get(index);
+                  return id ? resolveGeometryStageSelection({ elementId: id, useStatementIndex: statementIndex, members })
+                    : { stagePath: ["final"], propertyPath: members };
+                },
+                additionalGeometryResolver: rootGeometryBuiltinResolver
+                  ? input => rootGeometryBuiltinResolver({ ...input, statementIndex }) : undefined
+              } : undefined,
               resolveReceiver: (receiver, member) => {
                 const declaration = sourceLexicalNamespace && resolveAuthoredSourceGeometryDeclaration(
                   sourceLexicalNamespace, statementIndex, parseDslReferenceToken(receiver.name), member?.name);

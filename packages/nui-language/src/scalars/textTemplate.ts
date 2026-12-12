@@ -1,3 +1,7 @@
+import {
+  hasGeometryBuiltinCall, projectAuthoredBuiltinEndpointArguments, resolveBuiltinGeometryArguments,
+  type ResolveBuiltinGeometryArgumentsInput
+} from "./builtinGeometryArgumentResolution";
 // Parses the canonical `label(text: ...)` raw string value into a
 // TextTemplateAst that evaluation, dependency analysis, completion, and source
 // span consumers can all use without re-parsing, re-resolving, || re-scanning
@@ -37,7 +41,7 @@ import {
 } from "./typedDeclarationAnalysis";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { projectAuthoredOrdinaryMember, type ScalarExpressionAst, type ScalarGeometryPropertyReferenceNode } from "./expressionAst";
-import type { TypedScalarExpression } from "./typedExpressionAst";
+import type { ScalarExpressionResolvedGeometryTarget, TypedScalarExpression } from "./typedExpressionAst";
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { IDENTIFIER_PATTERN, scanScalarLiteral, type ScalarSpan } from "./literalScanner";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
@@ -118,6 +122,7 @@ type ParsedHole = {
   readonly ast: ReturnType<typeof parseScalarExpression>["ast"];
   readonly parseDiagnostic?: ReturnType<typeof parseScalarExpression>["diagnostics"][number];
   readonly references: ReturnType<typeof collectReferences>;
+  readonly authoredGeometryBuiltin?: boolean;
 };
 
 /** A quote-aware inspection of one hole. Unlike the strict scalar tokenizer,
@@ -197,7 +202,12 @@ const recordPropertiesFor = (
  * binding reference; geometry-property metadata is resolved from the document
  * element list and source order before deciding whether a hole is numeric.
  */
-type AuthoredTextTemplateGeometry = { resolveReceiver: TypedGeometryPropertyResolutionContext["resolveAuthoredGeometryReceiver"] };
+type AuthoredTextTemplateGeometry = {
+  resolveReceiver: TypedGeometryPropertyResolutionContext["resolveAuthoredGeometryReceiver"];
+  builtinContext?: Pick<ResolveBuiltinGeometryArgumentsInput,
+    "sourceDeclarationsByStatementId" | "resolveSourceGeometryPath" | "resolveGeometryStageSelection" | "additionalGeometryResolver">;
+  elementIdForStatementIndex?: (index: number) => ElementId | undefined;
+};
 
 export const analyzeTextTemplate = (
   source: string,
@@ -221,10 +231,13 @@ export const analyzeTextTemplate = (
     .filter((segment): segment is TextTemplateRawHoleSegment => segment.kind === "hole")
     .map((raw) => {
       const parsed = parseScalarExpression(source, raw.contentSpan, { rolePostfix: authoredGeometry ? true : undefined });
-      const references = parsed.ast ? authoredGeometry
-        ? collectScalarExpressionReferences(parsed.ast, { authoredReceiversAreBoundSeparately: true })
-        : collectReferences(parsed.ast) : [];
-      return { raw, ast: parsed.ast, parseDiagnostic: parsed.diagnostics[0], references };
+      const authoredGeometryBuiltin = !!authoredGeometry?.builtinContext &&
+        hasGeometryBuiltinCall(source.slice(raw.contentSpan.start, raw.contentSpan.end), true);
+      const ast = parsed.ast && authoredGeometryBuiltin ? projectAuthoredBuiltinEndpointArguments(parsed.ast) : parsed.ast;
+      const references = ast ? authoredGeometry
+        ? collectScalarExpressionReferences(ast, { authoredReceiversAreBoundSeparately: true })
+        : collectReferences(ast) : [];
+      return { raw, ast, parseDiagnostic: parsed.diagnostics[0], references, authoredGeometryBuiltin };
     });
 
   const requestKey = (holeIndex: number, referenceIndex: number) => `${holeIndex}:${referenceIndex}`;
@@ -305,7 +318,7 @@ export const analyzeTextTemplate = (
 
     if (!hole.ast) {
       const diagnostic = hole.parseDiagnostic;
-      if (hole.raw.stringOperand || diagnostic?.code === "invalid-number-literal-options") {
+      if (hole.raw.stringOperand || hole.authoredGeometryBuiltin || diagnostic?.code === "invalid-number-literal-options") {
         diagnostics.push({
           span: diagnostic?.span ?? hole.raw.contentSpan,
           code: diagnostic?.code ?? "unexpected-token",
@@ -335,10 +348,38 @@ export const analyzeTextTemplate = (
     }
     const ast = hole.ast;
     const { recordPropertySpanStarts, authoredRecordMembers } = recordPropertiesFor(ast, bindingAnalysis, statementIndex);
+    const builtinResolution = hole.authoredGeometryBuiltin && authoredGeometry?.builtinContext
+      ? resolveBuiltinGeometryArguments({
+        ...authoredGeometry.builtinContext,
+        ast, statementIndex,
+        scalarReferenceResolutions: hole.references.map(({ name }, index) => {
+          const existing = resolutionAt(holeIndex, index);
+          if (existing) return existing;
+          const lookup = authoredGeometry.builtinContext?.resolveSourceGeometryPath?.(name);
+          return lookup?.kind === "resolved" ? {
+            kind: "namespace", reason: "incompatible", name, statementIndex,
+            scopeId: lookup.declaration.scopeId, declarationKind: lookup.declaration.kind,
+            statementId: lookup.declaration.statementId
+          } : { kind: "undefined", name, statementIndex, scopeId: scopeId ?? "" };
+        })
+      }) : undefined;
+    if (builtinResolution?.issues.length) {
+      diagnostics.push(...builtinResolution.issues.map(issue => ({ ...issue, code: TEXT_TEMPLATE_HOLE_INVALID_CODE })));
+      continue;
+    }
+    const runtimeGeometry = (target: ScalarExpressionResolvedGeometryTarget | null): ScalarExpressionResolvedGeometryTarget | null => {
+      if (!target || (target.kind && target.kind !== "drawable")) return target;
+      const id = authoredGeometry?.elementIdForStatementIndex?.(target.statementIndex);
+      return id ? { ...target, statementId: id } : target;
+    };
+    const builtinOperandStarts = builtinResolution ? new Set([
+      ...builtinResolution.geometryPropertyTargets.keys(), ...builtinResolution.geometryEndpointTargets.keys()
+    ]) : undefined;
     const geometryResolution = resolveGeometryPropertyMetadata(ast, elements, sourceOrderByElementId, {
       currentElement,
       currentSourceOrder: statementIndex,
-      skipPropertySpanStarts: recordPropertySpanStarts,
+      skipPropertySpanStarts: builtinOperandStarts
+        ? new Set([...recordPropertySpanStarts, ...builtinOperandStarts]) : recordPropertySpanStarts,
       // A later drawable in the nearest lexical scope already owns the
       // template reference; dependency ordering schedules that exact target.
       allowLaterAuthoredGeometryReceiver: authoredGeometry ? true : undefined,
@@ -363,6 +404,7 @@ export const analyzeTextTemplate = (
     // expression would leave the runtime to resolve the authored name again.
     const isNumericEligible =
       !hole.raw.stringOperand &&
+      !builtinResolution &&
       !hasNumericGeometryProperty &&
       recordPropertySpanStarts.size === 0 &&
       !hasChoiceGeometryProperty &&
@@ -383,8 +425,13 @@ export const analyzeTextTemplate = (
 
     // Canonical geometry holes may also read a resolved numeric iteration binding.
     let hasReferenceDiagnostic = false;
-    const referenceResolutions: BindingResolution[] = [];
+    const referenceResolutions: (BindingResolution | import("./typedExpressionAst").ScalarExpressionResolvedReference)[] = [];
     hole.references.forEach((reference, referenceIndex) => {
+      const builtin = builtinResolution?.references[referenceIndex];
+      if (builtin?.kind === "resolvedGeometry") {
+        referenceResolutions.push({ ...builtin, target: runtimeGeometry(builtin.target) });
+        return;
+      }
       const resolution = canResolve ? resolutionAt(holeIndex, referenceIndex) : undefined;
       if (!resolution || resolution.kind !== "resolved") {
         diagnostics.push({
@@ -438,6 +485,7 @@ export const analyzeTextTemplate = (
           statementIndex,
           catalog: bindingAnalysis.catalog,
           authoredRecordMembers,
+          skipPropertySpanStarts: builtinOperandStarts,
           referenceResolutions
         })
       : null;
@@ -465,7 +513,11 @@ export const analyzeTextTemplate = (
     const checked = typecheckScalarExpression(prepared?.ast ?? ast, {
       expectedType: hole.raw.stringOperand ? { kind: "string" } : null,
       references: prepared?.references ?? referenceResolutions,
-      geometryPropertyReferences: geometryResolution.geometryPropertyReferences
+      geometryPropertyReferences: geometryResolution.geometryPropertyReferences,
+      geometryBuiltinArguments: builtinResolution && new Map([...builtinResolution.geometryPropertyTargets].map(([start, target]) =>
+        [start, runtimeGeometry(target)])),
+      geometryEndpointArguments: builtinResolution && new Map([...builtinResolution.geometryEndpointTargets].map(([start, endpoint]) =>
+        [start, { ...endpoint, target: runtimeGeometry(endpoint.target) }]))
     });
     if (checked.diagnostics.length > 0) {
       diagnostics.push(...checked.diagnostics.map((diagnostic) => ({

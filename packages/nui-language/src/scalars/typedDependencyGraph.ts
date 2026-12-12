@@ -2171,6 +2171,19 @@ export const buildTypedDependencyGraph = ({
     }
   }
 
+  for (const [key, template] of textTemplates ?? []) {
+    const statementIndex = Number(key.slice(0, key.indexOf(":")));
+    const elementId = elementIdByStatementIndex.get(statementIndex);
+    if (!elementId) continue;
+    const from = elementEndpoint(elementsById, elementId, statementIndex);
+    for (const segment of template.segments) {
+      if (segment.kind !== "hole" || segment.holeKind === "numeric") continue;
+      for (const { argument, guards } of geometryMeasurementArgumentsIn(segment.expression)) {
+        if (argument.target) addResolvedGeometryTargetDependency(from, argument.target, guards, key);
+      }
+    }
+  }
+
   const addImmutableGeometryCarryPlanDependencies = (
     plan: ImmutableForGroupPlan,
     ownerElementId: ElementId,

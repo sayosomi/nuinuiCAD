@@ -46,4 +46,6 @@ export type ElementEvaluationContext = {
   textTemplate?: TextTemplateAst;
   resolveScalarBinding?: (bindingId: BindingId) => ScalarEvaluation;
   resolveScalarGeometryProperty?: ScalarEvaluationEnvironment["lookupGeometryProperty"];
+  resolveScalarGeometryTarget?: ScalarEvaluationEnvironment["lookupGeometryTarget"];
+  resolveScalarGeometryCollectionEndpoint?: ScalarEvaluationEnvironment["lookupGeometryCollectionEndpoint"];
 };

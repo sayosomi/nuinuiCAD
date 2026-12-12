@@ -3394,7 +3394,9 @@ export const evaluateElements = (
         ? {
             textTemplate: textTemplateForElement,
             resolveScalarBinding: ancestorIterationVariables.length > 0 ? lookupBinding : resolveScalarBindingForText,
-            resolveScalarGeometryProperty
+            resolveScalarGeometryProperty,
+            resolveScalarGeometryTarget: target => resolveGeometryTargetForEvaluation(target, sourceOrder, lookupBinding),
+            resolveScalarGeometryCollectionEndpoint: collectionLookupsForEvaluation(sourceOrder).lookupGeometryCollectionEndpoint
           }
         : {})
     }, { mirrorCopyPreviews });

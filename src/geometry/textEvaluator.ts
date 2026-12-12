@@ -56,6 +56,8 @@ export const evaluateTextElement = (
           localVariableNames: context.localVariables.localVariableNames,
           currentElement: element,
           resolveGeometryProperty: context.resolveScalarGeometryProperty,
+          resolveGeometryTarget: context.resolveScalarGeometryTarget,
+          resolveGeometryCollectionEndpoint: context.resolveScalarGeometryCollectionEndpoint,
           elements: context.elements
         },
         context.resolveScalarBinding!

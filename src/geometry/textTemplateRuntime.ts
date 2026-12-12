@@ -141,6 +141,8 @@ export type TextTemplateElementContext = {
   currentElement: CadElement;
   elements?: CadElement[];
   resolveGeometryProperty?: ScalarEvaluationEnvironment["lookupGeometryProperty"];
+  resolveGeometryTarget?: ScalarEvaluationEnvironment["lookupGeometryTarget"];
+  resolveGeometryCollectionEndpoint?: ScalarEvaluationEnvironment["lookupGeometryCollectionEndpoint"];
 };
 
 /** Evaluation result consumed by textEvaluator.ts. */
@@ -182,7 +184,9 @@ export const evaluateElementTextTemplate = (
 
   const result = evaluateTextTemplate(ast, {
     lookupBinding: resolveBinding,
-    lookupGeometryProperty: context.resolveGeometryProperty
+    lookupGeometryProperty: context.resolveGeometryProperty,
+    lookupGeometryTarget: context.resolveGeometryTarget,
+    lookupGeometryCollectionEndpoint: context.resolveGeometryCollectionEndpoint
   }, evaluateNumericExpressionHole, textNumber);
   if (result.status === "ok") return { text: result.text };
 

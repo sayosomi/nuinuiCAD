@@ -80,6 +80,76 @@ it.each(["Edge#length", "Outer.Edge#length"])(
   }
 );
 
+it.each([
+  ["distance(Edge#start, Edge#end)", "5"],
+  ["lineAngle(Horizontal#start, Vertical#end)", "90"],
+  ["distance(A, B)", "5"],
+  ["distance(A, Edge#end)", "5"],
+  ["distance(G::Edge#start, G::Edge#end)", "13"]
+])("evaluates authored geometry builtin %s in a root label", (expression, expected) => {
+  const source = [
+    "nui 1",
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 3, y: 4)",
+    "line Edge = segment(start: A, end: B)",
+    "line Horizontal = segment(start: (0, 0), end: (5, 0))",
+    "line Vertical = segment(start: (0, 0), end: (0, 6))",
+    "group G {",
+    "  line Edge = segment(start: (0, 0), end: (5, 12))",
+    "}",
+    `text T = label(text: "value=\${${expression}}", anchor: (0, 10), size: 3)`
+  ].join("\n");
+  const compiled = compileDslDocument(source, {
+    stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(source.split("\n").map((_, index) => [index, `authored-template-builtin-${index}`]))
+  });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("Expected a compiled document");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
+    statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }, evaluationLimitIndex: undefined });
+  const label = elements.find(element => element.name === "T")!;
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: `value=${expected}` });
+  }
+});
+
+it("keeps authored label measurements on their selected stage and rejects legacy endpoint spellings", () => {
+  const source = [
+    "nui 1",
+    'text Before = label(text: "${distance(Edge#start, Edge#end)}", anchor: (0, 10), size: 3)',
+    "line Edge = segment(start: (0, 0), end: (3, 4))",
+    "move Edge(from: (0, 0), to: (10, 0), scale: 2)",
+    'text After = label(text: "${distance(Edge#start, Edge#end)}", anchor: (0, 20), size: 3)'
+  ].join("\n");
+  const optionsForTest = { stagedRootScalarReferenceRoles: true } as const;
+  const compiled = compileDslDocument(source, optionsForTest);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("Expected a compiled document");
+  const elements = compiled.document.elements;
+  const owner = elements.find(element => element.name === "Edge")!.id;
+  for (const name of ["Before", "After"]) {
+    const id = elements.find(element => element.name === name)!.id;
+    expect(compiled.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+      from: expect.objectContaining({ kind: "element", id }),
+      to: expect.objectContaining({ kind: "geometry-stage", ownerId: owner }),
+      requiredness: "required"
+    }));
+  }
+  const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
+    statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }, evaluationLimitIndex: undefined });
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    expect(result.errors).toEqual([]);
+    for (const [name, text] of [["Before", "5"], ["After", "10"]]) {
+      expect(result.computedGeometry.get(elements.find(element => element.name === name)!.id)).toMatchObject({ kind: "text", text });
+    }
+  }
+  for (const spelling of ["Edge:start", "Edge.start", "Edge#length"]) {
+    expect(compileDslDocument(source.replace("Edge#start", spelling), optionsForTest).document).toBeNull();
+  }
+});
+
 describe("Task 27 production routing: compileDslDocument -> evaluateElements/canUseRustEvaluationForElements", () => {
   it("前身頃を2枚カット: a typed string hole evaluates via the AST path", () => {
     const { result, textElementId } = evaluateSource(
