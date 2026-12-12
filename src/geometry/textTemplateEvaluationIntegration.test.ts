@@ -176,6 +176,74 @@ it.each([
   }
 });
 
+const indexedLabelSource = (expression: string) => [
+  "nui 1",
+  "point A = coordinate(x: 0, y: 0)",
+  "point P = coordinate(x: 3, y: 4)",
+  "line First = segment(start: A, end: P)",
+  "line Second = segment(start: (0, 5), end: (0, 17))",
+  "const Ps: point[] = [A, P]",
+  "const Edges: line[] = [First, Second]",
+  "const i: number = 1",
+  "const Derived: point[] = [Second#start, Second#end]",
+  "const Alias: line[] = Edges",
+  `text T = label(text: "value=\${${expression}}", anchor: A, size: 3)`
+].join("\n");
+
+const compileIndexedLabel = (expression: string) => {
+  const source = indexedLabelSource(expression);
+  const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, true);
+  return compileDslDocument(source, { preparsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `indexed-label-${index}`])) });
+};
+
+it.each(["1", "i"].flatMap(index => ["start", "end"].map(endpoint => [index, endpoint])))(
+  "refuses an indexed point endpoint in a label: [%s]#%s",
+  (index, endpoint) => {
+    const expression = `distance(Ps[${index}]#${endpoint}, A)`;
+    const compiled = compileIndexedLabel(expression);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", code: "text-template-hole-invalid", line: 11
+    }));
+  }
+);
+
+it.each([
+  "distance(Derived[1]#start, A)", "distance(Derived[i]#end, A)",
+  "lineAngle(Ps[1]#start, Edges[0]#end)", "lineAngle(Ps[i]#end, Edges[0]#end)",
+  "distance(Edges[i]#end, A)", "distance(Edges[2]#start, A)"
+])("refuses a nonrepresentable indexed label target: %s", expression => {
+  const compiled = compileIndexedLabel(expression);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
+    severity: "error", code: "text-template-hole-invalid", line: 11
+  }));
+});
+
+it.each([
+  ["distance(Ps[1], A)", "5"],
+  ["distance(Ps[i], A)", "5"],
+  ["distance(Edges[1]#start, A)", "5"],
+  ["distance(Derived[1], A)", "17"],
+  ["distance(Derived[i], A)", "17"],
+  ["distance(Alias[1]#end, A)", "17"],
+  ["distance(Edges[1]#start, Edges[1]#end)", "12"],
+  ["lineAngle(Edges[0]#start, Edges[i]#end)", "36.87"]
+])("evaluates the exact indexed label operand %s", (expression, expected) => {
+  const compiled = compileIndexedLabel(expression);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document || !compiled.statementMap || !compiled.majorVersion) throw new Error("Expected a compiled document");
+  const elements = compiled.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: { ...compiled, document: compiled.document,
+    statementMap: compiled.statementMap, majorVersion: compiled.majorVersion }, evaluationLimitIndex: undefined });
+  const label = elements.find(element => element.name === "T")!;
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(label.id)).toMatchObject({ kind: "text", text: `value=${expected}` });
+  }
+});
+
 it("keeps authored label measurements on their selected stage and rejects legacy endpoint spellings", () => {
   const source = [
     "nui 1",

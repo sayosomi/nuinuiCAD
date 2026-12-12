@@ -2305,94 +2305,80 @@ export const compileDslDocument = (
     : undefined;
 
   const rootGeometryBuiltinResolver = sourceLexicalNamespace
-    ? ({ statementIndex, node, expectedGeometryType }: {
+    ? ({ statementIndex, node, expectedGeometryType, geometryEndpoint }: {
         statementIndex: number;
         node: Extract<ScalarExpressionAst, { kind: "reference" | "collectionIndex" | "geometryProperty" }>;
         occurrenceIndex: number | null;
         expectedGeometryType: import("./moduleGeometryInterfaces").ModuleGeometryInterfaceType;
-      }) => {
-        if (node.kind === "geometryProperty" && node.occurrenceIndex?.kind === "numberLiteral") {
-          const lookup = resolveSourceLexicalPath(
-            sourceLexicalNamespace,
-            statementIndex,
-            parseDslReferenceToken(node.elementName)
-          );
-          const collection = lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration"
-            ? sourceLexicalNamespace.geometryArraySemanticAnalysis
-              ? collectionValueSemanticForStatement(sourceLexicalNamespace.geometryArraySemanticAnalysis, lookup.declaration.statementIndex)
-              : null
-            : undefined;
-          let value = collection?.value ?? null;
-          const seen = new Set<string>();
-          while (value?.kind === "alias" && !seen.has(value.targetValueId)) {
-            seen.add(value.targetValueId);
-            value = geometryArraySemanticForValueId(value.targetValueId)?.value ?? null;
-          }
-          const index = node.occurrenceIndex.value;
-          if (value?.kind === "literal" && Number.isInteger(index) && index >= 0) {
-            const member = value.members[index];
-            const target = member?.target;
-            if (target?.kind === "geometry") {
-              const statementId = target.statementId;
-              if (isModuleGeometryInterfaceAssignable(target.interfaceType, expectedGeometryType)) {
-                return {
-                  statementId,
-                  statementIndex: target.statementIndex,
-                  geometryType: target.interfaceType,
-                  stagePath: target.stagePath ?? ["final"]
-                };
-              }
+        geometryEndpoint?: boolean;
+      }): ScalarExpressionResolvedGeometryTarget | undefined => {
+        const indexed = node.kind === "collectionIndex"
+          ? { name: node.name, index: node.index, property: undefined }
+          : node.kind === "geometryProperty" && node.occurrenceIndex
+            ? { name: node.elementName, index: node.occurrenceIndex, property: node.property }
+            : null;
+        if (indexed) {
+          const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, parseDslReferenceToken(indexed.name));
+          if (lookup.kind !== "resolved" || lookup.declaration.kind !== "typedDeclaration" ||
+              lookup.declaration.statement.kind !== "typedDeclaration") return undefined;
+          const analysis = sourceLexicalNamespace.geometryArraySemanticAnalysis;
+          const valueType = dslRequiredValueTypeOf(lookup.declaration.statement.valueType);
+          const collection = analysis && collectionValueSemanticForStatement(analysis, lookup.declaration.statementIndex);
+          if (!analysis || !collection || !isDslArrayValueType(valueType) ||
+              !isDslGeometryValueType(valueType.elementType)) return undefined;
+
+          const elementType = valueType.elementType.kind;
+          const endpoint = indexed.property === "start" || indexed.property === "end";
+          // Prove the selector against the declared member, not its backing
+          // drawable: a point[] can itself be built from derived points.
+          const pointKey = endpoint && elementType !== "point" && expectedGeometryType === "point" && !geometryEndpoint
+            ? indexed.property : undefined;
+          const endpointCarrier = geometryEndpoint && endpoint && elementType !== "point";
+          if (!pointKey && ((indexed.property && !endpointCarrier) ||
+              !isModuleGeometryInterfaceAssignable(elementType, expectedGeometryType))) return undefined;
+          const geometryType = pointKey ? "point" : elementType;
+          const collectionLength = collectionLengthForValueId(analysis, collection.statementId);
+
+          if (indexed.index.kind === "numberLiteral") {
+            const index = indexed.index.value;
+            if (!Number.isInteger(index) || index < 0 || (collectionLength !== null && index >= collectionLength)) return undefined;
+            let value = collection.value;
+            const seen = new Set<string>();
+            while (value?.kind === "alias" && !seen.has(value.targetValueId)) {
+              seen.add(value.targetValueId);
+              value = geometryArraySemanticForValueId(value.targetValueId)?.value ?? null;
             }
-            if (target?.kind === "geometryValue" && isModuleGeometryInterfaceAssignable(target.interfaceType, expectedGeometryType)) {
-              return {
-                kind: "geometryValue" as const,
-                occurrence: { sourceStatementId: target.statementId, instancePath: [] },
+            const target = value?.kind === "literal" ? value.members[index]?.target : undefined;
+            if (target?.kind === "geometry" || target?.kind === "geometryValue") {
+              const selectedKey = pointKey ?? target.pointKey;
+              const selected = {
                 statementId: target.statementId,
                 statementIndex: target.statementIndex,
-                geometryType: target.interfaceType,
+                geometryType,
+                ...(selectedKey ? { pointKey: selectedKey } : {}),
                 stagePath: target.stagePath ?? ["final"]
               };
+              return target.kind === "geometryValue"
+                ? { ...selected, kind: "geometryValue", occurrence: { sourceStatementId: target.statementId, instancePath: [] } }
+                : selected;
             }
           }
-          return undefined;
-        }
-        if (node.kind === "geometryProperty" && node.occurrenceIndex) {
-          const lookup = resolveSourceLexicalPath(
-            sourceLexicalNamespace,
-            statementIndex,
-            parseDslReferenceToken(node.elementName)
-          );
-          const analysis = sourceLexicalNamespace.geometryArraySemanticAnalysis;
-          const sourceStatement = lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration"
-            ? lookup.declaration.statement as Extract<DslStatement, { kind: "typedDeclaration" }>
-            : null;
-          const valueType = lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration"
-            ? dslRequiredValueTypeOf(sourceStatement?.valueType)
-            : null;
-          const collection = lookup.kind === "resolved" && lookup.declaration.kind === "typedDeclaration" && analysis
-            ? collectionValueSemanticForStatement(analysis, lookup.declaration.statementIndex)
-            : null;
-          if (
-            lookup.kind === "resolved" &&
-            lookup.declaration.kind === "typedDeclaration" &&
-            analysis && collection && valueType &&
-            isDslArrayValueType(valueType) &&
-            isDslGeometryValueType(valueType.elementType) &&
-            isModuleGeometryInterfaceAssignable(valueType.elementType.kind, expectedGeometryType)
-          ) {
-            geometryCollectionNodeForValueId(collection.statementId);
-            return {
-              kind: "geometryCollectionIndex" as const,
-              statementId: collection.statementId,
-              statementIndex: collection.statementIndex,
-              geometryType: expectedGeometryType,
-              collectionValueId: collection.statementId,
-              collectionLength: collectionLengthForValueId(analysis, collection.statementId),
-              targetSourceOrder: lookup.declaration.statementIndex,
-              index: null
-            };
-          }
-          return undefined;
+
+          // The existing dynamic carrier can select a point member or a
+          // path for a tangent operand, not project a runtime path to a
+          // point. Do not emit a pointKey that the wire cannot represent.
+          if (pointKey) return undefined;
+          geometryCollectionNodeForValueId(collection.statementId);
+          return {
+            kind: "geometryCollectionIndex",
+            statementId: collection.statementId,
+            statementIndex: collection.statementIndex,
+            geometryType: expectedGeometryType,
+            collectionValueId: collection.statementId,
+            collectionLength,
+            targetSourceOrder: lookup.declaration.statementIndex,
+            index: null
+          };
         }
         if (node.kind === "reference") {
           const lookup = resolveSourceLexicalPath(sourceLexicalNamespace, statementIndex, parseDslReferenceToken(node.name));
