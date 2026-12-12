@@ -1609,3 +1609,59 @@ describe("#2178 interpolation and explicit geometry IDs", () => {
     }
   });
 });
+
+it.each([false, true])("#2156 captures the actual record slot in TS and persistent Rust (ordered=%s)", async ordered => {
+  const declaration = 'const c: Config = Config(label: "", flag: false, amount: 5 + 7)';
+  const lines = ["nui 1", "record Other(amount: number)", "const other: Other = Other(amount: 99)",
+    "record Config(amount: number, flag: boolean, label: string)",
+    ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}", "group Scope {", "  " + declaration, "}"] : [declaration])];
+  const f = fixtureFromSource(lines.join("\r\n"));
+  expect(f.compiled!.diagnostics).toEqual([]);
+  const doc = f.compiled!.doc;
+  const line = lines.findIndex(text => text.includes(declaration));
+  const runtime = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  const options = optionsFor(f);
+  try {
+    const baselineTS = evaluateElementsReferencePayload(f.elements, options);
+    const baselineRust = await runtime.evaluate(f.elements, options);
+    for (const baseline of [baselineTS, baselineRust]) {
+      expect(baseline.errors).toEqual([]);
+      expect(baseline).not.toHaveProperty("inspectionResult");
+    }
+    const cases = [
+      ["amount", "5 + 7", 12, 12, [12, 5, 7]], ["+", "5 + 7", 12, 12, [12, 5, 7]],
+      ["5", "5", 12, 5, [5]], ["7", "7", 12, 7, [7]],
+      ["flag", "false", false, false, [false]], ["label", '""', "", "", [""]]
+    ] as const;
+    for (const [token, text, ownerValue, selected, preorder] of cases) {
+      const target = queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) });
+      expect(target?.selector?.mode).toBe(ordered ? "ordered" : "ordinary");
+      const { selector, owner } = target!;
+      const other = queryDslEvaluationResult(doc, { line: 2, character: lines[2]!.indexOf("amount") });
+      expect(owner.bindingId).not.toBe(other?.owner.bindingId);
+      for (const [payload, baseline] of [
+        [evaluateElementsReferencePayload(f.elements, { ...options, inspectionSelector: selector }), baselineTS],
+        [await runtime.evaluate(f.elements, { ...options, inspectionSelector: selector }), baselineRust]
+      ] as const) {
+        const { inspectionResult, ...unchanged } = payload;
+        expect(unchanged).toEqual(baseline);
+        if (ordered) expect(payload.computedScalarBindingVersions).toContainEqual(expect.objectContaining({
+          versionId: owner.versionId, bindingId: owner.bindingId, statementId: owner.statementId, status: "executed"
+        }));
+        const declarationValue = readDslEvaluationResult(target!, evaluationPayloadToResult(payload));
+        expect(declarationValue).toEqual({ kind: typeof ownerValue, value: ownerValue });
+        const rows = readDslScalarInspectionRows(doc, target!, inspectionResult, declarationValue!);
+        expect(rows?.[0]).toEqual({ expression: text, value: { kind: typeof selected, value: selected } });
+        expect(rows?.map(row => row.value.value)).toEqual(preorder);
+        if (inspectionResult?.status !== "ok") throw new Error("real capture missing");
+        const wrongSlot = { ...inspectionResult, selector: { ...inspectionResult.selector, bindingId: other!.owner.bindingId } };
+        expect(readDslScalarInspectionRows(doc, target!, wrongSlot, declarationValue!)).toBeNull();
+      }
+    }
+  } finally {
+    await runtime.dispose();
+  }
+});
