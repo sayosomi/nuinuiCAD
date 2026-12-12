@@ -11,7 +11,7 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geomet
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import {
   createRustStdioParityClient,
-  fixtureFromSource,
+  fixtureFromSource as compileFixtureFromSource,
   isRustEligibleFixture,
   normalizeParityPayload,
   optionsFor,
@@ -21,6 +21,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const fixtureFromSource = (source: string) => compileFixtureFromSource(source, true);
 type Fixture = ReturnType<typeof fixtureFromSource>;
 
 const rootBindingFor = (fixture: Fixture, name: string) => {
@@ -144,12 +145,12 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "for n in empty carry l: line = seed {",
       "  next l = l",
       "}",
-      "const angle: number = l.startAngleDeg",
-      "const startX: number = l.start.x",
-      "const startY: number = l.start.y",
-      "const endX: number = l.end.x",
-      "const endY: number = l.end.y",
-      "const length: number = l.length"
+      "const angle: number = l#startAngleDeg",
+      "const startX: number = l#start#x",
+      "const startY: number = l#start#y",
+      "const endX: number = l#end#x",
+      "const endY: number = l#end#y",
+      "const length: number = l#length"
     ].join("\n"), "exact root empty-loop reproduction");
 
     const carries = geometryCarriesFor(evaluated.fixture);
@@ -205,11 +206,11 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "for n in empty carry edge: line = seed {",
       "  next edge = seed",
       "}",
-      "const startX: number = edge.start.x",
-      "const startY: number = edge.start.y",
-      "const endX: number = edge.end.x",
-      "const endY: number = edge.end.y",
-      "const length: number = edge.length"
+      "const startX: number = edge#start#x",
+      "const startY: number = edge#start#y",
+      "const endX: number = edge#end#x",
+      "const endY: number = edge#end#y",
+      "const length: number = edge#length"
     ].join("\n"), "drawable zero-length initializer");
 
     const carry = geometryCarriesFor(evaluated.fixture)[0];
@@ -240,18 +241,18 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "  for n in empty carry edge: line = input {",
       "    next edge = edge",
       "  }",
-      "  export const startX: number = edge.start.x",
-      "  export const endY: number = edge.end.y",
-      "  export const length: number = edge.length",
+      "  export const startX: number = edge#start#x",
+      "  export const endY: number = edge#end#y",
+      "  export const length: number = edge#length",
       "}",
       "instance A = M(input: first)",
       "instance B = M(input: second)",
-      "const aStartX: number = A::startX",
-      "const aEndY: number = A::endY",
-      "const aLength: number = A::length",
-      "const bStartX: number = B::startX",
-      "const bEndY: number = B::endY",
-      "const bLength: number = B::length"
+      "const aStartX: number = A.startX",
+      "const aEndY: number = A.endY",
+      "const aLength: number = A.length",
+      "const bStartX: number = B.startX",
+      "const bEndY: number = B.endY",
+      "const bLength: number = B.length"
     ].join("\n"), "separate Module instances");
 
     const carries = geometryCarriesFor(evaluated.fixture);
@@ -294,27 +295,27 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "  next z = zero",
       "  next g = Generated",
       "}",
-      "const aStartX: number = a.start.x",
-      "const aStartY: number = a.start.y",
-      "const aEndX: number = a.end.x",
-      "const aEndY: number = a.end.y",
-      "const aLength: number = a.length",
-      "const bStartX: number = b.start.x",
-      "const bStartY: number = b.start.y",
-      "const bEndX: number = b.end.x",
-      "const bEndY: number = b.end.y",
-      "const bLength: number = b.length",
-      "const zStartX: number = z.start.x",
-      "const zStartY: number = z.start.y",
-      "const zEndX: number = z.end.x",
-      "const zEndY: number = z.end.y",
-      "const zLength: number = z.length",
-      "const zAngle: number = z.startAngleDeg",
-      "const gStartX: number = g.start.x",
-      "const gStartY: number = g.start.y",
-      "const gEndX: number = g.end.x",
-      "const gEndY: number = g.end.y",
-      "const gLength: number = g.length"
+      "const aStartX: number = a#start#x",
+      "const aStartY: number = a#start#y",
+      "const aEndX: number = a#end#x",
+      "const aEndY: number = a#end#y",
+      "const aLength: number = a#length",
+      "const bStartX: number = b#start#x",
+      "const bStartY: number = b#start#y",
+      "const bEndX: number = b#end#x",
+      "const bEndY: number = b#end#y",
+      "const bLength: number = b#length",
+      "const zStartX: number = z#start#x",
+      "const zStartY: number = z#start#y",
+      "const zEndX: number = z#end#x",
+      "const zEndY: number = z#end#y",
+      "const zLength: number = z#length",
+      "const zAngle: number = z#startAngleDeg",
+      "const gStartX: number = g#start#x",
+      "const gStartY: number = g#start#y",
+      "const gEndX: number = g#end#x",
+      "const gEndY: number = g#end#y",
+      "const gLength: number = g#length"
     ].join("\n"), "selected-stage next value, zero-length next value, and snapshot");
 
     const carries = geometryCarriesFor(evaluated.fixture);
@@ -374,8 +375,8 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "  next missingCarry = missingCarry",
       "  next disabledCarry = disabledCarry",
       "}",
-      "const missingCarryLength: number = missingCarry.length",
-      "const disabledCarryLength: number = disabledCarry.length",
+      "const missingCarryLength: number = missingCarry#length",
+      "const disabledCarryLength: number = disabledCarry#length",
       "const missingBuiltin: number = lineDistance(probe, missing)",
       "const disabledBuiltin: number = lineDistance(probe, disabled)"
     ].join("\n"), "missing and disabled targets");
@@ -412,8 +413,8 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "point probe = coordinate(x: 2, y: 3)",
       "const pureDistance: number = lineDistance(probe, pureZero)",
       "const drawableDistance: number = lineDistance(probe, drawableZero)",
-      "const pureAngle: number = lineAngle(pureZero.start, valid.end)",
-      "const drawableAngle: number = lineAngle(valid.start, drawableZero.end)"
+      "const pureAngle: number = lineAngle(pureZero#start, valid#end)",
+      "const drawableAngle: number = lineAngle(valid#start, drawableZero#end)"
     ].join("\n"), "strict zero-length geometry builtins");
 
     for (const payload of [evaluated.tsPayload, evaluated.rustPayload]) {
@@ -447,10 +448,10 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "const Arc: path = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
       "const Curve: path = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 0, endAngle: 180, endLength: 0)",
       "const Offset: path = offset(sources: [Curve], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)",
-      "const lineArc: number = lineAngle(Horizontal.start, Arc.start)",
-      "const arcEnds: number = lineAngle(Arc.start, Arc.end)",
-      "const zeroHandleBezier: number = lineAngle(Curve.start, Curve.end)",
-      "const offsetArc: number = lineAngle(Offset.end, Arc.start)"
+      "const lineArc: number = lineAngle(Horizontal#start, Arc#start)",
+      "const arcEnds: number = lineAngle(Arc#start, Arc#end)",
+      "const zeroHandleBezier: number = lineAngle(Curve#start, Curve#end)",
+      "const offsetArc: number = lineAngle(Offset#end, Arc#start)"
     ].join("\n"), "endpoint tangent path families and geometry values");
 
     for (const payload of [evaluated.tsPayload, evaluated.rustPayload]) {
@@ -475,28 +476,28 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "arc Quarter = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
       "path Quarter_base = from(source: Quarter)",
       "reverse Quarter ()",
-      "const baseStartAngle: number = lineAngle(Quarter_base.start, Horizontal.start)",
-      "const reversedStartAngle: number = lineAngle(Quarter.start, Horizontal.start)",
-      "const reversedStartMatchesBaseEnd: number = lineAngle(Quarter.start, Quarter_base.end)",
+      "const baseStartAngle: number = lineAngle(Quarter_base#start, Horizontal#start)",
+      "const reversedStartAngle: number = lineAngle(Quarter#start, Horizontal#start)",
+      "const reversedStartMatchesBaseEnd: number = lineAngle(Quarter#start, Quarter_base#end)",
       "point SplitTop = coordinate(x: 5, y: 22.5)",
       "curve SplitCurve = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 30, endAngle: 270, endLength: 30)",
       "line Split = split(source: SplitCurve, at: SplitTop)",
-      "const splitEndpointAngle: number = lineAngle(Split.start, Split.end)",
+      "const splitEndpointAngle: number = lineAngle(Split#start, Split#end)",
       "for i in range(min: 0, max: 1, step: 1) {",
       "  line Occurrence = segment(start: (0, 0), end: (10, i * 10))",
       "}",
-      "const occurrenceZeroAngle: number = lineAngle(Occurrence[0].start, Horizontal.start)",
-      "const occurrenceOneAngle: number = lineAngle(Occurrence[1].start, Horizontal.start)",
+      "const occurrenceZeroAngle: number = lineAngle(Occurrence[0]#start, Horizontal#start)",
+      "const occurrenceOneAngle: number = lineAngle(Occurrence[1]#start, Horizontal#start)",
       "const Paths: path[] = [Horizontal, Diagonal]",
-      "const collectionAngle: number = lineAngle(Paths[1].start, Horizontal.start)",
+      "const collectionAngle: number = lineAngle(Paths[1]#start, Horizontal#start)",
       "module Measure(source: line) {",
       "  line Axis = segment(start: (0, 0), end: (10, 0))",
-      "  export const parameterAngle: number = lineAngle(source.start, Axis.start)",
+      "  export const parameterAngle: number = lineAngle(source#start, Axis#start)",
       "}",
       "instance MeasureDiagonal = Measure(source: Diagonal)",
       "instance MeasureOccurrence = Measure(source: Occurrence[1])",
-      "const moduleParameterAngle: number = MeasureDiagonal::parameterAngle",
-      "const occurrenceModuleParameterAngle: number = MeasureOccurrence::parameterAngle"
+      "const moduleParameterAngle: number = MeasureDiagonal.parameterAngle",
+      "const occurrenceModuleParameterAngle: number = MeasureOccurrence.parameterAngle"
     ].join("\n"), "endpoint identity across selected geometry boundaries");
 
     const horizontal = evaluated.fixture.elements.find((element) => element.name === "Horizontal");
@@ -600,8 +601,8 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "  for i in one carry edge: line = source {",
       "    next edge = source",
       "  }",
-      "  export const parameterAngle: number = lineAngle(source.start, Axis.start)",
-      "  export const carriedAngle: number = lineAngle(edge.start, Axis.start)",
+      "  export const parameterAngle: number = lineAngle(source#start, Axis#start)",
+      "  export const carriedAngle: number = lineAngle(edge#start, Axis#start)",
       "}",
       "instance MeasureDiagonal = Measure(source: Diagonal)",
       "instance MeasureOccurrence = Measure(source: Occurrence[1])"
@@ -654,7 +655,7 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "  export const out: path = edge",
       "}",
       "instance Use = Forward(source: Curve)",
-      "const result: number = lineAngle(Use::out.start, Axis.start)"
+      "const result: number = lineAngle(Use.out#start, Axis#start)"
     ].join("\n"));
     expectAccepted(fixture, "Issue #1380 minimal source");
     expect(isRustEligibleFixture(fixture), "Issue #1380 production-host Rust eligibility").toBe(true);
@@ -711,8 +712,8 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "}",
       "instance First = Forward(source: Curve)",
       "instance Second = Forward(source: Curve)",
-      "const firstAngle: number = lineAngle(First::out.start, Axis.start)",
-      "const secondAngle: number = lineAngle(Second::out.end, Axis.start)"
+      "const firstAngle: number = lineAngle(First.out#start, Axis#start)",
+      "const secondAngle: number = lineAngle(Second.out#end, Axis#start)"
     ].join("\n"));
     expectAccepted(fixture, "distinct exported carry instances");
     expect(isRustEligibleFixture(fixture), "distinct exported carry production eligibility").toBe(true);
@@ -762,7 +763,7 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
       "  export const out: path = source",
       "}",
       "instance Use = Forward(source: Curve)",
-      "const result: number = lineAngle(Use::out.start, Axis.start)"
+      "const result: number = lineAngle(Use.out#start, Axis#start)"
     ].join("\n"), "qualified non-carry Module export forwarding");
     const curve = evaluated.fixture.elements.find((element) => element.name === "Curve");
     expect(rootLineAngleCallFor(evaluated.fixture, "result").args[0]).toMatchObject({
@@ -778,7 +779,7 @@ describe("SAY-508 zero-length immutable geometry carries through persistent Rust
   }, 120_000);
 
   it("reports the removed lineAngle(line, line) form through canonical compilation", () => {
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "line First = segment(start: (0, 0), end: (10, 0))",
       "line Second = segment(start: (0, 0), end: (0, 10))",
