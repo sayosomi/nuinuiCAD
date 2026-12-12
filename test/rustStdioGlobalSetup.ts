@@ -63,7 +63,9 @@ const fixtureTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/arithmeticOperatorNumericRuntimeRust.integration.test.ts"),
   resolve(repositoryRoot, "test/recordScalarNumericFallbackRust.integration.test.ts"),
   resolve(repositoryRoot, "test/geometryValueForRust.integration.test.ts"),
-  resolve(repositoryRoot, "src/dsl/bezierNamedKnots.integration.test.ts")
+  resolve(repositoryRoot, "src/dsl/bezierNamedKnots.integration.test.ts"),
+  resolve(repositoryRoot, "src/geometry/authoredGeometryReferenceResolution.test.ts"),
+  resolve(repositoryRoot, "src/dsl/moduleScalarRuntime.integration.test.ts")
 ]);
 
 type VitestSelectionContext = TestProject["vitest"] & { filenamePattern?: string[] };

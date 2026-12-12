@@ -8540,7 +8540,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const retained = expression?.optionalMembers?.length || expression?.references.some(reference => reference.authoredMember) ||
         retainAuthoredBuiltinDiagnostics ? added
         : added.filter(diagnostic => diagnostic.code === "module-optional-value-required" || diagnostic.code === "module-instance-member-requires-dot" ||
-          (diagnostic.code === "module-record-field-unknown" && expression?.geometryProperties.some(property => property.authoredOrdinaryMember)));
+          (diagnostic.code === "module-record-field-unknown" && expression?.geometryProperties.some(property => property.authoredOrdinaryMember)) ||
+          // An exact authored collection index identifies this private export.
+          // The ordinary scalar pass may reject the access but cannot recover
+          // the Module's private declaration or the precise member span.
+          (diagnostic.code === "module-private-member" && expression?.references.some(reference =>
+            reference.authoredCollectionIndexSpan && reference.resolution === "invalid" &&
+            diagnostic.span.start >= reference.nameSpan.start && diagnostic.span.end === reference.nameSpan.end)));
       if (retained.length > 0) diagnostics.push(...retained);
       if (diagnostics.length === 0) localDiagnosticsByStatement.delete(statementIndex);
     }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import {
   buildSourceLexicalNamespaceIndex,
   compileDslDocument,
@@ -24,6 +24,17 @@ import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluateOutputPlan } from "../output/outputCore";
 import { resolveDocumentGeometryProperty } from "./scalarProgramEvaluation";
+
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
 
 const fixture = [
   "nui 1",
@@ -320,7 +331,7 @@ it.each([
   ]);
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
   }
@@ -380,7 +391,7 @@ it.each([
   }
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 17 } });
   }
@@ -408,7 +419,7 @@ it("#2320 reads a public scalar through its child instance, not a lexical namesp
   const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 21 } });
   }
@@ -467,7 +478,7 @@ it.each([
   ]);
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     if (drawable) expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "point", x: expected, y: 0 });
     else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
@@ -505,7 +516,7 @@ it.each([false, true])("#2320 reads a public scalar in root Source (drawable=%s)
   }
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     if (drawable) expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "point", x: 21, y: 0 });
     else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 21 } });
@@ -574,7 +585,7 @@ it.each([
   }
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
   }
@@ -598,7 +609,7 @@ it.each([
   });
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
   }
@@ -654,7 +665,7 @@ it.each([
   });
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
   }
@@ -672,7 +683,7 @@ it.each([
     .toMatchObject({ kind: "binary", left: { kind: "optionalMember", target: { kind: "geometryProperty" } } });
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "point", x: expected, y: 0 });
   }
@@ -716,7 +727,7 @@ it("#2320 binds authored construction input reads to the original constructor's 
   const use = compiled.sourceElementsByStatementIndex.get(5)?.id;
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 5 } });
     expect(result.computedGeometry.get(use!)).toMatchObject({ kind: "point", x: 6, y: 5 });
@@ -766,7 +777,7 @@ it("#2320 retains the authored per-occurrence input slot and zero-based index", 
   }]);
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(compiled.sourceElementsByStatementIndex.get(useIndex)!.id))
       .toMatchObject({ kind: "point", x: 7, y: 0 });
@@ -811,7 +822,7 @@ it("#2320 reads ordinary record and collection members inside Module Source", ()
   const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
   const elements = compiled.document.elements;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedScalarBindings?.get(binding)).toMatchObject({ status: "ok", value: { kind: "number", value: 28 } });
   }
@@ -843,7 +854,7 @@ it.each(["scalar", "drawable"] as const)("#2320 reads ordinary record and collec
     right: { kind: "geometryProperty", property: "length", collectionLength: 3 }
   } });
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     if (root === "drawable") expect(result.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 28, y: 0 });
     else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 28 } });
@@ -867,7 +878,7 @@ it.each([false, "scalar", "drawable"] as const)("#2320 uses the declared collect
   expect(program.left.collectionValueId).toBeTruthy();
   expect(program.left.index.collectionValueId).toBe(program.left.collectionValueId);
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     if (site === "drawable") expect(result.computedGeometry.get(useId!)).toMatchObject({ kind: "point", x: 19, y: 0 });
     else expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 19 } });
@@ -894,7 +905,7 @@ it.each([false, true])("#2320 materializes authored path endpoints as ordinary p
   const join = elements.find(element => element.name === "Join");
   expect(join).toBeDefined();
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(join!.id)).toMatchObject({ kind: "line", start: { x: 11, y: 7 }, end: { x: 3, y: 5 } });
   }
@@ -953,7 +964,7 @@ it.each([false, true])("#2320 uses authored endpoints on both sides of a transfo
   });
   expect(bindings.every(Boolean)).toBe(true);
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(edge!.id)).toMatchObject({ kind: "line", start: { x: 0, y: 0 }, end: { x: 20, y: 0 } });
     expect(result.computedScalarBindings?.get(bindings[0]!.id)).toMatchObject({ status: "ok", value: { kind: "number", value: 10 } });
@@ -996,7 +1007,7 @@ it.each([
   expect(options.geometryInputTargetsByElementId?.get(join!.id)?.get("startPoint")).toMatchObject({
     kind: "collectionIndex", index: { kind: "reference", name: "selected" }
   });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(join!.id)).toMatchObject({ kind: "line",
       start: branch ? { x: 8, y: 2 } : { x: 16, y: 6 },
@@ -1034,7 +1045,7 @@ it.each(["Copy.Edge#end", "Copy.Hidden#end", "Copy::Edge#end", "Root.Edge#end"])
     const elements = compiled.document.elements;
     const join = elements.find(element => element.name === "Join")!;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-    for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
       expect(result.errors).toEqual([]);
       expect(result.computedGeometry.get(join.id)).toMatchObject({ kind: "line", end: { x: 18, y: 9 } });
     }
@@ -1067,7 +1078,7 @@ it.each([
   const memberId = join.endPoint.elementId;
   expect(memberId).not.toBe(edge.id);
   expect(elements.some(element => element.id === memberId)).toBe(true);
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(join.id)).toMatchObject({ kind: "line", end: { x: 9, y: 3 } });
   }
@@ -1090,7 +1101,7 @@ it("#2320 emits model-owned numeric geometry selectors and round-trips their val
   const elements = roundTrip.document.elements;
   const point = elements.find(element => element.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: roundTrip, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 13, y: 12 });
   }
@@ -1118,7 +1129,7 @@ it("#2320 emits staged endpoint spelling from canonical anchors and recipe targe
   const elements = roundTrip.document.elements;
   const edge = elements.find(element => element.name === "Edge")!;
   const options = buildEvaluationOptions({ compiledDocument: roundTrip, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(edge.id)).toMatchObject({ kind: "line", end: { x: 20, y: 0 } });
   }
@@ -1159,7 +1170,7 @@ it.each([
   const point = elements.find(element => element.name === "Result")!;
   expect(point).toBeDefined();
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: expected });
   }
@@ -1198,7 +1209,7 @@ it.each([
   const elements = compiled.document.elements;
   const point = elements.find(element => element.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: expected });
   }
@@ -1236,7 +1247,7 @@ it.each([
   const elements = compiled.document.elements;
   const point = elements.find(element => element.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 90, y: 20 });
   }
@@ -1271,7 +1282,7 @@ it.each([
   const elements = compiled.document.elements;
   const point = elements.find(element => element.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 13, y: 7 });
   }
@@ -1326,7 +1337,7 @@ it.each([
   const elements = compiled.document.elements;
   const point = elements.find(element => element.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: exported === "Group::Edge" ? 19 : 13, y: generated.endsWith(".LocalPart") ? 19 : 7 });
     expect(result.computedGeometry.get(elements.find(element => element.name === "Connected")!.id))
@@ -1354,7 +1365,7 @@ it("#2320 materializes the named part of a Module-local generated path", () => {
   const elements = compiled.document.elements;
   const point = elements.find(element => element.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: 17, y: 0 });
   }
@@ -1398,7 +1409,7 @@ it("#2320 emits and evaluates authored layout, placement, print and SVG values",
   for (const output of [compiled.document.svgOutputs[0]!, compiled.document.printOutputs[0]!]) {
     const fromTs = await evaluateOutputPlan({ compiledDocument: compiled, output });
     const fromRust = await evaluateOutputPlan({ compiledDocument: compiled, output,
-      evaluate: (elements, options) => evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options)) });
+      evaluate: (elements, options) => evaluationPayloadToResult(evaluateWithProvidedRust(elements, options)) });
     for (const plan of [fromTs, fromRust]) {
       expect(plan.kind === "svg" ? plan.marginMm : plan.print?.overlapMm).toBe(2);
       expect(plan.placements.map(placement => placement.scale)).toEqual([3, 2]);
@@ -1449,7 +1460,7 @@ it.each([
   const elements = compiled.document.elements;
   const point = elements.find(element => element.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
-  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+  for (const result of [evaluateElements(elements, options), evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(result.errors).toEqual([]);
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expectedX, y: 12 });
   }
@@ -1479,7 +1490,7 @@ svg Vector(layout: Sheet, layers: [default], margin: Mark[0]#length / 5)`;
   for (const plan of [
     await evaluateOutputPlan({ compiledDocument: compiled, output }),
     await evaluateOutputPlan({ compiledDocument: compiled, output,
-      evaluate: (elements, options) => evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options)) })
+      evaluate: (elements, options) => evaluationPayloadToResult(evaluateWithProvidedRust(elements, options)) })
   ]) {
     expect(plan.marginMm).toBe(2);
     expect(plan.placements[0]?.scale).toBe(3);

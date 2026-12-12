@@ -39,7 +39,9 @@ const stdioBinaryName = process.platform === "win32" ? "evaluation_stdio.exe" : 
 const fixtureTargetFiles = [
   targetFile("test/arithmeticOperatorNumericRuntimeRust.integration.test.ts"),
   targetFile("test/recordScalarNumericFallbackRust.integration.test.ts"),
-  targetFile("test/geometryValueForRust.integration.test.ts")
+  targetFile("test/geometryValueForRust.integration.test.ts"),
+  targetFile("src/geometry/authoredGeometryReferenceResolution.test.ts"),
+  targetFile("src/dsl/moduleScalarRuntime.integration.test.ts")
 ];
 const namedKnotTargetFile = targetFile("src/dsl/bezierNamedKnots.integration.test.ts");
 const fixtureBinaryKey = "rustFixtureParityBinaryPath";

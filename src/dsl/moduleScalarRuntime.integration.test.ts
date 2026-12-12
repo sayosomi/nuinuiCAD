@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, inject, it } from "vitest";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { reconcileStatements } from "@nuinuicad/nui-language/document";
@@ -28,6 +28,17 @@ import type { ScalarProgramCollection } from "@nuinuicad/nui-language";
 import { pickCandidates } from "../model/pickCandidates";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { GeometryInputTarget } from "../types/geometry";
+
+const evaluateWithProvidedRust = (
+  elements: Parameters<typeof evaluateWithRustOptions>[1],
+  options: Parameters<typeof evaluateWithRustOptions>[2]
+) => {
+  const prebuiltBinaryPath = inject("rustFixtureParityBinaryPath" as never) as unknown;
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim().length === 0) {
+    throw new Error("rustFixtureParityBinaryPath was not provided as a non-empty path");
+  }
+  return evaluateWithRustOptions(process.cwd(), elements, options, { prebuiltBinaryPath });
+};
 
 const isGeometryInputTargetList = (
   target: GeometryInputTarget | readonly GeometryInputTarget[]
@@ -1529,7 +1540,7 @@ describe("module scalar runtime integration", () => {
     expectValid(compiled);
     const elements = compiled.document!.elements;
     const point = elements.find(element => element.name === "Result")!;
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, buildEvaluationOptions({
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, buildEvaluationOptions({
       compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
     })));
     for (const result of [evaluateCompiled(compiled), rust]) {
@@ -1575,7 +1586,7 @@ describe("module scalar runtime integration", () => {
     ].join("\n"), "authored-collection-length", true);
     expectValid(compiled);
     const elements = compiled.document!.elements;
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, buildEvaluationOptions({
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, buildEvaluationOptions({
       compiledDocument: compiled as LastGoodDslDocument,
       evaluationLimitIndex: compiled.document!.evaluationLimitIndex
     })));
@@ -1625,7 +1636,7 @@ describe("module scalar runtime integration", () => {
     const target = elements.find(element => element.name === "result")!;
     for (const result of [
       evaluateCompiled(compiled),
-      evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, buildEvaluationOptions({
+      evaluationPayloadToResult(evaluateWithProvidedRust(elements, buildEvaluationOptions({
         compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
       })))
     ]) {
@@ -2529,7 +2540,7 @@ describe("module scalar runtime integration", () => {
     const options = buildEvaluationOptions({
       compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
     });
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements, options));
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document!.elements, options));
     expect(rust.errors).toEqual([]);
     expect(rust.computedGeometry.get(elementNamed(compiled, "Measured").id)).toMatchObject({ kind: "point", x: 10, y: 10 });
   });
@@ -2984,7 +2995,7 @@ describe("module scalar runtime integration", () => {
     const result = evaluateCompiled(compiled);
     expect(result.errors).toEqual([]);
     const point = compiled.document!.elements.find(element => element.name === "Measured")!;
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements, buildEvaluationOptions({
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document!.elements, buildEvaluationOptions({
       compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
     })));
     expect(rust.errors).toEqual([]);
@@ -4022,7 +4033,7 @@ describe("module scalar runtime integration", () => {
       "  export const output: Other = Other(x: 7)",
       "}",
       "instance Source = Provider()",
-      "const copied: Pair = Source::output",
+      "const copied: Pair = Source.output",
       "const copiedX: number = copied.x"
     ].join("\n"));
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.code === "record-field-unavailable")).toBe(true);
@@ -4216,21 +4227,26 @@ describe("module scalar runtime integration", () => {
   });
 
   it("reports invalid qualified numeric geometry references through source namespace diagnostics", () => {
-    const compiled = compileWithIds([
+    const source = [
       "nui 1",
       "module M() {",
       "  const privateValue: number = 3",
       "  export const value: number = 2",
       "}",
       "instance I = M()",
-      "point Private = coordinate(x: I::privateValue, y: 0)",
-      "point Missing = coordinate(x: I::doesNotExist, y: 0)"
-    ].join("\n"), "say430-invalid-qualified-numeric-inputs");
+      "point Private = coordinate(x: I.privateValue, y: 0)",
+      "point Missing = coordinate(x: I.doesNotExist, y: 0)"
+    ].join("\n");
+    const compiled = compileWithIds(source, "say430-invalid-qualified-numeric-inputs");
 
-    expect(compiled.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(expect.arrayContaining([
-      "module-private-member",
-      "scalar-namespace-type-mismatch"
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "module-private-member", severity: "error", line: 7 }),
+      expect.objectContaining({ code: "module-undefined-export", severity: "error", line: 8 })
     ]));
+    for (const [code, text] of [["module-private-member", "privateValue"], ["module-undefined-export", "doesNotExist"]]) {
+      const spans = compiled.diagnostics.find(diagnostic => diagnostic.code === code)?.physicalSpan?.segments;
+      expect(spans?.map(({ from, to }) => source.slice(from, to))).toEqual([text]);
+    }
     expect(compiled.diagnostics.some((diagnostic) => diagnostic.message.includes("recordScalarLowering: no resolution supplied"))).toBe(false);
   });
 
@@ -5741,17 +5757,20 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       value: { kind: "number", value: 1 }
     });
 
-    const privateExport = compileWithIds([
+    const privateSource = [
       "nui 1",
       "module Producer() {",
       "  const hidden: number[] = [1]",
       "}",
       "instance Use = Producer()",
-      "const selected: number = Use::hidden[0]"
-    ].join("\n"), "collection-index-private");
-    expect(privateExport.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "module-private-member" })
-    ]));
+      "const selected: number = Use.hidden[0]"
+    ].join("\n");
+    const privateExport = compileWithIds(privateSource, "collection-index-private");
+    const privacy = privateExport.diagnostics.filter(diagnostic => diagnostic.code === "module-private-member");
+    expect(privacy).toHaveLength(1);
+    expect(privacy[0]).toMatchObject({ line: 6, severity: "error" });
+    expect(privacy[0]?.physicalSpan?.segments.map(({ from, to }) => privateSource.slice(from, to))).toEqual(["hidden"]);
+    expect(privateExport.document).toBeNull();
 
     const wrongType = compileWithIds([
       "nui 1",
@@ -6005,7 +6024,7 @@ point Read = coordinate(x: B.result, y: 0)`, "authored-sibling-and-prior-argumen
       start: { x: 11, y: 20 },
       end: { x: 31, y: 40 }
     });
-    const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), compiled.document!.elements, buildEvaluationOptions({
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document!.elements, buildEvaluationOptions({
       compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
     })));
     expect(rust.errors).toEqual([]);
@@ -6489,7 +6508,7 @@ it("#2320 uses a nested Module's selected public geometry as a literal collectio
   const expected = elements.find(item => item.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
   const ts = evaluateElements(elements, options);
-  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options));
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
   for (const evaluation of [ts, rust]) {
     expect(evaluation.errors).toEqual([]);
     const point = evaluation.computedGeometry.get(expected.id);
@@ -6540,7 +6559,7 @@ it.each([
   const result = elements.find(item => item.name === "Result")!;
   const options = buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
   for (const evaluation of [evaluateElements(elements, options),
-    evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(evaluation.errors).toEqual([]);
     expect(evaluation.computedGeometry.get(result.id)).toMatchObject({ kind: "point", x: 1, y: length });
   }
@@ -6570,7 +6589,7 @@ it("#2320 keeps bare Module geometry parameters, hash endpoints, and genuine col
   const output = elements.find(item => item.name === "Output")!;
   const options = buildEvaluationOptions({ compiledDocument: valid as LastGoodDslDocument, evaluationLimitIndex: valid.document!.evaluationLimitIndex });
   for (const evaluation of [evaluateElements(elements, options),
-    evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options))]) {
+    evaluationPayloadToResult(evaluateWithProvidedRust(elements, options))]) {
     expect(evaluation.errors).toEqual([]);
     expect(evaluation.computedGeometry.get(output.id)).toMatchObject({ kind: "point", x: 2, y: 13 });
   }
