@@ -15,7 +15,7 @@ import { analyzeBindings, type BindingAnalysis, type InitializerReference } from
 import { formatBindingIssue } from "./bindingDiagnostics";
 import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type BindingId, type BindingSeed, type SourceNamespaceBindingResolver } from "./bindingCatalog";
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
-import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
+import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsInput, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
 import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
@@ -804,12 +804,9 @@ export const analyzeTypedDeclarations = ({
   stagedRootScalarReferenceRoles?: true;
   additionalBindings?: readonly BindingSeed[];
   additionalBindingResolver?: SourceNamespaceBindingResolver;
-  additionalGeometryResolver?: (input: {
+  additionalGeometryResolver?: (input: Parameters<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>[0] & {
     readonly statementIndex: number;
-    readonly node: Extract<import("./expressionAst").ScalarExpressionAst, { kind: "reference" | "collectionIndex" | "geometryProperty" }>;
-    readonly occurrenceIndex: number | null;
-    readonly expectedGeometryType: import("../dsl/moduleGeometryInterfaces").ModuleGeometryInterfaceType;
-  }) => import("./typedExpressionAst").ScalarExpressionResolvedGeometryTarget | undefined;
+  }) => ReturnType<NonNullable<ResolveBuiltinGeometryArgumentsInput["additionalGeometryResolver"]>>;
   additionalCollectionIndexResolver?: CollectionIndexResolver;
   additionalRecordFieldCollectionIndexResolver?: RecordFieldCollectionIndexResolver;
   additionalOptionalCollectionMatchResolver?: OptionalCollectionMatchResolver;
@@ -1246,12 +1243,7 @@ export const analyzeTypedDeclarations = ({
       ),
       sourceDeclarationsByStatementId,
       additionalGeometryResolver: additionalGeometryResolver
-        ? ({ node, occurrenceIndex, expectedGeometryType }) => additionalGeometryResolver({
-            statementIndex: sourceStatementIndexFor(binding),
-            node,
-            occurrenceIndex,
-            expectedGeometryType
-          })
+        ? input => additionalGeometryResolver({ ...input, statementIndex: sourceStatementIndexFor(binding) })
         : undefined,
       resolveSourceGeometryPath: sourceNamespace
         ? (elementName) => resolveSourceLexicalPath(sourceNamespace, sourceStatementIndexFor(binding), parseDslReferenceToken(elementName))

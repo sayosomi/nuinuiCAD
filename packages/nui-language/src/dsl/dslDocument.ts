@@ -4905,7 +4905,8 @@ export const compileDslDocument = (
           // A backing endpoint is not a different authored selector.
           return local?.kind === "geometryValue" ? local : moduleGeometryPropertyResolver?.(input) ?? local ?? null;
         },
-        additionalGeometryResolver: ({ statementIndex, node, expectedGeometryType }) => {
+        additionalGeometryResolver: (input) => {
+          const { statementIndex, node, expectedGeometryType } = input;
           const statementId = stableStatementIdByIndex.get(statementIndex);
           const site = statementId
             ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(statementId)
@@ -4916,7 +4917,7 @@ export const compileDslDocument = (
           const target = occurrence?.reference.target;
           if (!occurrence || !target || (occurrence.reference.resolution !== "resolved" && occurrence.reference.resolution !== "deferred")) {
             return node.kind === "geometryProperty" && node.occurrenceIndex
-              ? rootGeometryBuiltinResolver?.({ statementIndex, node, occurrenceIndex: null, expectedGeometryType })
+              ? rootGeometryBuiltinResolver?.(input)
               : undefined;
           }
           const unwrapped = unwrapModuleGeometrySourceTarget(target);
@@ -4980,12 +4981,7 @@ export const compileDslDocument = (
               unwrapped.target.collectionLength !== null &&
               index.ast.value < unwrapped.target.collectionLength;
             if (staticallyValidIndex && node.kind === "geometryProperty") {
-              const staticTarget = rootGeometryBuiltinResolver?.({
-                statementIndex,
-                node,
-                occurrenceIndex: null,
-                expectedGeometryType
-              });
+              const staticTarget = rootGeometryBuiltinResolver?.(input);
               if (staticTarget) return staticTarget;
             }
             if (
