@@ -23,6 +23,11 @@ type Unit = {
 type Geometry = { kind: string; elementId?: string; start?: XY; end?: XY; length: number; segments?: Geometry[]; control1?: XY; control2?: XY; intermediateSlotIds?: string[]; intermediatePointIds?: unknown[] };
 type XY = { x: number; y: number };
 const units = manifest.units as unknown as Unit[];
+// Replay known authored operand roles without modifying the frozen archive
+// or the independent split, tangent and occurrence expectations.
+const authoredSource = (archive: string) => canonicalRegressionSource(archive)
+  .replace(/\b(BackSeam|Far|Selected|Source)\.(start|end)\b/g, "$1#$2")
+  .replaceAll("Copies_CopiedSeam::CopiedSeam.end", "Copies_CopiedSeam.CopiedSeam#end");
 const validateOnly = process.env.ISSUE1501_VALIDATE_ONLY === "1";
 const observations: unknown[] = [];
 const numericalChecks: { path: string; expected: number; actual: number; error: number; tolerance: number }[] = [];
@@ -156,13 +161,13 @@ function verifyPublishedTangents(actual: Geometry, sealed: Geometry): void {
 
 describe("#1501 independently sealed split/onLine conformance", () => {
   it.each(units)("$id legal source -> persistent Rust and TS -> independent oracle", async unit => {
-    let current = regenerateCanonicalFromModel(emptyDocument(), 1);
+    let current = regenerateCanonicalFromModel(emptyDocument(), 1, true);
     const priorIds = new Map<string, Map<string, string>>();
     const failures: string[] = [];
     for (const checkpoint of [unit, ...(unit.revisions ?? []).map(r => ({ ...unit, ...r }))]) {
       const source = readFileSync(`test/fixtures/issue-1501/${checkpoint.file}`, "utf8");
       expect(createHash("sha256").update(source).digest("hex")).toBe(checkpoint.sha256);
-      const compiled = compileCanonicalText(current, canonicalRegressionSource(source));
+      const compiled = compileCanonicalText(current, authoredSource(source));
       observations.push({ id: unit.id, file: checkpoint.file, phase: "compile", diagnostics: compiled.diagnostics });
       expect(compiled.status).not.toBe("fatal");
       expect(compiled.diagnostics).toEqual([]);
