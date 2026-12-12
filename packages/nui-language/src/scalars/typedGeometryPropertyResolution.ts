@@ -158,7 +158,9 @@ export const resolveGeometryPropertyMetadata = (
           property: endpoint ? `${endpoint[1]}.${endpoint[2]}` : property,
           propertySpan: { start: first.nameRange.start, end: input.span.end }
         } }) : null;
-        if (proof?.kind === "geometryValue" && proof.targetSourceOrder < useOrder &&
+        // The exact value identity defines this dependency's execution
+        // order, even when its declaration occurs later in Source.
+        if (proof?.kind === "geometryValue" && proof.targetSourceOrder !== useOrder &&
             proof.property === (endpoint ? endpoint[2] : property) && proof.pointKey === endpoint?.[1]) {
           geometryPropertyReferences.set(input.span.start, proof);
           return;

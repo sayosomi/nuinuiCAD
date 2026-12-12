@@ -36,8 +36,8 @@ const selected: R = pool[0]
 const bag: Bag = Bag(rows: [pool[0]])
 const observed: number = bag.rows[0].x`;
 
-const evaluateIssue1484RecordSource = async (source: string) => {
-  const result = await buildRecordImport(source, {});
+const evaluateIssue1484RecordSource = async (source: string, authored?: true) => {
+  const result = await buildRecordImport(source, {}, undefined, authored);
   expect(result.graph.valid).toBe(true);
   expect(result.analysis.valid).toBe(true);
   expect(result.context.valid).toBe(true);
@@ -77,15 +77,49 @@ const evaluateIssue1484RecordSource = async (source: string) => {
   return result;
 };
 
-it("Issue #1484: indexed original record reference evaluates through a record array", async () => {
-  await evaluateIssue1484RecordSource(indexedRecordSource);
+it.each([undefined, true] as const)("Issue #1484: indexed original record reference evaluates through a record array (authored: %s)", async (authored) => {
+  await evaluateIssue1484RecordSource(indexedRecordSource, authored);
 });
 
-it("Issue #1484: selected record alias remains a passing control", async () => {
+it.each([undefined, true] as const)("Issue #1484: selected record alias remains a passing control (authored: %s)", async (authored) => {
   await evaluateIssue1484RecordSource(indexedRecordSource.replace(
     "Bag(rows: [pool[0]])",
     "Bag(rows: [selected])"
-  ));
+  ), authored);
+});
+
+it.each(["bag#rows[0]#x", "bag.rows[0][0].x", "bag.rows[0].missing"])("#2320 rejects an unproved indexed Record member %s", async (candidate) => {
+  const result = await buildRecordImport(indexedRecordSource.replace("bag.rows[0].x", candidate), {}, undefined, true);
+  expect(result.errors).not.toEqual([]);
+});
+
+it("#2320 keeps the ordinary guard lazy on an optional Record field", async () => {
+  const source = [
+    "nui 1",
+    "record R(x: number)",
+    "record Box(maybe: R?)",
+    "const wrapped: Box = Box(maybe: none)",
+    "const observed: number = wrapped.maybe?.x ?? 101",
+    "point Result = coordinate(x: observed, y: 0)"
+  ].join("\n");
+  const validated = await buildRecordImport(source, {}, undefined, true);
+  expect(validated.errors).toEqual([]);
+  const compiled = validated.compiled;
+  const elements = compiled.document!.elements;
+  const resultId = elements.find(element => element.name === "Result")!.id;
+  const options = buildEvaluationOptions({
+    compiledDocument: { ...compiled, document: compiled.document!, statementMap: compiled.statementMap!, majorVersion: 1 },
+    evaluationLimitIndex: undefined
+  });
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  for (const payload of [evaluateElementsReferencePayload(elements, options), await rust.evaluateInput(prepared.input)]) {
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    expect(result.computedGeometry.get(resultId)).toMatchObject({ kind: "point", x: 101, y: 0 });
+  }
+  const invalid = await buildRecordImport(source.replace("maybe?.x", "maybe?#x"), {}, undefined, true);
+  expect(invalid.errors).not.toEqual([]);
 });
 
 it("Issue #1484: structurally matching distinct nominal record is rejected", async () => {
@@ -95,7 +129,7 @@ record Other(x: number)
 record Bag(rows: R[])
 const wrong: Other = Other(x: 5)
 const bag: Bag = Bag(rows: [wrong])`;
-  const result = await buildRecordImport(source, {});
+  const result = await buildRecordImport(source, {}, undefined, true);
   expect(result.errors.length).toBeGreaterThan(0);
 });
 
@@ -160,10 +194,10 @@ for (const cell of cells) it(`${cell.id}: canonical graph, origin, independent o
     expect(session.first, "E0 ran in this exact cache session").toBeDefined();
     // A dirty open dependency is a current root, never a saved loader snapshot.
     analyzeMultiDocumentSource({ kind: "root-current", documentId: documentIdFromHost("/issue1439/lib.nui"), sourceRevision: 99,
-      normalizedSource: 'nui 1\nexport record R(dirty: string)' });
+      normalizedSource: 'nui 1\nexport record R(dirty: string)' }, { stagedAuthoredEndpoint: true });
   }
   const input = executableCell(cell);
-  const result = await buildRecordImport(input.source, input.saved, session.cache);
+  const result = await buildRecordImport(input.source, input.saved, session.cache, true);
   if (cell.epoch === 0) session.first = result;
   expect(result.graph.valid, JSON.stringify([...result.graph.nodes.values()].map(n => ({ id: n.documentId, diagnostics: n.sourceDiagnostics })))).toBe(true);
   expect(result.analysis.valid, JSON.stringify(result.analysis.diagnostics)).toBe(true);
@@ -212,7 +246,7 @@ it("accounts for the 60 distinct inputs and retains all 12 rejected candidates",
   expect(new Set([...cells, ...rejected].map(c => c.fingerprint)).size).toBe(60);
   for (const cell of rejected) {
     const input = executableCell(cell);
-    const result = await buildRecordImport(input.source, input.saved);
+    const result = await buildRecordImport(input.source, input.saved, undefined, true);
     expect(result.graph.valid).toBe(false);
     expect(result.graph.nodes.get(result.graph.rootDocumentId)!.sourceDiagnostics).toContainEqual(
       expect.objectContaining({ code: "record-reference-invalid" })
@@ -223,7 +257,7 @@ it("accounts for the 60 distinct inputs and retains all 12 rejected candidates",
 it("test-only sensitivity: a fault-seeded observed nominal origin is detected", async () => {
   const cell = cells.find(c => c.id === "R4-T0-E0")!;
   const input = executableCell(cell);
-  const result = await buildRecordImport(input.source, input.saved);
+  const result = await buildRecordImport(input.source, input.saved, undefined, true);
   checkOrigins(cell, result);
   const root = result.graph.nodes.get(result.graph.rootDocumentId)!;
   const records = root.artifact.sourceLexicalNamespace.recordSemanticAnalysis!;
@@ -240,7 +274,7 @@ it("test-only sensitivity: a fault-seeded observed nominal origin is detected", 
 it("test-only sensitivity: fault-seeded stale post-save numeric and geometry observations are detected separately", async () => {
   const cell = cells.find(c => c.id === "R1-T0-E1")!;
   const input = executableCell(cell);
-  const result = await buildRecordImport(input.source, input.saved);
+  const result = await buildRecordImport(input.source, input.saved, undefined, true);
   const compiled = result.compiled;
   if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("missing compilation");
   const options = buildEvaluationOptions({ evaluationLimitIndex: undefined, compiledDocument: { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion } });

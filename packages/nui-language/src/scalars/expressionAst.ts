@@ -102,15 +102,18 @@ export const projectAuthoredOrdinaryMember = (node: ScalarReferenceAccessNode): 
   const index = node.postfix[0]?.kind === "index" ? node.postfix[0] : undefined;
   const parts = index ? node.postfix.slice(1) : node.postfix;
   const first = parts[0];
-  const last = parts.at(-1);
-  if (first?.kind !== "member" || !last ||
+  if (first?.kind !== "member" ||
       node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan) return null;
   const members: string[] = [];
+  let canIndex = false;
   for (const part of parts) {
-    if (part.kind === "member" && !part.optional) members.push(part.name);
-    else if (part === last && part.kind === "index" && part.index.kind === "numberLiteral" &&
+    if (part.kind === "member" && !part.optional) {
+      members.push(part.name);
+      canIndex = true;
+    } else if (canIndex && part.kind === "index" && part.index.kind === "numberLiteral" &&
         Number.isSafeInteger(part.index.value) && part.index.value >= 0) {
       members[members.length - 1] += `[${part.index.value}]`;
+      canIndex = false;
     } else return null;
   }
   return { kind: "geometryProperty", span: node.span, elementName: node.receiver.name,
@@ -292,9 +295,9 @@ export const projectAuthoredGuardedScalarAccess = (
   recordGeometry?: { field: string; fieldSpan: ScalarSpan; property: string } } | null => {
   const [first, second] = node.postfix;
   if (node.postfix.length === 2 && first?.kind === "member" && !first.optional &&
-      second?.kind === "geometry" && second.optional && node.receiver.kind === "reference" &&
+      second && second.kind !== "index" && second.optional && node.receiver.kind === "reference" &&
       !node.receiver.localArgumentDotSpan) {
-    return { role: "geometry", access: {
+    return { role: second.kind, access: {
       kind: "optionalMember", span: node.span,
       receiver: {
         kind: "geometryProperty", span: { start: node.receiver.span.start, end: first.nameRange.end },

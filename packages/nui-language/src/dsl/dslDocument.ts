@@ -5308,11 +5308,16 @@ export const compileDslDocument = (
         includeStatement,
         layouts: compiled.layouts,
         layoutIdsByStatementIndex: compiled.layoutIdsByStatementIndex,
-        additionalGeometryPropertyResolver: ({ statementIndex, node }) =>
-          numericConstructionInputs?.occurrenceProperty({ statementIndex, node }) ??
-          moduleGeometryPropertyResolver?.({ statementIndex, node }) ??
-          rootGeometryValuePropertyResolver?.({ statementIndex, node }) ??
-          null,
+        additionalGeometryPropertyResolver: (site) => {
+          const input = numericConstructionInputs?.occurrenceProperty(site);
+          if (input) return input;
+          if (!options.stagedRootScalarReferenceRoles) return moduleGeometryPropertyResolver?.(site) ??
+            rootGeometryValuePropertyResolver?.(site) ?? null;
+          const local = rootGeometryValuePropertyResolver?.(site);
+          // A typed point alias owns the property even if its value is backed
+          // by an ordinary drawable. Use the alias proof on the numeric path.
+          return local?.kind === "geometryValue" ? local : moduleGeometryPropertyResolver?.(site) ?? local ?? null;
+        },
         additionalPropertyIssue: numericConstructionInputs?.propertyIssue,
         resolveGeometryStageSelection,
         transformationRecipes: compiled.transformationRecipes,
