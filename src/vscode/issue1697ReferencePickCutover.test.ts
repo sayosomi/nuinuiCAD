@@ -16,7 +16,7 @@ import {
   referencePickNumericPropertyDraftFor,
   referencePickReplacementText,
   referencePickSeedReferences,
-  referencePickSourceForReference,
+  referencePickAuthoredText,
   referencePickTargetProofFor
 } from "./referencePickProtocol";
 import { planVscodeReferencePickSourceEdit } from "./referencePickSourceEdit";
@@ -25,9 +25,10 @@ import { projectIncompleteReferencePickCandidate } from "./referencePickCandidat
 const REVISION = 1697;
 
 const compile = (source: string, sourceRevision = REVISION): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: true,
     sourceRevision,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `issue1697-pick:${index}`]))
   });
@@ -55,7 +56,7 @@ const targetAt = (
 };
 
 const canonicalTargetAt = (source: string, fragment: string, relativeOffset: number) => {
-  const compiled = compileFreshCanonicalText(source).currentCompiled;
+  const compiled = compileFreshCanonicalText(source, true).currentCompiled;
   const sourceRevision = compiled.spans.sourceMap.sourceRevision;
   const from = source.indexOf(fragment);
   if (from < 0) throw new Error(`missing source fragment: ${fragment}`);
@@ -90,16 +91,16 @@ line EF = segment(start: (0, 20), end: (20, 20))`;
 
 describe("Issue #1697 Reference Pick source cutover", () => {
   it("formats canonical bare references and preserves qualified, absolute, property, and occurrence identity", () => {
-    expect(referencePickSourceForReference({ base: "A" })).toBe("A");
-    expect(referencePickSourceForReference({ base: "front::seam" })).toBe("front::seam");
-    expect(referencePickSourceForReference({ base: "::front::seam" })).toBe("::front::seam");
-    expect(referencePickSourceForReference({ base: "A", pointKey: "end" })).toBe("A.end");
-    expect(referencePickSourceForReference({ base: "Mark", occurrenceIndex: 1, pointKey: "length" }))
-      .toBe("Mark[1].length");
+    expect(referencePickAuthoredText({ base: "A" }, undefined, true)).toBe("A");
+    expect(referencePickAuthoredText({ base: "front::seam" }, undefined, true)).toBe("front::seam");
+    expect(referencePickAuthoredText({ base: "::front::seam" }, undefined, true)).toBe("::front::seam");
+    expect(referencePickAuthoredText({ base: "A", pointKey: "end" }, undefined, true)).toBe("A#end");
+    expect(referencePickAuthoredText({ base: "Mark", occurrenceIndex: 1 }, "length", true))
+      .toBe("Mark[1]#length");
     expect(referencePickReplacementText("multiple", [{ base: "A" }, { base: "B" }])).toBe("[A, B]");
     expect(referencePickReplacementText("multiple", [
       { base: "A", pointKey: "end" }, { base: "B", pointKey: "start" }
-    ])).toBe("[A.end, B.start]");
+    ], true)).toBe("[A#end, B#start]");
     expect(parseDslSourceReference("@left").kind).toBe("invalid");
 
     const source = `${referenceSource}\ngroup front {\n  line seam = segment(start: A, end: B)\n}\nreverse front::seam()\nreverse ::front::seam()`;
@@ -182,13 +183,13 @@ describe("Issue #1697 Reference Pick source cutover", () => {
   });
 
   it("targets complete numeric properties and replaces them with a captured numeric candidate", () => {
-    const source = `${referenceSource}\nconst measured: number = AB.length`;
-    const { compiled, normalizedSourceOffset, target, proof } = targetAt(source, "AB.length");
-    const expectedRange = { from: source.indexOf("AB.length"), to: source.indexOf("AB.length") + "AB.length".length };
+    const source = `${referenceSource}\nconst measured: number = AB#length`;
+    const { compiled, normalizedSourceOffset, target, proof } = targetAt(source, "AB#length");
+    const expectedRange = { from: source.indexOf("AB#length"), to: source.indexOf("AB#length") + "AB#length".length };
     expect(target.range).toEqual(expectedRange);
-    expect(proof.oldText).toBe("AB.length");
+    expect(proof.oldText).toBe("AB#length");
     expect(proof.numericProperty).toEqual({ kind: "propertySelectionRequired" });
-    expect(referencePickNumericPropertyDraftFor(proof)).toEqual({ reference: { base: "AB" }, property: "length" });
+    expect(referencePickNumericPropertyDraftFor(proof, true)).toEqual({ reference: { base: "AB" }, property: "length" });
 
     const candidates = referencePickCandidates({ compiled, evaluation: evaluate(compiled), target });
     const allowedCandidateReferences = referencePickCandidateReferences(candidates);
@@ -209,11 +210,11 @@ describe("Issue #1697 Reference Pick source cutover", () => {
     });
     expect(plan).toMatchObject({
       range: expectedRange,
-      replacement: "CD.length",
-      caretNormalizedOffset: expectedRange.from + "CD.length".length
+      replacement: "CD#length",
+      caretNormalizedOffset: expectedRange.from + "CD#length".length
     });
     const next = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);
-    expect(next).toBe(source.replace("AB.length", "CD.length"));
+    expect(next).toBe(source.replace("AB#length", "CD#length"));
     expect(next).toContain("const side: choice(left, right) = @left");
 
     expect(planVscodeReferencePickSourceEdit({
@@ -227,7 +228,7 @@ describe("Issue #1697 Reference Pick source cutover", () => {
       allowedNumericCandidates
     })).toBeNull();
 
-    const staleSource = source.replace("AB.length", "CD.length");
+    const staleSource = source.replace("AB#length", "CD#length");
     expect(planVscodeReferencePickSourceEdit({
       source: { normalizedSource: staleSource, sourceRevision: REVISION + 1 },
       compiled: compile(staleSource, REVISION + 1),
@@ -241,15 +242,15 @@ describe("Issue #1697 Reference Pick source cutover", () => {
   });
 
   it("preserves occurrence property identity and separates an empty hole from an invalid complete selector", () => {
-    const occurrenceSource = `${referenceSource}\nfor i in range(min: 0, max: 2, step: 1) {\n  line Mark = segment(start: (0, i), end: (10, i))\n  const measuredOccurrence: number = Mark[1].length\n}`;
-    const occurrence = targetAt(occurrenceSource, "Mark[1].length");
+    const occurrenceSource = `${referenceSource}\nfor i in range(min: 0, max: 2, step: 1) {\n  line Mark = segment(start: (0, i), end: (10, i))\n  const measuredOccurrence: number = Mark[1]#length\n}`;
+    const occurrence = targetAt(occurrenceSource, "Mark[1]#length");
     const occurrenceRange = {
-      from: occurrenceSource.indexOf("Mark[1].length"),
-      to: occurrenceSource.indexOf("Mark[1].length") + "Mark[1].length".length
+      from: occurrenceSource.indexOf("Mark[1]#length"),
+      to: occurrenceSource.indexOf("Mark[1]#length") + "Mark[1]#length".length
     };
     expect(occurrence.target.range).toEqual(occurrenceRange);
-    expect(occurrence.proof.oldText).toBe("Mark[1].length");
-    expect(referencePickNumericPropertyDraftFor(occurrence.proof)).toEqual({
+    expect(occurrence.proof.oldText).toBe("Mark[1]#length");
+    expect(referencePickNumericPropertyDraftFor(occurrence.proof, true)).toEqual({
       reference: { base: "Mark", occurrenceIndex: "1" },
       property: "length"
     });
