@@ -361,6 +361,21 @@ export const projectAuthoredGuardedScalarAccess = (
     operatorSpan: first.markerRange, memberSpan: first.nameRange, member: first.name
   };
   if (node.postfix.length === 1) return { access, role: first.kind };
+  // A guarded Record chain lowers through the existing nominal field path.
+  // Every step must be guarded: a plain dot cannot consume the lift from
+  // the preceding optional read. The nominal resolver proves the path.
+  if (node.postfix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> =>
+      part.kind === "member" && part.optional)) {
+    const last = node.postfix[node.postfix.length - 1]!;
+    return {
+      access: {
+        ...access,
+        memberSpan: { start: first.nameRange.start, end: last.nameRange.end },
+        member: node.postfix.map(part => part.name).join(".")
+      },
+      role: "member"
+    };
+  }
   if (node.postfix.length === 2 && first.kind === "geometry" && (first.name === "start" || first.name === "end") &&
       second?.kind === "geometry" && second.optional && (second.name === "x" || second.name === "y")) {
     return {
