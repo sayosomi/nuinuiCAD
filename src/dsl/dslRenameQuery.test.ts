@@ -1992,3 +1992,42 @@ it("#2320 renames an authored public geometry member without touching same-named
   expect(after.diagnostics).toEqual([]);
   expect(moduleSemanticStableFingerprint(after)).toBe(moduleSemanticStableFingerprint(compiled));
 });
+
+it("#2320 preserves root element identity and authored endpoint/property selectors through F2 planning", () => {
+  const source = [
+    "nui 1",
+    "// preserve this comment",
+    "line L = segment(start: (0, 0), end: (3, 4))",
+    "point Start = offset(from: L#start, dx: 1, dy: 0)",
+    "point End = offset(from: L#end, dx: 2, dy: 0)",
+    "point Measure = coordinate(x: L#length, y: 0)",
+    "group Shadow {",
+    "  line L = segment(start: (0, 0), end: (10, 0))",
+    "  point Other = coordinate(x: L#length, y: 0)",
+    "}"
+  ].join("\n");
+  const before = snapshot(source, 7, true);
+  const plan = planDslRenameEditsResult(before, at(source, "line L", 5), "Seam");
+  if (plan.status !== "ok") throw new Error(JSON.stringify(plan));
+  expect(plan.plan.edits.map(edit => source.slice(edit.from, edit.to))).toEqual(["L", "L", "L", "L"]);
+  const next = applyEdits(source, plan.plan.edits);
+  expect(next).toBe(source
+    .replace("line L = segment(start: (0, 0), end: (3, 4))", "line Seam = segment(start: (0, 0), end: (3, 4))")
+    .replace("from: L#start", "from: Seam#start")
+    .replace("from: L#end", "from: Seam#end")
+    .replace("point Measure = coordinate(x: L#length", "point Measure = coordinate(x: Seam#length"));
+  const compiledBefore = compile(source, 7, true);
+  const compiledAfter = compile(next, 8, true);
+  expect(compiledAfter.diagnostics).toEqual([]);
+  expect(validateRenameReferenceStability({ before: compiledBefore, after: compiledAfter })).toEqual({ verdict: "ok" });
+  expect(compiledAfter.document?.elements.find(element => element.name === "Seam")?.id)
+    .toBe(compiledBefore.document?.elements.find(element => element.name === "L")?.id);
+  const exact = compiledAfter as LastGoodDslDocument;
+  const result = evaluateElements(exact.document.elements, buildEvaluationOptions({ compiledDocument: exact }));
+  expect(result.errors).toEqual([]);
+  const geometry = (name: string) => result.computedGeometry.get(exact.document.elements.find(element => element.name === name)!.id);
+  expect(geometry("Start")).toMatchObject({ kind: "point", x: 1, y: 0 });
+  expect(geometry("End")).toMatchObject({ kind: "point", x: 5, y: 4 });
+  expect(geometry("Measure")).toMatchObject({ kind: "point", x: 5, y: 0 });
+  expect(geometry("Other")).toMatchObject({ kind: "point", x: 10, y: 0 });
+});
