@@ -1566,7 +1566,8 @@ export const compileDslDocument = (
       (candidate.fieldPath?.join(".") ?? "") === (declaration.fieldPath?.join(".") ?? "")
     );
     if (!next) continue;
-    const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan);
+    const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan,
+      { rolePostfix: options.stagedRootScalarReferenceRoles });
     if (!parsedNext.ast) continue;
     const collect = (node: ScalarExpressionAst, branchPath: readonly string[]) => {
       if (node.kind === "group") {
@@ -1578,10 +1579,11 @@ export const compileDslDocument = (
         }
       } else if (node.kind === "valueMatch") {
         for (const arm of node.arms) collect(arm.expression, [...branchPath, `match:${arm.label}`]);
-      } else if (node.kind === "call" || node.kind === "collectionIndex" || node.kind === "geometryProperty" || node.kind === "reference") {
+      } else if (node.kind === "call" || node.kind === "collectionIndex" || node.kind === "geometryProperty" || node.kind === "reference" || node.kind === "referenceAccess") {
         // Flattened record carry fields already use the canonical record/carry
         // projection below; the Module geometry resolver sees the record owner.
-        if (declaration.fieldPath && node.kind !== "call" && node.kind !== "collectionIndex") return;
+        if (declaration.fieldPath && node.kind !== "call" && node.kind !== "collectionIndex" &&
+            !(node.kind === "referenceAccess" && node.postfix.some(part => part.kind === "index"))) return;
         geometryCarryNextConstructionRequests.push({
           statementId: geometryCarryNextConstructionId(declaration.bindingId, branchPath),
           statementIndex: next.statementIndex,
@@ -5877,7 +5879,7 @@ export const compileDslDocument = (
         arms: arms as { label: string; target: ImmutableGeometryCarryTargetPlan }[]
       };
     }
-    if (node.kind === "call" || node.kind === "collectionIndex" || node.kind === "geometryProperty" || node.kind === "reference") {
+    if (node.kind === "call" || node.kind === "collectionIndex" || node.kind === "geometryProperty" || node.kind === "reference" || node.kind === "referenceAccess") {
       const declaredGeometryType = dslRequiredValueTypeOf(declaration.valueType);
       if (!declaredGeometryType || !isDslGeometryValueType(declaredGeometryType)) return null;
       const sourceStatementId = geometryCarryNextConstructionId(declaration.bindingId, branchPath);
@@ -5965,7 +5967,8 @@ export const compileDslDocument = (
       const initializerTarget = rootExecutionOrderGeometryTarget(
         geometryTargetForCarryExpression(declaration.initializer, declaration.ownerStatementIndex, declaration.bindingId)
       );
-      const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan);
+      const parsedNext = parseScalarExpression(" ".repeat(next.expressionSpan.start) + next.expression, next.expressionSpan,
+        { rolePostfix: options.stagedRootScalarReferenceRoles });
       const nextPlan = parsedNext.ast
         ? geometryCarryTargetPlanForAst(parsedNext.ast, declaration, next)
         : null;

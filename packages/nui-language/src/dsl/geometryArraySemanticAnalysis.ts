@@ -633,7 +633,13 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           return { kind: "resolved", value: { interfaceType: "point", target: { kind: "coordinate", source: coordinate } } };
         }
 
-        const sourceReference = parsedSourceReference(member.text);
+        const authoredReference = input.stagedAuthoredEndpoint
+          ? parseDslAuthoredGeometryOperandReference(member.text) : null;
+        const authoredMember = authoredReference?.postfix?.[0]?.kind === "member" &&
+          authoredReference.occurrenceIndex === null ? authoredReference.postfix[0] : null;
+        const lexicalReference = authoredReference ? null : parsedSourceReference(member.text);
+        const sourceReference = authoredReference ??
+          (input.stagedAuthoredEndpoint && lexicalReference?.property ? null : lexicalReference);
         if (!sourceReference) {
           return {
             kind: "invalid",
@@ -741,24 +747,23 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         }
 
         const lookup = input.resolvePath(statementIndex, path);
-        if (
-          lookup.kind === "invalidTraversal" &&
-          lookup.declaration.kind === "moduleInstance" &&
-          lookup.declaration.statement.kind === "moduleInstance" &&
-          path.segments.length === 2 && lookup.segmentIndex === 1
-        ) {
-          const definitionLookup = input.resolvePath(
-            lookup.declaration.statementIndex,
-            parseDslReferenceToken(lookup.declaration.statement.moduleName)
-          );
+        const instance = (input.stagedAuthoredEndpoint
+          ? authoredMember !== null && lookup.kind === "resolved"
+          : lookup.kind === "invalidTraversal" && path.segments.length === 2 && lookup.segmentIndex === 1)
+          && (lookup.kind === "resolved" || lookup.kind === "invalidTraversal")
+          && lookup.declaration.statement.kind === "moduleInstance" ? lookup.declaration : null;
+        if (instance?.statement.kind === "moduleInstance") {
+          const definitionLookup = input.resolvePath(instance.statementIndex, parseDslReferenceToken(instance.statement.moduleName));
           const definitionIndex = definitionLookup.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition"
             ? definitionLookup.declaration.statementIndex : null;
-          const exportName = path.segments[1]!;
-          const exportedIndex = definitionIndex === null ? -1 : statements.findIndex((candidate) =>
+          const exportName = authoredMember?.name ?? path.segments[1]!;
+          const matches = definitionIndex === null ? [] : statements.flatMap((candidate, index) =>
             candidate.name === exportName && candidate.enclosing?.statementIndex === definitionIndex &&
             ((candidate.kind === "typedDeclaration" && candidate.exported && isDslGeometryValueType(candidate.valueType)) ||
               (candidate.kind === "element" && candidate.exported && isGeometryDeclarationCategory(candidate.category)))
+              ? [index] : []
           );
+          const exportedIndex = matches.length === 1 ? matches[0]! : -1;
           if (exportedIndex >= 0) {
             const exported = statements[exportedIndex]!;
             const interfaceType = exported.kind === "typedDeclaration"
@@ -776,22 +781,33 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
                     interfaceType: pointKey ? "point" : interfaceType,
                     target: {
                       kind: "deferredModuleExport",
-                      instanceStatementId: lookup.declaration.statementId,
-                      instanceStatementIndex: lookup.declaration.statementIndex,
-                      instanceName: lookup.declaration.name,
+                      instanceStatementId: instance.statementId,
+                      instanceStatementIndex: instance.statementIndex,
+                      instanceName: instance.name,
                       exportName,
                       interfaceType,
                       ...(pointKey ? { pointKey } : {}),
                       ...(stageSelection ? { stagePath: stageSelection.stagePath } : {}),
                       referenceSpan: member.span,
-                      instanceSpan: member.span,
-                      memberSpan: member.span
+                      instanceSpan: authoredMember
+                        ? { start: member.span.start + sourceReference.pathRange.start, end: member.span.start + sourceReference.pathRange.end }
+                        : member.span,
+                      memberSpan: authoredMember
+                        ? { start: member.span.start + authoredMember.nameRange.start, end: member.span.start + authoredMember.nameRange.end }
+                        : member.span
                     }
                   }
                 };
               }
             }
           }
+        }
+        if (authoredMember) {
+          return { kind: "invalid", diagnostic: {
+            code: "geometry-array-invalid-member",
+            message: "geometry array member は現在の公開 Module geometry を参照していません。",
+            span: member.span
+          } };
         }
         if (lookup.kind !== "resolved") {
           const message = lookup.kind === "forward"

@@ -175,7 +175,7 @@ describe("Issue #1412 lineAngle interaction regressions and historical replay", 
     if (lifecycle.primaryError) throw lifecycle.primaryError;
     const record: Record<string, unknown> = { id: c.id, source: c.source, expected: c.expected, factors: c.factors };
     try {
-      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), c.source);
+      const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), c.source);
       const diagnostics = compiled.diagnostics.filter(d => d.severity === "error");
       record.diagnostics = diagnostics;
       if (evidence) record.semantic = compiled.currentCompiled.moduleSemanticAnalysis?.definitions.map(d => ({ name: d.name, carries: d.immutableCarries }));

@@ -7466,7 +7466,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         span: reference.span
       }) ?? resolveSourceScalar(request.statementIndex, null, reference.name, null, reference.span)
     };
-    const initializer = parseDslSourceReference(raw.trim()).kind === "valid"
+    const initializer = (input.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(raw.trim()) ||
+      parseDslSourceReference(raw.trim()).kind === "valid")
       ? resolveGeometry(request.statementIndex, null, raw, request.span,
           request.expectedInterfaceType === "point" ? "point" : "line", {
             ...options,

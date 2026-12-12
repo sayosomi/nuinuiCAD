@@ -6414,3 +6414,42 @@ it("#2320 keeps a geometry collection read tied to the exact typed occurrence", 
     status: "ok", value: { kind: "number", value: 12 }
   });
 });
+
+it("#2320 uses a nested Module's selected public geometry as a literal collection member", () => {
+  const source = [
+    "nui 1",
+    "module Inner(turn: number) {",
+    "  export line Edge = polar(start: (0, 0), angle: turn, length: 33)",
+    "  line Private = polar(start: (0, 0), angle: 90, length: 33)",
+    "}",
+    "module Outer(turn: number) {",
+    "  line Seed = polar(start: (0, 0), angle: 0, length: 33)",
+    "  instance Child = Inner(turn: turn)",
+    "  const paths: path[] = [Seed, Child.Edge]",
+    "  export const Selected: path = paths[1]",
+    "}",
+    "instance One = Outer(turn: 23)",
+    "instance Two = Outer(turn: 47)",
+    "line Axis = polar(start: (0, 50), angle: 7, length: 33)",
+    "point Result = coordinate(x: lineAngle(One.Selected#start, Axis#start), y: lineAngle(Two.Selected#start, Axis#start))"
+  ].join("\n");
+  const compiled = compileAuthored(source, "literal-module-export");
+  expect(compiled.diagnostics).toEqual([]);
+  const elements = compiled.document!.elements;
+  const expected = elements.find(item => item.name === "Result")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex });
+  const ts = evaluateElements(elements, options);
+  const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options));
+  for (const evaluation of [ts, rust]) {
+    expect(evaluation.errors).toEqual([]);
+    const point = evaluation.computedGeometry.get(expected.id);
+    expect(point?.kind).toBe("point");
+    if (point?.kind !== "point") throw new Error("Expected the measured output point");
+    expect(point.x).toBeCloseTo(16, 9);
+    expect(point.y).toBeCloseTo(40, 9);
+  }
+  for (const invalid of ["Child::Edge", "Child.Private", "Child.Missing"]) {
+    const rejected = compileAuthored(source.replace("Child.Edge", invalid), "invalid-literal-module-export");
+    expect(rejected.diagnostics.some(d => d.severity === "error")).toBe(true);
+  }
+});
