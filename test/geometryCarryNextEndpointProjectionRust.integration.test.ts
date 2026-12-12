@@ -90,7 +90,7 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
     geometryNames: readonly string[],
     scalarNames: readonly string[] = []
   ) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const options = optionsFor(fixture);
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
@@ -121,10 +121,10 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
       "const origin: point = coordinate(x: 0, y: 0)",
       "for n in range(min: 0, max: 0, step: 1) carry l: line = seed carry q: point = origin {",
       "  next l = l",
-      "  next q = l.end",
+      "  next q = l#end",
       "}",
-      "const x: number = q.x",
-      "const y: number = q.y",
+      "const x: number = q#x",
+      "const y: number = q#y",
       "point Out = from(source: q)"
     ].join("\n"), ["Out"], ["x", "y"]);
 
@@ -152,10 +152,10 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
       "const turns: number[] = [3,5]",
       "for n in turns carry p: path = seed carry q: point = origin {",
       "  next p = p",
-      "  next q = p.start",
+      "  next q = p#start",
       "}",
-      "const x: number = q.x",
-      "const y: number = q.y",
+      "const x: number = q#x",
+      "const y: number = q#y",
       "point Out = from(source: q)"
     ].join("\n"), ["Out"], ["x", "y"]);
 
@@ -179,13 +179,13 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
     const evaluated = await evaluateBoth([
       "nui 1",
       "const seed: line = segment(start: (1,2), end: (4,6))",
-      "const endpoint: point = seed.end",
+      "const endpoint: point = seed#end",
       "const origin: point = coordinate(x: 0, y: 0)",
       "for n in range(min: 0, max: 0, step: 1) carry q: point = origin {",
       "  next q = endpoint",
       "}",
-      "const x: number = q.x",
-      "const y: number = q.y",
+      "const x: number = q#x",
+      "const y: number = q#y",
       "point Out = from(source: q)"
     ].join("\n"), ["Out"], ["x", "y"]);
 
@@ -233,7 +233,7 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
       "line Staged_shifted = from(source: Staged)",
       "const origin: point = coordinate(x: 0, y: 0)",
       "for n in range(min: 0, max: 0, step: 1) carry route: line = Staged_shifted carry cursor: point = origin {",
-      "  next cursor = route.end",
+      "  next cursor = route#end",
       "  next route = route",
       "}",
       "point Out = from(source: cursor)"
@@ -256,11 +256,11 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
       "const origin: point = coordinate(x: 0, y: 0)",
       "for n in range(min: 0, max: 0, step: 1) carry l: line = seed carry q: point = origin {",
       "  next l = l",
-      "  next q = l.end",
+      "  next q = l#end",
       "}",
-      "const x: number = q.x",
+      "const x: number = q#x",
       "point Out = from(source: q)"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const options = optionsFor(fixture);
@@ -294,10 +294,10 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
       "const origin: point = coordinate(x: 0, y: 0)",
       "for n in range(min: 0, max: 0, step: 1) carry route: path = Hidden carry cursor: point = origin {",
       "  next route = route",
-      "  next cursor = route.start",
+      "  next cursor = route#start",
       "}",
       "point Out = from(source: cursor)"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(unavailableFixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const unavailableRoute = geometryCarryOfType(unavailableFixture, "path");
     expect(geometryCarryOfType(unavailableFixture, "point").nextTarget).toMatchObject({
@@ -321,12 +321,12 @@ describe("SAY-511 geometry carry next endpoint projection through persistent Rus
       "const origin: point = coordinate(x: 0, y: 0)",
       "const turns: number[] = [0,1,2]",
       "for n in turns carry l: line = seed carry q: point = origin {",
-      "  next q = l.end",
+      "  next q = l#end",
       "  next l = l",
       "}",
-      "const x: number = q.x",
-      "const y: number = q.y",
-      "const length: number = l.length",
+      "const x: number = q#x",
+      "const y: number = q#y",
+      "const length: number = l#length",
       "point Out = from(source: q)"
     ].join("\n"), ["Out"], ["x", "y", "length"]);
 

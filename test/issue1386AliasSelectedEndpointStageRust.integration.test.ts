@@ -72,7 +72,7 @@ describe("Issue #1386 alias-selected lineAngle endpoint stages", () => {
   afterAll(() => rustStdio?.dispose());
 
   const evaluateBoth = async (source: string) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expect(fixture.compiled?.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(isRustEligibleFixture(fixture)).toBe(true);
     const options = optionsFor(fixture);
@@ -84,7 +84,7 @@ describe("Issue #1386 alias-selected lineAngle endpoint stages", () => {
     return { fixture, rustInput, payloads: [tsPayload, rustPayload] };
   };
 
-  it("reproduces the exact audited c19 source with independent direct and numeric-property controls", async () => {
+  it("replays the audited c19 geometry on authored selectors with independent direct and numeric-property controls", async () => {
     const { fixture, rustInput, payloads } = await evaluateBoth([
       "nui 1",
       "line Axis = segment(start: (100, 40), end: (110, 40))",
@@ -93,10 +93,10 @@ describe("Issue #1386 alias-selected lineAngle endpoint stages", () => {
       "move L(from: (0, 0), to: (0, 0), angleDeg: 30)",
       "const L_turned: line = L",
       "const Base: path = L_base",
-      "const bad: number = lineAngle(Base.start, Axis.start)",
-      "const direct: number = lineAngle(L_base.start, Axis.start)",
-      "const final: number = lineAngle(L.start, Axis.start)",
-      "const property: number = Base.startAngleDeg"
+      "const bad: number = lineAngle(Base#start, Axis#start)",
+      "const direct: number = lineAngle(L_base#start, Axis#start)",
+      "const final: number = lineAngle(L#start, Axis#start)",
+      "const property: number = Base#startAngleDeg"
     ].join("\n") + "\n");
     const lineId = fixture.elements.find((element) => element.name === "L")?.id;
     expect(lineId).toBeDefined();
@@ -132,10 +132,10 @@ describe("Issue #1386 alias-selected lineAngle endpoint stages", () => {
       "move L(from: (0, 0), to: (0, 0), angleDeg: 30)",
       "const L_turned: line = L",
       "path Base = from(source: L_base)",
-      "const bad: number = lineAngle(Base.start, Axis.start)",
-      "const direct: number = lineAngle(L_base.start, Axis.start)",
-      "const final: number = lineAngle(L.start, Axis.start)",
-      "const property: number = Base.startAngleDeg"
+      "const bad: number = lineAngle(Base#start, Axis#start)",
+      "const direct: number = lineAngle(L_base#start, Axis#start)",
+      "const final: number = lineAngle(L#start, Axis#start)",
+      "const property: number = Base#startAngleDeg"
     ].join("\n"));
     const materializedId = fixture.elements.find((element) => element.name === "Base")?.id;
     expect(lineAngleCall(fixture, rootBindingId(fixture, "bad")).args[0]).toMatchObject({
@@ -163,12 +163,12 @@ describe("Issue #1386 alias-selected lineAngle endpoint stages", () => {
       "const Named: path = L_tilted",
       "const Named2: path = Named",
       "const Final: path = L",
-      "const baseAngle: number = lineAngle(Base2.start, Axis.start)",
-      "const namedAngle: number = lineAngle(Named2.start, Axis.start)",
-      "const finalAngle: number = lineAngle(Final.start, Axis.start)",
-      "const directBase: number = lineAngle(L_base.start, Axis.start)",
-      "const directNamed: number = lineAngle(L_tilted.start, Axis.start)",
-      "const directFinal: number = lineAngle(L.start, Axis.start)"
+      "const baseAngle: number = lineAngle(Base2#start, Axis#start)",
+      "const namedAngle: number = lineAngle(Named2#start, Axis#start)",
+      "const finalAngle: number = lineAngle(Final#start, Axis#start)",
+      "const directBase: number = lineAngle(L_base#start, Axis#start)",
+      "const directNamed: number = lineAngle(L_tilted#start, Axis#start)",
+      "const directFinal: number = lineAngle(L#start, Axis#start)"
     ].join("\n"));
     const lineId = fixture.elements.find((element) => element.name === "L")?.id;
     for (const [name, stagePath] of [
@@ -203,10 +203,10 @@ describe("Issue #1386 alias-selected lineAngle endpoint stages", () => {
       "const paths: path[] = [Base, Named]",
       "const AliasPaths: path[] = paths",
       "const selected: number = 1",
-      "const indexedBase: number = lineAngle(paths[0].start, Axis.start)",
-      "const indexedNamed: number = lineAngle(AliasPaths[selected].start, Axis.start)",
-      "const directBase: number = lineAngle(Base.start, Axis.start)",
-      "const directNamed: number = lineAngle(Named.start, Axis.start)"
+      "const indexedBase: number = lineAngle(paths[0]#start, Axis#start)",
+      "const indexedNamed: number = lineAngle(AliasPaths[selected]#start, Axis#start)",
+      "const directBase: number = lineAngle(Base#start, Axis#start)",
+      "const directNamed: number = lineAngle(Named#start, Axis#start)"
     ].join("\n"));
     for (const name of ["indexedBase", "indexedNamed"]) {
       const endpoint = lineAngleCall(fixture, rootBindingId(fixture, name)).args[0];
@@ -238,12 +238,12 @@ describe("Issue #1386 alias-selected lineAngle endpoint stages", () => {
       "module Measure(source: path) {",
       "  line LocalAxis = segment(start: (0, 0), end: (10, 0))",
       "  const Local: path = source",
-      "  export const value: number = lineAngle(Local.start, LocalAxis.start)",
+      "  export const value: number = lineAngle(Local#start, LocalAxis#start)",
       "}",
       "instance UseBase = Measure(source: Base)",
       "instance UseNamed = Measure(source: Named)",
-      "const moduleBase: number = UseBase::value",
-      "const moduleNamed: number = UseNamed::value"
+      "const moduleBase: number = UseBase.value",
+      "const moduleNamed: number = UseNamed.value"
     ].join("\n"));
     const lineId = fixture.elements.find((element) => element.name === "L")?.id;
     for (const [instanceName, stagePath] of [["UseBase", ["base"]], ["UseNamed", [optionsFor(fixture).transformationRecipes![0]!.stageName!]]] as const) {
@@ -264,12 +264,12 @@ describe("Issue #1386 alias-selected lineAngle endpoint stages", () => {
       "nui 1",
       "line Axis = segment(start: (0, 0), end: (10, 0))",
       "point P = coordinate(x: 0, y: 0)",
-      "const missing: number = lineAngle(Missing.start, Axis.start)",
-      "const oldForm: number = lineAngle(Axis, Axis.start)",
-      "const unsupported: number = lineAngle(P.start, Axis.start)",
-      "const wrongMember: number = lineAngle(Axis.middle, Axis.start)"
+      "const missing: number = lineAngle(Missing#start, Axis#start)",
+      "const oldForm: number = lineAngle(Axis, Axis#start)",
+      "const unsupported: number = lineAngle(P#start, Axis#start)",
+      "const wrongMember: number = lineAngle(Axis#middle, Axis#start)"
     ].join("\n");
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source);
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     expect(compiled.status).toBe("fatal");
     expect(compiled.diagnostics.filter((diagnostic) =>
       diagnostic.severity === "error" && diagnostic.code === "builtin-geometry-argument-invalid"
