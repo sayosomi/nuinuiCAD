@@ -644,6 +644,165 @@ describe("CanvasOverlay selection layers", () => {
   });
 });
 
+describe("#2326 selected stroke in production CSS", () => {
+  it("uses effective widths without widening pointer targeting or changing Pick precedence", async () => {
+    const source = [
+      "nui 1",
+      "style Wide {", "  color: muted,", "  width: 7px,", "}",
+      "style ExtraWide {", "  color: muted,", "  width: 15px,", "}",
+      "line RootWide [Wide] = segment(start: (0, 0), end: (70, 0))",
+      "line RootExtra [ExtraWide] = segment(start: (0, 16), end: (70, 16))",
+      "example [Wide] {",
+      "  line ExampleWide = segment(start: (0, 32), end: (70, 32))",
+      "}"
+    ].join("\n");
+    const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+    const compiled = compileDslDocument(source, {
+      preparsed,
+      assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `selection-width:${i}`]))
+    });
+    if (!isLastGoodDslDocument(compiled)) throw new Error(`Invalid selection fixture: ${JSON.stringify(compiled.diagnostics)}`);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    expect(result.errors).toEqual([]);
+    const named = ["RootWide", "RootExtra", "ExampleWide"].map(name => {
+      const line = [...result.computedGeometry.values()].find(value => value.name === name);
+      if (line?.kind !== "line") throw new Error(`Missing fixture line ${name}`);
+      return line;
+    });
+    expect(named.map(line => result.effectiveDrawingModifierStrokes?.get(line.elementId)?.widthPx))
+      .toEqual([7, 15, 7]);
+    const lineAt = (line: ComputedLine, y: number) =>
+      ({ line, start: { x: 30, y }, end: { x: 230, y } });
+    const strokes = new Map(result.effectiveDrawingModifierStrokes);
+    const sample = strokes.get(named[0]!.elementId)!;
+    strokes.set("zero", { ...sample, widthPx: 0 });
+    strokes.set("one", { ...sample, widthPx: 1 });
+    const lines = [
+      lineAt(overlayLine("zero").line, 25), lineAt(overlayLine("one").line, 55),
+      lineAt(named[0]!, 85), lineAt(named[1]!, 115), lineAt(named[2]!, 145),
+      lineAt(overlayLine("default").line, 175)
+    ];
+    const ids = lines.map(({ line }) => line.elementId);
+    const renderCase = (
+      normal: boolean, pick: boolean, candidate: false | "line" | "numeric",
+      draft = false, selection = "#6699cc"
+    ) => {
+      const view = renderOverlay([], {
+        overlayLines: lines,
+        canvasTheme: { ...LEGACY_CANVAS_THEME, selection, pickCandidate: "#336699" },
+        effectiveDrawingModifierStrokes: strokes,
+        selectedElementIdSet: new Set(normal ? ids : []),
+        selectedElementId: normal ? ids[0]! : null,
+        pickSelectedElementIdSet: new Set(pick ? ids : []),
+        draftLinePickElementIds: new Set(draft ? ids : []),
+        pickCandidateLineIds: new Set(candidate ? ids : []),
+        isLinePickActive: candidate === "line",
+        isNumericReferencePickActive: candidate === "numeric"
+      });
+      const html = view.container.innerHTML;
+      view.unmount();
+      return html;
+    };
+    const browser = await launchLabelCssChromium();
+    try {
+      const page = await browser.newPage();
+      const css = await readFile("src/styles.css", "utf8");
+      const measure = async (html: string) => {
+        await page.setContent(`<style>${css}</style><div id="fixture" style="position:fixed;left:0;top:0;width:500px;height:400px">${html}</div>`);
+        return page.locator(".drawing-overlay > g").evaluateAll(groups => groups.map(group =>
+          Array.from(group.querySelectorAll(":scope > line"), line => {
+            const css = getComputedStyle(line);
+            return [css.strokeWidth, css.pointerEvents, css.opacity, css.stroke, css.strokeLinecap, css.strokeLinejoin];
+          })
+        ));
+      };
+      const selected = await measure(renderCase(true, false, false));
+      expect.soft(selected.map(group => group.find(stroke => stroke[1] === "none")?.[0]))
+        .toEqual(["10px", "10px", "16px", "24px", "16px", "10px"]);
+      for (const group of selected) {
+        expect.soft(group.map(stroke => stroke.slice(1, 3))).toEqual([["none", "1"], ["stroke", "1"]]);
+        expect.soft(group[0]?.[3]).toBe("color(srgb 0.4 0.6 0.8 / 0.3)");
+        expect.soft(group[1]?.[0]).toBe("10px");
+        expect.soft(group[1]?.[3]).toBe("rgba(0, 0, 0, 0)");
+        expect.soft(group[0]?.slice(4)).toEqual(["butt", "miter"]);
+      }
+      expect.soft(await page.evaluate(() => [88, 91, 94].map(y =>
+        document.elementFromPoint(120, y)?.tagName.toLowerCase()
+      ))).toEqual(["line", "div", "div"]);
+      const bright = await measure(renderCase(true, false, false, false, "#cc9966"));
+      expect.soft(bright[2]?.[0]?.[3]).toBe("color(srgb 0.8 0.6 0.4 / 0.3)");
+      // The unchanged Base cascade resolves candidate attributes after regular
+      // Pick, and the draft class after both. Assert literal computed CSS for
+      // each state, not equality between two renderings of this implementation.
+      const pickStroke = ["8px", "stroke", "1", "rgb(51, 102, 153)", "round", "round"];
+      const candidateColor = "color(srgb 0.2 0.4 0.6 / 0.34)";
+      const candidateStroke = ["13px", "stroke", "1", candidateColor, "butt", "miter"];
+      const pickedCandidateStroke = ["13px", "stroke", "1", candidateColor, "round", "round"];
+      const normalWithPick = ["13px", "13px", "16px", "24px", "16px", "13px"].map(width =>
+        [width, "none", "0.72", "color(srgb 0.4 0.6 0.8 / 0.3)", "butt", "miter"]
+      );
+      expect(await measure(renderCase(false, true, false))).toEqual(ids.map(() => [pickStroke]));
+      expect(await measure(renderCase(true, true, false)))
+        .toEqual(normalWithPick.map(normal => [normal, pickStroke]));
+      for (const mode of ["line", "numeric"] as const) {
+        expect(await measure(renderCase(false, false, mode)), mode)
+          .toEqual(ids.map(() => [candidateStroke]));
+        expect(await measure(renderCase(true, false, mode)), mode)
+          .toEqual(ids.map(() => [candidateStroke]));
+        expect(await measure(renderCase(false, true, mode)), mode)
+          .toEqual(ids.map(() => [pickedCandidateStroke]));
+        expect(await measure(renderCase(true, true, mode)), mode)
+          .toEqual(normalWithPick.map(normal => [normal, pickedCandidateStroke]));
+        expect(await measure(renderCase(false, false, mode, true)), mode)
+          .toEqual(ids.map(() => [pickStroke]));
+        expect(await measure(renderCase(true, false, mode, true)), mode)
+          .toEqual(normalWithPick.map(normal => [normal, pickStroke]));
+      }
+      const deselected = await measure(renderCase(false, false, false));
+      expect(deselected.map(group => group.map(stroke => stroke.slice(0, 4))))
+        .toEqual(ids.map(() => [["10px", "stroke", "1", "rgba(0, 0, 0, 0)"]]));
+      // The shared overlay consumes projected paths in screen coordinates,
+      // not authored world coordinates. Different screen path lengths must
+      // not alter the outline width for a given evaluated stroke.
+      const shapes = ["line", "curve", "arc", "offset", "joined", "poly"].map(
+        (id, i) => lineAt(overlayLine(id).line, 25 + 26 * i)
+      );
+      const [line, curve, arc, offset, joined, poly] = shapes as [CanvasOverlayLine,
+        CanvasOverlayLine, CanvasOverlayLine, CanvasOverlayLine, CanvasOverlayLine, CanvasOverlayLine];
+      const paths = (shape: CanvasOverlayLine) => [
+        shape.start, { x: shape.end.x + shape.start.y, y: shape.end.y }
+      ];
+      const allShapes = renderOverlay([], {
+        overlayLines: [line],
+        overlayCurves: [{ curve: curve.line, points: paths(curve) } as never],
+        overlayArcs: [{ arc: arc.line, start: arc.start, end: arc.end, points: paths(arc) } as never],
+        overlayOffsetLines: [{ line: offset.line, points: paths(offset) } as never],
+        overlayJoinedPaths: [{ line: joined.line, points: paths(joined) } as never],
+        overlayPolylines: [{ polyline: { ...poly.line, kind: "polyline", segments: [], closed: false }, points: paths(poly) }],
+        selectedElementId: line.line.elementId,
+        selectedElementIdSet: new Set([...shapes.map(shape => shape.line.elementId), "filtered-out"]),
+        effectiveDrawingModifierStrokes: new Map(shapes.map(shape => [shape.line.elementId, sample]))
+      });
+      await page.setContent(`<style>${css}</style>${allShapes.container.innerHTML}`);
+      allShapes.unmount();
+      const allWidths = await page.locator(".drawing-overlay > g").evaluateAll(groups => groups.map(group =>
+        Array.from(group.querySelectorAll(":scope > line, :scope > polyline"), node => {
+          const css = getComputedStyle(node);
+          return [node.tagName.toLowerCase(), css.strokeWidth, css.pointerEvents];
+        })
+      ));
+      expect(allWidths).toEqual(["line", "polyline", "polyline", "polyline", "polyline", "polyline"]
+        .map((tag, index) => [[tag, "16px", "none"], [tag, "10px", index === 5 ? "none" : "stroke"]]));
+    } finally {
+      await browser.close();
+    }
+  }, 30_000);
+});
+
+
 describe("#1587 polyline selection", () => {
   const points = [{ x: 30, y: 50 }, { x: 60, y: 50 }, { x: 60, y: 80 }, { x: 30, y: 50 }];
   const edge = overlayLine("border").line;
