@@ -5928,17 +5928,23 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return null;
     };
 
-    const authoredRecord = reference.authoredOperator?.role === "member" && reference.receiver.kind === "geometryProperty"
-      ? (() => {
-          const receiver = reference.receiver;
-          const qualified = resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
-            { name: receiver.elementName, nameSpan: receiver.elementNameSpan },
-            { name: receiver.property, nameRange: receiver.propertySpan });
-          return qualified?.kind === "deferred"
-            ? recordSourceLookup(lookupIndex, ownerIndex, `${receiver.elementName}.${receiver.property}`, receiver.span, qualified)
-            : null;
-        })() : null;
-    let receiverType = authoredRecord?.kind === "record" ? authoredRecord.valueType ?? null
+    const authoredReceiver = reference.authoredOperator?.role === "member" && reference.receiver.kind === "geometryProperty"
+      ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
+          { name: reference.receiver.elementName, nameSpan: reference.receiver.elementNameSpan },
+          { name: reference.receiver.property, nameRange: reference.receiver.propertySpan })
+      : null;
+    const authoredCollection = authoredReceiver?.kind === "deferred" ? qualifiedCollectionExportFor(authoredReceiver) : null;
+    const authoredRecord = authoredReceiver?.kind === "deferred" && reference.receiver.kind === "geometryProperty"
+      ? recordSourceLookup(lookupIndex, ownerIndex, `${reference.receiver.elementName}.${reference.receiver.property}`, reference.receiver.span, authoredReceiver)
+      : null;
+    const publicRecordPath = reference.authoredOperator?.publicRecordPath;
+    const nestedAuthoredReceiver = publicRecordPath && authoredRecord?.kind === "record" &&
+      isDslRecordValueType(authoredRecord.valueType)
+      ? recordMemberFor(authoredRecord, publicRecordPath.join("."))
+      : null;
+    let receiverType = publicRecordPath ? nestedAuthoredReceiver?.valueType ?? null
+      : authoredCollection?.kind === "collection" ? authoredCollection.declaredValueType ?? authoredCollection.valueType
+      : authoredRecord?.kind === "record" ? authoredRecord.valueType ?? null
       : reference.receiver.kind === "geometryProperty"
       ? (() => {
           if (reference.authoredOperator?.role === "geometry") {
@@ -6069,10 +6075,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
 
-    const resolved = authoredRecord?.kind === "record"
+    const resolved = !publicRecordPath && authoredCollection?.kind === "collection" && authoredReceiver?.kind === "deferred"
+      ? resolveGeometryProperty(statementIndex, ownerIndex, { ...memberInput, property: reference.member, propertySpan: reference.memberSpan }, authoredReceiver)
+      : authoredRecord?.kind === "record"
       ? (() => {
           const target = isDslOptionalValueType(receiverType) ? recordFieldTargetFor(authoredRecord, {
-            ...memberInput, property: reference.member, propertySpan: reference.memberSpan
+            ...memberInput, property: publicRecordPath ? [...publicRecordPath, reference.member].join(".") : reference.member, propertySpan: reference.memberSpan
           }) : null;
           return { target, type: target?.type ?? null, resolution: target ? "resolved" as const : "invalid" as const,
             diagnostic: !target && isDslOptionalValueType(receiverType)

@@ -4,7 +4,7 @@ import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import type { SourceLexicalLookupWithExternal, SourceLexicalExternalNamespaceMember } from "./sourceLexicalNamespaceIndex";
 import { isBareDslIdentifierChar } from "./dslTokens";
-import { projectAuthoredCollectionIndex, type ScalarExpressionAst } from "../scalars/expressionAst";
+import { projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, type ScalarExpressionAst } from "../scalars/expressionAst";
 import type { ScalarExpressionType } from "../scalars/types";
 import { numericGeometryPropertySupportedByStaticTarget, numericGeometryStaticTargetForModuleInterface } from "../geometry/numericGeometryProperties";
 import { dslValueTypeWithRecordIdentity, isDslRecordValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
@@ -573,7 +573,8 @@ const analyzeRecordValueLeaf = ({
   const paddedInitializer = `${" ".repeat(initializerSpan.start)}${initializer}`;
   const parsedScalar = parseScalarExpression(paddedInitializer, initializerSpan, { rolePostfix: input.stagedAuthoredEndpoint });
   const indexed = parsedScalar.ast?.kind === "collectionIndex" ? parsedScalar.ast
-    : parsedScalar.ast?.kind === "referenceAccess" ? projectAuthoredCollectionIndex(parsedScalar.ast) : null;
+    : parsedScalar.ast?.kind === "referenceAccess"
+      ? projectAuthoredPublicCollectionIndex(parsedScalar.ast) ?? projectAuthoredCollectionIndex(parsedScalar.ast) : null;
   if (indexed) {
     return { constructor: null, reference: null, collectionIndex: indexed };
   }

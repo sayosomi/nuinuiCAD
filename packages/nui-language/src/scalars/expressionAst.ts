@@ -317,7 +317,8 @@ export const projectAuthoredGuardedScalarAccess = (
   node: ScalarReferenceAccessNode
 ): { access: ScalarOptionalMemberExpressionNode; role: "member" | "geometry";
   endpoint?: { name: "start" | "end"; axis: "x" | "y" };
-  recordGeometry?: { field: string; fieldSpan: ScalarSpan; property: string } } | null => {
+  recordGeometry?: { field: string; fieldSpan: ScalarSpan; property: string };
+  publicRecordPath?: readonly string[] } | null => {
   const [first, second] = node.postfix;
   if (node.postfix.length === 2 && first?.kind === "member" && !first.optional &&
       second && second.kind !== "index" && second.optional && node.receiver.kind === "reference" &&
@@ -330,6 +331,23 @@ export const projectAuthoredGuardedScalarAccess = (
         property: first.name, propertySpan: first.nameRange
       },
       operatorSpan: second.markerRange, memberSpan: second.nameRange, member: second.name
+    } };
+  }
+  // Keep the public member span separate from the required Record path.
+  const guard = node.postfix.at(-1);
+  const prefix = node.postfix.slice(0, -1);
+  if (prefix.length >= 2 && guard?.kind === "member" && guard.optional &&
+      node.receiver.kind === "reference" && !node.receiver.localArgumentDotSpan &&
+      prefix.every((part): part is Exclude<ScalarReferenceAccessPostfix, { kind: "index" }> => part.kind === "member" && !part.optional) &&
+      first?.kind === "member") {
+    return { role: "member", publicRecordPath: prefix.slice(1).map(part => part.name), access: {
+      kind: "optionalMember", span: node.span,
+      receiver: {
+        kind: "geometryProperty", span: { start: node.receiver.span.start, end: prefix.at(-1)!.nameRange.end },
+        elementName: node.receiver.name, elementNameSpan: node.receiver.nameSpan,
+        property: first.name, propertySpan: first.nameRange
+      },
+      operatorSpan: guard.markerRange, memberSpan: guard.nameRange, member: guard.name
     } };
   }
   if (!first || first.kind === "index" || !first.optional) return null;

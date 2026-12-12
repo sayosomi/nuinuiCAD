@@ -111,6 +111,8 @@ const recordFieldUsesLocalArgument = (field: RecordConstructorFieldSemantic): bo
 
 const recordValueNeedsSemanticProjection = (value: RecordValueExpressionSemantic | null): boolean => {
   if (!value) return false;
+  // An authored public member needs the resolved collection identity, not a synthetic scalar name.
+  if (value.kind === "collectionIndex") return value.expression.authoredMember !== undefined;
   if (value.kind === "constructor") return value.constructor.fields.some(field => field.defaultOrigin !== undefined || recordFieldUsesLocalArgument(field));
   if (value.kind === "if") return recordValueNeedsSemanticProjection(value.thenBranch) || recordValueNeedsSemanticProjection(value.elseBranch);
   if (value.kind === "match") return value.arms.some(arm => recordValueNeedsSemanticProjection(arm.expression));

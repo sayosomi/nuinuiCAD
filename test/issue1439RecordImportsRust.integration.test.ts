@@ -12,14 +12,39 @@ import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
 const read = (name: string) => canonicalRegressionSource(readFileSync(`test/fixtures/issue-1439/${name}`, "utf8"));
+const forwardMembers = [
+  ["left::out", "left.out"], ["right::out", "right.out"],
+  ["right::width", "right.width"], ["rows::out", "rows.out"],
+  ["missing::out", "missing.out"], ["present::out", "present.out"],
+  ["left::anchor.x", "left.anchor#x"], ["right::anchor", "right.anchor"]
+] as const;
+const authoredReplayMembers: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
+  "root.nui": forwardMembers,
+  "same-document.nui": forwardMembers,
+  "wrappers.nui": [
+    ["factory::out", "factory.out"], ["maybeRows::out", "maybeRows.out"],
+    ["absentRows::out", "absentRows.out"], ["presentRows::out", "presentRows.out"],
+    ["nestedFactory::out", "nestedFactory.out"], ["relay::out", "relay.out"]
+  ],
+  "modules.nui": [["nested::out", "nested.out"]]
+};
+const readAuthoredReplay = (name: string) => {
+  // Only instance-member and geometry sites change; archived fixtures and observations stay sealed.
+  let source = read(name);
+  for (const [legacy, authored] of authoredReplayMembers[name] ?? []) {
+    if (!source.includes(legacy)) throw new Error(`Missing expected ${legacy} in ${name}`);
+    source = source.replaceAll(legacy, authored);
+  }
+  return source;
+};
 let rust: ReturnType<typeof createRustStdioParityClient>;
 beforeAll(() => { rust = createRustStdioParityClient(process.cwd()); }, 120_000);
 afterAll(() => { rust?.dispose(); });
 
 for (const rootName of ["root.nui", "same-document.nui", "wrappers.nui"]) it(`preserves ${rootName} nested fields, collections, optionals and asymmetric Modules in reference and persistent Rust`, async () => {
-  const { graph, analysis, compiled, errors } = await buildRecordImport(read(rootName), Object.fromEntries(
-    ["seam.nui", "facade.nui", "modules.nui"].map(name => [name, read(name)])
-  ));
+  const { graph, analysis, compiled, errors } = await buildRecordImport(readAuthoredReplay(rootName), Object.fromEntries(
+    ["seam.nui", "facade.nui", "modules.nui"].map(name => [name, readAuthoredReplay(name)])
+  ), undefined, true);
   expect(graph.valid, JSON.stringify([...graph.nodes.values()].map(n => ({ id: n.documentId, errors: n.sourceDiagnostics })))).toBe(true);
   expect(analysis.valid, JSON.stringify(analysis.diagnostics)).toBe(true);
   expect(errors).toEqual([]);
@@ -54,8 +79,31 @@ for (const rootName of ["root.nui", "same-document.nui", "wrappers.nui"]) it(`pr
   expect(normalizeParityPayload(production)).toEqual(normalizeParityPayload(reference));
 });
 
+it.each([
+  ["same-document.nui", "const rejected: Corner = rows::out[1]"],
+  ["same-document.nui", "const rejected: Settings = rows.out[1]"],
+  ["same-document.nui", "const rejected: number = left.out.maybe.width"],
+  ["same-document.nui", "const rejected: number = left.out.inner?.width ?? 0"],
+  ["wrappers.nui", "const rejected: number = presentRows.out.length"],
+  ["wrappers.nui", "const rejected: number = absentRows.out?#length ?? 0"]
+])("rejects incorrect public Record access in %s: %s", async (fixture, statement) => {
+  const root = `${readAuthoredReplay(fixture).trimEnd()}\n${statement}`;
+  const { graph, analysis, errors } = await buildRecordImport(root, Object.fromEntries(
+    ["seam.nui", "facade.nui", "modules.nui"].map(name => [name, readAuthoredReplay(name)])
+  ), undefined, true);
+  const line = root.split("\n").length;
+  const graphSourceErrors = graph.nodes.get(graph.rootDocumentId)?.sourceDiagnostics ?? [];
+  expect(errors.some(issue => issue.line === line) ||
+    graphSourceErrors.some(issue => issue.line === line && issue.severity === "error") ||
+    analysis.diagnostics.some(issue => issue.location?.source.documentId === graph.rootDocumentId &&
+      issue.location.range.from >= root.lastIndexOf(statement)),
+    JSON.stringify({ errors: errors.map(issue => [issue.code, issue.line]),
+      graph: graphSourceErrors.map(issue => [issue.code, issue.line]), analysis: analysis.diagnostics })
+  ).toBe(true);
+});
+
 it("same-document control uses the ordinary compiler", () => {
-  expect(() => fixtureFromSource(read("same-document.nui"))).not.toThrow();
+  expect(() => fixtureFromSource(readAuthoredReplay("same-document.nui"), true)).not.toThrow();
 });
 
 it.each([false, true])("#1658 record construction (defaulted=%s) uses the correct values", async (defaulted) => {
