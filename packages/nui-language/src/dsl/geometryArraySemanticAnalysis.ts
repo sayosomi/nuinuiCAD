@@ -8,6 +8,7 @@ import type { SourceLexicalLookupWithExternal } from "./sourceLexicalNamespaceIn
 import { geometryArrayTypeOfModuleParameter } from "./geometryArraySourceAnnotations";
 import { parseGeometryArrayExpression, type GeometryArrayExpression, type GeometryArrayLiteralMember } from "./geometryArrayExpression";
 import {
+  inlineGeometryArrayMemberIndexDiagnostic,
   resolveDslArrayExpression,
   resolveGeometryArrayExpression,
   type DslArrayLiteralValue,
@@ -827,7 +828,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           return { kind: "invalid", diagnostic: {
             code: "geometry-array-invalid-member",
             message: "geometry array member は現在の公開 Module geometry または名前付き生成 part を参照していません。",
-            span: { start: member.span.start + memberPostfix.nameRange.start, end: member.span.start + memberPostfix.nameRange.end }
+            span: authoredMember ? member.span
+              : { start: member.span.start + memberPostfix.nameRange.start, end: member.span.start + memberPostfix.nameRange.end }
           } };
         }
         if (lookup.kind !== "resolved") {
@@ -1687,9 +1689,23 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     let positionalIndex = 0;
     for (const [parameterIndex, parameter] of parameters.entries()) {
       const argument = statement.arguments.find((candidate) => candidate.label === parameter.name) ?? positional[positionalIndex++];
+      if (!argument || argument.value.trim() === "none") continue;
+      if (geometryArrayTypeOfModuleParameter(parameter)) {
+        // This is not the generic array literal path below. Check authored
+        // indexes before materialization, including in uninstantiated callers.
+        if (input.stagedAuthoredEndpoint) {
+          const parsed = parseGeometryArrayExpression(argument.value, undefined, true);
+          if (parsed.expression?.kind === "literal") for (const member of parsed.expression.members) {
+            const reference = parseDslAuthoredGeometryOperandReference(member.text) ?? parsedSourceReference(member.text);
+            const issue = reference && inlineGeometryArrayMemberIndexDiagnostic(
+              reference, argument.valueSpan.start + member.span.start
+            );
+            if (issue) diagnostics.push(diagnostic(statement, issue.span, issue.code, issue.message));
+          }
+        }
+        continue;
+      }
       if (!arrayValueTypeOfParameter(parameter)) continue;
-      if (!argument) continue;
-      if (argument.value.trim() === "none") continue;
       const reference = referencePath(argument.value);
       if (!reference) {
         const parsed = parseGeometryArrayExpression(argument.value, undefined, input.stagedAuthoredEndpoint);

@@ -16,6 +16,7 @@ import {
   type GeometryArrayValueSemantic
 } from "./geometryArraySemanticAnalysis";
 import { geometryArrayTypeOfModuleParameter } from "./geometryArraySourceAnnotations";
+import { inlineGeometryArrayMemberIndexDiagnostic } from "./geometryArraySemantics";
 import {
   geometryArrayTypeName,
   geometryArrayTypeOfDslValueType,
@@ -524,12 +525,17 @@ export const buildModuleGeometryArrayRuntime = ({
           continue;
         }
         const authoredReference = authoredRoles ? parseDslAuthoredGeometryOperandReference(member.text) : null;
-        const authoredMember = authoredReference?.postfix?.[0]?.kind === "member" &&
-          authoredReference.occurrenceIndex === null ? authoredReference.postfix[0] : null;
+        const firstPostfix = authoredReference?.postfix?.[0];
+        const authoredMember = firstPostfix?.kind === "member" ? firstPostfix : null;
         const lexical = authoredReference ? null : parsedSourceReference(member.text);
         const sourceReference = authoredReference ?? (authoredRoles && lexical?.property ? null : lexical);
         if (!sourceReference) {
           addDiagnostic(runtimeDiagnostic(statement, span, "geometry-array-invalid-member", "geometry array member は geometry reference または coordinate point で指定してください。"));
+          continue;
+        }
+        const unsupportedIndex = authoredRoles && inlineGeometryArrayMemberIndexDiagnostic(sourceReference, span.start);
+        if (unsupportedIndex) {
+          addDiagnostic(runtimeDiagnostic(statement, unsupportedIndex.span, unsupportedIndex.code, unsupportedIndex.message));
           continue;
         }
         const path = parseDslReferenceToken(sourceReference.pathText);
@@ -554,7 +560,7 @@ export const buildModuleGeometryArrayRuntime = ({
         const invalidPropertyFor = (propertyPath: readonly string[]) => propertyPath.length > 0 && pointKeyFor(propertyPath) === null;
 
         const ownerIndex = moduleOwnerIndexOf(instanceSource.statements, instance.statementIndex);
-        if (!authoredMember && path.segments.length === 1 && !path.absolute && ownerIndex !== null) {
+        if (path.segments.length === 1 && !path.absolute && ownerIndex !== null) {
           const owner = instanceSource.statements[ownerIndex];
           if (owner?.kind === "moduleDefinition") {
             const parameterIndexInOwner = owner.parameters.findIndex((candidate) => candidate.name === path.segments[0]);
@@ -568,6 +574,12 @@ export const buildModuleGeometryArrayRuntime = ({
               const interfaceType = moduleGeometryInterfaceTypeOf(ownerParameter.type);
               const ownerDefinitionId = instanceSource.stableStatementIdByIndex.get(ownerIndex);
               if (interfaceType && ownerDefinitionId) {
+                if (authoredMember) {
+                  const memberSpan = { start: span.start + authoredMember.nameRange.start, end: span.start + authoredMember.nameRange.end };
+                  addDiagnostic(runtimeDiagnostic(statement, memberSpan, "geometry-array-invalid-member",
+                    "geometry parameter に . member は指定できません。"));
+                  continue;
+                }
                 const stageSelection = stageSelectionFor(ownerIndex, ownerDefinitionId);
                 const propertyPath = propertyPathFor(stageSelection);
                 const pointKey = pointKeyFor(propertyPath);

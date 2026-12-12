@@ -2071,6 +2071,28 @@ path Rendered = from(source: Use.Curve)`);
     expect(copy.baseLineIds).toEqual([a.id, b.id, a.id]);
   });
 
+  it.each([["A.Missing[0]", "Missing"], ["A[0]", "[0]"]] as const)(
+    "#2320 refuses unsupported inline geometry argument %s at an imported callee",
+    async (member, diagnosticText) => {
+      const library = savedSource("array-suffix-library", "sha256:array-suffix-library", [
+        "nui 1",
+        "export module Outline(paths: path[]) {",
+        "  line Copy = offset(sources: paths, distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
+        "}"
+      ].join("\n"));
+      const root = rootSource("array-suffix-root", [
+        "nui 1",
+        "line A = segment(start: (0, 0), end: (10, 0))",
+        'import "./array-suffix-library.nui" as lib',
+        `instance use = lib::Outline(paths: [${member}])`
+      ].join("\n"));
+      const { compiled } = await compileImported(root, new Map([[`${root.documentId}|./array-suffix-library.nui`, library]]));
+      expect(compiled.document).toBeNull();
+      expect(compiled.diagnostics.some(diagnostic => diagnostic.code === "geometry-array-invalid-member" &&
+        diagnostic.physicalSpan?.segments.some(segment => root.normalizedSource.slice(segment.from, segment.to) === diagnosticText))).toBe(true);
+    }
+  );
+
   it("keeps nested imported module transitions in their defining documents", async () => {
     const helper = savedSource("nested-helper", "sha256:nested-helper", [
       "nui 1",
