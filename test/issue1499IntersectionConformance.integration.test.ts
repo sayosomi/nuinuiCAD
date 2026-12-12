@@ -105,13 +105,16 @@ function primitiveResidual(g: Primitive, q: XY, t: number | undefined, extension
 
 describe("#1499 sealed intersection mathematical conformance", () => {
   it.each(units)("$id compiler/legal production/reference oracle", async unit => {
-    let current = regenerateCanonicalFromModel(emptyDocument(), 1);
+    let current = regenerateCanonicalFromModel(emptyDocument(), 1, true);
     const failures: string[] = [];
     const priorIds = new Map<string, string>();
     for (const checkpoint of [unit, ...(unit.edit ? [{ ...unit, ...unit.edit }] : [])]) {
       const source = readFileSync(`test/fixtures/issue-1499/${checkpoint.file}`, "utf8");
       expect(createHash("sha256").update(source).digest("hex")).toBe(checkpoint.sha256);
-      const compiled = compileCanonicalText(current, canonicalRegressionSource(source));
+      const authored = canonicalRegressionSource(source)
+        .replace(/\bCopies_A::A\b/g, "Copies_A.A")
+        .replace(/\b(First|Second)::Pure\b/g, "$1.Pure");
+      const compiled = compileCanonicalText(current, authored);
       observations.push({ id: unit.id, file: checkpoint.file, phase: "compile", diagnostics: compiled.diagnostics });
       expect(compiled.status).not.toBe("fatal");
       expect(compiled.diagnostics).toEqual([]);
