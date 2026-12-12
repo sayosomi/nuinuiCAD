@@ -327,8 +327,22 @@ const output = async (id: string, cp: Checkpoint) => {
   }
   return records;
 };
+// Only the B archive's three already-proven receiver roles are projected.
+const sleeveSource = (checkpoint: Checkpoint) => {
+  expect(sha(checkpoint.source)).toBe(checkpoint.sha256);
+  let source = canonicalRegressionSource(checkpoint.source);
+  for (const [previous, authored] of [
+    ["move [Right::Cap, Right::Hem]", "move [Right.Cap, Right.Hem]"],
+    ["Tick[chosen].end", "Tick[chosen]#end"],
+    ["from(source: Left::Cap_turned)", "from(source: Left.Cap_turned)"]
+  ] as const) {
+    expect(source.split(previous)).toHaveLength(2);
+    source = source.replace(previous, authored);
+  }
+  return source;
+};
 const compileTrial = (source: string, call: string) => {
-  const current = compileFreshCanonicalText(`${source}\nexample {\n  instance Trial = ${call}\n}`);
+  const current = compileFreshCanonicalText(`${source}\nexample {\n  instance Trial = ${call}\n}`, state().stagedRootScalarReferenceRoles);
   expect(current.status).not.toBe("fatal");
   expect(current.diagnostics.filter(item => item.severity === "error")).toEqual([]);
   return current.doc;
@@ -355,11 +369,12 @@ const exampleCanvas = async (cp: Checkpoint) => {
   compare(cap[0], cp.geometry!["Sleeves::Left::Cap" as keyof typeof cp.geometry]);
   expect(targetGeometry.some(g => g.name === "Tick")).toBe(false);
 };
-const savedMcp = async (cp: Checkpoint, invalid = false) => {
+const savedMcp = async (cp: Checkpoint, invalid = false, authoredSleeve = false) => {
   const path = join(directory, "current.nui");
-  const source = canonicalRegressionSource(cp.source);
+  const authored = state().stagedRootScalarReferenceRoles;
+  const source = authoredSleeve ? sleeveSource(cp) : canonicalRegressionSource(cp.source);
   writeFileSync(path, source);
-  const result = await evaluateNuiDocument(path, {}, { transport });
+  const result = await evaluateNuiDocument(path, {}, { transport, stagedRootScalarReferenceRoles: authored });
   expect(result.sourceIdentity.hash).toBe(sha(source));
   if (invalid) expect(["source-unavailable", "ineligible"]).toContain(result.status);
   else {
@@ -402,7 +417,9 @@ const staleLifecycle = async (before: LastGoodDslDocument, current: LastGoodDslD
 describe("Issue #1468 sealed cumulative sewing-pattern production workflows", () => {
   for (const series of ["A", "B", "C"]) it(`${series}1–${series}4 ordered trace`, async () => {
     useCadUiStore.setState(initialCadUiState());
-    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadDocumentStore.setState({
+      ...initialCadDocumentState(), stagedRootScalarReferenceRoles: series === "B" ? true : undefined
+    });
     let previousEvaluation: EvaluationResult | undefined;
     let beforeInvalid: LastGoodDslDocument | undefined;
     for (const unit of manifest.units.filter(u => u.id.startsWith(series))) {
@@ -418,7 +435,7 @@ describe("Issue #1468 sealed cumulative sewing-pattern production workflows", ()
         const oldIdentities = state().sourceRevision === 0 ? new Map<string, string>() : identities();
         try {
           expect(sha(cp.source)).toBe(cp.sha256);
-          const source = canonicalRegressionSource(cp.source);
+          const source = series === "B" ? sleeveSource(cp) : canonicalRegressionSource(cp.source);
           if (unit.id === "C4" && index === 0) {
             const path = join(directory,"reopened.nui");
             writeFileSync(path,state().sourceText);
@@ -455,7 +472,7 @@ describe("Issue #1468 sealed cumulative sewing-pattern production workflows", ()
           }
           if (!cp.output) {
             expect(diagnostics().length).toBeGreaterThan(0);
-            record.mcp = await savedMcp(cp, true);
+            record.mcp = await savedMcp(cp, true, series === "B");
             record.disposition = "EXPECTED_REJECTION";
             continue;
           }
