@@ -17,7 +17,7 @@ import { bindingIdForStableStatementId, buildBindingCatalog, type Binding, type 
 import { resolveInitializerReferences, resolveReferencesAtSites, type BindingResolution, type InitializerResolutionRequest, type ResolvedInitializerReference } from "./bindingResolution";
 import { hasGeometryBuiltinCall, resolveBuiltinGeometryArguments, type ResolveBuiltinGeometryArgumentsResult } from "./builtinGeometryArgumentResolution";
 import { getBuiltinFunctionDefinition } from "./builtinFunctions";
-import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember, type ScalarExpressionAst } from "./expressionAst";
 import { collectScalarExpressionReferences } from "./expressionReferenceCollector";
 import { isScalarExpressionCandidateSource, parseScalarExpression } from "./expressionParser";
 import { typecheckScalarExpression } from "./expressionTypecheck";
@@ -184,7 +184,7 @@ const projectAuthoredInitializerAccesses = (
         if (reference?.span.end === node.span.end) return { kind: "reference", ...reference };
         const ordinaryProof = ordinaryMembers?.get(node.span.start);
         if (ordinaryProof?.span.end === node.span.end) {
-          const ordinary = projectAuthoredOrdinaryMember(node);
+          const ordinary = projectAuthoredPublicRecordCollectionField(node)?.field ?? projectAuthoredOrdinaryMember(node);
           if (ordinary) return visit({ ...ordinary, ...ordinaryProof });
           if (ordinaryProof.authoredRecordGeometry) return { kind: "geometryProperty", ...ordinaryProof };
         }

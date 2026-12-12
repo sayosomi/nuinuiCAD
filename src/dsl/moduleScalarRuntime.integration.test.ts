@@ -1608,6 +1608,56 @@ describe("module scalar runtime integration", () => {
     }
   );
 
+  it("uses a typed index and the selected public Record collection's field", () => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "record Box(n: number)",
+      "module Make(n: number) {",
+      "  export const Items: Box[] = [Box(n: n), Box(n: n + 10)]",
+      "}",
+      "instance One = Make(n: 19)",
+      "instance Two = Make(n: 43)",
+      "const pick: number = 1",
+      "point result = coordinate(x: One.Items[pick].n, y: Two.Items[pick].n)"
+    ].join("\n"), "authored-indexed-export-record", true);
+    expectValid(compiled);
+    const elements = compiled.document!.elements;
+    const target = elements.find(element => element.name === "result")!;
+    for (const result of [
+      evaluateCompiled(compiled),
+      evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, buildEvaluationOptions({
+        compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+      })))
+    ]) {
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(target.id)).toMatchObject({ kind: "point", x: 29, y: 53 });
+    }
+  });
+
+  it.each([
+    ["const Result: number = One::Items[1].n", 10],
+    ["const Result: number = One.Items[1]#n", 10],
+    ["const Result: number = One.Items[true].n", 10],
+    ["const Result: number = One.hidden[1].n", 10],
+    ["const Result: point = One::out.p", 10],
+    ["const Result: point = One.out#p", 10],
+    ["const Result: point = One.optional.p", 10]
+  ])("rejects an invalid separator, owner or index: %s", (source, line) => {
+    const compiled = compileWithIds([
+      "nui 1",
+      "record Box(n: number, p: point)",
+      "module Make() {",
+      "  export const out: Box = Box(n: 8, p: (1, 2))",
+      "  export const optional: Box? = none",
+      "  export const Items: Box[] = [out, out]",
+      "  const hidden: Box[] = [out, out]",
+      "}",
+      "instance One = Make()",
+      source
+    ].join("\n"), "authored-export-record-invalid", true);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: "error", line })]));
+  });
+
   it("projects qualified Module exported record collection fields through canonical field contents", () => {
     const source = [
       "nui 1",

@@ -1,4 +1,4 @@
-import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
+import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
 import { scalarExpressionCollection } from "./scalarExpressionCollection";
@@ -1088,7 +1088,7 @@ const lowerScalarPropertyAst = (
           elementNameSpan: recordGeometry.elementNameSpan, property: recordGeometry.property,
           propertySpan: recordGeometry.propertySpan
         };
-        const ordinary = projectAuthoredOrdinaryMember(node);
+        const ordinary = projectAuthoredPublicRecordCollectionField(node)?.field ?? projectAuthoredOrdinaryMember(node);
         const proof = semantic.geometryProperties.find(property => property.authoredOrdinaryMember &&
           property.span.start === node.span.start && property.span.end === node.span.end);
         return ordinary && proof ? visit({ ...ordinary, elementName: proof.geometryName, elementNameSpan: proof.elementNameSpan,

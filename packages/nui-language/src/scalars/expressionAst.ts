@@ -166,6 +166,22 @@ export const projectAuthoredPublicCollectionIndex = (node: ScalarReferenceAccess
   };
 };
 
+/** Receiver/field projection only; the caller owns the actual public
+ * collection and nominal field proof. Keep the dynamic index and its span. */
+export const projectAuthoredPublicRecordCollectionField = (node: ScalarReferenceAccessNode) => {
+  const [member, index, field] = node.postfix;
+  if (node.receiver.kind !== "reference" || node.receiver.localArgumentDotSpan ||
+      member?.kind !== "member" || member.optional || index?.kind !== "index" ||
+      field?.kind !== "member" || field.optional) return null;
+  const ordinary = projectAuthoredOrdinaryMember({ ...node, postfix: node.postfix.slice(2) });
+  return ordinary && {
+    member,
+    field: { ...ordinary, elementName: `${node.receiver.name}.${member.name}`,
+      elementNameSpan: { start: node.receiver.nameSpan.start, end: member.nameRange.end },
+      occurrenceIndex: index.index, occurrenceIndexSpan: index.index.span, occurrenceRange: index.range }
+  };
+};
+
 /** Preserve the two indices and their owning field independently. The
  * existing record-field resolver still proves the collection and nominal slot. */
 export const projectAuthoredRecordFieldCollectionIndex = (

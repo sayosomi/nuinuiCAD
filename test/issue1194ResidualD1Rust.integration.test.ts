@@ -115,7 +115,11 @@ afterAll(async () => {
 
 const compile = async (c: Cell) => {
   counts.compiler++;
-  if (!c.saved) return { compiled: compileCanonicalText(blank, c.source).currentCompiled, graph: undefined, semantics: undefined };
+  // These two active sources are shared with the migrated structured suite.
+  const authored = c.id === "P-geometry-direct" || c.id === "R-lazy-constructor-module" ? true : undefined;
+  if (!c.saved) return { compiled: compileCanonicalText(blank, c.source, {
+    stagedRootScalarReferenceRoles: authored
+  }).currentCompiled, graph: undefined, semantics: undefined };
   const rootId = documentIdFromHost("/issue1194/root.nui");
   const graph = await buildMultiDocumentImportGraph({
     root: { kind: "root-current", documentId: rootId, normalizedSource: c.source, sourceRevision: 1 },
