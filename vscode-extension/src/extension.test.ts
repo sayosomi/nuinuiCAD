@@ -13022,7 +13022,8 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it("#2028 R2 keeps the imported graph and live providers healthy through save, Canvas close, and Source reopen", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "nui-2028-"));
+    // Match canonical saved-graph and surface URIs on Macs where TMPDIR is a symlink.
+    const directory = await mkdtemp(join(realpathSync(tmpdir()), "nui-2028-"));
     const rootPath = join(directory, "main.nui");
     const libPath = join(directory, "library.nui");
     const source = [
@@ -13039,8 +13040,10 @@ describe("VS Code production document lifecycle", () => {
     const editorA = editorFor(a), editorB = editorFor(b);
     let hover: vscode.HoverProvider | undefined;
     mocks.registerHoverProvider = (_selector, provider) => { hover = provider; return disposable(); };
-    const host = createVscodeModuleMultiDocumentHost();
-    const context = setup(false, editorA, [a, b], undefined, () => host.start());
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const context = setup(false, editorA, [a, b], undefined, () => { registry.start(); host.start(); },
+      (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
     const observations: string[] = [];
     const phases = observeVscodeMultiDocumentGraphPhases(event => {
       if (event.documentUri === a.uri.toString()) observations.push(event.name);
