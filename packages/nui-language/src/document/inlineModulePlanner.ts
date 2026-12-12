@@ -2643,11 +2643,16 @@ const moduleSourceIdentityForReference = (
   expectedArrayType: GeometryArrayType | null = null
 ): DslSemanticIdentity | null => {
   const namespace = compiled.sourceLexicalNamespace;
-  const parsed = parseDslSourceReference(sourceReference);
-  if (!namespace || parsed.kind !== "valid") return null;
+  if (!namespace) return null;
+  const authored = semanticAnalysisFor(compiled)?.stagedRootScalarReferenceRoles;
+  const candidate = authored ? parseDslAuthoredGeometryOperandReference(sourceReference) : null;
+  const member = candidate?.postfix?.length === 1 && candidate.postfix[0]?.kind === "member"
+    ? candidate.postfix[0] : null;
+  const parsed = member && candidate ? { kind: "valid" as const, reference: candidate } : parseDslSourceReference(sourceReference);
+  if (parsed.kind !== "valid") return null;
   const path = parsed.reference.path;
-  const lookup = resolveSourceLexicalPath(namespace, statementIndex, path);
-  if (lookup.kind === "resolved") {
+  const lookup = resolveSourceLexicalPath(namespace, statementIndex, path, { authoredRolePath: authored });
+  if (!member && lookup.kind === "resolved") {
     if (expectedArrayType) {
       const value = namespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(lookup.declaration.statementId);
       if (!value || !isGeometryArrayTypeAssignable(value.type, expectedArrayType)) return null;
@@ -2657,11 +2662,10 @@ const moduleSourceIdentityForReference = (
       statementId: lookup.declaration.statementId
     });
   }
-  if (
-    lookup.kind !== "invalidTraversal" ||
-    lookup.declaration.kind !== "moduleInstance" ||
-    path.segments.length !== 2
-  ) return null;
+  if (member ? lookup.kind !== "resolved" : authored || lookup.kind !== "invalidTraversal" || path.segments.length !== 2) return null;
+  if (lookup.kind !== "resolved" && lookup.kind !== "invalidTraversal") return null;
+  if (lookup.declaration.kind !== "moduleInstance") return null;
+  const memberName = member?.name ?? path.segments[1];
   const analysis = semanticAnalysisFor(compiled);
   const instance = analysis?.instancesByStatementId.get(lookup.declaration.statementId);
   const arrayAnalysis = namespace.geometryArraySemanticAnalysis;
@@ -2669,7 +2673,7 @@ const moduleSourceIdentityForReference = (
     ? arrayAnalysis.values.find((candidate) =>
         candidate.ownerModuleDefinitionStatementIndex === instance.callee?.definitionStatementIndex &&
         candidate.exported &&
-        candidate.name === path.segments[1] &&
+        candidate.name === memberName &&
         (!expectedArrayType || isGeometryArrayTypeAssignable(candidate.type, expectedArrayType))
       )
     : undefined;
@@ -2682,7 +2686,7 @@ const moduleSourceIdentityForReference = (
   if (expectedArrayType) return null;
   const exported = instance?.callee
     ? analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId)?.exports.find((candidate) =>
-        candidate.name === path.segments[1]
+        candidate.name === memberName
       )
     : undefined;
   return exported

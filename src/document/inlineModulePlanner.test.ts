@@ -1,4 +1,8 @@
 import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { canvasLayerVisibilityKeyForName, projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { describe, expect, it, vi } from "vitest";
 import { dslDocument } from "@nuinuicad/nui-language";
@@ -532,20 +536,36 @@ describe("planInlineModule Checkpoint 1", () => {
       "nui 1",
       "point SourceAnchor = coordinate(x: 7, y: 3)",
       "module Geometry(inputPoint: point?) {",
-      "  const x: number = inputPoint?.x ?? 0",
+      "  const x: number = inputPoint?#x ?? 0",
       "  point P = coordinate(x: x, y: 0)",
       "}",
       "instance Omitted = Geometry()",
+      "instance Explicit = Geometry(inputPoint: none)",
       "instance Supplied = Geometry(inputPoint: SourceAnchor)"
     ].join("\n");
-    const { result } = plan(source, ["Omitted", "Supplied"]);
+    const { result, compiled } = plan(source, ["Omitted", "Supplied"], {}, true);
 
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
     expect(nextSource).toContain("const inputPoint: point? = none");
     expect(nextSource).toContain("const inputPoint: point? = SourceAnchor");
-    expect(compileCurrent(nextSource, "inline-optional-geometry-next").diagnostics).toEqual([]);
+    const next = compileCurrent(nextSource, "inline-optional-geometry-next", true);
+    for (const current of [compiled, next]) {
+      if (!isLastGoodDslDocument(current)) throw new Error("expected valid optional geometry Source");
+      const { elements, evaluationLimitIndex } = current.document;
+      const options = buildEvaluationOptions({ compiledDocument: current, evaluationLimitIndex });
+      const rust = evaluationPayloadToResult(evaluateWithRustOptions(process.cwd(), elements, options));
+      for (const result of [evaluateElements(elements, options), rust]) {
+        expect(result.errors).toEqual([]);
+        expect(elements.filter(element => element.name === "P").map(element =>
+          result.computedGeometry.get(element.id))).toEqual([
+          expect.objectContaining({ kind: "point", x: 0, y: 0 }),
+          expect.objectContaining({ kind: "point", x: 0, y: 0 }),
+          expect.objectContaining({ kind: "point", x: 7, y: 0 })
+        ]);
+      }
+    }
   });
 
   it("preserves optional record and collection coalescing through inline expansion", () => {
@@ -1047,16 +1067,16 @@ describe("planInlineModule Checkpoint 1", () => {
       "  point P = coordinate(x: settings.x, y: 0)",
       "}",
       "instance Source = Provider()",
-      "instance Copy = Consumer(settings: Source::output)"
+      "instance Copy = Consumer(settings: Source.output)"
     ].join("\n");
-    const { result } = plan(source, ["Copy"]);
+    const { result } = plan(source, ["Copy"], {}, true);
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const next = applyLineSplices(source, result.splices);
-    expect(next).toContain("const settings: Pair = Source::output");
+    expect(next).toContain("const settings: Pair = Source.output");
     expect(next).toContain("point P = coordinate(x: settings.x, y: 0)");
 
-    const compiledNext = compileCurrent(next, "inline-qualified-record-export-next");
+    const compiledNext = compileCurrent(next, "inline-qualified-record-export-next", true);
     const groupIndex = compiledNext.statements.findIndex((statement) =>
       statement.kind === "group" && statement.name === "Copy"
     );
@@ -1075,7 +1095,7 @@ describe("planInlineModule Checkpoint 1", () => {
     const exported = definition.exports.find((entry) => entry.kind === "record" && entry.name === "output");
     if (!exported || exported.kind !== "record") throw new Error("missing record export");
     const index = createDslSemanticOccurrenceIndex(compiledNext);
-    const referenceStart = next.indexOf("Source::output", next.indexOf("group Copy"));
+    const referenceStart = next.indexOf("Source.output", next.indexOf("group Copy"));
     const sourceReference = index.occurrences.find((occurrence) =>
       occurrence.kind === "reference" &&
       occurrence.from === referenceStart &&
@@ -1083,8 +1103,8 @@ describe("planInlineModule Checkpoint 1", () => {
     );
     const exportReference = index.occurrences.find((occurrence) =>
       occurrence.kind === "reference" &&
-      occurrence.from === referenceStart + "Source::".length &&
-      occurrence.to === referenceStart + "Source::output".length
+      occurrence.from === referenceStart + "Source.".length &&
+      occurrence.to === referenceStart + "Source.output".length
     );
     expect(sourceReference).toBeDefined();
     expect(exportReference).toBeDefined();
@@ -1092,7 +1112,7 @@ describe("planInlineModule Checkpoint 1", () => {
       `module:moduleInstance:${sourceInstance.statementId}`
     );
     expect(exportReference && dslSemanticIdentityKey(exportReference.identity)).toBe(
-      `module:moduleSource:${exported.exportedStatementId}`
+      `recordValue:${exported.exportedStatementId}`
     );
   });
 
@@ -1112,9 +1132,9 @@ describe("planInlineModule Checkpoint 1", () => {
       "  }",
       "}",
       "instance Source = Provider()",
-      "instance Use = Mixed(width: 2, anchor: Anchor, points: [A], settings: Source::output)"
+      "instance Use = Mixed(width: 2, anchor: Anchor, points: [A], settings: Source.output)"
     ].join("\n");
-    const { result } = plan(source, ["Use"]);
+    const { result } = plan(source, ["Use"], {}, true);
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
 
@@ -1122,14 +1142,14 @@ describe("planInlineModule Checkpoint 1", () => {
     const groupStart = nextSource.indexOf("group Use {");
     const widthStart = nextSource.indexOf("const width: number = 2", groupStart);
     const pointsStart = nextSource.indexOf("const points: point[] = [A]", groupStart);
-    const settingsStart = nextSource.indexOf("const settings: Pair = Source::output", groupStart);
+    const settingsStart = nextSource.indexOf("const settings: Pair = Source.output", groupStart);
     expect(widthStart).toBeGreaterThanOrEqual(0);
     expect(pointsStart).toBeGreaterThan(widthStart);
     expect(settingsStart).toBeGreaterThan(pointsStart);
-    expect(nextSource.match(/const settings: Pair = Source::output/g)).toHaveLength(1);
+    expect(nextSource.match(/const settings: Pair = Source.output/g)).toHaveLength(1);
     expect(nextSource).toContain("point Q = offset(from: Anchor, dx: width + settings.x, dy: 0)");
 
-    const next = compileCurrent(nextSource, "inline-qualified-record-mix-next");
+    const next = compileCurrent(nextSource, "inline-qualified-record-mix-next", true);
     const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
     const settings = next.statements.find((statement) =>
       statement.kind === "typedDeclaration" &&
@@ -1147,7 +1167,7 @@ describe("planInlineModule Checkpoint 1", () => {
     const exported = definition.exports.find((entry) => entry.kind === "record" && entry.name === "output");
     if (!exported || exported.kind !== "record") throw new Error("missing record export");
     const index = createDslSemanticOccurrenceIndex(next);
-    const qualifiedStart = nextSource.indexOf("Source::output", groupStart);
+    const qualifiedStart = nextSource.indexOf("Source.output", groupStart);
     const sourceReference = index.occurrences.find((occurrence) =>
       occurrence.kind === "reference" &&
       occurrence.from === qualifiedStart &&
@@ -1155,14 +1175,14 @@ describe("planInlineModule Checkpoint 1", () => {
     );
     const exportReference = index.occurrences.find((occurrence) =>
       occurrence.kind === "reference" &&
-      occurrence.from === qualifiedStart + "Source::".length &&
-      occurrence.to === qualifiedStart + "Source::output".length
+      occurrence.from === qualifiedStart + "Source.".length &&
+      occurrence.to === qualifiedStart + "Source.output".length
     );
     expect(sourceReference && dslSemanticIdentityKey(sourceReference.identity)).toBe(
       `module:moduleInstance:${sourceInstance.statementId}`
     );
     expect(exportReference && dslSemanticIdentityKey(exportReference.identity)).toBe(
-      `module:moduleSource:${exported.exportedStatementId}`
+      `recordValue:${exported.exportedStatementId}`
     );
 
   });

@@ -528,6 +528,8 @@ export type ScalarExpressionResolvedOptionalMember = {
   /** Exact source-semantic guard already checked before runtime materialization.
    * Only the document's typed-analysis pass may supply this evidence. */
   readonly pendingRuntimeTarget?: true;
+  /** The exact instance binding is omitted or a proven literal none. */
+  readonly provenAbsent?: true;
 };
 
 /**

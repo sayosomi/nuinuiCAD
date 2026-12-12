@@ -1,3 +1,6 @@
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { evaluateElements } from "../geometry/evaluate";
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -64,23 +67,26 @@ const buildRoot = async (
   root: RootCurrentSourceSnapshot,
   dependencies: ReadonlyMap<string, DependencySavedSourceSnapshot>,
   rootStatementIdByStatementIndex?: ReadonlyMap<number, string>,
-  cache?: SavedDocumentArtifactCache
+  cache?: SavedDocumentArtifactCache,
+  authored?: true
 ) => {
   const graph = await buildMultiDocumentImportGraph({
     root,
     loader: loaderFrom(dependencies),
     cache,
+    stagedAuthoredEndpoint: authored,
     declarationContributors: [moduleDeclarationContributor],
     rootStatementIdByStatementIndex
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: authored });
   const context = createModuleRuntimeContext(graph, analysis);
   const node = graph.nodes.get(root.documentId)!;
   const compiled = compileDslDocument(root.normalizedSource, {
     preparsed: node.artifact.parsed,
     sourceRevision: root.sourceRevision,
     assignedStatementIds: node.artifact.statementIdByStatementIndex,
-    moduleRuntimeContext: context
+    moduleRuntimeContext: context,
+    stagedRootScalarReferenceRoles: authored
   });
   return { graph, analysis, context, compiled };
 };
@@ -770,10 +776,11 @@ describe("host-neutral multi-document Module language adapter", () => {
       "nui 1",
       "import \"./library.nui\" as library",
       "instance use = library::Provider(flag: true)",
-      "const value: number = use::output.x",
-      "point Result = coordinate(x: value, y: 0)"
+      "const value: number = use.output.x",
+      "instance other = library::Provider(flag: false)",
+      "point Result = coordinate(x: value, y: other.output.x)"
     ].join("\n"));
-    const bundle = await buildRoot(root, new Map([[`${root.documentId}|./library.nui`, library]]));
+    const bundle = await buildRoot(root, new Map([[`${root.documentId}|./library.nui`, library]]), undefined, undefined, true);
 
     expect(bundle.analysis.valid).toBe(true);
     expect(bundle.compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -782,6 +789,14 @@ describe("host-neutral multi-document Module language adapter", () => {
     expect(dynamicRecord?.valueExpression?.kind).toBe("if");
     expect(dynamicRecord?.fieldExpressions[0]?.expression).toBeDefined();
     expect(provider?.identity?.documentId).toBe(library.documentId);
+    const { compiled } = bundle;
+    if (!isLastGoodDslDocument(compiled)) throw new Error("expected complete saved-import compilation");
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const evaluation = evaluateElements(compiled.document.elements, options);
+    expect(evaluation.errors).toEqual([]);
+    const result = compiled.document.elements.find(element => element.name === "Result");
+    expect(result).toBeDefined();
+    expect(evaluation.computedGeometry.get(result!.id)).toMatchObject({ kind: "point", x: 7, y: 9 });
   });
 
   it("rejects incomplete public reverse discovery before document proofs run", async () => {

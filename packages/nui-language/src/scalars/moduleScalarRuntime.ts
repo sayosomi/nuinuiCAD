@@ -1377,7 +1377,8 @@ export const lowerExpression = (
     target: import("../dsl/moduleSemanticTypes").ModuleRecordFieldSourceTarget
   ) => { collectionValueId: string; targetSourceOrder: number } | undefined,
   rootInputTarget?: RootNumericInputSlotTargets,
-  capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map()
+  capturedMatchBinderIds: ReadonlyMap<BindingId, BindingId> = new Map(),
+  absentOptionalGeometryParameter?: (target: Extract<ModuleGeometryPropertySourceTarget, { kind: "parameterProperty" }>) => boolean
 ): { expression: TypedScalarExpression; references: InitializerReference[]; hasRootNumericInputSlot?: true;
   unavailableAuthoredGuards?: readonly { start: number; end: number }[];
   unavailableAuthoredProperties?: readonly { start: number; end: number }[] } => {
@@ -1688,10 +1689,14 @@ export const lowerExpression = (
         }
       }
     }
+    const provenAbsent = optionalMember.authoredOperator && memberType !== null &&
+      optionalMember.resolution === "resolved" && target?.kind === "parameterProperty" &&
+      absentOptionalGeometryParameter?.(target);
     optionalMemberReferences.set(optionalMember.span.start, {
       receiverType: optionalMember.receiverType,
       memberType,
-      target: optionalTarget
+      target: optionalTarget,
+      ...(provenAbsent ? { provenAbsent: true as const } : {})
     });
   }
   for (const property of semantic.geometryProperties) {
@@ -2302,7 +2307,8 @@ export const lowerExpression = (
       checked.diagnostics.some(diagnostic => diagnostic.span.start >= property.span.start && diagnostic.span.end <= property.span.end))
   ).map(property => property.span);
   const unavailableAuthoredGuards = (semantic.optionalMembers ?? []).filter(guard =>
-    guard.authoredOperator && (!optionalMemberReferences.get(guard.span.start)?.target ||
+    guard.authoredOperator && ((!optionalMemberReferences.get(guard.span.start)?.target &&
+      !optionalMemberReferences.get(guard.span.start)?.provenAbsent) ||
       checked.diagnostics.some(diagnostic => diagnostic.span.start >= guard.span.start && diagnostic.span.end <= guard.span.end))
   ).map(guard => guard.span);
   return {
@@ -6762,7 +6768,16 @@ export const compileModuleScalarRuntime = ({
       (occurrence) => resolvedGeometryBuiltinForContext(occurrence, context),
       (valueId) => collectionValueIdFor(valueId, context),
       (sourceOrder) => sourceOrder >= 0 ? executionPositionForValue(context.path, sourceOrder) : sourceOrder,
-      (target) => recordParameterCollectionForTargetContext(target, context)
+      (target) => recordParameterCollectionForTargetContext(target, context),
+      undefined,
+      undefined,
+      (target) => {
+        if (target.definitionStatementId !== context.definition.statementId) return false;
+        const binding = context.instance.parameterBindings.find(candidate => candidate.parameterIndex === target.parameterIndex);
+        return Boolean(binding && isDslOptionalValueType(binding.parameterValueType) &&
+          isDslGeometryValueType(dslRequiredValueTypeOf(binding.parameterValueType)) &&
+          (binding.state === "omitted" || binding.value?.kind === "none"));
+      }
     );
     reportUnavailableAuthoredReads({ line: statements[context.instance.statementIndex]?.line ?? 1 }, lowered);
     moduleInitializers.set(ownerBindingId, lowered.expression);
@@ -7320,7 +7335,7 @@ export const compileModuleScalarRuntime = ({
       if (!site.parameterKey || (!mixedModuleProperty && !existingOverlay)) continue;
       const lowered = lowerExpression(
         site.expression,
-        (target, _name, targetStatementIndex) => rootBindingForTarget(target, targetStatementIndex),
+        (target) => rootBindingForTarget(target, statementIndex),
         bindingsById,
         rootGeometryPropertyFor,
         rootCollectionLengthFor,
@@ -7337,7 +7352,7 @@ export const compileModuleScalarRuntime = ({
       const numeric = numericSourceForModuleSite(
         element,
         lowered.hasRootNumericInputSlot ? { ...site, expression: { ...site.expression, type: lowered.expression.type } } : site,
-        (target, _name, targetStatementIndex) => rootBindingForTarget(target, targetStatementIndex),
+        (target) => rootBindingForTarget(target, statementIndex),
         lowered.expression
       );
       if (numeric) materializedNumericBindings.push({

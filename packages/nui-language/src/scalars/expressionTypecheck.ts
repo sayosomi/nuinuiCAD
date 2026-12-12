@@ -577,7 +577,10 @@ const checkNode = (
             (!guarded.recordGeometry || ("property" in target.reference && target.reference.property === guarded.recordGeometry.property))
           : (isDslRecordValueType(value) && target?.kind === "recordField") ||
             (isDslArrayValueType(value) && target?.kind === "collectionLength" && guarded.access.member === "length");
-        if (admitted || optional?.pendingRuntimeTarget === true) return checkNode(guarded.access, expectedType, state);
+        if (admitted || optional?.pendingRuntimeTarget === true ||
+            (guarded.role === "geometry" && isDslGeometryValueType(value) && optional?.provenAbsent === true)) {
+          return checkNode(guarded.access, expectedType, state);
+        }
       }
       const indexed = projectAuthoredIndexedGeometryProperty(node);
       if (indexed) {
@@ -710,6 +713,9 @@ const checkNode = (
         });
       }
       const type = receiverIsOptional ? optionalResultType(resolved?.memberType ?? null) : null;
+      if (resolved?.provenAbsent && type && isDslOptionalValueType(type)) {
+        return { kind: "noneLiteral", span: node.span, type };
+      }
       return {
         kind: "optionalMember",
         span: node.span,
