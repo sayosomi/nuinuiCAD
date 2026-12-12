@@ -2020,8 +2020,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               const property = sourceNumericGeometryPropertyForStaticTarget(
                 numericGeometryStaticTargetForModuleInterface(carry.valueType.kind), selectors);
               if (!property) return unsupportedOnKnownGeometry();
+              // Schema admission uses the model property; the dependency
+              // must still identify the exact carried endpoint and its axis.
+              const axis = /^(start|end)Point\.([xy])$/.exec(property);
               const node = { kind: "geometryProperty" as const, span: access.span, elementName: receiver.name,
-                elementNameSpan: receiver.nameSpan, property, propertySpan: { start: propertyStart.nameRange.start, end: access.span.end } };
+                elementNameSpan: receiver.nameSpan, property: axis ? `${axis[1]}.${axis[2]}` : property,
+                propertySpan: { start: propertyStart.nameRange.start, end: access.span.end } };
               const resolution = geometryPropertyResolver?.(node);
               return resolution?.target?.kind === "geometryCarry" && resolution.target.statementId === lookup.declaration.statementId
                 ? { node, resolution } : null;

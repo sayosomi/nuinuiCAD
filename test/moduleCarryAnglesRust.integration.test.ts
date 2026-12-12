@@ -57,7 +57,7 @@ const moduleCarryPropertyTargetFor = (
       candidate.target.pointKey === pointKey
     )
   );
-  expect(reference?.resolution, `${instanceName}::${outputName} property resolution`).toBe("resolved");
+  expect(reference?.resolution, `${instanceName}::${outputName} property resolution: ${JSON.stringify(output.scalar.initializer?.geometryProperties)}`).toBe("resolved");
   expect(reference?.target).toMatchObject({
     kind: "geometryCarry",
     property,
@@ -149,7 +149,7 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
   afterAll(() => rustStdio?.dispose());
 
   const evaluateCase = async (name: string, source: string, expectedRustEligibility?: boolean) => {
-    const fixture = fixtureFromSource(source);
+    const fixture = fixtureFromSource(source, true);
     expectAcceptedFixture(fixture, name);
     const options = optionsFor(fixture);
     const rustEligible = isRustEligibleFixture(fixture);
@@ -183,10 +183,10 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
       "  for n in empty carry l: line = input {",
       "    next l = l",
       "  }",
-      "  export const angle: number = l.startAngleDeg",
+      "  export const angle: number = l#startAngleDeg",
       "}",
       "instance A = M(input: seed)",
-      "const result: number = A::angle"
+      "const result: number = A.angle"
     ].join("\n");
 
     const cases = [
@@ -206,12 +206,12 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
           "  for n in empty carry l: line = input {",
           "    next l = l",
           "  }",
-          "  export const start: number = l.startAngleDeg",
-          "  export const end: number = l.endAngleDeg",
+          "  export const start: number = l#startAngleDeg",
+          "  export const end: number = l#endAngleDeg",
           "}",
           "instance A = M(input: seed)",
-          "const startResult: number = A::start",
-          "const endResult: number = A::end"
+          "const startResult: number = A.start",
+          "const endResult: number = A.end"
         ].join("\n"),
         module: [
           { instance: "A", name: "start", property: "startAngleDeg", carry: true, expected: 90 },
@@ -229,14 +229,14 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
           "  for n in empty carry l: line = input {",
           "    next l = l",
           "  }",
-          "  export const start: number = l.startAngleDeg",
-          "  export const end: number = l.endAngleDeg",
-          "  export const length: number = l.length",
+          "  export const start: number = l#startAngleDeg",
+          "  export const end: number = l#endAngleDeg",
+          "  export const length: number = l#length",
           "}",
           "instance A = M(input: seed)",
-          "const startResult: number = A::start",
-          "const endResult: number = A::end",
-          "const lengthResult: number = A::length"
+          "const startResult: number = A.start",
+          "const endResult: number = A.end",
+          "const lengthResult: number = A.length"
         ].join("\n"),
         module: [
           { instance: "A", name: "start", property: "startAngleDeg", carry: true, expected: 53.13010235415595 },
@@ -251,10 +251,10 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
           "nui 1",
           "const seed: line = segment(start: (0, 0), end: (3, 4))",
           "module M(input: line) {",
-          "  export const angle: number = input.startAngleDeg",
+          "  export const angle: number = input#startAngleDeg",
           "}",
           "instance A = M(input: seed)",
-          "const result: number = A::angle"
+          "const result: number = A.angle"
         ].join("\n"),
         module: [{ instance: "A", name: "angle", property: "startAngleDeg", carry: false, expected: 53.13010235415595 }],
         root: { result: 53.13010235415595 }
@@ -268,11 +268,11 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
           "for n in empty carry l: line = seed {",
           "  next l = l",
           "}",
-          "const start: number = l.startAngleDeg",
-          "const end: number = l.endAngleDeg",
-          "const length: number = l.length",
-          "const startX: number = l.start.x",
-          "const endY: number = l.end.y"
+          "const start: number = l#startAngleDeg",
+          "const end: number = l#endAngleDeg",
+          "const length: number = l#length",
+          "const startX: number = l#start#x",
+          "const endY: number = l#end#y"
         ].join("\n"),
         module: [] as { instance: string; name: string; property: string; carry: boolean; expected: number }[],
         root: {
@@ -350,26 +350,26 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
       "    next pathValue = pathValue",
       "    next pointValue = pointValue",
       "  }",
-      "  export const lineLength: number = lineValue.length",
-      "  export const lineStartX: number = lineValue.start.x",
-      "  export const lineEndY: number = lineValue.end.y",
-      "  export const pathLength: number = pathValue.length",
-      "  export const pathStartY: number = pathValue.start.y",
-      "  export const pathEndX: number = pathValue.end.x",
-      "  export const pathEndY: number = pathValue.end.y",
-      "  export const pointX: number = pointValue.x",
-      "  export const pointY: number = pointValue.y",
+      "  export const lineLength: number = lineValue#length",
+      "  export const lineStartX: number = lineValue#start#x",
+      "  export const lineEndY: number = lineValue#end#y",
+      "  export const pathLength: number = pathValue#length",
+      "  export const pathStartY: number = pathValue#start#y",
+      "  export const pathEndX: number = pathValue#end#x",
+      "  export const pathEndY: number = pathValue#end#y",
+      "  export const pointX: number = pointValue#x",
+      "  export const pointY: number = pointValue#y",
       "}",
       "instance A = M(lineInput: lineSeed, pathInput: pathSeed, pointInput: pointSeed)",
-      "const lineLengthResult: number = A::lineLength",
-      "const lineStartXResult: number = A::lineStartX",
-      "const lineEndYResult: number = A::lineEndY",
-      "const pathLengthResult: number = A::pathLength",
-      "const pathStartYResult: number = A::pathStartY",
-      "const pathEndXResult: number = A::pathEndX",
-      "const pathEndYResult: number = A::pathEndY",
-      "const pointXResult: number = A::pointX",
-      "const pointYResult: number = A::pointY"
+      "const lineLengthResult: number = A.lineLength",
+      "const lineStartXResult: number = A.lineStartX",
+      "const lineEndYResult: number = A.lineEndY",
+      "const pathLengthResult: number = A.pathLength",
+      "const pathStartYResult: number = A.pathStartY",
+      "const pathEndXResult: number = A.pathEndX",
+      "const pathEndYResult: number = A.pathEndY",
+      "const pointXResult: number = A.pointX",
+      "const pointYResult: number = A.pointY"
     ].join("\n");
     const evaluated = await evaluateCase("heterogeneous Module carries", source);
     expectSuccessfulPayloads(evaluated.fixture, evaluated.payloads);
@@ -416,22 +416,22 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
       "    next a = b",
       "    next b = First_shifted",
       "  }",
-      "  export const aAngle: number = a.startAngleDeg",
-      "  export const aEndY: number = a.end.y",
-      "  export const bAngle: number = b.startAngleDeg",
-      "  export const bStartX: number = b.start.x",
-      "  export const bEndX: number = b.end.x",
-      "  export const bEndY: number = b.end.y",
-      "  export const bLength: number = b.length",
+      "  export const aAngle: number = a#startAngleDeg",
+      "  export const aEndY: number = a#end#y",
+      "  export const bAngle: number = b#startAngleDeg",
+      "  export const bStartX: number = b#start#x",
+      "  export const bEndX: number = b#end#x",
+      "  export const bEndY: number = b#end#y",
+      "  export const bLength: number = b#length",
       "}",
       "instance A = M()",
-      "const aAngleResult: number = A::aAngle",
-      "const aEndYResult: number = A::aEndY",
-      "const bAngleResult: number = A::bAngle",
-      "const bStartXResult: number = A::bStartX",
-      "const bEndXResult: number = A::bEndX",
-      "const bEndYResult: number = A::bEndY",
-      "const bLengthResult: number = A::bLength"
+      "const aAngleResult: number = A.aAngle",
+      "const aEndYResult: number = A.aEndY",
+      "const bAngleResult: number = A.bAngle",
+      "const bStartXResult: number = A.bStartX",
+      "const bEndXResult: number = A.bEndX",
+      "const bEndYResult: number = A.bEndY",
+      "const bLengthResult: number = A.bLength"
     ].join("\n");
     const evaluated = await evaluateCase("nonempty snapshot and selected stage", source, true);
     expectSuccessfulPayloads(evaluated.fixture, evaluated.payloads);
@@ -485,18 +485,18 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
       "  for n in empty carry l: line = input {",
       "    next l = l",
       "  }",
-      "  export const start: number = l.startAngleDeg",
-      "  export const end: number = l.endAngleDeg",
-      "  export const length: number = l.length",
+      "  export const start: number = l#startAngleDeg",
+      "  export const end: number = l#endAngleDeg",
+      "  export const length: number = l#length",
       "}",
       "instance A = M(input: first)",
       "instance B = M(input: second)",
-      "const startA: number = A::start",
-      "const endA: number = A::end",
-      "const lengthA: number = A::length",
-      "const startB: number = B::start",
-      "const endB: number = B::end",
-      "const lengthB: number = B::length"
+      "const startA: number = A.start",
+      "const endA: number = A.end",
+      "const lengthA: number = A.length",
+      "const startB: number = B.start",
+      "const endB: number = B.end",
+      "const lengthB: number = B.length"
     ].join("\n");
     const evaluated = await evaluateCase("asymmetric Module line carry instances", source, true);
     expectSuccessfulPayloads(evaluated.fixture, evaluated.payloads);
@@ -542,9 +542,9 @@ describe("SAY-507 TypeScript geometry carry angles through persistent Rust stdio
       "for n in empty carry l: line = seed {",
       "  next l = l",
       "}",
-      "const angle: number = l.startAngleDeg",
-      "const length: number = l.length"
-    ].join("\n"));
+      "const angle: number = l#startAngleDeg",
+      "const length: number = l#length"
+    ].join("\n"), true);
     expectAcceptedFixture(fixture, "degenerate root carry");
     const options = optionsFor(fixture);
     const rustEligible = isRustEligibleFixture(fixture);

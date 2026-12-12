@@ -21,31 +21,31 @@ const twoNestedInstancesSource = (reordered: boolean, outerExportBeforeNested = 
   "nui 1",
   "module Inner(width: number) {",
   "  line Shape = segment(start: (0, 0), end: (width, 0))",
-  "  export const value: number = Shape.length",
+  "  export const value: number = Shape#length",
   "}",
   "module Outer(width: number) {",
   ...(outerExportBeforeNested
     ? [
-        "  export const value: number = Nested::value",
+        "  export const value: number = Nested.value",
         "  instance Nested = Inner(width: width)"
       ]
     : [
         "  instance Nested = Inner(width: width)",
-        "  export const value: number = Nested::value"
+        "  export const value: number = Nested.value"
       ]),
   "}",
   ...(reordered
     ? [
         "instance Sibling = Outer(width: 40)",
         "instance Root = Outer(width: 20)",
-        "const SiblingValue: number = Sibling::value",
-        "const Got: number = Root::value"
+        "const SiblingValue: number = Sibling.value",
+        "const Got: number = Root.value"
       ]
     : [
         "instance Root = Outer(width: 20)",
         "instance Sibling = Outer(width: 40)",
-        "const Got: number = Root::value",
-        "const SiblingValue: number = Sibling::value"
+        "const Got: number = Root.value",
+        "const SiblingValue: number = Sibling.value"
       ])
 ].join("\n");
 
@@ -55,21 +55,21 @@ const twoScalarNestedInstancesSource = (reordered: boolean) => [
   "  export const value: number = width",
   "}",
   "module Outer(width: number) {",
-  "  export const forwarded: number = Nested::value",
+  "  export const forwarded: number = Nested.value",
   "  instance Nested = Inner(width: width)",
   "}",
   ...(reordered
     ? [
         "instance Sibling = Outer(width: 40)",
         "instance Root = Outer(width: 20)",
-        "const SiblingValue: number = Sibling::forwarded",
-        "const Got: number = Root::forwarded"
+        "const SiblingValue: number = Sibling.forwarded",
+        "const Got: number = Root.forwarded"
       ]
     : [
         "instance Root = Outer(width: 20)",
         "instance Sibling = Outer(width: 40)",
-        "const Got: number = Root::forwarded",
-        "const SiblingValue: number = Sibling::forwarded"
+        "const Got: number = Root.forwarded",
+        "const SiblingValue: number = Sibling.forwarded"
       ])
 ].join("\n");
 
@@ -101,7 +101,7 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
 
   it("keeps per-instance geometry-derived exports available through nested forwarding and reordering", async () => {
     const evaluateSource = async (source: string) => {
-      const fixture = fixtureFromSource(source);
+      const fixture = fixtureFromSource(source, true);
       if (!fixture.compiled) throw new Error("expected compiled nested scalar export fixture");
       const options = optionsFor(fixture);
       expect(fixture.compiled.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -195,11 +195,11 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
       "}",
       "module Outer(width: number) {",
       "  instance Nested = Inner(width: width)",
-      "  export const forwarded: number = Nested::value",
+      "  export const forwarded: number = Nested.value",
       "}",
       "instance Root = Outer(width: 20)",
-      "const Got: number = Root::forwarded"
-    ].join("\n"));
+      "const Got: number = Root.forwarded"
+    ].join("\n"), true);
     if (!fixture.compiled) throw new Error("expected compiled scalar-only nested export fixture");
     const options = optionsFor(fixture);
     expect(fixture.compiled.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -244,12 +244,12 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
       "  export const Value: number = 20",
       "}",
       "module Outer() {",
-      "  export const Forwarded: number = Nested::Value",
+      "  export const Forwarded: number = Nested.Value",
       "  instance Nested = Inner()",
       "}",
       "instance Root = Outer()",
-      "const Got: number = Root::Forwarded"
-    ].join("\n"));
+      "const Got: number = Root.Forwarded"
+    ].join("\n"), true);
     if (!exactFixture.compiled) throw new Error("expected compiled scalar-only forward nested export fixture");
     const exactOptions = optionsFor(exactFixture);
     expect(exactFixture.compiled.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -304,7 +304,7 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
     assertForwardedHistory(exactFixture, exactOptions, exactRustPayload, "Got", 20);
 
     const evaluateTwoInstances = async (reordered: boolean) => {
-      const fixture = fixtureFromSource(twoScalarNestedInstancesSource(reordered));
+      const fixture = fixtureFromSource(twoScalarNestedInstancesSource(reordered), true);
       if (!fixture.compiled) throw new Error("expected compiled two-instance scalar-only forwarding fixture");
       const options = optionsFor(fixture);
       expect(fixture.compiled.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -336,12 +336,12 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
       "  export const value: number = 1 / 0",
       "}",
       "module Outer() {",
-      "  export const forwarded: number = Nested::value",
+      "  export const forwarded: number = Nested.value",
       "  instance Nested = Inner()",
       "}",
       "instance Root = Outer()",
-      "const Got: number = Root::forwarded"
-    ].join("\n"));
+      "const Got: number = Root.forwarded"
+    ].join("\n"), true);
     if (!fixture.compiled) throw new Error("expected compiled failed nested prerequisite fixture");
     const options = optionsFor(fixture);
     expect(fixture.compiled.doc.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
@@ -378,14 +378,14 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
   }, 30000);
 
   it("keeps a true nested scalar dependency cycle in the canonical dependency diagnostics", () => {
-    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), [
+    const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "module Inner() {",
       "  export const First: number = Second",
       "  export const Second: number = First",
       "}",
       "instance Root = Inner()",
-      "const Got: number = Root::First"
+      "const Got: number = Root.First"
     ].join("\n"));
     expect(compiled.status).toBe("fatal");
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([
@@ -398,11 +398,11 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
       "nui 1",
       "module Inner(width: number) {",
       "  line Shape = segment(start: (0, 0), end: (width, 0))",
-      "  export const value: number = Shape.length",
+      "  export const value: number = Shape#length",
       "}",
       "instance Direct = Inner(width: 20)",
-      "const DirectValue: number = Direct::value"
-    ].join("\n"));
+      "const DirectValue: number = Direct.value"
+    ].join("\n"), true);
     if (!fixture.compiled) throw new Error("expected compiled direct Module scalar export fixture");
     const options = optionsFor(fixture);
     expect(isRustEligibleFixture(fixture)).toBe(true);
