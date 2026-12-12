@@ -22,15 +22,15 @@ const original = [
   "  point Check = offset(from: Shoulder, dx: 0, dy: 0)",
   "}",
   "line Use = segment(start: Front::Shoulder, end: Shoulder)",
-  "const Measure: number = Front::Shoulder.x",
+  "const Measure: number = Front::Shoulder#x",
   ""
 ].join("\n");
 
 const before = (normalizedSource: string) => {
   const source = { normalizedSource, sourceRevision: 31 };
-  const preparsed = parseDslSnapshot(source);
+  const preparsed = parseDslSnapshot(source, true);
   const compiled = compileDslDocument(normalizedSource, {
-    preparsed, sourceRevision: source.sourceRevision,
+    preparsed, stagedRootScalarReferenceRoles: true, sourceRevision: source.sourceRevision,
     assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `move-proof:${index}`]))
   });
   expect(compiled.diagnostics).toEqual([]);
@@ -60,7 +60,7 @@ describe("Source Move to Another Group proof", () => {
       "  point Shoulder = offset(from: ::Front::Origin, dx: 0, dy: 0) // keep body",
       "}",
       "line Use = segment(start: ::Back::Shoulder, end: Shoulder)",
-      "const Measure: number = ::Back::Shoulder.x",
+      "const Measure: number = ::Back::Shoulder#x",
       ""
     ].join("\n");
     expect(plan.candidateSource.normalizedSource).toBe(expected);
@@ -92,9 +92,9 @@ describe("Source Move to Another Group proof", () => {
       "    )",
       "  }",
       "}",
-      "const X: number = A::Inner::Tip.x",
-      "const DX: number = A::Inner::Tip.input.dx",
-      'text Readout = label(text: "x=${A::Inner::Tip.x}", anchor: A::Inner::Tip)',
+      "const X: number = A::Inner::Tip#x",
+      "const DX: number = A::Inner::Tip#input#dx",
+      'text Readout = label(text: "x=${A::Inner::Tip#x}", anchor: A::Inner::Tip)',
       ""
     ].join("\n");
     const { source, compiled } = before(input);
@@ -112,9 +112,9 @@ describe("Source Move to Another Group proof", () => {
       "  dx: 2,",
       "  dy: 3,",
       ")",
-      "const X: number = ::Tip.x",
-      "const DX: number = ::Tip.input.dx",
-      'text Readout = label(text: "x=${::Tip.x}", anchor: ::Tip)',
+      "const X: number = ::Tip#x",
+      "const DX: number = ::Tip#input#dx",
+      'text Readout = label(text: "x=${::Tip#x}", anchor: ::Tip)',
       ""
     ].join("\n"));
   });
@@ -127,13 +127,13 @@ describe("Source Move to Another Group proof", () => {
       "}",
       "group B {",
       "}",
-      "point Read = offset(from: A::L.end, dx: 0, dy: 0)",
+      "point Read = offset(from: A::L#end, dx: 0, dy: 0)",
       ""
     ].join("\n");
     const { source, compiled } = before(input);
     const target = queryMoveElementSource(source, compiled, input.indexOf("line L") + 5)!;
     const plan = planMoveElementReferenceProof(source, compiled, target, "move-proof:4");
-    expect(plan?.candidateSource.normalizedSource).toContain("point Read = offset(from: ::B::L.end, dx: 0, dy: 0)");
+    expect(plan?.candidateSource.normalizedSource).toContain("point Read = offset(from: ::B::L#end, dx: 0, dy: 0)");
   });
 
   it("refuses a move from a hidden group into a visible one and a generated declaration", () => {
