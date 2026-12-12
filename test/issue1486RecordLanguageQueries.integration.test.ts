@@ -9,9 +9,8 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import type { EvaluationPayload } from "../src/geometry/evaluationPayload";
 import primary from "./fixtures/issue1486/primary.json";
-import { canonicalRegressionRanges } from "./canonicalRegressionSource";
 import reducers from "./fixtures/issue1486/reducers.json";
-import { bundle, findBundle, hash, id, proofFor, publicIndex, ranges, texts, type Bundle, type Case, type Range } from "./issue1486Support";
+import { authoredBundle as bundle, findBundle, hash, id, proofFor, publicIndex, ranges, replayRanges, texts, type Bundle, type Case, type Range } from "./issue1486Support";
 
 const evidence: Record<string, unknown>[] = [];
 let rust: ReturnType<typeof createRustStdioParityClient>;
@@ -73,7 +72,7 @@ describe("#1486 frozen 24 primary source/selection oracles", () => {
       const files = texts(row);
       for (const [file, source] of Object.entries(row.files)) {
         expect(hash(source.text)).toBe(source.sha256);
-        expect(parseDslSnapshot({ normalizedSource: files[file]!, sourceRevision: 1 }).diagnostics).toEqual([]);
+        expect(parseDslSnapshot({ normalizedSource: files[file]!, sourceRevision: 1 }, true).diagnostics).toEqual([]);
         for (const rs of Object.values(source.ranges)) for (const r of rs) expect(source.text.slice(r.from, r.to)).toMatch(/^\p{ID_Start}\p{ID_Continue}*$/u);
       }
     }
@@ -83,7 +82,7 @@ describe("#1486 frozen 24 primary source/selection oracles", () => {
     const bundles = await Promise.all(Object.keys(files).map(file => bundle(files, file)));
     if (row.id === "X1" || row.id === "X2") {
       const b = bundles[0]!;
-      b.compiled = compileDslDocument(files["root.nui"]!, { sourceRevision: 1, assignedStatementIds: b.graph.nodes.get(id("root.nui"))!.artifact.statementIdByStatementIndex });
+      b.compiled = compileDslDocument(files["root.nui"]!, { sourceRevision: 1, stagedRootScalarReferenceRoles: true, assignedStatementIds: b.graph.nodes.get(id("root.nui"))!.artifact.statementIdByStatementIndex });
     }
     bundles.forEach(legal);
     for (const b of bundles) {
@@ -113,7 +112,7 @@ describe("#1486 frozen 24 primary source/selection oracles", () => {
     await runtime(row, findBundle(bundles, "root.nui"), true);
     for (const [file, rs] of Object.entries(row.unsupported ?? {})) {
       const b = findBundle(bundles, file);
-      for (const range of canonicalRegressionRanges(row.files[file as keyof Case["files"]]!.text, rs)) {
+      for (const range of replayRanges(row.files[file as keyof Case["files"]]!.text, rs)) {
         expect(queryDslDefinition({ ...snapshot(b), position: range.from })).toBeNull();
         expect(queryDslReferences({ ...snapshot(b), position: range.from })).toBeNull();
         expect(planDslRenameEditsResult(snapshot(b), range.from, "Other").status).toBe("rejected");
@@ -228,7 +227,7 @@ it("#2320 keeps imported Record and Module navigation distinct from authorized m
   const rootFile = "root.nui";
   const moduleFile = "module.nui";
   const build = (source: typeof files, revision = 1) =>
-    Promise.all(Object.keys(source).map(file => bundle(source, file, revision, true)));
+    Promise.all(Object.keys(source).map(file => bundle(source, file, revision)));
   const bundles = await build(files);
   bundles.forEach(legal);
   const root = findBundle(bundles, rootFile);
@@ -283,7 +282,7 @@ it("#2320 keeps imported Record and Module navigation distinct from authorized m
   for (const candidate of [root, afterRoot]) {
     await runtime({ ...primary[0]!, numeric: { n: 7 }, points: null }, candidate);
   }
-  const wrongRole = await bundle({ ...files, [rootFile]: files[rootFile].replace("one.out.x", "one::out.x") }, rootFile, 1, true);
+  const wrongRole = await bundle({ ...files, [rootFile]: files[rootFile].replace("one.out.x", "one::out.x") }, rootFile, 1);
   expect(wrongRole.compiled.document).toBeNull();
 }, 30_000);
 
@@ -300,7 +299,7 @@ it("#2320 requires the geometry separator only after a nominal Record field", as
     ].join("\n"),
     "lib.nui": "nui 1\nexport record R(x: number)\nexport record Box(inner: R, anchor: point)"
   };
-  const compiled = await bundle(files, rootFile, 1, true);
+  const compiled = await bundle(files, rootFile, 1);
   legal(compiled);
   const source = files[rootFile];
   const declaration = source.indexOf("input:");
@@ -324,7 +323,7 @@ it("#2320 requires the geometry separator only after a nominal Record field", as
   for (const [correct, wrong] of [
     ["box.anchor#y", "box.anchor.y"], ["box.inner.x", "box.inner#x"], ["types::R", "types.R"]
   ] as const) {
-    const invalid = await bundle({ ...files, [rootFile]: source.replace(correct, wrong) }, rootFile, 1, true);
+    const invalid = await bundle({ ...files, [rootFile]: source.replace(correct, wrong) }, rootFile, 1);
     expect(invalid.compiled.document).toBeNull();
     expect(invalid.compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
   }

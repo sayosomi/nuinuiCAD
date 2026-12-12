@@ -54,11 +54,45 @@ export const compileGraph = (graph: MultiDocumentImportGraph, authored?: true) =
 };
 export const bundle = async (files: Record<string, string>, root: string, revision = 1, authored?: true) =>
   compileGraph(await buildMultiDocumentImportGraph(graphInput(files, root, revision, authored)), authored);
-export const texts = (row: Case) => Object.fromEntries(Object.entries(row.files)
-  .map(([file, source]) => [file, canonicalRegressionSource(source.text)]));
+export const authoredGraphInput = (files: Record<string, string>, root: string, revision = 1) =>
+  graphInput(files, root, revision, true);
+export const compileAuthoredGraph = (graph: MultiDocumentImportGraph) => compileGraph(graph, true);
+export const authoredBundle = (files: Record<string, string>, root: string, revision = 1) =>
+  bundle(files, root, revision, true);
+// The archived selection oracle is independent of the compiler. Project it
+// only through these authored punctuation edits, leaving imported :: intact.
+const punctuationEdits = (source: string) =>
+  [...source.matchAll(/\b(?:(?:one|two|inside)(::)(?=out\b)|box\.anchor(\.)(?=y\b))/g)].map(match => {
+    const separator = match[1] ?? match[2]!;
+    const to = match.index + match[0].length;
+    return { from: to - separator.length, to, replacement: separator === "::" ? "." : "#" };
+  });
+const authoredReplaySource = (archived: string) => {
+  const current = canonicalRegressionSource(archived);
+  return punctuationEdits(current).reduceRight((text, edit) =>
+    text.slice(0, edit.from) + edit.replacement + text.slice(edit.to), current);
+};
+export const authoredReplayFiles = (files: Record<string, string>) =>
+  Object.fromEntries(Object.entries(files).map(([file, text]) => [file, authoredReplaySource(text)]));
+export const texts = (row: Case) => authoredReplayFiles(Object.fromEntries(Object.entries(row.files)
+  .map(([file, source]) => [file, source.text])));
+export const replayRanges = <T extends Range>(archived: string, ranges: readonly T[]): T[] => {
+  const edits = punctuationEdits(canonicalRegressionSource(archived));
+  const current = authoredReplaySource(archived);
+  const project = (offset: number) => offset + edits.reduce((delta, edit) =>
+    delta + (edit.to <= offset ? edit.replacement.length - (edit.to - edit.from) : 0), 0);
+  return canonicalRegressionRanges(archived, ranges).map((range, index) => {
+    if (edits.some(edit => edit.from < range.to && range.from < edit.to)) throw new Error("An archived identifier overlaps punctuation");
+    const from = project(range.from);
+    const to = project(range.to);
+    const prior = ranges[index]!;
+    if (current.slice(from, to) !== archived.slice(prior.from, prior.to)) throw new Error("An archived identifier was not preserved");
+    return { ...range, from, to };
+  });
+};
 export const ranges = (row: Case, file: string, key: string): Range[] => {
   const source = (row.files as Record<string, { text: string; ranges: Record<string, Range[]> }>)[file];
-  return source ? canonicalRegressionRanges(source.text, source.ranges[key] ?? []) : [];
+  return source ? replayRanges(source.text, source.ranges[key] ?? []) : [];
 };
 export const snapshots = (row: Case) => ({ ...row, source: texts(row) });
 export type Bundle = Awaited<ReturnType<typeof bundle>>;
