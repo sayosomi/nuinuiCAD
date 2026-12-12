@@ -6,10 +6,11 @@ import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferences } from "@nuinuicad/nui-language";
 import { moduleCompletionCandidates } from "@nuinuicad/nui-language";
 
-const compileWithIds = (source: string) => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 });
+const compileWithIds = (source: string, authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `say12:acceptance:${index}`]))
   });
 };
@@ -162,12 +163,12 @@ describe("Module same-name shorthand acceptance coverage", () => {
       "nui 1",
       "point origin = coordinate(x: 4, y: 5)",
       "module Marker(origin: point) {",
-      "  point P = coordinate(x: origin.x, y: origin.y)",
+      "  point P = coordinate(x: origin#x, y: origin#y)",
       "}",
       "instance Shorthand = Marker(origin)",
       "instance Explicit = Marker(origin: origin)"
     ].join("\n");
-    const compiled = compileWithIds(source);
+    const compiled = compileWithIds(source, true);
     expect(compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     const document = compiled.document;
     const statementMap = compiled.statementMap;

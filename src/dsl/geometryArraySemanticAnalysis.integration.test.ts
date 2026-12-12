@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDsl } from "@nuinuicad/nui-language";
+import { parseDsl, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { buildSourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { collectionLengthForValueId } from "@nuinuicad/nui-language";
@@ -12,10 +12,11 @@ const analyze = (source: string) => {
   return { parsed, namespace, analysis: namespace.geometryArraySemanticAnalysis! };
 };
 
-const compile = (source: string) => {
-  const parsed = parseDsl(source);
+const compile = (source: string, authored?: true) => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 0 }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `statement:${index}`]))
   });
 };
@@ -932,7 +933,7 @@ describe("geometry array source semantic integration", () => {
       "  export const out: number = items.length",
       "}",
       "instance Use = M(items: values)"
-    ].join("\n"));
+    ].join("\n"), true);
     expect(resolved.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
     const exported = compile([
@@ -941,8 +942,8 @@ describe("geometry array source semantic integration", () => {
       "  export const values: number[] = [1, 2]",
       "}",
       "instance Use = M()",
-      "const count: number = Use::values.length"
-    ].join("\n"));
+      "const count: number = Use.values.length"
+    ].join("\n"), true);
     expect(exported.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
   });
 

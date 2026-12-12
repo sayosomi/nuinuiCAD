@@ -7,15 +7,16 @@ import { planDslRenameEdits, planDslRenameEditsResult } from "@nuinuicad/nui-lan
 
 const revision = 7;
 
-const compile = (source: string): CompiledDslDocument => {
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: revision });
+const compile = (source: string, authored?: true): CompiledDslDocument => {
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: revision }, authored);
   return compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `array-query:${index}`]))
   });
 };
 
-const semantic = (source: string) => ({ sourceRevision: revision, sourceText: source, compiled: compile(source) });
+const semantic = (source: string, authored?: true) => ({ sourceRevision: revision, sourceText: source, compiled: compile(source, authored) });
 const sourceSnapshot = (source: string) => ({ normalizedSource: source, sourceRevision: revision });
 const positionAt = (source: string, token: string, occurrence = 0) => {
   let index = -1;
@@ -121,8 +122,8 @@ instance Use = Draft(flag: ${argument})`;
 line A = segment(start: (0, 0), end: (10, 0))
 const edges: path[] = if (true) { [A] } else { [] }
 const joined: path = join(paths: edges, closed: false)
-point Read = coordinate(x: joined.length, y: 0)`;
-    const snapshot = { source: sourceSnapshot(text), semantic: semantic(text) };
+point Read = coordinate(x: joined#length, y: 0)`;
+    const snapshot = { source: sourceSnapshot(text), semantic: semantic(text, true) };
     const position = positionAt(text, "paths: edges");
     expect(queryDslDefinition({ ...snapshot, position })).toMatchObject({
       declarationRange: { from: text.indexOf("edges"), to: text.indexOf("edges") + 5 },
