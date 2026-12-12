@@ -9,8 +9,8 @@ import { isCurrentDrawableNumericInspectionSelector, queryDslDrawableNumericLite
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
-const compiled = (text: string) => {
-  const result = createNuiLanguageSession(text).runtimeEvaluationSnapshot();
+const compiled = (text: string, authored?: true) => {
+  const result = createNuiLanguageSession(text, { stagedRootScalarReferenceRoles: authored }).runtimeEvaluationSnapshot();
   if (!result) throw new Error("fixture did not compile");
   return result.compiled;
 };
@@ -295,11 +295,11 @@ it("#2149 selects a geometry callee and property token, not their geometry recei
     "group G {",
     "  point A = coordinate(x: 0, y: 0)",
     "  point B = coordinate(x: 3, y: 4)",
-    "  const answer: number = distance(A, B) + B.x",
+    "  const answer: number = distance(A, B) + B#x",
     "}"
   ];
   const source = lines.join("\r\n");
-  const doc = compiled(source);
+  const doc = compiled(source, true);
   const line = lines[4]!;
   const at = (character: number) => queryDslEvaluationResult(doc, { line: 4, character });
   const callee = at(line.indexOf("distance") + 2);
@@ -309,7 +309,7 @@ it("#2149 selects a geometry callee and property token, not their geometry recei
   expect(property?.selector?.targetPath).toEqual([{ role: "right" }]);
   expect(doc.spans.sourceMap.source.slice(property?.token.from, property?.token.to)).toBe("x");
   expect(at(line.indexOf("(A") + 1)).toBeNull();
-  expect(at(line.lastIndexOf("B."))).toBeNull();
+  expect(at(line.lastIndexOf("B#"))).toBeNull();
 });
 
 it("#2149 does not admit generated or collection geometry arguments", () => {
@@ -546,8 +546,8 @@ it("#2148 selects only exact authored geometry property and callee tokens in fla
   const lines = ["nui 1", "// 🧵", "const offset: number = 2", "group G {",
     "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 3, y: 4)",
     "  line AB = segment(start: A, end: B)", "  point C = coordinate(",
-    "    x: offset + AB.length,", "    y: offset + distance(AB.start, B)", "  )", "}"];
-  const doc = compiled(lines.join("\r\n"));
+    "    x: offset + AB#length,", "    y: offset + distance(AB#start, B)", "  )", "}"];
+  const doc = compiled(lines.join("\r\n"), true);
   const at = (line: number, token: string, add = 0) => queryDslDrawableNumericEvaluationResult(doc, {
     line, character: lines[line]!.indexOf(token) + add
   });
@@ -558,7 +558,7 @@ it("#2148 selects only exact authored geometry property and callee tokens in fla
   expect(doc.spans.sourceMap.source.slice(property.token.from, property.token.to)).toBe("length");
   expect(doc.spans.sourceMap.source.slice(call.token.from, call.token.to)).toBe("distance");
   expect(at(8, "AB")).toBeNull();
-  expect(at(9, "AB.start")).toBeNull();
+  expect(at(9, "AB#start")).toBeNull();
   expect(at(9, "B)", 0)).toBeNull();
   expect(isCurrentDrawableNumericInspectionSelector(doc, property.selector)).toBe(true);
   expect(isCurrentDrawableNumericInspectionSelector(doc, {
@@ -569,19 +569,19 @@ it("#2148 selects only exact authored geometry property and callee tokens in fla
 it("#2148 leaves immutable and same-document Module export operands out of typed drawable inspection", () => {
   const lines = ["nui 1", "const Imm: point = coordinate(x: 3, y: 4)", "module M() {",
     "  export point P = coordinate(x: 3, y: 4)", "}", "instance Use = M()",
-    "point A = coordinate(x: 3, y: 4)", "point C = coordinate(x: Imm.x, y: Use::P.y)",
-    "point D = coordinate(x: A.x, y: A.y)"];
-  const doc = compiled(lines.join("\n"));
+    "point A = coordinate(x: 3, y: 4)", "point C = coordinate(x: Imm#x, y: Use.P#y)",
+    "point D = coordinate(x: A#x, y: A#y)"];
+  const doc = compiled(lines.join("\n"), true);
   for (const key of ["x:", "y:"]) {
     expect(queryDslDrawableNumericEvaluationResult(doc, { line: 7, character: lines[7]!.indexOf(key) })).toBeNull();
   }
-  for (const token of ["Imm.x", "Use::P.y"]) {
+  for (const token of ["Imm#x", "Use.P#y"]) {
     expect(queryDslDrawableNumericEvaluationResult(doc, {
       line: 7, character: lines[7]!.indexOf(token) + token.length - 1
     })).toBeNull();
   }
   expect(queryDslDrawableNumericEvaluationResult(doc, {
-    line: 8, character: lines[8]!.indexOf("A.x") + 2
+    line: 8, character: lines[8]!.indexOf("A#x") + 2
   })?.selector.parameterKey).toBe("x");
 });
 

@@ -9,7 +9,7 @@ import { geometryHoverPresentation } from "./geometryHoverPresentation";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 
 const compile = (source: string) => {
-  const result = compileFreshCanonicalText(source);
+  const result = compileFreshCanonicalText(source, true);
   if (result.status === "fatal") throw new Error(result.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
   return result.doc;
 };
@@ -76,7 +76,7 @@ describe("nui1 concrete arc direction", () => {
     const compiled = compile([
       "nui 1",
       "arc A = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @clockwise)",
-      "const direction: choice(counterclockwise, clockwise) = A.direction"
+      "const direction: choice(counterclockwise, clockwise) = A#direction"
     ].join("\n"));
     const binding = compiled.bindingAnalysis?.catalog.bindings.find((candidate) => candidate.kind === "typed" && candidate.name === "direction");
     expect(binding).toBeDefined();
@@ -112,10 +112,10 @@ describe("nui1 concrete arc direction", () => {
     const compiled = compile([
       "nui 1",
       `arc A = arc(center: (0, 0), radius: ${radius}, start: 0, end: 90)`,
-      "const radiusValue: number = A.radius",
-      "const lengthValue: number = A.length",
-      "const startX: number = A.startPoint.x",
-      "const centerX: number = A.centerPoint.x"
+      "const radiusValue: number = A#radius",
+      "const lengthValue: number = A#length",
+      "const startX: number = A#start#x",
+      "const centerX: number = A#centerPoint#x"
     ].join("\n"));
     const arc = arcByName(compiled, "A");
     const evaluation = evaluate(compiled);
