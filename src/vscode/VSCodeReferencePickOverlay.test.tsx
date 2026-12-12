@@ -67,6 +67,7 @@ const sessionFor = ({
   status?: "active" | "confirmed" | "canceled";
   preserveSourceFocus?: boolean;
 } = {}): VscodeReferencePickCanvasSession => ({
+  stagedAuthoredMembers: true,
   request: { requestId, ...(preserveSourceFocus ? { preserveSourceFocus: true } : {}) },
   target: {
     ...(syntax ? { syntax } : {}),
@@ -513,7 +514,7 @@ describe("VSCodeReferencePickOverlay", () => {
         properties.map(() => "Finish")
       );
       expect(properties.map(option => option.querySelector("strong")?.textContent)).toContain(
-        key === null ? "length" : `${key}Point.x`
+        key === null ? "Finish#length" : `Finish#${key}#x`
       );
       expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         candidateElementId: "Finish", reference: { base: "Finish" },
@@ -614,7 +615,7 @@ describe("VSCodeReferencePickOverlay", () => {
     const candidate: ReferencePickCandidate = { elementId: "Base", actualGeometryInterface: "line",
       options: [
         { kind: "geometry", label: "Base", reference: { base: "Base" } },
-        { kind: "geometry", label: "Base.end", reference: { base: "Base", pointKey: "end" } },
+        { kind: "geometry", label: "Base#end", reference: { base: "Base", pointKey: "end" } },
         { kind: "geometry", label: "Base", reference: { base: "Base" } }
       ] };
     const { viewport, callbacks, view } = renderOverlay(sessionFor({ candidates: [candidate] }), {}, {
@@ -622,7 +623,7 @@ describe("VSCodeReferencePickOverlay", () => {
     });
     fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
     expect(screen.getAllByRole("option").map(option => option.querySelector("strong")!.textContent))
-      .toEqual(["Base", "Base.end"]);
+      .toEqual(["Base", "Base#end"]);
     expect(callbacks.onSelect).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -644,9 +645,9 @@ describe("VSCodeReferencePickOverlay", () => {
       actualGeometryInterface: "line",
       options: [
         { kind: "geometry", label: "Mark", reference: { base: "Mark" } },
-        { kind: "geometry", label: "Mark.end", reference: { base: "Mark", pointKey: "end" } },
+        { kind: "geometry", label: "Mark#end", reference: { base: "Mark", pointKey: "end" } },
         { kind: "geometry", label: "Mark[1]", reference: { base: "Mark", occurrenceIndex: 1 } },
-        { kind: "geometry", label: "Mark[1].end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
+        { kind: "geometry", label: "Mark[1]#end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
       ]
     };
     const { viewport, callbacks, view } = renderOverlay(
@@ -659,7 +660,7 @@ describe("VSCodeReferencePickOverlay", () => {
     fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
     const listbox = screen.getByRole("listbox", { name: "Reference Pick geometry candidates" });
     const labels = () => screen.getAllByRole("option").map(option => option.querySelector("strong")!.textContent);
-    expect(labels()).toEqual(["Mark[1]", "Mark[1].end"]);
+    expect(labels()).toEqual(["Mark[1]", "Mark[1]#end"]);
     const disclosure = screen.getByRole("button", { name: "Other candidates / Details" });
     expect(disclosure).not.toHaveAttribute("role", "option");
     expect(listbox).not.toContainElement(disclosure);
@@ -668,7 +669,7 @@ describe("VSCodeReferencePickOverlay", () => {
 
     fireEvent.keyDown(disclosure, { key: "Enter" });
     expect(disclosure).toHaveAttribute("aria-expanded", "true");
-    expect(labels()).toEqual(["Mark[1]", "Mark[1].end", "Mark", "Mark.end"]);
+    expect(labels()).toEqual(["Mark[1]", "Mark[1]#end", "Mark", "Mark#end"]);
     expect(document.activeElement).toBe(viewport);
 
     fireEvent.keyDown(window, { key: "ArrowDown" });
@@ -678,7 +679,7 @@ describe("VSCodeReferencePickOverlay", () => {
     disclosure.focus();
     fireEvent.keyDown(disclosure, { key: " " });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    expect(labels()).toEqual(["Mark[1]", "Mark[1].end"]);
+    expect(labels()).toEqual(["Mark[1]", "Mark[1]#end"]);
     expect(screen.getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
     expect(document.activeElement).toBe(viewport);
 
@@ -697,7 +698,7 @@ describe("VSCodeReferencePickOverlay", () => {
     {
       group: "primary",
       expanded: false,
-      optionLabel: "Mark[1].end",
+      optionLabel: "Mark[1]#end",
       expectedReference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" }
     },
     {
@@ -712,9 +713,9 @@ describe("VSCodeReferencePickOverlay", () => {
       actualGeometryInterface: "line",
       options: [
         { kind: "geometry", label: "Mark", reference: { base: "Mark" } },
-        { kind: "geometry", label: "Mark.end", reference: { base: "Mark", pointKey: "end" } },
+        { kind: "geometry", label: "Mark#end", reference: { base: "Mark", pointKey: "end" } },
         { kind: "geometry", label: "Mark[1]", reference: { base: "Mark", occurrenceIndex: 1 } },
-        { kind: "geometry", label: "Mark[1].end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
+        { kind: "geometry", label: "Mark[1]#end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
       ]
     };
     const { viewport, callbacks, view } = renderOverlay(
@@ -748,9 +749,9 @@ describe("VSCodeReferencePickOverlay", () => {
       actualGeometryInterface: "line",
       options: [
         { kind: "geometry", label: "Mark", reference: { base: "Mark" } },
-        { kind: "geometry", label: "Mark.end", reference: { base: "Mark", pointKey: "end" } },
+        { kind: "geometry", label: "Mark#end", reference: { base: "Mark", pointKey: "end" } },
         { kind: "geometry", label: "Mark[1]", reference: { base: "Mark", occurrenceIndex: 1 } },
-        { kind: "geometry", label: "Mark[1].end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
+        { kind: "geometry", label: "Mark[1]#end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
       ]
     };
     const { viewport, callbacks, view } = renderOverlay(
@@ -888,9 +889,9 @@ describe("VSCodeReferencePickOverlay", () => {
         actualGeometryInterface: "line",
         options: [
           { kind: "geometry", label: "Mark", reference: { base: "Mark" } },
-          { kind: "geometry", label: "Mark.end", reference: { base: "Mark", pointKey: "end" } },
+          { kind: "geometry", label: "Mark#end", reference: { base: "Mark", pointKey: "end" } },
           { kind: "geometry", label: "Mark[1]", reference: { base: "Mark", occurrenceIndex: 1 } },
-          { kind: "geometry", label: "Mark[1].end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
+          { kind: "geometry", label: "Mark[1]#end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
         ]
       };
       const { viewport, callbacks, view } = renderOverlay(
@@ -900,7 +901,7 @@ describe("VSCodeReferencePickOverlay", () => {
       );
       fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
       const labels = () => screen.getAllByRole("option").map(option => option.querySelector("strong")!.textContent);
-      expect(labels()).toEqual(["Mark[1]", "Mark[1].end"]);
+      expect(labels()).toEqual(["Mark[1]", "Mark[1]#end"]);
 
       const popup = document.querySelector<HTMLElement>(".canvas-overlap-candidate-menu");
       if (!popup) throw new Error("Missing Reference Pick candidate popup");
@@ -908,7 +909,7 @@ describe("VSCodeReferencePickOverlay", () => {
       expect(screen.getAllByRole("option")[1]).toHaveAttribute("aria-selected", "true");
       fireEvent.wheel(popup, { deltaY: 24, deltaMode: 0 });
       expect(screen.getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
-      expect(labels()).toEqual(["Mark[1]", "Mark[1].end"]);
+      expect(labels()).toEqual(["Mark[1]", "Mark[1]#end"]);
       expect(callbacks.onSelect).not.toHaveBeenCalled();
 
       fireEvent.click(screen.getByRole("button", { name: "Other candidates / Details" }));
@@ -916,10 +917,10 @@ describe("VSCodeReferencePickOverlay", () => {
       fireEvent.wheel(popup, { deltaY: 24, deltaMode: 0 });
       fireEvent.wheel(popup, { deltaY: 24, deltaMode: 0 });
       const detailBase = screen.getAllByRole("option").find(option =>
-        option.querySelector("strong")?.textContent === "Mark.end"
+        option.querySelector("strong")?.textContent === "Mark#end"
       );
       expect(detailBase).toHaveAttribute("aria-selected", "true");
-      expect(scrolledLabels).toContain("Mark.end");
+      expect(scrolledLabels).toContain("Mark#end");
       expect(document.querySelector(".canvas-overlap-candidate-menu__contents")).toHaveStyle({ overflowY: "auto" });
       expect(document.querySelector(".canvas-overlap-candidate-menu__contents")).toHaveStyle({ maxHeight: "418px" });
       view.unmount();
@@ -1403,11 +1404,11 @@ group Far {
       compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
     }));
     expect(evaluation.errors).toEqual([]);
-    const matches = ["LocalPoint", "LocalEdge.start", "ParentPoint", "ChildPoint", "RootPoint", "SiblingPoint", "FarPoint"];
+    const matches = ["LocalPoint", "LocalEdge#start", "ParentPoint", "ChildPoint", "RootPoint", "SiblingPoint", "FarPoint"];
     const candidates = referencePickCandidates({ compiled, evaluation, target }).flatMap(candidate => {
       const options = candidate.options.filter(option => {
         const reference = option.reference;
-        return matches.some(name => name === `${reference.base.split("::").at(-1)}${reference.pointKey ? `.${reference.pointKey}` : ""}`);
+        return matches.some(name => name === `${reference.base.split("::").at(-1)}${reference.pointKey ? `#${reference.pointKey}` : ""}`);
       });
       return options.length ? [{ ...candidate, options }] : [];
     });
@@ -1418,7 +1419,7 @@ group Far {
     const rankedOptions = () => screen.getAllByRole("option");
     const selectionFor = (label: string) => {
       const candidate = candidates.find(entry => entry.options.some(o =>
-        label === `${o.reference.base.split("::").at(-1)}${o.reference.pointKey ? `.${o.reference.pointKey}` : ""}`))!;
+        label === `${o.reference.base.split("::").at(-1)}${o.reference.pointKey ? `#${o.reference.pointKey}` : ""}`))!;
       return { candidateElementId: candidate.elementId, reference: candidate.options[0]!.reference };
     };
     const firstId = selectionFor(matches[0]!).candidateElementId;
@@ -1550,10 +1551,10 @@ group Far {
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole("listbox", { name: "Reference Pick point candidates" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /C/ })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /Arc\.center/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Arc#center/ })).toBeInTheDocument();
 
     const preview = () => viewport.querySelector("circle[data-reference-pick-menu-preview]");
-    fireEvent.pointerEnter(screen.getByRole("option", { name: /Arc\.center/ }));
+    fireEvent.pointerEnter(screen.getByRole("option", { name: /Arc#center/ }));
     expect(preview()).toHaveAttribute("data-reference-pick-menu-preview", "Arc");
     expect(preview()).toHaveAttribute("cx", "324");
     fireEvent.pointerEnter(screen.getByRole("option", { name: /^C/ }));
@@ -1565,7 +1566,7 @@ group Far {
     expect(onSelect).not.toHaveBeenCalled();
 
     fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
-    const arcOption = screen.getByRole("option", { name: /Arc\.center/ });
+    const arcOption = screen.getByRole("option", { name: /Arc#center/ });
     fireEvent.pointerDown(arcOption, { button: 0 });
     fireEvent.click(arcOption);
     expect(onSelect).toHaveBeenCalledWith({
@@ -1707,7 +1708,7 @@ group Far {
       }
     });
     expect(screen.getByRole("listbox", { name: "Reference Pick numeric properties" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /startPoint\.x/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Base#start#x/ })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /長さ/ })).toBeNull();
 
     view.unmount();
@@ -1715,7 +1716,7 @@ group Far {
   });
 
   it("starts with drawable roots and preserves the geometry, endpoint and numeric leaves", () => {
-    const base = { base: "draft::Seam", occurrenceIndex: 2 };
+    const base = { base: "draft::Seam", authoredMember: { receiver: "draft", name: "Seam" }, occurrenceIndex: 2 };
     const candidate: ReferencePickCandidate = {
       ...numericLineCandidate,
       options: [
@@ -1739,20 +1740,20 @@ group Far {
     const rowNames = () => rows().map(row => row.querySelector("strong")?.lastChild?.textContent);
     const expand = () => {
       fireEvent.click(rows()[0]!);
-      fireEvent.click(within(tree()).getByRole("treeitem", { name: /^startPoint/ }));
+      fireEvent.click(within(tree()).getByRole("treeitem", { name: /^#start$/ }));
     };
     open();
     // On the base checkpoint these are four separate options for one drawable.
     expect(screen.queryAllByRole("treeitem").length || screen.getAllByRole("option").length).toBe(1);
-    expect(rowNames()).toEqual(["draft::Seam[2]"]);
+    expect(rowNames()).toEqual(["draft.Seam[2]"]);
     expect(rows()[0]).toHaveAttribute("aria-expanded", "false");
     expand();
     expect(rowNames()).toEqual([
-      "draft::Seam[2]", "startPoint", ".x", ".y",
-      "startAngleDeg", "draft::Seam[2].start", "draft::Seam[2]", "length"
+      "draft.Seam[2]", "#start", "#x", "#y",
+      "#startAngleDeg", "draft.Seam[2]#start", "draft.Seam[2]", "#length"
     ]);
-    expect(within(tree()).getByRole("treeitem", { name: "draft::Seam[2] 正規参照 · 未検証" })).toBeInTheDocument();
-    expect(within(tree()).getByRole("treeitem", { name: "length draft::Seam[2].length · 不適合" })).toBeInTheDocument();
+    expect(within(tree()).getByRole("treeitem", { name: "draft.Seam[2] 正規参照 · 未検証" })).toBeInTheDocument();
+    expect(within(tree()).getByRole("treeitem", { name: "#length draft.Seam[2]#length · 不適合" })).toBeInTheDocument();
     expect(callbacks.onSelect).not.toHaveBeenCalled();
     expect(callbacks.onSelectNumericProperty).not.toHaveBeenCalled();
     expect(callbacks.onConfirm).not.toHaveBeenCalled();
@@ -2077,7 +2078,7 @@ group Far {
       webviewCanvasPresentationFor(webviewPresentationFor("en"))
     );
     fireEvent.pointerDown(english.viewport, { button: 0, clientX: 220, clientY: 240 });
-    expect(screen.getByRole("option", { name: /startPoint\.x/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Base#start#x/ })).toBeInTheDocument();
     expect(screen.queryByText("始点のX座標")).toBeNull();
     english.view.unmount();
     english.viewport.remove();
@@ -2103,7 +2104,7 @@ group Far {
     );
     fireEvent.pointerDown(japanese.viewport, { button: 0, clientX: 320, clientY: 240 });
     expect(screen.getByRole("option", { name: /sweepAngleDeg — 円弧の中心角/ })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /intermediatePoints\[2\]\.outgoingHandleLength — 中間点2の出側ハンドル長/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /intermediatePoints\[2\]#outgoingHandleLength — 中間点2の出側ハンドル長/ })).toBeInTheDocument();
     japanese.view.unmount();
     japanese.viewport.remove();
   });
@@ -2130,7 +2131,7 @@ group Far {
       webviewCanvasPresentationFor(webviewPresentationFor("ja-JP"))
     );
     fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
-    expect(screen.getByRole("option", { name: /^xBase$/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /^Base#xBase$/ })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Enter" });
     expect(onSelectNumericProperty).toHaveBeenCalledWith("x");
 
