@@ -21,6 +21,7 @@ import {
   parseDslAuthoredTransformationTarget,
   parseDslReferenceToken,
   parseDslSourceReference,
+  parseDslSourceReferenceAt,
   readDslReferencePathSegments
 } from "./dslReferenceTokens";
 import { parseGeometryArrayDeferredModuleExportId } from "./geometryArraySemanticAnalysis";
@@ -1486,6 +1487,23 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         : target.statementId
           ? semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId })
           : null;
+    }
+    if (analysis.stagedRootScalarReferenceRoles && finalTarget && target.kind === "sourceGeometryProperty") {
+      const statement = compiled.statements[statementIndex];
+      const logical = statement && compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+      const parsed = logical && parseDslSourceReferenceAt(logical.logicalText, nameSpan.start, nameSpan.end, { rolePostfix: true });
+      const suffix = parsed?.kind === "valid" && parsed.end === nameSpan.end ? parsed.reference.postfix : undefined;
+      const member = suffix?.length === 1 ? suffix[0] : undefined;
+      const namespace = compiled.sourceLexicalNamespace;
+      if (parsed?.kind === "valid" && member?.kind === "member" && !member.optional && namespace) {
+        const owner = resolveAuthoredSourceGeometryDeclaration(namespace,
+          extractOperandLookupIndex(compiled.statements, statementIndex), parsed.reference.path, member.name);
+        if (owner?.statementId === target.statementId) {
+          addQualifiedPathOccurrences(compiled, add, statementIndex, parsed.reference.pathRange, null, true);
+          addPhysicalOccurrence(add, compiled, statementIndex, member.nameRange, finalTarget, "reference");
+          return;
+        }
+      }
     }
     if (analysis.stagedRootScalarReferenceRoles && reference.span && finalTarget &&
         (target.kind === "sourceGeometry" || target.kind === "geometryValue")) {

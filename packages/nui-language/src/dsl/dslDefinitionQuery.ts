@@ -343,9 +343,26 @@ const geometryPropertyDefinitionAt = (
         (finalPostfix?.kind === "geometry" && !finalPostfix.optional &&
           expression.ast.span.start === property.elementNameSpan.start &&
           finalPostfix.nameRange.end === property.propertySpan.end);
+      let receiverSpan = property.elementNameSpan;
+      if (analysis.stagedRootScalarReferenceRoles && property.resolution === "resolved" &&
+          semanticTargetKind(property.target) === "sourceGeometryProperty") {
+        const name = exactPhysicalRange(compiled, statementIndex, receiverSpan);
+        const parsed = name && parseDslSourceReferenceAt(source, name.from, name.to, { rolePostfix: true });
+        const suffix = parsed?.kind === "valid" && parsed.end === name?.to ? parsed.reference.postfix : undefined;
+        const member = suffix?.length === 1 ? suffix[0] : undefined;
+        if (name && member?.kind === "member" && !member.optional) {
+          const identity = uniqueReferenceIdentityAtRange(index, { from: member.nameRange.start, to: member.nameRange.end });
+          if (identity && partDeclarationKind(compiled, identity)) {
+            receiverSpan = {
+              start: receiverSpan.start + member.nameRange.start - name.from,
+              end: receiverSpan.start + member.nameRange.end - name.from
+            };
+          }
+        }
+      }
       considerProperty(
         statementIndex,
-        property.elementNameSpan,
+        receiverSpan,
         property.propertySpan,
         property.property,
         property.type,
