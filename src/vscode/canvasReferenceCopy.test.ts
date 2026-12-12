@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as language from "@nuinuicad/nui-language";
 import { compileDslDocument, createModuleRuntimeContext, parseDslSnapshot, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { canvasPresentationEligibleElementIds } from "../geometry/canvasDrawingBounds";
 import { evaluateElements } from "../geometry/evaluate";
 import type { ComputedGeometry } from "../types/geometry";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickCandidates } from "../model/referencePickCandidates";
+import {
+  generatedCanvasReferenceName, generatedCanvasReferenceRoots,
+  referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickCandidates
+} from "../model/referencePickCandidates";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
 import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
 import {
@@ -257,6 +261,65 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
 });
 
 describe("#1797 generated Canvas reference leaves", () => {
+  it.each([0, 29])("#2102 publishes at most one root lookup per template for range 0..%i", max => {
+    const compiled = compile([
+      "nui 1",
+      "group Front {",
+      `  for i in range(min: 0, max: ${max}, step: 1, showGenerated: true) {`,
+      "    line Seam = segment(start: (i, 0), end: (i, 10))",
+      "    point Mark = coordinate(x: i, y: 20)", "  }", "}",
+      "point Control = coordinate(x: -2, y: 20)"
+    ].join("\n"), true);
+    const { elements, evaluation } = setup(compiled);
+    const seam = elements.find(element => element.name === "Seam")!;
+    const mark = elements.find(element => element.name === "Mark")!;
+    const eligible = indexGeneratedCanvasSelection({ elements, evaluation, frame: {} });
+    expect(eligible.size).toBe(2 * (max + 1));
+    const resolve = vi.spyOn(language, "indexedForGroupTemplateDeclarationsAt");
+    try {
+      const roots = generatedCanvasReferenceRoots(compiled);
+      expect([...roots.keys()]).toEqual([seam.id, mark.id]);
+      expect(resolve.mock.calls.map(call => call[3]).sort()).toEqual(["Mark", "Seam"]);
+      for (const [id, proof] of eligible) {
+        const geometry = evaluation.computedGeometry.get(id);
+        const x = geometry?.kind === "line" ? geometry.start.x : geometry?.kind === "point" ? geometry.x : undefined;
+        const name = proof.templateElementId === seam.id ? "Seam" : "Mark";
+        expect(x).toBeTypeOf("number");
+        expect(generatedCanvasReferenceName(roots, proof, geometry)).toBe(`Front::${name}[${x}]`);
+      }
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      resolve.mockRestore();
+    }
+    for (const template of [seam, mark]) {
+      const last = [...eligible.values()].find(proof => proof.templateElementId === template.id && proof.ordinal === max)!;
+      const candidate = referencePickCandidateForSelectedGeneratedOccurrence({
+        compiled, evaluation, selectedElementId: last.generatedElementId, eligibleOccurrences: eligible, stagedAuthoredMembers: true
+      });
+      expect(canvasReferenceCopyLeavesForCandidate(candidate, true).map(leaf => leaf.sourceText))
+        .toContain(`Front::${template.name}[${max}]`);
+    }
+  });
+
+  it("#2102 does not give a shadowed generated template the ordinary drawable's name", () => {
+    const compiled = compile([
+      "nui 1", "point Mark = coordinate(x: 100, y: 100)",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  point Mark = coordinate(x: i, y: 20)", "}"
+    ].join("\n"), true);
+    const { elements, evaluation } = setup(compiled);
+    const eligible = indexGeneratedCanvasSelection({ elements, evaluation, frame: {} });
+    expect(eligible.size).toBe(2);
+    const roots = generatedCanvasReferenceRoots(compiled);
+    expect(roots.size).toBe(0);
+    for (const [id, proof] of eligible) {
+      expect(generatedCanvasReferenceName(roots, proof, evaluation.computedGeometry.get(id))).toBeUndefined();
+      expect(referencePickCandidateForSelectedGeneratedOccurrence({
+        compiled, evaluation, selectedElementId: id, eligibleOccurrences: eligible, stagedAuthoredMembers: true
+      })).toBeNull();
+    }
+  });
+
   it("copies the physically located middle occurrence with Browse-compatible canonical leaves", () => {
     const compiled = compile([
       "nui 1",

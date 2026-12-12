@@ -1,3 +1,4 @@
+import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import { documentIdFromHost } from "@nuinuicad/nui-language/workspace";
@@ -133,6 +134,7 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     }[];
     revealMaterialization?: VscodeMultiDocumentRevealMaterialization;
     sourceEditing?: SerializedSourceEditingDocument;
+    generatedReferenceRoots?: readonly (readonly [ElementId, GeneratedCanvasReferenceRoot])[];
     /** Narrow compiler-verified owner evidence; never includes ModuleRuntimeContext. */
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
   };
@@ -164,6 +166,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   layerSourceDocuments: readonly CanvasLayerSourceDocument[];
   revealMaterialization?: ModuleMaterialization;
   sourceEditing?: VscodeMultiDocumentCanvasSourceEditingDocument;
+  generatedReferenceRoots?: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
 };
 
@@ -576,6 +579,9 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   );
   if (!preparedRustEvaluation.rustEligible) return null;
   const sourceOwnership = sourceOwnershipFor(document, graph, graphRevision);
+  const generatedReferenceRoots = !evaluationOnly && !provenMissingSegmentEndpoints?.size
+    ? [...generatedCanvasReferenceRoots(document)]
+    : [];
 
   const rootLayerSourceDocument = canvasLayerSourceDocumentFor({
     documentId: String(rootRuntimeDocument.documentId),
@@ -603,6 +609,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
         layerSourceDocuments: [rootLayerSourceDocument],
         origins: [],
         sourceEditing,
+        ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
         sourceOwnership
       }
     };
@@ -643,6 +650,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
         ...(origin.runtimeInstancePath ? { runtimeInstancePath: [...origin.runtimeInstancePath] } : {})
       })),
       ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document) } : {}),
+      ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
       sourceOwnership,
       revealMaterialization: {
         executionStatements: materialization.executionStatements,
@@ -772,6 +780,10 @@ export const canvasRuntimePresentationFor = (
             revealMaterialization
           )
         }
+      : {}),
+    ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
+        snapshot.modulePresentation.generatedReferenceRoots?.length
+      ? { generatedReferenceRoots: new Map(snapshot.modulePresentation.generatedReferenceRoots) }
       : {}),
     ...(snapshot.modulePresentation.sourceOwnership
       ? { sourceOwnership: snapshot.modulePresentation.sourceOwnership }

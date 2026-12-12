@@ -194,6 +194,7 @@ type CandidateContext = {
   elements: readonly CadElement[];
   /** Selected-element queries can supply just the proven structural ancestry. */
   pathElements?: CadElement[];
+  generatedRootLookup?: GeneratedRootLookup;
 };
 
 const numericReferenceGeometryFor = (
@@ -318,6 +319,19 @@ const declarationByStatementId = (
   statementId: string
 ) => namespace.allDeclarations.find((declaration) => declaration.statementId === statementId);
 
+type GeometryDeclaration = SourceLexicalNamespaceIndex["allDeclarations"][number];
+type GeneratedRootLookup = {
+  elementsById: ReadonlyMap<ElementId, CadElement>;
+  declarationsById: ReadonlyMap<string, GeometryDeclaration>;
+  geometryDeclarationsByIndex: ReadonlyMap<number, GeometryDeclaration>;
+  indexedRootTemplates: (name: string) => ReturnType<typeof indexedForGroupTemplateDeclarationsAt>;
+};
+
+const declarationForEntry = (entry: ReferencePickExecutionEntry, context: CandidateContext) =>
+  context.generatedRootLookup
+    ? context.generatedRootLookup.declarationsById.get(entry.sourceStatementId)
+    : declarationByStatementId(context.namespace, entry.sourceStatementId);
+
 const ordinarySourceReference = (
   entry: ReferencePickExecutionEntry,
   element: CadElement,
@@ -327,7 +341,7 @@ const ordinarySourceReference = (
   if (moduleDefinitionForScope(context.namespace, (context.target?.sourceAnchor.scopeId ?? context.namespace.scopeIndex.rootScopeId)) !== null) {
     return null;
   }
-  const declaration = declarationByStatementId(context.namespace, entry.sourceStatementId);
+  const declaration = declarationForEntry(entry, context);
   if (!declaration || declaration.kind !== "geometry") return null;
 
   const useIndex = context.target?.sourceAnchor.statementIndex ?? 0;
@@ -421,12 +435,11 @@ const generatedModuleReferenceFor = (
 };
 
 const sourceReferenceForGeneratedRootCandidate = (
-  candidate: PickCandidateGeometry,
+  occurrenceIndex: number | undefined,
   entry: ReferencePickExecutionEntry,
   element: CadElement,
   context: CandidateContext
 ): CanonicalGeometrySourceReference | null => {
-  const occurrenceIndex = candidate.generatedOccurrenceIndex;
   if (
     occurrenceIndex === undefined ||
     entry.instancePath.length !== 0 ||
@@ -436,12 +449,13 @@ const sourceReferenceForGeneratedRootCandidate = (
     context.target?.syntax === "transformationTarget" ||
     (context.target && entry.sourceStatementIndex >= context.target.sourceAnchor.statementIndex)
   ) return null;
-  const declaration = declarationByStatementId(context.namespace, entry.sourceStatementId);
+  const declaration = declarationForEntry(entry, context);
   if (!declaration || declaration.kind !== "geometry") return null;
   const useIndex = context.target?.sourceAnchor.statementIndex ?? 0;
-  const generated = indexedForGroupTemplateDeclarationsAt(context.namespace, context.compiled.statements, useIndex, declaration.name);
+  const generated = context.generatedRootLookup?.indexedRootTemplates(declaration.name) ??
+    indexedForGroupTemplateDeclarationsAt(context.namespace, context.compiled.statements, useIndex, declaration.name);
   if (generated.hiddenExample && !generated.declarations.some(item => item.statementId === declaration.statementId)) return null;
-  const templatePath = elementQualifiedNameParts(element, [...context.elements]);
+  const templatePath = elementQualifiedNameParts(element, context.pathElements ?? [...context.elements]);
   if (
     resolveSourceLexicalPath(context.namespace, (context.target?.sourceAnchor.statementIndex ?? 0), {
       absolute: false,
@@ -662,14 +676,16 @@ const valueOptionsForGeometry = (
   return numericOptions;
 };
 
-const pathElementsForSelectedElement = (element: CadElement, elements: readonly CadElement[]): CadElement[] => {
+const pathElementsForSelectedElement = (
+  element: CadElement, elements: readonly CadElement[], indexedElements?: ReadonlyMap<ElementId, CadElement>
+): CadElement[] => {
   // The existing name formatter indexes only this path, not the whole Canvas.
   const parents: CadElement[] = [];
   const visited = new Set<ElementId>();
   let parentId = element.parentGroupId;
   while (parentId && !visited.has(parentId)) {
     visited.add(parentId);
-    const parent = elements.find(candidate => candidate.id === parentId);
+    const parent = indexedElements ? indexedElements.get(parentId) : elements.find(candidate => candidate.id === parentId);
     if (!parent) break;
     parents.push(parent);
     parentId = parent.parentGroupId;
@@ -690,11 +706,14 @@ export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
 /** Compiler-only canonical identity of one direct authored drawable.
  * This does not establish an evaluation, Canvas eligibility or edit authority. */
 const resolveSelectedEntry = (
-  compiled: CompiledDslDocument, selectedElementId: ElementId, stagedAuthoredMembers?: true
+  compiled: CompiledDslDocument, selectedElementId: ElementId, stagedAuthoredMembers?: true,
+  generatedRootLookup?: GeneratedRootLookup
 ) => {
   const { document, sourceLexicalNamespace: namespace, statementMap, moduleMaterialization: materialization } = compiled;
   if (!document || !namespace || !statementMap) return null;
-  const element = document.elements.find(candidate => candidate.id === selectedElementId);
+  const element = generatedRootLookup
+    ? generatedRootLookup.elementsById.get(selectedElementId)
+    : document.elements.find(candidate => candidate.id === selectedElementId);
   if (!element || runtimeOnlyElementTypes.has(element.type)) return null;
 
   const origin = materialization?.originByRuntimeElementId.get(selectedElementId);
@@ -706,9 +725,11 @@ const resolveSelectedEntry = (
     const info = statementMap.byElementId.get(selectedElementId);
     if (!info || statementMap.elementIdByStatementIndex.get(info.statementIndex) !== selectedElementId) return null;
     const statement = compiled.statements[info.statementIndex];
-    const declaration = namespace.allDeclarations.find(candidate =>
-      candidate.statementIndex === info.statementIndex && candidate.kind === "geometry"
-    );
+    const declaration = generatedRootLookup
+      ? generatedRootLookup.geometryDeclarationsByIndex.get(info.statementIndex)
+      : namespace.allDeclarations.find(candidate =>
+          candidate.statementIndex === info.statementIndex && candidate.kind === "geometry"
+        );
     if (!statement || !declaration) return null;
     entry = {
       statement, sourceStatementId: declaration.statementId, sourceStatementIndex: info.statementIndex,
@@ -719,7 +740,9 @@ const resolveSelectedEntry = (
   if (!actualGeometryInterface) return null;
   const context: CandidateContext = {
     target: null, compiled, namespace, elements: document.elements, stagedAuthoredMembers,
-    pathElements: origin?.kind === "moduleBody" ? undefined : pathElementsForSelectedElement(element, document.elements),
+    pathElements: origin?.kind === "moduleBody" ? undefined
+      : pathElementsForSelectedElement(element, document.elements, generatedRootLookup?.elementsById),
+    generatedRootLookup,
     moduleSemanticContext: materialization ? {
       stagedAuthoredMembers,
       moduleMaterialization: materialization,
@@ -799,6 +822,107 @@ export const referencePickCandidateForSelectedElement = ({
   return { elementId: selectedElementId, actualGeometryInterface, options, geometry, identity };
 };
 
+const resolveGeneratedRoot = (
+  compiled: CompiledDslDocument, templateElementId: ElementId, ordinal: number, stagedAuthoredMembers?: true,
+  lookup?: GeneratedRootLookup
+) => {
+  const resolved = resolveSelectedEntry(compiled, templateElementId, stagedAuthoredMembers, lookup);
+  if (!resolved) return null;
+  const { element, entry, context } = resolved;
+  // A generated Module-private body can be selected, but has no root-visible
+  // canonical reference. Never turn its template or instance into a copy.
+  if (entry.origin?.kind === "moduleBody" ||
+      entry.instancePath.length !== 0) return null;
+  const direct = canonicalReferenceForEntry(entry, element, context);
+  if (!direct) {
+    const declaration = declarationForEntry(entry, context);
+    if (!declaration || declaration.kind !== "geometry") return null;
+    const { declarations } = lookup?.indexedRootTemplates(declaration.name) ??
+      indexedForGroupTemplateDeclarationsAt(context.namespace, compiled.statements, 0, declaration.name);
+    if (declarations.length !== 1 || declarations[0]?.statementId !== entry.sourceStatementId) return null;
+  }
+  const reference = direct
+    ? { ...direct, occurrenceIndex: ordinal }
+    : sourceReferenceForGeneratedRootCandidate(ordinal, entry, element, context);
+  return reference ? { ...resolved, reference } : null;
+};
+
+export type GeneratedCanvasReferenceRoot = Readonly<{
+  reference: CanonicalGeometrySourceReference;
+  sourceStatementId: string;
+  elementType: CadElement["type"];
+}>;
+
+/** Compiler-owned spelling, not a geometry, frame or operation proof. A
+ * template gets a single lexical resolution regardless of its row count. */
+export const generatedCanvasReferenceRoots = (compiled: CompiledDslDocument) => {
+  const roots = new Map<ElementId, GeneratedCanvasReferenceRoot>();
+  const elements = compiled.document?.elements;
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!elements?.some(element => element.type === "forGroup") || !namespace || !compiled.statementMap) return roots;
+  const byId = new Map(elements.map(element => [element.id, element]));
+  const declarationsById = new Map<string, GeometryDeclaration>();
+  const geometryDeclarationsByIndex = new Map<number, GeometryDeclaration>();
+  for (const declaration of namespace.allDeclarations) {
+    if (!declarationsById.has(declaration.statementId)) declarationsById.set(declaration.statementId, declaration);
+    if (declaration.kind === "geometry" && !geometryDeclarationsByIndex.has(declaration.statementIndex)) {
+      geometryDeclarationsByIndex.set(declaration.statementIndex, declaration);
+    }
+  }
+  const indexedRootsByName = new Map<string, ReturnType<typeof indexedForGroupTemplateDeclarationsAt>>();
+  const lookup: GeneratedRootLookup = {
+    elementsById: byId, declarationsById, geometryDeclarationsByIndex,
+    indexedRootTemplates(name) {
+      const cached = indexedRootsByName.get(name);
+      if (cached) return cached;
+      const result = indexedForGroupTemplateDeclarationsAt(namespace, compiled.statements, 0, name);
+      indexedRootsByName.set(name, result);
+      return result;
+    }
+  };
+  const withinForGroup = new Map<ElementId, boolean>();
+  const hasForAncestor = (id: ElementId | undefined): boolean => {
+    if (id === undefined) return false;
+    const cached = withinForGroup.get(id);
+    if (cached !== undefined) return cached;
+    const parent = byId.get(id);
+    if (!parent) return false;
+    withinForGroup.set(id, false);
+    const found = parent.type === "forGroup" || hasForAncestor(parent.parentGroupId ?? undefined);
+    withinForGroup.set(id, found);
+    return found;
+  };
+  for (const element of elements) {
+    const info = compiled.statementMap.byElementId.get(element.id);
+    if (!info || !geometryDeclarationsByIndex.has(info.statementIndex) ||
+        !hasForAncestor(element.parentGroupId ?? undefined) ||
+        compiled.moduleMaterialization?.originByRuntimeElementId.has(element.id)) continue;
+    // Ordinal zero is only a probe of the compiler's occurrence syntax here.
+    // The evaluator's authoritative ordinal is inserted at display time.
+    const resolved = resolveGeneratedRoot(compiled, element.id, 0, compiled.stagedRootScalarReferenceRoles, lookup);
+    if (!resolved) continue;
+    const { base, authoredMember } = resolved.reference;
+    roots.set(element.id, {
+      reference: { base, ...(authoredMember ? { authoredMember } : {}) },
+      sourceStatementId: resolved.entry.sourceStatementId,
+      elementType: element.type
+    });
+  }
+  return roots;
+};
+
+export const generatedCanvasReferenceName = (
+  roots: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>,
+  proof: GeneratedCanvasSelection,
+  geometry: ComputedGeometry | undefined
+) => {
+  const root = roots.get(proof.templateElementId);
+  if (!root || root.elementType !== proof.elementType ||
+      !geometry || geometry.elementId !== proof.generatedElementId || !numericReferenceGeometryFor(geometry) ||
+      !Number.isSafeInteger(proof.ordinal) || proof.ordinal < 0) return undefined;
+  return sourceReferenceText({ ...root.reference, occurrenceIndex: proof.ordinal }) ?? undefined;
+};
+
 /** Query only the proved occurrence, with the same option builder as Browse. */
 export const referencePickCandidateForSelectedGeneratedOccurrence = ({
   compiled, evaluation, selectedElementId, eligibleOccurrences, stagedAuthoredMembers
@@ -813,30 +937,11 @@ export const referencePickCandidateForSelectedGeneratedOccurrence = ({
   const proof = eligibleOccurrences.get(selectedElementId);
   if (!proof || proof.generatedElementId !== selectedElementId ||
       !Number.isSafeInteger(proof.ordinal) || proof.ordinal < 0) return null;
-  const resolved = resolveSelectedEntry(compiled, proof.templateElementId, stagedAuthoredMembers);
+  const resolved = resolveGeneratedRoot(compiled, proof.templateElementId, proof.ordinal, stagedAuthoredMembers);
   const geometry = evaluation.computedGeometry.get(selectedElementId);
-  if (!resolved || !geometry || geometry.elementId !== selectedElementId) return null;
-  const { element, entry, actualGeometryInterface, context, identity } = resolved;
-  // A generated Module-private body can be selected, but has no root-visible
-  // canonical reference. Never turn its template or instance into a copy.
-  if (element.type !== proof.elementType || entry.origin?.kind === "moduleBody" ||
-      entry.instancePath.length !== 0) return null;
-  const candidateGeometry: PickCandidateGeometry = {
-    templateElement: element, geometry, referenceElementId: element.id, generatedOccurrenceIndex: proof.ordinal
-  };
-  const direct = canonicalReferenceForEntry(entry, element, context);
-  if (!direct) {
-    const declaration = declarationByStatementId(context.namespace, entry.sourceStatementId);
-    if (!declaration || declaration.kind !== "geometry") return null;
-    const { declarations } = indexedForGroupTemplateDeclarationsAt(
-      context.namespace, compiled.statements, 0, declaration.name
-    );
-    if (declarations.length !== 1 || declarations[0]?.statementId !== entry.sourceStatementId) return null;
-  }
-  const reference = direct
-    ? { ...direct, occurrenceIndex: proof.ordinal }
-    : sourceReferenceForGeneratedRootCandidate(candidateGeometry, entry, element, context);
-  if (!reference) return null;
+  if (!resolved || !geometry || geometry.elementId !== selectedElementId ||
+      resolved.element.type !== proof.elementType) return null;
+  const { element, entry, actualGeometryInterface, context, identity, reference } = resolved;
   const options = valueOptionsForGeometry(
     geometry, element, entry, actualGeometryInterface, reference, context,
     new Map([[selectedElementId, element]]), true
@@ -919,7 +1024,7 @@ export const referencePickCandidates = ({
     if (!actualGeometryInterface) continue;
     let reference = canonicalReferenceForEntry(entry, element, context) ?? generatedModuleReferenceFor(candidateGeometry, entry, context);
     const generatedRootReference = reference === null
-      ? sourceReferenceForGeneratedRootCandidate(candidateGeometry, entry, element, context)
+      ? sourceReferenceForGeneratedRootCandidate(candidateGeometry.generatedOccurrenceIndex, entry, element, context)
       : null;
     if (!isVisible(
       element.id,

@@ -836,7 +836,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     overlayPolylines,
     overlayImages,
     overlayTexts,
-    overlayIdentityCandidates,
+    overlayIdentityCandidates: computedOverlayIdentityCandidates,
     overlayPointPickCandidates,
     overlayNumericReferenceCandidates,
     selectedBezierEditingHelper,
@@ -1079,25 +1079,30 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     interactiveOverlayPolylines,
     interactiveOverlayTexts
   ]);
+  const generatedDisplayNames = hostAdapter.generatedSelection?.displayNames;
+  const displayIdentityName = useCallback((candidate: CanvasIdentityCandidate) => {
+    const name = generatedDisplayNames?.get(candidate.elementId);
+    return name === undefined ? candidate : { ...candidate, name };
+  }, [generatedDisplayNames]);
   const interactiveOverlayIdentityCandidates = useMemo(
-    () => overlayIdentityCandidates.filter(({ elementId }) =>
+    () => computedOverlayIdentityCandidates.filter(({ elementId }) =>
       !previewElementIds.has(elementId) && selectionEligibleElementIds.has(elementId)
     ),
-    [overlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
+    [computedOverlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
   );
   // Generated points use current read-only hit proof for labels, not authored selection eligibility.
   const displayOverlayIdentityCandidates = useMemo(
     () => {
       const authoredElementIds = new Set(elements.map(({ id }) => id));
-      return overlayIdentityCandidates.filter(({ elementId, kind }) =>
+      return computedOverlayIdentityCandidates.filter(({ elementId, kind }) =>
         !previewElementIds.has(elementId) && (
           selectionEligibleElementIds.has(elementId) ||
           (!authoredElementIds.has(elementId) &&
             (kind !== "point" || generatedHitEligibility?.has(elementId)))
         )
-      );
+      ).map(displayIdentityName);
     },
-    [elements, generatedHitEligibility, overlayIdentityCandidates, previewElementIds, selectionEligibleElementIds]
+    [computedOverlayIdentityCandidates, displayIdentityName, elements, generatedHitEligibility, previewElementIds, selectionEligibleElementIds]
   );
   const interactiveOverlayIdentityCandidatesById = useMemo(
     () => new Map(interactiveOverlayIdentityCandidates.map((candidate) => [candidate.elementId, candidate])),
@@ -1118,9 +1123,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return !persistent && candidate.elementId !== primaryIdentityLabelId;
     });
     return popupCandidates.length > 0
-      ? { pointer: hoverIdentityState.pointer, candidates: popupCandidates }
+      ? { pointer: hoverIdentityState.pointer, candidates: popupCandidates.map(displayIdentityName) }
       : null;
-  }, [hoverIdentityState, primaryIdentityLabelId, showCanvasGeometryNames, showCanvasPointNames]);
+  }, [displayIdentityName, hoverIdentityState, primaryIdentityLabelId, showCanvasGeometryNames, showCanvasPointNames]);
+  const displayedOverlapCandidateSession = useMemo(() =>
+    overlapCandidateSession && generatedDisplayNames?.size
+      ? { ...overlapCandidateSession, candidates: overlapCandidateSession.candidates.map(displayIdentityName) }
+      : overlapCandidateSession,
+  [displayIdentityName, generatedDisplayNames, overlapCandidateSession]);
   const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false) => hitTestCanvasGeometryAll({
     screen,
     ...(includeGenerated && generatedAndAuthoredHitOverlays ? generatedAndAuthoredHitOverlays : {
@@ -1137,9 +1147,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }), [generatedAndAuthoredHitOverlays, interactiveOverlayArcs, interactiveOverlayCurves, interactiveOverlayImages,
     interactiveOverlayJoinedPaths, interactiveOverlayLines, interactiveOverlayOffsetLines, interactiveOverlayPoints,
     interactiveOverlayPolylines, interactiveOverlayTexts]);
-  const generatedIdentityCandidatesById = useMemo(() => new Map(overlayIdentityCandidates
+  const generatedIdentityCandidatesById = useMemo(() => new Map(computedOverlayIdentityCandidates
     .filter(candidate => generatedHitEligibility?.has(candidate.elementId))
-    .map(candidate => [candidate.elementId, candidate])), [generatedHitEligibility, overlayIdentityCandidates]);
+    .map(candidate => [candidate.elementId, candidate])), [computedOverlayIdentityCandidates, generatedHitEligibility]);
   const identityCandidatesForHits = useCallback(
     (hits: readonly { elementId: ElementId }[], includeGenerated = false) => hits.flatMap((hit) => {
       const candidate = interactiveOverlayIdentityCandidatesById.get(hit.elementId) ??
@@ -3637,7 +3647,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             measurementCandidateMenu={measurementCandidateMenu}
             pointPickCandidateMenu={pointPickCandidateMenu}
             linePickCandidateMenu={linePickCandidateMenu}
-            overlapCandidateSession={overlapCandidateSession}
+            overlapCandidateSession={displayedOverlapCandidateSession}
             overlapElements={elements}
             overlapPopupViewport={overlapPopupViewport}
             hoverIdentityCandidatePopup={hoverIdentityCandidatePopup}
