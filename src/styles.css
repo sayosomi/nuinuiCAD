@@ -1870,7 +1870,6 @@ textarea {
 }
 
 .drawing-overlay .overlay-normal-selection-layer {
-  stroke-width: 13;
   opacity: 0.72;
 }
 
