@@ -1114,7 +1114,10 @@ describe("#2171 explicit Module primitive inspection", () => {
     "  const secret: number = 999",
     "}"
   ];
-  it.each([false, true])("uses the authored instance and existing capture wire (graph=%s)", async withGraph => {
+  it.each([[false, undefined], [true, undefined], [false, true], [true, true]] as const)(
+    "uses the authored instance and existing capture wire (graph=%s, roles=%s)", async (withGraph, roles) => {
+    const first = (name: string) => roles ? `First.${name}` : `First::${name}`;
+    const second = roles ? "Second.answer" : "Second::answer";
     const ctor = withGraph ? "lib::Sample" : "Sample";
     const failing = withGraph ? "lib::Fail" : "Fail";
     const scope = ["module Fail(val: number) {", "  point P = coordinate(x: val / 0, y: 0)", "}"];
@@ -1123,8 +1126,8 @@ describe("#2171 explicit Module primitive inspection", () => {
       ...(withGraph ? [] : [...sample, ...scope]),
       `instance First = ${ctor}(val: abs(caller - 20), flag: false, word: "")`,
       `instance Second(visible: false) = ${ctor}(val: 20)`,
-      "const Number: number = First::answer + Second::answer",
-      "const Active: boolean = First::active", "const Label: string = First::label",
+      `const Number: number = ${first("answer")} + ${second}`,
+      `const Active: boolean = ${first("active")}`, `const Label: string = ${first("label")}`,
       `instance Default = ${ctor}()`, `instance Shorthand = ${ctor}(val)`, `instance Zero = ${ctor}(val: 0)`,
       `instance Off(enabled: false) = ${ctor}(val: 54)`,
       `instance Failed = ${failing}(val: 55)`,
@@ -1138,22 +1141,22 @@ describe("#2171 explicit Module primitive inspection", () => {
         documentId: documentIdFromHost("file:///2171/main.nui") };
       const imported = ["nui 1", "export " + sample[0], ...sample.slice(1), "export " + scope[0], ...scope.slice(1)].join("\n");
       const graph = await buildMultiDocumentImportGraph({
-        root, declarationContributors: [moduleDeclarationContributor],
+        root, declarationContributors: [moduleDeclarationContributor], stagedAuthoredEndpoint: roles,
         loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
           kind: "dependency-saved", documentId: documentIdFromHost("file:///2171/parts.nui"),
           normalizedSource: imported, savedSourceFingerprint: savedSourceFingerprintFromHost("#2171 owner")
         } }) }
       });
       const artifact = graph.nodes.get(root.documentId)!.artifact;
-      const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+      const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: roles }));
       expect(context.valid).toBe(true);
       const compiled = compileDslDocument(source, { preparsed: artifact.parsed,
-        assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: root.sourceRevision, moduleRuntimeContext: context });
+        assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: root.sourceRevision, stagedRootScalarReferenceRoles: roles, moduleRuntimeContext: context });
       expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
       if (!isLastGoodDslDocument(compiled)) throw new Error("missing exact graph compilation");
       return compiled;
     };
-    const compiled = withGraph ? await compileGraph() : fixtureFromSource(source).compiled!.doc!;
+    const compiled = withGraph ? await compileGraph() : fixtureFromSource(source, roles).compiled!.doc!;
     const elements = compiled.document.elements;
     const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
     const path = inject("rustStdioParityBinaryPath" as never) as unknown;
@@ -1201,10 +1204,10 @@ describe("#2171 explicit Module primitive inspection", () => {
         ["instance First", '""', { kind: "string", value: "" }, '""', "First"],
         ["instance Shorthand", "val", { kind: "number", value: 7 }, "val", "Shorthand"],
         ["instance Zero", "0", { kind: "number", value: 0 }, "0", "Zero"],
-        ["const Number", "First::answer", { kind: "number", value: 11 }, "First::answer", "First"],
-        ["const Number", "Second::answer", { kind: "number", value: 21 }, "Second::answer", "Second"],
-        ["const Active", "First::active", { kind: "boolean", value: false }, "First::active", "First"],
-        ["const Label", "First::label", { kind: "string", value: "" }, "First::label", "First"]
+        ["const Number", first("answer"), { kind: "number", value: 11 }, first("answer"), "First"],
+        ["const Number", second, { kind: "number", value: 21 }, second, "Second"],
+        ["const Active", first("active"), { kind: "boolean", value: false }, first("active"), "First"],
+        ["const Label", first("label"), { kind: "string", value: "" }, first("label"), "First"]
       ] as const;
       for (const [line, anchor, value, expression, instance] of cases) {
         const target = lookup(line, anchor);
@@ -1257,8 +1260,16 @@ describe("#2171 explicit Module primitive inspection", () => {
       if (withGraph) expect(lookup("const Number", "+")).toBeNull();
       expect(lookup("instance Default", "()")).toBeNull();
       expect(lookup("instance First", "flag:")).toBeNull();
-      expect(lookup("const Number", "First::answer", -1)?.moduleExport).toBeUndefined();
-      expect(lookup("const Number", "First::answer", "First::answer".length)?.moduleExport).toBeDefined();
+      expect(lookup("const Number", first("answer"), -1)?.moduleExport).toBeUndefined();
+      expect(lookup("const Number", first("answer"), first("answer").length)?.moduleExport).toBeDefined();
+      if (roles) {
+        const atReceiver = lookup("const Number", first("answer"));
+        const atMember = lookup("const Number", first("answer"), "First.".length);
+        expect(atMember?.token).toEqual(atReceiver?.token);
+        expect(atMember?.selector).toEqual(atReceiver?.selector);
+        expect(atMember?.selectedModuleInstanceIds).toEqual([instanceId("First")]);
+        expect(source.slice(atMember!.token.from, atMember!.token.to)).toBe(first("answer"));
+      }
     } finally {
       await rust.dispose();
     }

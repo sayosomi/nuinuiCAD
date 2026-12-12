@@ -283,7 +283,8 @@ const authoredReferenceRoles = (compiled: CompiledDslDocument) =>
 
 const selectionForInitializer = (
   compiled: CompiledDslDocument, logicalText: string, initializer: DslSpan, root: TypedScalarExpression, local: number,
-  proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean
+  proveDrawable?: DrawableProof, staticDrawableOnly = false, admitsNode?: (node: TypedScalarExpression) => boolean,
+  moduleReferenceAt?: (node: Extract<TypedScalarExpression, { kind: "reference" }>) => ModuleScalarReference | null | undefined
 ): { node: TypedScalarExpression; tokenSpan: DslSpan; path: ScalarInspectionRole[] } | null => {
   const length = logicalText.length;
   if (classifyDslCaretHit(caretSpan(initializer), local, length) === "none" ||
@@ -333,6 +334,16 @@ const selectionForInitializer = (
           node.kind === "call" && token.kind === "literal" && token.literal.kind === "choice" &&
           token.literal.raw === node.name && sameSpan(token.literal.span, node.nameSpan);
         if (nameToken) span = node.nameSpan;
+        else if (node.kind === "reference") {
+          const site = moduleReferenceAt?.(node);
+          const target = site?.authoredMember && site.resolution === "resolved" ? site.target : undefined;
+          if (target?.kind === "deferredModuleScalarExport" && sameSpan(target.referenceSpan, node.span) &&
+              (token.kind === "reference" && token.name === target.instanceName && sameSpan(token.nameSpan, target.instanceSpan) ||
+                token.kind === "rolePostfixProperty" && token.role === "member" && !token.optional &&
+                token.property === target.exportName && sameSpan(token.propertySpan, target.memberSpan))) {
+            span = node.nameSpan;
+          }
+        }
       } else if ((node.kind === "valueIf" || node.kind === "valueMatch") && token.kind === "literal" && token.literal.kind === "choice" &&
           token.literal.raw === (node.kind === "valueIf" ? "if" : "match") && token.literal.span.start === node.span.start) {
         span = token.literal.span;
@@ -936,7 +947,7 @@ export const queryDslEvaluationResult = (
     };
     const selected = selectionForInitializer(compiled, logical.logicalText, initializer, root, local,
       !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
-      false, runtime ? admitsGraphNode : undefined);
+      false, runtime ? admitsGraphNode : undefined, moduleReferenceAt);
     if (!selected) return null;
     if (selected.node.kind === "reference") {
       const site = moduleReferenceAt(selected.node);
