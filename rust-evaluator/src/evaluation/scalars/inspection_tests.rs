@@ -485,3 +485,109 @@ fn collection_length_only_bypasses_drawable_provenance_for_exact_ordered_shape()
     );
     assert!(InspectionFrame::with_drawable_proof(&ordinary, &drawable, |_| false).is_none());
 }
+
+#[test]
+fn optional_coalesce_selected_right_needs_exact_enclosing_witness() {
+    use super::{
+        inspection::InspectionFrame,
+        types::{
+            ScalarBinaryOperator, ScalarEvaluation, ScalarExpressionResolvedOptionalMemberTarget,
+            ScalarSpan, ScalarType, ScalarValue, TypedScalarExpression,
+        },
+    };
+    let span = |start, end| ScalarSpan { start, end };
+    let root = TypedScalarExpression::Binary {
+        span: span(0, 19),
+        operator: ScalarBinaryOperator::Coalesce,
+        left: Box::new(TypedScalarExpression::OptionalMember {
+            span: span(0, 13),
+            receiver_span: span(0, 5),
+            operator_span: span(5, 7),
+            member_span: span(7, 13),
+            member: "length".into(),
+            target: Some(
+                ScalarExpressionResolvedOptionalMemberTarget::CollectionLength {
+                    collection_value_id: "items".into(),
+                    collection_length: Some(0.0),
+                    target_source_order: 0.5,
+                },
+            ),
+            r#type: Some(ScalarType::Optional {
+                value_type: Box::new(ScalarType::Number),
+            }),
+        }),
+        right: Box::new(TypedScalarExpression::NumberLiteral {
+            span: span(17, 19),
+            value: 17.0,
+            r#type: ScalarType::Number,
+        }),
+        r#type: Some(ScalarType::Number),
+    };
+    let selector_data = json!({
+        "mode":"ordered","bindingId":"binding:owner","versionId":"owner","statementId":"owner","sourceOrder":3,
+        "rootSpan":{"start":0,"end":19},"targetSpan":{"start":17,"end":19},"targetPath":[{"role":"right"}]
+    });
+    let selector = InspectionSelector::parse(&selector_data).unwrap();
+    let TypedScalarExpression::Binary { left, right, .. } = &root else {
+        unreachable!()
+    };
+    let absent = ScalarEvaluation::Ok {
+        r#type: ScalarType::Optional {
+            value_type: Box::new(ScalarType::Number),
+        },
+        value: ScalarValue::None,
+    };
+    let present_equal = ScalarEvaluation::Ok {
+        r#type: ScalarType::Optional {
+            value_type: Box::new(ScalarType::Number),
+        },
+        value: ScalarValue::Number(17.0),
+    };
+    let wrong_type = ScalarEvaluation::Ok {
+        r#type: ScalarType::Optional {
+            value_type: Box::new(ScalarType::Boolean),
+        },
+        value: ScalarValue::None,
+    };
+    let failed = ScalarEvaluation::Error {
+        r#type: ScalarType::Optional {
+            value_type: Box::new(ScalarType::Number),
+        },
+        issue_code: "not-available".into(),
+        binding_id: None,
+        context: None,
+    };
+    let value = ScalarEvaluation::Ok {
+        r#type: ScalarType::Number,
+        value: ScalarValue::Number(17.0),
+    };
+    let publication =
+        json!({"status":"ok","type":{"kind":"number"},"value":{"kind":"number","value":17.0}});
+    let expected = json!({"selector":selector_data,"status":"ok","ownerRoot":{"kind":"number","value":17.0},
+        "nodes":[{"path":[],"span":{"start":17,"end":19},"value":{"kind":"number","value":17.0}}]});
+    for (witnesses, should_report) in [
+        (vec![&absent], true),
+        (vec![], false),
+        (vec![&present_equal], false),
+        (vec![&absent, &absent], false),
+        (vec![&wrong_type], false),
+        (vec![&failed], false),
+    ] {
+        let mut frame = InspectionFrame::with_drawable_proof(&selector, &root, |_| true).unwrap();
+        for witness in witnesses {
+            frame.observe(left, witness);
+        }
+        frame.observe(right, &value);
+        frame.observe(&root, &value);
+        let result = frame.result(&selector, &publication);
+        if should_report {
+            assert_eq!(result, Some(expected.clone()));
+        } else {
+            assert!(result.is_none());
+        }
+    }
+    let mut foreign = selector_data;
+    foreign["bindingId"] = json!("module-binding:local");
+    let foreign = InspectionSelector::parse(&foreign).unwrap();
+    assert!(InspectionFrame::with_drawable_proof(&foreign, &root, |_| true).is_none());
+}

@@ -85,6 +85,43 @@ it("#2155 checks exact length provenance and excludes collection roots from ordi
   }
 });
 
+it("#2158 requires the enclosing actual absent witness before reporting a selected fallback", () => {
+  const source = ["nui 1", "const items: number[]? = none", "const result: number = items?.length ?? 17"];
+  const fixture = fixtureFromSource(source.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const selected = queryDslEvaluationResult(doc, { line: 2, character: source[2]!.lastIndexOf("17") })!;
+  const selector = selected.selector!;
+  if (selector.mode !== "ordered") throw new Error("missing exact ordered capture");
+  const root = doc.bindingVersions!.versionsById.get(selector.versionId)!.initializer!;
+  if (root.kind !== "binary" || root.left.kind !== "optionalMember") throw new Error("missing coalesce witness");
+  const optional = { kind: "optional", valueType: { kind: "number" } } as const;
+  const number = { kind: "number" } as const;
+  const absent = { status: "ok", type: optional, value: { kind: "none" } } as const;
+  const present = { status: "ok", type: optional, value: { kind: "number", value: 17 } } as const;
+  const result = { status: "ok", type: number, value: { kind: "number", value: 17 } } as const;
+  const wrong = { ...result, type: { kind: "optional", valueType: { kind: "boolean" } }, value: { kind: "boolean", value: false } } as const;
+  const failed = { status: "error", type: optional, issueCode: "evaluation-collection-index-unavailable" } as const;
+  for (const [observations, ok] of [
+    [[absent], true], [[], false], [[present], false], [[absent, absent], false], [[wrong], false], [[failed], false]
+  ] as const) {
+    const frame = inspection.createScalarInspectionCapture(selector).frame(selector, root);
+    expect(frame).toBeDefined();
+    for (const observation of observations) frame!.observe(root.left, observation);
+    frame!.observe(root.right, result);
+    frame!.observe(root, result);
+    const captured = frame!.finish(result);
+    expect(captured?.status === "ok" ? captured.nodes : null).toEqual(ok
+      ? [{ path: [], span: root.right.span, value: result.value }] : null);
+  }
+  const wrongOwner = { ...selector, bindingId: "module-binding:local" };
+  expect(inspection.createScalarInspectionCapture(wrongOwner).frame(wrongOwner, root)).toBeUndefined();
+  for (const left of [
+    { ...root.left, target: null }, { ...root.left, operatorSpan: root.left.memberSpan },
+    { ...root.left, target: { kind: "collectionLength" as const, collectionValueId: "",
+      collectionLength: 2, targetSourceOrder: 0 } }
+  ]) expect(inspection.createScalarInspectionCapture(selector).frame(selector, { ...root, left })).toBeUndefined();
+});
+
 describe("#1939 actual selected scalar evaluation", () => {
   it.each([false, true])("publishes only values produced by the selected subtree (ordered=%s)", ordered => {
     const source = sourceFor(ordered);

@@ -105,6 +105,257 @@ describe("#2167 explicit scalar inspection through a real saved Module graph", (
   });
 });
 
+describe("#2158 E3/D4 exact optional-coalesce capture in actual TS and Rust", () => {
+  const d4 = [
+    "nui 1", "record Config(amount: number)", "record Wrapper(inner: Config?)",
+    "const a: Config = Config(amount: 12)", "const b: Config = Config(amount: 4)",
+    "const items: Config?[] = [a, b, none]", "const holder: Wrapper = Wrapper(inner: a)",
+    "const empty: Wrapper = Wrapper(inner: none)", "const indexedFirst: number = items[0]?.amount ?? 0",
+    "const indexedSecond: number = items[1]?.amount ?? 0", "const indexedNone: number = items[2]?.amount ?? 0",
+    "const nestedPresent: number = holder.inner?.amount ?? 0", "const nestedNone: number = empty.inner?.amount ?? 0"
+  ];
+  it.each([
+    { label: "unchanged D4 indexed and nested", lines: d4, cases: [
+      [8, 12, false], [9, 4, false], [10, 0, true], [11, 12, false], [12, 0, true]
+    ] },
+    { label: "direct record, lazy and optional array", lines: ["nui 1", "record R(value: number)",
+      "const r: R? = R(value: 7)", "const missing: R? = none", "const empty: number[]? = []",
+      "const absent: number[]? = none", "const equal: number = r?.value ?? 7",
+      "const chosen: number = missing?.value ?? 17", "const zero: number = empty?.length ?? 17",
+      "const lengthFallback: number = absent?.length ?? 17", "const lazy: number = r?.value ?? (1 / 0)"
+    ], cases: [[6, 7, false], [7, 17, true], [8, 0, false], [9, 17, true], [10, 7, false]] },
+    { label: "false and empty string are present", lines: ["nui 1", "record R(flag: boolean, label: string)",
+      'const r: R? = R(flag: false, label: "")', "const flag: boolean = r?.flag ?? true",
+      'const label: string = r?.label ?? "fallback"'
+    ], cases: [[3, false, false], [4, "", false]] }
+  ] as const)("$label", async ({ lines, cases }) => {
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const options = optionsFor(fixture);
+    const canonicalWire = buildRustEvaluationInput(fixture.elements, options);
+    expect(canonicalWire.bindingVersions).toBeDefined();
+    expect(canonicalWire.scalarProgram).toBeUndefined();
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      const baselines = [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(canonicalWire)];
+      const indexedReceivers = new Set<string>();
+      for (const [line, value, reached] of cases) {
+        const text = lines[line]!;
+        const operator = text.indexOf("??");
+        const start = text.indexOf(" = ") + 3;
+        const end = text.length;
+        const rightStart = operator + 3;
+        const expression = text.slice(start);
+        const rightText = text.slice(rightStart);
+        const sourceStart = lines.slice(0, line).join("\n").length + 1;
+        const root = queryDslEvaluationResult(doc, { line, character: operator });
+        const rightCaret = rightText.startsWith("(") ? rightStart : end - 1;
+        const child = queryDslEvaluationResult(doc, { line, character: rightCaret });
+        expect(root).toMatchObject({ requiresPublicBinding: true, expression,
+          selector: { mode: "ordered", targetPath: [], rootSpan: { start, end } },
+          token: { from: sourceStart + operator, to: sourceStart + operator + 2 } });
+        expect(child).toMatchObject({ requiresPublicBinding: true,
+          selector: { mode: "ordered", targetPath: [{ role: "right" }], targetSpan: { start: rightStart, end } } });
+        const fieldGuard = text.indexOf("?.");
+        for (const character of [start, fieldGuard + 1, fieldGuard + 2, ...(text.includes("[") ? [text.indexOf("[") + 1] : [])]) {
+          expect(queryDslEvaluationResult(doc, { line, character })).toBeNull();
+        }
+        const wire = canonicalWire.bindingVersions!.versions.find(v => v.versionId === root!.owner.versionId);
+        const ast = root!.authored!.node;
+        if (ast.kind !== "binary" || ast.left.kind !== "optionalMember" || !ast.left.target) throw new Error("missing typed witness");
+        expect(wire).toMatchObject({ initializer: ast, statementId: root!.owner.statementId, bindingId: root!.owner.bindingId });
+        const descriptor = canonicalWire.bindingVersions!.collectionValues!.find(entry =>
+          entry.valueId === (ast.left.kind === "optionalMember" && ast.left.target &&
+            "collectionValueId" in ast.left.target ? ast.left.target.collectionValueId : null));
+        if (ast.left.target.kind === "recordField") {
+          const field = ast.left.target.field;
+          expect(descriptor).toMatchObject({ kind: "recordField", field });
+          if (descriptor?.kind !== "recordField") throw new Error("missing field descriptor");
+          const receiver = canonicalWire.bindingVersions!.collectionValues!.find(entry => entry.valueId === descriptor.sourceValueId);
+          if (text.includes("items[")) {
+            expect(indexedReceivers.has(descriptor.sourceValueId)).toBe(false);
+            indexedReceivers.add(descriptor.sourceValueId);
+            expect(receiver).toMatchObject({ kind: "if", condition: { left: { kind: "collectionIndex",
+              index: { value: line - 8, span: { start: text.indexOf("[") + 1, end: text.indexOf("]") } } } } });
+          } else if (text.includes(".inner")) {
+            expect(field.fieldPath?.map(part => part.fieldIndex)).toEqual([0, 0]);
+            expect(receiver).toMatchObject({ kind: "literal", members: [{ kind: "record", fields: [
+              expect.objectContaining({ fieldPath: field.fieldPath })
+            ] }] });
+          }
+        } else expect(descriptor?.kind).toBe(text.includes("absent?") ? "none" : "literal");
+        for (const [target, rightOnly] of [[root!, false], [child!, true]] as const) {
+          const selector = target.selector!;
+          const captureOptions = { ...options, inspectionSelector: selector };
+          const input = buildRustEvaluationInput(fixture.elements, captureOptions);
+          expect(input).toEqual({ ...canonicalWire, inspectionSelector: selector });
+          const witness = { kind: typeof value, value };
+          const actual = [evaluateElementsReferencePayload(fixture.elements, captureOptions), await rust.evaluateInput(input)];
+          for (const [engine, p] of actual.entries()) {
+            const { inspectionResult, ...normal } = p;
+            expect(normal).toEqual(baselines[engine]);
+            const evalResult = evaluationPayloadToResult(p);
+            const owner = readDslEvaluationResult(target, evalResult);
+            expect(owner).toEqual(witness);
+            expect(readDslEvaluationResult(target, { ...evalResult, computedScalarBindings: undefined })).toBeNull();
+            if (rightOnly && !reached) {
+              expect(inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+            } else {
+              const rootRow = { path: [], span: { start, end }, value: witness };
+              const childRow = { path: rightOnly ? [] : [{ role: "right" }], span: { start: rightStart, end }, value: witness };
+              expect(inspectionResult).toEqual({ selector, status: "ok", ownerRoot: witness,
+                nodes: rightOnly ? [childRow] : reached ? [rootRow, childRow] : [rootRow] });
+              expect(readDslScalarInspectionRows(doc, target, inspectionResult, owner!)).toEqual(
+                rightOnly ? [{ expression: rightText, value: witness }] : [
+                  { expression, value: witness }, ...(reached ? [{ expression: rightText, value: witness }] : [])
+                ]);
+            }
+          }
+        }
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+});
+
+it.each([["[]", "??", 0], ["none", "17", 17]] as const)(
+  "#2158 graph authorization stays in Source for %s, including an unflagged direct target", async (initializer, token, value) => {
+  const lines = ["nui 1", 'import "./lib.nui" as lib', `const items: number[]? = ${initializer}`,
+    "const size: number = items?.length ?? 17"];
+  const text = lines.join("\n");
+  const standaloneText = [lines[0], "record Dummy(x: number)", ...lines.slice(2)].join("\n");
+  const root = { kind: "root-current" as const, sourceRevision: 1, normalizedSource: text,
+    documentId: documentIdFromHost("file:///optional/main.nui") };
+  const graph = await buildMultiDocumentImportGraph({
+    root, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async (_importer, request) => request === "./lib.nui"
+      ? { status: "loaded", snapshot: { kind: "dependency-saved", documentId: documentIdFromHost("file:///optional/lib.nui"),
+        savedSourceFingerprint: savedSourceFingerprintFromHost("optional-lib"),
+        normalizedSource: "nui 1\nexport module M() {\n}" } } : { status: "failed", reason: "missing" } }
+  });
+  const artifact = graph.nodes.get(root.documentId)!.artifact;
+  const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+  expect(context.valid).toBe(true);
+  const saved = compileDslDocument(text, { preparsed: artifact.parsed,
+    assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1, moduleRuntimeContext: context });
+  const plain = compileDslDocument(standaloneText, { assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1 });
+  expect(saved.diagnostics).toEqual([]);
+  expect(plain.diagnostics).toEqual([]);
+  expect(saved.moduleRuntimeContext).toBeDefined();
+  expect(plain.moduleRuntimeContext).toBeUndefined();
+  if (!isLastGoodDslDocument(saved) || !isLastGoodDslDocument(plain)) throw new Error("missing current graph or local compilation");
+  const caret = { line: 3, character: lines[3]!.indexOf(token) };
+  const selected = queryDslEvaluationResult(plain, caret)!;
+  expect(selected.requiresPublicBinding).toBe(true);
+  const direct = { owner: selected.owner, token: selected.token, expression: selected.expression,
+    selector: selected.selector, authored: selected.authored, requiresExecutionOrdering: selected.requiresExecutionOrdering };
+  expect(direct).not.toHaveProperty("requiresPublicBinding");
+  expect(queryDslEvaluationResult(saved, caret)).toBeNull();
+  const localOptions = { ...buildEvaluationOptions({ compiledDocument: plain }), inspectionSelector: selected.selector };
+  const graphOptions = { ...buildEvaluationOptions({ compiledDocument: saved }), inspectionSelector: selected.selector };
+  const actual = buildRustEvaluationInput(plain.document.elements, localOptions);
+  const graphInput = buildRustEvaluationInput(saved.document.elements, graphOptions);
+  expect(graphInput).toEqual(actual);
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const [localPayload, graphPayload] of [
+      [evaluateElementsReferencePayload(plain.document.elements, localOptions),
+        evaluateElementsReferencePayload(saved.document.elements, graphOptions)],
+      [await rust.evaluateInput(actual), await rust.evaluateInput(graphInput)]
+    ] as const) {
+      expect(localPayload).toEqual(graphPayload);
+      const evaluation = evaluationPayloadToResult(localPayload);
+      const proof = readDslEvaluationResult(direct, evaluation);
+      const rows = [{ expression: initializer === "none" ? "17" : "items?.length ?? 17", value: { kind: "number", value } }];
+      expect(proof).toEqual({ kind: "number", value });
+      expect(readDslScalarInspectionRows(plain, direct, localPayload.inspectionResult, proof!)).toEqual(rows);
+      // Use the current graph's own token, logical and typed node with the
+      // same valid engine input. Its refusal cannot rely on stale object identity.
+      const selector = direct.selector!;
+      if (selector.mode !== "ordered") throw new Error("missing ordered selector");
+      const graphRoot = saved.bindingVersions!.versionsById.get(selector.versionId)!.initializer!;
+      if (graphRoot.kind !== "binary") throw new Error("missing graph coalesce");
+      const graphLogical = saved.spans.sourceMap.statements.find(s => s.range.startLine === 4)!;
+      const start = lines.slice(0, 3).join("\n").length + 1 + caret.character;
+      const graphTarget = { ...direct, token: { from: start, to: start + token.length },
+        authored: { node: initializer === "none" ? graphRoot.right : graphRoot, logical: graphLogical } };
+      expect(readDslScalarInspectionRows(saved, graphTarget, graphPayload.inspectionResult, proof!)).toBeNull();
+      if (initializer === "none") {
+        const wrongTokens = [
+          { from: graphLogical.range.from - 4, to: graphLogical.range.from - 3 },
+          { from: 6, to: 12 },
+          { from: -1, to: 0 },
+          { from: text.length + 1, to: text.length + 2 }
+        ];
+        const wrongTokenValues = wrongTokens.flatMap(badToken => [
+          readDslScalarInspectionRows(saved, { ...graphTarget, token: badToken }, graphPayload.inspectionResult, proof!),
+          readDslScalarInspectionRows(plain, { ...direct, token: badToken }, localPayload.inspectionResult, proof!)
+        ]);
+        const contradictory = new Map(evaluation.computedScalarBindingVersions);
+        const executed = contradictory.get(selector.versionId)!;
+        contradictory.set(selector.versionId, { ...executed,
+          evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: value + 1 } } });
+        const missing = { ...evaluation, computedScalarBindingVersions: undefined };
+        const mismatch = { ...evaluation, computedScalarBindingVersions: contradictory };
+        const wrongProofs = [true, false].flatMap(requiresExecutionOrdering =>
+          [missing, mismatch].map(state => readDslEvaluationResult({ ...direct, requiresExecutionOrdering }, state)));
+        expect({ wrongTokenValues, wrongProofs }).toEqual({
+          wrongTokenValues: Array(wrongTokenValues.length).fill(null),
+          wrongProofs: Array(wrongProofs.length).fill(null)
+        });
+      }
+      expect(readDslEvaluationResult(direct, { ...evaluation, computedScalarBindings: undefined })).toBeNull();
+      const conflicting = new Map(evaluation.computedScalarBindings);
+      conflicting.set(direct.owner.bindingId, { status: "ok", type: { kind: "number" }, value: { kind: "number", value: value + 1 } });
+      expect(readDslEvaluationResult(direct, { ...evaluation, computedScalarBindings: conflicting })).toBeNull();
+      expect(readDslScalarInspectionRows(plain, direct, localPayload.inspectionResult, { kind: "number", value })).toBeNull();
+      if (initializer === "none" && localPayload.inspectionResult?.status === "ok") {
+        const wrongSelector = { ...selector, targetPath: [], targetSpan: selector.rootSpan };
+        expect(readDslScalarInspectionRows(plain, { ...direct, selector: wrongSelector }, {
+          ...localPayload.inspectionResult, selector: wrongSelector
+        }, proof!)).toBeNull();
+      }
+      expect(readDslScalarInspectionRows(plain, { ...direct, owner: { ...direct.owner, versionId: "wrong" } },
+        localPayload.inspectionResult, proof!)).toBeNull();
+      expect(readDslScalarInspectionRows(plain, { ...direct, token: { from: direct.token.from + 1, to: direct.token.to } },
+        localPayload.inspectionResult, proof!)).toBeNull();
+      expect(readDslScalarInspectionRows(plain, { ...direct, authored: { ...direct.authored!, logical: { ...direct.authored!.logical } } },
+        localPayload.inspectionResult, proof!)).toBeNull();
+    }
+  } finally { await rust.dispose(); }
+}, 90_000);
+
+it.each(["9", "1 / 0"])("#2158 does not turn reached invalid index %s into a fallback or clipboard value", async index => {
+  const line = "const bad: number = items[idx]?.value ?? 17";
+  const fixture = fixtureFromSource(["nui 1", "record R(value: number)", "const one: R = R(value: 7)",
+    "const items: R?[] = [one]", `const idx: number = ${index}`, line].join("\n"), true);
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const token of ["??", "17"]) {
+      const target = queryDslEvaluationResult(fixture.compiled!.doc, { line: 5, character: line.indexOf(token) })!;
+      expect(target.requiresPublicBinding).toBe(true);
+      const selector = target.selector!;
+      const opts = { ...optionsFor(fixture), inspectionSelector: selector };
+      for (const result of [evaluateElementsReferencePayload(fixture.elements, opts),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts))]) {
+        const runtime = evaluationPayloadToResult(result);
+        expect(readDslEvaluationResult(target, runtime)).toBeNull();
+        expect(runtime.computedScalarBindingVersions?.get(target.owner.versionId)).toMatchObject({
+          status: "poisoned", evaluation: { status: "error",
+            issueCode: index === "9" ? "evaluation-collection-index-invalid" : "evaluation-divide-by-zero" }
+        });
+        expect(result.inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 90_000);
+
 describe("#2197 S0 authored immutable point occurrence baseline", () => {
   it.each([
     { name: "single pure point without drawables", lines: ["const Saved: point = coordinate(x: 3, y: 4)"],
