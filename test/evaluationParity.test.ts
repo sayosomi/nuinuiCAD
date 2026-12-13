@@ -905,6 +905,165 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       }
     });
 
+    it.each([["relative", "", 0, "11"], ["absolute", "::", 1, "29"]] as const)(
+      "T1 binding-backed indexed member and length have distinct prerequisites (%s)", async (_name, prefix, ordinal, selected) => {
+        const f = geometryText([
+          "const first: number = 11", "const second: number = 29",
+          "const numbers: number[] = [first, second]", `const i: number = ${ordinal}`,
+          `const selected: number = ${prefix}numbers[${prefix}i]`,
+          `const count: number = ${prefix}numbers.length`,
+          label('${' + prefix + 'numbers[' + prefix + 'i]}'),
+          'text Length = label(text: "${' + prefix + 'numbers.length}", anchor: none, size: 3)',
+          'text Controls = label(text: "${selected} ${count}", anchor: none, size: 3)'
+        ]);
+        const doc = f.compiled!.doc;
+        const identity = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(
+          doc.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === name))!;
+        const binding = (name: string) => doc.bindingAnalysis!.catalog.bindings.find(b => b.name === name)!.id;
+        const id = (name: string) => f.elements.find(e => e.type === "text" && e.name === name)!.id;
+        const options = optionsFor(f);
+        const input = buildRustEvaluationInput(f.elements, options);
+        const numberArray = identity("numbers");
+        const indexBinding = binding("i");
+        expect(input.bindingVersions?.collectionValues?.find(c => c.valueId === numberArray)).toMatchObject({
+          kind: "literal", members: ["first", "second"].map(name => ({ kind: "binding", bindingId: binding(name) }))
+        });
+        expect(input.textTemplates?.find(t => t.elementId === id("T"))?.segments).toMatchObject([
+          { kind: "hole", expression: { kind: "collectionIndex", collectionValueId: numberArray,
+            index: { kind: "reference", bindingId: indexBinding } } }
+        ]);
+        expect(input.textTemplates?.find(t => t.elementId === id("Length"))?.segments).toMatchObject([
+          { kind: "hole", expression: { kind: "geometryProperty", collectionValueId: numberArray, property: "length" } }
+        ]);
+        const edges = input.scalarExpressionPayload?.conditionalDependencyGraph?.edges;
+        expect(edges).toBeDefined();
+        expect(edges?.filter(e => e.from.id === id("Length"))).toEqual([]);
+        const indexed = edges?.filter(e => e.from.id === id("T")) ?? [];
+        expect(indexed).toHaveLength(3);
+        expect(indexed.find(e => e.to.id === indexBinding)).toMatchObject({
+          kind: "template-hole", requiredness: "required"
+        });
+        for (const [member, index] of [["first", 0], ["second", 1]] as const) {
+          expect(indexed.find(e => e.to.id === binding(member))).toMatchObject({
+            kind: "template-hole", requiredness: "conditional",
+            activation: { guards: [{ branch: "then", controllerExpression: {
+              kind: "binary", operator: "==", left: { kind: "reference", bindingId: indexBinding },
+              right: { kind: "numberLiteral", value: index }
+            } }] }
+          });
+        }
+        for (const p of [evaluateElementsReferencePayload(f.elements, options), await rustStdio!.evaluateInput(input)]) {
+          const r = evaluationPayloadToResult(p);
+          expect(r.errors).toEqual([]);
+          expect(r.computedGeometry.get(id("T"))).toMatchObject({ kind: "text", text: selected });
+          expect(r.computedGeometry.get(id("Length"))).toMatchObject({ kind: "text", text: "2" });
+          expect(r.computedGeometry.get(id("Controls"))).toMatchObject({ kind: "text", text: selected + " 2" });
+        }
+      }
+    );
+
+    it.each([[true, "", "7"], [false, "::", "80"]] as const)(
+      "T2 exact authored receiver and optional field proof with present=%s", async (hasPresent, prefix, expected) => {
+        const f = geometryText([
+          ...records, "const field: number = 7", "const inner: Inner = Inner(x: field)",
+          "const other: Inner = Inner(x: 71)", "const decoy: Box = Box(inner: other)",
+          `const aliased: Box = Box(inner: ${hasPresent ? "inner" : "none"})`, "const fallback: number = 80",
+          "const relative: number = aliased.inner?.x ?? fallback",
+          "const absolute: number = ::aliased.inner?.x ?? ::fallback",
+          label('${' + prefix + 'aliased.inner?.x ?? fallback}'),
+          'text Controls = label(text: "${relative} ${absolute} ${decoy.inner?.x ?? fallback}", anchor: none, size: 3)'
+        ]);
+        const doc = f.compiled!.doc;
+        const statement = (name: string) => doc.statements.findIndex(s =>
+          (s.kind === "typedDeclaration" || s.kind === "recordDefinition") && s.name === name);
+        const identity = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(statement(name))!;
+        const fieldPath = ["Box", "Inner"].map(name => ({ recordStatementId: identity(name), fieldIndex: 0 }));
+        const receiverId = "record-value:" + JSON.stringify([[], identity("aliased")]);
+        const projectionId = "record-field-collection:" + JSON.stringify([
+          receiverId, "path", fieldPath.map(field => [field.recordStatementId, field.fieldIndex])
+        ]);
+        const binding = (name: string) => doc.bindingAnalysis!.catalog.bindings.find(b => b.name === name)!.id;
+        const fieldBinding = binding("aliased.inner.x");
+        const fallbackBinding = binding("fallback");
+        const options = optionsFor(f);
+        const input = buildRustEvaluationInput(f.elements, options);
+        const id = (name: string) => f.elements.find(e => e.type === "text" && e.name === name)!.id;
+        const collection = input.bindingVersions?.collectionValues;
+        expect(collection?.find(c => c.valueId === receiverId)).toMatchObject({
+          kind: "literal", members: [{ kind: "record", typeIdentity: identity("Box"),
+            fields: [{ bindingId: fieldBinding, fieldPath }] }]
+        });
+        expect(collection?.find(c => c.valueId === projectionId)).toMatchObject({
+          kind: "recordField", sourceValueId: receiverId,
+          field: { recordStatementId: identity("Inner"), fieldIndex: 0, fieldPath }
+        });
+        const optional = { kind: "optionalMember", target: { kind: "recordField", collectionValueId: projectionId,
+          field: { recordStatementId: identity("Inner"), fieldIndex: 0, fieldPath } } };
+        expect(input.textTemplates?.find(t => t.elementId === id("T"))?.segments).toMatchObject([
+          { kind: "hole", expression: { kind: "binary", operator: "??", left: optional,
+            right: { kind: "reference", bindingId: fallbackBinding } } }
+        ]);
+        const edges = input.scalarExpressionPayload?.conditionalDependencyGraph?.edges.filter(e => e.from.id === id("T"));
+        expect(edges).toHaveLength(2);
+        expect(edges?.find(e => e.to.id === fieldBinding)).toMatchObject({
+          kind: "template-hole", requiredness: "required",
+          to: { name: "aliased.inner.x", statementIndex: statement("aliased") }
+        });
+        expect(edges?.find(e => e.to.id === fallbackBinding)).toMatchObject({
+          kind: "template-hole", requiredness: "conditional",
+          activation: { guards: [{ branch: "right", controllerExpression: optional }] }
+        });
+        expect(edges?.some(e => e.to.id === binding("decoy.inner.x"))).toBe(false);
+        for (const p of [evaluateElementsReferencePayload(f.elements, options), await rustStdio!.evaluateInput(input)]) {
+          const r = evaluationPayloadToResult(p);
+          expect(r.errors).toEqual([]);
+          expect(r.computedScalarBindings?.get(fieldBinding)).toMatchObject({
+            status: "ok", value: hasPresent ? { kind: "number", value: 7 } : { kind: "none" }
+          });
+          expect(r.computedGeometry.get(id("T"))).toMatchObject({ kind: "text", text: expected });
+          expect(r.computedGeometry.get(id("Controls"))).toMatchObject({ kind: "text", text: expected + " " + expected + " 71" });
+        }
+      }
+    );
+
+    it("T3 separates immutable point and captured line reads from distinct current drawables", async () => {
+      const f = geometryText([
+        ...point, "point Different = coordinate(x: 84, y: 9)",
+        "line L = segment(start: (0, 0), end: (5, 0))", "const saved: line = L",
+        "move L(from: (0, 0), to: (100, 0), scale: 2)",
+        "const px: number = p#x", "const absPx: number = ::p#x",
+        "const length: number = saved#length", "const absLength: number = ::saved#length",
+        label("${p#x} ${::p#x} ${Different#x} ${saved#length} ${::saved#length} ${L#length}"),
+        'text Controls = label(text: "${px} ${absPx} ${length} ${absLength}", anchor: none, size: 3)'
+      ]);
+      const doc = f.compiled!.doc;
+      const typed = (name: string, property: string) => ({
+        kind: "geometryProperty", elementId: null, property,
+        geometryValueOccurrence: { instancePath: [], sourceStatementId: doc.statementMap!.statementIdByStatementIndex!.get(
+          doc.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === name)) }
+      });
+      const ordinary = (name: string, property: string) => ({
+        kind: "geometryProperty", property, elementId: f.elements.find(e => e.name === name)!.id
+      });
+      const id = (name: string) => f.elements.find(e => e.type === "text" && e.name === name)!.id;
+      const options = optionsFor(f);
+      const input = buildRustEvaluationInput(f.elements, options);
+      const expressions = (name: string) => input.textTemplates?.find(t => t.elementId === id(name))?.segments.filter(s => s.kind === "hole");
+      expect(expressions("T")).toMatchObject([
+        typed("p", "x"), typed("p", "x"), ordinary("Different", "x"),
+        typed("saved", "length"), typed("saved", "length"), ordinary("L", "length")
+      ].map(expression => ({ kind: "hole", expression })));
+      expect(expressions("Controls")).toMatchObject(["px", "absPx", "length", "absLength"].map(name => ({
+        kind: "hole", expression: { kind: "reference", bindingId: doc.bindingAnalysis!.catalog.bindings.find(b => b.name === name)!.id }
+      })));
+      for (const p of [evaluateElementsReferencePayload(f.elements, options), await rustStdio!.evaluateInput(input)]) {
+        const r = evaluationPayloadToResult(p);
+        expect(r.errors).toEqual([]);
+        expect(r.computedGeometry.get(id("T"))).toMatchObject({ kind: "text", text: "12 12 84 5 5 10" });
+        expect(r.computedGeometry.get(id("Controls"))).toMatchObject({ kind: "text", text: "12 12 5 5" });
+      }
+    });
+
     it.each([
       ["literal relative and absolute", "${numbers[1]} ${::numbers[1]}", "20 20",
         [{ kind: "numberLiteral", value: 1 }, { kind: "numberLiteral", value: 1 }]],
