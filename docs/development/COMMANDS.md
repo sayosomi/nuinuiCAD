@@ -86,6 +86,12 @@ approved in its Issue and identify the concrete user benefit, why a cheaper
 alternative is insufficient, the canonical owner and execution path, and
 supporting evidence and independent acceptance criteria.
 
+## Show Evaluation Result presentation
+
+For every successful row of **Show Evaluation Result** (`nuinuiCAD.showEvaluationResult`), use the shared result presentation, including for newly supported targets and value kinds. In the native Quick Pick, keep the existing formatted value as the `label`. Set the `description` to exactly one ASCII `= ` prefix (an equals sign and one space), followed by the existing escaped expression or localized field name. Keep the description even when it repeats the value, as in `false = false`. Accepting a row copies only its existing raw value, never the separator, expression, or field name. Preserve value formatting, precision, escaping, and localization.
+
+This is a presentation rule, not a target-admission or row-selection rule. Each target's own contract determines the evaluated value, field names, row count and order, and when optional rows are absent. Do not apply the separator to busy placeholders or no-value, error, unsupported, and Close rows, or to other commands and display surfaces. When adding Show Evaluation Result coverage, verify the exact label, description, and clipboard value through the registered command for the newly supported target.
+
 ## Keyboard and parameter editing
 
 Global shortcuts must not interfere with normal text and number entry. When an
