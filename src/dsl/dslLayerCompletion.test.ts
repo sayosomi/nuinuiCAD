@@ -336,6 +336,15 @@ describe("#2257 role-specific Layer completion", () => {
     expect(ordinary.result?.candidates.map(row => row.label)).not.toContain("publicSeam");
   });
 
+  it("refuses ambiguous typed Layer terminals in the exact Module or qualified Group", () => {
+    const moduleSite = prefix.replace("layer Seam, publicLine:", "layer S|eam, publicLine:");
+    expect(query(moduleSite.replace("  layer Seam", "  layer Seam\n  layer Seam")).result?.candidates).toEqual([]);
+    const groupSite = prefix.replace("layer Seam, publicLine:", "layer Inner::M|ark, publicLine:");
+    expect(query(groupSite.replace("    layer Mark", "    layer Mark\n    layer Mark")).result?.candidates).toEqual([]);
+    const differentScope = groupSite.replace("  group Inner {", "  layer Mark\n  group Inner {");
+    expect(query(differentScope).result?.candidates.map(candidate => candidate.label)).toEqual(["Mark"]);
+  });
+
   it("keeps ordinary and typed RHS namespaces separate and binds the exact Group", () => {
     const { source, result } = query(prefix.replace("layer Seam, publicLine:", "layer S|eam, publicLine:"));
     expect(result?.category).toBe("exportLayerTarget");

@@ -1641,8 +1641,10 @@ const queryCandidates = (
       if (!child) return [];
       layerScope = child;
     }
-    return namespace.layerDeclarations.filter(declaration => declaration.scopeId === layerScope &&
-      declaration.name !== "default" && declaration.name.startsWith(context.prefix)).map(declaration => ({
+    if (compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
+      ["missing-block", "module-definition-missing-block", "unmatched-block-end"].includes(diagnostic.code ?? ""))) return [];
+    return sourceLayerDeclarationsInScope(namespace, layerScope).filter(declaration => declaration.scopeId === layerScope &&
+      declaration.name.startsWith(context.prefix)).map(declaration => ({
         kind: "layer" as const, label: declaration.name, identity: declaration.statementId,
         sourceText: formatDslReferencePath({ absolute: false, segments: [declaration.name] })
       }));

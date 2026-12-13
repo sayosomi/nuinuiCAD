@@ -1590,7 +1590,11 @@ export const buildOutputPlan = ({
     const origin = compiledDocument.moduleMaterialization?.originByRuntimeElementId.get(sourceId);
     const path = origin?.runtimeInstancePath ?? origin?.instancePath;
     if (!path?.length || (compiledDocument.moduleRuntimeContext && !origin?.runtimeInstancePath)) return false;
-    return requested.some(slot => slot.documentId === membership.layerDocumentId && exactInstancePath(path, slot.instancePath));
+    // The effective Layer can be inherited by a nested instance. Require the
+    // exact receiver path as an ancestor, together with the winning Layer's
+    // defining document, rather than matching peers or comparing display names.
+    return requested.some(slot => slot.documentId === membership.layerDocumentId &&
+      slot.instancePath.length <= path.length && slot.instancePath.every((id, index) => path[index] === id));
   };
   const { roots: dependencyRoots, requiredMirrorCopyOwnerIds } = outputSelectionRoots(
     compiledDocument,

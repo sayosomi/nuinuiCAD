@@ -685,3 +685,115 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
     }
   }, 30_000);
 });
+
+it.each([false, true])("#2257 selects nested inheritors, not overrides or sibling instances, imported=%s", async imported => {
+  const leaf = [
+    "module Leaf() {", "  layer Other",
+    "  point AxisA = coordinate(x: 0, y: 0)", "  point AxisB = coordinate(x: 0, y: 100)",
+    "  line Inherited = segment(start: (0, 5), end: (20, 5))",
+    "  line Override in Other = segment(start: (3, 9), end: (8, 9))",
+    "  line Reflected = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Override])",
+    "  for i in range(min: 12, max: 14, step: 2, showGenerated: true) {",
+    "    line Generated = segment(start: (1, 12), end: (6, 12))", "  }", "}"
+  ].join("\n");
+  const outer = [
+    "module Outer() {", "  layer Seam", "  instance Inside in Seam = " + (imported ? "child::Leaf()" : "Leaf()"),
+    "  export { seam: layer Seam }", "}"
+  ].join("\n");
+  const callee = imported ? "lib::Outer()" : "Outer()";
+  const source = [
+    "nui 1", imported ? 'import "./lib.nui" as lib' : leaf + "\n" + outer,
+    "group Left {", "  instance A = " + callee,
+    "  line RootDefault = segment(start: (2, 20), end: (7, 20))", "}",
+    "group Right {", "  instance B = " + callee, "}",
+    "layout L {", "  place Left(at: (10, 10))", "  place Right(at: (260, 40))", "}",
+    "svg S(layout: L, layers: [Left::A.seam], margin: 0)",
+    "print P(layout: L, layers: [Left::A.seam], paper: a4, orientation: portrait, overlap: 10)",
+    "svg Mixed(layout: L, layers: [default, Left::A.seam], margin: 0)",
+    "print MixedPaper(layout: L, layers: [default, Left::A.seam], paper: a4, orientation: portrait, overlap: 10)"
+  ].join("\n");
+  const rootId = documentIdFromHost("file:///2257-nested/root.nui");
+  const dependencyId = documentIdFromHost("file:///2257-nested/lib.nui");
+  const leafId = documentIdFromHost("file:///2257-nested/child.nui");
+  const collision = "same-local-layer-id";
+  const graph = imported ? await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision: 9 },
+    stagedAuthoredEndpoint: true,
+    declarationContributors: [moduleDeclarationContributor],
+    savedDependencyStatementIdsForDocument: snapshot =>
+      new Map([[snapshot.documentId === dependencyId ? 3 : 2, collision]]),
+    loader: { loadSavedDependency: async (_importer, relativePath) => {
+      const child = relativePath === "./child.nui";
+      return {
+        status: "loaded", snapshot: {
+          kind: "dependency-saved", documentId: child ? leafId : dependencyId,
+          normalizedSource: child ? "nui 1\nexport " + leaf : 'nui 1\nimport "./child.nui" as child\nexport ' + outer,
+          savedSourceFingerprint: savedSourceFingerprintFromHost(child ? "2257-child-saved" : "2257-outer-saved")
+        }
+      };
+    } }
+  }) : undefined;
+  if (graph) {
+    expect(graph.diagnostics).toEqual([]);
+    expect(graph.valid).toBe(true);
+    expect(graph.nodes.get(dependencyId)?.artifact.statementIdByStatementIndex.get(3)).toBe(collision);
+    expect(graph.nodes.get(leafId)?.artifact.statementIdByStatementIndex.get(2)).toBe(collision);
+  }
+  const artifact = graph?.nodes.get(rootId)?.artifact;
+  const semantic = graph && analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
+  const compiled = graph && artifact && semantic ? compileDslDocument(source, {
+    preparsed: artifact.parsed, stagedRootScalarReferenceRoles: true, sourceRevision: 9,
+    assignedStatementIds: artifact.statementIdByStatementIndex,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, semantic)
+  }) : compileFreshCanonicalText(source).currentCompiled;
+  expect(compiled.diagnostics, JSON.stringify(semantic && semantic.diagnostics)).toEqual([]);
+  const doc = compileFormalOutputFor(compiled);
+  if (!isLastGoodDslDocument(doc)) throw new Error("expected accepted formal output");
+  if (imported) expect(doc.document.svgOutputs[0]!.layers[0]!.publicLayer).toMatchObject({
+    documentId: dependencyId, layerStatementId: collision
+  });
+  const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+  const prepared = prepareRustEvaluation(doc.document.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const native = evaluationPayloadToResult(await bounded(rust!.request(prepared.input) as Promise<EvaluationPayload>, "#2257 nested evaluation"));
+  const geometryKey = (x: number, y: number, endX: number, endY: number) =>
+    [x, y, endX, endY].map(value => Math.round(value * 1e8) / 1e8).join(",");
+  const publicGeometry = [
+    geometryKey(10, 15, 30, 15), // nested direct line
+    geometryKey(7, 19, 2, 19), // selected mirror owner; its source is not selected
+    geometryKey(11, 22, 16, 22), geometryKey(11, 22, 16, 22) // distinct generated rows
+  ];
+  for (const evaluated of [evaluateElementsReference(doc.document.elements, options), native]) {
+    expect(evaluated.errors).toEqual([]);
+    for (const index of [0, 1]) {
+      for (const output of [doc.document.svgOutputs[index]!, doc.document.printOutputs[index]!]) {
+        const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation: evaluated });
+        expect(plan.drawables.map(row => row.name)).toHaveLength(index === 0 ? 4 : 5);
+        const keys = plan.drawables.flatMap(drawable => {
+          if (drawable.kind === "line") return [geometryKey(drawable.start.x, drawable.start.y, drawable.end.x, drawable.end.y)];
+          if (drawable.kind === "joinedPath") return drawable.segments.map(segment => {
+            if (segment.kind !== "line") throw new Error("expected straight reflected segment");
+            return geometryKey(segment.start.x, segment.start.y, segment.end.x, segment.end.y);
+          });
+          throw new Error("unexpected output drawable " + drawable.kind);
+        });
+        const expected = index === 0 ? publicGeometry : [...publicGeometry, geometryKey(12, 30, 17, 30)];
+        expect(keys.sort()).toEqual([...expected].sort());
+        expect(plan.drawables.filter(row => row.name === "Reflected")).toHaveLength(1);
+        expect(plan.drawables.some(row => row.name === "Override")).toBe(false);
+        if (plan.print) expect(plan.print.pages).toHaveLength(1);
+      }
+    }
+  }
+  const svg = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]!, evaluation: native });
+  const print = buildOutputPlan({ compiledDocument: doc, output: doc.document.printOutputs[0]!, evaluation: native });
+  const svgPath = join(artifactDirectory, `nested-public-layer-${imported}.svg`);
+  const printPath = join(artifactDirectory, `nested-public-layer-${imported}.pdf`);
+  expect(await bounded(rust!.exportOutput({ path: svgPath, payload: svg.rustPayload }), "#2257 nested SVG"))
+    .toEqual({ exported: true });
+  expect(await bounded(rust!.exportOutput({ path: printPath, payload: print.rustPayload }), "#2257 nested PDF"))
+    .toEqual({ exported: true });
+  const svgRoot = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml").documentElement;
+  expect([...svgRoot.children]).toHaveLength(4);
+  expect(parsePdf(readFileSync(printPath)).pages).toHaveLength(1);
+}, 30_000);

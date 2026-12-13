@@ -974,3 +974,41 @@ it("#2257 keeps public Layer output spelling and trivia across a real output edi
   expect(selected.layerStatementId).toBe(map.get(reparsed.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "Seam")));
   expect(selected.instancePath).toEqual([map.get(reparsed.statements.findIndex(row => row.kind === "moduleInstance" && row.name === "A"))]);
 });
+
+it("#2257 patches only a public Layer print overlap literal while retaining its authored identity", () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer 縫い目",
+    "  line Stitch in 縫い目 = segment(start: (0, 5), end: (20, 5))",
+    "  export { seam: layer 縫い目 } // retain slot", "}",
+    "group Placed {", "  instance A = Piece()", "}",
+    "layout L {", "  place Placed(at: (10, 10))", "}",
+    "print P(", "  layout: L,", "  layers: [default, ::Placed::A.seam], // retain receiver",
+    "  paper: a4,", "  orientation: portrait,", "  overlap: 2, // retain numeric remark", ")"
+  ].join("\r\n");
+  const old = compileDslDocument(source);
+  expect(old.diagnostics).toEqual([]);
+  const document = old.document!;
+  const output = document.printOutputs[0]!;
+  const patched = applyLineSplices(source, buildTextPatch({
+    old, newDocument: { ...document, printOutputs: [{ ...output, overlap: 4 }] }, skipElements: true
+  }));
+  expect(patched).toBe(source.replace("overlap: 2,", "overlap: 4,"));
+  const after = compileDslDocument(patched);
+  expect(after.diagnostics).toEqual([]);
+  const reparsed = after.document!.printOutputs[0]!;
+  expect(reparsed.overlap).toBe(4);
+  expect(reparsed.layers.map(layer => layer.reference)).toEqual(["default", "::Placed::A.seam"]);
+  const statementIds = after.statementMap!.statementIdByStatementIndex!;
+  const moduleId = statementIds.get(1);
+  const layerId = statementIds.get(2);
+  const blockId = statementIds.get(4);
+  const instanceId = statementIds.get(7);
+  expect([moduleId, layerId, blockId, instanceId].every(Boolean)).toBe(true);
+  expect(reparsed.layers[1]!.publicLayer).toMatchObject({
+    moduleStatementId: moduleId, layerStatementId: layerId, slotBlockStatementId: blockId,
+    slotEntryIndex: 0, slotName: "seam", receiverStatementId: instanceId, instancePath: [instanceId]
+  });
+  expect(() => buildTextPatch({
+    old, newDocument: { ...document, printOutputs: [{ ...output, layers: output.layers.slice(0, 1) }] }, skipElements: true
+  })).toThrow("公開レイヤーを参照する出力を安全に書き換えられません");
+});
