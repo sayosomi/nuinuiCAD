@@ -2264,6 +2264,21 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     memberSpan: qualified.memberSpan
   });
 
+  const localModuleExportDeclaration = (definition: DefinitionState | null | undefined, name: string) => {
+    if (!definition) return undefined;
+    const explicit = sourceExportEntriesByDefinition.get(definition.statementIndex);
+    if (explicit) {
+      const slot = explicit.find(candidate => candidate.name === name);
+      return slot ? { statementIndex: slot.targetStatementIndex, statement: statements[slot.targetStatementIndex] } : undefined;
+    }
+    // Historical modifier during the same-PR migration. Modules with a
+    // table never borrow a declaration outside the explicit public slots.
+    return definition.bodyStatementIndexes
+      .map((statementIndex) => ({ statementIndex, statement: statements[statementIndex] }))
+      .find(({ statement }) => isDirectModuleChild(statement, definition.statementIndex) &&
+        statement.name === name && statementIsExported(statement));
+  };
+
   const qualifiedScalarExportFor = (
     qualified: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): { kind: "scalar"; exportedStatementId: StatementIdentity; exportedStatementIndex: number; declaredType: ScalarType }
@@ -2295,13 +2310,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : null;
     }
     const definition = instance?.callee && stateByIndex.get(instance.callee.definitionStatementIndex);
-    const exported = definition?.bodyStatementIndexes
-      .map((statementIndex) => ({ statementIndex, statement: statements[statementIndex] }))
-      .find(({ statement }) =>
-        isDirectModuleChild(statement, definition.statementIndex) &&
-        statement.name === qualified.exportName &&
-        ((statement.kind === "typedDeclaration" && statement.exported) || (statement.kind === "element" && statement.exported))
-      );
+    const exported = localModuleExportDeclaration(definition, qualified.exportName);
     if (!exported) {
       const privateMember = definition?.bodyStatementIndexes
         .map((statementIndex) => ({ statementIndex, statement: statements[statementIndex] }))
@@ -2362,16 +2371,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : null;
     }
     const definition = instance?.callee && stateByIndex.get(instance.callee.definitionStatementIndex);
-    const named = definition?.bodyStatementIndexes
-      .map((statementIndex) => ({ statementIndex, statement: statements[statementIndex] }))
-      .find(({ statement }) =>
-        isDirectModuleChild(statement, definition.statementIndex) &&
-        statement.name === qualified.exportName &&
-        statement.kind === "typedDeclaration"
-    );
-    if (!named) return null;
+    const named = localModuleExportDeclaration(definition, qualified.exportName);
+    if (!named) {
+      const privateMember = definition?.bodyStatementIndexes.find(statementIndex => {
+        const statement = statements[statementIndex];
+        return isDirectModuleChild(statement, definition.statementIndex) &&
+          statement.kind === "typedDeclaration" && statement.name === qualified.exportName;
+      });
+      return privateMember === undefined ? null : { kind: "private", exportedStatementIndex: privateMember };
+    }
     if (named.statement.kind !== "typedDeclaration") return null;
-    if (!named.statement.exported) return { kind: "private", exportedStatementIndex: named.statementIndex };
     if (!isDslArrayValueType(dslRequiredValueTypeOf(named.statement.valueType))) return null;
     const value = collectionValueSemanticForStatement(sourceNamespace.geometryArraySemanticAnalysis!, named.statementIndex);
     return value
@@ -2617,20 +2626,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : exported ? { kind: "other" } : null;
     }
     const definition = instance?.callee && stateByIndex.get(instance.callee.definitionStatementIndex);
-    const value = definition?.bodyStatementIndexes
-      .map((statementIndex) => ({ statementIndex, statement: statements[statementIndex] }))
-      .map(({ statementIndex, statement }) => ({ statementIndex, statement, value: recordAnalysis?.valuesByStatementIndex.get(statementIndex) }))
-      .find(({ statement, value }) =>
-        isDirectModuleChild(statement, definition!.statementIndex) &&
-        value && statement.name === qualified.exportName && statementIsExported(statement)
-      )?.value;
-    if (!value?.typeIdentity) {
-      const hasOtherExport = definition?.bodyStatementIndexes.some((statementIndex) => {
-        const statement = statements[statementIndex];
-        return isDirectModuleChild(statement, definition.statementIndex) && statement.name === qualified.exportName && statementIsExported(statement);
-      });
-      return hasOtherExport ? { kind: "other" } : null;
-    }
+    const named = localModuleExportDeclaration(definition, qualified.exportName);
+    const value = named && recordAnalysis?.valuesByStatementIndex.get(named.statementIndex);
+    if (!value?.typeIdentity) return named ? { kind: "other" } : null;
     const recordDefinition = recordDefinitionFor(value.typeIdentity);
     const exportedStatement = statements[value.statementIndex];
     return recordDefinition && exportedStatement
@@ -9489,7 +9487,56 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       });
       exportedNames.add(collectionValue.name);
     }
-    exportsByDefinition.set(definition.statementIndex, definitionExports);
+    const explicit = sourceExportEntriesByDefinition.get(definition.statementIndex);
+    if (explicit) {
+      const explicitExports: ResolvedModuleExport[] = [];
+      const geometryByIndex = new Map(body.localGeometryValues.map(value => [value.statementIndex, value]));
+      const recordByIndex = new Map(definitionRecordValues.map(value => [value.value.statementIndex, value]));
+      const collectionByIndex = new Map(definitionCollections.map(value => [value.statementIndex, value]));
+      for (const slot of explicit) {
+        const index = slot.targetStatementIndex;
+        const statement = statements[index];
+        const carrier = { name: slot.name, ownerModuleDefinitionStatementId: definition.statementId,
+          exportedStatementId: slot.targetStatementId, exportedStatementIndex: index, sourceOrder: index, sourceSlot: slot };
+        if (statement?.kind === "element" && isGeometryDeclarationCategory(statement.category)) {
+          explicitExports.push({ ...carrier, kind: "geometry", category: statement.category,
+            interfaceType: moduleGeometryInterfaceTypeOfElement(statement) ?? (statement.category === "point" ? "point" : "path") });
+          continue;
+        }
+        if (statement?.kind !== "typedDeclaration") continue;
+        const geometry = geometryByIndex.get(index);
+        if (geometry && (geometry.initializer || geometry.construction || geometry.valueExpression)) {
+          explicitExports.push({ ...carrier, kind: "geometry", category: null, interfaceType: geometry.declaredInterfaceType,
+            backingTarget: { kind: "geometryValue", statementId: geometry.statementId, statementIndex: index,
+              declaredInterfaceType: geometry.declaredInterfaceType, backingTarget: geometry.backingTarget,
+              ownerModuleDefinitionStatementId: definition.statementId, ownerModuleDefinitionStatementIndex: definition.statementIndex } });
+          continue;
+        }
+        const record = recordByIndex.get(index);
+        const recordDefinition = record?.value.typeIdentity && recordDefinitionFor(record.value.typeIdentity);
+        if (record?.value.typeIdentity && record.target && recordDefinition) {
+          explicitExports.push({ ...carrier, kind: "record", valueType: record.value.declaredValueType,
+            typeIdentity: record.value.typeIdentity, definition: recordDefinition, backingTarget: record.target });
+          continue;
+        }
+        const collection = collectionByIndex.get(index);
+        if (collection) {
+          explicitExports.push({ ...carrier, kind: "collection", valueType: collection.valueType,
+            ...(isDslOptionalValueType(statement.valueType) ? { declaredValueType: statement.valueType } : {}) });
+          continue;
+        }
+        const declaredType = scalarTypeOfDslValueType(dslRequiredValueTypeOf(statement.valueType));
+        if (declaredType && scalarExpressionTypeOfDslValueType(statement.valueType)) {
+          explicitExports.push({ ...carrier, kind: "scalar", declaredType, bindingKind: statement.bindingKind });
+        } else {
+          addLocal(slot.blockStatementIndex, issue("module-export-reference-ineligible", slot.targetSpan,
+            "この宣言の値は Module から公開できません。"));
+        }
+      }
+      exportsByDefinition.set(definition.statementIndex, explicitExports);
+    } else {
+      exportsByDefinition.set(definition.statementIndex, definitionExports);
+    }
   }
 
   instances.length = 0;

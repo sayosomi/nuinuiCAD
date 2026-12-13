@@ -140,7 +140,8 @@ export const resolveModuleExportEntryTarget = <T, D>(
     if ((!previous && declaration.scopeId !== bodyScopeId) ||
         (i + 1 < path.length ? declaration.kind !== "group" :
           !(declaration.kind === "geometry" && declaration.statement.kind === "element" && !declaration.statement.extractPart ||
-            declaration.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const"))) {
+            (declaration.kind === "typedDeclaration" || declaration.kind === "recordValue") &&
+            declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const"))) {
       return { kind: "invalid", segmentIndex: i, reason: "ineligible" };
     }
     declarations.push(declaration);

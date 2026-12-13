@@ -959,6 +959,7 @@ export type ResolvedModuleParameterBinding = {
 
 type ResolvedModuleExportBase = {
   ownerModuleDefinitionStatementId: StatementIdentity;
+  sourceSlot?: ModuleSourceExportEntry;
   exportedStatementId: StatementIdentity;
   exportedStatementIndex: number;
   sourceOrder: number;

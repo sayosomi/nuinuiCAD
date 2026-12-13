@@ -97,8 +97,8 @@ it("#1967 does not swallow independently authored statements after an unclosed t
 });
 
 it.each([true, false])("#1967 resolves each public slot to its own authored target (table first=%s)", tableFirst => {
-  const table = "  export { centerPoint: center, centerLine: result::center, amount: Amount, same: same, }";
-  const lines = ["nui 1", "module Notch() {",
+  const table = "  export { centerPoint: center, centerLine: result::center, amount: Amount, same: same, data: Data, }";
+  const lines = ["nui 1", "record Nominal(x: number)", "module Notch() {",
     ...(tableFirst ? [table] : []),
     "  point center = coordinate(x: 0, y: 0)",
     "  group result {",
@@ -106,6 +106,7 @@ it.each([true, false])("#1967 resolves each public slot to its own authored targ
     "  }",
     "  const Amount: number = 5",
     "  const same: number = 5",
+    "  const Data: Nominal = Nominal(x: 5)",
     ...(tableFirst ? [] : [table]),
     "}", "instance A = Notch()"];
   const result = compileFreshCanonicalText(lines.join("\r\n"));
@@ -122,7 +123,8 @@ it.each([true, false])("#1967 resolves each public slot to its own authored targ
     ["centerPoint", doc.statements.findIndex(row => row.kind === "element" && row.category === "point" && row.name === "center"), 0, slotId],
     ["centerLine", doc.statements.findIndex(row => row.kind === "element" && row.category === "line" && row.name === "center"), 1, slotId],
     ["amount", doc.statements.findIndex(row => row.name === "Amount"), 2, slotId],
-    ["same", doc.statements.findIndex(row => row.name === "same"), 3, slotId]
+    ["same", doc.statements.findIndex(row => row.name === "same"), 3, slotId],
+    ["data", doc.statements.findIndex(row => row.name === "Data"), 4, slotId]
   ]);
   const groupIndex = doc.statements.findIndex(row => row.kind === "group" && row.name === "result");
   const groupId = doc.statementMap!.statementIdByStatementIndex!.get(groupIndex);
@@ -132,7 +134,7 @@ it.each([true, false])("#1967 resolves each public slot to its own authored targ
     expect(doc.statementMap!.statementIndexByStatementId!.get(entry.targetStatementId)).toBe(entry.targetStatementIndex);
     expect(entry.targetStatementId).not.toBe(slotId);
   }
-  expect(new Set(entries.map(entry => entry.targetStatementId)).size).toBe(4);
+  expect(new Set(entries.map(entry => entry.targetStatementId)).size).toBe(5);
   expect(definition!.bodyStatementIds).not.toContain(slotId);
   expect(doc.statementMap!.elementIdByStatementIndex.has(slotIndex)).toBe(false);
 });
@@ -152,4 +154,42 @@ it.each([
   expect(found).toHaveLength(1);
   const from = source.lastIndexOf(token);
   expect(found[0]?.physicalSpan?.segments).toEqual([{ from, to: from + token.length }]);
+});
+
+it("#1967 connects the public slot name to the canonical local Module export descriptor", () => {
+  const source = [
+    "nui 1",
+    "record Box(x: number)",
+    "module Provider(n: number) {",
+    "  group result {",
+    "    point P = coordinate(x: n, y: 0)",
+    "    line L = segment(start: (0, 0), end: (n, 0))",
+    "  }",
+    "  const G: line = segment(start: (0, 10), end: (n, 10))",
+    "  const Amount: number = n + 1",
+    "  const Data: Box = Box(x: n)",
+    "  const Values: number[] = [n, n + 1, n]",
+    "  point Hidden = coordinate(x: 99, y: 99)",
+    "  export { tip: result::P, edge: result::L, fixed: G, amount: Amount, data: Data, values: Values, }",
+    "}",
+    "instance A = Provider(n: 10)", "instance B = Provider(n: 20)",
+    "point AProbe = coordinate(x: A.amount, y: A.data.x)",
+    "point BProbe = coordinate(x: B.values[1], y: B.values.length)",
+    "line Use = segment(start: A.tip, end: A.fixed#end)"
+  ].join("\n");
+  const result = compileFreshCanonicalText(source);
+  expect(result.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  if (result.status === "fatal") throw new Error("missing compiled root");
+  const doc = result.doc;
+  const def = doc.moduleSemanticAnalysis?.definitions.find(value => value.name === "Provider");
+  const map = doc.statementMap!;
+  const expected = [
+    ["tip", "geometry", "P"], ["edge", "geometry", "L"], ["fixed", "geometry", "G"],
+    ["amount", "scalar", "Amount"], ["data", "record", "Data"], ["values", "collection", "Values"]
+  ].map(([name, kind, target]) => {
+    const index = doc.statements.findIndex(row => row.name === target);
+    expect(index).toBeGreaterThan(0);
+    return [name, kind, map.statementIdByStatementIndex!.get(index)];
+  });
+  expect(def?.exports.map(e => [e.name, e.kind, e.exportedStatementId])).toEqual(expected);
 });
