@@ -63,6 +63,12 @@ See the normative [nui1 text label layout contract](nui1/spec.md#text-label-layo
 
 ## Layer declarations
 
+A Module can expose a named Layer with `export { layer seam: layer Seam }`.
+Use `Pieces::A.seam` in a `print` or `svg` `layers` list to select
+that Layer on instance `A` only. It does not select another instance or
+an outer Layer with the same name. The slot is not an ordinary value or
+drawable export.
+
 `layer NAME` declares a source layer at the document root or inside a
 `group`, Module, or `example` body. It has no block. Drawables may select one layer
 with `in NAME` after an optional `[Style]` selector and before `=`. A group may

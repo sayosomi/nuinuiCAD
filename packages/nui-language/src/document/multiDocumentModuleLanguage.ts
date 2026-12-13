@@ -1,3 +1,4 @@
+import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import type { ModuleGeometryReferenceSite } from "../dsl/moduleSemanticTypes";
@@ -233,10 +234,9 @@ const publicGeometryMemberIdentity = (documentId: DocumentId, statementId: strin
   qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId } }));
 
 const publicExportSlotIdentity = (documentId: DocumentId, definition: ModuleDefinitionSemantic, slot: ModuleSourceExportEntry) =>
-  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: {
-    kind: "moduleExportSlot", statementId: slot.blockStatementId, moduleStatementId: definition.statementId,
-    entryIndex: slot.entryIndex
-  } }));
+  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({
+    kind: "module", target: publicSlotTarget(slot, definition.statementId)
+  }));
 
 const exactPublicExportSlotRange = (
   artifact: MultiDocumentGraphNode<unknown>["artifact"],
@@ -272,6 +272,15 @@ const publicModuleMemberDeclarations = (
       const definition = defining.definitionsByStatementId.get(apiEntry.identity.localIdentity);
       if (!definition?.identity || !sameIdentity(definition.identity, apiEntry.identity) ||
           node.artifact.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId) continue;
+      for (const slot of definition.sourceExportEntries ?? []) {
+        if (!slot.layerKeywordSpan || node.artifact.parsed.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
+            node.artifact.statementIdByStatementIndex.get(slot.targetStatementIndex) !== slot.targetStatementId) continue;
+        const range = exactPublicExportSlotRange(node.artifact, definition, slot);
+        if (range) result.push({
+          source: owner, identity: publicExportSlotIdentity(documentId, definition, slot), range,
+          sourceSlot: { name: slot.name, targetStatementId: slot.targetStatementId }
+        });
+      }
       for (const entry of definition.exports) {
         if (!entry.exportedIdentity || entry.exportedIdentity.documentId !== documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
@@ -935,8 +944,19 @@ const provePublicMemberRename = (
   if (!definingCandidate || [...candidates.keys()].some(documentId => !provedRoots.has(documentId))) return null;
 
   const exactMember = (compiled: CompiledDslDocument) =>
-    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition =>
-      definition.exports.flatMap<{ entry: ResolvedModuleExport; target: ModuleSemanticTarget }>(entry => {
+    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition => {
+      const layers = (definition.sourceExportEntries ?? []).flatMap(slot => {
+        if (!slot.layerKeywordSpan || definition.identity?.documentId !== identity.documentId ||
+            !sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
+            compiled.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
+            compiled.statementMap?.statementIdByStatementIndex?.get(slot.targetStatementIndex) !== slot.targetStatementId) return [];
+        return [{
+          entry: { kind: "layer" as const, name: slot.name, exportedStatementId: slot.targetStatementId,
+            ownerModuleDefinitionStatementId: definition.statementId },
+          target: publicSlotTarget(slot, definition.statementId)
+        }];
+      });
+      const values = definition.exports.flatMap<{ entry: ResolvedModuleExport; target: ModuleSemanticTarget }>(entry => {
         if (entry.exportedIdentity?.documentId !== identity.documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
             entry.ownerModuleDefinitionStatementId !== definition.statementId) return [];
@@ -944,16 +964,15 @@ const provePublicMemberRename = (
         if (slot) {
           if (!sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
               slot.targetStatementId !== entry.exportedStatementId || slot.name !== entry.name) return [];
-          return [{ entry, target: {
-            kind: "moduleExportSlot", statementId: slot.blockStatementId,
-            moduleStatementId: definition.statementId, entryIndex: slot.entryIndex
-          } }];
+          return [{ entry, target: publicSlotTarget(slot, definition.statementId) }];
         }
         return entry.kind === "geometry" &&
           sameIdentity(publicGeometryMemberIdentity(identity.documentId, entry.exportedStatementId), identity)
           ? [{ entry, target: { kind: "moduleSource", statementId: entry.exportedStatementId } }]
           : [];
-      }))[0];
+      });
+      return [...layers, ...values];
+    })[0];
   const declaration = exactMember(defining);
   const renamed = exactMember(definingCandidate);
   const definingEdits = candidates.get(identity.documentId);

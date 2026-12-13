@@ -123,7 +123,7 @@ const structuralKind = (code: string): LogicalStatement["structural"] => {
 };
 
 const isRegularModuleExportContinuation = (code: string): boolean =>
-  /^\s*(?:$|\}\s*$|[\p{L}_][\p{L}\p{N}_]*\s*:(?!:))/u.test(code);
+  /^\s*(?:$|\}\s*$|(?:layer\s+)?[\p{L}_][\p{L}\p{N}_]*\s*:(?!:))/u.test(code);
 
 // An invalid entry can still belong to a closed table. Prove the closing
 // brace before accepting malformed fragments, and never cross independent

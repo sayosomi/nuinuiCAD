@@ -14,7 +14,7 @@ import {
   dslLinePrintLayoutValueSpans,
   type DslLabeledValueSpan
 } from "./dslValueSpans";
-import { isBareDslIdentifierChar, scanDslSource, splitDslTerms } from "./dslTokens";
+import { isAuthoredDslName, isBareDslIdentifierChar, scanDslSource, splitDslTerms } from "./dslTokens";
 import { dslCompletionMetadataForType, dslStatementElementType, type DslCompletionParameter } from "./dslCompletionMetadata";
 import { expressionReferenceTokenEndingAt } from "./expressionReferenceToken";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
@@ -54,6 +54,8 @@ import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 
 export type DslCompletionContext =
   | { kind: "layerReference"; from: number; to: number; prefix: string | null }
+  | { kind: "publicLayerMember"; from: number; to: number; prefix: string; receiver: string }
+  | { kind: "exportLayerTarget"; from: number; to: number; prefix: string; groupPath?: string }
   | { kind: "knotArgument"; from: number; to: number; used: ReadonlySet<string> }
   | { kind: "transformCopyArgument"; from: number; to: number; used: ReadonlySet<string> }
   | { kind: "keyword"; from: number; to: number; options: readonly string[]; candidateKind?: "literal" }
@@ -650,6 +652,55 @@ const pointOffsetComponentCompletionAt = (code: string, pos: number): DslComplet
   return pointOffsetNumericCompletionAt(code, pos, span);
 };
 
+const publicLayerContextAt = (code: string, pos: number): DslCompletionContext => {
+  const exportHead = /^\s*export\s*\{/.exec(code);
+  if (exportHead) {
+    const open = exportHead[0].length - 1;
+    const end = scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === open)?.close.index ?? code.length;
+    if (pos <= open || pos > end) return null;
+    const commas = scanDslNesting(code, { start: open + 1, end }).topLevelCommas;
+    const itemStart = ([...commas].reverse().find(index => index < pos) ?? open) + 1;
+    const itemEnd = commas.find(index => index >= pos) ?? end;
+    const text = code.slice(itemStart, itemEnd);
+    const prefix = /^\s*layer\s+([^\s:"']+)\s*:\s*layer(\s+)/.exec(text);
+    if (!prefix || !isAuthoredDslName(prefix[1]!)) return null;
+    const tokenStart = itemStart + prefix[0].length;
+    const firstInsertion = tokenStart - prefix[2]!.length + 1;
+    if (pos >= firstInsertion && pos <= tokenStart && !code.slice(tokenStart, itemEnd).trim()) {
+      return { kind: "exportLayerTarget", from: pos, to: pos, prefix: "" };
+    }
+    const from = tokenStart;
+    const to = Math.max(from, pos, itemStart + text.trimEnd().length);
+    if (pos < from || pos > to) return null;
+    const target = code.slice(from, to);
+    const split = target.lastIndexOf("::");
+    const groupPath = split < 0 ? undefined : target.slice(0, split);
+    const nameStart = split < 0 ? from : from + split + 2;
+    const name = code.slice(nameStart, to);
+    if (pos < nameStart || (name !== "" && !isAuthoredDslName(name))) return null;
+    return { kind: "exportLayerTarget", from: nameStart, to, prefix: code.slice(nameStart, pos), groupPath };
+  }
+  const output = /^\s*(?:svg|print)\s+[^\s(]+\s*\(/.exec(code);
+  if (!output) return null;
+  const open = output[0].length - 1;
+  const end = scanDslNesting(code).matchedDelimiters.find(pair => pair.open.index === open)?.close.index ?? code.length;
+  if (pos <= open || pos > end) return null;
+  const arg = scanCallArgs(code, { start: open + 1, end }).args.find(entry =>
+    entry.key === "layers" && pos >= entry.valueSpan.start && pos <= entry.valueSpan.end);
+  if (!arg || code[arg.valueSpan.start] !== "[") return null;
+  const listEnd = code[arg.valueSpan.end - 1] === "]" ? arg.valueSpan.end - 1 : arg.valueSpan.end;
+  if (pos <= arg.valueSpan.start || pos > listEnd) return null;
+  const item = splitDslTopLevelSpans(code, { start: arg.valueSpan.start + 1, end: listEnd }, ",")
+    .find(span => pos >= span.start && pos <= span.end);
+  if (!item) return null;
+  const read = parseDslSourceReferenceAt(code, item.start, item.end, { rolePostfix: true, allowIncompleteProperty: true });
+  if (read.kind !== "valid" || read.end !== item.end) return null;
+  const member = read.reference.postfix?.length === 1 ? read.reference.postfix[0] : null;
+  if (!member || member.kind !== "member" || member.optional || pos < member.nameRange.start || pos > member.nameRange.end) return null;
+  return { kind: "publicLayerMember", from: member.nameRange.start, to: member.nameRange.end,
+    prefix: code.slice(member.nameRange.start, pos), receiver: read.reference.pathText };
+};
+
 /** Classifies one logical statement (or physical line when projection is unavailable). */
 export const dslCompletionContextAt = (
   lineText: string,
@@ -665,6 +716,8 @@ export const dslCompletionContextAt = (
     )
   ))) return null;
   const code = lexedLine.code;
+  const publicLayer = publicLayerContextAt(code, pos);
+  if (publicLayer) return publicLayer;
   let numericOptions = numericLiteralOptionCompletionContextAt(code, pos);
   if (!numericOptions && /^\s*(?:export\s+)?text\b/.test(code)) {
     const text = dslLineLabeledValueSpans(code).find(span => span.key === "text" && pos >= span.start && pos <= span.end);

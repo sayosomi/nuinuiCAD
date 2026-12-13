@@ -45,7 +45,7 @@ import {
   moduleGeometryPropertyCandidates,
   moduleAuthoredGeometryMemberNumericProperties,
   moduleAuthoredTerminalMemberCandidates,
-  moduleAuthoredOrdinaryExportMemberCandidates,
+  moduleAuthoredOrdinaryExportMemberCandidates, moduleAuthoredPublicLayerCandidates,
   moduleAuthoredGeometryArrayCandidates,
   moduleAuthoredGeometryMemberEndpointCandidates,
   moduleNumericConstructionInputCompletionOwner,
@@ -106,7 +106,10 @@ import { dslModifierCompletionContextAt } from "./dslModifierCompletionContext";
 import { modifierConstExpectedType, modifierConstReference, modifierPropertyMetadata, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { collectionLengthForValueId, collectionValueSemanticForStatement } from "./geometryArraySemanticAnalysis";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
-import { DEFAULT_SOURCE_LAYER_ID, sourceLayerDeclarationsInScope, sourceStyleDeclarationsInScope } from "./sourceLexicalNamespaceIndex";
+import {
+  DEFAULT_SOURCE_LAYER_ID, resolveSourceLexicalPathSegments, sourceLayerDeclarationsInScope,
+  sourceStyleDeclarationsInScope
+} from "./sourceLexicalNamespaceIndex";
 import { resolveTransformationStageSelection, type TransformationRecipe } from "./transformationRecipes";
 import { constructionInputMetadata } from "./dslConstructionInputMetadata";
 import { createOrdinaryConstructionInputOwnerResolver } from "./rootNumericConstructionInputs";
@@ -1613,6 +1616,38 @@ const queryCandidates = (
 ) => {
   if (context.kind === "keyword" && context.candidateKind === "literal") {
     return context.options.map((label) => ({ kind: "literal" as const, label }));
+  }
+  if (context.kind === "publicLayerMember" || context.kind === "exportLayerTarget") {
+    const namespace = compiled?.sourceLexicalNamespace;
+    if (!compiled || !exact || !namespace || statementIndex < 0) return [];
+    if (context.kind === "publicLayerMember") {
+      const statement = compiled.statements[statementIndex];
+      if (statement?.kind !== "svg" && statement?.kind !== "print") return [];
+      return moduleAuthoredPublicLayerCandidates(compiled, statementIndex, context.receiver)
+        .filter(candidate => candidate.label.startsWith(context.prefix));
+    }
+    const statement = compiled.statements[statementIndex];
+    const scope = namespace.scopeIndex.scopeOfStatement.get(statementIndex);
+    if (statement?.kind !== "moduleExportBlock" || !scope || namespace.scopeIndex.scopes.get(scope)?.kind !== "module") return [];
+    let layerScope = scope;
+    if (context.groupPath !== undefined) {
+      const parsed = parseDslSourceReferenceAt(context.groupPath, 0, context.groupPath.length);
+      if (parsed.kind !== "valid" || parsed.end !== context.groupPath.length || parsed.reference.path.absolute ||
+          parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return [];
+      const lookup = resolveSourceLexicalPathSegments(namespace, statementIndex, parsed.reference.path, { authoredRolePath: true });
+      if (lookup.lookup.kind !== "resolved" || lookup.segments[0]?.scopeId !== scope ||
+          lookup.segments.some(segment => segment.kind !== "group")) return [];
+      const child = sourceNamespaceScopeIdForDeclaration(lookup.lookup.declaration);
+      if (!child) return [];
+      layerScope = child;
+    }
+    if (compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
+      ["missing-block", "module-definition-missing-block", "unmatched-block-end"].includes(diagnostic.code ?? ""))) return [];
+    return sourceLayerDeclarationsInScope(namespace, layerScope).filter(declaration => declaration.scopeId === layerScope &&
+      declaration.name.startsWith(context.prefix)).map(declaration => ({
+        kind: "layer" as const, label: declaration.name, identity: declaration.statementId,
+        sourceText: formatDslReferencePath({ absolute: false, segments: [declaration.name] })
+      }));
   }
   if (context.kind === "layerReference") {
     if (context.prefix === null || !compiled || !exact || !compiled.sourceLexicalNamespace) return [];

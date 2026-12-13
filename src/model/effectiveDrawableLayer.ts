@@ -6,10 +6,17 @@ import type { CadElement, ElementId } from "../types/geometry";
 export type SourceLayerAssignment = {
   layerIdentity: string;
   layerName: string;
+  layerDocumentId?: string;
   explicit: boolean;
 };
 
-export type EffectiveDrawableLayer = Pick<SourceLayerAssignment, "layerIdentity" | "layerName">;
+export type EffectiveDrawableLayer = Pick<SourceLayerAssignment, "layerIdentity" | "layerName" | "layerDocumentId">;
+
+const effectiveMembership = ({ layerIdentity, layerName, layerDocumentId }: SourceLayerAssignment): EffectiveDrawableLayer => ({
+  layerIdentity,
+  layerName,
+  ...(layerDocumentId === undefined ? {} : { layerDocumentId })
+});
 
 /**
  * Project one effective Layer for each runtime element from canonical source
@@ -42,7 +49,7 @@ export const projectEffectiveDrawableLayers = ({
 
     const own = assignmentByElementId.get(elementId);
     if (own?.explicit) {
-      const membership = { layerIdentity: own.layerIdentity, layerName: own.layerName };
+      const membership = effectiveMembership(own);
       resolved.set(elementId, membership);
       resolving.delete(elementId);
       return membership;
@@ -65,7 +72,7 @@ export const projectEffectiveDrawableLayers = ({
       if (parent) {
         const parentAssignment = assignmentByElementId.get(parentId);
         if (parent.type === "moduleInstance" && parentAssignment?.explicit) {
-          const membership = { layerIdentity: parentAssignment.layerIdentity, layerName: parentAssignment.layerName };
+          const membership = effectiveMembership(parentAssignment);
           resolved.set(elementId, membership);
           resolving.delete(elementId);
           return membership;
@@ -78,7 +85,7 @@ export const projectEffectiveDrawableLayers = ({
     }
 
     if (nearestGroup) {
-      const membership = { layerIdentity: nearestGroup.layerIdentity, layerName: nearestGroup.layerName };
+      const membership = effectiveMembership(nearestGroup);
       resolved.set(elementId, membership);
       resolving.delete(elementId);
       return membership;

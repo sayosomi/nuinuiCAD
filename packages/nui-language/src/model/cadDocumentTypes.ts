@@ -139,7 +139,7 @@ export type SvgOutput = {
   margin: NumericValue;
 };
 
-/** A source lexical layer reference resolved once to its declaration identity. */
+/** An authored Layer selector, with separate source slot and runtime receiver proof for public Layers. */
 export type OutputLayerReference = {
   identity: string;
   name: string;
@@ -147,6 +147,17 @@ export type OutputLayerReference = {
   /** Authored qualified source path without the leading `@`. */
   reference: string;
   sourceSpan: { start: number; end: number };
+  publicLayer?: {
+    receiverStatementId: string;
+    instancePath: readonly string[];
+    moduleStatementId: string;
+    slotBlockStatementId: string;
+    slotEntryIndex: number;
+    slotName: string;
+    layerStatementId: string;
+    /** The exact defining document, absent for standalone compilation. */
+    documentId?: string;
+  };
 };
 
 export type ConditionalBranch = "then" | "else";
