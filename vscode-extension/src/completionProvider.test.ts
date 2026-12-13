@@ -1262,6 +1262,33 @@ describe("VS Code native nui completion provider", () => {
     expect(session.definition(from)).toMatchObject({ declarationRange: { from: declaration, to: declaration + "later".length } });
   });
 
+  it("#2040 inserts the current forward Module binding at the exact CRLF slot despite same-name Layer and Style", () => {
+    const prefix = "  const inside: number = ";
+    const lines = ["nui 1", "layer Garment", "style Garment {", "  width: 2px,", "}",
+      "module Garment(width: number) {", "  const first: number = 1",
+      prefix, "  const later: number = 2", "}"
+    ];
+    const source = lines.join("\r\n");
+    const items = itemsFor(source, 7, prefix.length);
+    expect(items.map(item => item.label).filter(label => ["first", "later", "width"].includes(String(label))))
+      .toEqual(["first", "later", "width"]);
+    const later = items.find(item => item.label === "later");
+    expect(later).toMatchObject({ insertText: "later", range: {
+      start: { line: 7, character: prefix.length }, end: { line: 7, character: prefix.length }
+    } });
+    const range = later!.range as vscode.Range;
+    const physical = (position: vscode.Position) => lines.slice(0, position.line).join("\r\n").length +
+      (position.line > 0 ? 2 : 0) + position.character;
+    const after = source.slice(0, physical(range.start)) + later!.insertText + source.slice(physical(range.end));
+    expect(after).toBe(source.replace(prefix, prefix + "later"));
+    const compiled = createLanguageAnalysisSession(after);
+    expect(compiled.diagnostics().filter(item => item.severity === "error")).toEqual([]);
+    const normalized = after.replaceAll("\r\n", "\n");
+    const declaration = normalized.indexOf("const later") + "const ".length;
+    expect(compiled.definition(normalized.indexOf(prefix) + prefix.length))
+      .toMatchObject({ declarationRange: { from: declaration, to: declaration + "later".length } });
+  });
+
   it("recovers Module argument labels from the last-good call identity while typing", () => {
     const session = createLanguageAnalysisSession(optionalModuleSource);
     const provider = createNuiCompletionProvider(() => session);

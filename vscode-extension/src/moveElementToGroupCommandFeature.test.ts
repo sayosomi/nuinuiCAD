@@ -121,6 +121,50 @@ describe("native Source Move to Another Group", () => {
     expect(snapshot()?.diagnostics).toEqual([]);
   });
 
+  it.each([
+    ["distinct Layer", "    layer Spare"],
+    ["same-name Layer", "    layer Tip"],
+    ["same-name Style", [
+      "    style Tip {", "      width: 2px,", "    }",
+      "    line Styled[Tip] = segment(start: (0, 0), end: (10, 0))"
+    ].join("\r\n")]
+  ])("#2040 moves an ordinary point into a destination with a %s", async (_kind, declaration) => {
+    const anchor = "  }\r\n}\r\npoint Use";
+    const prepare = (raw: string) => raw.replace(anchor, declaration + "\r\n" + anchor);
+    const raw = prepare(fixture());
+    const { editor, invoke, edit, snapshot } = setup(false, true, prepare);
+    const before = snapshot()?.document?.elements.find(element => element.name === "Tip");
+    expect(before?.id).toBeTruthy();
+    expect(snapshot()?.diagnostics).toEqual([]);
+    mock.showQuickPick.mockImplementation(pickB);
+    mock.showWarningMessage.mockResolvedValue("Move");
+    await invoke();
+    expect(edit).toHaveBeenCalledTimes(1);
+    const moved = "    point Tip = coordinate(x: 3, y: 4)\r\n";
+    expect(editor.document.getText()).toBe(raw.replace(moved, "").replace(anchor, moved + anchor)
+      .replace("from: A::Inner::Tip", "from: ::B::Inner::Tip"));
+    const after = snapshot()?.document?.elements.find(element => element.name === "Tip");
+    expect(after?.id).toBe(before?.id);
+    expect(after?.parentGroupId).not.toBe(before?.parentGroupId);
+    expect(snapshot()?.diagnostics).toEqual([]);
+  });
+
+  it("#2040 still refuses an ordinary destination declaration with the same name", async () => {
+    const anchor = "  }\r\n}\r\npoint Use";
+    const prepare = (raw: string) => raw.replace(anchor, "    point Tip = coordinate(x: 18, y: 22)\r\n" + anchor);
+    const raw = prepare(fixture());
+    const { editor, invoke, edit, snapshot } = setup(false, true, prepare);
+    expect(snapshot()?.diagnostics).toEqual([]);
+    mock.showQuickPick.mockImplementation(pickB);
+    await invoke();
+    expect(mock.showQuickPick).toHaveBeenCalledTimes(1);
+    expect(edit).not.toHaveBeenCalled();
+    expect(editor.document.getText()).toBe(raw);
+    expect(mock.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+      "nuinuiCAD: The destination already has a declaration with this name. Nothing was changed."
+    );
+  });
+
   it("opens the picker and preserves an unrelated warning after a real Source edit", async () => {
     const { invoke, edit, snapshot } = setup(false, true, source => source + "style Spare {\r\n  visible: false,\r\n}\r\n");
     expect(snapshot()?.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.severity]))

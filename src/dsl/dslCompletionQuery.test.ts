@@ -168,6 +168,35 @@ describe("queryDslCompletion", () => {
     expect(forged?.candidates?.some(candidate => candidate.kind === "binding")).toBe(false);
   });
 
+  it.each([
+    ["distinct names", "Spare", "Ink"],
+    ["same Layer name", "Garment", "Ink"],
+    ["same Style name", "Spare", "Garment"],
+    ["same Layer and Style names", "Garment", "Garment"]
+  ])("#2040 keeps exact incomplete Module binding identities with %s", (_case, layer, style) => {
+    const slot = "  const inside: number = ";
+    const source = ["nui 1", `layer ${layer}`, `style ${style} {`, "  width: 2px,", "}",
+      "module Garment(width: number) {", "  const first: number = 1",
+      slot, "  const later: number = 2", "}"
+    ].join("\n");
+    const caret = source.indexOf(slot) + slot.length;
+    const compiled = compileWithIds(source);
+    expect(compiled.document).toBeNull();
+    expect(compiled.diagnostics.filter(item => item.severity === "error").map(item => item.code))
+      .toEqual(["empty-declaration-initializer"]);
+    const result = exactQuery(source, slot);
+    expect(result?.replacementRange).toEqual({ from: caret, to: caret });
+    expect(result?.candidates.filter(item => item.kind === "binding").map(({ label, identity }) => ({ label, identity })))
+      .toEqual([
+        { label: "first", identity: "completion-test:6" },
+        { label: "later", identity: "completion-test:8" },
+        { label: "width", identity: "module-parameter:width" }
+      ]);
+    const completed = compileWithIds(source.replace(slot, slot + "width"));
+    expect(completed.document).not.toBeNull();
+    expect(completed.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  });
+
   it("#2322 preserves ordinary root and completed Module completion in their respective scopes", () => {
     const source = [
       "nui 1", "const outer: number = 10", "module M(width: number) {",
