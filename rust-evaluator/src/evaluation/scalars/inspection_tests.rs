@@ -342,3 +342,42 @@ fn flat_numeric_descriptors_check_type_active_placement_and_actual_literal_field
         .terminal_kind(&json!({"type":"polarOffsetPoint"}))
         .is_none());
 }
+
+#[test]
+fn array_inspection_index_is_closed_and_restricted_to_ordered_declarations() {
+    use super::{
+        inspection::InspectionFrame,
+        types::{ScalarSpan, ScalarType, TypedScalarExpression},
+    };
+    let mut selector = json!({
+        "mode":"ordered","bindingId":"array-read","versionId":"version","statementId":"stmt","sourceOrder":3,
+        "rootSpan":{"start":0,"end":8},"targetSpan":{"start":6,"end":7},"targetPath":[{"role":"index"}]
+    });
+    let node = |collection_id: &str, source_order| TypedScalarExpression::CollectionIndex {
+        span: ScalarSpan { start: 0, end: 8 },
+        name_span: ScalarSpan { start: 0, end: 5 },
+        name: "items".to_owned(),
+        collection_value_id: Some(collection_id.to_owned()),
+        collection_length: Some(2.0),
+        target_source_order: Some(source_order),
+        index: Box::new(TypedScalarExpression::NumberLiteral {
+            span: ScalarSpan { start: 6, end: 7 },
+            value: 1.0,
+            r#type: ScalarType::Number,
+        }),
+        r#type: Some(ScalarType::Number),
+    };
+    let valid = InspectionSelector::parse(&selector).unwrap();
+    assert!(InspectionFrame::with_drawable_proof(&valid, &node("array", 0.0), |_| false).is_some());
+    selector["targetPath"][0]["index"] = 0.into();
+    assert!(InspectionSelector::parse(&selector).is_none());
+    let ordinary = json!({
+        "mode":"ordinary","bindingId":"array-read","sourceOrder":3,
+        "rootSpan":{"start":0,"end":8},"targetSpan":{"start":6,"end":7},"targetPath":[{"role":"index"}]
+    });
+    assert!(InspectionSelector::parse(&ordinary).is_none());
+    assert!(
+        InspectionFrame::with_drawable_proof(&valid, &node("array", -1.0), |_| false).is_none()
+    );
+    assert!(InspectionFrame::with_drawable_proof(&valid, &node("", 0.0), |_| false).is_none());
+}

@@ -50,6 +50,7 @@ enum Role {
     Condition,
     Then,
     Else,
+    Index,
     Argument { index: usize },
     Arm { index: usize },
 }
@@ -67,6 +68,7 @@ impl Role {
             ("condition", 1) => Some(Self::Condition),
             ("then", 1) => Some(Self::Then),
             ("else", 1) => Some(Self::Else),
+            ("index", 1) => Some(Self::Index),
             (kind @ ("argument" | "arm"), 2) => {
                 let index = usize::try_from(fields.get("index")?.as_u64()?).ok()?;
                 (index < MAX_NODES).then_some(if kind == "arm" {
@@ -206,7 +208,11 @@ impl DrawableNumericInspectionSelector {
         }
         let mut path = 2;
         for (index, raw) in route.iter().enumerate() {
-            path = append_role_bound(path, Role::from_closed_json(raw)?, index > 0)?;
+            let role = Role::from_closed_json(raw)?;
+            if role == Role::Index {
+                return None;
+            }
+            path = append_role_bound(path, role, index > 0)?;
             if path > MAX_BYTES {
                 return None;
             }
@@ -321,6 +327,7 @@ fn role_bound(role: Role) -> Option<usize> {
         Role::Condition => "condition",
         Role::Then => "then",
         Role::Else => "else",
+        Role::Index => "index",
         Role::Argument { .. } => "argument",
         Role::Arm { .. } => "arm",
     };
@@ -387,7 +394,11 @@ impl InspectionSelector {
         }
         let mut path = 2;
         for (index, raw) in route.iter().enumerate() {
-            path = append_role_bound(path, Role::from_closed_json(raw)?, index > 0)?;
+            let role = Role::from_closed_json(raw)?;
+            if role == Role::Index && mode != "ordered" {
+                return None;
+            }
+            path = append_role_bound(path, role, index > 0)?;
             if path > MAX_BYTES {
                 return None;
             }
@@ -604,6 +615,28 @@ fn drawable_provenance<'state>(
     }
 }
 
+fn valid_collection_length(length: Option<f64>) -> bool {
+    length.is_none_or(|length| {
+        ordinary_order(length) && length.fract() == 0.0 && length <= MAX_SAFE_INTEGER as f64
+    })
+}
+
+fn collection_length_node(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::GeometryProperty {
+            element_id, property, collection_value_id: Some(id), collection_length,
+            target_source_order, r#type: ScalarType::Number,
+            geometry_value_occurrence: None, geometry_value_binder_id: None,
+            geometry_value_point_key: None, for_group_template_element_id: None,
+            for_group_target_source_order: None, for_group_index: None,
+            geometry_collection_property_argument: None, geometry_collection_declared_member_type: None,
+            geometry_collection_point_key: None, stage_path: None, ..
+        } if element_id.is_empty() && property == "length" && !id.is_empty()
+            && ordinary_order(*target_source_order) && valid_collection_length(*collection_length)
+    )
+}
+
 fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> bool) -> bool {
     match node {
         Node::GeometryProperty {
@@ -628,13 +661,16 @@ fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> boo
 
 fn is_static_drawable_numeric_node(node: &Node) -> bool {
     match node {
+        Node::CollectionIndex { .. } => false,
         Node::GeometryProperty {
             element_id,
             property,
             geometry_value_occurrence,
+            collection_value_id,
             ..
         } => {
             !element_id.is_empty()
+                && collection_value_id.is_none()
                 && matches!(property.as_str(), "x" | "y" | "length")
                 && geometry_value_occurrence.is_none()
         }
@@ -661,7 +697,7 @@ fn is_static_drawable_numeric_node(node: &Node) -> bool {
     }
 }
 
-fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
+fn shape(node: &Node, ordinary_numeric: bool, allow_collection: bool) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
         NumberLiteral { span, r#type, .. }
@@ -732,6 +768,26 @@ fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
                 (Role::Else, else_branch.as_ref()),
             ],
         ),
+        CollectionIndex {
+            span,
+            collection_value_id: Some(id),
+            collection_length,
+            target_source_order: Some(order),
+            index,
+            r#type: Some(ty),
+            ..
+        } if allow_collection
+            && !id.is_empty()
+            && ordinary_order(*order)
+            && valid_collection_length(*collection_length)
+            && super::expression_evaluator::static_expression_type(index)
+                == Some(ScalarType::Number) =>
+        {
+            (span, ty, vec![(Role::Index, index.as_ref())])
+        }
+        GeometryProperty {
+            span, r#type: ty, ..
+        } if allow_collection && collection_length_node(node) => (span, ty, vec![]),
         GeometryProperty {
             span,
             element_id,
@@ -917,6 +973,7 @@ impl InspectionFrame {
             root,
             prove_drawable,
             false,
+            selector.mode == InspectionMode::Ordered,
         )
     }
 
@@ -937,6 +994,7 @@ impl InspectionFrame {
             root,
             drawable_provenance(state),
             true,
+            false,
         )
     }
 
@@ -947,10 +1005,11 @@ impl InspectionFrame {
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
         static_drawable_only: bool,
+        allow_collection: bool,
     ) -> Option<Self> {
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
-        let (span, _, _) = shape(root, ordinary_numeric)?;
+        let (span, _, _) = shape(root, ordinary_numeric, allow_collection)?;
         if span != root_span {
             return None;
         }
@@ -960,10 +1019,12 @@ impl InspectionFrame {
         let mut control_witnesses = HashMap::new();
         let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
-            let (span, ty, children) = shape(node, ordinary_numeric)?;
+            let (span, ty, children) = shape(node, ordinary_numeric, allow_collection)?;
             if static_drawable_only && !is_static_drawable_numeric_node(node)
                 || !parent.contains(span)
-                || ordinary_numeric && !geometry_provenance(node, &mut prove_drawable)
+                || ordinary_numeric
+                    && !(allow_collection && collection_length_node(node))
+                    && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))
                 || nodes.len() + control_witnesses.len() + pending.len() + children.len()
                     >= MAX_NODES

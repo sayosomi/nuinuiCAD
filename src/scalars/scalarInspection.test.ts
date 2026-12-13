@@ -19,6 +19,34 @@ const sourceFor = (ordered: boolean) => [
   "const result: number = abs(a - b)"
 ].join("\n");
 
+it("#2155 closes the declaration-only index role and rejects malformed or duplicate rows", () => {
+  const rootSpan = { start: 0, end: 8 }, indexSpan = { start: 6, end: 7 };
+  const selector = {
+    mode: "ordered", bindingId: "binding", statementId: "stmt", versionId: "version", sourceOrder: 3,
+    rootSpan, targetSpan: indexSpan, targetPath: [{ role: "index" }]
+  } as const;
+  expect(isScalarInspectionSelector(selector)).toBe(true);
+  expect(isScalarInspectionSelector({ ...selector, targetPath: [{ role: "index", index: 0 }] })).toBe(false);
+  expect(isScalarInspectionSelector({ ...selector, targetPath: [{ role: "index", extra: true }] })).toBe(false);
+  expect(isScalarInspectionSelector({
+    mode: "ordinary", bindingId: "binding", sourceOrder: 3, rootSpan,
+    targetSpan: indexSpan, targetPath: selector.targetPath
+  })).toBe(false);
+  expect(isScalarInspectionSelector({
+    mode: "ordered", ownerKind: "drawableNumeric", elementId: "shape", parameterKey: "x",
+    rootSpan, targetSpan: indexSpan, targetPath: selector.targetPath
+  })).toBe(false);
+  const addressed = { ...selector, targetPath: [], targetSpan: rootSpan };
+  const value = { kind: "number" as const, value: 7 };
+  const rows = [{ path: [], span: rootSpan, value }, { path: [{ role: "index" }], span: indexSpan, value }];
+  const capture = { selector: addressed, status: "ok", ownerRoot: value, nodes: rows };
+  expect(parseScalarInspectionResult(capture)).toBeDefined();
+  expect(parseScalarInspectionResult({ ...capture, nodes: [...rows, rows[1]] })).toBeUndefined();
+  expect(parseScalarInspectionResult({
+    ...capture, nodes: [rows[0], { ...rows[1], path: [{ role: "index", index: 0 }] }]
+  })).toBeUndefined();
+});
+
 describe("#1939 actual selected scalar evaluation", () => {
   it.each([false, true])("publishes only values produced by the selected subtree (ordered=%s)", ordered => {
     const source = sourceFor(ordered);

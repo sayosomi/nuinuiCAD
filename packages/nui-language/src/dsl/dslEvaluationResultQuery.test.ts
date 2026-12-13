@@ -16,6 +16,62 @@ const compiled = (text: string, authored?: true) => {
   return result.compiled;
 };
 
+describe("#2155 exact authored array selection", () => {
+  it("selects the receiver and each belonging bracket, with exact nested child ownership", () => {
+    const lines = [
+      "nui 1", "const items: number[] = [2, 7]", "const slots: number[] = [1]",
+      "const result: number = items[slots[0]]",
+      "const count: number = items.length"
+    ];
+    const source = lines.join("\r\n");
+    const doc = compiled(source, true);
+    const text = lines[3]!;
+    const query = (character: number) => queryDslEvaluationResult(doc, { line: 3, character });
+    const outer = [text.indexOf("items"), text.indexOf("["), text.lastIndexOf("]")];
+    const inner = [text.indexOf("slots"), text.lastIndexOf("["), text.indexOf("]")];
+    // The language session exposes normalized LF offsets after CRLF input.
+    const normalized = lines.join("\n");
+    const start = normalized.indexOf(text);
+    for (const [carets, path, expression] of [
+      [outer, [], "items[slots[0]]"], [inner, [{ role: "index" }], "slots[0]"]
+    ] as const) {
+      for (const at of carets) {
+        expect(query(at)).toMatchObject({
+          selector: { mode: "ordered", targetPath: path }, expression,
+          token: { from: start + at, to: start + at + (at === carets[0] ? 5 : 1) }
+        });
+      }
+    }
+    expect(query(text.lastIndexOf("0"))).toMatchObject({
+      selector: { targetPath: [{ role: "index" }, { role: "index" }] }
+    });
+    const length = lines[4]!;
+    const property = length.indexOf("length");
+    expect(queryDslEvaluationResult(doc, { line: 4, character: property })).toMatchObject({
+      selector: { mode: "ordered", targetPath: [] }, expression: "items.length",
+      token: { from: normalized.indexOf(length) + property, to: normalized.indexOf(length) + property + 6 }
+    });
+    expect(queryDslEvaluationResult(doc, { line: 4, character: length.indexOf("items") })).toBeNull();
+  });
+
+  it("does not invent an index selection in trivia, collection declarations or unsupported conditions", () => {
+    const source = [
+      "nui 1", "const items: number[] = [2, 7]",
+      "const result: number = items[   0 + 1   ] // items"
+    ];
+    const doc = compiled(source.join("\n"), true);
+    const read = source[2]!;
+    expect(queryDslEvaluationResult(doc, { line: 2, character: read.indexOf("[") + 3 })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 2, character: read.lastIndexOf("items") })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 1, character: source[1]!.indexOf("items") })).toBeNull();
+    const condition = compileFreshCanonicalText([
+      ...source, "if (items[0] > 1) {", "  point Guide = coordinate(x: 1, y: 0)", "}"
+    ].join("\n"), true);
+    expect(condition.status).toBe("fatal");
+    expect(condition.diagnostics).toContainEqual(expect.objectContaining({ line: 4, code: "geometry-property-invalid" }));
+  });
+});
+
 describe("#2167 imported-root scalar result selection", () => {
   it("uses actual saved-import graph compilation for root and ordinary-group primitive selections", async () => {
     const lines = [
