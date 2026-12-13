@@ -8,6 +8,7 @@ import {
   type SourceLexicalLookup,
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
+import type { DslStatement } from "./dslTypes";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { DslNonArrayValueType } from "./dslValueTypes";
 
@@ -148,6 +149,33 @@ export const resolveModuleExportEntryTarget = <T, D>(
     previous = declaration;
   }
   return declarations.length ? { kind: "resolved", declarations } : { kind: "invalid", segmentIndex: 0, reason: "unresolved" };
+};
+
+/** Source-only projection of a complete table; undefined is legacy/no table,
+ * while an invalid or empty table grants no public names. */
+export const moduleExplicitExportTargets = <T, D>(
+  input: ModuleLexicalResolutionInput<T, D>,
+  statements: readonly DslStatement[],
+  definitionIndex: number,
+  definitionId: string
+): ReadonlyMap<string, { target: SourceLexicalDeclaration; entryIndex: number }> | undefined => {
+  const blocks = statements.flatMap((statement, index) =>
+    statement.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definitionIndex
+      ? [{ statement, index }] : []);
+  if (!blocks.length) return undefined;
+  const scope = `module:${definitionId}`;
+  const result = new Map<string, { target: SourceLexicalDeclaration; entryIndex: number }>();
+  const block = blocks.length === 1 ? blocks[0] : undefined;
+  if (!block || !input.sourceNamespace.scopeIndex.scopes.has(scope)) return result;
+  const targetIds = new Set<string>();
+  for (const [entryIndex, entry] of block.statement.entries.entries()) {
+    const lookup = resolveModuleExportEntryTarget(input, block.index, scope, entry.targetSegments.map(segment => segment.name));
+    const target = lookup.kind === "resolved" ? lookup.declarations.at(-1) : undefined;
+    if (!target || targetIds.has(target.statementId) || result.has(entry.name)) return new Map();
+    targetIds.add(target.statementId);
+    result.set(entry.name, { target, entryIndex });
+  }
+  return result;
 };
 
 const isDescendantOrSelf = (index: SourceLexicalNamespaceIndex, child: ScopeId, ancestor: ScopeId): boolean => {

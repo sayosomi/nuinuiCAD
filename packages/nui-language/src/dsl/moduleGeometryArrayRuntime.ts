@@ -314,14 +314,26 @@ export const buildModuleGeometryArrayRuntime = ({
     const existing = arrayExportsByDocument.get(source.documentId);
     if (existing) return existing;
     const exportsByDefinition = new Map<string, Map<string, GeometryArrayValueSemantic>>();
-    const definitionIdByIndex = new Map(source.moduleSemanticAnalysis.definitions.map((definition) => [definition.statementIndex, definition.statementId] as const));
+    for (const definition of source.moduleSemanticAnalysis.definitions) {
+      if (!definition.sourceExportEntries) continue;
+      const exports = new Map<string, GeometryArrayValueSemantic>();
+      for (const entry of definition.exports) {
+        if (entry.kind !== "collection" || !entry.sourceSlot) continue;
+        const value = source.analysis?.valuesByStatementId.get(entry.exportedStatementId);
+        if (value?.ownerModuleDefinitionStatementIndex !== definition.statementIndex ||
+            value.statementIndex !== entry.exportedStatementIndex) continue;
+        exports.set(entry.name, value);
+      }
+      exportsByDefinition.set(definition.statementId, exports);
+    }
+    const definitionByIndex = new Map(source.moduleSemanticAnalysis.definitions.map(definition => [definition.statementIndex, definition] as const));
     for (const value of source.analysis?.values ?? []) {
       if (!value.exported || value.ownerModuleDefinitionStatementIndex === null) continue;
-      const definitionId = definitionIdByIndex.get(value.ownerModuleDefinitionStatementIndex);
-      if (!definitionId) continue;
-      const exports = exportsByDefinition.get(definitionId) ?? new Map<string, GeometryArrayValueSemantic>();
+      const definition = definitionByIndex.get(value.ownerModuleDefinitionStatementIndex);
+      if (!definition || definition.sourceExportEntries) continue;
+      const exports = exportsByDefinition.get(definition.statementId) ?? new Map<string, GeometryArrayValueSemantic>();
       exports.set(value.name, value);
-      exportsByDefinition.set(definitionId, exports);
+      exportsByDefinition.set(definition.statementId, exports);
     }
     arrayExportsByDocument.set(source.documentId, exportsByDefinition);
     return exportsByDefinition;

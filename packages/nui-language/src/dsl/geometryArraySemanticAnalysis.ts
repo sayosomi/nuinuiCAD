@@ -169,6 +169,8 @@ export type GeometryArraySemanticAnalysisInput = {
   resolveExternalRecordDefinition?: import("./recordSemanticAnalysis").RecordSemanticAnalysisInput["resolveExternalDefinition"];
   deferImportedTypes?: boolean;
   resolvePath: (statementIndex: number, path: ReturnType<typeof parseDslReferenceToken>) => SourceLexicalLookupWithExternal;
+  /** undefined: no explicit table; null: table does not prove this member. */
+  explicitModuleExport?: (definitionIndex: number, name: string) => number | null | undefined;
   resolveGeneratedPart?: (head: import("./sourceLexicalNamespaceIndex").SourceLexicalDeclaration,
     member: string) => import("./sourceLexicalNamespaceIndex").SourceLexicalLookup;
   /** Uses the compiler's canonical transformation-stage resolver for source
@@ -410,10 +412,12 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       return { reference, selected: null, deferredValueId: definition.kind === "external"
         ? geometryArrayDeferredModuleExportId(receiver.declaration.statementId, member.name) : undefined };
     }
-    const matches = statements.flatMap((statement, index) => statement.kind === "typedDeclaration" &&
-      statement.exported && statement.name === member.name &&
-      statement.enclosing?.statementIndex === definition.declaration.statementIndex ? [index] : []);
-    const exported = matches[0];
+    const explicit = input.explicitModuleExport?.(definition.declaration.statementIndex, member.name);
+    const matches = explicit !== undefined ? (explicit === null ? [] : [explicit]) :
+      statements.flatMap((statement, index) => statement.kind === "typedDeclaration" &&
+        statement.exported && statement.name === member.name &&
+        statement.enclosing?.statementIndex === definition.declaration.statementIndex ? [index] : []);
+    const exported = matches.length === 1 ? matches[0] : undefined;
     const declaration = exported === undefined ? undefined : statements[exported];
     if (matches.length !== 1 || exported === undefined || declaration?.kind !== "typedDeclaration" ||
         !isDslArrayValueType(declaration.valueType)) {
@@ -777,17 +781,19 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           const definitionIndex = definitionLookup.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition"
             ? definitionLookup.declaration.statementIndex : null;
           const exportName = authoredMember?.name ?? path.segments[1]!;
-          const matches = definitionIndex === null ? [] : statements.flatMap((candidate, index) =>
-            candidate.name === exportName && candidate.enclosing?.statementIndex === definitionIndex &&
-            ((candidate.kind === "typedDeclaration" && candidate.exported && isDslGeometryValueType(candidate.valueType)) ||
-              (candidate.kind === "element" && candidate.exported && isGeometryDeclarationCategory(candidate.category)))
-              ? [index] : []
-          );
+          const explicit = definitionIndex === null ? undefined : input.explicitModuleExport?.(definitionIndex, exportName);
+          const matches = explicit !== undefined ? (explicit === null ? [] : [explicit]) :
+            definitionIndex === null ? [] : statements.flatMap((candidate, index) =>
+              candidate.name === exportName && candidate.enclosing?.statementIndex === definitionIndex &&
+              ((candidate.kind === "typedDeclaration" && candidate.exported && isDslGeometryValueType(candidate.valueType)) ||
+                (candidate.kind === "element" && candidate.exported && isGeometryDeclarationCategory(candidate.category)))
+                ? [index] : []
+            );
           const exportedIndex = matches.length === 1 ? matches[0]! : -1;
           if (exportedIndex >= 0) {
             const exported = statements[exportedIndex]!;
             const interfaceType = exported.kind === "typedDeclaration"
-              ? exported.valueType?.kind as ModuleGeometryInterfaceType
+              ? isDslGeometryValueType(exported.valueType) ? exported.valueType.kind : null
               : moduleGeometryInterfaceTypeOfElement(exported);
             if (interfaceType) {
               const exportedId = statementIdAt(stableStatementIdByIndex, exportedIndex, "module geometry export");

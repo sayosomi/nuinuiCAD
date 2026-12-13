@@ -3,7 +3,7 @@ import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInput
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
-import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, resolveModuleExportEntryTarget, isModuleLookupVisibleWithinBody, type ModuleLexicalLookup } from "./moduleLexicalResolution";
+import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets, isModuleLookupVisibleWithinBody, type ModuleLexicalLookup } from "./moduleLexicalResolution";
 import { scalarLiteralCandidates } from "../scalars/typedValueCandidates";
 import { BUILTIN_FUNCTION_DEFINITIONS, formatBuiltinFunctionSignatures } from "../scalars/builtinFunctions";
 import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
@@ -1685,34 +1685,21 @@ const sourceQualifiedGeometryArrayCandidates = (
   );
   if (callee.kind !== "resolved" || callee.declaration.kind !== "moduleDefinition") return [];
   const definitionIndex = callee.declaration.statementIndex;
-  const explicit = compiled.statements.flatMap((statement, blockIndex) =>
-    statement.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definitionIndex
-      ? [{ statement, blockIndex }] : []);
-  if (explicit.length) {
-    const ownerId = callee.declaration.statementId;
-    const table = explicit.length === 1 ? explicit[0] : undefined;
-    const scope = `module:${ownerId}`;
-    if (!table || !input.sourceNamespace.scopeIndex.scopes.has(scope)) return [];
-    const targets = new Set<string>();
-    const names = new Set<string>();
+  const ownerId = callee.declaration.statementId;
+  const explicit = moduleExplicitExportTargets(input, compiled.statements, definitionIndex, ownerId);
+  if (explicit) {
     const candidates: ModuleCompletionCandidate[] = [];
-    for (const [entryIndex, entry] of table.statement.entries.entries()) {
-      const lookup = resolveModuleExportEntryTarget(input, table.blockIndex, scope,
-        entry.targetSegments.map(segment => segment.name));
-      const target = lookup.kind === "resolved" ? lookup.declarations.at(-1) : undefined;
-      if (!target || targets.has(target.statementId) || names.has(entry.name)) return [];
-      targets.add(target.statementId);
-      names.add(entry.name);
+    for (const [name, { target, entryIndex }] of explicit) {
       const identity = exportSlotCompletionKey(ownerId, entryIndex, compiled.sourceSemanticAnalysis?.documentId);
       if (context.mode === "arrayReference") {
         const actual = target.statement.kind === "typedDeclaration"
           ? geometryArrayTypeOfDslValueType(target.statement.valueType) : null;
         if (actual && isGeometryArrayTypeAssignable(actual, context.expectedType)) {
-          candidates.push({ kind: "binding", label: entry.name, identity });
+          candidates.push({ kind: "binding", label: name, identity });
         }
       } else {
         const actual = moduleGeometryInterfaceTypeOfElement(target.statement);
-        if (actual) candidates.push(...geometryArrayMemberCandidates(entry.name, actual, identity, context.expectedType, endpointSeparator));
+        if (actual) candidates.push(...geometryArrayMemberCandidates(name, actual, identity, context.expectedType, endpointSeparator));
       }
     }
     return candidates;

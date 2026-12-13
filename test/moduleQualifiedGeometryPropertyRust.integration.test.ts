@@ -86,7 +86,8 @@ it.each([false, true])("#1967 preserves explicit geometry, scalar, Record and ar
     "  const Data: Box = Box(x: n)",
     "  const Values: number[] = [n, n + 1, n]",
     "  point Hidden = coordinate(x: 99, y: 99)",
-    "  export { tip: result::P, edge: result::L, fixed: G, amount: Amount, data: Data, values: Values, }",
+    "  const Points: point[] = [(3, 4), (8, 9)]",
+    "  export { tip: result::P, edge: result::L, fixed: G, amount: Amount, data: Data, values: Values, points: Points }",
     "}"
   ];
   const callee = imported ? "defs::Provider" : "Provider";
@@ -95,7 +96,14 @@ it.each([false, true])("#1967 preserves explicit geometry, scalar, Record and ar
     "point AProbe = coordinate(x: A.amount, y: A.data.x)",
     "point BProbe = coordinate(x: B.values[1], y: B.values.length)",
     "point EdgeLengths = coordinate(x: A.edge#length, y: B.edge#length)",
-    "line Use = segment(start: A.tip, end: A.fixed#end)"
+    "line Use = segment(start: A.tip, end: A.fixed#end)",
+    "const Alias: point[] = A.points",
+    "line FromAlias = segment(start: Alias[0], end: Alias[1])",
+    ...(!imported ? [
+      "const Selected: point[] = [B.tip, A.edge#end, B.tip]",
+      "point FromSelected = coordinate(x: Selected[0]#x, y: Selected[1]#x)",
+      "point Repeated = coordinate(x: Selected[2]#x, y: Selected.length)"
+    ] : [])
   ];
   const getCompiled = async () => {
     if (!imported) return fixtureFromSource(["nui 1", ...provider, ...consumer].join("\n"), true).compiled!.doc;
@@ -143,6 +151,13 @@ it.each([false, true])("#1967 preserves explicit geometry, scalar, Record and ar
       expect(result.computedGeometry.get(find("AProbe"))).toMatchObject({ kind: "point", x: 11, y: 10 });
       expect(result.computedGeometry.get(find("BProbe"))).toMatchObject({ kind: "point", x: 21, y: 3 });
       expect(result.computedGeometry.get(find("EdgeLengths"))).toMatchObject({ kind: "point", x: 10, y: 20 });
+      expect(result.computedGeometry.get(find("FromAlias"))).toMatchObject({
+        kind: "line", start: { x: 3, y: 4 }, end: { x: 8, y: 9 }
+      });
+      if (!imported) {
+        expect(result.computedGeometry.get(find("FromSelected"))).toMatchObject({ kind: "point", x: 20, y: 10 });
+        expect(result.computedGeometry.get(find("Repeated"))).toMatchObject({ kind: "point", x: 20, y: 3 });
+      }
       expect(result.computedGeometry.get(find("Use"))).toMatchObject({
         kind: "line", start: { x: 10, y: 0 }, end: { x: 10, y: 10 }, length: 10
       });
