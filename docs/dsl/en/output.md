@@ -52,6 +52,32 @@ millimetres. For paper width `W` and height `H`, the usable dimensions are
 uses those usable dimensions, so overlap reduces the stride and adjacent
 sheets physically overlap.
 
+A Module can publish a Layer with `export { layer seam: layer Seam }`. Use the
+public name on a specific instance in `layers`, for example
+`Pieces::A.seam`. This selects the published Layer for that instance only:
+it does not select the same Layer on another instance, or a caller Layer
+that shares the name. The same rule applies to instances of saved imported
+Modules. A private member, an ordinary value or geometry export, an optional
+or indexed selector, or an extra member segment cannot select a Layer.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module Piece() {
+  layer Seam
+  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))
+  export { layer seam: layer Seam }
+}
+group Pieces {
+  instance A = Piece()
+  instance B = Piece()
+}
+layout Pattern {
+  place Pieces(at: (10, 10))
+}
+svg FirstPiece(layout: Pattern, layers: [Pieces::A.seam], margin: 2)
+```
+
 For nonempty print output, positive coordinates of selected, placed output
 geometry determine the page count. The page-count extent excludes path stroke
 expansion and uses the existing exact line, Bezier, arc, and composite-path

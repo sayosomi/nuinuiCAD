@@ -616,3 +616,138 @@ describe("SAY-63 output layers DSL v1", () => {
     expect(layout.placements.map((placement) => placement.at.x)).toEqual([0, 10]);
   });
 });
+
+describe("#2257 public Module Layer output selection", () => {
+  const source = [
+    "nui 1", "layer Seam",
+    "module Piece() {", "  layer Seam", "  layer Draft",
+    "  line Outline = segment(start: (0, 0), end: (20, 0))",
+    "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
+    "  line Helper in Draft = segment(start: (0, 400), end: (20, 400))",
+    "  export { layer seam: layer Seam, outline: Outline }", "}",
+    "group Left {", "  instance A = Piece()",
+    "  line Caller in Seam = segment(start: (0, 420), end: (20, 420))", "}",
+    "group Right {", "  instance B = Piece()", "}",
+    "layout L {", "  place Left(at: (10, 10))", "  place Right(at: (260, 40))", "}",
+    "svg SA(layout: L, layers: [Left::A.seam], margin: 0)",
+    "svg SB(layout: L, layers: [Right::B.seam], margin: 0)",
+    "svg SAB(layout: L, layers: [Left::A.seam, Right::B.seam], margin: 0)",
+    "print PA(layout: L, layers: [Left::A.seam], paper: a4, orientation: portrait, overlap: 10)",
+    "print PB(layout: L, layers: [Right::B.seam], paper: a4, orientation: portrait, overlap: 10)",
+    "print PAB(layout: L, layers: [Left::A.seam, Right::B.seam], paper: a4, orientation: portrait, overlap: 10)"
+  ].join("\n");
+
+  it("keeps instance-specific Layer proofs and filters before geometry bounds and pagination", () => {
+    const result = compileFreshCanonicalText(source);
+    expect(result.diagnostics).toEqual([]);
+    if (result.status !== "valid") throw new Error("expected exact local output fixture");
+    const doc = result.doc, document = doc.document;
+    const map = doc.statementMap!;
+    const ids = (kind: string, name: string) => map.statementIdByStatementIndex!.get(
+      doc.statements.findIndex(row => row.kind === kind && row.name === name)
+    );
+    const layerIndex = doc.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "Seam" && row.enclosing !== null);
+    const layerId = map.statementIdByStatementIndex!.get(layerIndex);
+    expect(layerId).toBeTruthy();
+    const a = ids("moduleInstance", "A"), b = ids("moduleInstance", "B");
+    expect(a).toBeTruthy();
+    expect(b).not.toBe(a);
+    const selectors = document.svgOutputs[2]!.layers;
+    expect(selectors.map(layer => layer.publicLayer)).toEqual([a, b].map(instanceId => ({
+      receiverStatementId: instanceId, instancePath: [instanceId], moduleStatementId: ids("moduleDefinition", "Piece"),
+      slotBlockStatementId: map.statementIdByStatementIndex!.get(doc.statements.findIndex(row => row.kind === "moduleExportBlock")),
+      slotEntryIndex: 0, slotName: "seam", layerStatementId: layerId
+    })));
+    expect(selectors[0]!.identity).not.toBe(selectors[1]!.identity);
+    const evalOptions = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const evaluation = evaluateElementsReference(document.elements, evalOptions);
+    expect(evaluation.errors).toEqual([]);
+    const targetIds = [a,b].map(instanceId => [...doc.moduleMaterialization!.originByRuntimeElementId].find(
+      ([, origin]) => origin.kind === "moduleBody" && origin.instancePath[0] === instanceId &&
+        doc.statements[origin.sourceStatementIndex]?.name === "Stitch"
+    )?.[0]);
+    expect(new Set(targetIds).size).toBe(2);
+    expect(targetIds.every(Boolean)).toBe(true);
+    for (const outputs of [document.svgOutputs, document.printOutputs]) {
+      for (const [i, expected] of [[0], [1], [0, 1]].entries()) {
+        const plan = buildOutputPlan({ compiledDocument: doc, output: outputs[i]!, evaluation });
+        expect(plan.drawables.map(item => item.elementId)).toEqual(expected.map(index => targetIds[index]));
+        expect(plan.drawables).toMatchObject(expected.map(index => ({
+          name: "Stitch", kind: "line",
+          start: index === 0 ? { x: 10, y: 15 } : { x: 260, y: 45 },
+          end: index === 0 ? { x: 30, y: 15 } : { x: 280, y: 45 }
+        })));
+        if (plan.print) expect(plan.print.pages).toHaveLength(i === 0 ? 1 : 2);
+      }
+    }
+    const forged = { ...document.svgOutputs[0]!, layers: [{
+      ...selectors[0]!, publicLayer: { ...selectors[0]!.publicLayer!, instancePath: [b!] }
+    }] };
+    expect(() => buildOutputPlan({ compiledDocument: doc, output: forged, evaluation }))
+      .toThrow("unresolved public ownership");
+  });
+
+  it("does not substitute the same Layer in another placed instance for an empty selection", () => {
+    const result = compileFreshCanonicalText(source.replace("  place Right(at: (260, 40))\n", ""));
+    expect(result.diagnostics).toEqual([]);
+    if (result.status !== "valid") throw new Error("expected a valid selector with no matching placement");
+    const doc = result.doc;
+    const evaluation = evaluateElementsReference(doc.document.elements, buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex }));
+    const plan = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[1]!, evaluation });
+    expect(plan.empty).toBe(true);
+    expect(plan.drawables).toEqual([]);
+  });
+
+  it.each([
+    ["Left::A.draft", "output-layer-reference-undefined"],
+    ["Left::A.outline", "output-layer-reference-undefined"],
+    ["Left::A?.seam", "output-layers-entry-malformed"],
+    ["Left::A.seam#x", "output-layers-entry-malformed"],
+    ["Left::A.seam[0]", "output-layers-entry-malformed"],
+    ["Left::A.seam, Left::A.seam", "output-layers-duplicate-reference"],
+    ["Left::A.seam, ::Left::A.seam", "output-layers-duplicate-reference"]
+  ] as const)("rejects %s with an exact authored selector diagnostic", (replacement, code) => {
+    const candidate = source.replace("layers: [Left::A.seam]", "layers: [" + replacement + "]");
+    const result = compileFreshCanonicalText(candidate);
+    expect(result.status).toBe("fatal");
+    const line = candidate.split("\n").find(line => line.startsWith("svg SA("))!;
+    const token = replacement.split(", ").at(-1)!;
+    const from = candidate.indexOf(line) + line.lastIndexOf(token);
+    expect(result.diagnostics.filter(row => row.severity === "error").map(row => [row.code, row.physicalSpan?.segments]))
+      .toEqual([[code, [{ from, to: from + token.length }]]]);
+  });
+});
+
+it("#2257 round-trips generated source without collapsing the receiver and public name into one token", () => {
+  const saved = [
+    "nui 1", "module 型紙() {", "  layer 内側",
+    "  line 縫い in 内側 = segment(start: (0, 5), end: (20, 5))",
+    "  export { layer 公開: layer 内側 }", "}",
+    "group 前 {", "  instance 部品 = 型紙()", "}",
+    "layout L {", "  place 前(at: (10, 10))", "}",
+    'svg S(layout: L, layers: [default, ::前::部品.公開], margin: 0)'
+  ];
+  const quoted = saved.join("\r\n").replace("::前::部品.公開", '"前"::"部品".公開');
+  expect(compileFreshCanonicalText(quoted).diagnostics.filter(row => row.severity === "error").map(row => row.code))
+    .toEqual(["output-layers-entry-malformed"]);
+  const original = compileFreshCanonicalText(saved.join("\r\n"));
+  expect(original.diagnostics).toEqual([]);
+  if (original.status !== "valid") throw new Error("expected admissible qualified selector");
+  const output = original.doc.document.svgOutputs[0]!;
+  const block = planSourceOutputSection(original.doc.document, true).blocks.find(row => row.layoutId === output.id);
+  expect(block?.lines.find(line => line.trimStart().startsWith("layers:"))?.trim())
+    .toBe("layers: [default, ::前::部品.公開],");
+  const candidate = compileFreshCanonicalText([...saved.slice(0, -1), ...block!.lines].join("\r\n"));
+  expect(candidate.diagnostics).toEqual([]);
+  if (candidate.status !== "valid") throw new Error("expected valid projected source");
+  const actual = candidate.doc.document.svgOutputs[0]!.layers;
+  const prefix = candidate.doc.statements.findIndex(row => row.name === "部品");
+  const layerIndex = candidate.doc.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "内側");
+  const ids = candidate.doc.statementMap!.statementIdByStatementIndex!;
+  expect(actual).toMatchObject([
+    { name: "default", reference: "default" },
+    { name: "内側", reference: "::前::部品.公開", publicLayer: {
+      slotName: "公開", instancePath: [ids.get(prefix)], layerStatementId: ids.get(layerIndex)
+    } }
+  ]);
+});

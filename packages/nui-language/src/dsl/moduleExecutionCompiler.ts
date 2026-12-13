@@ -43,6 +43,8 @@ type BuildSourceOutputModel = (input: {
   elements: CadElement[];
   nameIndex: NameIndex;
   sourceNamespace?: import("./sourceLexicalNamespaceIndex").SourceLexicalNamespaceIndex;
+  moduleSemanticAnalysis?: CompileDslContext["moduleSemanticAnalysis"];
+  moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"];
   elementIdByStatementIndex: ReadonlyMap<number, string>;
   stableStatementIdByIndex?: ReadonlyMap<number, string>;
   diagnostics: DslDiagnostic[];
@@ -238,6 +240,8 @@ export const compileMaterializedExecution = ({
     elements,
     nameIndex: rootIndex,
     sourceNamespace: context.sourceLexicalResolution?.sourceNamespace,
+    moduleSemanticAnalysis: context.moduleSemanticAnalysis,
+    moduleRuntimeContext: context.moduleRuntimeContext,
     elementIdByStatementIndex: materialization.elementIdBySourceStatementIndex,
     stableStatementIdByIndex: context.stableStatementIdByIndex,
     diagnostics,

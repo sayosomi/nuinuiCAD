@@ -2210,3 +2210,91 @@ it("#1967 keeps the public export slot rename separate from its authored target 
     expect(compile(candidate, 40, true).diagnostics.filter(row => row.severity === "error")).toEqual([]);
   }
 });
+
+it("#2257 renames the public Layer slot, backing Layer and same-name line independently", () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer Seam",
+    "  line Seam = segment(start: (0, 0), end: (20, 0))",
+    "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
+    "  layer Spare",
+    "  export { layer publicSeam: layer Seam, publicLine: Seam, layer taken: layer Spare }", "}",
+    "group Placed {", "  instance A = Piece()", "}", "layout L {", "  place Placed(at: (0, 0))", "}",
+    "svg S(layout: L, layers: [Placed::A.publicSeam], margin: 0)"
+  ].join("\n");
+  const state = snapshot(source, 39, true);
+  expect(state.semantic?.compiled?.diagnostics).toEqual([]);
+  for (const [oldName, newName, froms] of [
+    ["publicSeam", "PublicChanged", [at(source, "publicSeam:"), at(source, ".publicSeam", 1)]],
+    ["Seam", "LayerChanged", [at(source, "  layer Seam", 8), at(source, "in Seam", 3), at(source, "layer Seam, publicLine", 6)]],
+    ["Seam", "LineChanged", [at(source, "  line Seam", 7), at(source, "publicLine: Seam", 12)]]
+  ] as const) {
+    for (const position of froms) {
+      const plan = planDslRenameEdits(state, position, newName);
+      expect(plan?.edits, newName).toEqual(froms.map(from => ({
+        from, to: from + oldName.length, expectedText: oldName, newText: newName
+      })));
+      expect(compile(applyEdits(source, plan!.edits), 40, true).diagnostics).toEqual([]);
+    }
+  }
+  const layerCollision = planDslRenameEdits(state, at(source, "publicSeam:"), "taken");
+  expect(layerCollision).toBeNull();
+  const layerToOrdinary = planDslRenameEdits(state, at(source, "publicSeam:"), "publicLine");
+  expect(layerToOrdinary?.edits).toEqual([at(source, "publicSeam:"), at(source, ".publicSeam", 1)].map(from => ({
+    from, to: from + 10, expectedText: "publicSeam", newText: "publicLine"
+  })));
+  const lineToLayer = planDslRenameEdits(state, at(source, "publicLine:"), "publicSeam");
+  expect(lineToLayer?.edits).toEqual([{
+    from: at(source, "publicLine:"), to: at(source, "publicLine:") + 10,
+    expectedText: "publicLine", newText: "publicSeam"
+  }]);
+  for (const [plan, name] of [[layerToOrdinary, "publicLine"], [lineToLayer, "publicSeam"]] as const) {
+    const current = compile(applyEdits(source, plan!.edits), 40, true);
+    expect(current.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+    const definition = current.moduleSemanticAnalysis?.definitions.find(item => item.name === "Piece");
+    const id = (kind: string) => current.statementMap?.statementIdByStatementIndex?.get(
+      current.statements.findIndex(row => row.kind === kind && row.name === "Seam"));
+    expect(id("element")).toBeTruthy();
+    expect(id("layerDeclaration")).toBeTruthy();
+    expect(definition?.sourceExportEntries?.slice(0, 2).map(slot =>
+      [slot.name, slot.entryIndex, slot.targetStatementId])).toEqual([
+      [name, 0, id("layerDeclaration")], [name, 1, id("element")]
+    ]);
+  }
+});
+
+it("#2257 F2 on a public Layer receiver edits the instance and its own selector without changing its proof", () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer Seam",
+    "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
+    "  export { layer visible: layer Seam }", "}",
+    "group Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "svg S(layout: L, layers: [Placed::A.visible, Placed::B.visible], margin: 0)"
+  ].join("\n");
+  const compiled = compile(source, 39, true);
+  const state = snapshot(source, 39, true);
+  const declaration = at(source, "instance A", "instance ".length);
+  const receiver = at(source, "Placed::A.visible", "Placed::".length);
+  for (const from of [declaration, receiver]) {
+    const plan = planDslRenameEdits(state, from, "RenamedA");
+    expect(plan?.edits).toEqual([declaration, receiver].map(index => ({
+      from: index, to: index + 1, expectedText: "A", newText: "RenamedA"
+    })));
+    const candidate = applyEdits(source, plan!.edits);
+    expect(candidate).toContain("[Placed::RenamedA.visible, Placed::B.visible]");
+    const after = compile(candidate, 40, true);
+    expect(after.diagnostics).toEqual([]);
+    const describe = (doc: typeof compiled) => doc.document?.svgOutputs[0]?.layers.map(layer => {
+      const proof = layer.publicLayer!;
+      return { ...proof, selector: layer.reference };
+    });
+    const before = describe(compiled);
+    expect(before?.map(row => row.selector)).toEqual(["Placed::A.visible", "Placed::B.visible"]);
+    expect(before?.[0]?.receiverStatementId).not.toBe(before?.[1]?.receiverStatementId);
+    expect(before?.[0]?.layerStatementId).toBe(before?.[1]?.layerStatementId);
+    expect(describe(after)).toEqual([
+      { ...before![0], selector: "Placed::RenamedA.visible" }, before![1]
+    ]);
+    expect(moduleSemanticStableFingerprint(after)).toBe(moduleSemanticStableFingerprint(compiled));
+  }
+});

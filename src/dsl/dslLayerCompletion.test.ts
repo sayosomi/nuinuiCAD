@@ -308,3 +308,94 @@ describe("lexical Layer reference completion (#1581)", () => {
     }
   });
 });
+
+describe("#2257 role-specific Layer completion", () => {
+  const prefix = [
+    "nui 1", "layer Elsewhere", "module Piece() {", "  layer Seam",
+    "  line Seam = segment(start: (0, 0), end: (10, 0))", "  layer Hidden",
+    "  group Inner {", "    layer Mark", "  }",
+    "  export { layer publicSeam: layer Seam, publicLine: Seam }", "}",
+    "group Placed {", "  instance A = Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}"
+  ].join("\n");
+
+  it("offers only the current receiver's public Layer at the output member", () => {
+    const { source, result } = query(prefix + "\nsvg S(layout: L, layers: [default, Placed::A.pub|licSeam], margin: 0)");
+    expect(result?.category).toBe("publicLayerMember");
+    expect(result?.candidates.map(row => [row.kind, row.label])).toEqual([["layer", "publicSeam"]]);
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("publicSeam");
+    for (const member of ["pub|", "|"]) {
+      const editing = query(prefix + `\nsvg S(layout: L, layers: [Placed::A.${member}], margin: 0)`);
+      expect(editing.result?.category, member).toBe("publicLayerMember");
+      expect(editing.result?.candidates.map(row => row.label), member).toEqual(["publicSeam"]);
+      expect(editing.source.slice(editing.result!.replacementRange.from, editing.result!.replacementRange.to)).toBe(member.replace("|", ""));
+    }
+    const uncertain = query(prefix + "\nsvg S(layout: L, layers: [Placed::Missing.pub|], margin: 0)");
+    expect(uncertain.result?.candidates).toEqual([]);
+    const ordinary = query(prefix + "\nline Q = segment(start: (0,0), end: Placed::A.pub|licLine#end)");
+    expect(ordinary.result?.candidates.map(row => row.label)).not.toContain("publicSeam");
+  });
+
+  it("refuses ambiguous typed Layer terminals in the exact Module or qualified Group", () => {
+    const moduleSite = prefix.replace("layer Seam, publicLine:", "layer S|eam, publicLine:");
+    expect(query(moduleSite.replace("  layer Seam", "  layer Seam\n  layer Seam")).result?.candidates).toEqual([]);
+    const groupSite = prefix.replace("layer Seam, publicLine:", "layer Inner::M|ark, publicLine:");
+    expect(query(groupSite.replace("    layer Mark", "    layer Mark\n    layer Mark")).result?.candidates).toEqual([]);
+    const differentScope = groupSite.replace("  group Inner {", "  layer Mark\n  group Inner {");
+    expect(query(differentScope).result?.candidates.map(candidate => candidate.label)).toEqual(["Mark"]);
+  });
+
+  it("keeps ordinary and typed RHS namespaces separate and binds the exact Group", () => {
+    const { source, result } = query(prefix.replace("layer Seam, publicLine:", "layer S|eam, publicLine:"));
+    expect(result?.category).toBe("exportLayerTarget");
+    expect(result?.candidates.map(row => [row.kind, row.label])).toEqual([["layer", "Seam"]]);
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("Seam");
+    const empty = query(prefix.replace("layer Seam, publicLine:", "layer |, publicLine:"));
+    expect(empty.result?.candidates.map(row => row.label)).toEqual(["Seam", "Hidden"]);
+    const spaced = query(prefix.replace("layer Seam, publicLine:", "layer | , publicLine:"));
+    expect(spaced.result?.category).toBe("exportLayerTarget");
+    expect(spaced.result?.candidates.map(row => row.label)).toEqual(["Seam", "Hidden"]);
+    const caret = spaced.source.indexOf("layer  , publicLine:") + "layer ".length;
+    expect(spaced.result?.replacementRange).toEqual({ from: caret, to: caret });
+    for (const retired of ["export { publicSeam: layer S|eam", "export { layer publicSeam: S|eam"]) {
+      expect(query(prefix.replace("export { layer publicSeam: layer Seam", retired)).result?.category)
+        .not.toBe("exportLayerTarget");
+    }
+    const nested = query(prefix.replace("layer Seam, publicLine:", "layer Inner::M|ark, publicLine:"));
+    expect(nested.result?.candidates.map(row => row.label)).toEqual(["Mark"]);
+    expect(nested.source.slice(nested.result!.replacementRange.from, nested.result!.replacementRange.to)).toBe("Mark");
+    expect(query(prefix.replace("publicLine: Seam", "publicLine: S|eam")).result?.category).not.toBe("exportLayerTarget");
+  });
+});
+
+it.each([false, true])("#2257 completes the same public spelling independently (Layer first=%s)", layerFirst => {
+  const table = layerFirst ? "layer Common: layer Inside, Common: Inside" : "Common: Inside, layer Common: layer Inside";
+  const source = [
+    "nui 1", "module Piece() {", "  layer Inside", "  point Inside = coordinate(x: 7, y: 8)",
+    "  export { " + table + " }", "}", "group Placed {", "  instance A = Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "line Use = segment(start: (0, 0), end: Placed::A.Common)",
+    "svg S(layout: L, layers: [Placed::A.Common], margin: 0)"
+  ].join("\n");
+  const leaf = source.indexOf(".Common") + 1;
+  const output = source.lastIndexOf(".Common") + 1;
+  const ordinary = query(source.slice(0, leaf + 1) + "|" + source.slice(leaf + 1));
+  const layer = query(source.slice(0, output + 1) + "|" + source.slice(output + 1));
+  const definition = ordinary.compiled.moduleSemanticAnalysis?.definitions.find(item => item.name === "Piece");
+  if (!definition) throw new Error("missing local Piece definition");
+  expect(definition.sourceExportEntries).toHaveLength(2);
+  const layerSlot = definition.sourceExportEntries![layerFirst ? 0 : 1]!;
+  const ordinarySlot = definition.sourceExportEntries![layerFirst ? 1 : 0]!;
+  expect(ordinary.result?.replacementRange).toEqual({ from: leaf, to: leaf + 6 });
+  expect(ordinary.result?.candidates).toEqual([expect.objectContaining({
+    label: "Common", kind: "geometry",
+    identity: "module-export-slot:" + JSON.stringify([null, definition.statementId, ordinarySlot.entryIndex])
+  })]);
+  expect(layer.result?.replacementRange).toEqual({ from: output, to: output + 6 });
+  expect(layer.result?.candidates).toEqual([expect.objectContaining({
+    label: "Common", kind: "layer",
+    identity: "moduleExportSlot:" + JSON.stringify([
+      null, definition.statementId, layerSlot.blockStatementId, layerSlot.entryIndex, "layer"
+    ])
+  })]);
+});

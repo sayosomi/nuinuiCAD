@@ -4,6 +4,8 @@ import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
 import type { DslReferencePath } from "./dslReferenceTokens";
+import type { ModuleSemanticAnalysis } from "./moduleSemanticTypes";
+import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { buildLexicalScopeIndexFromStatements } from "./lexicalScopeIndexAdapter";
 import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
@@ -757,7 +759,8 @@ export const buildSourceLexicalNamespaceIndex = (
         }, statements, definitionIndex, definitionId));
       }
       const table = explicitExportsByDefinition.get(definitionIndex);
-      return table ? table.get(name)?.target.statementIndex ?? null : undefined;
+      const slot = table?.get(name);
+      return table ? slot && slot.target.kind !== "layer" ? slot.target.statementIndex : null : undefined;
     },
     resolveGeneratedPart: (head, member) => resolveSourceGeneratedPart(baseIndex, head, member),
     resolveExternalRecordDefinition: options.recordTypes?.resolveExternalDefinition,
@@ -1000,4 +1003,44 @@ export const resolveSourceOutputLayerPath = (
     new Set(index.layerDeclarations.map(declaration => declaration.name)));
   return lookup.kind === "inaccessible" ? { ...resolution, layerFailure: "inaccessible" }
     : lookup.kind === "notKind" ? { ...resolution, layerFailure: "notLayer" } : resolution;
+};
+
+export const sourcePublicLayerSelectionIdentity = (
+  instancePath: readonly string[], documentId: string | undefined, layerStatementId: string
+): string => "public-layer:" + JSON.stringify([instancePath, documentId ?? null, layerStatementId]);
+
+/** A public selector uses ordinary Group traversal for its receiver and the
+ * same exact source export table as the defining Module's language queries. */
+export const resolveSourcePublicLayer = (
+  index: SourceLexicalNamespaceIndex,
+  statementIndex: number,
+  receiverPath: DslReferencePath,
+  memberName: string,
+  analysis: ModuleSemanticAnalysis,
+  runtime?: ModuleRuntimeContext
+) => {
+  const receiver = resolveSourceLexicalPathSegments(index, statementIndex, receiverPath, { authoredRolePath: true });
+  if (receiver.lookup.kind !== "resolved" || receiver.lookup.declaration.kind !== "moduleInstance" ||
+      receiver.segments.length !== receiverPath.segments.length ||
+      receiver.segments.slice(0, -1).some(segment => segment.kind !== "group")) return null;
+  const receiverDecl = receiver.lookup.declaration;
+  const instance = analysis.instancesByStatementId.get(receiverDecl.statementId);
+  if (!instance?.callee || instance.statementIndex !== receiverDecl.statementIndex) return null;
+  const definition = runtime
+    ? runtime.definitionFor(instance.callee.definitionIdentity)
+    : analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
+  if (!definition) return null;
+  const slot = definition.sourceExportEntries?.find(entry => entry.name === memberName && entry.layerKeywordSpan !== undefined);
+  if (!slot) return null;
+  const documentId = runtime ? definition.identity?.documentId : undefined;
+  const owner = runtime && documentId ? runtime.documentFor(documentId) : undefined;
+  if (runtime && (!runtime.valid || !owner || !documentId)) return null;
+  const declaration = (owner?.sourceLexicalNamespace ?? index).layerDeclarations.find(layer =>
+    layer.statementId === slot.targetStatementId && layer.statementIndex === slot.targetStatementIndex
+  );
+  if (!declaration || declaration.statement.kind !== "layerDeclaration") return null;
+  return {
+    receiver, instance, definition, declaration, slot, documentId,
+    instancePath: runtime ? runtime.runtimePathForInstance([], instance) : [instance.statementId]
+  };
 };

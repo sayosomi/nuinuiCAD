@@ -92,9 +92,11 @@ const sameScopeCollision = (
     const definition = analysis.definitionsByStatementId.get(target.moduleStatementId);
     const slots = definition?.sourceExportEntries;
     const current = slots?.find(slot =>
-      slot.blockStatementId === target.statementId && slot.entryIndex === target.entryIndex);
+      slot.blockStatementId === target.statementId && slot.entryIndex === target.entryIndex &&
+      Boolean(slot.layerKeywordSpan) === (target.namespace === "layer"));
     if (!current) return unavailable();
-    const conflict = slots?.find(slot => slot !== current && slot.name === newName);
+    const conflict = slots?.find(slot => slot !== current && slot.name === newName &&
+      Boolean(slot.layerKeywordSpan) === Boolean(current.layerKeywordSpan));
     if (!conflict) return null;
     const conflictingRange = moduleSemanticDeclarationRange(rangeIndex, {
       ...target, statementId: conflict.blockStatementId, entryIndex: conflict.entryIndex
@@ -252,7 +254,15 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
     if (value.kind === "coordinate") return { kind: value.kind, source: value.source };
     return value.kind;
   };
+  const publicLayerSelections = [
+    ...(compiled.document?.printOutputs ?? []), ...(compiled.document?.svgOutputs ?? [])
+  ].map(output => output.layers.flatMap((layer, index) => {
+    const proof = layer.publicLayer;
+    return proof ? [[index, proof.receiverStatementId, proof.instancePath, proof.moduleStatementId,
+      proof.slotBlockStatementId, proof.slotEntryIndex, proof.layerStatementId, proof.documentId ?? null]] : [];
+  }));
   return JSON.stringify({
+    publicLayerSelections,
     definitions: analysis.definitions.map((definition) => ({
       id: definition.statementId,
       body: definition.bodyStatementIds,
@@ -271,6 +281,10 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
         target: targetFingerprint(record.target),
         fields: record.fields.map((field) => ({ field: field.field, expression: expressionFingerprint(field.expression) }))
       })),
+      publicLayers: (definition.sourceExportEntries ?? []).flatMap(slot => slot.layerKeywordSpan ? [{
+        block: slot.blockStatementId, index: slot.entryIndex, target: slot.targetStatementId,
+        segments: slot.declarationStatementIds
+      }] : []),
       exports: definition.exports.map((entry) => entry.kind === "geometry"
         ? { id: entry.exportedStatementId, kind: entry.kind, category: entry.category }
         : entry.kind === "record"
@@ -423,7 +437,13 @@ export const analyzeModuleSemanticRename = (
   const targetKey = moduleSemanticTargetKey(target);
   const entries: SourceSemanticRenameSpliceEntry[] = [];
   const seen = new Set<string>();
-  const tokens = parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ?? index.tokens;
+  const isPublicLayerReceiver = target.kind === "moduleInstance" && [
+    ...(compiled.document?.printOutputs ?? []), ...(compiled.document?.svgOutputs ?? [])
+  ].some(output => output.layers.some(layer => layer.publicLayer?.receiverStatementId === target.statementId));
+  const receiverOccurrences = isPublicLayerReceiver ? canonicalModuleOccurrences(compiled, target) : null;
+  if (isPublicLayerReceiver && !receiverOccurrences) return { verdict: "rejected", reason: "span-mismatch" };
+  const tokens = parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ??
+    (receiverOccurrences ? [...index.tokens, ...receiverOccurrences.tokens] : index.tokens);
   for (const token of tokens) {
     if (moduleSemanticTargetKey(token.target) !== targetKey) continue;
     const statementIndex = statementIndexForOffset(compiled, token.from);

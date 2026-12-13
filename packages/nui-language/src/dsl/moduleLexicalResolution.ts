@@ -9,6 +9,7 @@ import {
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
 import type { DslModuleExportEntry, DslStatement } from "./dslTypes";
+import { moduleExportNameKey } from "./dslExportParser";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { DslNonArrayValueType } from "./dslValueTypes";
 
@@ -126,20 +127,30 @@ export const resolveModuleLexicalPath = <T, D = unknown>(
 /** An export mapping starts inside the declaring Module and traverses only
  * authored Groups. Each hop uses the same source namespace as normal lookups. */
 export const resolveModuleExportEntryTarget = <T, D>(
-  input: ModuleLexicalResolutionInput<T, D>, blockIndex: number, bodyScopeId: ScopeId, path: readonly string[]
+  input: ModuleLexicalResolutionInput<T, D>, blockIndex: number, bodyScopeId: ScopeId, path: readonly string[], terminalLayer = false
 ): { kind: "resolved"; declarations: readonly SourceLexicalDeclaration[] } |
    { kind: "invalid"; segmentIndex: number; reason: "unresolved" | "ambiguous" | "ineligible" } => {
   const declarations: SourceLexicalDeclaration[] = [];
   let previous: SourceLexicalDeclaration | undefined;
   for (const [i, name] of path.entries()) {
+    const layer = terminalLayer && i + 1 === path.length;
     const lookup = previous
-      ? resolveSourceLexicalPathFromDeclaration(input.sourceNamespace, previous, [name])
-      : resolveModuleLexicalDeclaration(input, blockIndex, name, { scopeId: bodyScopeId });
-    if (lookup.kind !== "resolved") return { kind: "invalid", segmentIndex: i,
-      reason: lookup.kind === "ambiguous" ? "ambiguous" : lookup.kind === "parameter" || lookup.kind === "iteration" ? "ineligible" : "unresolved" };
+      ? resolveSourceLexicalPathFromDeclaration(input.sourceNamespace, previous, [name], layer ? { terminalNamespace: "layer" } : undefined)
+      : layer
+        ? resolveSourceLexicalPath(input.sourceNamespace, blockIndex, { absolute: false, segments: [name] }, { terminalNamespace: "layer" })
+        : resolveModuleLexicalDeclaration(input, blockIndex, name, { scopeId: bodyScopeId });
+    if (lookup.kind !== "resolved") {
+      const wrongKind = layer && lookup.kind === "undefined" && (previous
+        ? resolveSourceLexicalPathFromDeclaration(input.sourceNamespace, previous, [name]).kind === "resolved"
+        : resolveModuleLexicalDeclaration(input, blockIndex, name, { scopeId: bodyScopeId }).kind !== "undefined");
+      return { kind: "invalid", segmentIndex: i,
+        reason: lookup.kind === "ambiguous" ? "ambiguous"
+          : wrongKind || lookup.kind === "parameter" || lookup.kind === "iteration" ? "ineligible" : "unresolved" };
+    }
     const declaration = lookup.declaration;
     if ((!previous && declaration.scopeId !== bodyScopeId) ||
         (i + 1 < path.length ? declaration.kind !== "group" :
+          terminalLayer ? declaration.kind !== "layer" || declaration.statement.kind !== "layerDeclaration" :
           !(declaration.kind === "geometry" && declaration.statement.kind === "element" && !declaration.statement.extractPart ||
             (declaration.kind === "typedDeclaration" || declaration.kind === "recordValue") &&
             declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const"))) {
@@ -169,26 +180,34 @@ export const resolveModuleExportTable = <T, D>(
   const targetIds = new Set<string>();
   let invalid = false;
   for (const [entryIndex, entry] of block.entries.entries()) {
-    const lookup = resolveModuleExportEntryTarget(input, block.index, scope, entry.targetSegments.map(segment => segment.name));
+    const isLayer = entry.layerKeywordSpan !== undefined;
+    if (isLayer !== (entry.publicLayerKeywordSpan !== undefined)) {
+      invalid = true;
+      reportInvalid?.(block.index, entry, "ineligible");
+      continue;
+    }
+    const nameKey = moduleExportNameKey(entry.name, isLayer);
+    const lookup = resolveModuleExportEntryTarget(input, block.index, scope,
+      entry.targetSegments.map(segment => segment.name), isLayer);
     if (lookup.kind === "invalid") {
       invalid = true;
       reportInvalid?.(block.index, entry, lookup.reason, lookup.segmentIndex);
       continue;
     }
     const target = lookup.declarations.at(-1)!;
-    if (targetIds.has(target.statementId) || result.has(entry.name)) {
+    if (targetIds.has(target.statementId) || result.has(nameKey)) {
       invalid = true;
       reportInvalid?.(block.index, entry, "duplicate");
       continue;
     }
     targetIds.add(target.statementId);
-    result.set(entry.name, { entry, target, entryIndex, declarations: lookup.declarations });
+    result.set(nameKey, { entry, target, entryIndex, declarations: lookup.declarations });
   }
   if (invalid) result.clear();
   return { block, entries: result };
 };
 
-/** Source-only projection of a complete table. No table, or an invalid or empty table, grants no public names. */
+/** Ordinary value/geometry projection of one complete table. Layer slots never enter this lookup. */
 export const moduleExplicitExportTargets = <T, D>(
   input: ModuleLexicalResolutionInput<T, D>,
   statements: readonly DslStatement[],
@@ -198,7 +217,10 @@ export const moduleExplicitExportTargets = <T, D>(
   const blocks = statements.flatMap((statement, index) =>
     statement.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definitionIndex
       ? [{ entries: statement.entries, index }] : []);
-  return resolveModuleExportTable(input, blocks, `module:${definitionId}`)?.entries;
+  const table = resolveModuleExportTable(input, blocks, `module:${definitionId}`);
+  return table && new Map(Array.from(table.entries.values())
+    .filter(slot => slot.entry.layerKeywordSpan === undefined)
+    .map(slot => [slot.entry.name, slot]));
 };
 
 const isDescendantOrSelf = (index: SourceLexicalNamespaceIndex, child: ScopeId, ancestor: ScopeId): boolean => {

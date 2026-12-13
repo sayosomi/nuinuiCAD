@@ -29,7 +29,7 @@ export type ModuleSemanticTarget =
   | { kind: "moduleParameter"; slot: ModuleParameterSlot }
   | { kind: "moduleInstance"; statementId: StatementIdentity }
   | { kind: "moduleSource"; statementId: StatementIdentity; documentId?: DocumentId }
-  | { kind: "moduleExportSlot"; statementId: StatementIdentity; moduleStatementId: StatementIdentity; entryIndex: number; documentId?: DocumentId }
+  | { kind: "moduleExportSlot"; statementId: StatementIdentity; moduleStatementId: StatementIdentity; entryIndex: number; namespace?: "layer"; documentId?: DocumentId }
   | { kind: "moduleElementLocalVariable"; statementId: StatementIdentity; variableIndex: number }
   | { kind: "moduleIteration"; statementId: StatementIdentity }
   | { kind: "documentBinding"; bindingId: BindingId };
@@ -98,7 +98,7 @@ export const moduleSemanticTargetKey = (target: ModuleSemanticTarget): string =>
   if (target.kind === "documentBinding") return `documentBinding:${target.bindingId}`;
   if (target.kind === "moduleExportSlot") {
     return `moduleExportSlot:${JSON.stringify([target.documentId ?? null, target.moduleStatementId,
-      target.statementId, target.entryIndex])}`;
+      target.statementId, target.entryIndex, ...(target.namespace === "layer" ? ["layer"] : [])])}`;
   }
   if (target.kind === "moduleSource" && target.documentId !== undefined) {
     return `foreignModuleSource:${JSON.stringify([target.documentId, target.statementId])}`;
@@ -109,6 +109,7 @@ export const moduleSemanticTargetKey = (target: ModuleSemanticTarget): string =>
 export const publicSlotTarget = (source: ModuleSourceExportEntry, moduleStatementId: StatementIdentity, documentId?: DocumentId):
   Extract<ModuleSemanticTarget, { kind: "moduleExportSlot" }> => ({
   kind: "moduleExportSlot", statementId: source.blockStatementId, moduleStatementId, entryIndex: source.entryIndex,
+  ...(source.layerKeywordSpan ? { namespace: "layer" as const } : {}),
   ...(documentId !== undefined ? { documentId } : {})
 });
 
