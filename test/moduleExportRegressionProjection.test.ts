@@ -18,6 +18,13 @@ import endpointSources from "./fixtures/issue1260-d1/canonical-sources.json";
 import ordinalSources from "./fixtures/issue1194-d1/canonical-sources.json";
 import ordinalResidualSources from "./fixtures/issue1194-d1/residual-authored-sources.json";
 import ordinalResidual3Sources from "./fixtures/issue1194-d1/residual3-authored-sources.json";
+import adjacent1410 from "./fixtures/issue1410/adjacent.json";
+import adjacent1412 from "./fixtures/issue1412/adjacent.json";
+import { cases as cases1464 } from "./fixtures/issue-1464/cases";
+import reductions1468 from "./fixtures/issue-1468/r2-r3.json";
+import matrix1488 from "./fixtures/issue-1488/matrix.json";
+import { reductions as reductions1428 } from "./fixtures/issue-stage7/reductions";
+import { campaign as campaign1428 } from "./fixtures/issue-stage7/model";
 
 const individualSeals = (
   registries: readonly Readonly<Record<string, { source: string; saved?: Record<string, string> }>>[]
@@ -28,9 +35,26 @@ const individualSeals = (
   })
 )));
 
+const candidateArchivedInputs = [
+  ...adjacent1410.map(row => row.source),
+  ...adjacent1412.map(row => row.source),
+  cases1464.find(row => row.id === "I05")!.source,
+  ...reductions1468.map(row => row.source),
+  ...matrix1488.flatMap(row => [...Object.values(row.saved), row.dirty]),
+  ...[...reductions1428, ...campaign1428()].map(row => row.source)
+];
+// Central projections already own their exact source; only the remaining
+// independently inventoried inputs are part of the dedicated replay registry.
+const supplementalSources = candidateArchivedInputs.flatMap(source => {
+  const sha256 = createHash("sha256").update(source).digest("hex");
+  if (sha256 in canonicalProjections) return [];
+  return [{ source: (canonical as SealedSources)[sha256]?.source ?? source }];
+});
+
 const additionalSources = individualSeals([
   generatedCarrySources, recordMatrixSources, endpointSources,
-  ordinalSources, ordinalResidualSources, ordinalResidual3Sources
+  ordinalSources, ordinalResidualSources, ordinalResidual3Sources,
+  Object.fromEntries(supplementalSources.map((item, index) => [index, item]))
 ]);
 
 type SealedSources = Readonly<Record<string, { source: string; sha256: string }>>;
@@ -39,7 +63,7 @@ const ledgers: readonly [string, SealedSources, Readonly<Record<string, ModuleEx
   ["#1464", source1464, projections1464, 7, 8],
   ["#1503", source1503, projections1503, 15, 52],
   ["#1511", source1511, projections1511, 1, 3],
-  ["additional exact replay sources", additionalSources, additionalProjections, 241, 419]
+  ["additional exact replay sources", additionalSources, additionalProjections, 299, 488]
 ];
 const legacy = /^[ \t]*export[ \t]+(?:const|point|line|path|curve|arc|text|image)\b/gm;
 

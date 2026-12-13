@@ -103,8 +103,12 @@ describe("Issue #1415 scalar metamorphic regression", () => {
     counts.compiler++;
     // Model instances identify the only public member sites changed in the replay.
     // Keep the generator, seeded input, and independent identity map intact.
+    const authored = program.module
+      ? program.source.replace("  export const value: number = ", "  const value: number = ")
+        .replace("\n}\n", "\n  export { value: value }\n}\n")
+      : program.source;
     const source = (program.module?.instances ?? []).reduce(
-      (text, instance) => text.replaceAll(instance.name + "::value", instance.name + ".value"), program.source
+      (text, instance) => text.replaceAll(instance.name + "::value", instance.name + ".value"), authored
     );
     const compiled = compileCanonicalText(initial, source);
     expect(compiled.diagnostics, source).toEqual([]);

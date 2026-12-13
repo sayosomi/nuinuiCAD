@@ -2268,17 +2268,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const localModuleExportDeclaration = (definition: DefinitionState | null | undefined, name: string) => {
     if (!definition) return undefined;
-    const explicit = sourceExportEntriesByDefinition.get(definition.statementIndex);
-    if (explicit) {
-      const slot = explicit.find(candidate => candidate.name === name);
-      return slot ? { statementIndex: slot.targetStatementIndex, statement: statements[slot.targetStatementIndex] } : undefined;
-    }
-    // Historical modifier during the same-PR migration. Modules with a
-    // table never borrow a declaration outside the explicit public slots.
-    return definition.bodyStatementIndexes
-      .map((statementIndex) => ({ statementIndex, statement: statements[statementIndex] }))
-      .find(({ statement }) => isDirectModuleChild(statement, definition.statementIndex) &&
-        statement.name === name && statementIsExported(statement));
+    const slot = sourceExportEntriesByDefinition.get(definition.statementIndex)?.find(candidate => candidate.name === name);
+    return slot ? { statementIndex: slot.targetStatementIndex, statement: statements[slot.targetStatementIndex] } : undefined;
   };
 
   const qualifiedScalarExportFor = (
@@ -2604,9 +2595,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ...(member.property ? { property: member.property } : {})
     };
   };
-
-  const statementIsExported = (statement: DslStatement | undefined): boolean =>
-    Boolean(statement && (statement.kind === "typedDeclaration" || statement.kind === "element") && statement.exported);
 
   function qualifiedRecordExportFor(
     qualified: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
@@ -9414,48 +9402,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           fieldExpressions,
           declaredValueType: value.declaredValueType
         };
-        if (statementIsExported(statement) && !isDirectModuleChild(statement!, definition.statementIndex)) {
-          addLocal(value.statementIndex, {
-            code: "module-invalid-export",
-            span: (statement!.kind === "typedDeclaration" || statement!.kind === "element" ? statement!.exportSpan : null) ?? statement!.nameSpan ?? statement!.keywordSpan,
-            message: "export は module 直下の名前付き record value にのみ指定できます。",
-            presentation: { key: "diagnostic.module-invalid-export" }
-          });
-        }
         return result;
       });
     recordValuesByDefinition.set(definition.statementIndex, definitionRecordValues);
-    const definitionExports = [...body.exports];
-    const exportedNames = new Set(definitionExports.map((entry) => entry.name));
-    for (const recordValue of definitionRecordValues) {
-      const statement = statements[recordValue.value.statementIndex];
-      if (!statementIsExported(statement) || !isDirectModuleChild(statement!, definition.statementIndex)) continue;
-      if (!recordValue.value.name || !recordValue.value.typeIdentity || !recordValue.target) continue;
-      if (exportedNames.has(recordValue.value.name)) {
-        addLocal(recordValue.value.statementIndex, {
-          code: "module-duplicate-export",
-          span: (statement!.kind === "typedDeclaration" || statement!.kind === "element" ? statement!.exportSpan : null) ?? statement!.nameSpan ?? statement!.keywordSpan,
-          message: `module export「${recordValue.value.name}」が重複しています。`,
-          presentation: { key: "diagnostic.module-duplicate-export", parameters: { name: recordValue.value.name } }
-        });
-        continue;
-      }
-      const recordDefinition = recordDefinitionFor(recordValue.value.typeIdentity);
-      if (!recordDefinition) continue;
-      definitionExports.push({
-        kind: "record",
-        ownerModuleDefinitionStatementId: definition.statementId,
-        exportedStatementId: recordValue.value.statementId,
-        exportedStatementIndex: recordValue.value.statementIndex,
-        sourceOrder: recordValue.value.statementIndex,
-        name: recordValue.value.name,
-        valueType: recordValue.value.declaredValueType,
-        typeIdentity: recordValue.value.typeIdentity,
-        definition: recordDefinition,
-        backingTarget: recordValue.target
-      });
-      exportedNames.add(recordValue.value.name);
-    }
     const collectionAnalysis = sourceNamespace.geometryArraySemanticAnalysis;
     const definitionCollections = collectionAnalysis
       ? [
@@ -9466,33 +9415,6 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           }))
         ].filter((value) => value.ownerModuleDefinitionStatementIndex === definition.statementIndex)
       : [];
-    for (const collectionValue of definitionCollections) {
-      const statement = statements[collectionValue.statementIndex];
-      if (!statement || !statementIsExported(statement) || !isDirectModuleChild(statement, definition.statementIndex)) continue;
-      if (!collectionValue.name || exportedNames.has(collectionValue.name)) {
-        if (collectionValue.name && exportedNames.has(collectionValue.name)) {
-          addLocal(collectionValue.statementIndex, {
-            code: "module-duplicate-export",
-            span: (statement.kind === "typedDeclaration" || statement.kind === "element" ? statement.exportSpan : null) ?? statement.nameSpan ?? statement.keywordSpan,
-            message: `module export「${collectionValue.name}」が重複しています。`,
-            presentation: { key: "diagnostic.module-duplicate-export", parameters: { name: collectionValue.name } }
-          });
-        }
-        continue;
-      }
-      definitionExports.push({
-        kind: "collection",
-        ownerModuleDefinitionStatementId: definition.statementId,
-        exportedStatementId: collectionValue.statementId,
-        exportedStatementIndex: collectionValue.statementIndex,
-        sourceOrder: collectionValue.statementIndex,
-        name: collectionValue.name,
-        valueType: collectionValue.valueType,
-        ...("declaredValueType" in collectionValue && isDslOptionalValueType(collectionValue.declaredValueType)
-          ? { declaredValueType: collectionValue.declaredValueType } : {})
-      });
-      exportedNames.add(collectionValue.name);
-    }
     const explicit = sourceExportEntriesByDefinition.get(definition.statementIndex);
     if (explicit) {
       const explicitExports: ResolvedModuleExport[] = [];
@@ -9544,7 +9466,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
       exportsByDefinition.set(definition.statementIndex, explicitExports);
     } else {
-      exportsByDefinition.set(definition.statementIndex, definitionExports);
+      exportsByDefinition.set(definition.statementIndex, []);
     }
   }
 

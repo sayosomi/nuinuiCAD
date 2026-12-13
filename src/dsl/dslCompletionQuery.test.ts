@@ -367,7 +367,7 @@ describe("queryDslCompletion", () => {
       "nui 1",
       "point Origin = coordinate(x: 0, y: 0)",
       "const Shift: number = 5",
-      `module M(Input: ${type}) {\n  export point O = coordinate(x: 1, y: 2)\n}`,
+      `module M(Input: ${type}) {\n  point O = coordinate(x: 1, y: 2)\n  export { O: O }\n}`,
       `instance Use = M(Input: ${value}`
     ].join("\n");
     const start = source.lastIndexOf("Shi");
@@ -1144,7 +1144,8 @@ describe("queryDslCompletion", () => {
       "point P = coordinate(x: 0, y: 0)",
       "line L = segment(start: P, end: P)",
       "module Producer() {",
-      "  export point Public = coordinate(x: 0, y: 0)",
+      "  point Public = coordinate(x: 0, y: 0)",
+      "  export { Public: Public }",
       "}",
       "module Strict(input: line, width: number) {",
       "}",
@@ -1262,8 +1263,8 @@ describe("queryDslCompletion", () => {
 
   it("selects the lexical instance when the same spelling is used in sibling scopes", () => {
     const source = [
-      "nui 1", "module M1() {", "  export const first: number = 1", "}",
-      "module M2() {", "  export const second: number = 2", "}",
+      "nui 1", "module M1() {", "  const first: number = 1", "  export { first: first }", "}",
+      "module M2() {", "  const second: number = 2", "  export { second: second }", "}",
       "group A {", "  instance foo = M1()", "  const resultA: number = foo.first", "}",
       "group B {", "  instance foo = M2()", "  const resultB: number = foo.second", "}"
     ].join("\n");
@@ -1358,10 +1359,10 @@ describe("queryDslCompletion", () => {
   it("#2320 completes ordinary public members only for the exact export and optional mode", () => {
     const base = [
       "nui 1", "record Pair(x: number)", "module M() {",
-      "  export const values: number[] = [1, 2]",
-      "  export const maybe: number[]? = none",
-      "  export const pair: Pair = Pair(x: 3)",
-      "  const privateValues: number[] = [4]", "}", "instance I = M()"
+      "  const values: number[] = [1, 2]",
+      "  const maybe: number[]? = none",
+      "  const pair: Pair = Pair(x: 3)",
+      "  const privateValues: number[] = [4]", "  export { values: values, maybe: maybe, pair: pair }", "}", "instance I = M()"
     ].join("\n");
     for (const [access, expected] of [
       ["I.values.le", ["length"]], ["I.maybe?.le", ["length"]], ["I.pair.x", ["x"]],
@@ -1377,9 +1378,9 @@ describe("queryDslCompletion", () => {
   it("#2320 completes only the public path in a builtin endpoint operand", () => {
     const base = [
       "nui 1", "module M() {",
-      "  export line Public = segment(start: (0, 0), end: (2, 0))",
+      "  line Public = segment(start: (0, 0), end: (2, 0))",
       "  line Private = segment(start: (0, 0), end: (1, 0))",
-      "  export point Origin = coordinate(x: 0, y: 0)", "}", "instance I = M()"
+      "  point Origin = coordinate(x: 0, y: 0)", "  export { Public: Public, Origin: Origin }", "}", "instance I = M()"
     ].join("\n");
     for (const [name, expected] of [["Public", ["start", "end"]], ["Private", []], ["Origin", []]] as const) {
       const operand = `I.${name}#start`;
@@ -1613,8 +1614,8 @@ it.each([
   const source = [
     "nui 1", "line Edge = segment(start: (0, 0), end: (7, 0))",
     "extract E(source: Edge, parts: [Part: start..end])",
-    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))",
-    " line Private = segment(start: (0, 0), end: (11, 0))", "}",
+    "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))",
+    " line Private = segment(start: (0, 0), end: (11, 0))", " export { Edge: Edge }", "}",
     "instance M = Maker()", line
   ].join("\n");
   const sourceRevision = 7;
@@ -1634,8 +1635,8 @@ it.each([
 it.each(["M.Private#length", "G.Edge#length"] as const)("#2320 offers no geometry properties through an unproved member %s", reference => {
   const source = [
     "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
-    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))",
-    " line Private = segment(start: (0, 0), end: (11, 0))", "}", "instance M = Maker()",
+    "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))",
+    " line Private = segment(start: (0, 0), end: (11, 0))", " export { Edge: Edge }", "}", "instance M = Maker()",
     `const value: number = ${reference}`
   ].join("\n");
   const sourceRevision = 7;
@@ -1660,7 +1661,7 @@ it.each([
     "nui 1", "line L = segment(start: (0, 0), end: (7, 0))",
     "extract E(source: L, parts: [Part: start..end])",
     "record Size(width: number)", "const A: Size = Size(width: 9)", "const items: number[] = [1, 2]",
-    "module Maker() {", " export const Width: number = 10", " const Private: number = 11", "}", "instance M = Maker()",
+    "module Maker() {", " const Width: number = 10", " const Private: number = 11", " export { Width: Width }", "}", "instance M = Maker()",
     `const result: number = ${expression}`
   ].join("\n");
   const sourceRevision = 7;
@@ -1681,9 +1682,9 @@ it.each([
 
 it("#2320 completes only writable owners and authored endpoint selectors in mutation headers", () => {
   const source = [
-    "nui 1", "module Maker() {", "  export line Edge = segment(start: (0, 0), end: (10, 0))",
-    "  export point Origin = coordinate(x: 0, y: 0)",
-    "  line Private = segment(start: (0, 1), end: (5, 1))", "}",
+    "nui 1", "module Maker() {", "  line Edge = segment(start: (0, 0), end: (10, 0))",
+    "  point Origin = coordinate(x: 0, y: 0)",
+    "  line Private = segment(start: (0, 1), end: (5, 1))", "  export { Edge: Edge, Origin: Origin }", "}",
     "instance M = Maker()", "line A = segment(start: (0, 0), end: (20, 0))",
     "extract Cut(source: A, parts: [Part: start..end])",
     "extend A#end(to: (25, 0))", "extend M.Edge#end(to: (15, 0))", "reverse Cut.Part()", "extend Cut.Part#end(to: (30, 0))"
@@ -1779,7 +1780,7 @@ it.each([
 
 it("#2320 does not complete a retired instance namespace but retains current Module and Group spellings", () => {
   const head = [
-    "nui 1", "module Maker() {", "  export const Width: number = 10", "}",
+    "nui 1", "module Maker() {", "  const Width: number = 10", "  export { Width: Width }", "}",
     "instance I = Maker()", "group G {", "  point Pin = coordinate(x: 0, y: 0)", "}"
   ].join("\n");
   for (const expression of ["I::", "I::Wi"]) {

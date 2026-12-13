@@ -13,7 +13,7 @@ import historical from "./fixtures/issue1412/adjacent.json";
 import regressions from "./fixtures/issue1419/regressions.json";
 import { checkCompiler, checkValues } from "./fixtures/issue1419/assertions";
 import { blank, configuration, makePair, replaySeed, slotFor, type Program } from "./fixtures/issue1419/model";
-import { canonicalRegressionSource } from "./canonicalRegressionSource";
+import { canonicalRegressionSource, projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 
 // Preserve exact historical replay seeds, including all six cells known to
 // have detected a defect. For other cells keep the distinct shape/count and
@@ -106,7 +106,7 @@ describe("Issue #1419 evaluator boundary and detector regressions", () => {
   };
 
   for (const id of ["X02", "X05", "X07"]) it(`calibration ${id}`, async () => {
-    const source = historical.find(c => c.id === id)!.source;
+    const source = projectDedicatedModuleExportSource(historical.find(c => c.id === id)!.source);
     counts.compiler++;
     const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source);
     expect(compiled.status).toBe("valid"); expect(compiled.diagnostics).toEqual([]);

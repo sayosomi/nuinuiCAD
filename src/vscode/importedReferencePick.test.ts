@@ -191,7 +191,8 @@ it.each(rankScenarios)("#1839 ranks public Module points by instance Source scop
   const { rankReferencePickPointHits } = await import("./referencePickPointRanking");
   const { parseDslSnapshot } = await import("@nuinuicad/nui-language");
   const definition = `export module M() {
-  export point Out = coordinate(x: 0, y: 0)
+  point Out = coordinate(x: 0, y: 0)
+  export { Out: Out }
 }`;
   const geometry = rankPerformance ? Array.from({ length: 1000 }, (_, i) =>
     `point Filler${i} = coordinate(x: ${i < 12 ? 0 : i + 100}, y: ${i < 12 ? 0 : 10})`

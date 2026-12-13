@@ -736,9 +736,10 @@ group G {
 text ChoiceLabel = label(text: "clockwise=\${IsClockwise}, direct=\${Arc#direction == @clockwise}, radius=\${Arc#length > 0}, group=\${G::Arc#direction == @clockwise}", anchor: none, size: 3)
 arc RootRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: RootDirection)
 module Maker() {
-  export arc Exported = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @counterclockwise)
+  arc Exported = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @counterclockwise)
   const LocalDirection: choice(counterclockwise, clockwise) = Exported#direction
-  export arc LocalRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: LocalDirection)
+  arc LocalRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: LocalDirection)
+  export { Exported: Exported, LocalRead: LocalRead }
 }
 instance Use = Maker()
 const PublicDirection: choice(counterclockwise, clockwise) = Use.Exported#direction

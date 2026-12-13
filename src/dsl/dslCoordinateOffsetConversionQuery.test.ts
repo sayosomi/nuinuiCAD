@@ -87,7 +87,7 @@ it.each([
 it("proves the unused Module definition in both directions without creating an instance", () => {
   const source = [
     "nui 1", "export module Marker(Base: point, height: number) {",
-    "  export point Target = coordinate(x: Base#x - 10, y: Base#y + height / 2)", "}"
+    "  point Target = coordinate(x: Base#x - 10, y: Base#y + height / 2)", "  export { Target: Target }", "}"
   ].join("\n");
   const forward = at(source, "to-offset");
   expect(forward.status).toBe("planned");
@@ -100,7 +100,7 @@ it("proves the unused Module definition in both directions without creating an i
 
 it.each([
   ["separate Module instances", [
-    "module M() {", "  export point Base = coordinate(x: 10, y: 20)", "}",
+    "module M() {", "  point Base = coordinate(x: 10, y: 20)", "  export { Base: Base }", "}",
     "instance First = M()", "instance Second = M()"
   ], "First.Base#x", "Second.Base#y"],
   ["equal index values from different bindings", [

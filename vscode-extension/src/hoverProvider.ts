@@ -224,8 +224,9 @@ export const createNuiHoverProvider = (
       const semantic = currentCompiledSemanticSnapshotFor(session);
       const graphHost = !semantic || semantic.compiled.statements.some(statement => statement.kind === "import")
         ? activeVscodeMultiDocumentHost() : null;
-      const result = graphHost
-        ? (await graphHost.moduleExportDocumentationHoverFor(document, normalizedOffset)).value
+      const graphResult = graphHost ? await graphHost.moduleExportDocumentationHoverFor(document, normalizedOffset) : null;
+      const result = graphResult
+        ? (graphResult.handled ? graphResult.value : null)
         : semantic && queryDslModuleExportDocumentationHoverTarget({
             source: { normalizedSource, sourceRevision: semantic.sourceRevision },
             position: normalizedOffset, semantic

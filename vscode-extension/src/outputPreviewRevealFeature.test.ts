@@ -405,7 +405,7 @@ describe("VS Code Output Preview Reveal lifecycle", () => {
               kind: "dependency-saved",
               documentId: documentIdFromHost("file:///tmp/probe.nui"),
               savedSourceFingerprint: savedSourceFingerprintFromHost("panel-fixture"),
-              normalizedSource: "nui 1\nexport module Panel() {\n  export line Edge = segment(start: (0, 10), end: (10, 10))\n}"
+              normalizedSource: "nui 1\nexport module Panel() {\n  line Edge = segment(start: (0, 10), end: (10, 10))\n  export { Edge: Edge }\n}"
             } }
           : { status: "failed", reason: "missing" }
       },

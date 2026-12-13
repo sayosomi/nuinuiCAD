@@ -991,10 +991,21 @@ const parseLine = (
         ...baseFrom({ name: "", nameSpan: null, keywordSpan: { start: 0, end: 6 },
           opensBlock: false, payloadSpans: {}, attrs: [] }, line, endLine),
         kind: "moduleExportBlock",
-        entries: exportBlock.entries
+        // Partial syntax is not authority for dirty Source completion or lowering.
+        entries: exportBlock.diagnostics.length ? [] : exportBlock.entries
       },
-      diagnostics: exportBlock.diagnostics.map(item =>
-        diagnostic(line, item.message, item.code, project(item.span) ?? undefined, item.presentation))
+      diagnostics: exportBlock.diagnostics.map(item => {
+        const primary = project(item.span);
+        const first = item.firstNameSpan ? project(item.firstNameSpan) : null;
+        return {
+          ...diagnostic(line, item.message, item.code, primary ?? undefined, item.presentation),
+          exactSpanOnly: true,
+          ...(first ? { relatedInformation: [{
+            message: "First export with this name", physicalSpan: first,
+            presentation: { key: "diagnostic.related.first-export" }
+          }] } : {})
+        };
+      })
     };
   }
   if (keyword === dslStatementKeywords.export) {
@@ -1161,6 +1172,17 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
     }
     if (statement.kind === "fileReExport" && statement.enclosing) {
       diagnostics.push(diagnostic(statement.line, "file re-export は文書のトップレベルにのみ書けます。", "file-reexport-top-level-only"));
+    }
+    if ((statement.kind === "typedDeclaration" || statement.kind === "element") &&
+        statement.exported && stack.some(frame => frame.kind === "moduleDefinition")) {
+      diagnostics.push({
+        ...diagnostic(statement.line,
+          "Module 内の宣言に export 修飾子は使用できません。export { 公開名: 内部名 } を使用してください。",
+          "module-declaration-export-retired", statement.exportPhysicalSpan ?? undefined),
+        exactSpanOnly: true
+      });
+      // Invalid Source must not publish a member to dirty completion or any other semantic consumer.
+      statement.exported = false;
     }
     if (statement.kind === "moduleExportBlock") {
       if (top?.kind !== "moduleDefinition") {

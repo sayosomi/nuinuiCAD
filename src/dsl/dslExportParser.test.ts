@@ -9,19 +9,23 @@ import { parseDslExportStatement, parseDslExportedGeometryStatement } from "@nui
 import { parseDsl } from "@nuinuicad/nui-language";
 
 describe("DSL exported geometry parser", () => {
-  it("#2165 projects an exported const Layer token independently of its type and multiline value", () => {
+  it("#2165 projects a geometry const Layer token independently of its explicit public slot and multiline value", () => {
     const source = [
       "nui 1", "module Piece() {", "  layer Ink",
-      "  export const Anchor: point in Ink = coordinate(",
-      "    x: 3, y: 4", "  )", "}"
+      "  const Anchor: point in Ink = coordinate(",
+      "    x: 3, y: 4", "  )", "  export { anchor: Anchor }", "}"
     ].join("\n");
     const result = parseDsl(source);
     expect(result.diagnostics).toEqual([]);
     const declaration = result.statements.find(item => item.kind === "typedDeclaration");
-    expect(declaration).toMatchObject({ exported: true, valueType: { kind: "point" }, layerReference: "Ink" });
+    expect(declaration).toMatchObject({ exported: false, valueType: { kind: "point" }, layerReference: "Ink" });
     const from = source.indexOf("in Ink") + 3;
     expect(declaration?.layerReferencePhysicalSpan?.segments).toEqual([{ from, to: from + 3 }]);
     expect(declaration?.initializer).toMatch(/^coordinate\(.*x: 3, y: 4.*\)$/s);
+    const entry = result.statements.find(item => item.kind === "moduleExportBlock")?.entries[0];
+    expect(entry).toMatchObject({ name: "anchor", targetSegments: [expect.objectContaining({ name: "Anchor" })] });
+    const publicFrom = source.indexOf("anchor:");
+    expect(entry?.namePhysicalSpan?.segments).toEqual([{ from: publicFrom, to: publicFrom + 6 }]);
   });
 
   it.each(DSL_GEOMETRY_DECLARATION_CATEGORIES)("accepts canonical geometry category: %s", (category) => {

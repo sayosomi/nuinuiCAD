@@ -476,11 +476,11 @@ const copied: number = Use.measure`;
 
   it("keeps a local Module export separate from an explicitly spelled same-name argument", () => {
     const source = shorthandSource
-      .replace("const copied:", "export const copied:")
+      .replace("\n}\n", "\n  export { copied: copied }\n}\n")
       .replace("Foo(width)", "Foo(width: width)") + "\nconst result: number = Use.copied";
     const snapshot = compile(source);
     expect(errors(snapshot)).toEqual([]);
-    const declarationRange = range(source, "export const copied", "copied");
+    const declarationRange = range(source, "export { copied:", "copied");
     const referenceRange = range(source, "Use.copied", "copied");
     expect(queryDslDefinition({ ...snapshot, position: referenceRange.from })).toEqual({ declarationRange, referenceRange });
     expect(queryDslReferences({ ...snapshot, position: declarationRange.from })).toEqual({

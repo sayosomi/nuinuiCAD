@@ -25,10 +25,14 @@ import { compileDslDocument } from "@nuinuicad/nui-language";
 import { idsFor } from "./issue1486Support";
 
 import { compare, runtimePath, checkFile } from "./patternArtifactAssertions";
-import { canonicalRegressionFiles, canonicalRegressionSource } from "./canonicalRegressionSource";
+import { canonicalRegressionSource, projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 
+const authoredReplaySource = (archived: string) => projectDedicatedModuleExportSource(canonicalRegressionSource(archived));
+const authoredReplayFiles = (archived: Record<string, string>) => Object.fromEntries(
+  Object.entries(archived).map(([name, source]) => [name, authoredReplaySource(source)])
+);
 const authoredRecordSource = (archived: string) => {
-  const source = canonicalRegressionSource(archived)
+  const source = authoredReplaySource(archived)
     .replace(/\b((?:Left|Right)::(?:panel|p)|p)::out\b/g, "$1.out");
   return /^instance data\s*=/m.test(source) ? source.replaceAll("data::out", "data.out") : source;
 };
@@ -193,7 +197,7 @@ for (let root = 1; root <= 4; root++) it(`R${root}: saved/current/cache → cano
   const currentMatrix = matrix.map(cell => ({
     ...cell,
     source: authoredRecordSource(cell.source),
-    saved: { ...cell.saved, ...canonicalRegressionFiles(cell.saved) },
+    saved: { ...cell.saved, ...authoredReplayFiles(cell.saved) },
     dirty: authoredRecordSource(cell.dirty)
   }));
   const build = async (cell: Cell, source = cell.source, revision = cell.sourceRevision) => {
@@ -351,7 +355,7 @@ for (let root = 1; root <= 4; root++) it(`R${root}: saved/current/cache → cano
 }, 120000);
 
 for (const archived of reducers) {
-  const row = { ...archived, source: authoredRecordSource(archived.source), saved: canonicalRegressionFiles(archived.saved) };
+  const row = { ...archived, source: authoredRecordSource(archived.source), saved: authoredReplayFiles(archived.saved) };
   it(`${row.id}: ${row.family}`, async () => {
     const b = await buildRecordImport(row.source, row.saved);
     const record: Record<string, unknown> = { id: row.id, sourceHash: sha(archived.source), oracleHash: sha(JSON.stringify(row.expected)), errors: b.errors }; records.push(record);
@@ -398,20 +402,20 @@ it("F1 private grouped record export fails closed", async () => {
   expect(privateSource).not.toBe(source);
   expect(privateSource).toContain("const out");
   expect(privateSource).toContain(".out");
-  const b = await buildRecordImport(privateSource, canonicalRegressionFiles(row.saved));
+  const b = await buildRecordImport(privateSource, authoredReplayFiles(row.saved));
   expect(b.errors.length).toBeGreaterThan(0);
 });
 
 it("retains all rejected drafts as grammar/closed-scope controls", async () => {
   for (const cell of rejectedAt) {
-    const b = await buildRecordImport(authoredRecordSource(cell.source), canonicalRegressionFiles(cell.saved));
+    const b = await buildRecordImport(authoredRecordSource(cell.source), authoredReplayFiles(cell.saved));
     expect(b.graph.valid).toBe(false);
     expect(b.graph.nodes.get(b.graph.rootDocumentId)!.sourceDiagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "settings-missing-named-argument", severity: "error" })
     ]));
   }
   for (const cell of rejectedCapture) {
-    const b = await buildRecordImport(authoredRecordSource(cell.source), canonicalRegressionFiles(cell.saved));
+    const b = await buildRecordImport(authoredRecordSource(cell.source), authoredReplayFiles(cell.saved));
     expect(b.analysis.valid).toBe(false);
     expect(b.analysis.diagnostics.some(d => d.message.includes("outer module instance")), JSON.stringify(b.analysis.diagnostics)).toBe(true);
   }

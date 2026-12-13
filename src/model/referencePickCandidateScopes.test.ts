@@ -175,7 +175,8 @@ describe("referencePickCandidates source scope", () => {
     const source = [
       "nui 1",
       "module M(width: number) {",
-      "  export line Out = segment(start: (0, 0), end: (width, 0))",
+      "  line Out = segment(start: (0, 0), end: (width, 0))",
+      "  export { Out: Out }",
       "}",
       "group G {",
       "  instance I = M(width: 10)",

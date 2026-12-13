@@ -303,9 +303,9 @@ describe("#1890 coordinated public member proof", () => {
     const member = ".";
     const memberText = [
       "nui 1", "export module Marker() {",
-      "  export point Tip = coordinate(x: 2, y: 3)", "}"
+      "  point Tip = coordinate(x: 2, y: 3)", "  export { Tip: Tip }", "}"
     ].join("\n");
-    const ids = new Map([[0, "shared:version"], [1, "shared:module"], [2, "shared:tip"]]);
+    const ids = new Map([[0, "shared:version"], [1, "shared:module"], [2, "shared:tip"], [3, "shared:public-table"]]);
     const left = savedSource("member-left", "left-fingerprint", memberText);
     const right = savedSource("member-right", "right-fingerprint", memberText.replace("x: 2", "x: 20"));
     const cache = new SavedDocumentArtifactCache();
@@ -335,7 +335,7 @@ describe("#1890 coordinated public member proof", () => {
       compiledByDocument: new Map([[root.documentId, caller.compiled], [left.documentId, owner.compiled]])
     });
     const use = root.normalizedSource.indexOf(`A${member}Tip`) + 1 + member.length;
-    const declaration = left.normalizedSource.indexOf("Tip");
+    const declaration = left.normalizedSource.indexOf("Tip:");
     const doPlan = (index = callerIndex, reverseOwner = ownerIndex) => planMultiDocumentRename({
       index, documentId: root.documentId, position: use, newName: "Renamed", proveDocument: makeProof(),
       reverseImporters: { status: "complete", indexes: [reverseOwner] }
@@ -546,7 +546,7 @@ describe("host-neutral multi-document Module language adapter", () => {
     const root = rootSource("2256-root", text);
     const library = savedSource("2256-library", "2256-library-v1", [
       "nui 1", "record seamSize(wide: number = 22)",
-      "export module Part() {", "  export point A = coordinate(x: 0, y: 0)", "}"
+      "export module Part() {", "  point A = coordinate(x: 0, y: 0)", "  export { A: A }", "}"
     ].join("\n"));
     const dependencies = new Map([["2256-root|./library.nui", library]]);
     const cache = new SavedDocumentArtifactCache();

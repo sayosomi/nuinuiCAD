@@ -38,7 +38,7 @@ describe("queryDslDefinition", () => {
   it("#2165 resolves an annotated exported const to its definition-local Layer", () => {
     const source = [
       "nui 1", "layer Ink", "module Piece() {", "  layer Ink",
-      "  export const Anchor: point in Ink = coordinate(x: 3, y: 4)", "}",
+      "  const Anchor: point in Ink = coordinate(x: 3, y: 4)", "  export { Anchor: Anchor }", "}",
       "instance A = Piece()", "point B = offset(from: A.Anchor, dx: 1, dy: 0)"
     ].join("\n");
     const compiled = compileWithIds(source, 7);
@@ -858,7 +858,7 @@ describe("queryDslDefinition", () => {
 it("#2320 separates a Module member, its receiver, and its computed selector in native definition", () => {
   const source = [
     "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
-    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
     "line Q = segment(start: (0, 0), end: M.Edge#end)"
   ].join("\n");
@@ -867,7 +867,7 @@ it("#2320 separates a Module member, its receiver, and its computed selector in 
   const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `authored-definition-${index}`])) });
   expect(compiled.diagnostics).toEqual([]);
-  const declaration = source.indexOf("Edge", source.indexOf(" export line"));
+  const declaration = source.indexOf("Edge:", source.indexOf("export {"));
   const groupUse = source.indexOf("G::Edge#length") + 3;
   const groupDeclaration = source.indexOf("Edge");
   const current = { normalizedSource: source, sourceRevision };
@@ -902,7 +902,7 @@ it("#2320 separates a Module member, its receiver, and its computed selector in 
 
 it("#2320 gives writable member targets separate exact receiver and member definitions", () => {
   const source = [
-    "nui 1", "module Maker() {", "  export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "nui 1", "module Maker() {", "  line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "group G {",
     "  line Edge = segment(start: (0, 0), end: (18, 0))",
     "  extract Cut(source: Edge, parts: [Part: start..end])", "}",

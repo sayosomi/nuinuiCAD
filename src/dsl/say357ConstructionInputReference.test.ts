@@ -156,7 +156,8 @@ describe("numeric construction-input completion", () => {
       "    point Lower = onLine(from: Guide#end, distance: 7)",
       "  }",
       `  const Use: number = ${owner}?#input#d ?? 0`,
-      "  export point Pick = coordinate(x: Use, y: 0)",
+      "  point Pick = coordinate(x: Use, y: 0)",
+      "  export { Pick: Pick }",
       "}",
       "instance I = M()"
     ].join("\n");

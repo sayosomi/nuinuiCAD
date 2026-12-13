@@ -2521,7 +2521,6 @@ export const compileDslDocument = (
     } else if (path.segments.length === 2 && lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance") {
       const instance = lookup.declaration.statement;
       if (instance.kind !== "moduleInstance") return null;
-      const localDefinitionLookup = resolveSourceLexicalPath(sourceLexicalNamespace, lookup.declaration.statementIndex, parseDslReferenceToken(instance.moduleName));
       const runtimeInstance = moduleRuntimeContext?.analysisFor(moduleRuntimeContext.rootDocumentId)?.instancesByStatementId.get(lookup.declaration.statementId);
       const runtimeDefinition = moduleRuntimeContext && runtimeInstance?.callee
         ? moduleRuntimeContext.definitionFor(runtimeInstance.callee.definitionIdentity)
@@ -2531,18 +2530,6 @@ export const compileDslDocument = (
         const exported = runtimeDefinition.exports.find((candidate) => candidate.kind === "collection" && candidate.name === path.segments[1]);
         if (exported?.kind === "collection" && definingAnalysis) {
           value = definingAnalysis.genericValuesByStatementId.get(exported.exportedStatementId) ?? null;
-          targetSourceOrder = lookup.declaration.statementIndex;
-          collectionValueId = geometryArrayDeferredModuleExportId(lookup.declaration.statementId, path.segments[1]!);
-        }
-      } else if (localDefinitionLookup.kind === "resolved" && localDefinitionLookup.declaration.statement.kind === "moduleDefinition") {
-        const exportedIndex = parsed.statements.findIndex((candidate) =>
-          candidate.kind === "typedDeclaration" && candidate.exported && candidate.name === path.segments[1] &&
-          candidate.enclosing?.statementIndex === localDefinitionLookup.declaration.statementIndex
-        );
-        if (exportedIndex >= 0) {
-          value = sourceLexicalNamespace.geometryArraySemanticAnalysis
-            ? collectionValueSemanticForStatement(sourceLexicalNamespace.geometryArraySemanticAnalysis, exportedIndex)
-            : null;
           targetSourceOrder = lookup.declaration.statementIndex;
           collectionValueId = geometryArrayDeferredModuleExportId(lookup.declaration.statementId, path.segments[1]!);
         }

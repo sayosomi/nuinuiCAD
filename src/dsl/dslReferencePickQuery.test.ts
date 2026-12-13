@@ -917,7 +917,8 @@ it.each([
     "point P = coordinate(x: 2, y: 3)",
     "const paths: path[] = [Guide]",
     "module Make() {",
-    "  export line Edge = segment(start: (0, 0), end: (6, 0))",
+    "  line Edge = segment(start: (0, 0), end: (6, 0))",
+    "  export { Edge: Edge }",
     "}",
     "instance Use = Make()",
     `const selected: number = 1 + ${operand} + 2`,
@@ -951,7 +952,7 @@ it.each([["values[0]", 7], ["Use.paths[0]#length", 6]] as const)(
     const source = [
       "nui 1", "const values: number[] = [7, 9]",
       "module Make() {", "  line Edge = segment(start: (0, 0), end: (6, 0))",
-      "  export const paths: path[] = [Edge]", "}", "instance Use = Make()",
+      "  const paths: path[] = [Edge]", "  export { paths: paths }", "}", "instance Use = Make()",
       `const selected: number = ${operand}`, `point Result = coordinate(x: selected, y: 0)`
     ].join("\n");
     const compiled = compileWithIds(source);

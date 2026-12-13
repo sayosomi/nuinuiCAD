@@ -326,15 +326,6 @@ export const buildModuleGeometryArrayRuntime = ({
       }
       exportsByDefinition.set(definition.statementId, exports);
     }
-    const definitionByIndex = new Map(source.moduleSemanticAnalysis.definitions.map(definition => [definition.statementIndex, definition] as const));
-    for (const value of source.analysis?.values ?? []) {
-      if (!value.exported || value.ownerModuleDefinitionStatementIndex === null) continue;
-      const definition = definitionByIndex.get(value.ownerModuleDefinitionStatementIndex);
-      if (!definition || definition.sourceExportEntries) continue;
-      const exports = exportsByDefinition.get(definition.statementId) ?? new Map<string, GeometryArrayValueSemantic>();
-      exports.set(value.name, value);
-      exportsByDefinition.set(definition.statementId, exports);
-    }
     arrayExportsByDocument.set(source.documentId, exportsByDefinition);
     return exportsByDefinition;
   };

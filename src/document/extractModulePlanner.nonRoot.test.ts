@@ -373,12 +373,11 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
     }
   });
 
-  it.each([true, false])("rejects moving an existing outer Module export (explicit=%s)", explicit => {
+  it.each(["Published", "publicValue"])("rejects moving an existing outer Module export (name=%s)", publicName => {
     const source = [
       "nui 1",
       "module Outer() {",
-      ...(explicit ? ["  const publicValue: number = 1", "  export { Published: publicValue }"]
-        : ["  export const publicValue: number = 1"]),
+      "  const publicValue: number = 1", `  export { ${publicName}: publicValue }`,
       "}"
     ].join("\n");
 

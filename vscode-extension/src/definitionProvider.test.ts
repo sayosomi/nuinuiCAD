@@ -489,7 +489,8 @@ describe("VS Code native nui definition provider", () => {
     const before = [
       "nui 1",
       "module M(width: number) {",
-      "  export const Public: number = width",
+      "  const Public: number = width",
+      "  export { Public: Public }",
       "}",
       "instance I = M(width: 10)",
       reference
@@ -499,15 +500,15 @@ describe("VS Code native nui definition provider", () => {
     const provider = createNuiDefinitionProvider(() => session);
     const find = (source: string, column: number) => provider.provideDefinition(
       documentFor(source) as vscode.TextDocument,
-      new vscode.Position(5, column),
+      new vscode.Position(6, column),
       undefined as never
     ) as vscode.DefinitionLink[] | undefined;
 
     const initial = find(before, reference.length);
     expect(initial).toHaveLength(1);
     expect(initial?.[0]?.targetSelectionRange).toMatchObject({
-      start: { line: 2, character: 15 },
-      end: { line: 2, character: 21 }
+      start: { line: 3, character: 11 },
+      end: { line: 3, character: 17 }
     });
     expect(find(after, reference.length + 2)).toBeUndefined();
     expect(session.getSource()).toBe(after);
@@ -518,7 +519,8 @@ describe("VS Code native nui definition provider", () => {
     const before = [
       "nui 1",
       "module M() {",
-      "  export point Public = coordinate(x: 0, y: 0)",
+      "  point Public = coordinate(x: 0, y: 0)",
+      "  export { Public: Public }",
       "}",
       "instance I = M()",
       reference
@@ -529,7 +531,7 @@ describe("VS Code native nui definition provider", () => {
     const provider = createNuiDefinitionProvider(() => session);
     const find = (source: string, token: string, dirty: boolean) => provider.provideDefinition(
       { ...documentFor(source), version: dirty ? 2 : 1, isDirty: dirty } as vscode.TextDocument,
-      new vscode.Position(5, member + token.length),
+      new vscode.Position(6, member + token.length),
       undefined as never
     ) as vscode.DefinitionLink[] | undefined;
 
@@ -537,12 +539,12 @@ describe("VS Code native nui definition provider", () => {
     expect(initial).toHaveLength(1);
     expect(initial?.[0]).toMatchObject({
       originSelectionRange: {
-        start: { line: 5, character: member },
-        end: { line: 5, character: member + "Public".length }
+        start: { line: 6, character: member },
+        end: { line: 6, character: member + "Public".length }
       },
       targetSelectionRange: {
-        start: { line: 2, character: "  export point ".length },
-        end: { line: 2, character: "  export point Public".length }
+        start: { line: 3, character: "  export { ".length },
+        end: { line: 3, character: "  export { Public".length }
       }
     });
     const sameCaret = find(before, "P", false);

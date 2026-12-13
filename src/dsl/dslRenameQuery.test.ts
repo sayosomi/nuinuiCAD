@@ -2085,7 +2085,7 @@ it("#2141 renames a proven reference at the exact terminal including EOF, withou
 
 describe("#1678 same-call references follow declaration-wide Rename", () => {
   it.each([
-    "module Sample(width: number, height: number) {\n  export point Probe = coordinate(x: width, y: height)\n}\ninstance use = Sample(width: 100, height: if (.width > 0) { .width * 0.5 } else { 0 })",
+    "module Sample(width: number, height: number) {\n  point Probe = coordinate(x: width, y: height)\n  export { Probe: Probe }\n}\ninstance use = Sample(width: 100, height: if (.width > 0) { .width * 0.5 } else { 0 })",
     "record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: .width * 0.5)\npoint Probe = coordinate(x: Size.width, y: Size.height)"
   ])("renames the local use, authored label and declaration: %s", body => {
     const source = "nui 1\n" + body;
@@ -2109,7 +2109,7 @@ describe("#1678 same-call references follow declaration-wide Rename", () => {
 it("#2320 renames an authored public geometry member without touching same-named lexical geometry", () => {
   const source = [
     "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
-    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
     "line Q = segment(start: (0, 0), end: M.Edge#end)"
   ].join("\n");
@@ -2131,7 +2131,7 @@ it("#2320 renames an authored public geometry member without touching same-named
   if (plan.status !== "ok") throw new Error("Expected a complete authored rename plan");
   expect(plan.plan.edits).toHaveLength(3);
   const next = applyEdits(source, plan.plan.edits);
-  expect(next).toBe(source.replace("export line Edge", "export line Boundary").replaceAll("M.Edge#", "M.Boundary#"));
+  expect(next).toBe(source.replace("Edge: Edge", "Boundary: Edge").replaceAll("M.Edge#", "M.Boundary#"));
   const after = compileAuthored(next);
   expect(after.diagnostics).toEqual([]);
   expect(moduleSemanticStableFingerprint(after)).toBe(moduleSemanticStableFingerprint(compiled));

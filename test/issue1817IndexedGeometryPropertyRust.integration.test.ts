@@ -56,8 +56,9 @@ const sourceFor = (branchFlag: boolean) => [
   "const oneCount: number = selectedOne.length",
   "const oneFirst: number = selectedOne[0]#length",
   "module Measure(paths: path[], index: number) {",
-  "  export const count: number = paths.length",
-  "  export const selected: number = paths[index]#length",
+  "  const count: number = paths.length",
+  "  const selected: number = paths[index]#length",
+  "  export { count: count, selected: selected }",
   "}",
   "instance First = Measure(paths: [A, B], index: 0)",
   "instance Second = Measure(paths: [A, B], index: 1)",
@@ -436,9 +437,10 @@ describe("Issue #2304 indexed point collection properties through production Rus
     await verify([...points,
       "module Read(input: point[], i: number, maybe: point[]?) {",
       "  const local: point[] = input",
-      "  export const values: point[] = local",
-      "  export const x: number = local[i]#x",
-      "  export const y: number = match maybe { none => 7 some selected => selected[i]#y }",
+      "  const values: point[] = local",
+      "  const x: number = local[i]#x",
+      "  const y: number = match maybe { none => 7 some selected => selected[i]#y }",
+      "  export { values: values, x: x, y: y }",
       "}",
       "instance One = Read(input: Points, i: 0, maybe: Points)",
       "instance Two = Read(input: [Second, First], i: 0, maybe: none)",
@@ -454,7 +456,7 @@ describe("Issue #2304 indexed point collection properties through production Rus
   it("uses the published point collection directly in both drawable axes", async () => {
     await verify([...points,
       "module Read(input: point[]) {",
-      "  export const values: point[] = input",
+      "  const values: point[] = input", "  export { values: values }",
       "}",
       "instance One = Read(input: Points)",
       "point Target = coordinate(x: One.values[1]#x + 3, y: One.values[1]#y + 4)"
@@ -566,10 +568,10 @@ describe("Issue #2304 indexed point collection properties through production Rus
   it("rejects a point property on an unresolved optional or nonexistent qualified member", () => {
     for (const lines of [
       [...points, "const maybe: point[]? = Points", "const xx: number = maybe[0]#x"],
-      [...points, "module Read() { export const x: number = 1 }", "instance One = Read()",
+      [...points, "module Read() {", "  const x: number = 1", "  export { x: x }", "}", "instance One = Read()",
         "const xx: number = One.missing[0]#x"],
       ...["One::values[1]#x", "One#values[1]#x", "One.values[false]#x"].map(spelling => [
-        ...points, "module Read(input: point[]) {", "  export const values: point[] = input", "}",
+        ...points, "module Read(input: point[]) {", "  const values: point[] = input", "  export { values: values }", "}",
         "instance One = Read(input: Points)", `const xx: number = ${spelling}`
       ])
     ]) {

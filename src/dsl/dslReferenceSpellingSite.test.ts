@@ -145,7 +145,8 @@ group Front {
   point A = coordinate(x: 3, y: 4)
 }
 module Shape() {
-  export point A = coordinate(x: 3, y: 4)
+  point A = coordinate(x: 3, y: 4)
+  export { A: A }
 }
 group Outer {
   instance Front = Shape()
@@ -172,7 +173,7 @@ group Outer {
         expect(effectiveId).not.toBe(rootA.id);
         const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(effectiveId!);
         expect(origin).toMatchObject({ kind: "moduleBody", sourceStatementIndex: 5, sourceStatementId: "site:5",
-          instancePath: ["site:8"] });
+          instancePath: ["site:9"] });
       }
       expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.lastIndexOf(reference))).toEqual({});
     }

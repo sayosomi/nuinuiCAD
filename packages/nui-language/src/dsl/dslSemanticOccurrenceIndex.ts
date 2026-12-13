@@ -1236,22 +1236,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
       if (slot && exportRange) add("reference", exportRange.start, exportRange.end, slot);
       return;
     }
-    if (foreign) {
-      const target = moduleSourceTargetForDeferredGeometry(compiled, { instanceStatementId, exportName });
-      if (target && exportRange) add("reference", exportRange.start, exportRange.end, semanticIdentityForModuleTarget(compiled, target));
-      return;
-    }
-    const definitionIndex = callee?.definitionStatementIndex;
-    const exported = definitionIndex === undefined
-      ? null
-      : analysis.values.find((value) =>
-          value.ownerModuleDefinitionStatementIndex === definitionIndex &&
-          value.exported &&
-          value.name === exportName
-        ) ?? null;
-    if (exportRange && exported) {
-      add("reference", exportRange.start, exportRange.end, geometryArrayValueIdentity(compiled, exported.statementId));
-    }
+
   };
 
   const addCollectionReference = (statementIndex: number, span: { start: number; end: number }, targetValueId: string) => {

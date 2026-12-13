@@ -2148,7 +2148,7 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
 it("#2320 inlines a Record provider by exact receiver and export identities", () => {
   const source = [
     "nui 1", "record Pair(x: number)",
-    "module Provider(input: number) {", "  export const output: Pair = Pair(x: input)", "}",
+    "module Provider(input: number) {", "  const output: Pair = Pair(x: input)", "  export { output: output }", "}",
     "instance Source = Provider(input: 3)",
     "instance Other = Provider(input: 8)",
     "const Local: Pair = Pair(x: 17)",

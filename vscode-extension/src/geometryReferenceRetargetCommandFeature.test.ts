@@ -281,7 +281,7 @@ describe("VS Code geometry-reference retarget feature", () => {
   });
 
   it("preserves fail-closed execution for a real imported Module when the Source session has no exact edit proof", async () => {
-    const library = "nui 1\nexport module Marker(base: point) {\n  export point Tip = offset(from: base, dx: 10, dy: 0)\n}\n";
+    const library = "nui 1\nexport module Marker(base: point) {\n  point Tip = offset(from: base, dx: 10, dy: 0)\n  export { Tip: Tip }\n}\n";
     const source = sourceWithReplacement()
       .replace("nui 1", 'nui 1\nimport "./library.nui" as lib')
       + "\ninstance M = lib::Marker(base: A)\npoint Foreign = offset(from: M.Tip, dx: 5, dy: 0)";

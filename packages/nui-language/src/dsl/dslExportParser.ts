@@ -238,7 +238,7 @@ export const parseDslExportStatement = (
 
 export type DslModuleExportBlockParseResult = {
   entries: readonly DslModuleExportEntry[];
-  diagnostics: readonly DslExportDiagnostic[];
+  diagnostics: readonly (DslExportDiagnostic & { firstNameSpan?: DslSpan })[];
 };
 
 /** Parse the closed slot mapping. The caller retains ordinary declaration
@@ -255,8 +255,8 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     }] };
   }
   const entries: DslModuleExportEntry[] = [];
-  const diagnostics: DslExportDiagnostic[] = [];
-  const names = new Set<string>();
+  const diagnostics: DslModuleExportBlockParseResult["diagnostics"][number][] = [];
+  const names = new Map<string, DslSpan>();
   const spans = splitDslTopLevelSpans(logicalText, { start: open + 1, end: end - 1 }, ",");
   for (const [index, span] of spans.entries()) {
     if (span.start === span.end && index === spans.length - 1) continue;
@@ -281,11 +281,12 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
       diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
       continue;
     }
-    if (names.has(name.name)) {
-      diagnostics.push({ code: "module-export-name-duplicate", message: "公開名が重複しています。", span: nameSpan });
+    const firstNameSpan = names.get(name.name);
+    if (firstNameSpan) {
+      diagnostics.push({ code: "module-export-name-duplicate", message: "公開名が重複しています。", span: nameSpan, firstNameSpan });
       continue;
     }
-    names.add(name.name);
+    names.set(name.name, nameSpan);
     entries.push({ name: name.name, nameSpan, targetSpan, targetSegments: segments.segments });
   }
   return { entries, diagnostics };

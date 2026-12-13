@@ -64,7 +64,7 @@ it.each([
   ["line Base = segment(start: (10, 20), end: (30, 40))", "Base#end", 33, 44],
   ["arc Base = arc(center: (10, 20), radius: 5, start: 0, end: 90)", "Base#center", 13, 24],
   ["const Points: point[] = [(10, 20), (30, 40)]\nconst i: number = 1", "Points[i]", 33, 44],
-  [["module Shape() {", "  export point Anchor = coordinate(x: 30, y: 40)", "}",
+  [["module Shape() {", "  point Anchor = coordinate(x: 30, y: 40)", "  export { Anchor: Anchor }", "}",
     "instance One = Shape()"].join("\n"), "One.Anchor", 33, 44]
 ] as const)("round-trips authored XY from %s through the real runtime", async (owner, base, x, y) => {
   const axes = base === "Base#center" ? "Base#centerPoint" : base;
@@ -281,7 +281,7 @@ it("retains the exact point exported by a saved imported Module through both dir
   ].join("\n");
   const library = [
     "nui 1", "export module Shape(Base: point) {",
-    `  export point Anchor = coordinate(x: Base${marker}x, y: Base${marker}y)`, "}"
+    `  point Anchor = coordinate(x: Base${marker}x, y: Base${marker}y)`, "  export { Anchor: Anchor }", "}"
   ].join("\n");
   const rootId = documentIdFromHost("/issue2232/root.nui");
   const libraryId = documentIdFromHost("/issue2232/library.nui");
@@ -452,7 +452,7 @@ it.each([
 ] as const)("converts the unused %s definition and follows later caller changes in both forms",
   async (_scope, params, definitions, first, second, changed, expected, afterChange) => {
     const source = ["nui 1", `export module Marker(${params}) {`, ...definitions,
-      "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)", "}"].join("\n");
+      "  point Target = coordinate(x: Base#x + 3, y: Base#y + h)", "  export { Target: Target }", "}"].join("\n");
     const offset = plan(source, "to-offset");
     const inverse = plan(offset.candidate.spans.sourceMap.source, "to-coordinate");
     for (const form of [offset.candidate, inverse.candidate]) {
@@ -520,9 +520,9 @@ const planGraph = (compiled: Awaited<ReturnType<typeof compileSavedGraph>>["comp
 };
 
 it("edits the current saved-graph library definition without changing its dependency or public point interface", async () => {
-  const basis = ["nui 1", "export module Basis() {", "  export point Ref = coordinate(x: 1, y: 2)", "}"].join("\n");
+  const basis = ["nui 1", "export module Basis() {", "  point Ref = coordinate(x: 1, y: 2)", "  export { Ref: Ref }", "}"].join("\n");
   const library = ["nui 1", 'import "./basis.nui" as basis', "export module Marker(Base: point, h: number) {",
-    "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)", "}"].join("\n");
+    "  point Target = coordinate(x: Base#x + 3, y: Base#y + h)", "  export { Target: Target }", "}"].join("\n");
   const { compiled, graph, id } = await compileSavedGraph("library.nui", library, { "basis.nui": basis });
   const f = planGraph(compiled, "to-offset");
   const r = planGraph(f.candidate, "to-coordinate");
@@ -552,7 +552,7 @@ it("edits the current saved-graph library definition without changing its depend
 
 it("keeps the selected imported caller live in both coordinate forms", async () => {
   const library = ["nui 1", "export module Marker(Base: point) {",
-    "  export point Anchor = coordinate(x: Base#x, y: Base#y)", "}"].join("\n");
+    "  point Anchor = coordinate(x: Base#x, y: Base#y)", "  export { Anchor: Anchor }", "}"].join("\n");
   const root = ["nui 1", 'import "./library.nui" as lib',
     "instance First = lib::Marker(Base: (10, 20))",
     "instance Second = lib::Marker(Base: (30, 40))",
@@ -591,7 +591,7 @@ it.each([
 
 it("keeps the ordinary root literal proof in a current saved graph with unrelated imports and instances", async () => {
   const library = ["nui 1", "export module Basis() {",
-    "  export point Base = coordinate(x: 90, y: 99)", "}"].join("\n");
+    "  point Base = coordinate(x: 90, y: 99)", "  export { Base: Base }", "}"].join("\n");
   const source = [
     "nui 1", 'import "./basis.nui" as lib',
     "module Unused() {", "  point Base = coordinate(x: 80, y: 89)", "}",

@@ -193,3 +193,32 @@ it("#1967 connects the public slot name to the canonical local Module export des
   });
   expect(def?.exports.map(e => [e.name, e.kind, e.exportedStatementId])).toEqual(expected);
 });
+
+it("#1967 rejects declaration exports throughout a Module at the exact authored keyword", () => {
+  const lines = [
+    "nui 1",
+    "export record Box(x: number)",
+    "export module M() {",
+    "  export const Num: number = 3",
+    "  group G {",
+    "    export point Old = coordinate(x: 0, y: 0)",
+    "    point Current = coordinate(x: 1, y: 2)",
+    "  }",
+    "  export { current: G::Current }",
+    "}"
+  ];
+  const normalizedSource = lines.join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 19 });
+  const errors = parsed.diagnostics.filter(row => row.severity === "error");
+  const expected = [4, 6].map(line => {
+    const from = normalizedSource.indexOf(lines[line - 1]!) + lines[line - 1]!.indexOf("export");
+    return { line, code: "module-declaration-export-retired", segments: [{ from, to: from + 6 }] };
+  });
+  expect(errors.map(row => ({ line: row.line, code: row.code, segments: row.physicalSpan?.segments }))).toEqual(expected);
+  expect(errors.map(row => row.physicalSpan?.sourceRevision)).toEqual([19, 19]);
+  expect(parsed.statements.find(row => row.name === "Num")).toMatchObject({ kind: "typedDeclaration", exported: false });
+  expect(parsed.statements.find(row => row.name === "Old")).toMatchObject({ kind: "element", exported: false });
+  expect(parsed.statements.find(row => row.name === "Box")).toMatchObject({ kind: "recordDefinition", exported: true });
+  expect(parsed.statements.find(row => row.name === "M")).toMatchObject({ kind: "moduleDefinition", exported: true });
+  expect(parsed.statements.filter(row => row.kind === "moduleExportBlock").flatMap(row => row.entries.map(entry => entry.name))).toEqual(["current"]);
+});

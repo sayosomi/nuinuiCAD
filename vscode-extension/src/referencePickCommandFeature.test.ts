@@ -436,7 +436,7 @@ group Outer {
   const ordinaryImportCaseFor = (mode: "C" | "A2" | "A3a") => {
     if (mode === "C") return {
       sourceText: "nui 1\n\nimport \"./library.nui\" as lib\n\ninstance I = lib::Helper(x: 10)\n\nline L = segment(start: (0, 40), end: (20, 40))",
-      library: "nui 1\nexport module Helper(x: number) {\n  export line Edge = segment(start: (x, 0), end: (x, 20))\n}",
+      library: "nui 1\nexport module Helper(x: number) {\n  line Edge = segment(start: (x, 0), end: (x, 20))\n  export { Edge: Edge }\n}",
       geometry: "L", start: { x: 0, y: 40 }, end: { x: 20, y: 40 }
     };
     return {

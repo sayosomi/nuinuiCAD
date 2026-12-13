@@ -151,8 +151,7 @@ export const resolveModuleExportEntryTarget = <T, D>(
   return declarations.length ? { kind: "resolved", declarations } : { kind: "invalid", segmentIndex: 0, reason: "unresolved" };
 };
 
-/** Source-only projection of a complete table; undefined is legacy/no table,
- * while an invalid or empty table grants no public names. */
+/** Source-only projection of a complete table. No table, or an invalid or empty table, grants no public names. */
 export const moduleExplicitExportTargets = <T, D>(
   input: ModuleLexicalResolutionInput<T, D>,
   statements: readonly DslStatement[],

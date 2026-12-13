@@ -84,7 +84,7 @@ describe("Issue #1663 Module pure construction geometry builtins", () => {
   it("accepts geometry builtin operands in the exact pure polar reproduction and evaluates (-3, 0)", () => {
     const { fixture, result } = evaluateValidSource(purePolarAngleSource.replace(
       "  )\n}\n\npoint A",
-      "  )\n  export const reverseX: number = tip_reverse#x\n  export const reverseY: number = tip_reverse#y\n}\n\npoint A"
+      "  )\n  const reverseX: number = tip_reverse#x\n  const reverseY: number = tip_reverse#y\n  export { reverseX: reverseX, reverseY: reverseY }\n}\n\npoint A"
     ).replace(
       "instance test = Repro(base: A)",
       "instance test = Repro(base: A)\npoint Observed = coordinate(x: test.reverseX, y: test.reverseY)"

@@ -371,7 +371,8 @@ describe("numeric construction inputs", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module Shape() {",
-      "  export point Tip = coordinate(x: 7, y: 0)",
+      "  point Tip = coordinate(x: 7, y: 0)",
+      "  export { Tip: Tip }",
       "}",
       "instance I = Shape()",
       declaration,
@@ -513,7 +514,8 @@ describe("numeric construction inputs", () => {
       `    point Upper = coordinate(x: ${kind === "plain" ? "width * 2 + i" : kind === "direct" ? "Lower#input#x" : "Read"} + 1, y: width)`,
       ...(kind === "forward const" ? [producer] : []),
       "  }",
-      "  export point Anchor = coordinate(x: width, y: 0)",
+      "  point Anchor = coordinate(x: width, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance First = Pattern(width: 5)",
       "instance Second = Pattern(width: 10)"
@@ -548,7 +550,8 @@ describe("numeric construction inputs", () => {
       ...(inputOrdinal || hoistedOrdinal ? ["  point Ordinal = coordinate(x: Pick, y: 0, enabled: false)"] : []),
       ...(hoistedOrdinal ? ["  const Ord: number = Ordinal#input#x"] : []),
       ...(viaConst ? [`  const Read: number = ${value}`] : []),
-      `  export point Anchor = coordinate(x: ${viaConst ? "Read" : value} + 1, y: width)`,
+      `  point Anchor = coordinate(x: ${viaConst ? "Read" : value} + 1, y: width)`,
+      "  export { Anchor: Anchor }",
       ...(indexedOrdinal ? [
         "  for j in range(min: 0, max: 1, step: 1) {",
         "    point Ordinal = coordinate(x: Pick + j, y: 31, enabled: false)",
@@ -641,7 +644,8 @@ describe("numeric construction inputs", () => {
       `    point Upper = coordinate(x: ${input} + SecondRead#x, y: 0)`,
       "    point SecondRead = coordinate(x: Upper#x, y: 0)",
       "  }",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Anchor = coordinate(x: 0, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance I = Pattern()"
     ].join("\n");
@@ -658,7 +662,8 @@ describe("numeric construction inputs", () => {
       "    point SecondRead = coordinate(x: Upper#x, y: 3)",
       "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
       "  }",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Anchor = coordinate(x: 0, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance I = Pattern()"
     ].join("\n"));
@@ -688,7 +693,8 @@ describe("numeric construction inputs", () => {
       `    point Hub = coordinate(x: ${names.map(name => name + "#x").join(" + ")}, y: 2)`,
       "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
       "  }",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Anchor = coordinate(x: 0, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance I = Pattern()",
       "point Read = coordinate(x: I.Anchor#x + 1, y: 3)"

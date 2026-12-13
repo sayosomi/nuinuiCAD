@@ -2004,7 +2004,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
       "line Visible = segment(start: Base, end: (80, 0))\n" +
       `line Probe = segment(start: ${anchor}, end: (120, 0))`;
     const library = "nui 1\n\nexport module Marker(origin: point) {\n" +
-      "  export point Tip = offset(from: origin, dx: 10, dy: 20)\n}";
+      "  point Tip = offset(from: origin, dx: 10, dy: 20)\n  export { Tip: Tip }\n}";
     await withIssue1742Canvas(source, async ({ publication, snapshot, api }) => {
       const compiled = snapshot.compiled;
       if (!compiled) throw new Error("Expected current production compiler snapshot");
@@ -2993,7 +2993,8 @@ line Joined = join(paths: ${paths}, closed: false)`;
           "nui 1",
           "export module Panel() {",
           ...Array.from({ length: fillerLines }, (_, index) => `  const filler${index}: number = ${index}`),
-          "  export line Waist = segment(start: (3, 9), end: (23, 9))",
+          "  line Waist = segment(start: (3, 9), end: (23, 9))",
+          "  export { Waist: Waist }",
           "}"
         ].join("\n");
     const fixtureLines = issue1751RootSourceFor(5, true).split("\n").length + librarySource.split("\n").length;
@@ -4004,7 +4005,8 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const librarySource = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      `  line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const uri = vscode.Uri.file(rootPath) as unknown as HostTestUri;
@@ -4217,7 +4219,8 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const librarySource = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      `  line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const uri = vscode.Uri.file(rootPath) as unknown as HostTestUri;

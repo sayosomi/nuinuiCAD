@@ -22,7 +22,7 @@ import freeze from "./fixtures/issue-1464/freeze.json";
 import { expectedModuleReplaySlot } from "./moduleExportReplayOracle";
 import moduleExportProjections from "./fixtures/issue-1464/module-export-projections.json";
 import authoredReferenceSources from "./fixtures/issue-1464/authored-reference-sources.json";
-import { applyModuleExportProjection, canonicalRegressionSource, type ModuleExportProjection } from "./canonicalRegressionSource";
+import { applyModuleExportProjection, canonicalRegressionSource, projectDedicatedModuleExportSource, type ModuleExportProjection } from "./canonicalRegressionSource";
 
 const records: Array<Record<string, unknown>> = [];
 const state = () => useCadDocumentStore.getState();
@@ -30,7 +30,7 @@ const sourceSnapshot = () => ({ normalizedSource: state().sourceText.replace(/\r
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const authoredFixtureSource = (archived: string): string => {
   const authored = (authoredReferenceSources as Readonly<Record<string, { source: string; sha256: string } | undefined>>)[hash(archived)];
-  if (!authored) return canonicalRegressionSource(archived);
+  if (!authored) return projectDedicatedModuleExportSource(canonicalRegressionSource(archived));
   expect(hash(authored.source)).toBe(authored.sha256);
   const projection = (moduleExportProjections as Readonly<Record<string, ModuleExportProjection | undefined>>)[hash(archived)];
   return projection ? applyModuleExportProjection(authored.source, projection) : authored.source;

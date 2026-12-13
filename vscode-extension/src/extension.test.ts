@@ -2465,7 +2465,7 @@ describe("VS Code production document lifecycle", () => {
         "instance Bodice = lib::Panel()", "line Local = segment(start: (0, 40), end: (150, 40))"
       ].join("\n");
       const panelSource = (x: number, y: number) =>
-        `nui 1\nexport module Panel() {\n  export line Waist = segment(start: (0, ${y}), end: (${x}, ${y}))\n}`;
+        `nui 1\nexport module Panel() {\n  line Waist = segment(start: (0, ${y}), end: (${x}, ${y}))\n  export { Waist: Waist }\n}`;
       const document = documentFor(rootPath, `file://${rootPath}`, source);
       const uri = document.uri.toString();
       const editor = editorFor(document);
@@ -3105,8 +3105,9 @@ describe("VS Code production document lifecycle", () => {
       "    next xpos = xpos + 10", "  }", "}", ""
     ].join("\n") : [
       "nui 1", "export module M(y: number) {",
-      `  export line ${dirtyProbe ? "Edge" : "Out"} = segment(start: (0, y), end: (10, y))`,
-      "  line Hidden = segment(start: (0, y + 7), end: (10, y + 7))", "}", ""
+      `  line ${dirtyProbe ? "Edge" : "Out"} = segment(start: (0, y), end: (10, y))`,
+      "  line Hidden = segment(start: (0, y + 7), end: (10, y + 7))",
+      dirtyProbe ? "  export { Edge: Edge }" : "  export { Out: Out }", "}", ""
     ].join("\n");
     const ordinaryProbeLines = overlapProbe ? [
       "line OA = segment(start: (0, -20), end: (10, -20))", "line OB = segment(start: (0, -20), end: (10, -20))"
@@ -7614,7 +7615,7 @@ describe("VS Code production document lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1742-problems-")));
     const rootPath = join(directory, "root.nui");
     const dependencyPath = join(directory, "marker.nui");
-    const dependencySource = (x: number) => `nui 1\nexport module Marker() {\n  export point Tip = coordinate(x: ${x}, y: 0)\n}\n`;
+    const dependencySource = (x: number) => `nui 1\nexport module Marker() {\n  point Tip = coordinate(x: ${x}, y: 0)\n  export { Tip: Tip }\n}\n`;
     const dependentStatement = "line Dependent = segment(start: C.bad#end, end: (0, 80))";
     const source = [
       "nui 1", 'import "./marker.nui" as lib', "instance N = lib::Marker()",
@@ -8537,7 +8538,7 @@ describe("VS Code production document lifecycle", () => {
     const library = join(directory, "library.nui");
     const marker = [
       "nui 1", "export module Marker(base: point) {",
-      "  export point Tip = offset(from: base, dx: 10, dy: 0)", "}"
+      "  point Tip = offset(from: base, dx: 10, dy: 0)", "  export { Tip: Tip }", "}"
     ].join("\n");
     const source = [
       "nui 1", 'import "./library.nui" as lib',
@@ -10493,7 +10494,7 @@ describe("VS Code production document lifecycle", () => {
         writeFile(path, valid),
         writeFile(join(folder, "library.nui"), [
           "nui 1", "export module Panel() {",
-          "  export line Edge = segment(start: (0, 10), end: (10, 10))", "}"
+          "  line Edge = segment(start: (0, 10), end: (10, 10))", "  export { Edge: Edge }", "}"
         ].join("\n"))
       ]);
       focusL();
@@ -10954,7 +10955,7 @@ describe("VS Code production document lifecycle", () => {
       const directory = await mkdtemp(join(realpathSync(tmpdir()), "nuinui-1717-freshness-"));
       const rootPath = join(directory, "root.nui");
       const modulePath = join(directory, "dart.nui");
-      const dependency = (y: number) => `nui 1\nexport module DartCenter() {\n  export line center = segment(start: (3, ${y}), end: (13, ${y}))\n}\n`;
+      const dependency = (y: number) => `nui 1\nexport module DartCenter() {\n  line center = segment(start: (3, ${y}), end: (13, ${y}))\n  export { center: center }\n}\n`;
       const group = [
         "nui 1", 'import "./bridge.nui" as bridge',
         "group G {", "  instance dart = bridge::DartCenter()", "}"
@@ -16473,7 +16474,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     ].join("\n");
     const librarySource = [
       "nui 1", "export module Helper(x: number) {",
-      "  export line Edge = segment(start: (x, 0), end: (x, 20))", "}"
+      "  line Edge = segment(start: (x, 0), end: (x, 20))", "  export { Edge: Edge }", "}"
     ].join("\n");
     const document = documentFor(root, `file://${root}`, source);
     document.languageId = "nui";
@@ -20302,7 +20303,7 @@ it("#2038 settles cold imported bare-Missing Canvas progress and draws on repair
     await writeFile(path, invalidSource);
     await writeFile(join(folder, "mini_lib.nui"), [
       "nui 1", "", "export module Marker(origin: point) {",
-      "  export point Tip = offset(from: origin, dx: 10, dy: 20)", "}"
+      "  point Tip = offset(from: origin, dx: 10, dy: 20)", "  export { Tip: Tip }", "}"
     ].join("\n"));
     const doc = documentFor(path, `file://${path}`, invalidSource);
     doc.languageId = "nui";
@@ -21989,8 +21990,8 @@ it("#2171 shows only the selected public scalar or authored argument through nat
   const otherDependency = join(folder, "other.nui");
   const library = [
     "nui 1", 'export module Sample(value: number = 30, flag: boolean = true, word: string = "default") {',
-    "  export const answer: number = value + 1", "  export const active: boolean = flag",
-    "  export const label: string = word", "}",
+    "  const answer: number = value + 1", "  const active: boolean = flag",
+    "  const label: string = word", "  export { answer: answer, active: active, label: label }", "}",
     "export module Geometry(value: number) {",
     "  point P = coordinate(x: value, y: 0)",
     "  line L = segment(start: P, end: (0, 10))",
@@ -22158,7 +22159,7 @@ it.each(["round trip", "pending dependency"] as const)(
     await writeFile(path, source);
     await writeFile(libraryPath, [
       "nui 1", "export module Marker(Base: point) {",
-      "  export point Anchor = coordinate(x: Base#x, y: Base#y)", "}"
+      "  point Anchor = coordinate(x: Base#x, y: Base#y)", "  export { Anchor: Anchor }", "}"
     ].join("\n"));
     mocks.evaluateRust = input => rust.evaluateInput(input);
     context = setupAuthoredNativeGraph(editor, document);

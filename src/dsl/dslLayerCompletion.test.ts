@@ -36,7 +36,7 @@ describe("lexical Layer reference completion (#1581)", () => {
   });
 
   it("#2165 retains incomplete exported Layer completion and refuses initializer in", () => {
-    const exported = "nui 1\nmodule M() {\n  layer seam\n  export const in : point in | = (3, 4)\n}";
+    const exported = "nui 1\nmodule M() {\n  layer seam\n  const in : point in | = (3, 4)\n  export { in: in }\n}";
     const { result } = query(exported);
     expect(result?.category).toBe("layerReference");
     expect(result?.replacementRange).toEqual({ from: exported.indexOf("|"), to: exported.indexOf("|") });
@@ -300,7 +300,7 @@ describe("lexical Layer reference completion (#1581)", () => {
   });
 
   it("keeps invalid Layer paths out of geometry/Module completion lanes", () => {
-    const setup = "nui 1\nmodule M() {\n export point P = coordinate(x: 0, y: 0)\n}\ninstance I = M()\n";
+    const setup = "nui 1\nmodule M() {\n point P = coordinate(x: 0, y: 0)\n  export { P: P }\n}\ninstance I = M()\n";
     for (const site of [line.replace("|", "I::|"), "svg S(layers: [I::|])", "line L in I.| = segment()"] ) {
       const { result } = query(setup + site);
       expect(result?.category).toBe("layerReference");
