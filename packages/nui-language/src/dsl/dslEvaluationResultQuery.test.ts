@@ -202,6 +202,11 @@ describe("#2155 exact authored array selection", () => {
     refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
       ...arrays, genericValuesByStatementIndex: new Map([[carrier.statementIndex, { ...carrier, name: "another" }]])
     } } });
+    const withoutIdentity = new Map(arrays.genericValuesByStatementId);
+    expect(withoutIdentity.delete(carrier.statementId)).toBe(true);
+    refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
+      ...arrays, genericValuesByStatementId: withoutIdentity
+    } } });
     const wrongId = { ...carrier, statementId: "another" };
     refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
       ...arrays, genericValuesByStatementIndex: new Map([[carrier.statementIndex, wrongId]]),
