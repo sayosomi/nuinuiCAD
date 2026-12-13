@@ -8781,23 +8781,31 @@ it.each(proof2350Cases)("#2350 authored proof probe host %s", async (name, initi
         ...(mode === "saved" ? ["importerUnused"] : []),
         ...(name === "coalesce" ? [] : name === "unused-constructor" ? ["ctorLib", "unusedLib"] : ["unusedLib"])
       ];
-      const unusedRows = state.snapshot.diagnostics.filter(row => row.code === "unused-import");
-      expect.soft(unusedRows.map(row => row.presentation?.parameters?.name)).toEqual(expectedAliases);
-      for (const alias of expectedAliases) {
-        const own = alias === "importerUnused";
-        const authored = own ? proof2350Importer : source;
-        const from = authored.indexOf(" as " + alias) + 4;
-        const documentId = canonicalVscodeDocumentId(vscode.Uri.file(folder + (own ? "/main.nui" : "/normal.nui")));
-        expect.soft(unusedRows.find(row => row.presentation?.parameters?.name === alias)).toMatchObject({
-          severity: "warning",
-          presentation: { key: "diagnostic.unused-import", parameters: { name: alias } },
-          location: { source: { documentId, kind: mode === "saved" && !own ? "dependency-saved" : "root-current" },
-            range: { from, to: from + alias.length } }
-        });
-      }
+      const assertWarnings = (snapshot: typeof state.snapshot, graph: typeof state.snapshot.graph) => {
+        expect(snapshot.graph).toBe(graph);
+        expect(snapshot.documentVersion).toBe(fake.version);
+        expect(snapshot.compiled?.spans.sourceMap.sourceRevision).toBe(graph.rootSource.sourceRevision);
+        expect.soft(snapshot.diagnostics.filter(row => row.code === "unused-import")
+          .map(({ code, severity, presentation, location }) => ({ code, severity, presentation, location })))
+          .toEqual(expectedAliases.map(alias => {
+            const own = alias === "importerUnused";
+            const authored = own ? proof2350Importer : source;
+            const from = authored.indexOf(" as " + alias) + 4;
+            const documentId = canonicalVscodeDocumentId(vscode.Uri.file(folder + (own ? "/main.nui" : "/normal.nui")));
+            const authority = mode === "saved" && !own
+              ? { documentId, kind: "dependency-saved",
+                savedSourceFingerprint: `sha256:${createHash("sha256").update(encoder.encode(source)).digest("hex")}` }
+              : { documentId, kind: "root-current", sourceRevision: graph.rootSource.sourceRevision };
+            return { code: "unused-import", severity: "warning",
+              presentation: { key: "diagnostic.unused-import", parameters: { name: alias } },
+              location: { source: authority, range: { from, to: from + alias.length } } };
+          }));
+      };
+      assertWarnings(state.snapshot, compile.mock.calls[0]![0]);
       if (mode === "direct") {
-        expect.soft(state.snapshot.formalOutput?.diagnostics.filter(row => row.code === "unused-import")
-          .map(row => row.presentation?.parameters?.name)).toEqual(expectedAliases);
+        const formal = state.snapshot.formalOutput;
+        if (!formal) throw new Error("missing settled formal diagnostics");
+        assertWarnings(formal, compile.mock.calls[1]![0]);
       }
       for (const [i, [graph]] of compile.mock.calls.entries()) {
         expect(graph.valid).toBe(true);

@@ -820,20 +820,32 @@ it("#2350 checks both authored match-arm map sites with the same binder", async 
   const source = proof2350Source(
     "match selector { @left => for item in pairs { ctorLib::Pair(x: item.x + 1) } @right => for item in pairs { typeLib::Pair(x: item.x + 2) } }"
   ).replace("  const mapped:", "  const selector: choice(left, right) = @left\n  const mapped:");
-  const { saved, authoring, normal } = await adapter2350Graphs(source);
-  for (const graph of [authoring, saved]) {
+  const { saved, authoring, formal, normal, authoredRoot, importer } = await adapter2350Graphs(source);
+  for (const graph of [authoring, formal, saved]) {
     const analysis = analyzeMultiDocumentModuleSemantics(graph);
     const view = analyzeAuthoredModuleSemanticsForLint(graph, analysis, normal.documentId);
+    expect(graph.diagnostics).toEqual([]);
     expect(analysis.diagnostics).toEqual([]);
     expect(view.status).toBe("available");
     if (view.status !== "available") throw new Error("missing exact authored map");
+    expect(view.mode).toBe(graph === authoring ? "authoring" : "projected");
+    expect(view.source).toBe(graph === saved ? normal : authoredRoot);
     const rows = view.analysis.mappedRecordCollectionBodies;
     expect(rows).toHaveLength(2);
     expect(rows[0]?.binderId).toBe(rows[1]?.binderId);
     expect(rows[0]?.expression.span).not.toEqual(rows[1]?.expression.span);
-    expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis })
-      .map(row => row.presentation.parameters?.name))
-      .toEqual(graph === authoring ? ["unusedLib"] : ["importerUnused", "unusedLib"]);
+    const expectedAliases = graph === saved ? ["importerUnused", "unusedLib"] : ["unusedLib"];
+    expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis })).toEqual(expectedAliases.map(alias => {
+      const own = alias === "importerUnused";
+      const text = own ? proof2350Importer : source;
+      const authority = own ? importer : graph === saved ? normal : authoredRoot;
+      const from = text.indexOf(" as " + alias) + 4;
+      return expect.objectContaining({
+        code: "unused-import", severity: "warning",
+        presentation: { key: "diagnostic.unused-import", parameters: { name: alias } },
+        location: { source: sourceIdentityOf(authority), range: { from, to: from + alias.length } }
+      });
+    }));
   }
 });
 
