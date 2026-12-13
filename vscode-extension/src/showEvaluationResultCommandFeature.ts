@@ -5,7 +5,8 @@ import {
   queryDslDrawableNumericLiteralEvaluationResult,
   queryDslEvaluationResult,
   queryDslPointEvaluationResult,
-  preferDslPointEvaluationResult,
+  queryDslLocalImmutablePointEvaluationResult,
+  selectDslEvaluationResultCandidate,
   readDslConditionEvaluationResult,
   readDslEvaluationResult,
   readDslDrawableNumericLiteralInspectionRows,
@@ -14,7 +15,7 @@ import {
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
-import { pointEvaluationResultRows } from "../../src/geometry/geometryEvaluationResultPresentation";
+import { immutablePointEvaluationResultRows, pointEvaluationResultRows } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
@@ -301,14 +302,18 @@ export const registerVscodeShowEvaluationResultFeature = ({
       : drawable ? { kind: "drawableNumeric" as const, value: drawable }
       : literal ? { kind: "drawableNumericLiteral" as const, value: literal } : null;
     const point = graph ? null : queryDslPointEvaluationResult(semantic, caret);
-    const chosen = point && scalarTarget
-      ? preferDslPointEvaluationResult(point, scalarTarget.value.token, proof.semantic.sourceText.length)
-      : point ? "point" : scalarTarget ? "scalar" : null;
-    const target = chosen === "point" && point ? { kind: "point" as const, value: point }
-      : chosen === "scalar" ? scalarTarget : null;
+    // Only the current local diagnostics owner can supply standalone Source.
+    const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
+    const pointOffset = point?.offset ?? immutable?.offset;
+    const target = pointOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
+      ...(point ? [{ kind: "point" as const, value: point }] : []),
+      ...(immutable ? [{ kind: "immutablePoint" as const, value: immutable }] : []),
+      ...(scalarTarget ? [scalarTarget] : [])
+    ], pointOffset, proof.semantic.sourceText.length);
     if (!target) return setReason(text.unsupported);
-    const allowRustFallback = !graph && target.kind !== "point";
-    const selector = target.kind === "point" ? undefined : target.value.selector;
+    const pointTarget = target.kind === "point" || target.kind === "immutablePoint";
+    const allowRustFallback = !graph && !pointTarget;
+    const selector = pointTarget ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
@@ -327,8 +332,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
-    if (target.kind === "point") {
-      const rows = pointEvaluationResultRows(evaluated.evaluation, target.value.elementId);
+    if (target.kind === "point" || target.kind === "immutablePoint") {
+      const rows = target.kind === "point"
+        ? pointEvaluationResultRows(evaluated.evaluation, target.value.elementId)
+        : immutablePointEvaluationResultRows(evaluated.evaluation, target.value.occurrence);
       return rows ? setItems(rows.map((row): Item => {
         if (row.field !== "coordinates") return resultItemFor({ kind: "number", value: row.value }, { field: row.field });
         const copy = `(${numberText(row.value[0])}, ${numberText(row.value[1])})`;

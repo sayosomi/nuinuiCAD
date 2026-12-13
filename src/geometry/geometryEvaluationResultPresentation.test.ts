@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
+import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
+import { immutablePointEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
 import type { ComputedPoint, EvaluationResult } from "./evaluationTypes";
 
 const point: ComputedPoint = { kind: "point", elementId: "id", name: "Same", x: -0, y: -2.125 };
@@ -47,5 +48,41 @@ describe("#2187 current canonical point publication", () => {
     const evaluation = published();
     corrupt(evaluation);
     expect(pointEvaluationResultRows(evaluation, "id")).toBeNull();
+  });
+});
+
+describe("#2197 exact immutable root publication", () => {
+  const occurrence = { sourceStatementId: "saved-source", instancePath: [] };
+  const other = { sourceStatementId: "same-value-different-source", instancePath: [] };
+  const value = { kind: "point", x: -0, y: -2.125 } as const;
+  const key = geometryValueOccurrenceKey(occurrence);
+  it("reads the exact entry without consulting drawable state; other errors are not its errors", () => {
+    const result = { ...published(), evaluationLimitIndex: 0, evaluatedElementIds: new Set<string>(),
+      computedGeometryValues: new Map([[key, { occurrence, value }], [geometryValueOccurrenceKey(other), { occurrence: other, value }]]),
+      geometryValueErrors: [{ occurrence: other, message: "different occurrence" }] };
+    const get = vi.spyOn(result.computedGeometryValues, "get");
+    expect(immutablePointEvaluationResultRows(result, occurrence)).toEqual([
+      { field: "coordinates", value: [-0, -2.125] }, { field: "x", value: -0 }, { field: "y", value: -2.125 }
+    ]);
+    expect(get).toHaveBeenCalledExactlyOnceWith(key);
+    expect(immutablePointEvaluationResultRows({ ...result, geometryValueErrors: [] }, occurrence)).not.toBeNull();
+    expect(immutablePointEvaluationResultRows({ ...result, geometryValueErrors: undefined }, occurrence)).not.toBeNull();
+    expect(immutablePointEvaluationResultRows({ ...result, geometryValueErrors: [{ occurrence, message: "own" }] }, occurrence)).toBeNull();
+    expect(immutablePointEvaluationResultRows({ ...result, geometryValueErrors: Array(20_001).fill({ occurrence: other, message: "overflow" }) }, occurrence)).toBeNull();
+    expect(immutablePointEvaluationResultRows({ ...result, computedGeometryValues: new Map([[geometryValueOccurrenceKey(other), { occurrence: other, value }]]) }, occurrence)).toBeNull();
+    expect(immutablePointEvaluationResultRows(published(), occurrence)).toBeNull();
+  });
+
+  it("rejects an entry that contradicts its key and invalid point payloads", () => {
+    for (const stored of [other, { ...occurrence, instancePath: ["instance"] },
+      { ...occurrence, mappedMemberIndex: 0 }, { ...occurrence, runtimeGeneration: 1 }]) {
+      expect(immutablePointEvaluationResultRows({ ...published(), computedGeometryValues: new Map([[key, { occurrence: stored, value }]]) }, occurrence)).toBeNull();
+    }
+    for (const invalid of [{ ...value, x: NaN }, { ...value, y: Infinity }]) {
+      expect(immutablePointEvaluationResultRows({ ...published(), computedGeometryValues: new Map([[key, { occurrence, value: invalid }]]) }, occurrence)).toBeNull();
+    }
+    expect(immutablePointEvaluationResultRows({ ...published(),
+      computedGeometryValues: new Map([[key, { occurrence, value: { kind: "line", start: { x: 0, y: 0 }, end: { x: 1, y: 0 }, length: 1,
+        startAngleDeg: 0, endAngleDeg: 0, startTangentAngleDeg: 0, endTangentAngleDeg: 0 } }]]) }, occurrence)).toBeNull();
   });
 });

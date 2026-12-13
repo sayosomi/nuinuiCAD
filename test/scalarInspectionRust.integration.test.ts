@@ -5,13 +5,13 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { immutablePointEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
 describe("#2167 explicit scalar inspection through a real saved Module graph", () => {
@@ -398,6 +398,12 @@ describe("#2197 S0 authored immutable point occurrence baseline", () => {
       expect(doc.statementMap!.elementIdByStatementIndex.get(i)).toBeUndefined();
       return [name, occurrence];
     }));
+    const selections = new Map(names.map(name => {
+      const i = lines.findIndex(line => line.startsWith(`const ${name}:`));
+      const selected = queryDslLocalImmutablePointEvaluationResult(doc, { line: i + 1, character: "const ".length });
+      expect(selected?.occurrence).toEqual(entries.get(name));
+      return [name, selected!];
+    }));
     expect(new Set([...entries.values()].map(geometryValueOccurrenceKey)).size).toBe(entries.size);
     const derived = program.find(entry => entry.construction.kind === "between");
     if (entries.has("A")) expect(derived?.construction).toMatchObject({
@@ -421,10 +427,15 @@ describe("#2197 S0 authored immutable point occurrence baseline", () => {
           for (const [name, [x, y]] of Object.entries(points)) {
             const occurrence = entries.get(name)!;
             expect(values.get(geometryValueOccurrenceKey(occurrence))).toEqual({ occurrence, value: { kind: "point", x, y } });
+            expect(immutablePointEvaluationResultRows(evaluationPayloadToResult(result), selections.get(name)!.occurrence))
+              .toEqual([{ field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }]);
           }
           // A failed coordinate does not publish a geometry-value entry, even
           // when the same state still contains other successful immutable points.
-          if (broken) expect(values.has(geometryValueOccurrenceKey(entries.get("Broken")!))).toBe(false);
+          if (broken) {
+            expect(values.has(geometryValueOccurrenceKey(entries.get("Broken")!))).toBe(false);
+            expect(immutablePointEvaluationResultRows(evaluationPayloadToResult(result), selections.get("Broken")!.occurrence)).toBeNull();
+          }
           expect(result.geometryValueErrors ?? []).toEqual([]);
           const display = result.computedGeometry ?? [];
           expect(display.some(entry => entry.name === "Read")).toBe(drawables > 0 && limit !== 0);
