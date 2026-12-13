@@ -1502,7 +1502,7 @@ it("#2199 refuses non-name, imported, failed and stale point results without cop
     "point Failed = from(source: Bad)", "const Edge: line = segment(start: (0, 0), end: (3, 4))",
     "line Supported = from(source: Edge)"];
   const local = setup(lines.join("\n"), "en", true);
-  const { fixture, run, pickers, request, rust } = local;
+  const { fixture, run, pickers, request, rust, replaceSession, authority } = local;
   for (const caret of [{ line: 4, character: 0 }, { line: 4, character: lines[4]!.lastIndexOf("P") },
     { line: 4, character: lines[4]!.indexOf(" =") + 1 }, { line: 7, character: lines[7]!.lastIndexOf("Edge") }]) {
     fixture.editor.selection.active = caret;
@@ -1536,6 +1536,20 @@ it("#2199 refuses non-name, imported, failed and stale point results without cop
     invalidate();
     picker.accept();
   }
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  fixture.editor.selection.active = { line: 4, character: 6 };
+  await run();
+  const snapshotPicker = pickers.at(-1)!;
+  expect(snapshotPicker.items.map(row => row.label)).toEqual(["(3, 4)", "3", "4"]);
+  const live = authority()!.session.runtimeEvaluationSnapshot()!.compiled;
+  const version = fixture.doc.version, generation = fixture.generation, selection = { ...fixture.editor.selection.active };
+  const replacement = createNuiLanguageSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });
+  expect(replacement.runtimeEvaluationSnapshot()!.compiled).not.toBe(live);
+  replaceSession(replacement);
+  expect([fixture.doc.version, fixture.generation, fixture.editor.selection.active]).toEqual([version, generation, selection]);
+  snapshotPicker.select(0);
+  snapshotPicker.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
 
   const graph = await graphSetup(['nui 1', 'import "./parts.nui" as lib', lines[2]!, lines[4]!].join("\n"));
@@ -1653,4 +1667,42 @@ it.each(["line", "path"] as const)("#2199 %s admission preserves invalid, failed
   await graph.run();
   expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
   expect(graph.request).not.toHaveBeenCalled();
+});
+
+it.each(["line", "path"] as const)("#2199 %s command selects the final destination rather than its source or sibling", async category => {
+  const lines = [
+    "nui 1", "line Source = segment(start: (0,0), end: (10,0))",
+    `${category} Destination = from(source: Source)`,
+    `${category} Sibling = from(source: Source)`,
+    "move Destination(from: (0,0), to: (20,0))", "move Sibling(from: (0,0), to: (60,0))"
+  ];
+  const { fixture, run, request, pickers, replaceSession, authority } = setup(lines.join("\n"), "en", true);
+  fixture.editor.selection.active = { line: 2, character: lines[2]!.indexOf("Destination") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  const input = request.mock.calls[0]![0];
+  expect(input).not.toHaveProperty("inspectionSelector");
+  const [destination, source, sibling] = ["Destination", "Source", "Sibling"].map(name =>
+    input.elements.find(element => element.name === name)!.id
+  );
+  expect(new Set([destination, source, sibling]).size).toBe(3);
+  const picker = pickers.at(-1)!;
+  expect(picker.items.map(row => row.label)).toEqual(["10", "(20, 0)", "(30, 0)", "0", "180"]);
+  picker.select(1);
+  picker.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("(20, 0)");
+  mocks.clipboard.mockClear();
+
+  await run();
+  const snapshotPicker = pickers.at(-1)!;
+  expect(snapshotPicker.items.map(row => row.label)).toEqual(["10", "(20, 0)", "(30, 0)", "0", "180"]);
+  const captured = authority()!.session.runtimeEvaluationSnapshot()!.compiled;
+  const version = fixture.doc.version, generation = fixture.generation, selection = { ...fixture.editor.selection.active };
+  const replacement = createNuiLanguageSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });
+  expect(replacement.runtimeEvaluationSnapshot()!.compiled).not.toBe(captured);
+  replaceSession(replacement);
+  expect([fixture.doc.version, fixture.generation, fixture.editor.selection.active]).toEqual([version, generation, selection]);
+  snapshotPicker.select(1);
+  snapshotPicker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
 });

@@ -1,4 +1,4 @@
-import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, physicalSpanForLogicalRange, readDslEvaluationResult, tokenizeScalarExpression } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, readDslEvaluationResult, tokenizeScalarExpression } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -2655,10 +2655,11 @@ describe("#2199 materialized line and path destinations", () => {
       const broad = "Path" + suffix;
       const operand = immutable && kind === "line" ? "Wide" + suffix : backing;
       source.push(`path ${broad} = from(source: ${operand})`);
-      const result = [{ name: broad, operand, kind, fields, values, strict: false }];
+      const sourceInterface: "line" | "path" = kind === "line" && !immutable ? "line" : "path";
+      const result = [{ name: broad, operand, kind, fields, values, strict: false, sourceInterface }];
       if (kind === "line") {
         source.push(`line Straight = from(source: ${backing})`);
-        result.push({ name: "Straight", operand: backing, kind, fields, values, strict: true });
+        result.push({ name: "Straight", operand: backing, kind, fields, values, strict: true, sourceInterface: "line" });
       }
       return result;
     });
@@ -2676,9 +2677,24 @@ describe("#2199 materialized line and path destinations", () => {
       const sourceIndex = doc.statements.findIndex(x => x.name === entry.operand);
       const sourceId = doc.statementMap.statementIdByStatementIndex?.get(sourceIndex);
       expect(sourceId).toBeTruthy();
-      expect(doc.geometryInputTargetsByElementId?.get(id)?.get("source")).toMatchObject(immutable
-        ? { kind: "geometryValue", occurrence: { sourceStatementId: sourceId, instancePath: [] } }
+      const sourceTarget = doc.geometryInputTargetsByElementId?.get(id)?.get("source");
+      const occurrence = { sourceStatementId: sourceId!, instancePath: [] };
+      expect(sourceTarget).toMatchObject(immutable
+        ? { kind: "geometryValue", geometryType: entry.sourceInterface, occurrence }
         : { kind: "drawable", elementId: doc.statementMap.elementIdByStatementIndex.get(sourceIndex) });
+      if (immutable) {
+        const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+        const owner = semantic.geometryValuesByStatementIndex.get(sourceIndex);
+        expect(owner).toMatchObject({ statementId: sourceId, declaredInterfaceType: entry.sourceInterface });
+        expect(semantic.geometryValuesByStatementId.get(sourceId!)).toBe(owner);
+        expect(doc.geometryValueProgram!.filter(row => row.sourceStatementId === sourceId)).toEqual([
+          expect.objectContaining({ sourceStatementIndex: sourceIndex, occurrence, declaredInterfaceType: entry.sourceInterface })
+        ]);
+      } else {
+        // The drawable target's wire geometryType is not the static
+        // construction interface: an arc is a drawable but only a path.
+        expect(moduleGeometryInterfaceTypeOfElement(doc.statements[sourceIndex])).toBe(entry.sourceInterface);
+      }
       const character = source[line]!.indexOf(entry.name);
       const target = queryDslDrawableEvaluationResult(doc, { line, character });
       expect(target).toMatchObject({ elementId: id, statementIndex: index, allowedKinds: entry.strict ? ["line"] : kinds });
@@ -2742,6 +2758,20 @@ describe("#2199 materialized line and path destinations", () => {
     const b = query("FinalPath");
     const twin = query("Twin");
     const earlier = query("Earlier");
+    const stages = ["Original", "Shifted"].map((name, i) => {
+      const index = doc.statements.findIndex(row => row.name === name);
+      const sourceStatementId = doc.statementMap.statementIdByStatementIndex?.get(index);
+      expect(sourceStatementId).toBeTruthy();
+      const occurrence = { sourceStatementId: sourceStatementId!, instancePath: [] };
+      expect(doc.geometryValueProgram!.filter(row => row.sourceStatementId === sourceStatementId)).toEqual([
+        expect.objectContaining({ sourceStatementIndex: index, occurrence, declaredInterfaceType: "line" })
+      ]);
+      const consumers = i === 0 ? [earlier] : [a, b, twin];
+      for (const target of consumers) expect(doc.geometryInputTargetsByElementId?.get(target.elementId)?.get("source"))
+        .toMatchObject({ kind: "geometryValue", occurrence });
+      return { occurrence, start: { x: i * 10, y: 0 }, end: { x: (i + 1) * 10, y: 0 } };
+    });
+    expect(stages[0]!.occurrence).not.toEqual(stages[1]!.occurrence);
     const arc = query("FinalArc");
     const rejected = ["Disabled", "DisabledInGroup", "FailedLine", "FailedPath"].map(query);
     expect(new Set([a.elementId, b.elementId, twin.elementId, earlier.elementId, arc.elementId]).size).toBe(5);
@@ -2762,7 +2792,19 @@ describe("#2199 materialized line and path destinations", () => {
           expect(drawableEvaluationResultRows(result, target.elementId, target.allowedKinds)?.map(row => row.value))
             .toEqual([10, [30, 0], [40, 0], 0, 180]);
         }
-        expect(result.computedGeometry.get(idOf("Seed"))).toMatchObject({ start: { x: 20, y: 0 }, end: { x: 10, y: 0 } });
+        for (const { occurrence, start, end } of stages) {
+          expect(result.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence)))
+            .toMatchObject({ occurrence, value: { kind: "line", start, end } });
+        }
+        expect(result.computedGeometry.get(earlier.elementId)).toMatchObject({
+          elementId: earlier.elementId, kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
+        });
+        expect(drawableEvaluationResultRows(result, earlier.elementId, earlier.allowedKinds)?.map(row => row.value))
+          .toEqual([10, [0, 0], [10, 0], 0, 180]);
+        const seed = idOf("Seed");
+        expect(result.computedGeometry.get(seed)).toMatchObject({ elementId: seed, start: { x: 20, y: 0 }, end: { x: 10, y: 0 } });
+        expect(drawableEvaluationResultRows(result, seed, ["line"])?.map(row => row.value))
+          .toEqual([10, [20, 0], [10, 0], 180, 0]);
         expect(result.computedGeometry.get(idOf("SeedArc"))).toMatchObject({ center: { x: 0, y: 0 } });
         verifyValues(drawableEvaluationResultRows(result, arc.elementId, arc.allowedKinds)!.map(row => row.value),
           [5 * Math.PI, 10, [20, 0], [30, 0], [20, 10], 90, 0, 90, 0, 90]);
