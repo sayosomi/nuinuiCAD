@@ -892,4 +892,27 @@ describe("VS Code native nui rename provider", () => {
       planSpy.mockRestore();
     }
   });
+
+  it("#2257 renames a public Layer slot and both selectors without editing the backing Layer", () => {
+    const lines = [
+      "nui 1", "// 🧵", "module Piece() {", "  layer 縫い目",
+      "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
+      "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
+      "  export { layer seam: layer 縫い目, edge: 縫い目 } // retained", "}",
+      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "layout L {", "  place Pieces(at: (10, 10))", "}",
+      "svg One(layout: L, layers: [Pieces::A.seam])",
+      "svg Two(layout: L, layers: [Pieces::B.seam])"
+    ];
+    const source = lines.join("\r\n");
+    const { document, provider } = providerFor(source, undefined, true);
+    const at = positionAtText(document, source, "A.seam", "A.s".length);
+    const edit = editsAt(provider, document, at, "hem");
+    expect(edit?.edits.map(({ range, newText }) => [
+      range.start.line, range.start.character, range.end.character, newText
+    ])).toEqual([6, 15, 16].map(line => {
+      const start = lines[line]!.indexOf("seam");
+      return [line, start, start + 4, "hem"];
+    }));
+  });
 });

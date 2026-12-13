@@ -2259,7 +2259,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const localModuleExportDeclaration = (definition: DefinitionState | null | undefined, name: string) => {
     if (!definition) return undefined;
-    const slot = sourceExportEntriesByDefinition.get(definition.statementIndex)?.find(candidate => candidate.name === name);
+    const slot = sourceExportEntriesByDefinition.get(definition.statementIndex)?.find(candidate => candidate.name === name && candidate.layerKeywordSpan === undefined);
     return slot ? { statementIndex: slot.targetStatementIndex, statement: statements[slot.targetStatementIndex] } : undefined;
   };
 

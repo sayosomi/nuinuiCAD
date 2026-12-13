@@ -925,3 +925,90 @@ it("#2320 writes only the model-edited authored endpoint and preserves canonical
   expect(regenerated.doc.document.elements.map(element => element.id)).toEqual(document.elements.map(element => element.id));
   expect(regenerated.stagedRootScalarReferenceRoles).toBe(true);
 });
+
+it("#2257 keeps public Layer output spelling and trivia across a real output edit and recompile", () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer Seam",
+    "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
+    "  export { layer seam: layer Seam } // keep the public mapping", "}",
+    "group Placed {", "  instance A = Piece()", "}",
+    "layout L {", "  place Placed(at: (10, 10))", "}",
+    "svg S(", "  layout: L,", "  layers: [default, ::Placed::A.seam], // preserve exact selector",
+    "  margin: 2, // keep margin comment", ")"
+  ].join("\r\n");
+  const old = compileDslDocument(source);
+  expect(old.diagnostics).toEqual([]);
+  const document = old.document!;
+  const withoutPublic = { ...document, svgOutputs: [] };
+  expect(() => buildTextPatch({ old, newDocument: withoutPublic, skipElements: true }))
+    .toThrow("公開レイヤーを参照する出力を安全に書き換えられません");
+  const appended = { ...document, svgOutputs: [...document.svgOutputs, {
+    ...document.svgOutputs[0]!, id: "Ordinary", name: "Ordinary", layers: [document.svgOutputs[0]!.layers[0]!]
+  }] };
+  const withAppend = applyLineSplices(source, buildTextPatch({ old, newDocument: appended, skipElements: true }));
+  expect(withAppend.startsWith(source + "\r\n")).toBe(true);
+  const reparsedAppend = compileDslDocument(withAppend);
+  expect(reparsedAppend.diagnostics).toEqual([]);
+  const appendMap = reparsedAppend.statementMap!.statementIdByStatementIndex!;
+  const expectedAppended = ["S", "Ordinary"].map(name =>
+    appendMap.get(reparsedAppend.statements.findIndex(row => row.kind === "svg" && row.name === name))
+  );
+  const appendDocument = reparsedAppend.document!;
+  expect(appendDocument.svgOutputs.map(output => [output.id, output.layers.map(layer => layer.reference)]))
+    .toEqual([[expectedAppended[0], ["default", "::Placed::A.seam"]], [expectedAppended[1], ["default"]]]);
+  expect(() => buildTextPatch({
+    old: reparsedAppend,
+    newDocument: { ...appendDocument, svgOutputs: [...appendDocument.svgOutputs].reverse() },
+    skipElements: true
+  })).toThrow("公開レイヤーを参照する出力を安全に書き換えられません");
+  const changed = { ...document, svgOutputs: document.svgOutputs.map(output => ({ ...output, margin: 3 })) };
+  const patched = applyLineSplices(source, buildTextPatch({ old, newDocument: changed, skipElements: true }));
+  expect(patched).toBe(source.replace("margin: 2,", "margin: 3,"));
+  const reparsed = compileDslDocument(patched);
+  expect(reparsed.diagnostics).toEqual([]);
+  const output = reparsed.document!.svgOutputs[0]!;
+  expect(output.margin).toBe(3);
+  expect(output.layers.map(layer => layer.reference)).toEqual(["default", "::Placed::A.seam"]);
+  const selected = output.layers[1]!.publicLayer!;
+  const map = reparsed.statementMap!.statementIdByStatementIndex!;
+  expect(selected.layerStatementId).toBe(map.get(reparsed.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "Seam")));
+  expect(selected.instancePath).toEqual([map.get(reparsed.statements.findIndex(row => row.kind === "moduleInstance" && row.name === "A"))]);
+});
+
+it("#2257 patches only a public Layer print overlap literal while retaining its authored identity", () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer 縫い目",
+    "  line Stitch in 縫い目 = segment(start: (0, 5), end: (20, 5))",
+    "  export { layer seam: layer 縫い目 } // retain slot", "}",
+    "group Placed {", "  instance A = Piece()", "}",
+    "layout L {", "  place Placed(at: (10, 10))", "}",
+    "print P(", "  layout: L,", "  layers: [default, ::Placed::A.seam], // retain receiver",
+    "  paper: a4,", "  orientation: portrait,", "  overlap: 2, // retain numeric remark", ")"
+  ].join("\r\n");
+  const old = compileDslDocument(source);
+  expect(old.diagnostics).toEqual([]);
+  const document = old.document!;
+  const output = document.printOutputs[0]!;
+  const patched = applyLineSplices(source, buildTextPatch({
+    old, newDocument: { ...document, printOutputs: [{ ...output, overlap: 4 }] }, skipElements: true
+  }));
+  expect(patched).toBe(source.replace("overlap: 2,", "overlap: 4,"));
+  const after = compileDslDocument(patched);
+  expect(after.diagnostics).toEqual([]);
+  const reparsed = after.document!.printOutputs[0]!;
+  expect(reparsed.overlap).toBe(4);
+  expect(reparsed.layers.map(layer => layer.reference)).toEqual(["default", "::Placed::A.seam"]);
+  const statementIds = after.statementMap!.statementIdByStatementIndex!;
+  const moduleId = statementIds.get(1);
+  const layerId = statementIds.get(2);
+  const blockId = statementIds.get(4);
+  const instanceId = statementIds.get(7);
+  expect([moduleId, layerId, blockId, instanceId].every(Boolean)).toBe(true);
+  expect(reparsed.layers[1]!.publicLayer).toMatchObject({
+    moduleStatementId: moduleId, layerStatementId: layerId, slotBlockStatementId: blockId,
+    slotEntryIndex: 0, slotName: "seam", receiverStatementId: instanceId, instancePath: [instanceId]
+  });
+  expect(() => buildTextPatch({
+    old, newDocument: { ...document, printOutputs: [{ ...output, layers: output.layers.slice(0, 1) }] }, skipElements: true
+  })).toThrow("公開レイヤーを参照する出力を安全に書き換えられません");
+});

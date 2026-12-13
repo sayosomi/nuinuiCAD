@@ -1,5 +1,8 @@
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, printPaperOptions, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
+import {
+  DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, parseDslAuthoredGeometryOperandReference,
+  printPaperOptions, propertyBindingOccurrenceKey, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity
+} from "@nuinuicad/nui-language";
 import { evaluateTypedExpression, type ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
 import { resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
@@ -31,7 +34,7 @@ import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingM
 import { isFillEligibleClosedPath } from "../geometry/linePaths";
 import { isSelfIntersectingClosedPath } from "../geometry/lineIntersections";
 import { isContainerElementType } from "@nuinuicad/nui-language";
-import { projectEffectiveDrawableLayers, type SourceLayerAssignment } from "../model/effectiveDrawableLayer";
+import { projectEffectiveDrawableLayers, type EffectiveDrawableLayer, type SourceLayerAssignment } from "../model/effectiveDrawableLayer";
 import {
   resolveLogicalTextLayout,
   rotateTextLayoutOffset,
@@ -731,6 +734,9 @@ const validateElementOwnership = (elements: readonly CadElement[]) => {
   return byId;
 };
 
+const exactInstancePath = (actual: readonly string[], expected: readonly string[]) =>
+  actual.length === expected.length && expected.every((value, i) => value === actual[i]);
+
 const selectedOutputLayerIdentities = (compiledDocument: LastGoodDslDocument, output: PrintOutput | SvgOutput) => {
   if (!Array.isArray(output.layers) || output.layers.length === 0) {
     throw new OutputPlanError("Output requires at least one selected source layer.");
@@ -738,6 +744,8 @@ const selectedOutputLayerIdentities = (compiledDocument: LastGoodDslDocument, ou
   const declaredLayers = new Map((compiledDocument.sourceLexicalNamespace?.layerDeclarations ?? [])
     .map((layer) => [layer.statementId, layer] as const));
   const identities = new Set<string>();
+  const ordinary = new Set<string>();
+  const publicByLayer = new Map<string, { instancePath: readonly string[]; documentId?: string }[]>();
   for (const layer of output.layers) {
     if (
       !layer ||
@@ -751,6 +759,35 @@ const selectedOutputLayerIdentities = (compiledDocument: LastGoodDslDocument, ou
     ) {
       throw new OutputPlanError("Output contains a malformed or duplicate source layer reference.");
     }
+    if (layer.publicLayer) {
+      const authority = compiledDocument.sourceLexicalNamespace;
+      const analysis = compiledDocument.moduleSemanticAnalysis;
+      const parsed = parseDslAuthoredGeometryOperandReference(layer.reference);
+      const member = parsed?.postfix?.length === 1 ? parsed.postfix[0] : undefined;
+      const expectedOutput = ("paper" in output ? compiledDocument.document.printOutputs : compiledDocument.document.svgOutputs)
+        .find(entry => entry.id === output.id);
+      const authored = expectedOutput?.layers.some(entry => entry.publicLayer && entry.reference === layer.reference &&
+        entry.sourceSpan.start === layer.sourceSpan.start && entry.sourceSpan.end === layer.sourceSpan.end);
+      const proof = authored && authority && analysis && parsed && member?.kind === "member" && !member.optional
+        ? resolveSourcePublicLayer(authority, outputSourceIndex(compiledDocument, output.id), parsed.path, member.name,
+            analysis, compiledDocument.moduleRuntimeContext)
+        : null;
+      const actual = layer.publicLayer;
+      if (!proof || layer.identity !== sourcePublicLayerSelectionIdentity(proof.instancePath, proof.documentId, proof.declaration.statementId) ||
+          layer.name !== proof.declaration.name || layer.scopeId !== proof.declaration.scopeId ||
+          !Array.isArray(actual.instancePath) || !exactInstancePath(actual.instancePath, proof.instancePath) ||
+          actual.documentId !== proof.documentId || actual.layerStatementId !== proof.declaration.statementId ||
+          actual.receiverStatementId !== proof.instance.statementId || actual.moduleStatementId !== proof.definition.statementId ||
+          actual.slotBlockStatementId !== proof.slot.blockStatementId ||
+          actual.slotEntryIndex !== proof.slot.entryIndex || actual.slotName !== proof.slot.name) {
+        throw new OutputPlanError(`Output layer reference ${layer.reference} has unresolved public ownership.`);
+      }
+      const selections = publicByLayer.get(actual.layerStatementId) ?? [];
+      selections.push({ instancePath: proof.instancePath, documentId: proof.documentId });
+      publicByLayer.set(actual.layerStatementId, selections);
+      identities.add(layer.identity);
+      continue;
+    }
     if (layer.identity === DEFAULT_SOURCE_LAYER_ID) {
       if (layer.name !== "default" || layer.scopeId !== "builtin" || layer.reference !== "default") {
         throw new OutputPlanError("Output contains a malformed built-in default layer reference.");
@@ -762,8 +799,9 @@ const selectedOutputLayerIdentities = (compiledDocument: LastGoodDslDocument, ou
       }
     }
     identities.add(layer.identity);
+    ordinary.add(layer.identity);
   }
-  return identities;
+  return { ordinary, publicByLayer };
 };
 
 const hasKnownSourceLayerIdentity = (compiledDocument: LastGoodDslDocument, identity: string) => {
@@ -799,10 +837,10 @@ const dependencyClosureFor = (
 const outputSelectionRoots = (
   compiledDocument: LastGoodDslDocument,
   layout: Layout,
-  selectedLayers: ReadonlySet<string>,
+  selectsLayer: (elementId: ElementId, membership: EffectiveDrawableLayer) => boolean,
   elementsById: ReadonlyMap<ElementId, CadElement>,
   evaluation: EvaluationResult,
-  membershipFor: (elementId: ElementId) => { layerIdentity: string; layerName: string } | undefined
+  membershipFor: (elementId: ElementId) => EffectiveDrawableLayer | undefined
 ) => {
   const roots = new Set<ElementId>();
   const requiredMirrorCopyOwnerIds = new Set<ElementId>();
@@ -841,7 +879,7 @@ const outputSelectionRoots = (
       if (!hasKnownSourceLayerIdentity(compiledDocument, membership.layerIdentity)) {
         throw new OutputPlanError(`Drawable ${elementId} has unresolved source layer ownership.`);
       }
-      if (!selectedLayers.has(membership.layerIdentity)) continue;
+      if (!selectsLayer(elementId, membership)) continue;
       const generatedIds = generatedRowsByTemplate.get(elementId);
       if (generatedIds?.length) {
         const visibleGeneratedIds = generatedIds.filter((generatedId) => effectivelyVisible.has(generatedId));
@@ -1035,8 +1073,8 @@ const resolvedPlacement = (
   compiledDocument: LastGoodDslDocument,
   evaluation: EvaluationResult,
   targetElements: readonly CadElement[],
-  selectedLayers: ReadonlySet<string>,
-  membershipFor: (elementId: ElementId) => { layerIdentity: string } | undefined
+  selectsLayer: (elementId: ElementId, membership: EffectiveDrawableLayer) => boolean,
+  membershipFor: (elementId: ElementId) => EffectiveDrawableLayer | undefined
 ): OutputPlacementPlan => {
   const sourceOrder = outputSourceIndex(compiledDocument, placement.id);
   const scaleSourceOrder = placement.scale === undefined ? outputSourceIndex(compiledDocument, layout.id) : sourceOrder;
@@ -1103,7 +1141,7 @@ const resolvedPlacement = (
       if (!hasKnownSourceLayerIdentity(compiledDocument, membership.layerIdentity)) {
         throw new OutputPlanError(`MirrorCopy owner ${ownerId} has unresolved source layer ownership.`);
       }
-      if (!selectedLayers.has(membership.layerIdentity)) continue;
+      if (!selectsLayer(ownerId, membership)) continue;
       const name = sourceElementsById.get(ownerSourceId)?.name ?? ownerId;
       for (const group of preview.groups) {
         if (group.segments.length === 0) continue;
@@ -1138,7 +1176,7 @@ const resolvedPlacement = (
     if (!hasKnownSourceLayerIdentity(compiledDocument, membership.layerIdentity)) {
       throw new OutputPlanError(`Drawable ${sourceId} has unresolved source layer ownership.`);
     }
-    if (!selectedLayers.has(membership.layerIdentity)) continue;
+    if (!selectsLayer(sourceId, membership)) continue;
     const name = sourceElement?.name ?? geometry.name;
     eligibleItems.push({
       kind: "geometry",
@@ -1515,6 +1553,9 @@ export const buildOutputPlan = ({
       if (sourceMembership) membership = {
         layerIdentity: sourceMembership.layerIdentity,
         layerName: sourceMembership.layerName,
+        // This membership is the exact namespace row for the origin, not
+        // a Layer guessed from the root document or the drawable's name.
+        ...(sourceMembership.layerIdentity === DEFAULT_SOURCE_LAYER_ID ? {} : { layerDocumentId: origin.sourceDocumentId }),
         explicit: sourceMembership.explicit
       };
       else if (origin.kind === "moduleBody" && sourceDocument?.statements[origin.sourceStatementIndex]?.kind !== "group") {
@@ -1541,10 +1582,24 @@ export const buildOutputPlan = ({
   const membershipFor = (elementId: ElementId) => unmappedModuleDrawableIds.has(elementId)
     ? undefined
     : effectiveLayerByElementId.get(elementId);
+  const selectsLayer = (elementId: ElementId, membership: EffectiveDrawableLayer) => {
+    if (selectedLayers.ordinary.has(membership.layerIdentity)) return true;
+    const requested = selectedLayers.publicByLayer.get(membership.layerIdentity);
+    if (!requested) return false;
+    const sourceId = generatedTemplateById.get(elementId) ?? elementId;
+    const origin = compiledDocument.moduleMaterialization?.originByRuntimeElementId.get(sourceId);
+    const path = origin?.runtimeInstancePath ?? origin?.instancePath;
+    if (!path?.length || (compiledDocument.moduleRuntimeContext && !origin?.runtimeInstancePath)) return false;
+    // The effective Layer can be inherited by a nested instance. Require the
+    // exact receiver path as an ancestor, together with the winning Layer's
+    // defining document, rather than matching peers or comparing display names.
+    return requested.some(slot => slot.documentId === membership.layerDocumentId &&
+      slot.instancePath.length <= path.length && slot.instancePath.every((id, index) => path[index] === id));
+  };
   const { roots: dependencyRoots, requiredMirrorCopyOwnerIds } = outputSelectionRoots(
     compiledDocument,
     layout,
-    selectedLayers,
+    selectsLayer,
     elementsById,
     evaluation,
     membershipFor
@@ -1566,7 +1621,7 @@ export const buildOutputPlan = ({
     compiledDocument,
     evaluation,
     compiledDocument.document.elements,
-    selectedLayers,
+    selectsLayer,
     membershipFor
   ));
   const outputIndex = outputSourceIndex(compiledDocument, output.id);

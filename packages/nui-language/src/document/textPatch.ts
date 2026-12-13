@@ -786,27 +786,28 @@ const sourceHasNumericAnnotation = (value: string) =>
 /** A scalar scale edit can keep the complete authored layout and all placements.
  * Leave structural output rewrites fail-closed until each affected literal has
  * a proven source/model mapping. */
-const patchAuthoredLayoutScale = (
-  ops: PatchOps, old: CompiledDslDocument, layoutInfo: StatementInfo,
-  oldScale: number, newScale: number
+const patchAuthoredOutputNumber = (
+  ops: PatchOps, old: CompiledDslDocument, info: StatementInfo,
+  site: { kind: "layout"; key: "scale" } | { kind: "svg"; key: "margin" } | { kind: "print"; key: "overlap" },
+  oldValue: number, newValue: number
 ): boolean => {
-  const statement = old.statements[layoutInfo.statementIndex];
-  if (statement?.kind !== "layout") return false;
-  const scale = statement.attrs.find(attr => attr.key === "scale");
+  const statement = old.statements[info.statementIndex];
+  if (statement?.kind !== site.kind) return false;
+  const scale = statement.attrs.find(attr => attr.key === site.key);
   const span = scale?.physicalSpan;
   if (!scale || span?.sourceRevision !== statement.sourceRevision || span.segments.length !== 1) return false;
   const segment = span.segments[0];
   const source = old.spans.sourceMap.source;
   const authored = source.slice(segment.from, segment.to);
   const literal = authoredNumericLiteralParts(authored);
-  if (!literal || authored !== scale.value || Number(literal.raw) !== oldScale) return false;
+  if (!literal || authored !== scale.value || Number(literal.raw) !== oldValue) return false;
   const fromLine = lineNumberAtOffset(old.sourceLines, segment.from);
   const toLine = lineNumberAtOffset(old.sourceLines, segment.to);
   if (fromLine !== toLine) return false;
   const line = old.sourceLines[fromLine - 1];
   const startColumn = segment.from - (source.lastIndexOf("\n", segment.from - 1) + 1);
   if (line.slice(startColumn, startColumn + authored.length) !== authored) return false;
-  setLineOp(ops, fromLine, line.slice(0, startColumn) + String(newScale) + line.slice(startColumn + literal.raw.length));
+  setLineOp(ops, fromLine, line.slice(0, startColumn) + String(newValue) + line.slice(startColumn + literal.raw.length));
   return true;
 };
 
@@ -833,6 +834,9 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
       .map((block) => [block.layoutId, statementMap.byKey.get(`layout:${block.layoutId}`) ?? statementMap.byKey.get(`print:${block.layoutId}`) ?? statementMap.byKey.get(`svg:${block.layoutId}`)] as const)
       .filter((entry): entry is readonly [string, StatementInfo] => entry[1] !== undefined)
   );
+  const publicOutputIds = new Set([...oldDocument.svgOutputs, ...oldDocument.printOutputs]
+    .filter(output => output.layers.some(layer => layer.publicLayer))
+    .map(output => output.id));
   const activeInfo = statementMap.byKey.get("activeSourceOutput");
   const sourceOnlyLayoutIds = new Set(
     [...infoById.entries()]
@@ -859,6 +863,9 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
   }
 
   const dropRange = (layoutId: string) => {
+    if (publicOutputIds.has(layoutId)) {
+      throw new UnappliedTextPatchError("公開レイヤーを参照する出力を安全に書き換えられません。");
+    }
     const info = infoById.get(layoutId);
     if (!info) return;
     for (let line = info.range.startLine; line <= info.range.endLine; line += 1) setLineOp(ops, line, null);
@@ -888,7 +895,14 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
     return;
   }
 
-  const lastBlockEnd = Math.max(...[...infoById.values()].map((info) => info.range.endLine));
+  const lastBlockEnd = Math.max(...[...infoById].map(([id, info]) => {
+    if (!publicOutputIds.has(id)) return info.range.endLine;
+    const statement = old.statements[info.statementIndex];
+    if (statement?.kind !== "svg" && statement?.kind !== "print") {
+      throw new UnappliedTextPatchError("公開レイヤーを参照する出力を安全に書き換えられません。");
+    }
+    return Math.max(info.range.endLine, statement.documentRange.endLine);
+  }));
 
   for (const block of oldPlan.blocks) {
     const newBlock = newPlan.blocks.find((item) => item.layoutId === block.layoutId);
@@ -899,6 +913,22 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
     if (newBlock.lines.join("\n") === block.lines.join("\n")) continue;
     const info = infoById.get(block.layoutId);
     if (!info) continue;
+    const oldSvg = oldDocument.svgOutputs.find(output => output.id === block.layoutId);
+    const newSvg = newDocument.svgOutputs.find(output => output.id === block.layoutId);
+    const oldPrint = oldDocument.printOutputs.find(output => output.id === block.layoutId);
+    const newPrint = newDocument.printOutputs.find(output => output.id === block.layoutId);
+    const hasPublicLayer = (output: typeof oldSvg | typeof oldPrint) => output?.layers.some(layer => layer.publicLayer);
+    if (hasPublicLayer(oldSvg) || hasPublicLayer(newSvg) || hasPublicLayer(oldPrint) || hasPublicLayer(newPrint)) {
+      if (oldSvg && newSvg && typeof oldSvg.margin === "number" && typeof newSvg.margin === "number" &&
+          Number.isFinite(newSvg.margin) && newSvg.margin >= 0 &&
+          sameModelValue({ ...oldSvg, margin: newSvg.margin }, newSvg) &&
+          patchAuthoredOutputNumber(ops, old, info, { kind: "svg", key: "margin" }, oldSvg.margin, newSvg.margin)) continue;
+      if (oldPrint && newPrint && typeof oldPrint.overlap === "number" && typeof newPrint.overlap === "number" &&
+          Number.isFinite(newPrint.overlap) && newPrint.overlap >= 0 &&
+          sameModelValue({ ...oldPrint, overlap: newPrint.overlap }, newPrint) &&
+          patchAuthoredOutputNumber(ops, old, info, { kind: "print", key: "overlap" }, oldPrint.overlap, newPrint.overlap)) continue;
+      throw new UnappliedTextPatchError("公開レイヤーを参照する出力を安全に書き換えられません。");
+    }
     const oldLayout = oldDocument.layouts.find((layout) => layout.id === block.layoutId);
     const newLayout = newDocument.layouts.find((layout) => layout.id === block.layoutId);
     if (annotatedLayoutIds.has(block.layoutId)) {
@@ -909,7 +939,7 @@ const patchSourceOutputs = (input: TextPatchInput, ops: PatchOps) => {
           ...newDocument, layouts: newDocument.layouts.map(layout => layout.id === newLayout.id ? { ...layout, scale: oldLayout.scale } : layout)
         }, authoredEndpoints).blocks.find(candidate => candidate.layoutId === block.layoutId);
         if (newWithOldScale?.lines.join("\n") === block.lines.join("\n") &&
-            patchAuthoredLayoutScale(ops, old, info, oldLayout.scale, newLayout.scale)) continue;
+            patchAuthoredOutputNumber(ops, old, info, { kind: "layout", key: "scale" }, oldLayout.scale, newLayout.scale)) continue;
       }
       throw new UnappliedTextPatchError("レイアウトの数値の設定を新しいリテラルへ安全に対応付けられません。");
     }

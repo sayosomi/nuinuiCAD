@@ -2,7 +2,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElements } from "../geometry/evaluate";
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, planDslRenameEditsResult, queryDslCompletion } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -998,4 +998,140 @@ describe("host-neutral multi-document Module language adapter", () => {
     });
     expect(result).toEqual({ status: "rejected", reason: "incomplete-discovery" });
   });
+});
+
+it("#2257 projects an authored Layer slot from its exact defining saved artifact, without a value export", async () => {
+  const library = savedSource("layer-slot-library", "layer-slot-v1", [
+    "nui 1", "export module Piece() {", "  layer Seam",
+    "  line Edge in Seam = segment(start: (0, 0), end: (20, 0))",
+    "  export { layer publicSeam: layer Seam, publicEdge: Edge }", "}"
+  ].join("\n"));
+  const root = rootSource("layer-slot-caller", [
+    "nui 1", 'import "./library.nui" as lib', "instance A = lib::Piece()"
+  ].join("\n"));
+  const { graph, compiled, analysis } = await buildRoot(root, new Map([[root.documentId + "|./library.nui", library]]),
+    undefined, undefined, true);
+  expect(compiled.diagnostics).toEqual([]);
+  const node = graph.nodes.get(library.documentId)!;
+  const layer = node.artifact.parsed.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "Seam");
+  const block = node.artifact.parsed.statements.findIndex(row => row.kind === "moduleExportBlock");
+  const layerId = node.artifact.statementIdByStatementIndex.get(layer);
+  const blockId = node.artifact.statementIdByStatementIndex.get(block);
+  expect(layerId).toBeTruthy();
+  expect(blockId).toBeTruthy();
+  expect(layerId).not.toBe(blockId);
+  const definition = analysis.analysesByDocument.get(library.documentId)?.definitions.find(row => row.name === "Piece");
+  expect(definition?.exports.map(row => [row.name, row.kind])).toEqual([["publicEdge", "geometry"]]);
+  const view = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled });
+  const from = library.normalizedSource.indexOf("publicSeam:");
+  expect(view.publicMemberDeclarations?.filter(row => row.sourceSlot?.name === "publicSeam")).toEqual([
+    expect.objectContaining({
+      source: library, range: { from, to: from + "publicSeam".length },
+      identity: { documentId: library.documentId, localIdentity: expect.stringContaining(blockId!) },
+      sourceSlot: { name: "publicSeam", targetStatementId: layerId }
+    })
+  ]);
+  const wrong = projectMultiDocumentModuleSemanticDocumentView({ source: { ...root, sourceRevision: root.sourceRevision + 1 }, compiled });
+  expect(wrong.publicMemberDeclarations).toEqual([]);
+});
+
+it("#2257 sends an imported Layer selector to the saved public slot, and F2 edits that slot instead of the backing Layer", async () => {
+  const library = savedSource("2257-language-piece", "2257-saved-v1", [
+    "nui 1", "export module Piece() {", "  layer Seam",
+    "  line Seam = segment(start: (0, 0), end: (20, 0))",
+    "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
+    "  export { layer publicSeam: layer Seam, publicLine: Seam }", "}"
+  ].join("\n"));
+  const root = rootSource("2257-language-root", [
+    "nui 1", 'import "./piece.nui" as p',
+    "group Placed {", "  instance A = p::Piece()", "  instance B = p::Piece()", "}",
+    "const Ordinary: number = Placed::A.publicLine#length",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "svg SA(layout: L, layers: [Placed::A.publicSeam], margin: 0)",
+    "svg SB(layout: L, layers: [Placed::B.publicSeam], margin: 0)"
+  ].join("\n"));
+  const location = root.documentId + "|./piece.nui";
+  const { graph, compiled, analysis } = await buildRoot(root, new Map([[location, library]]), undefined, undefined, true);
+  expect(compiled.diagnostics).toEqual([]);
+  const makeIndex = (source: typeof root, document: typeof compiled, ownerGraph: typeof graph) =>
+    buildMultiDocumentSemanticOccurrenceIndex({
+      graph: ownerGraph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source, compiled: document })]
+    });
+  const index = makeIndex(root, compiled, graph);
+  const definingRoot = rootSource(library.documentId, library.normalizedSource);
+  const definingIds = graph.nodes.get(library.documentId)!.artifact.statementIdByStatementIndex;
+  const defining = await buildRoot(definingRoot, new Map(), definingIds, undefined, true);
+  const definingIndex = makeIndex(definingRoot, defining.compiled, defining.graph);
+  const starts = ["Placed::A.", "Placed::B."].map(prefix => root.normalizedSource.indexOf(prefix + "publicSeam") + prefix.length);
+  const left = library.normalizedSource.indexOf("publicSeam:");
+  const refRange = (from: number) => ({ from, to: from + "publicSeam".length });
+  const declaration = { source: { documentId: library.documentId }, range: refRange(left) };
+  for (const from of starts) {
+    expect(queryMultiDocumentDefinition({ index, documentId: root.documentId, position: from + 1 })).toMatchObject({
+      reference: { range: refRange(from) }, target: declaration
+    });
+  }
+  const refs = queryMultiDocumentReferences({ index, documentId: root.documentId, position: starts[0]! + 1,
+    reverseImporters: { status: "complete", indexes: [definingIndex] } });
+  expect(refs?.references.map(row => [row.source.documentId, row.range])).toEqual(starts.map(from => [root.documentId, refRange(from)]));
+  const renamed = planMultiDocumentRename({
+    index, documentId: root.documentId, position: starts[0]! + 1, newName: "publicLine",
+    reverseImporters: { status: "complete", indexes: [definingIndex] },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph, analysis, graphs: [defining.graph],
+      compiledByDocument: new Map([[root.documentId, compiled], [library.documentId, defining.compiled]])
+    })
+  });
+  expect(renamed, JSON.stringify(renamed)).toMatchObject({ status: "ok", plan: { documents: [
+    { source: { documentId: library.documentId }, edits: [{ ...refRange(left), expectedText: "publicSeam", newText: "publicLine" }] },
+    { source: { documentId: root.documentId }, edits: starts.map(from => ({ ...refRange(from), expectedText: "publicSeam", newText: "publicLine" })) }
+  ] } });
+  const ordinary = root.normalizedSource.indexOf("publicLine#length");
+  const ordinarySlot = library.normalizedSource.indexOf("publicLine:");
+  expect(queryMultiDocumentDefinition({ index, documentId: root.documentId, position: ordinary + 1 })).toMatchObject({
+    target: { source: { documentId: library.documentId }, range: { from: ordinarySlot, to: ordinarySlot + 10 } }
+  });
+  const offer = queryDslCompletion({
+    source: root, position: starts[0]! + 3, semantic: { sourceRevision: root.sourceRevision, compiled }
+  });
+  expect(offer?.candidates.map(row => [row.kind, row.label])).toEqual([["layer", "publicSeam"]]);
+  expect(offer?.replacementRange).toEqual(refRange(starts[0]!));
+});
+
+it.each([false, true])("#2257 completes equal saved public names in their roles (Layer first=%s)", async layerFirst => {
+  const table = layerFirst ? "layer Common: layer Inside, Common: Inside" : "Common: Inside, layer Common: layer Inside";
+  const library = savedSource("2257-equal-saved", "2257-equal-fingerprint", [
+    "nui 1", "export module Piece() {", "  layer Inside", "  point Inside = coordinate(x: 7, y: 8)",
+    "  export { " + table + " }", "}"
+  ].join("\n"));
+  const root = rootSource("2257-equal-root", [
+    "nui 1", 'import "./piece.nui" as p', "group Placed {", "  instance A = p::Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "line Use = segment(start: (0, 0), end: Placed::A.Common)",
+    "svg S(layout: L, layers: [Placed::A.Common], margin: 0)"
+  ].join("\n"));
+  const { compiled, analysis } = await buildRoot(root, new Map([[root.documentId + "|./piece.nui", library]]), undefined, undefined, true);
+  expect(compiled.diagnostics).toEqual([]);
+  const def = analysis.definitions.find(def => def.name === "Piece" && def.documentId === library.documentId)!;
+  expect(def.sourceExportEntries).toHaveLength(2);
+  const layerSlot = def.sourceExportEntries![layerFirst ? 0 : 1]!;
+  const ordinarySlot = def.sourceExportEntries![layerFirst ? 1 : 0]!;
+  const fromOrdinary = root.normalizedSource.indexOf(".Common") + 1;
+  const fromLayer = root.normalizedSource.lastIndexOf(".Common") + 1;
+  const ask = (from: number) => queryDslCompletion({
+    source: root, position: from + 1, semantic: { sourceRevision: root.sourceRevision, compiled }
+  });
+  const ordinary = ask(fromOrdinary), layer = ask(fromLayer);
+  expect(ordinary?.replacementRange).toEqual({ from: fromOrdinary, to: fromOrdinary + 6 });
+  expect(ordinary?.candidates).toEqual([expect.objectContaining({
+    kind: "geometry", label: "Common",
+    identity: "module-export-slot:" + JSON.stringify([library.documentId, def.statementId, ordinarySlot.entryIndex])
+  })]);
+  expect(layer?.replacementRange).toEqual({ from: fromLayer, to: fromLayer + 6 });
+  expect(layer?.candidates).toEqual([expect.objectContaining({
+    kind: "layer", label: "Common",
+    identity: "moduleExportSlot:" + JSON.stringify([
+      library.documentId, def.statementId, layerSlot.blockStatementId, layerSlot.entryIndex, "layer"
+    ])
+  })]);
 });
