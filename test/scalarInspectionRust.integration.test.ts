@@ -2446,3 +2446,137 @@ describe("#2188 multi-knot and closed-path independent result oracles", () => {
     finally { await rust.dispose(); }
   }, 90_000);
 });
+
+describe("#2199 S0 materialized point final publication", () => {
+  it("uses the materialized destination, not an immutable source or a different transformation stage", async () => {
+    const source = [
+      "nui 1", "const P: point = coordinate(x: 3, y: 4)", "const Q: point = coordinate(x: 3, y: 4)",
+      "point Observed = from(source: P)",
+      "line Seed = segment(start: (3, 4), end: (9, 4))",
+      "const Prefix: point = Seed#start",
+      "move Seed(from: (0, 0), to: (8, -2))",
+      "point Transformed = from(source: Seed#start)",
+      "move Seed(from: (0, 0), to: (100, 200))",
+      "group Details {", "  point Twin = from(source: Q, visible: false)",
+      "  point Disabled = from(source: Q, enabled: false)", "}"
+    ];
+    const fixture = fixtureFromSource(source.join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const identity = (name: string) => {
+      const index = doc.statements.findIndex(statement => statement.name === name && statement.kind === "element");
+      const id = doc.statementMap!.elementIdByStatementIndex.get(index)!;
+      expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name, type: "materializedPoint" });
+      return id;
+    };
+    const observed = identity("Observed");
+    const twin = identity("Twin");
+    const transformed = identity("Transformed");
+    const disabled = identity("Disabled");
+    expect(new Set([observed, twin, transformed, disabled]).size).toBe(4);
+    const occurrence = (line: number, character: number) =>
+      queryDslLocalImmutablePointEvaluationResult(doc, { line, character })!.occurrence;
+    const p = occurrence(1, 6);
+    const q = occurrence(2, 6);
+    const prefix = { sourceStatementId: doc.statementMap!.statementIdByStatementIndex!.get(5)!, instancePath: [] };
+    expect(doc.statements[5]?.name).toBe("Prefix");
+    expect(prefix.sourceStatementId).toBeTruthy();
+    expect(new Set([p.sourceStatementId, q.sourceStatementId, prefix.sourceStatementId]).size).toBe(3);
+    expect(queryDslPointEvaluationResult(doc, { line: 3, character: 6 })).toBeNull();
+    expect(queryDslPointEvaluationResult(doc, { line: 10, character: 8 })).toBeNull();
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    for (const [id, sourceOccurrence] of [[observed, p], [twin, q]] as const) {
+      expect(wire.geometryInputTargets?.find(entry => entry.elementId === id)?.parameters).toContainEqual(
+        expect.objectContaining({ parameterKey: "source", target: expect.objectContaining({
+          kind: "geometryValue", occurrence: sourceOccurrence
+        }) })
+      );
+    }
+    const seedIndex = doc.statements.findIndex(statement => statement.name === "Seed" && statement.kind === "element");
+    const seedId = doc.statementMap!.elementIdByStatementIndex.get(seedIndex)!;
+    const transformTarget = wire.geometryInputTargets?.find(entry => entry.elementId === transformed)
+      ?.parameters.find(parameter => parameter.parameterKey === "source")?.target;
+    const [firstMove, secondMove] = options.transformationRecipes ?? [];
+    expect(firstMove?.stageName).toBeTruthy();
+    expect(secondMove?.stageName).toBeTruthy();
+    expect(firstMove?.stageName).not.toBe(secondMove?.stageName);
+    expect(transformTarget).toMatchObject({
+      kind: "drawable", elementId: seedId, pointKey: "start", stagePath: [firstMove!.stageName]
+    });
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const rows = (x: number, y: number) => [
+      { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+    ];
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload).not.toHaveProperty("inspectionResult");
+        const result = evaluationPayloadToResult(payload);
+        for (const sourceOccurrence of [p, q, prefix]) {
+          expect(result.computedGeometryValues?.get(geometryValueOccurrenceKey(sourceOccurrence))?.value)
+            .toEqual({ kind: "point", x: 3, y: 4 });
+        }
+        for (const [id, name, x, y] of [[observed, "Observed", 3, 4], [twin, "Twin", 3, 4], [transformed, "Transformed", 11, 2]] as const) {
+          expect(result.computedGeometry.get(id)).toMatchObject({ kind: "point", elementId: id, name, x, y });
+          expect(pointEvaluationResultRows(result, id)).toEqual(rows(x, y));
+        }
+        expect(result.computedGeometry.get(seedId)).toMatchObject({ kind: "line", start: { x: 111, y: 202 }, end: { x: 117, y: 202 } });
+        expect(result.effectiveVisibleElementIds?.has(twin)).toBe(false);
+        expect(result.computedGeometry.has(disabled)).toBe(false);
+        expect(pointEvaluationResultRows(result, disabled)).toBeNull();
+      }
+      const limited = { ...options, evaluationLimitIndex: 0 };
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, limited),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, limited))]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.computedGeometry.has(observed)).toBe(false);
+        expect(pointEvaluationResultRows(result, observed)).toBeNull();
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }, 90_000);
+
+  it("does not substitute a healthy sibling when the source fails", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "const zero: number = 0", "const Bad: point = coordinate(x: 3 / zero, y: 4)",
+      "const Good: point = coordinate(x: 3, y: 4)",
+      "point Failed = from(source: Bad)", "point Surviving = from(source: Good)"
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const target = (name: string) => {
+      const index = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === name);
+      expect(doc.sourceElementsByStatementIndex.get(index)?.type).toBe("materializedPoint");
+      return doc.statementMap!.elementIdByStatementIndex.get(index)!;
+    };
+    const bad = target("Failed");
+    const good = target("Surviving");
+    expect(bad).not.toBe(good);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.errors.some(error => error.elementId === bad)).toBe(true);
+        expect(result.computedGeometry.has(bad)).toBe(false);
+        expect(pointEvaluationResultRows(result, bad)).toBeNull();
+        expect(result.errors.some(error => error.elementId === good)).toBe(false);
+        expect(pointEvaluationResultRows(result, good)).toEqual([
+          { field: "coordinates", value: [3, 4] }, { field: "x", value: 3 }, { field: "y", value: 4 }
+        ]);
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }, 90_000);
+});

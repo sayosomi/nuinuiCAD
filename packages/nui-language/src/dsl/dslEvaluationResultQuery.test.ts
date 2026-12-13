@@ -1423,3 +1423,91 @@ describe("#2188 Source target proof for ordinary non-point declarations", () => 
     ]) expect(queryDslDrawableEvaluationResult(candidate, caret)).toBeNull();
   });
 });
+
+describe("#2199 S0 materialized point declaration identity", () => {
+  it.each([false, true])("separates the real from declaration from the source occurrence (group=%s)", grouped => {
+    const lines = ["nui 1", "// UTF-16 🧵", "const P: point = coordinate(x: 3, y: 4)",
+      "const Q: point = coordinate(x: 3, y: 4)", ...(grouped ? ["group G {"] : [])];
+    const row = lines.length;
+    const indent = grouped ? "  " : "";
+    lines.push(indent + "point Observed = from(source: P)", indent + "point Twin = from(source: Q)",
+      indent + "point Plain = coordinate(x: 3, y: 4)");
+    if (grouped) lines.push("}");
+    const doc = compiled(lines.join("\r\n"), true);
+    expect(doc.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const map = doc.statementMap!;
+    expect(map.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
+    const source = queryDslLocalImmutablePointEvaluationResult(doc, { line: 2, character: 6 })!;
+    const other = queryDslLocalImmutablePointEvaluationResult(doc, { line: 3, character: 6 })!;
+    for (const [name, value] of [["P", source], ["Q", other]] as const) {
+      const index = doc.statements.findIndex(statement => statement.name === name);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const id = map.statementIdByStatementIndex!.get(index);
+      expect(id).toBeTruthy();
+      expect(value.occurrence).toEqual({ sourceStatementId: id, instancePath: [] });
+    }
+    expect(source.occurrence).not.toEqual(other.occurrence);
+    const ids = [source, other].map((value, offset) => {
+      const name = offset === 0 ? "Observed" : "Twin";
+      const line = row + offset;
+      const character = indent.length + "point ".length;
+      const from = lines.slice(0, line).join("\n").length + 1 + character;
+      const index = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === name);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const statement = doc.statements[index]!;
+      expect(statement).toMatchObject({ type: "materializedPoint", name,
+        namePhysicalSpan: { sourceRevision: map.sourceRevision, segments: [{ from, to: from + name.length }] } });
+      const element = doc.sourceElementsByStatementIndex.get(index)!;
+      expect(element).toMatchObject({ name, type: "materializedPoint" });
+      const scopeIndex = doc.sourceLexicalNamespace!.scopeIndex;
+      const scopeId = scopeIndex.scopeOfStatement.get(index);
+      if (grouped) {
+        expect(scopeId).not.toBe(scopeIndex.rootScopeId);
+        expect(scopeIndex.scopes.get(scopeId!)?.kind).toBe("group");
+      } else expect(scopeId).toBe(scopeIndex.rootScopeId);
+      const statementId = map.statementIdByStatementIndex!.get(index);
+      expect(statementId).toBeTruthy();
+      expect(map.statementIndexByStatementId!.get(statementId!)).toBe(index);
+      expect(statementId).not.toBe(value.occurrence.sourceStatementId);
+      expect(map.elementIdByStatementIndex.get(index)).toBe(element.id);
+      expect(map.byElementId.get(element.id)?.statementIndex).toBe(index);
+      expect(doc.geometryInputTargetsByElementId?.get(element.id)?.get("source")).toMatchObject({
+        kind: "geometryValue", occurrence: value.occurrence
+      });
+      for (const delta of [0, 1, name.length]) {
+        const caret = { line, character: character + delta };
+        expect(queryDslPointEvaluationResult(doc, caret)).toBeNull();
+        expect(queryDslDrawableEvaluationResult(doc, caret)).toBeNull();
+        expect(queryDslLocalImmutablePointEvaluationResult(doc, caret)).toBeNull();
+      }
+      const rhs = { line, character: lines[line]!.lastIndexOf(offset === 0 ? "P" : "Q") };
+      expect(queryDslPointEvaluationResult(doc, rhs)).toBeNull();
+      expect(queryDslLocalImmutablePointEvaluationResult(doc, rhs)).toBeNull();
+      return element.id;
+    });
+    expect(ids[0]).not.toBe(ids[1]);
+    const plain = doc.sourceElementsByStatementIndex.get(doc.statements.findIndex(statement => statement.name === "Plain"));
+    expect(plain?.id).toBeTruthy();
+    expect(queryDslPointEvaluationResult(doc, { line: row + 2, character: indent.length + 6 })?.elementId).toBe(plain!.id);
+  });
+
+  it("does not let another point stand in for the materialized owner under contradictory or stale mapping", () => {
+    const doc = compiled("nui 1\nconst P: point = coordinate(x: 3, y: 4)\npoint Observed = from(source: P)\npoint Plain = coordinate(x: 3, y: 4)", true);
+    const caret = { line: 2, character: 6 };
+    const index = doc.statements.findIndex(statement => statement.name === "Observed");
+    const element = doc.sourceElementsByStatementIndex.get(index)!;
+    expect(element.type).toBe("materializedPoint");
+    const plain = queryDslPointEvaluationResult(doc, { line: 3, character: 6 })!;
+    expect(plain.elementId).not.toBe(element.id);
+    for (const candidate of [
+      { ...doc, statementMap: { ...doc.statementMap!, sourceRevision: doc.spans.sourceMap.sourceRevision + 1 } },
+      { ...doc, sourceElementsByStatementIndex: new Map([...doc.sourceElementsByStatementIndex,
+        [index, doc.sourceElementsByStatementIndex.get(plain.statementIndex)!]]) },
+      { ...doc, statements: [...doc.statements, { ...doc.statements[index]! }] }
+    ]) {
+      expect(queryDslPointEvaluationResult(candidate, caret)).toBeNull();
+      expect(queryDslDrawableEvaluationResult(candidate, caret)).toBeNull();
+    }
+    expect(queryDslPointEvaluationResult(doc, { line: 2, character: 400 })).toBeNull();
+  });
+});
