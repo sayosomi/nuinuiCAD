@@ -5,7 +5,9 @@ import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVers
   moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
-import type { CadElement } from "../model/cadDocumentTypes";
+import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
+import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
+import { sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { isPointElement } from "../model/pointAnchors";
 import { argNameForParameter } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
@@ -844,6 +846,81 @@ export const queryDslPointEvaluationResult = (
       mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
   return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset };
 };
+
+export type DslImmutablePointEvaluationResultTarget = Omit<DslPointEvaluationResultTarget, "elementId"> & {
+  occurrence: GeometryValueOccurrence;
+};
+
+/** Only call with the exact current standalone Source compile established by
+ * the document owner. Absence of a runtime graph is not import authority. */
+export const queryDslLocalImmutablePointEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslImmutablePointEvaluationResultTarget | null => {
+  if (compiled.moduleRuntimeContext) return null;
+  const site = locateCaret(compiled, caret);
+  const mapping = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  if (!site || !mapping || !namespace || mapping.sourceRevision !== site.map.sourceRevision) return null;
+  const { logical, map, offset, start, end } = site;
+  if (end - start > maxInspectionNodes || logical.range.sourceRevision !== map.sourceRevision) return null;
+  const hits: Array<{ index: number; span: DslPointEvaluationResultTarget["token"] }> = [];
+  for (let index = start; index < end; index++) {
+    const statement = compiled.statements[index];
+    if (statement?.kind !== "typedDeclaration" || !statement.name || !statement.nameSpan ||
+        compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
+        logical.logicalText.slice(statement.nameSpan.start, statement.nameSpan.end) !== statement.name) continue;
+    const projected = physicalSpanForLogicalRange(map, logical, statement.nameSpan);
+    if (projected?.segments.length !== 1 || projected.sourceRevision !== map.sourceRevision) continue;
+    const span = projected.segments[0]!;
+    if (map.source.slice(span.from, span.to) === statement.name) hits.push({ index, span });
+  }
+  const hit = selectDslCaretTarget(hits, offset, map.source.length);
+  if (!hit) return null;
+  const { index, span: token } = hit;
+  const statement = compiled.statements[index];
+  if (statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
+      statement.valueType?.kind !== "point" || statement.exported || statement.enclosing !== null || !statement.name) return null;
+  const physical = statement.namePhysicalSpan;
+  if (!physical || physical.sourceRevision !== map.sourceRevision || physical.segments.length !== 1 ||
+      physical.segments[0]!.from !== token.from || physical.segments[0]!.to !== token.to) return null;
+  const { scopeIndex } = namespace;
+  const scopeId = scopeIndex.scopeOfStatement.get(index);
+  const scope = scopeId && scopeIndex.scopes.get(scopeId);
+  if (!scope || scopeId !== scopeIndex.rootScopeId || scope.id !== scopeId ||
+      scope.kind !== "root" || scope.parentId !== null) return null;
+  const sameName = namespace.declarationsByScopeAndName.get(scopeId)?.get(statement.name);
+  const statementId = mapping.statementIdByStatementIndex?.get(index);
+  if (!statementId || mapping.statementIndexByStatementId?.get(statementId) !== index ||
+      !sameName || sameName.length > maxInspectionNodes) return null;
+  const [authored, ...other] = sourceDeclarationsInNamespace(sameName);
+  if (!authored || other.length || authored.kind !== "typedDeclaration" || authored.statement !== statement ||
+      authored.scopeId !== scopeId || authored.name !== statement.name || authored.statementIndex !== index ||
+      authored.statementId !== statementId) return null;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const value = analysis?.geometryValuesByStatementId.get(statementId);
+  if (!value || analysis?.geometryValuesByStatementIndex.get(index) !== value || value.statementId !== statementId ||
+      value.statementIndex !== index || value.name !== statement.name || value.declaredValueType?.kind !== "point" ||
+      value.declaredInterfaceType !== "point" || value.ownerModuleDefinitionStatementId !== null ||
+      value.ownerModuleDefinitionStatementIndex !== null || value.exported || value.inlinePointOffset ||
+      !value.construction || value.initializer || (value.valueExpression && value.valueExpression.kind !== "construction")) return null;
+  const initializer = statement.payloadSpans.initializer;
+  if (!initializer || !sameSpan(value.construction.span, initializer) ||
+      (value.valueExpression && !sameSpan(value.valueExpression.span, initializer))) return null;
+
+  const occurrence = { sourceStatementId: statementId, instancePath: [] };
+  // The compiler assigns a root occurrence once; its graph coordinate is
+  // existence evidence, not a bound on the drawable evaluation limit.
+  const position = compiled.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.get(
+    geometryValueOccurrenceKey(occurrence));
+  if (position === undefined || !Number.isSafeInteger(position) || position < 0) return null;
+  return { occurrence, statementIndex: index, sourceRevision: map.sourceRevision, token, offset };
+};
+
+/** Apply authored precedence to every competing result, including exact ties. */
+export const selectDslEvaluationResultCandidate = <T extends { value: { token: { from: number; to: number } } }>(
+  candidates: readonly T[], offset: number, sourceLength: number
+): T | null => selectDslCaretTarget(candidates.map(target => ({ target, span: target.value.token })), offset, sourceLength)
+  ?.target ?? null;
 
 /** Resolve point/scalar competition with the same authored caret rule. */
 export const preferDslPointEvaluationResult = (

@@ -1,16 +1,17 @@
-import { compileDslDocument, createModuleRuntimeContext, physicalSpanForLogicalRange, readDslEvaluationResult, tokenizeScalarExpression } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, physicalSpanForLogicalRange, readDslEvaluationResult, tokenizeScalarExpression } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
+import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { immutablePointEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
 describe("#2167 explicit scalar inspection through a real saved Module graph", () => {
@@ -354,6 +355,101 @@ it.each(["9", "1 / 0"])("#2158 does not turn reached invalid index %s into a fal
     }
   } finally { await rust.dispose(); }
 }, 90_000);
+
+describe("#2197 S0 authored immutable point occurrence baseline", () => {
+  it.each([
+    { name: "single pure point without drawables", lines: ["const Saved: point = coordinate(x: 3, y: 4)"],
+    points: { Saved: [3, 4] }, release: [1], drawables: 0, broken: false },
+    { name: "pure equal and distinct coordinates", lines: ["const Saved: point = coordinate(x: 3, y: 4)",
+      "const Twin: point = coordinate(x: 3, y: 4)", "const Other: point = coordinate(x: 12)"],
+    points: { Saved: [3, 4], Twin: [3, 4], Other: [12, 0] }, release: [3, 4, 5], drawables: 0, broken: false },
+    { name: "derived values and failed pure root", lines: ["const A: point = coordinate(x: 0, y: 0)",
+      "const B: point = coordinate(x: 100, y: 40)", "const Saved: point = between(start: A, end: B, ratio: 0.25)",
+      "const Broken: point = coordinate(x: 1 / 0, y: 4)", "const Other: point = coordinate(x: 12)"],
+    points: { A: [0, 0], B: [100, 40], Saved: [25, 10], Other: [12, 0] }, release: [5, 6, 7, 8, 9], drawables: 0, broken: true },
+    { name: "drawable consumer before and after its limit", lines: ["const A: point = coordinate(x: 0, y: 0)",
+      "const B: point = coordinate(x: 100, y: 40)", "const Saved: point = between(start: A, end: B, ratio: 0.25)",
+      "point Read = offset(from: Saved, dx: 0, dy: 0)", "const Other: point = coordinate(x: 12)",
+      "const Broken: point = coordinate(x: 1 / 0, y: 4)", "point Reject = offset(from: Broken, dx: 0, dy: 0)"],
+    points: { A: [0, 0], B: [100, 40], Saved: [25, 10], Other: [12, 0] }, release: [0, 1, 2, 11, 4], drawables: 2, broken: true }
+  ])("$name", async ({ lines, points, release, drawables, broken }) => {
+    const fixture = fixtureFromSource(["nui 1", ...lines].join("\n"), true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const program = doc.geometryValueProgram!;
+    const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+    const sourceIds = doc.statementMap!.statementIdByStatementIndex!;
+    expect(fixture.elements).toHaveLength(drawables);
+    expect(program.map(entry => entry.executionPosition)).toEqual(release);
+    const names = [...Object.keys(points), ...(broken ? ["Broken"] : [])];
+    expect(program).toHaveLength(names.length);
+    const entries = new Map(names.map(name => {
+      const i = lines.findIndex(line => line.startsWith(`const ${name}:`)) + 1;
+      const id = sourceIds.get(i)!;
+      const owner = semantic.geometryValuesByStatementIndex.get(i);
+      expect(owner).toBeDefined();
+      expect(semantic.geometryValuesByStatementId.get(id)).toBe(owner);
+      const occurrences = program.filter(entry => entry.sourceStatementId === id);
+      const occurrence = { sourceStatementId: id, instancePath: [] };
+      expect(occurrences).toEqual([expect.objectContaining({
+        sourceStatementId: id, sourceStatementIndex: i, declaredInterfaceType: "point", occurrence
+      })]);
+      expect(occurrences[0]!.occurrence).toEqual(occurrence);
+      expect(doc.statementMap!.elementIdByStatementIndex.get(i)).toBeUndefined();
+      return [name, occurrence];
+    }));
+    const selections = new Map(names.map(name => {
+      const i = lines.findIndex(line => line.startsWith(`const ${name}:`));
+      const selected = queryDslLocalImmutablePointEvaluationResult(doc, { line: i + 1, character: "const ".length });
+      expect(selected?.occurrence).toEqual(entries.get(name));
+      return [name, selected!];
+    }));
+    expect(new Set([...entries.values()].map(geometryValueOccurrenceKey)).size).toBe(entries.size);
+    const derived = program.find(entry => entry.construction.kind === "between");
+    if (entries.has("A")) expect(derived?.construction).toMatchObject({
+      kind: "between", start: { kind: "target", target: { kind: "geometryValue", occurrence: entries.get("A") } },
+      end: { kind: "target", target: { kind: "geometryValue", occurrence: entries.get("B") } }
+    });
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      for (const limit of [undefined, 0, ...(drawables ? [1] : []), undefined]) {
+        const options = { ...optionsFor(fixture), evaluationLimitIndex: limit };
+        expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+        const input = buildRustEvaluationInput(fixture.elements, options);
+        expect(input.geometryValueProgram).toEqual(program);
+        for (const result of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(input)]) {
+          expect(result).not.toHaveProperty("inspectionResult");
+          expect(result.evaluationLimitIndex).toBe(limit ?? drawables);
+          const values = evaluationPayloadToResult(result).computedGeometryValues!;
+          expect(values.size).toBe(Object.keys(points).length);
+          for (const [name, [x, y]] of Object.entries(points)) {
+            const occurrence = entries.get(name)!;
+            expect(values.get(geometryValueOccurrenceKey(occurrence))).toEqual({ occurrence, value: { kind: "point", x, y } });
+            expect(immutablePointEvaluationResultRows(evaluationPayloadToResult(result), selections.get(name)!.occurrence))
+              .toEqual([{ field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }]);
+          }
+          // A failed coordinate does not publish a geometry-value entry, even
+          // when the same state still contains other successful immutable points.
+          if (broken) {
+            expect(values.has(geometryValueOccurrenceKey(entries.get("Broken")!))).toBe(false);
+            expect(immutablePointEvaluationResultRows(evaluationPayloadToResult(result), selections.get("Broken")!.occurrence)).toBeNull();
+          }
+          expect(result.geometryValueErrors ?? []).toEqual([]);
+          const display = result.computedGeometry ?? [];
+          expect(display.some(entry => entry.name === "Read")).toBe(drawables > 0 && limit !== 0);
+          if (drawables && limit !== 0) expect(display).toContainEqual(expect.objectContaining({ name: "Read", x: 25, y: 10 }));
+          expect(display.some(entry => entry.name === "Reject")).toBe(false);
+          if (drawables && limit === undefined) expect(result.errors).toEqual([expect.objectContaining({
+            elementName: "Reject", missingDependencyId: entries.get("Broken")!.sourceStatementId
+          })]);
+          else expect(result.errors).toEqual([]);
+        }
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+});
 
 describe("#2155 ordered array values through the actual inspection route", () => {
   it("returns selected array reads, nested indices and length without added canonical values", async () => {
