@@ -500,7 +500,8 @@ describe("Rust mapped geometry occurrence identity", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y) }",
+      "  const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y) }",
+      "  export { mapped: mapped }",
       "}",
       "const first: point[] = [(1, 2), (3, 4)]",
       "const second: point[] = [(10, 20), (30, 40)]",
@@ -549,7 +550,8 @@ describe("Rust mapped geometry occurrence identity", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M(input: point[]) {",
-      "  export const mapped: point[] = for p in input { p }",
+      "  const mapped: point[] = for p in input { p }",
+      "  export { mapped: mapped }",
       "}",
       "instance A = M(input: [(1, 2)])",
       "line Use = segment(start: A.mapped[0], end: (10, 20))"
@@ -588,7 +590,8 @@ describe("Rust mapped geometry occurrence identity", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M(input: point[]) {",
-      "  export const mapped: point[] = for p in input { p }",
+      "  const mapped: point[] = for p in input { p }",
+      "  export { mapped: mapped }",
       "}",
       "instance A = M(input: [(1, 2), (3, 4)])",
       "line Use = segment(start: A.mapped[0], end: A.mapped[1])"
@@ -624,7 +627,8 @@ describe("Rust mapped geometry occurrence identity", () => {
     const source = [
       "nui 1",
       "module M(input: point[]) {",
-      "  export const mapped: point[] = for p in input { p }",
+      "  const mapped: point[] = for p in input { p }",
+      "  export { mapped: mapped }",
       "}",
       "instance A = M(input: [(1, 2), (3, 4)])",
       "line Use = segment(start: A.mapped[0], end: A.mapped[1])"
@@ -674,7 +678,8 @@ describe("Rust mapped geometry occurrence identity", () => {
   it("produces equivalent mapped geometry for named and inline point collections", async () => {
     const moduleLines = [
       "module M(input: point[]) {",
-      "  export const mapped: point[] = for p in input { p }",
+      "  const mapped: point[] = for p in input { p }",
+      "  export { mapped: mapped }",
       "}"
     ];
     const inputPoints = "[(1, 2), (3, 4)]";
@@ -714,7 +719,8 @@ describe("Rust mapped geometry occurrence identity", () => {
     const siblings = fixtureFromSource([
       "nui 1",
       "module M(input: point[]) {",
-      "  export const mapped: point[] = for p in input { p }",
+      "  const mapped: point[] = for p in input { p }",
+      "  export { mapped: mapped }",
       "}",
       "instance A = M(input: [(1, 2)])",
       "instance B = M(input: [(3, 4)])",
@@ -758,7 +764,8 @@ describe("Rust mapped geometry occurrence identity", () => {
     const nested = fixtureFromSource([
       "nui 1",
       "module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for p in input { p }",
+      "  const mapped: point[] = for p in input { p }",
+      "  export { mapped: mapped }",
       "}",
       "module Wrapper(input: point[]) {",
       "  instance Inner = MapPoints(input: input)",
@@ -798,7 +805,8 @@ describe("Rust mapped geometry occurrence identity", () => {
       "nui 1",
       "const index: number = 0",
       "module M(input: point[], delta: number) {",
-      "  export const mapped: point[] = for p in input { coordinate(x: p#x + delta, y: p#y) }",
+      "  const mapped: point[] = for p in input { coordinate(x: p#x + delta, y: p#y) }",
+      "  export { mapped: mapped }",
       "}",
       "instance A = M(input: [(1, 2)], delta: 3)",
       "line MapUse = segment(start: A.mapped[0], end: (10, 20))",
