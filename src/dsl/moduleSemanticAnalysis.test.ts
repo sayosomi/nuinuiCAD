@@ -12,6 +12,37 @@ const moduleBodyAt = (compiled: ReturnType<typeof compileWithIds>, statementInde
   compiled.moduleSemanticAnalysis!.definitions[0].bodyStatements.find((statement) => statement.statementIndex === statementIndex)!;
 
 describe("module semantic analysis", () => {
+  it("#2145 refuses the wrong guard, implicit optional access and unknown nominal fields", () => {
+    const source = [
+      "nui 1", "record Config(amount: number)",
+      "const a: Config = Config(amount: 12)",
+      "const items: Config?[] = [a, none]",
+      "const requiredItems: Config[] = [a]",
+      "const wrongDot: number = items[0].amount",
+      "const wrongGuard: number = requiredItems[0]?.amount ?? 9",
+      "const unknown: number = items[0]?.missing ?? 9"
+    ].join("\n");
+    const errors = compileWithIds(source, true).diagnostics.filter(diagnostic => diagnostic.severity === "error");
+    expect(errors).toContainEqual(expect.objectContaining({ line: 6, code: "scalar-type-mismatch" }));
+    expect(errors).toContainEqual(expect.objectContaining({ line: 7, code: "module-optional-member-non-optional-receiver" }));
+    const offset = source.indexOf("missing");
+    expect(errors).toContainEqual(expect.objectContaining({
+      line: 8, code: "module-record-field-unknown",
+      physicalSpan: expect.objectContaining({ segments: [{ from: offset, to: offset + "missing".length }] })
+    }));
+  });
+
+  it("#2145 rejects a same-shaped record of the wrong nominal type at the array element", () => {
+    const source = [
+      "nui 1", "record Config(amount: number)", "record Different(amount: number)",
+      "const wrong: Different = Different(amount: 7)",
+      "const items: Config?[] = [wrong]"
+    ].join("\n");
+    expect(compileWithIds(source, true).diagnostics).toContainEqual(
+      expect.objectContaining({ severity: "error", line: 5, code: "record-nominal-type-mismatch" })
+    );
+  });
+
   it("rejects construction-valued declarations in root and Module control flow", () => {
     const rootCases = [
       ["if (true) {", "  const P: point = coordinate(x: 1, y: 2)", "}"],

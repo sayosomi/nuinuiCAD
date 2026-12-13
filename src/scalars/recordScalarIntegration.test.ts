@@ -24,6 +24,69 @@ const statementIndexOfElementType = (
 ) => compiled.statements.findIndex((statement) => statement.kind === "element" && statement.type === type);
 
 describe("SAY-128 record scalar integration", () => {
+  it("#2145 keeps equal-valued records, same-span consumers and their lazy field dependencies distinct", () => {
+    const compiled = compileCanonical([
+      "nui 1", "record Config(amount: number, marked: number)",
+      "const a: Config = Config(amount: 12, marked: 101)",
+      "const b: Config = Config(amount: 12, marked: 202)",
+      "const items: Config?[] = [a, b, none]",
+      "const i: number = P#x", "const j: number = 1",
+      "const first: number = items[i]?.amount ?? 0",
+      "const other: number = items[j]?.amount ?? 0",
+      "const marked: number = items[P#x]?.marked ?? 0",
+      "point P = coordinate(x: 0, y: 0)"
+    ].join("\n"), true);
+    const program = compiled.scalarProgram!;
+    const catalog = compiled.bindingAnalysis!.catalog.bindings;
+    const typed = (name: string) => {
+      const binding = catalog.find(entry => entry.name === name)!;
+      const initializer = program.statements.find(entry => entry.bindingId === binding.id)!.declaration.initializer;
+      if (initializer.kind !== "binary" || initializer.left.kind !== "optionalMember" ||
+          initializer.left.target?.kind !== "recordField") throw new Error(`missing Record field on ${name}`);
+      return { binding, node: initializer.left, target: initializer.left.target };
+    };
+    const first = typed("first"), other = typed("other"), marked = typed("marked");
+    expect(first.node.receiverSpan).toEqual(other.node.receiverSpan);
+    const collections = new Map(program.collectionValues?.map(entry => [entry.valueId, entry]));
+    const singletonFor = (entry: ReturnType<typeof typed>) => {
+      const field = collections.get(entry.target.collectionValueId);
+      if (field?.kind !== "recordField") throw new Error("missing field projection");
+      const selected = collections.get(field.sourceValueId);
+      if (selected?.kind !== "if" || selected.condition.kind !== "binary" ||
+          selected.condition.left.kind !== "collectionIndex") throw new Error("missing checked selection");
+      return { field, selected, index: selected.condition.left.index };
+    };
+    const left = singletonFor(first), right = singletonFor(other), direct = singletonFor(marked);
+    expect(first.target.collectionLength).toBe(1);
+    expect(other.target.collectionLength).toBe(1);
+    expect(left.field.sourceValueId).not.toBe(right.field.sourceValueId);
+    expect(left.selected.sourceOrder).toBe(first.target.targetSourceOrder);
+    expect(right.selected.sourceOrder).toBe(other.target.targetSourceOrder);
+    expect(left.selected.sourceOrder).toBeLessThan(right.selected.sourceOrder);
+    expect(left.index).toMatchObject({ kind: "reference", bindingId: catalog.find(entry => entry.name === "i")!.id });
+    expect(right.index).toMatchObject({ kind: "reference", bindingId: catalog.find(entry => entry.name === "j")!.id });
+    expect(direct.index).toMatchObject({ kind: "geometryProperty", property: "x" });
+    expect(direct.field.field.fieldIndex).toBe(1);
+    expect(left.field.field.fieldIndex).toBe(0);
+
+    const graph = compiled.typedDependencyGraph!;
+    for (const entry of [first, other]) {
+      const edges = graph.edges.filter(edge => edge.from.id === entry.binding.id);
+      expect(edges).toContainEqual(expect.objectContaining({
+        kind: "initializer", requiredness: "conditional",
+        to: expect.objectContaining({ name: "a.amount" })
+      }));
+      expect(edges).toContainEqual(expect.objectContaining({
+        kind: "initializer", requiredness: "conditional",
+        to: expect.objectContaining({ name: "b.amount" })
+      }));
+    }
+    expect(graph.edges).toContainEqual(expect.objectContaining({
+      kind: "geometry-property", from: expect.objectContaining({ id: marked.binding.id }),
+      to: expect.objectContaining({ name: "P.final" }), requiredness: "required"
+    }));
+  });
+
   it("keeps same-name, same-shape saved record definitions nominally distinct", async () => {
     const library = "nui 1\nexport record Inner(value: number)\nexport record Pair(size: Inner)";
     const dependencies = { "first.nui": library, "second.nui": library };
