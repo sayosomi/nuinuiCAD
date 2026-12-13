@@ -1513,6 +1513,10 @@ describe("#2199 materialized point declaration identity", () => {
     const declarations = namespace.declarationsByScopeAndName.get(scope)!;
     const [authored] = declarations.get("Observed")!;
     for (const candidate of [
+      { ...doc, statementMap: { ...mapping, statementIdByStatementIndex: new Map([...mapping.statementIdByStatementIndex!,
+        [index, mapping.statementIdByStatementIndex!.get(plain.statementIndex)!]]) } },
+      { ...doc, statementMap: { ...mapping, elementIdByStatementIndex: new Map([...mapping.elementIdByStatementIndex,
+        [index, plain.elementId]]) } },
       { ...doc, statementMap: { ...mapping, statementIndexByStatementId: new Map([...mapping.statementIndexByStatementId!,
         [statementId, plain.statementIndex]]) } },
       { ...doc, statementMap: { ...mapping, byElementId: new Map([...mapping.byElementId,
@@ -1532,6 +1536,7 @@ describe("#2199 materialized point declaration identity", () => {
       { ...doc, statements: [...doc.statements.slice(0, index + 1), { ...doc.statements[index]! },
         ...doc.statements.slice(index + 1)] }
     ]) {
+      expect(queryDslDrawableEvaluationResult(doc, caret)?.elementId).toBe(element.id);
       expect(queryDslPointEvaluationResult(candidate, caret)).toBeNull();
       expect(queryDslDrawableEvaluationResult(candidate, caret)).toBeNull();
     }
@@ -1606,6 +1611,54 @@ it.each([false, true])("#2199 admits exact independent line/path destinations (g
         token: { from, to: from + name.length }, offset: from + delta, allowedKinds: kinds
       });
       expect(queryDslPointEvaluationResult(doc, caret)).toBeNull();
+    }
+    if (grouped) {
+      if (statement.kind !== "element") throw new Error("Expected the real materialized declaration");
+      const caret = { line, character };
+      const expected = {
+        elementId: id, statementIndex: index, sourceRevision: map.sourceRevision,
+        token: { from, to: from + name.length }, offset: from, allowedKinds: kinds
+      };
+      const { scopeIndex } = namespace;
+      const owner = scopeIndex.scopes.get(scope)!;
+      expect(owner.kind).toBe("group");
+      const openingIndex = owner.openingStatementIndex!;
+      const opening = doc.statements[openingIndex]!;
+      expect(opening).toMatchObject({ kind: "group", name: "B", opensBlock: true });
+      expect(owner.parentId).not.toBe(scopeIndex.rootScopeId);
+      const declarations = namespace.declarationsByScopeAndName.get(scope)!;
+      const authored = declarations.get(name)![0]!;
+      const mutateStatement = (replacement: typeof statement) => ({
+        ...doc,
+        statements: doc.statements.map((entry, i) => i === index ? replacement : entry),
+        sourceLexicalNamespace: { ...namespace, declarationsByScopeAndName: new Map([
+          ...namespace.declarationsByScopeAndName, [scope, new Map([
+            ...declarations, [name, [{ ...authored, statement: replacement }]]
+          ])]
+        ]) }
+      });
+      const materialized = doc.sourceElementsByStatementIndex.get(index);
+      if (materialized?.type !== "materializedLine" && materialized?.type !== "materializedPath") {
+        throw new Error("Expected the actual lowered materialized element");
+      }
+      const mismatches = [
+        ["element type", { ...doc, sourceElementsByStatementIndex: new Map([
+          ...doc.sourceElementsByStatementIndex, [index, { ...materialized,
+            type: materialized.type === "materializedLine" ? "materializedPath" as const : "materializedLine" as const }]
+        ]) }],
+        ["category", mutateStatement({ ...statement, category: type === "materializedLine" ? "path" : "line" })],
+        ["construction", mutateStatement({ ...statement, construction: "segment" })],
+        ["non-opening Group", { ...doc, statements: doc.statements.map((entry, i) =>
+          i === openingIndex ? { ...entry, opensBlock: false } : entry) }],
+        ["false Group parent", { ...doc, sourceLexicalNamespace: { ...namespace, scopeIndex: {
+          ...scopeIndex, scopes: new Map([...scopeIndex.scopes, [scope, { ...owner, parentId: scopeIndex.rootScopeId }]])
+        } } }]
+      ] as const;
+      for (const [label, candidate] of mismatches) {
+        expect(queryDslDrawableEvaluationResult(doc, caret), label).toEqual(expected);
+        expect(queryDslDrawableEvaluationResult(candidate, caret), label).toBeNull();
+        expect(queryDslPointEvaluationResult(candidate, caret), label).toBeNull();
+      }
     }
     for (const at of [indent.length, character + name.length + 1, lines[line]!.indexOf("source: ") + 8]) {
       expect(queryDslDrawableEvaluationResult(doc, { line, character: at })).toBeNull();
