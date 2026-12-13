@@ -8774,6 +8774,31 @@ it.each(proof2350Cases)("#2350 authored proof probe host %s", async (name, initi
       expect(latestCurrentPublicationFor(fake.uri.toString())).toMatchObject({
         status: "current", documentVersion: fake.version
       });
+      const state = host.diagnosticsStateFor(fake as unknown as vscode.TextDocument);
+      expect(state).toMatchObject({ status: "current", owner: "multi-document" });
+      if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing host diagnostics");
+      const expectedAliases = [
+        ...(mode === "saved" ? ["importerUnused"] : []),
+        ...(name === "coalesce" ? [] : name === "unused-constructor" ? ["ctorLib", "unusedLib"] : ["unusedLib"])
+      ];
+      const unusedRows = state.snapshot.diagnostics.filter(row => row.code === "unused-import");
+      expect.soft(unusedRows.map(row => row.presentation?.parameters?.name)).toEqual(expectedAliases);
+      for (const alias of expectedAliases) {
+        const own = alias === "importerUnused";
+        const authored = own ? proof2350Importer : source;
+        const from = authored.indexOf(" as " + alias) + 4;
+        const documentId = canonicalVscodeDocumentId(vscode.Uri.file(folder + (own ? "/main.nui" : "/normal.nui")));
+        expect.soft(unusedRows.find(row => row.presentation?.parameters?.name === alias)).toMatchObject({
+          severity: "warning",
+          presentation: { key: "diagnostic.unused-import", parameters: { name: alias } },
+          location: { source: { documentId, kind: mode === "saved" && !own ? "dependency-saved" : "root-current" },
+            range: { from, to: from + alias.length } }
+        });
+      }
+      if (mode === "direct") {
+        expect.soft(state.snapshot.formalOutput?.diagnostics.filter(row => row.code === "unused-import")
+          .map(row => row.presentation?.parameters?.name)).toEqual(expectedAliases);
+      }
       for (const [i, [graph]] of compile.mock.calls.entries()) {
         expect(graph.valid).toBe(true);
         expect(graph.diagnostics).toEqual([]);

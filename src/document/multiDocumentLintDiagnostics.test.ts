@@ -484,14 +484,17 @@ it.each(proof2350Cases)("#2350 authored proof probe core %s", async (name, initi
     }));
     expect(node.imports.map(edge => edge.targetDocumentId)).toEqual(Array(3).fill(lib.documentId));
     const lint = analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis });
-    const observed = mode === "authoring" ? ["ctorLib", "unusedLib"] :
-      mode === "formal" ? ["typeLib", "ctorLib", "unusedLib"] : ["importerUnused", "typeLib", "ctorLib", "unusedLib"];
-    expect(lint.map(row => row.presentation.parameters?.name)).toEqual(observed);
-    for (const [i, alias] of observed.entries()) {
+    const expectedUnused = [
+      ...(mode === "saved" ? ["importerUnused"] : []),
+      ...(name === "coalesce" ? [] : name === "unused-constructor" ? ["ctorLib", "unusedLib"] : ["unusedLib"])
+    ];
+    expect.soft(lint.map(row => row.presentation.parameters?.name)).toEqual(expectedUnused);
+    for (const alias of expectedUnused) {
       const independent = alias === "importerUnused";
       const observedText = independent ? proof2350Importer : text;
       const from = observedText.indexOf(" as " + alias) + 4;
-      expect(lint[i]).toMatchObject({ code: "unused-import", severity: "warning", location: {
+      expect.soft(lint.find(row => row.presentation.parameters?.name === alias)).toMatchObject({
+        code: "unused-import", severity: "warning", location: {
         source: sourceIdentityOf(independent ? importer : mode === "saved" ? normal : root),
         range: { from, to: from + alias.length }
       } });
@@ -731,4 +734,130 @@ it("#2350 authored adapter reuses defining Module and Record default objects of 
   expect(analysis.analysesByDocument.get(lib.documentId)).toBe(defining);
   expect(loader.loadSavedDependency).toHaveBeenCalledTimes(1);
   expect(analyzeAuthoredModuleSemanticsForLint(graph, analysis, root.documentId)).toBe(view);
+});
+
+it("#2350 role receipts distinguish field, array parameter, constructor, facade and unused aliases", async () => {
+  const id = "roles";
+  const text = [
+    "nui 1",
+    'import "./facade.nui" as fieldLib',
+    'import "./lib.nui" as parameterLib',
+    'import "./lib.nui" as typeLib',
+    'import "./lib.nui" as ctorLib',
+    'import "./lib.nui" as unusedLib',
+    "record Wrapper(items: fieldLib::Pair?[])",
+    "module Consume(values: parameterLib::Pair[]?) {",
+    "}",
+    "const pair: typeLib::Pair = ctorLib::Pair(x: 3)"
+  ].join("\n");
+  const lib = savedSource("roles-lib", "sha256:roles-lib", proof2350Library);
+  const facade = savedSource("roles-facade", "sha256:roles-facade", [
+    "nui 1", 'import "./lib.nui" as forwardLib', "export forwardLib::Pair"
+  ].join("\n"));
+  const { graph, analysis, diagnostics } = await lintFor(text, new Map([
+    [id + "|./facade.nui", facade], [id + "|./lib.nui", lib], ["roles-facade|./lib.nui", lib]
+  ]), id);
+  expect(graph.diagnostics).toEqual([]);
+  expect(analysis.diagnostics).toEqual([]);
+  expect(analysis.valid).toBe(true);
+  const from = text.indexOf("unusedLib");
+  expect(diagnostics).toEqual([expect.objectContaining({
+    code: "unused-import", severity: "warning",
+    location: { source: sourceIdentityOf(graph.rootSource), range: { from, to: from + "unusedLib".length } },
+    presentation: { key: "diagnostic.unused-import", parameters: { name: "unusedLib" } }
+  })]);
+});
+
+it("#2350 unproved Record carry withholds only its own saved node", async () => {
+  const source = [
+    "nui 1", 'import "./lib.nui" as carryLib', 'import "./lib.nui" as otherAlias',
+    "export module Anchor() {", "}",
+    "const seed: carryLib::Pair = carryLib::Pair(x: 1)",
+    "for i in range(min: 0, max: 0, step: 1) carry a: carryLib::Pair[] = [seed] {",
+    "  next a = [seed]",
+    "}"
+  ].join("\n");
+  const { saved } = await adapter2350Graphs(source);
+  const analysis = analyzeMultiDocumentModuleSemantics(saved);
+  expect(saved.diagnostics).toEqual([]);
+  expect(analysis.diagnostics).toEqual([]);
+  expect(analysis.valid).toBe(true);
+  const node = [...saved.nodes.values()].find(value => value.artifact.source.normalizedSource === source);
+  const authoredCarry = node?.artifact.parsed.statements.find(statement =>
+    statement.kind === "element" && !!statement.forCarries?.length);
+  expect(authoredCarry).toMatchObject({ forCarries: [{ name: "a", valueType: { kind: "array",
+    elementType: { kind: "record", name: "carryLib::Pair" } } }] });
+  expect(analyzeMultiDocumentLintDiagnostics({ graph: saved, moduleAnalysis: analysis })
+    .map(row => [row.location.source.documentId, row.presentation.parameters?.name]))
+    .toEqual([[saved.rootDocumentId, "importerUnused"]]);
+});
+
+it("#2350 replayed Record default is owned by its saved defining document, never a caller alias", async () => {
+  const root = [
+    "nui 1", 'import "./wrapper.nui" as wrapper', 'import "./lib.nui" as defaultCtor',
+    "const actual: wrapper::Wrapper = wrapper::Wrapper()"
+  ].join("\n");
+  const wrapper = [
+    "nui 1", 'import "./lib.nui" as defaultType', 'import "./lib.nui" as defaultCtor',
+    'import "./lib.nui" as unusedDefinitionAlias',
+    "export record Wrapper(value: defaultType::Pair = defaultCtor::Pair(x: 42))"
+  ].join("\n");
+  const lib = savedSource("defaults-lib", "sha256:defaults-lib", proof2350Library);
+  const { graph, analysis, diagnostics } = await lintFor(root, new Map([
+    ["defaults-root|./wrapper.nui", savedSource("wrapper", "sha256:wrapper", wrapper)],
+    ["defaults-root|./lib.nui", lib], ["wrapper|./lib.nui", lib]
+  ]), "defaults-root");
+  expect(graph.diagnostics).toEqual([]);
+  expect(analysis.diagnostics).toEqual([]);
+  expect(analysis.valid).toBe(true);
+  expect(analysis.analysesByDocument.get(documentIdFromHost("wrapper"))?.recordDefaults?.size).toBe(1);
+  expect(diagnostics.map(row => [row.location.source.documentId, row.presentation.parameters?.name])).toEqual([
+    ["defaults-root", "defaultCtor"], ["wrapper", "unusedDefinitionAlias"]
+  ]);
+});
+
+it("#2350 checks both authored match-arm map sites with the same binder", async () => {
+  const source = proof2350Source(
+    "match selector { @left => for item in pairs { ctorLib::Pair(x: item.x + 1) } @right => for item in pairs { typeLib::Pair(x: item.x + 2) } }"
+  ).replace("  const mapped:", "  const selector: choice(left, right) = @left\n  const mapped:");
+  const { saved, authoring, normal } = await adapter2350Graphs(source);
+  for (const graph of [authoring, saved]) {
+    const analysis = analyzeMultiDocumentModuleSemantics(graph);
+    const view = analyzeAuthoredModuleSemanticsForLint(graph, analysis, normal.documentId);
+    expect(analysis.diagnostics).toEqual([]);
+    expect(view.status).toBe("available");
+    if (view.status !== "available") throw new Error("missing exact authored map");
+    const rows = view.analysis.mappedRecordCollectionBodies;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.binderId).toBe(rows[1]?.binderId);
+    expect(rows[0]?.expression.span).not.toEqual(rows[1]?.expression.span);
+    expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis })
+      .map(row => row.presentation.parameters?.name))
+      .toEqual(graph === authoring ? ["unusedLib"] : ["importerUnused", "unusedLib"]);
+  }
+});
+
+it("#2350 checks an uninstantiated Module's Record map without borrowing a root body", async () => {
+  const source = [
+    "nui 1",
+    'import "./lib.nui" as typeLib',
+    'import "./lib.nui" as ctorLib',
+    'import "./lib.nui" as unusedLib',
+    "export module Anchor() {",
+    "  const pairs: typeLib::Pair[] = [typeLib::Pair(x: 1)]",
+    "  const mapped: typeLib::Pair[] = for item in pairs { ctorLib::Pair(x: item.x + 1) }",
+    "}"
+  ].join("\n");
+  const { saved, authoring, normal } = await adapter2350Graphs(source);
+  for (const graph of [authoring, saved]) {
+    const analysis = analyzeMultiDocumentModuleSemantics(graph);
+    expect(analysis.diagnostics).toEqual([]);
+    const semantic = analysis.analysesByDocument.get(normal.documentId)!;
+    expect(semantic.instances).toEqual([]);
+    expect(semantic.mappedRecordCollectionBodies).toEqual([]);
+    expect(semantic.definitions[0]?.mappedRecordCollectionBodies).toHaveLength(1);
+    expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis })
+      .map(row => row.presentation.parameters?.name))
+      .toEqual(graph === authoring ? ["unusedLib"] : ["importerUnused", "unusedLib"]);
+  }
 });
