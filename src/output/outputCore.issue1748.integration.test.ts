@@ -574,7 +574,7 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
       "group Left {", "  instance A = " + callee,
       "  line Decoy in Seam = segment(start: (0, 420), end: (20, 420))", "}",
       "group Right {", "  instance B = " + callee, "}",
-      "const OrdinaryLength: number = Left::A.seam#length",
+      "point OrdinaryProbe = coordinate(x: Left::A.seam#length, y: 0)",
       "layout L {", "  place Left(at: (10, 10))", "  place Right(at: (260, 40))", "}",
       "svg SA(layout: L, layers: [Left::A.seam], margin: 0)",
       "svg SB(layout: L, layers: [Right::B.seam], margin: 0)",
@@ -623,8 +623,11 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
       { kind: "line", name: "Stitch", start: { x: 10, y: 15 }, end: { x: 30, y: 15 } },
       { kind: "line", name: "Stitch", start: { x: 260, y: 45 }, end: { x: 280, y: 45 } }
     ];
+    const ordinaryProbe = doc.document.elements.find(element => element.name === "OrdinaryProbe");
+    expect(ordinaryProbe).toBeDefined();
     for (const evaluation of [ts, native]) {
       expect(evaluation.errors).toEqual([]);
+      expect(evaluation.computedGeometry.get(ordinaryProbe!.id)).toMatchObject({ kind: "point", x: 20, y: 0 });
       for (const [i, indices] of [[0], [1], [0, 1]].entries()) {
         for (const output of [doc.document.svgOutputs[i]!, doc.document.printOutputs[i]!]) {
           const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
@@ -638,8 +641,8 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
     for (const [i, indices] of [[0], [1], [0, 1]].entries()) {
       const svg = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[i]!, evaluation: native });
       const pdf = buildOutputPlan({ compiledDocument: doc, output: doc.document.printOutputs[i]!, evaluation: native });
-      const svgPath = join(artifactDirectory, `public-layer-${imported}-${i}.svg`);
-      const pdfPath = join(artifactDirectory, `public-layer-${imported}-${i}.pdf`);
+      const svgPath = join(artifactDirectory, `public-layer-${imported}-${layerFirst}-${i}.svg`);
+      const pdfPath = join(artifactDirectory, `public-layer-${imported}-${layerFirst}-${i}.pdf`);
       expect(await bounded(rust!.exportOutput({ path: svgPath, payload: svg.rustPayload }), "#2257 SVG")).toEqual({ exported: true });
       expect(await bounded(rust!.exportOutput({ path: pdfPath, payload: pdf.rustPayload }), "#2257 PDF")).toEqual({ exported: true });
       const svgRoot = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml").documentElement;
