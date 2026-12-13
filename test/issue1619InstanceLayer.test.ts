@@ -366,9 +366,10 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "nui 1",
       "layer cut",
       "module Pattern() {",
-      "  export line Center = segment(start: (0, 0), end: (10, 0))",
-      "  export const CenterValue: line = Center",
-      "  export line Side = segment(start: (0, 5), end: (10, 5))",
+      "  line Center = segment(start: (0, 0), end: (10, 0))",
+      "  const CenterValue: line = Center",
+      "  line Side = segment(start: (0, 5), end: (10, 5))",
+      "  export { Center: Center, CenterValue: CenterValue, Side: Side }",
       "}",
       "group Placement {",
       "  instance Use in cut = Pattern()",
@@ -433,7 +434,7 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "}",
       "svg Caller(layout: L, layers: [caller], margin: 0)"
     ].join("\n");
-    const dependency = "nui 1\nexport module Pattern() {\n  export line Body = segment(start: (0, 0), end: (10, 0))\n}";
+    const dependency = "nui 1\nexport module Pattern() {\n  line Body = segment(start: (0, 0), end: (10, 0))\n  export { Body: Body }\n}";
     const rootId = documentIdFromHost("/issue1619/root.nui");
     const graph = await buildMultiDocumentImportGraph({
       root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision: 1 },
@@ -503,7 +504,8 @@ describe("#1619 Slice B Module instance layer inheritance", () => {
       "nui 1",
       "export module Pattern() {",
       "  layer seam",
-      "  export line Body in seam = segment(start: (0, 10), end: (10, 10))",
+      "  line Body in seam = segment(start: (0, 10), end: (10, 10))",
+      "  export { Body: Body }",
       "}"
     ].join("\n");
     const rootId = documentIdFromHost("/issue1619/root.nui");

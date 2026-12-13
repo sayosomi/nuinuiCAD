@@ -1307,7 +1307,8 @@ export const compileDslDocument = (
       if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg" || statement.kind === "place") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
-      if ((statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example") && !stableStatementIdByIndex.has(statementIndex)) {
+      if ((statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+          statement.kind === "moduleExportBlock") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
       if (statement.kind === "transformation" && !stableStatementIdByIndex.has(statementIndex)) {
@@ -2520,7 +2521,6 @@ export const compileDslDocument = (
     } else if (path.segments.length === 2 && lookup.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance") {
       const instance = lookup.declaration.statement;
       if (instance.kind !== "moduleInstance") return null;
-      const localDefinitionLookup = resolveSourceLexicalPath(sourceLexicalNamespace, lookup.declaration.statementIndex, parseDslReferenceToken(instance.moduleName));
       const runtimeInstance = moduleRuntimeContext?.analysisFor(moduleRuntimeContext.rootDocumentId)?.instancesByStatementId.get(lookup.declaration.statementId);
       const runtimeDefinition = moduleRuntimeContext && runtimeInstance?.callee
         ? moduleRuntimeContext.definitionFor(runtimeInstance.callee.definitionIdentity)
@@ -2530,18 +2530,6 @@ export const compileDslDocument = (
         const exported = runtimeDefinition.exports.find((candidate) => candidate.kind === "collection" && candidate.name === path.segments[1]);
         if (exported?.kind === "collection" && definingAnalysis) {
           value = definingAnalysis.genericValuesByStatementId.get(exported.exportedStatementId) ?? null;
-          targetSourceOrder = lookup.declaration.statementIndex;
-          collectionValueId = geometryArrayDeferredModuleExportId(lookup.declaration.statementId, path.segments[1]!);
-        }
-      } else if (localDefinitionLookup.kind === "resolved" && localDefinitionLookup.declaration.statement.kind === "moduleDefinition") {
-        const exportedIndex = parsed.statements.findIndex((candidate) =>
-          candidate.kind === "typedDeclaration" && candidate.exported && candidate.name === path.segments[1] &&
-          candidate.enclosing?.statementIndex === localDefinitionLookup.declaration.statementIndex
-        );
-        if (exportedIndex >= 0) {
-          value = sourceLexicalNamespace.geometryArraySemanticAnalysis
-            ? collectionValueSemanticForStatement(sourceLexicalNamespace.geometryArraySemanticAnalysis, exportedIndex)
-            : null;
           targetSourceOrder = lookup.declaration.statementIndex;
           collectionValueId = geometryArrayDeferredModuleExportId(lookup.declaration.statementId, path.segments[1]!);
         }
@@ -6544,9 +6532,9 @@ export const compileDslDocument = (
     transformationRecipes: compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes,
     geometryValueProgram: geometryValueProgramWithSourcePositions,
     moduleExportedGeometryValueStatementIds: new Set(
-      moduleSemanticCompilation?.geometryValues
-        .filter((value) => value.exported)
-        .map((value) => value.statementId) ?? []
+      moduleSemanticCompilation?.definitions.flatMap(definition => definition.exports.flatMap(entry =>
+        entry.kind === "geometry" && entry.backingTarget?.kind === "geometryValue" ? [entry.exportedStatementId] : []
+      )) ?? []
     ),
     moduleMaterialization: compiled.moduleMaterialization
   });

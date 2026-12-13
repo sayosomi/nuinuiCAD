@@ -57,8 +57,9 @@ const forward = (carry: boolean) => carry ? `module Forward(source: path) {
     next forwarded = source
     next saved = forwarded
   }
-  export const out: path = forwarded
-}` : "module Forward(source: path) {\n  export const out: path = source\n}";
+  const out: path = forwarded
+  export { out: out }
+}` : "module Forward(source: path) {\n  const out: path = source\n  export { out: out }\n}";
 const measure = (ref: string, e: Endpoint) => `const result: number = lineAngle(${ref}#${e}, Axis#start)`;
 const oracle = "spec.md:669-685,1123-1150,1468-1498,1649-1654; line axis=23; CCW arc radius+90 (17,128); cubic B'(0)=3(P1-P0), B'(1)=3(P3-P2) axes=(34,137); rotations add in authored order; acos(abs(dot(unit axes))) vs 7 degrees; next values commit simultaneously";
 export const cells: Cell[] = [];
@@ -110,7 +111,7 @@ for (const geometry of geometries) for (const transform of ["reverse", "offset",
     let a = tangent(geometry, endpoint);
     if (transform === "reverse") a = tangent(geometry, endpoint === "start" ? "end" : "start");
     if (transform === "split" && endpoint === "start") a = geometry === "line" ? 23 : geometry === "arc" ? 17 + 111 * t : splitAxis;
-    const pack = "module Pack(source: path, other: path) {\n  export const Paths: path[] = [other, source, other]\n}\ninstance Packed = Pack(source: edge, other: previous)";
+    const pack = "module Pack(source: path, other: path) {\n  const Paths: path[] = [other, source, other]\n  export { Paths: Paths }\n}\ninstance Packed = Pack(source: edge, other: previous)";
     const ref = carrier === "module" ? "Packed.Paths" : carrier === "alias" ? "AliasPaths" : "Paths";
     const selector = index === "literal" ? "1" : index === "typed" ? "pick" : "indices[pick]";
     add("C", { geometry, transform, endpoint, scheduling, carrier, index },
@@ -140,7 +141,7 @@ for (const boundary of ["index", "stage", "disabled", "tangent"]) for (const end
     if (boundary === "disabled") body = body.replace("angle: 23 + 0 +", "enabled: false, angle: 23 + 0 +");
     if (boundary === "tangent") body = body.replace("angle: 23 + 0 + i * 11, length: 33", "angle: 23 + 0 + i * 11, length: 0")
       .replace("angle: 23 + 0 + g * 11, length: 33", "angle: 23 + 0 + g * 11, length: 0");
-    const wrap = (s: string) => context === "root" ? s : `module Provider() {\n${indent(s)}\n  export const out: path = edge\n}\ninstance Chosen = Provider()`;
+    const wrap = (s: string) => context === "root" ? s : `module Provider() {\n${indent(s)}\n  const out: path = edge\n  export { out: out }\n}\ninstance Chosen = Provider()`;
     add("E", { boundary, endpoint, scheduling, context }, text(axis, wrap(body), measure(context === "root" ? "edge" : "Chosen.out", endpoint)), "diagnostic",
       { boundary, owner: "Generated", occurrence: boundary === "index" ? 9 : 1, endpoint, context },
       { contrast: text(axis, wrap(frame("line", scheduling, 1, "selected")), measure(context === "root" ? "edge" : "Chosen.out", endpoint)) });
@@ -148,7 +149,7 @@ for (const boundary of ["index", "stage", "disabled", "tangent"]) for (const end
 for (const geometry of geometries) for (const scheduling of frames) for (const occurrence of [0, 1])
   for (const endpoint of endpoints) for (const instance of ["One", "Two"]) {
     add("F", { geometry, scheduling, occurrence, endpoint, instance },
-      text(axis, `module Provider(turn: number, x: number) {\n${indent(frame(geometry, scheduling, occurrence, "selected", "direct", "turn", "x"))}\n  export const out: path = edge\n  export const prior: path = previous\n}`,
+      text(axis, `module Provider(turn: number, x: number) {\n${indent(frame(geometry, scheduling, occurrence, "selected", "direct", "turn", "x"))}\n  const out: path = edge\n  const prior: path = previous\n  export { out: out, prior: prior }\n}`,
         "instance One = Provider(turn: 0, x: 0)", "instance Two = Provider(turn: 21, x: 170)", measure(`${instance}.out`, endpoint),
         `const incoming: number = lineAngle(${instance}.prior#${endpoint}, Axis#start)`),
       snapshotExpected(geometry, endpoint, occurrence, "selected", instance === "Two" ? 21 : 0),

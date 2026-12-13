@@ -31,14 +31,15 @@ const turn = (name: string, prefix: string, degrees: string, index: string | nul
 const stages = (name: string, index: string | null = "i") => [capture(name, "base", index), turn(name, "selected", "13", index), turn(name, "later", "31", index)].join("\n");
 
 const measure = (ref: string, e: End, name = "result", other = "Axis#start") => `const ${name}: number = lineAngle(${ref}#${e}, ${other})`;
-const pack = "module Pack(source: path, other: path) {\n  export const paths: path[] = [other, source, other]\n}";
+const pack = "module Pack(source: path, other: path) {\n  const paths: path[] = [other, source, other]\n  export { paths: paths }\n}";
 const forward = (carry: boolean) => carry ? `module Forward(source: path, other: path) {
   for tick in range(min: 0, max: 0, step: 1) carry forwarded: path = other carry saved: path = source {
     next forwarded = saved
     next saved = forwarded
   }
-  export const out: path = forwarded
-}` : "module Forward(source: path, other: path) {\n  export const out: path = source\n}";
+  const out: path = forwarded
+  export { out: out }
+}` : "module Forward(source: path, other: path) {\n  const out: path = source\n  export { out: out }\n}";
 const oracle = "docs/nui1/spec.md:669-701,1123-1150,1438-1500,1615-1775; independent analytic endpoint axes: line=23, CCW arc=(17,128), cubic derivative=(34,137); move adds 13 then 31 degrees; reverse swaps endpoint derivatives; axis angle=acos(abs(dot(unit tangents))). Immutable next snapshots commit simultaneously.";
 export const cells: Cell[] = [];
 const add = (suite: string, factors: Cell["factors"], source: string, expected: Cell["expected"], nearest: string[], missing: string, identity: Cell["identity"], extra: Partial<Cell> = {}) => {
@@ -51,11 +52,11 @@ for (const g of shapes) for (const e of ends) for (const origin of ["carry", "mo
     const geometry = [shape(g, "First"), stages("First", null), shape(g, "Second", "29", "140"), stages("Second", null)].join("\n");
     const paths = carrier === "root" ? "paths" : "Packed.paths";
     const declarations = carrier === "root" ? "const paths: path[] = [First_" + stage + ", Second_" + stage + "]" :
-      `module Paths(first: path, second: path) {\n  export const paths: path[] = [first, second]\n}\ninstance Packed = Paths(first: First_${stage}, second: Second_${stage})`;
+      `module Paths(first: path, second: path) {\n  const paths: path[] = [first, second]\n  export { paths: paths }\n}\ninstance Packed = Paths(first: First_${stage}, second: Second_${stage})`;
     let body: string, ref: string, checks: Record<string, number>;
     const a = tangent(g, e) + (stage === "base" ? 0 : 13);
     if (origin === "module-number") {
-      body = `module Select(paths: path[], pick: number) {\n  export const out: path = paths[pick]\n}\ninstance One = Select(paths: ${paths}, pick: 0)\ninstance Two = Select(paths: ${paths}, pick: 1)`;
+      body = `module Select(paths: path[], pick: number) {\n  const out: path = paths[pick]\n  export { out: out }\n}\ninstance One = Select(paths: ${paths}, pick: 0)\ninstance Two = Select(paths: ${paths}, pick: 1)`;
       ref = "Two.out";
       checks = { first: angle(a) };
       body += "\n" + measure("One.out", e, "first");
@@ -79,7 +80,7 @@ for (const ga of shapes) for (const gb of shapes) for (const ea of ends) for (co
     const a = `for i in range(min: 0, max: 1, step: 1) carry edge: path = Seed {\n${indent(shape(ga, "A", "i * 11", "i * 120") + "\n" + stages("A"))}\n  next edge = A_selected[i]\n}`;
     const bBody = shape(gb, "B", "61 + j * 17", "600 + j * 120") + "\n" + turn("B", "chosen", "19", "j");
     const b = br === "generated" ? `for j in range(min: 0, max: 2, step: 1) {\n${indent(bBody)}\n}` :
-      `module Other() {\n${indent(seed)}\n  for j in range(min: 0, max: 2, step: 1) carry independent: path = Seed {\n${indent(indent(bBody))}\n    next independent = B_chosen[j]\n  }\n  export const out: path = independent\n}\ninstance Chosen = Other()`;
+      `module Other() {\n${indent(seed)}\n  for j in range(min: 0, max: 2, step: 1) carry independent: path = Seed {\n${indent(indent(bBody))}\n    next independent = B_chosen[j]\n  }\n  const out: path = independent\n  export { out: out }\n}\ninstance Chosen = Other()`;
     const aRef = ar === "generated-carry" ? "edge" : "Packed.paths[1]";
     const bRef = br === "generated" ? "B_chosen[1]" : "Chosen.out";
     const expected = angle(tangent(ga, ea) + 24, tangent(gb, eb) + 61 + (br === "generated" ? 17 : 34) + 19);
@@ -175,9 +176,9 @@ for (const boundary of ["index", "stage", "disabled", "zero", "nonfinite"]) for 
 
 for (const g of shapes) for (const depth of [2, 3]) for (const siblings of [2, 3]) for (const route of ["carry", "collection"])
   for (const e of ends) {
-    const definitions = [`module Level0(turn: number, x: number) {\n${indent(seed)}\n  for i in range(min: 0, max: 1, step: 1) carry edge: path = Seed {\n${indent(indent(shape(g, "Generated", "turn + i * 11", "x + i * 120") + "\n" + stages("Generated")))}\n    next edge = Generated_selected[i]\n  }\n  export const out: path = edge\n}`];
+    const definitions = [`module Level0(turn: number, x: number) {\n${indent(seed)}\n  for i in range(min: 0, max: 1, step: 1) carry edge: path = Seed {\n${indent(indent(shape(g, "Generated", "turn + i * 11", "x + i * 120") + "\n" + stages("Generated")))}\n    next edge = Generated_selected[i]\n  }\n  const out: path = edge\n  export { out: out }\n}`];
     for (let d = 1; d < depth; d++) definitions.push(`module Level${d}(turn: number, x: number) {\n${indent(seed)}\n  instance Child = Level${d - 1}(turn: turn + 11, x: x + 130)\n` +
-      (route === "carry" ? "  for k in range(min: 0, max: 0, step: 1) carry forwarded: path = Seed {\n    next forwarded = Child.out\n  }\n  export const out: path = forwarded" : "  const paths: path[] = [Seed, Child.out]\n  export const out: path = paths[1]") + "\n}");
+      (route === "carry" ? "  for k in range(min: 0, max: 0, step: 1) carry forwarded: path = Seed {\n    next forwarded = Child.out\n  }\n  const out: path = forwarded\n  export { out: out }" : "  const paths: path[] = [Seed, Child.out]\n  const out: path = paths[1]\n  export { out: out }") + "\n}");
     const instances = Array.from({ length: siblings }, (_, i) => `instance Sibling${i} = Level${depth - 1}(turn: ${i * 17}, x: ${i * 370})`);
     const checks = Object.fromEntries(Array.from({ length: siblings - 1 }, (_, i) => [`sibling${i}`, angle(tangent(g, e) + i * 17 + (depth - 1) * 11 + 24)]));
     add("M", { shape: g, depth, siblings, forwarding: route, endpoint: e }, text(axis, seed, ...definitions, ...instances,
@@ -192,7 +193,7 @@ for (const g of shapes) for (const form of ["if", "match"]) for (const stage of 
     const good = `if (i == 0) { previous } else { Generated_${stage}[i] }`;
     const branch = form === "if" ? `if (true) { Valid } else { Dormant }` : `match side { @left => Dormant @right => Valid }`;
     const body = `line Dormant = polar(start: (900, 0), angle: 71, length: 20, enabled: false)\nconst side: choice(left, right) = @right\nfor i in range(min: 0, max: 1, step: 1) carry edge: path = Seed carry previous: path = Seed {\n${indent(shape(g, "Generated", "i * 11", "i * 120") + "\n" + stages("Generated"))}\n  const Valid: path = ${good}\n  next edge = ${branch}\n  next previous = edge\n}`;
-    const source = text(axis, seed, route === "root" ? body : `module Provider() {\n${indent(seed)}\n${indent(body)}\n  export const out: path = edge\n}\ninstance Chosen = Provider()`, measure(route === "root" ? "edge" : "Chosen.out", e));
+    const source = text(axis, seed, route === "root" ? body : `module Provider() {\n${indent(seed)}\n${indent(body)}\n  const out: path = edge\n  export { out: out }\n}\ninstance Chosen = Provider()`, measure(route === "root" ? "edge" : "Chosen.out", e));
     add("B", { shape: g, branch: form, stage, forwarding: route, endpoint: e }, source, angle(tangent(g, e) + 11 + (stage === "base" ? 0 : 13)),
       ["geometryCarryIfMatchNextRust:evaluates only the selected exhaustive match branch and preserves stage and endpoint projections", "geometryCarryIfMatchNextRust:commits independent geometry carries from one incoming snapshot in either next order", "geometryCarryNextEndpointProjectionRust:projects from the selected transformation-stage carry snapshot", "rootGeometryCollectionCarryValueForRust:captures conditional carry collections with mapped branches from one snapshot"],
       "Known conditional geometry/projection mechanisms do not independently prove lineAngle tangent composition through selected generated stages and Module carry.",

@@ -244,7 +244,7 @@ describe.skipIf(!runRustParity)("example Style", () => {
       ...(header ? ["style Guide {", "  color: muted,", "  width: 0.8px,", "}"] : []),
       "style Emphasis {", "  color: accent,", "  width: 2px,", "  visible: true,", "}",
       "style Hide {", "  visible: false,", "}",
-      "module Panel() {", "  export line Outline = segment(start: (0, 10), end: (30, 10))", "}",
+      "module Panel() {", "  line Outline = segment(start: (0, 10), end: (30, 10))", "  export { Outline: Outline }", "}",
       "line RootLine = segment(start: (0, 15), end: (30, 15))",
       header ? "example [Guide] {" : "example {",
       "  line Base = segment(start: (0, 0), end: (30, 0))",

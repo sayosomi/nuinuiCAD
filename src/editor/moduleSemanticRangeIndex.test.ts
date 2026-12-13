@@ -7,8 +7,9 @@ import { analyzeModuleSemanticRename } from "@nuinuicad/nui-language/document";
 const source = [
   "nui 1",
   "module M(width: number) {",
-  "  export point Public = coordinate(x: width, y: 0)",
+  "  point Public = coordinate(x: width, y: 0)",
   "  point Private = coordinate(x: width, y: 0)",
+  "  export { Public: Public }",
   "}",
   "instance I = M(width: 1)",
   "point X = offset(from: I.Public, dx: 1, dy: 0)"
@@ -56,7 +57,7 @@ describe("module semantic editor range view", () => {
     const token = (text: string) => index.tokens.find((candidate) => source.slice(candidate.from, candidate.to) === text);
     expect(token("M")?.target).toEqual({ kind: "moduleDefinition", statementId: "statement:test:1" });
     expect(token("width")?.target).toEqual({ kind: "moduleParameter", slot: { definitionStatementId: "statement:test:1", parameterIndex: 0 } });
-    expect(token("I")?.target).toEqual({ kind: "moduleInstance", statementId: "statement:test:5" });
+    expect(token("I")?.target).toEqual({ kind: "moduleInstance", statementId: "statement:test:6" });
     expect(index.tokens.filter((candidate) => source.slice(candidate.from, candidate.to) === "Public").map((candidate) => candidate.target)).toContainEqual({ kind: "moduleSource", statementId: "statement:test:2" });
     const qualifiedMember = index.tokens.find((candidate) => candidate.from === source.indexOf("Public", source.indexOf("I.")));
     expect(qualifiedMember?.to).toBe(qualifiedMember!.from + "Public".length);
@@ -105,7 +106,8 @@ describe("module semantic editor range view", () => {
     const deferredSource = [
       "nui 1",
       "module Child() {",
-      "  export line Output = segment(start: (0, 0), end: (10, 0))",
+      "  line Output = segment(start: (0, 0), end: (10, 0))",
+      "  export { Output: Output }",
       "}",
       "module M() {",
       "  instance SomeInstance = Child()",
@@ -115,16 +117,17 @@ describe("module semantic editor range view", () => {
     const parsed = parseDslSnapshot({ normalizedSource: deferredSource, sourceRevision: 0 }, true);
     const document = compileDslDocument(deferredSource, { preparsed: parsed, stagedRootScalarReferenceRoles: true, assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `statement:deferred:${index}`])) });
     const index = createModuleSemanticRangeIndex(document);
-    expect(index.tokens.find((token) => deferredSource.slice(token.from, token.to) === "SomeInstance" && token.from >= deferredSource.indexOf("SomeInstance.Output"))?.target).toEqual({ kind: "moduleInstance", statementId: "statement:deferred:5" });
-    expect(index.tokens.find((token) => deferredSource.slice(token.from, token.to) === "Output" && token.from >= deferredSource.indexOf("SomeInstance.Output"))?.target).toEqual({ kind: "moduleSource", statementId: "statement:deferred:2" });
+    expect(index.tokens.find((token) => deferredSource.slice(token.from, token.to) === "SomeInstance" && token.from >= deferredSource.indexOf("SomeInstance.Output"))?.target).toEqual({ kind: "moduleInstance", statementId: "statement:deferred:6" });
+    expect(index.tokens.find((token) => deferredSource.slice(token.from, token.to) === "Output" && token.from >= deferredSource.indexOf("SomeInstance.Output"))?.target).toEqual({ kind: "moduleExportSlot", statementId: "statement:deferred:3", moduleStatementId: "statement:deferred:1", entryIndex: 0 });
   });
 
-  it("connects scalar export declarations and qualified members to one source target", () => {
+  it("keeps the scalar declaration and public slot independently addressable", () => {
     const scalarSource = [
       "nui 1",
       "module M() {",
-      "  export const value: number = 1",
-      "  export const label: string = \"\"",
+      "  const value: number = 1",
+      "  const label: string = \"\"",
+      "  export { value: value, label: label }",
       "}",
       "instance a = M()",
       "instance b = M()",
@@ -146,18 +149,22 @@ describe("module semantic editor range view", () => {
     const valueDeclaration = sourceToken("value");
     expect(valueDeclaration?.target).toEqual({ kind: "moduleSource", statementId: "statement:scalar:2" });
 
+    const publicOffset = scalarSource.indexOf("value: value, label");
+    const slot = { kind: "moduleExportSlot", statementId: "statement:scalar:4", moduleStatementId: "statement:scalar:1", entryIndex: 0 };
+    expect(moduleSemanticTargetAt(index, publicOffset)).toEqual(slot);
+    expect(moduleSemanticTargetAt(index, publicOffset + "value: ".length)).toEqual(valueDeclaration?.target);
     const firstMember = sourceToken("value", scalarSource.indexOf("a."));
     const secondMember = sourceToken("value", scalarSource.indexOf("b."));
     const childMember = sourceToken("value", scalarSource.indexOf("child."));
-    expect(firstMember?.target).toEqual(valueDeclaration?.target);
-    expect(secondMember?.target).toEqual(valueDeclaration?.target);
-    expect(childMember?.target).toEqual(valueDeclaration?.target);
+    expect(firstMember?.target).toEqual(slot);
+    expect(secondMember?.target).toEqual(slot);
+    expect(childMember?.target).toEqual(slot);
 
     const firstInstance = sourceToken("a", scalarSource.indexOf("a."));
     const childInstance = sourceToken("child", scalarSource.indexOf("child."));
-    expect(firstInstance?.target).toEqual({ kind: "moduleInstance", statementId: "statement:scalar:5" });
-    expect(childInstance?.target).toEqual({ kind: "moduleInstance", statementId: "statement:scalar:10" });
-    expect(moduleSemanticTargetAt(index, firstMember!.from)).toEqual(valueDeclaration?.target);
+    expect(firstInstance?.target).toEqual({ kind: "moduleInstance", statementId: "statement:scalar:6" });
+    expect(childInstance?.target).toEqual({ kind: "moduleInstance", statementId: "statement:scalar:11" });
+    expect(moduleSemanticTargetAt(index, firstMember!.from)).toEqual(slot);
     expect(moduleSemanticTargetAt(index, firstInstance!.from)).toEqual(firstInstance?.target);
 
     const declaration = moduleSemanticDeclarationRange(index, firstMember!.target);
@@ -168,7 +175,8 @@ describe("module semantic editor range view", () => {
     const templateSource = [
       "nui 1",
       "module Child() {",
-      "  export line Export = segment(start: (0, 0), end: (10, 0))",
+      "  line Export = segment(start: (0, 0), end: (10, 0))",
+      "  export { Export: Export }",
       "}",
       "module M(lineParam: line) {",
       "  line lineA = segment(start: (0, 0), end: (10, 0))",
@@ -184,22 +192,23 @@ describe("module semantic editor range view", () => {
     const parameterReference = token("lineParam", templateSource.indexOf("parameter="));
     const exportInstance = token("instance", templateSource.indexOf("export="));
     const exportMember = token("Export", templateSource.indexOf("export="));
-    expect(privateReference?.target).toEqual({ kind: "moduleSource", statementId: "statement:template:5" });
-    expect(parameterReference?.target).toEqual({ kind: "moduleParameter", slot: { definitionStatementId: "statement:template:4", parameterIndex: 0 } });
-    expect(exportInstance?.target).toEqual({ kind: "moduleInstance", statementId: "statement:template:6" });
-    expect(exportMember?.target).toEqual({ kind: "moduleSource", statementId: "statement:template:2" });
-    const privateRange = index.tokens.find((candidate) => candidate.target.kind === "moduleSource" && candidate.target.statementId === "statement:template:5" && candidate.from === privateReference?.from);
+    expect(privateReference?.target).toEqual({ kind: "moduleSource", statementId: "statement:template:6" });
+    expect(parameterReference?.target).toEqual({ kind: "moduleParameter", slot: { definitionStatementId: "statement:template:5", parameterIndex: 0 } });
+    expect(exportInstance?.target).toEqual({ kind: "moduleInstance", statementId: "statement:template:7" });
+    const exportSlot = { kind: "moduleExportSlot", statementId: "statement:template:3", moduleStatementId: "statement:template:1", entryIndex: 0 } as const;
+    expect(exportMember?.target).toEqual(exportSlot);
+    const privateRange = index.tokens.find((candidate) => candidate.target.kind === "moduleSource" && candidate.target.statementId === "statement:template:6" && candidate.from === privateReference?.from);
     expect(privateRange && templateSource.slice(privateRange.from, privateRange.to)).toBe("lineA");
-    expect(moduleSemanticTargetAt(index, privateReference!.from)).toEqual({ kind: "moduleSource", statementId: "statement:template:5" });
+    expect(moduleSemanticTargetAt(index, privateReference!.from)).toEqual({ kind: "moduleSource", statementId: "statement:template:6" });
     const declaration = moduleSemanticDeclarationRange(index, privateReference!.target);
     expect(declaration && templateSource.slice(declaration.from, declaration.to)).toBe("lineA");
-    const privateRename = analyzeModuleSemanticRename(templateSource, document, { kind: "moduleSource", statementId: "statement:template:5" }, "renamedLine");
+    const privateRename = analyzeModuleSemanticRename(templateSource, document, { kind: "moduleSource", statementId: "statement:template:6" }, "renamedLine");
     expect(privateRename.verdict).toBe("ok");
     if (privateRename.verdict === "ok") expect(privateRename.entries.map((entry) => entry.oldName)).toEqual(["lineA", "lineA"]);
-    const parameterRename = analyzeModuleSemanticRename(templateSource, document, { kind: "moduleParameter", slot: { definitionStatementId: "statement:template:4", parameterIndex: 0 } }, "renamedParameter");
+    const parameterRename = analyzeModuleSemanticRename(templateSource, document, { kind: "moduleParameter", slot: { definitionStatementId: "statement:template:5", parameterIndex: 0 } }, "renamedParameter");
     expect(parameterRename.verdict).toBe("ok");
     if (parameterRename.verdict === "ok") expect(parameterRename.entries.map((entry) => entry.oldName)).toEqual(["lineParam", "lineParam"]);
-    const exportRename = analyzeModuleSemanticRename(templateSource, document, { kind: "moduleSource", statementId: "statement:template:2" }, "renamedExport");
+    const exportRename = analyzeModuleSemanticRename(templateSource, document, exportSlot, "renamedExport");
     expect(exportRename.verdict).toBe("ok");
     if (exportRename.verdict === "ok") expect(exportRename.entries.map((entry) => entry.oldName)).toEqual(["Export", "Export"]);
   });

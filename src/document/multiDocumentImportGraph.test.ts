@@ -241,7 +241,8 @@ describe("multi-document import graph", () => {
       "nui 1",
       "",
       "export module Marker(base: point) {",
-      "  export point Tip = offset(from: base, dx: 10, dy: 0)",
+      "  point Tip = offset(from: base, dx: 10, dy: 0)",
+      "  export { Tip: Tip }",
       "}"
     ].join("\n");
     const mainText = [

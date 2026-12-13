@@ -219,7 +219,8 @@ it("#2320 keeps imported Record and Module navigation distinct from authorized m
       'import "./lib.nui" as types',
       "export module M(v: types::R) {",
       "  const local: types::R = v",
-      "  export const out: types::R = local",
+      "  const out: types::R = local",
+      "  export { out: out }",
       "}"
     ].join("\n"),
     "independent.nui": "nui 1\nconst n: number = 41"

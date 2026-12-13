@@ -940,8 +940,8 @@ describe("VS Code Inline Module command feature", () => {
   it("#1915 inlines the execution-time range and preserves the group, comments and geometry", async () => {
     const text = [
       "nui 1", "module Stamp() {", "  // keep this body note",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
-      "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",
+      "  point Anchor = coordinate(x: 0, y: 0)",
+      "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "  export { Anchor: Anchor }", "}",
       "instance Copy = Stamp() // keep instance note",
       "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)"
     ].join("\n");
@@ -972,8 +972,8 @@ describe("VS Code Inline Module command feature", () => {
       const next = applyLineSplices(original, splices);
       expect(next).toBe([
         "nui 1", "module Stamp() {", "  // keep this body note",
-        "  export point Anchor = coordinate(x: 0, y: 0)",
-        "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",
+        "  point Anchor = coordinate(x: 0, y: 0)",
+        "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "  export { Anchor: Anchor }", "}",
         "group Copy { // keep instance note", "  // keep this body note",
         "  point Anchor = coordinate(x: 0, y: 0)",
         "  point Other = offset(from: Anchor, dx: 1, dy: 0)", "}",

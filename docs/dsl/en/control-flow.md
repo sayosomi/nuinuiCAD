@@ -6,7 +6,7 @@ reached through a qualified namespace path such as `Front::Hem`, subject to
 the usual lexical and activity rules. `if` and `for` create unnamed
 lexical scopes; their children have no user-visible `::` path and follow the
 normal block-scope rules. Modules are closed scopes: callers can reach only
-declarations marked `export`, through an instance path such as `front.Hem`.
+public names in the Module’s `export { … }` block, through an instance path such as `front.Hem`.
 
 ```text
 group Front {

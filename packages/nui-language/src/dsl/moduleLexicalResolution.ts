@@ -4,9 +4,11 @@ import {
   resolveSourceLexicalPath,
   resolveSourceLexicalPathFromDeclaration,
   sourceDeclarationsInNamespace,
+  type SourceLexicalDeclaration,
   type SourceLexicalLookup,
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
+import type { DslModuleExportEntry, DslStatement } from "./dslTypes";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { DslNonArrayValueType } from "./dslValueTypes";
 
@@ -119,6 +121,84 @@ export const resolveModuleLexicalPath = <T, D = unknown>(
   // Keep an imported namespace fail-closed here instead of widening the
   // established module lookup contract to multi-document catalog payloads.
   return lookup.kind === "external" ? { kind: "undefined" } : lookup;
+};
+
+/** An export mapping starts inside the declaring Module and traverses only
+ * authored Groups. Each hop uses the same source namespace as normal lookups. */
+export const resolveModuleExportEntryTarget = <T, D>(
+  input: ModuleLexicalResolutionInput<T, D>, blockIndex: number, bodyScopeId: ScopeId, path: readonly string[]
+): { kind: "resolved"; declarations: readonly SourceLexicalDeclaration[] } |
+   { kind: "invalid"; segmentIndex: number; reason: "unresolved" | "ambiguous" | "ineligible" } => {
+  const declarations: SourceLexicalDeclaration[] = [];
+  let previous: SourceLexicalDeclaration | undefined;
+  for (const [i, name] of path.entries()) {
+    const lookup = previous
+      ? resolveSourceLexicalPathFromDeclaration(input.sourceNamespace, previous, [name])
+      : resolveModuleLexicalDeclaration(input, blockIndex, name, { scopeId: bodyScopeId });
+    if (lookup.kind !== "resolved") return { kind: "invalid", segmentIndex: i,
+      reason: lookup.kind === "ambiguous" ? "ambiguous" : lookup.kind === "parameter" || lookup.kind === "iteration" ? "ineligible" : "unresolved" };
+    const declaration = lookup.declaration;
+    if ((!previous && declaration.scopeId !== bodyScopeId) ||
+        (i + 1 < path.length ? declaration.kind !== "group" :
+          !(declaration.kind === "geometry" && declaration.statement.kind === "element" && !declaration.statement.extractPart ||
+            (declaration.kind === "typedDeclaration" || declaration.kind === "recordValue") &&
+            declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const"))) {
+      return { kind: "invalid", segmentIndex: i, reason: "ineligible" };
+    }
+    declarations.push(declaration);
+    previous = declaration;
+  }
+  return declarations.length ? { kind: "resolved", declarations } : { kind: "invalid", segmentIndex: 0, reason: "unresolved" };
+};
+
+type ModuleExportBlockSite = { index: number; entries: readonly DslModuleExportEntry[] };
+
+/** Shared all-or-nothing authority for the single direct export table. Keep
+ * rejected entries for the semantic diagnostic owner, never for consumers. */
+export const resolveModuleExportTable = <T, D>(
+  input: ModuleLexicalResolutionInput<T, D>, blocks: readonly ModuleExportBlockSite[], scope: ScopeId,
+  reportInvalid?: (blockIndex: number, entry: DslModuleExportEntry,
+    reason: "unresolved" | "ambiguous" | "ineligible" | "duplicate", segmentIndex?: number) => void
+) => {
+  if (!blocks.length) return undefined;
+  const block = blocks[0]!;
+  const result = new Map<string, { entry: DslModuleExportEntry; entryIndex: number;
+    target: SourceLexicalDeclaration; declarations: readonly SourceLexicalDeclaration[] }>();
+  if (blocks.length !== 1 || !input.sourceNamespace.scopeIndex.scopes.has(scope)) return { block, entries: result };
+
+  const targetIds = new Set<string>();
+  let invalid = false;
+  for (const [entryIndex, entry] of block.entries.entries()) {
+    const lookup = resolveModuleExportEntryTarget(input, block.index, scope, entry.targetSegments.map(segment => segment.name));
+    if (lookup.kind === "invalid") {
+      invalid = true;
+      reportInvalid?.(block.index, entry, lookup.reason, lookup.segmentIndex);
+      continue;
+    }
+    const target = lookup.declarations.at(-1)!;
+    if (targetIds.has(target.statementId) || result.has(entry.name)) {
+      invalid = true;
+      reportInvalid?.(block.index, entry, "duplicate");
+      continue;
+    }
+    targetIds.add(target.statementId);
+    result.set(entry.name, { entry, target, entryIndex, declarations: lookup.declarations });
+  }
+  if (invalid) result.clear();
+  return { block, entries: result };
+};
+
+/** Source-only projection of a complete table. No table, or an invalid or empty table, grants no public names. */
+export const moduleExplicitExportTargets = <T, D>(
+  input: ModuleLexicalResolutionInput<T, D>,
+  statements: readonly DslStatement[],
+  definitionIndex: number,
+  definitionId: string
+): ReadonlyMap<string, { target: SourceLexicalDeclaration; entryIndex: number }> | undefined => {
+  const blocks = statements.flatMap((statement, index) =>
+    statement.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definitionIndex
+      ? [{ entries: statement.entries, index }] : []);
+  return resolveModuleExportTable(input, blocks, `module:${definitionId}`)?.entries;
 };
 
 const isDescendantOrSelf = (index: SourceLexicalNamespaceIndex, child: ScopeId, ancestor: ScopeId): boolean => {

@@ -36,11 +36,14 @@ const base = [
   "  /// Width.",
   "  width: number = 10",
   ") {",
-  "  /// @ja",
-  "  /// 公開点。",
-  "  /// @en",
-  "  /// Public point.",
-  "  export point Public = coordinate(x: 0, y: 0)",
+  "  point Public = coordinate(x: 0, y: 0)",
+  "  export {",
+  "    /// @ja",
+  "    /// 公開点。",
+  "    /// @en",
+  "    /// Public point.",
+  "    Public: Public,",
+  "  }",
   "}"
 ];
 

@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
@@ -105,7 +106,7 @@ for (const id of selectedCases) it(`${id}: compiler, TypeScript reference, and p
   const canonical = (sealedSources as Readonly<Record<string, { source: string; sha256: string } | undefined>>)[sha256(cell.source)];
   const source = canonical?.source ?? cell.source;
   if (canonical) expect(sha256(source)).toBe(canonical.sha256);
-  const result = compileCanonicalText(blank, source, canonical ? { stagedRootScalarReferenceRoles: true } : undefined);
+  const result = compileCanonicalText(blank, projectDedicatedModuleExportSource(source), canonical ? { stagedRootScalarReferenceRoles: true } : undefined);
   expect(result.status, "frozen source compiles").toBe("valid");
   expect(result.diagnostics).toEqual([]);
   const compiled = result.doc;

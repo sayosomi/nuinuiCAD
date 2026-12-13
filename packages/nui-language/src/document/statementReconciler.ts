@@ -63,6 +63,7 @@ export type ReconcileOptions = {
       | "modifierDefinition"
       | "import"
       | "fileReExport"
+      | "moduleExportBlock"
   ) => StatementIdentity;
 };
 
@@ -200,7 +201,7 @@ export const reconcileStatements = (
     statement.kind === "layerDeclaration" ||
     statement.kind === "modifierDefinition" ||
     statement.kind === "import" ||
-    statement.kind === "fileReExport";
+    statement.kind === "fileReExport" || statement.kind === "moduleExportBlock";
   const identityKindOf = (statement: DslStatement) =>
     statement.kind === "extract" ||
     statement.kind === "transformation" ||
@@ -216,7 +217,7 @@ export const reconcileStatements = (
     statement.kind === "layerDeclaration" ||
     statement.kind === "modifierDefinition" ||
     statement.kind === "import" ||
-    statement.kind === "fileReExport"
+    statement.kind === "fileReExport" || statement.kind === "moduleExportBlock"
       ? statement.kind === "transformation" ? `transformation:${statement.construction}` : statement.kind
       : statementTypeOf(statement);
 
@@ -440,7 +441,7 @@ export const reconcileStatements = (
       statement.kind === "layerDeclaration" ||
       statement.kind === "modifierDefinition" ||
       statement.kind === "import" ||
-      statement.kind === "fileReExport"
+      statement.kind === "fileReExport" || statement.kind === "moduleExportBlock"
       ? createStatementId(statement.kind)
       : createId(statementTypeOf(statement));
     assignedIds.set(index, id);

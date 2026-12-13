@@ -23,7 +23,8 @@ line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
 const selected: number = 1
 module Forward(paths: path[]) {
-  export const out: path[] = paths
+  const out: path[] = paths
+  export { out: out }
 }
 instance Use = Forward(paths: Paths)`;
 
@@ -33,7 +34,8 @@ line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
 const selected: number = 1
 module Forward(paths: path[]) {
-  export const out: path[] = paths
+  const out: path[] = paths
+  export { out: out }
 }
 instance Use = Forward(paths: Paths)
 const result: number = lineAngle(Use.out[1]#start, Axis#end)`;
@@ -163,7 +165,8 @@ describe("Issue #1388 qualified Module literal endpoint indexes through persiste
       "const Paths: path[] = [Axis, Diagonal]",
       "const selectors: number[] = [1]",
       "module Forward(paths: path[]) {",
-      "  export const out: path[] = paths",
+      "  const out: path[] = paths",
+      "  export { out: out }",
       "}",
       "instance UseA = Forward(paths: Paths)",
       "instance UseB = Forward(paths: Paths)",

@@ -49,9 +49,9 @@ const generatedShape = (geometry: Geometry) => {
   return "curve A = bezier(start: (i * 100, 0), end: (i * 100 + 80, 30), startAngle: 47 + i * 10, startLength: 30, endAngle: 151 + i * 10, endLength: 40)";
 };
 const parameterizedShape = (geometry: Geometry) => {
-  if (geometry === "line") return "export line A = polar(start: (x, 0), angle: 23 + turn, length: 30)";
-  if (geometry === "arc") return "export arc A = arc(center: (x, 0), radius: 20, start: 281 + turn, end: 11 + turn, direction: @counterclockwise)";
-  return "export curve A = bezier(start: (x, 0), end: (x + 80, 30), startAngle: 47 + turn, startLength: 30, endAngle: 151 + turn, endLength: 40)";
+  if (geometry === "line") return "line A = polar(start: (x, 0), angle: 23 + turn, length: 30)";
+  if (geometry === "arc") return "arc A = arc(center: (x, 0), radius: 20, start: 281 + turn, end: 11 + turn, direction: @counterclockwise)";
+  return "curve A = bezier(start: (x, 0), end: (x + 80, 30), startAngle: 47 + turn, startLength: 30, endAngle: 151 + turn, endLength: 40)";
 };
 const source = (...lines: string[]) => ["nui 1", ...lines, ""].join("\n");
 const cubicPoints = (() => {
@@ -97,7 +97,7 @@ for (const geometry of geometries) for (const route of stageRoutes) for (const a
   const aReference = moduleRoute ? "Use.selected"
     : route.startsWith("alias") ? "Alias" : selected === "final" ? "A" : `A_${selected}`;
   const declarations = moduleRoute
-    ? ["module Provider() {", ...body.map((line) => `  ${line}`), "  export const selected: path = A_base", "}", "instance Use = Provider()"]
+    ? ["module Provider() {", ...body.map((line) => `  ${line}`), "  const selected: path = A_base", "  export { selected: selected }", "}", "instance Use = Provider()"]
     : [...body, ...(route.startsWith("alias") ? [`const Alias: path = ${selected === "final" ? "A" : `A_${selected}`}`] : [])];
   positiveCases.push({
     id: `S-${geometry}-${route}-${aKey}`,
@@ -115,7 +115,7 @@ for (const carrier of ["root", "module"] as const) for (const indexKind of ["lit
     const measurement = `const result: number = lineAngle(${reference}[${index}]#${aKey}, Axis#start)`;
     const carrierLines = carrier === "root"
       ? [shape("arc", "A", 0), "const Paths: path[] = [A]"]
-      : ["module Provider() {", `  ${shape("arc", "A", 0)}`, "  export const Paths: path[] = [A]", "}", "instance Use = Provider()"];
+      : ["module Provider() {", `  ${shape("arc", "A", 0)}`, "  const Paths: path[] = [A]", "  export { Paths: Paths }", "}", "instance Use = Provider()"];
     const declarations = ["line Axis = segment(start: (150, 40), end: (160, 40))", ...carrierLines,
       ...(indexKind === "typed" ? ["const index: number = 0"] : []),
       ...(indexKind === "nested" ? ["const selectors: number[] = [0]"] : [])];
@@ -176,7 +176,7 @@ for (const geometry of geometries) for (const instance of ["One", "Two"] as cons
     positiveCases.push({
       id: `M-${geometry}-${instance}-${route}-${aKey}`,
       source: source("module Provider(turn: number, x: number) {", `  ${parameterizedShape(geometry)}`,
-        "  export const carried: path = A", "}", "instance One = Provider(turn: 0, x: 0)",
+        "  const carried: path = A", "  export { A: A, carried: carried }", "}", "instance One = Provider(turn: 0, x: 0)",
         "instance Two = Provider(turn: 17, x: 150)",
         "line Axis = segment(start: (300, 40), end: (310, 40))",
         `const result: number = lineAngle(${ref}#${aKey}, Axis#start)`),
@@ -188,8 +188,8 @@ for (const geometry of geometries) for (const route of ["export", "alias", "nest
   const ref = route === "export" ? "Use.carried" : route === "alias" ? "Alias" : "Nested";
   positiveCases.push({
     id: `M-carry-${geometry}-${route}-${aKey}`,
-    source: source("module Provider() {", `  ${shape(geometry, "A", 0)}`, "  export const carried: path = A",
-      "  move A(from: (0, 0), to: (0, 0), angleDeg: 17)", "}", "instance Use = Provider()",
+    source: source("module Provider() {", `  ${shape(geometry, "A", 0)}`, "  const carried: path = A",
+      "  move A(from: (0, 0), to: (0, 0), angleDeg: 17)", "  export { carried: carried }", "}", "instance Use = Provider()",
       "const Alias: path = Use.carried", "const Nested: path = Alias",
       "line Axis = segment(start: (150, 40), end: (160, 40))",
       `const result: number = lineAngle(${ref}#${aKey}, Axis#start)`),
@@ -201,10 +201,11 @@ for (const geometry of geometries) for (const transformation of ["swap", "revers
   for (const chosenKey of keys) for (const context of ["root", "module"] as const) {
     const opposite: Key = chosenKey === "start" ? "end" : "start";
     const inModule = context === "module";
-    const geometryLines = [shape(geometry, "A", 0), ...(transformation === "reverse" ? [`${inModule ? "export " : ""}const Original: path = A`, "reverse A ()"] : []),
-      ...(transformation === "carry" && inModule ? ["export const carried: path = A"] : [])];
+    const geometryLines = [shape(geometry, "A", 0), ...(transformation === "reverse" ? ["const Original: path = A", "reverse A ()"] : []),
+      ...(transformation === "carry" && inModule ? ["const carried: path = A"] : [])];
     const declarations = inModule
-      ? ["module Provider() {", ...geometryLines.map((line) => `  ${line.replace(/^(line|arc|curve) A/, "export $1 A")}`),
+      ? ["module Provider() {", ...geometryLines.map((line) => `  ${line}`),
+        `  export { A: A${transformation === "reverse" ? ", Original: Original" : transformation === "carry" ? ", carried: carried" : ""} }`,
         "}", "instance Use = Provider()"]
       : [...geometryLines, ...(transformation === "carry" ? ["const Alias: path = A"] : [])];
     const direct = inModule ? "Use.A" : "A";
@@ -544,15 +545,16 @@ for (const group of compatibilityGroups) for (const context of ["root", "module"
   const propertyLines = group.name === "properties"
     ? ["const startObserved: number = A#startAngleDeg", "const endObserved: number = A#endAngleDeg"] : [];
   const moduleBody = [...group.declarations, ...propertyLines,
-    ...(group.name === "properties" ? [] : [`export const measured: number = ${group.expression}`])];
+    ...(group.name === "properties" ? [] : [`const measured: number = ${group.expression}`])];
   compatibilityCases.push({
     id: `K-${group.name}-${context}`,
     source: context === "root"
       ? source(...group.declarations, ...propertyLines,
         ...(group.name === "properties" ? ["const startCheck: number = startObserved", "const endCheck: number = endObserved"] : []),
         `const result: number = ${group.expression}`)
-      : source("module Measure() {", ...moduleBody.map((line) =>
-        `  ${group.name === "properties" ? line.replace(/^const /, "export const ") : line}`), "}",
+      : source("module Measure() {", ...moduleBody.map((line) => `  ${line}`),
+        group.name === "properties" ? "  export { startObserved: startObserved, endObserved: endObserved }" :
+          "  export { measured: measured }", "}",
         "instance Use = Measure()",
         ...(group.name === "properties" ? ["const startCheck: number = Use.startObserved", "const endCheck: number = Use.endObserved"] : []),
         `const result: number = ${group.name === "properties"
@@ -585,7 +587,7 @@ const historicalCases: HistoricalCase[] = [
       "line L = segment(start: (0, 0), end: (20, 0))",
       "const L_original: line = L",
       "move L (from: (0, 0), to: (0, 0), angleDeg: 15)",
-      "module Pass(source: path) {", "  export const out: path = source", "}",
+      "module Pass(source: path) {", "  const out: path = source", "  export { out: out }", "}",
       "instance Use = Pass(source: L)", "const Paths: path[] = [Use.out]",
       "const result: number = lineAngle(Paths[0]#start, Axis#start)"),
     expected: 15
@@ -596,7 +598,7 @@ const historicalCases: HistoricalCase[] = [
       "line L = segment(start: (0, 0), end: (20, 0))",
       "const L_original: line = L",
       "move L (from: (0, 0), to: (0, 0), angleDeg: 15)",
-      "module Pass(source: path) {", "  export const out: path = source", "}",
+      "module Pass(source: path) {", "  const out: path = source", "  export { out: out }", "}",
       "instance Use = Pass(source: L)", "const Alias: path = Use.out",
       "const Paths: path[] = [Alias]", "const result: number = lineAngle(Paths[0]#start, Axis#start)"),
     expected: 15
@@ -607,7 +609,7 @@ const historicalCases: HistoricalCase[] = [
       "curve Curve = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
       "module Forward(source: path) {", "  const ticks: number[] = [1]",
       "  for i in ticks carry edge: path = source {", "    next edge = source", "  }",
-      "  export const out: path = edge", "}", "instance Use = Forward(source: Curve)",
+      "  const out: path = edge", "  export { out: out }", "}", "instance Use = Forward(source: Curve)",
       "const Alias: path = Use.out", "const result: number = lineAngle(Alias#start, Axis#start)"),
     expected: 25
   },
@@ -617,7 +619,7 @@ const historicalCases: HistoricalCase[] = [
       "curve Curve = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
       "module Forward(source: path) {", "  const ticks: number[] = [1]",
       "  for i in ticks carry edge: path = source {", "    next edge = source", "  }",
-      "  export const out: path = edge", "}", "instance Use = Forward(source: Curve)",
+      "  const out: path = edge", "  export { out: out }", "}", "instance Use = Forward(source: Curve)",
       "const result: number = lineAngle(Use.out#start, Axis#start)"),
     expected: 25
   },
@@ -630,7 +632,7 @@ const historicalCases: HistoricalCase[] = [
       "const L_first: line = L",
       "move L (from: (0, 0), to: (0, 0), angleDeg: 30)",
       "const Paths: path[] = [L_original, L_first]", "module Pass(paths: path[]) {",
-      "  const Local: path[] = paths", "  export const out: path[] = Local", "}",
+      "  const Local: path[] = paths", "  const out: path[] = Local", "  export { out: out }", "}",
       "instance Use = Pass(paths: Paths)"];
     return { id: `H-1386-compound-${position}`, source: source(...(position === "forward"
       ? [measurement, ...definitions] : [...definitions, measurement])), expected: 15 };
@@ -663,7 +665,7 @@ for (const invalid of ["old-overload", "point", "marked-reference"] as const) fo
     source: context === "root"
       ? source(...declarations, `const result: number = ${expression}`)
       : source("module Measure() {", ...declarations.map((line) => `  ${line}`),
-        `  export const measured: number = ${expression}`, "}", "instance Use = Measure()",
+        `  const measured: number = ${expression}`, "  export { measured: measured }", "}", "instance Use = Measure()",
         "const result: number = Use.measured"),
     invalid: true
   });

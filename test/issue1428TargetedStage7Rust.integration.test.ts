@@ -12,7 +12,7 @@ import { json } from "./fixtures/issue1419/model";
 import { reductions } from "./fixtures/issue-stage7/reductions";
 import { campaign } from "./fixtures/issue-stage7/model";
 import { checkCompiler, checkGeometry, geometryProof, nameFor } from "./fixtures/issue-stage7/assertions";
-import { canonicalRegressionSource } from "./canonicalRegressionSource";
+import { canonicalRegressionSource, projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 
 const initial = regenerateCanonicalFromModel(emptyDocument(), 1, true);
 // The H1 and H2 cells exercise different carry, owner and fault routes.
@@ -33,7 +33,7 @@ let rust: RustEvaluationProcess, child: ChildProcessWithoutNullStreams | undefin
 let disposing = false, resourceError: Error | undefined, watchdog: ReturnType<typeof setTimeout>;
 function compile(c: { source: string }) {
   counts.compiler++;
-  return compileCanonicalText(initial, canonicalRegressionSource(c.source));
+  return compileCanonicalText(initial, projectDedicatedModuleExportSource(canonicalRegressionSource(c.source)));
 }
 beforeAll(() => {
   const binaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;

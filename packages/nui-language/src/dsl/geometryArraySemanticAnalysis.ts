@@ -169,6 +169,8 @@ export type GeometryArraySemanticAnalysisInput = {
   resolveExternalRecordDefinition?: import("./recordSemanticAnalysis").RecordSemanticAnalysisInput["resolveExternalDefinition"];
   deferImportedTypes?: boolean;
   resolvePath: (statementIndex: number, path: ReturnType<typeof parseDslReferenceToken>) => SourceLexicalLookupWithExternal;
+  /** Without an exact explicit slot this path cannot resolve a local public member. */
+  explicitModuleExport?: (definitionIndex: number, name: string) => number | null | undefined;
   resolveGeneratedPart?: (head: import("./sourceLexicalNamespaceIndex").SourceLexicalDeclaration,
     member: string) => import("./sourceLexicalNamespaceIndex").SourceLexicalLookup;
   /** Uses the compiler's canonical transformation-stage resolver for source
@@ -410,12 +412,9 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
       return { reference, selected: null, deferredValueId: definition.kind === "external"
         ? geometryArrayDeferredModuleExportId(receiver.declaration.statementId, member.name) : undefined };
     }
-    const matches = statements.flatMap((statement, index) => statement.kind === "typedDeclaration" &&
-      statement.exported && statement.name === member.name &&
-      statement.enclosing?.statementIndex === definition.declaration.statementIndex ? [index] : []);
-    const exported = matches[0];
-    const declaration = exported === undefined ? undefined : statements[exported];
-    if (matches.length !== 1 || exported === undefined || declaration?.kind !== "typedDeclaration" ||
+    const exported = input.explicitModuleExport?.(definition.declaration.statementIndex, member.name);
+    const declaration = exported == null ? undefined : statements[exported];
+    if (exported == null || declaration?.kind !== "typedDeclaration" ||
         !isDslArrayValueType(declaration.valueType)) {
       return { reference, selected: null };
     }
@@ -777,17 +776,11 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           const definitionIndex = definitionLookup.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition"
             ? definitionLookup.declaration.statementIndex : null;
           const exportName = authoredMember?.name ?? path.segments[1]!;
-          const matches = definitionIndex === null ? [] : statements.flatMap((candidate, index) =>
-            candidate.name === exportName && candidate.enclosing?.statementIndex === definitionIndex &&
-            ((candidate.kind === "typedDeclaration" && candidate.exported && isDslGeometryValueType(candidate.valueType)) ||
-              (candidate.kind === "element" && candidate.exported && isGeometryDeclarationCategory(candidate.category)))
-              ? [index] : []
-          );
-          const exportedIndex = matches.length === 1 ? matches[0]! : -1;
-          if (exportedIndex >= 0) {
+          const exportedIndex = definitionIndex === null ? null : input.explicitModuleExport?.(definitionIndex, exportName);
+          if (exportedIndex != null) {
             const exported = statements[exportedIndex]!;
             const interfaceType = exported.kind === "typedDeclaration"
-              ? exported.valueType?.kind as ModuleGeometryInterfaceType
+              ? isDslGeometryValueType(exported.valueType) ? exported.valueType.kind : null
               : moduleGeometryInterfaceTypeOfElement(exported);
             if (interfaceType) {
               const exportedId = statementIdAt(stableStatementIdByIndex, exportedIndex, "module geometry export");
@@ -1010,11 +1003,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
             ? input.resolvePath(lookup.declaration.statementIndex, parseDslReferenceToken(instance.moduleName))
             : null;
           if (instance && definitionLookup?.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition") {
-            const exportedIndex = statements.findIndex((candidate) =>
-              candidate.kind === "typedDeclaration" && candidate.exported && candidate.name === path.segments[1] &&
-              candidate.enclosing?.statementIndex === definitionLookup.declaration.statementIndex
-            );
-            target = exportedIndex >= 0 ? valuesByStatementIndex.get(exportedIndex) ?? null : null;
+            const exportedIndex = input.explicitModuleExport?.(definitionLookup.declaration.statementIndex, path.segments[1]!);
+            target = exportedIndex != null ? valuesByStatementIndex.get(exportedIndex) ?? null : null;
             if (target) collectionValueId = geometryArrayDeferredModuleExportId(lookup.declaration.statementId, path.segments[1]!);
           }
         }
@@ -1160,11 +1150,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         if (!input.stagedAuthoredEndpoint && !sourceType && lookup?.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && sourcePath.segments.length === 2 && lookup.segmentIndex === 1) {
           const definitionLookup = input.resolvePath(lookup.declaration.statementIndex, parseDslReferenceToken(lookup.declaration.statement.kind === "moduleInstance" ? lookup.declaration.statement.moduleName : ""));
           if (definitionLookup.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition") {
-            const exportedIndex = statements.findIndex((candidate) =>
-              candidate.kind === "typedDeclaration" && candidate.exported && candidate.name === sourcePath.segments[1] &&
-              candidate.enclosing?.statementIndex === definitionLookup.declaration.statementIndex
-            );
-            const exported = exportedIndex >= 0 ? valuesByStatementIndex.get(exportedIndex) : null;
+            const exportedIndex = input.explicitModuleExport?.(definitionLookup.declaration.statementIndex, sourcePath.segments[1]!);
+            const exported = exportedIndex != null ? valuesByStatementIndex.get(exportedIndex) : null;
             sourceType = exported?.type ?? null;
             sourceValueId = geometryArrayDeferredModuleExportId(lookup.declaration.statementId, sourcePath.segments[1]!);
           }
@@ -1446,13 +1433,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           if (!instance) return { kind: "deferred", targetValueId: geometryArrayDeferredModuleExportId(lookup.declaration.statementId, path.segments[1]!) };
           const definitionLookup = input.resolvePath(lookup.declaration.statementIndex, parseDslReferenceToken(instance.moduleName));
           if (definitionLookup.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition") {
-            const exportedIndex = statements.findIndex((candidate) =>
-              candidate.kind === "typedDeclaration" &&
-              candidate.exported &&
-              candidate.name === path.segments[1] &&
-              candidate.enclosing?.statementIndex === definitionLookup.declaration.statementIndex
-            );
-            const exportedType = exportedIndex >= 0 ? genericValuesByStatementIndex.get(exportedIndex)?.valueType : null;
+            const exportedIndex = input.explicitModuleExport?.(definitionLookup.declaration.statementIndex, path.segments[1]!);
+            const exportedType = exportedIndex != null ? genericValuesByStatementIndex.get(exportedIndex)?.valueType : null;
             if (exportedType) {
               return {
                 kind: "resolved",
@@ -1540,11 +1522,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           if (!instance) return null;
           const definitionLookup = input.resolvePath(lookup.declaration.statementIndex, parseDslReferenceToken(instance.moduleName));
           if (definitionLookup.kind !== "resolved" || definitionLookup.declaration.statement.kind !== "moduleDefinition") return null;
-          const exportedIndex = statements.findIndex((candidate) =>
-            candidate.kind === "typedDeclaration" && candidate.exported && candidate.name === path.segments[1] &&
-            candidate.enclosing?.statementIndex === definitionLookup.declaration.statementIndex
-          );
-          const target = exportedIndex >= 0 ? genericValuesByStatementIndex.get(exportedIndex) : null;
+          const exportedIndex = input.explicitModuleExport?.(definitionLookup.declaration.statementIndex, path.segments[1]!);
+          const target = exportedIndex != null ? genericValuesByStatementIndex.get(exportedIndex) : null;
           return target && isDslOptionalValueType(target.declaredValueType) ? target.valueType : null;
         }
         return null;
@@ -1586,11 +1565,8 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
         if (!input.stagedAuthoredEndpoint && !sourceValueType && lookup?.kind === "invalidTraversal" && lookup.declaration.kind === "moduleInstance" && sourcePath.segments.length === 2 && lookup.segmentIndex === 1) {
           const definitionLookup = input.resolvePath(lookup.declaration.statementIndex, parseDslReferenceToken(lookup.declaration.statement.kind === "moduleInstance" ? lookup.declaration.statement.moduleName : ""));
           if (definitionLookup.kind === "resolved" && definitionLookup.declaration.statement.kind === "moduleDefinition") {
-            const exportedIndex = statements.findIndex((candidate) =>
-              candidate.kind === "typedDeclaration" && candidate.exported && candidate.name === sourcePath.segments[1] &&
-              candidate.enclosing?.statementIndex === definitionLookup.declaration.statementIndex
-            );
-            sourceValueType = exportedIndex >= 0 ? genericValuesByStatementIndex.get(exportedIndex)?.valueType ?? null : null;
+            const exportedIndex = input.explicitModuleExport?.(definitionLookup.declaration.statementIndex, sourcePath.segments[1]!);
+            sourceValueType = exportedIndex != null ? genericValuesByStatementIndex.get(exportedIndex)?.valueType ?? null : null;
             sourceValueId = geometryArrayDeferredModuleExportId(lookup.declaration.statementId, sourcePath.segments[1]!);
           }
         }

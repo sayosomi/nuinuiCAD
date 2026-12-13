@@ -496,7 +496,8 @@ describe("record source-semantic document integration", () => {
       "  const inner: Inner = Inner(x: 7)",
       "  const box: Box = Box(inner: inner)",
       "  const maybeX: number? = box.inner?.x",
-      "  export const x: number = maybeX ?? 17",
+      "  const x: number = maybeX ?? 17",
+      "  export { x: x }",
       "}",
       "instance Used = Example()",
       "const result: number = Used.x"

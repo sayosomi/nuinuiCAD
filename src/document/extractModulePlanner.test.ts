@@ -82,7 +82,10 @@ describe("planExtractModule checkpoint 1", () => {
       "const width: number = 10",
       "const height: number = 20",
       "module Extracted(width: number, height: number) {",
-      "  export const inside: number = height + width",
+      "  const inside: number = height + width",
+      "  export {",
+      "    inside: inside,",
+      "  }",
       "}",
       "instance Part = Extracted(width: width, height: height)",
       "const after: number = Part.inside * 2"
@@ -144,8 +147,7 @@ describe("planExtractModule checkpoint 1", () => {
     const next = applyLineSplices(source, result.splices);
     expect(next).toContain("  const first: number = width + 1");
     expect(next).toContain("  const second: number = first + 1");
-    expect(next).not.toContain("export const first");
-    expect(next).not.toContain("export const second");
+    expect(next).not.toContain("export {");
   });
 
   it("rejects non-contiguous authored scalar siblings and reports the intervening statement", () => {

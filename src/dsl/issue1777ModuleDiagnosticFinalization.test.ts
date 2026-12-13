@@ -21,10 +21,11 @@ const librarySource = [
   "nui 1",
   "",
   "export module Sample() {",
-  "  export line Side = segment(",
+  "  line Side = segment(",
   "    start: (0, 0),",
   "    end: (10, 10),",
   "  )",
+  "  export { Side: Side }",
   "}"
 ].join("\n");
 
@@ -199,7 +200,7 @@ describe("Issue #1777 Module diagnostic finalization", () => {
   });
 
   it("keeps non-exported geometry and the independent place error fatal", async () => {
-    const privateLibrary = librarySource.replace("  export line Side", "  line Side");
+    const privateLibrary = librarySource.replace("  export { Side: Side }\n", "");
     const { compiled } = await compileGraphRoot(mainSource("Q"), 31, { dependencySource: privateLibrary });
 
     expect(compiled.document).toBeNull();
@@ -224,7 +225,8 @@ describe("Issue #1777 Module diagnostic finalization", () => {
         "nui 1",
         'import "./main.nui" as root',
         "export module Sample() {",
-        "  export line Side = segment(start: (0, 0), end: (10, 10))",
+        "  line Side = segment(start: (0, 0), end: (10, 10))",
+        "  export { Side: Side }",
         "}"
       ].join("\n"),
       graphCode: "import-cycle"
@@ -358,10 +360,11 @@ describe("Issue #1777 Module diagnostic finalization", () => {
       "nui 1",
       "",
       "export module ExportLine() {",
-      "  export line side = segment(",
+      "  line side = segment(",
       "    start: (0, 0),",
       "    end: (10, 0),",
       "  )",
+      "  export { side: side }",
       "}"
     ].join("\n");
     const edgeSource = (origin: "A::P" | "Q") => [
@@ -435,7 +438,7 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
   ] as const)("$code $form trailing comma=$trailing", async ({ form, trailing, member, geometry, code }) => {
     const source = exportReferenceSource(form, trailing, member, geometry);
     const dependencySource = member === "Hidden"
-      ? librarySource.replace("export line Side", "line Hidden")
+      ? librarySource.replace("  line Side", "  line Hidden").replace("  export { Side: Side }\n", "")
       : librarySource;
     const revision = 1791;
     const { compiled, graph } = await compileGraphRoot(source, revision, { dependencySource });
@@ -472,14 +475,16 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
     const dependencySource = [
       "nui 1",
       "module Inner() {",
-      "  export line Side = segment(start: (0, 0), end: (10, 10))",
+      "  line Side = segment(start: (0, 0), end: (10, 10))",
+      "  export { Side: Side }",
       "}",
       "export module Sample() {",
       "  instance N = Inner()",
-      "  export line Outer = segment(",
+      "  line Outer = segment(",
       "    start: N.Missing#start,",
       "    end: (30, 10),",
       "  )",
+      "  export { Outer: Outer }",
       "}"
     ].join("\n");
     const source = [
@@ -489,6 +494,7 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
       "point P = coordinate(x: 0, y: 0)",
       "point Q = coordinate(x: 20, y: 0)",
       "point R = coordinate(x: 20, y: 20)",
+      "point Padding = coordinate(x: 20, y: 30)",
       "line Decoy = segment(",
       "  start: (100, 0),",
       "  end: (100, 20),",
@@ -512,10 +518,11 @@ describe("Issue #1791 exact-current graph-backed export diagnostic ranges", () =
       'import "./mini_lib.nui" as lib',
       "module Local() {",
       "  instance N = lib::Sample()",
-      "  export line Outer = segment(",
+      "  line Outer = segment(",
       "    start: N.Missing#start,",
       "    end: (30, 10),",
       "  )",
+      "  export { Outer: Outer }",
       "}",
       "instance M = Local()"
     ].join("\n");
@@ -579,7 +586,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
   });
 
   it("does not admit a saved dependency with a broken Style selector", async () => {
-    const brokenLibrary = librarySource.replace("  export line Side", "  export line Side[MissingStyle]");
+    const brokenLibrary = librarySource.replace("  line Side", "  line Side[MissingStyle]");
     expect(brokenLibrary).not.toBe(librarySource);
     const { graph, library, compiled } = await compileGraphRoot(mainSource("A::P"), 82, {
       dependencySource: brokenLibrary, expectValidGraph: false
@@ -615,7 +622,7 @@ describe("#1777 reopened: exact Module diagnostics alongside independent fatal e
   it.each([
     { name: "private member with Style", member: "Side" as const, independentCode: "undefined-drawing-style",
       sourceChange: (s: string) => s.replace("group A {", "group A [MissingStyle] {"),
-      dependencySource: librarySource.replace("  export line Side", "  line Side"), memberCode: "module-private-member" },
+      dependencySource: librarySource.replace("  export { Side: Side }\n", ""), memberCode: "module-private-member" },
     { name: "missing member and bad scale", member: "Missing" as const, independentCode: "invalid-layout-scale",
       sourceChange: (s: string) => s.replace("layout Layout {", "layout Layout(scale: -1) {"),
       dependencySource: librarySource, memberCode: "module-undefined-export" }

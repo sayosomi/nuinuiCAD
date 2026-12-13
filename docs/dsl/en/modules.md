@@ -19,7 +19,8 @@ the helpers without changing the instance geometry.
 ```nui
 nui 1
 export module Seam(width: number) {
-  export line Edge = segment(start: (0, 0), end: (width, 0))
+  line Edge = segment(start: (0, 0), end: (width, 0))
+  export { Edge: Edge }
 }
 example {
   instance Sample = Seam(width: 60)
@@ -96,9 +97,16 @@ choice values such as `@left`, and compound expressions. Positional arguments
 are not supported. Unknown, duplicate, missing, or mixed-style arguments are
 errors.
 
-Module bodies can export geometry, collections, scalar values, and records.
-Exports are private to the instance until explicitly declared with `export`.
-An external reference uses `instance.export`; an exported record field can
+Module body declarations are private unless listed in its single optional
+`export { PublicName: internal::Name }` block. Entries can publish a named drawable
+or an eligible named const, including geometry, scalar, Record, and collection values.
+An internal reference may traverse ordinary Groups in the same Module with `::`.
+Each entry requires both names separated by a colon; `export { Edge }` is
+not shorthand for `export { Edge: Edge }`. Public names are unique in their own namespace; a declaration may appear only once.
+An absent or empty block publishes nothing. The old `export` declaration prefix
+is not used for Module members.
+
+An external reference uses `instance.PublicName`; an exported record field can
 then be read with `.`, for example `front.measure.height`. When the instance
 is inside an ordinary group, include that namespace prefix, for example
 `Pieces::front.measure.height`; the record retains its original nominal type.
@@ -107,6 +115,12 @@ may carry direct `enabled` and `visible` options. `enabled: false` prevents
 the instance body from evaluating/materializing; `visible: false` evaluates the
 instance and its exports but hides its presentation. Both options accept
 boolean literals or shared boolean references.
+
+An explicit private-member reference reports a visibility diagnostic.
+From an external use, Go to Definition opens the public entry’s left side.
+Find References and Rename follow the public name at external uses, including
+mutation selectors. Internal uses, including the right side of the export
+entry, follow the backing declaration instead.
 
 Module locals and exports may use the scalar, choice, geometry, and nominal-record
 collection value-for form.
@@ -162,8 +176,8 @@ nested calls remain owned by the defining document.
 ## Documentation comments
 
 A `///` documentation group can document the following module definition, the
-following parameter inside a module parameter list, or the following export
-declaration inside a module body. Association is forward. Blank lines and
+following parameter inside a module parameter list, or the following public
+entry inside a Module's export block. Association is forward. Blank lines and
 ordinary `//` or `/* ... */` comments do not break it, but intervening DSL code
 or a declaration consumes or terminates the pending association; documentation
 never jumps over code. Multiple groups for one declaration are concatenated in
@@ -195,9 +209,12 @@ module Marker(
   /// 表示用ラベル。
   label: string?
 ) {
-  /// @en
-  /// The exported **tip** point.
-  export point Tip = offset(from: origin, dx: 10, dy: 0)
+  point InteriorTip = offset(from: origin, dx: 10, dy: 0)
+  export {
+    /// @en
+    /// The exported **tip** point.
+    Tip: InteriorTip,
+  }
 }
 instance Front = Marker(origin: A)
 ```
@@ -207,7 +224,8 @@ instance Front = Marker(origin: A)
 nui 1
 point A = coordinate(x: 0, y: 0)
 module Marker(origin: point, label: string?) {
-  export point Tip = offset(from: origin, dx: 10, dy: 0)
+  point Tip = offset(from: origin, dx: 10, dy: 0)
+  export { Tip: Tip }
 }
 instance Front = Marker(origin: A)
 ```
@@ -219,6 +237,7 @@ module Name(
   optional: type?,
   defaulted: type = value,
 ) {
-  export declaration
+  declaration
+  export { PublicName: internalName }
 }
 ```

@@ -173,7 +173,8 @@ describe("queryDslReferences", () => {
       "nui 1",
       "const values: number[] = [1, 2]",
       "module Config(offset: number) {",
-      "  export const value: number = offset",
+      "  const value: number = offset",
+      "  export { value: value }",
       "}",
       "instance A = Config(offset: 5)",
       "const mapped: number[] = for x in values { x + A.value }"
@@ -510,7 +511,8 @@ describe("queryDslReferences", () => {
       "module Inner(input: Pair) {",
       "  const copy: Pair = input",
       "  const member: number = input.x",
-      "  export const output: Pair = copy",
+      "  const output: Pair = copy",
+      "  export { output: output }",
       "}",
       "instance Use = Inner(input: input)",
       "const exported: number = Use.output.x"
@@ -576,7 +578,8 @@ describe("queryDslReferences", () => {
       "nui 1",
       "record Pair(x: number)",
       "module Provider() {",
-      "  export const output: Pair = Pair(x: 3)",
+      "  const output: Pair = Pair(x: 3)",
+      "  export { output: output }",
       "}",
       "instance Source = Provider()",
       "const alias: Pair = Source.output",
@@ -602,11 +605,15 @@ describe("queryDslReferences", () => {
     expect(sourceReference && dslSemanticIdentityKey(sourceReference.identity)).toBe(
       `module:moduleInstance:${sourceInstance.statementId}`
     );
-    expect(exportReference && dslSemanticIdentityKey(exportReference.identity)).toBe(
-      `recordValue:${exported.exportedStatementId}`
-    );
-    const references = queryAt(source, "output", 1);
-    expect(references).toEqual(queryAt(source, "output"));
+    expect(exported.exportedStatementId).toBe("references-test:3");
+    expect(exportReference?.identity).toEqual({ kind: "module", target: {
+      kind: "moduleExportSlot", statementId: "references-test:4", moduleStatementId: "references-test:2", entryIndex: 0
+    } });
+    const references = queryAt(source, "output", 3);
+    expect(references).toEqual(queryAt(source, "output", 1));
+    const privateReferences = queryAt(source, "output");
+    const rhs = source.indexOf("output: output") + "output: ".length;
+    expect(privateReferences?.referenceRanges).toEqual([{ from: rhs, to: rhs + "output".length }]);
     expect(references?.referenceRanges).toEqual([{
       from: referenceStart + "Source.".length, to: referenceStart + "Source.output".length
     }]);
@@ -640,14 +647,18 @@ describe("queryDslReferences", () => {
     const source = [
       "nui 1",
       "module Producer() {",
-      "  export point Public = coordinate(x: 0, y: 0)",
+      "  point Public = coordinate(x: 0, y: 0)",
+      "  export { Public: Public }",
       "}",
       "instance Source = Producer()",
       "point Use = offset(from: Source.Public, dx: 1, dy: 0)"
     ].join("\n");
     const sourceSegment = queryAt(source, "Source", 1);
-    const publicSegment = queryAt(source, "Public", 1);
-    const publicDeclaration = queryAt(source, "Public");
+    const publicSegment = queryAt(source, "Public", 3);
+    const publicDeclaration = queryAt(source, "Public", 1);
+    const backing = queryAt(source, "Public");
+    const rhs = source.indexOf("Public: Public") + "Public: ".length;
+    expect(backing?.referenceRanges).toEqual([{ from: rhs, to: rhs + "Public".length }]);
 
     expect(sourceSegment).not.toBeNull();
     expect(slices(source, sourceSegment!.declarationRange)).toEqual(["Source"]);

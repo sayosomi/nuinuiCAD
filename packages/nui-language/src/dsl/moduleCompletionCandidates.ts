@@ -3,7 +3,7 @@ import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInput
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalToLogicalOffset } from "./logicalStatementSourceMap";
-import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, isModuleLookupVisibleWithinBody, type ModuleLexicalLookup } from "./moduleLexicalResolution";
+import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets, isModuleLookupVisibleWithinBody, type ModuleLexicalLookup } from "./moduleLexicalResolution";
 import { scalarLiteralCandidates } from "../scalars/typedValueCandidates";
 import { BUILTIN_FUNCTION_DEFINITIONS, formatBuiltinFunctionSignatures } from "../scalars/builtinFunctions";
 import { isScalarTypeAssignable } from "../scalars/scalarAssignability";
@@ -23,7 +23,6 @@ import {
 import { scopeChain, type ScopeId } from "../scalars/lexicalScopeIndex";
 import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
-import { qualifySemanticIdentity } from "../document/multiDocumentPrimitives";
 import {
   isModuleGeometryInterfaceAssignable,
   moduleGeometryInterfaceTypeOf,
@@ -36,7 +35,7 @@ import {
   geometryArrayValueCompletionContextAt,
   type GeometryArrayCompletionContext
 } from "./dslGeometryArrayCompletionContext";
-import { isGeometryArrayTypeAssignable, type GeometryArrayType } from "./geometryArrayTypes";
+import { geometryArrayTypeOfDslValueType, isGeometryArrayTypeAssignable, type GeometryArrayType } from "./geometryArrayTypes";
 import { resolveSourceLexicalPath, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { numericGeometryPropertiesForStaticTarget, type NumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import type { DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
@@ -626,21 +625,20 @@ const isImportedDefinition = (
   definition.identity.documentId !== compiled.moduleRuntimeContext.rootDocumentId
 );
 
+// A Module has at most one authored table. Completion also works on an
+// incomplete caller, whose document may not yet have allocated the table ID.
+const exportSlotCompletionKey = (definitionId: string, entryIndex: number,
+  documentId?: ModuleDefinitionSemantic["documentId"]) =>
+  `module-export-slot:${JSON.stringify([documentId ?? null, definitionId, entryIndex])}`;
+
 const exportIdentityForCandidate = (
   compiled: CompiledDslDocument,
   definition: ModuleDefinitionSemantic,
   entry: ResolvedModuleExport
-) => isImportedDefinition(compiled, definition) && entry.exportedIdentity
-  ? moduleSemanticIdentityKey(entry.exportedIdentity)
-  : entry.exportedStatementId;
-
-const geometryArrayIdentityForCandidate = (
-  compiled: CompiledDslDocument,
-  definition: ModuleDefinitionSemantic,
-  statementId: string
-) => isImportedDefinition(compiled, definition) && definition.identity
-  ? moduleSemanticIdentityKey(qualifySemanticIdentity(definition.identity.documentId, statementId))
-  : statementId;
+) => entry.sourceSlot ? exportSlotCompletionKey(definition.statementId, entry.sourceSlot.entryIndex, definition.documentId)
+  : isImportedDefinition(compiled, definition) && entry.exportedIdentity
+    ? moduleSemanticIdentityKey(entry.exportedIdentity)
+    : entry.exportedStatementId;
 
 const lexicalInput = (compiled: CompiledDslDocument, owner: ModuleDefinitionSemantic | null) => {
   const namespace = compiled.sourceLexicalNamespace;
@@ -1576,26 +1574,26 @@ const qualifiedGeometryArrayMemberCompletions = (
   expected: GeometryArrayType,
   endpointSeparator: "." | "#" = "."
 ): ModuleCompletionCandidate[] => {
-  const result: ModuleCompletionCandidate[] = [];
   const statements = definitionDocumentStatements(compiled, definition);
-  for (const entry of definition.exports) {
-    if (entry.kind !== "geometry") continue;
-    const actual = moduleGeometryInterfaceTypeOfElement(statements[entry.exportedStatementIndex]);
-    if (expected.elementType === "point") {
-      if (actual === "point") result.push({ kind: "geometry", label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) });
-      else if (actual === "line" || actual === "path") {
-        result.push(
-          { kind: "geometry", label: `${entry.name}${endpointSeparator}start`, identity: `${exportIdentityForCandidate(compiled, definition, entry)}:start` },
-          { kind: "geometry", label: `${entry.name}${endpointSeparator}end`, identity: `${exportIdentityForCandidate(compiled, definition, entry)}:end` }
-        );
-      }
-      continue;
-    }
-    if (isModuleGeometryInterfaceAssignable(actual, expected.elementType)) {
-      result.push({ kind: "geometry", label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) });
-    }
+  return definition.exports.flatMap(entry => {
+    if (entry.kind !== "geometry") return [];
+    const actual = entry.sourceSlot ? entry.interfaceType : moduleGeometryInterfaceTypeOfElement(statements[entry.exportedStatementIndex]);
+    return actual ? geometryArrayMemberCandidates(entry.name, actual,
+      exportIdentityForCandidate(compiled, definition, entry), expected, endpointSeparator) : [];
+  });
+};
+
+const geometryArrayMemberCandidates = (
+  name: string, actual: NonNullable<ReturnType<typeof moduleGeometryInterfaceTypeOfElement>>,
+  identity: string, expected: GeometryArrayType, endpointSeparator: "." | "#"
+): ModuleCompletionCandidate[] => {
+  if (expected.elementType === "point" && (actual === "line" || actual === "path")) {
+    return ["start", "end"].map(endpoint => ({
+      kind: "geometry", label: `${name}${endpointSeparator}${endpoint}`, identity: `${identity}:${endpoint}`
+    }));
   }
-  return result;
+  return isModuleGeometryInterfaceAssignable(actual, expected.elementType)
+    ? [{ kind: "geometry", label: name, identity }] : [];
 };
 
 const qualifiedGeometryArrayReferenceCompletions = (
@@ -1603,14 +1601,13 @@ const qualifiedGeometryArrayReferenceCompletions = (
   definition: ModuleDefinitionSemantic,
   expected: GeometryArrayType
 ): ModuleCompletionCandidate[] =>
-  (definitionDocumentGeometryArrayAnalysis(compiled, definition)?.values ?? [])
-    .filter((value) => value.ownerModuleDefinitionStatementIndex === definition.statementIndex && value.exported)
-    .filter((value) => isGeometryArrayTypeAssignable(value.type, expected))
-    .map((value) => ({
-      kind: "binding" as const,
-      label: value.name,
-      identity: geometryArrayIdentityForCandidate(compiled, definition, value.statementId)
-    }));
+  definition.exports.flatMap(entry => {
+    if (entry.kind !== "collection" || !entry.sourceSlot) return [];
+    const actual = geometryArrayTypeOfDslValueType(entry.declaredValueType ?? entry.valueType);
+    return actual && isGeometryArrayTypeAssignable(actual, expected)
+      ? [{ kind: "binding", label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) }]
+      : [];
+  });
 
 export const moduleAuthoredGeometryArrayCandidates = (
   compiled: CompiledDslDocument,
@@ -1680,37 +1677,25 @@ const sourceQualifiedGeometryArrayCandidates = (
   );
   if (callee.kind !== "resolved" || callee.declaration.kind !== "moduleDefinition") return [];
   const definitionIndex = callee.declaration.statementIndex;
-  if (context.mode === "arrayReference") {
-    return (compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values ?? [])
-      .filter((value) => value.ownerModuleDefinitionStatementIndex === definitionIndex && value.exported)
-      .filter((value) => isGeometryArrayTypeAssignable(value.type, context.expectedType))
-      .map((value) => ({ kind: "binding" as const, label: value.name, identity: value.statementId }));
-  }
-  const result: ModuleCompletionCandidate[] = [];
-  compiled.statements.forEach((statement, candidateIndex) => {
-    if (
-      statement.kind !== "element" ||
-      !statement.exported ||
-      sourceModuleOwnerIndex(compiled, candidateIndex) !== definitionIndex
-    ) return;
-    const actual = moduleGeometryInterfaceTypeOfElement(statement);
-    if (!actual) return;
-    const identity = compiled.statementMap?.statementIdByStatementIndex?.get(candidateIndex) ?? `module-export:${candidateIndex}`;
-    if (context.expectedType.elementType === "point") {
-      if (actual === "point") result.push({ kind: "geometry", label: statement.name, identity });
-      else if (actual === "line" || actual === "path") {
-        result.push(
-          { kind: "geometry", label: `${statement.name}${endpointSeparator}start`, identity: `${identity}:start` },
-          { kind: "geometry", label: `${statement.name}${endpointSeparator}end`, identity: `${identity}:end` }
-        );
+  const ownerId = callee.declaration.statementId;
+  const explicit = moduleExplicitExportTargets(input, compiled.statements, definitionIndex, ownerId);
+  const candidates: ModuleCompletionCandidate[] = [];
+  for (const [name, { target, entryIndex }] of explicit ?? []) {
+    const identity = exportSlotCompletionKey(ownerId, entryIndex, compiled.sourceSemanticAnalysis?.documentId);
+    if (context.mode === "arrayReference") {
+      const actual = target.statement.kind === "typedDeclaration"
+        ? geometryArrayTypeOfDslValueType(target.statement.valueType) : null;
+      if (actual && isGeometryArrayTypeAssignable(actual, context.expectedType)) {
+        candidates.push({ kind: "binding", label: name, identity });
       }
-      return;
+    } else {
+      const actual = target.statement.kind === "typedDeclaration"
+        ? isDslGeometryValueType(target.statement.valueType) ? target.statement.valueType.kind : null
+        : moduleGeometryInterfaceTypeOfElement(target.statement);
+      if (actual) candidates.push(...geometryArrayMemberCandidates(name, actual, identity, context.expectedType, endpointSeparator));
     }
-    if (isModuleGeometryInterfaceAssignable(actual, context.expectedType.elementType)) {
-      result.push({ kind: "geometry", label: statement.name, identity });
-    }
-  });
-  return result;
+  }
+  return candidates;
 };
 
 const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementIndex: number, request: ModuleCompletionRequest): ModuleCompletionCandidate[] => {
@@ -1750,7 +1735,7 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
       return definition.exports
         .filter((entry): entry is Extract<typeof entry, { kind: "geometry" }> => entry.kind === "geometry")
         .filter((entry) => isModuleGeometryInterfaceAssignable(
-          moduleGeometryInterfaceTypeOfElement(statements[entry.exportedStatementIndex]),
+          entry.sourceSlot ? entry.interfaceType : moduleGeometryInterfaceTypeOfElement(statements[entry.exportedStatementIndex]),
           geometryInterfaceType
         ))
         .map((entry) => ({ kind: "geometry" as const, label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) }));
@@ -1780,7 +1765,8 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
   return definition.exports
     .filter((entry) => entry.kind === "geometry")
     .filter((entry) => !request.expectedGeometryInterfaceType || isModuleGeometryInterfaceAssignable(
-      moduleGeometryInterfaceTypeOfElement(definitionDocumentStatements(compiled, definition)[entry.exportedStatementIndex]),
+      entry.sourceSlot ? entry.interfaceType :
+        moduleGeometryInterfaceTypeOfElement(definitionDocumentStatements(compiled, definition)[entry.exportedStatementIndex]),
       request.expectedGeometryInterfaceType
     ))
     .map((entry) => ({ kind: "geometry" as const, label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) }));

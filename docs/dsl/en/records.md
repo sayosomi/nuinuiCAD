@@ -226,8 +226,9 @@ const source: Bundle = Bundle(xs: [3, 5])
 const values: Bundle[] = [source]
 module Read(items: Bundle[]) {
   const mapped: Bundle[] = for item in items { item }
-  export const first: number = mapped[0].xs[0]
-  export const second: number = mapped[0].xs[1]
+  const first: number = mapped[0].xs[0]
+  const second: number = mapped[0].xs[1]
+  export { first: first, second: second }
 }
 instance Use = Read(items: values)
 ```

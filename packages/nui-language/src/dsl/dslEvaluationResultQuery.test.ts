@@ -818,20 +818,20 @@ it("#2148 selects only exact authored geometry property and callee tokens in fla
 
 it("#2148 leaves immutable and same-document Module export operands out of typed drawable inspection", () => {
   const lines = ["nui 1", "const Imm: point = coordinate(x: 3, y: 4)", "module M() {",
-    "  export point P = coordinate(x: 3, y: 4)", "}", "instance Use = M()",
+    "  point P = coordinate(x: 3, y: 4)", "  export { P: P }", "}", "instance Use = M()",
     "point A = coordinate(x: 3, y: 4)", "point C = coordinate(x: Imm#x, y: Use.P#y)",
     "point D = coordinate(x: A#x, y: A#y)"];
   const doc = compiled(lines.join("\n"), true);
   for (const key of ["x:", "y:"]) {
-    expect(queryDslDrawableNumericEvaluationResult(doc, { line: 7, character: lines[7]!.indexOf(key) })).toBeNull();
+    expect(queryDslDrawableNumericEvaluationResult(doc, { line: 8, character: lines[8]!.indexOf(key) })).toBeNull();
   }
   for (const token of ["Imm#x", "Use.P#y"]) {
     expect(queryDslDrawableNumericEvaluationResult(doc, {
-      line: 7, character: lines[7]!.indexOf(token) + token.length - 1
+      line: 8, character: lines[8]!.indexOf(token) + token.length - 1
     })).toBeNull();
   }
   expect(queryDslDrawableNumericEvaluationResult(doc, {
-    line: 8, character: lines[8]!.indexOf("A#x") + 2
+    line: 9, character: lines[9]!.indexOf("A#x") + 2
   })?.selector.parameterKey).toBe("x");
 });
 
@@ -1032,7 +1032,7 @@ it("#2187 admits only the authored exact point name in an ordinary group", () =>
 
 it("#2187 excludes conditional, generated, immutable and Module targets", () => {
   const lines = ["nui 1", "const Saved: point = coordinate(x: 0, y: 0)",
-    "module M() {", "  export point ModulePoint = coordinate(x: 3, y: 4)", "}",
+    "module M() {", "  point ModulePoint = coordinate(x: 3, y: 4)", "  export { ModulePoint: ModulePoint }", "}",
     "if (2 < 3) {", "  point Conditional = coordinate(x: 1, y: 1)", "}",
     "for i in range(min: 0, max: 1, step: 1) {", "  point Generated = coordinate(x: 2, y: 2)", "}"];
   const doc = compiled(lines.join("\n"));
@@ -1234,7 +1234,7 @@ describe("#2197 standalone immutable point declarations", () => {
     "const Alias: point = Saved", "const Optional: point? = none",
     "const Conditional: point = if (true) { coordinate(x: 1, y: 2) } else { coordinate(x: 9, y: 8) }",
     "group G {", "  const InGroup: point = coordinate(x: 3, y: 4)", "}",
-    "module M() {", "  export const InModule: point = coordinate(x: 3, y: 4)", "}",
+    "module M() {", "  const InModule: point = coordinate(x: 3, y: 4)", "  export { InModule: InModule }", "}",
     "point Drawn = offset(from: Saved, dx: 0, dy: 0)", "const n: number = 2"];
   const caret = (line: number, token: string) => ({ line, character: lines[line]!.indexOf(token) });
   it("proves identity at the exact UTF-16 name and excludes other access roles", () => {
@@ -1259,12 +1259,12 @@ describe("#2197 standalone immutable point declarations", () => {
     expect(twin).toMatchObject({ statementIndex: twinIndex, occurrence: { sourceStatementId: twinId, instancePath: [] } });
     expect(twin!.occurrence.sourceStatementId).not.toBe(saved!.occurrence.sourceStatementId);
     for (const [row, token] of [[2, "Saved"], [5, "point"], [5, "coordinate"], [7, "Alias"], [7, "Saved"],
-      [8, "Optional"], [9, "Conditional"], [11, "InGroup"], [14, "InModule"], [16, "Drawn"], [16, "Saved"], [17, "n:"]] as const) {
+      [8, "Optional"], [9, "Conditional"], [11, "InGroup"], [14, "InModule"], [17, "Drawn"], [17, "Saved"], [18, "n:"]] as const) {
       expect(queryDslLocalImmutablePointEvaluationResult(doc, caret(row, token)), token).toBeNull();
     }
     expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 5, character: lines[5]!.lastIndexOf("Saved") })).toBeNull();
-    expect(queryDslPointEvaluationResult(doc, caret(16, "Drawn"))).not.toBeNull();
-    expect(queryDslEvaluationResult(doc, caret(17, "n:"))?.owner.type).toBe("number");
+    expect(queryDslPointEvaluationResult(doc, caret(17, "Drawn"))).not.toBeNull();
+    expect(queryDslEvaluationResult(doc, caret(18, "n:"))?.owner.type).toBe("number");
   });
 
   it("does not take a matched point, collection, or its value reference as an authored construction owner", () => {
@@ -1379,7 +1379,7 @@ describe("#2188 Source target proof for ordinary non-point declarations", () => 
     "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Left])",
     "  line Copy = from(source: Next)", "  const Value: line = Next",
     "  reverse Next()", "}",
-    "module M() {", "  export line Public = segment(start: (0, 0), end: (10, 0))", "}",
+    "module M() {", "  line Public = segment(start: (0, 0), end: (10, 0))", "  export { Public: Public }", "}",
     "if (2 < 3) {", "  line Conditional = segment(start: (0, 0), end: (10, 0))", "}",
     "for i in range(min: 0, max: 1, step: 1) {",
     "  line Generated = segment(start: (0, 0), end: (10, 0))", "}",
@@ -1390,7 +1390,7 @@ describe("#2188 Source target proof for ordinary non-point declarations", () => 
     const doc = compiled(lines.join("\r\n"), true);
     for (const [row, name, allowedKinds] of [[3, "Left", ["line"]], [6, "Split",
       ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]], [7, "Through", ["arcLine"]],
-    [8, "Corner", ["arcLine"]], [10, "Tangent", ["line"]], [25, "Point", ["point"]]] as const) {
+    [8, "Corner", ["arcLine"]], [10, "Tangent", ["line"]], [26, "Point", ["point"]]] as const) {
       const site = at(row, name);
       const sourceIndex = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === name);
       const elementId = doc.statementMap!.elementIdByStatementIndex.get(sourceIndex)!;
@@ -1402,7 +1402,7 @@ describe("#2188 Source target proof for ordinary non-point declarations", () => 
     }
     expect(queryDslPointEvaluationResult(doc, at(3, "Left"))).toBeNull();
     for (const [row, name] of [[4, "Left"], [6, "Left"], [11, "Preview"], [12, "Copy"], [13, "Value"],
-      [14, "Next"], [17, "Public"], [20, "Conditional"], [23, "Generated"]] as const) {
+      [14, "Next"], [17, "Public"], [21, "Conditional"], [24, "Generated"]] as const) {
       expect(queryDslDrawableEvaluationResult(doc, at(row, name)), name).toBeNull();
     }
     expect(queryDslDrawableEvaluationResult(doc, { line: 3, character: at(3, "Left").character + "Left ".length })).toBeNull();

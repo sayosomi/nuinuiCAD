@@ -1,4 +1,5 @@
 import { modifierConstReference } from "../dsl/dslModifierAuthoring";
+import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { encodeIdentityTuple } from "./identityTuple";
 import * as dslDocument from "../dsl/dslDocument";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
@@ -1481,6 +1482,9 @@ const buildBodyTransformation = (
     replacements: readonly AbsoluteReplacement[];
     geometrySubstitutions: readonly GeometrySubstitutionProvenance[];
   } | { kind: "unsafe"; message: string } => {
+    if (bodyEntry.statement.kind === "moduleExportBlock") {
+      return { kind: "ok", replacements: [], geometrySubstitutions: [] };
+    }
     const semantic = bodyStatementSemanticFor(compiled, bodyEntry.statementId);
     if (!semantic) {
       // A nested module definition owns its own body semantics. Its header is
@@ -1772,14 +1776,15 @@ const buildBodyTransformation = (
     };
     for (const child of children) {
       const info = compiled.statementMap?.statements[child.statementIndex];
-      if (!info || child.statement.line < startLine || info.range.endLine > endLine || child.statement.line < cursorLine) return null;
+      const end = child.statement.kind === "moduleExportBlock" ? child.statement.documentRange.endLine : info?.range.endLine;
+      if (!info || end === undefined || child.statement.line < startLine || end > endLine || child.statement.line < cursorLine) return null;
       const before = rawLinesFor(cursorLine, child.statement.line - 1, true);
       if (before === null) return null;
       append(before, []);
       const rendered = renderStatement(child, parent);
       if (!rendered) return null;
       append(rendered.lines, rendered.provenance);
-      cursorLine = info.range.endLine + 1;
+      cursorLine = end + 1;
     }
     const after = rawLinesFor(cursorLine, endLine, true);
     if (after === null) return null;
@@ -1826,11 +1831,34 @@ const buildBodyTransformation = (
   const renderStatement = (bodyEntry: StatementEntry, parent: OutputParent): Rendered | null => {
     const info = compiled.statementMap?.statements[bodyEntry.statementIndex];
     if (!info) return null;
+    if (bodyEntry.statement.kind === "moduleExportBlock" &&
+        bodyEntry.statement.enclosing?.statementIndex === entry.definition.statementIndex) {
+      if (!entry.definition.sourceExportEntries || info.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+          entry.definition.sourceExportEntries.some(slot => slot.blockStatementId !== bodyEntry.statementId)) return null;
+      const lines: string[] = [];
+      for (let line = info.range.startLine; line <= bodyEntry.statement.documentRange.endLine; line++) {
+        const lexical = compiled.spans.sourceMap.lexicalLines[line - 1];
+        if (!lexical) return null;
+        if (!lexical.comments.length && !lexical.startsInBlockComment && !lexical.endsInBlockComment) {
+          if (!lexical.codeText.trim()) lines.push(lexical.text);
+          continue;
+        }
+        // Copy authored comments only; the direct table itself is not a
+        // statement in the replacement Group. Nested tables remain intact.
+        let text = lexical.text;
+        for (const segment of [...lexical.codeSegments].reverse()) {
+          text = text.slice(0, segment.start) + " ".repeat(segment.end - segment.start) + text.slice(segment.end);
+        }
+        lines.push(text.trimEnd());
+      }
+      return { lines, provenance: [] };
+    }
     if (bodyEntry.statement.kind === "element" && bodyEntry.statement.type === "conditionalGroup") {
       return renderConditional(bodyEntry, parent);
     }
     if (!bodyEntry.statement.opensBlock) {
-      const lines = rawLinesFor(info.range.startLine, info.range.endLine, true);
+      const lines = rawLinesFor(info.range.startLine,
+        bodyEntry.statement.kind === "moduleExportBlock" ? bodyEntry.statement.documentRange.endLine : info.range.endLine, true);
       return lines === null ? null : {
         lines,
         provenance: [provenanceFor(bodyEntry, 0, parent)]
@@ -2294,6 +2322,15 @@ const occurrenceSlotsForStatement = (
   }));
 };
 
+const inlineSourceSlotForIdentity = (compiled: CompiledDslDocument, identity: DslSemanticIdentity) => {
+  if (identity.kind !== "module" || identity.target.kind !== "moduleExportSlot" ||
+      identity.target.documentId !== undefined) return undefined;
+  const target = identity.target;
+  const definition = semanticAnalysisFor(compiled)?.definitionsByStatementId.get(target.moduleStatementId);
+  return definition?.exports.find(entry => entry.sourceSlot?.blockStatementId === target.statementId &&
+    entry.sourceSlot.entryIndex === target.entryIndex && entry.sourceSlot.targetStatementId === entry.exportedStatementId)?.sourceSlot;
+};
+
 const occurrenceIsQualifiedTargetMember = (
   source: string,
   occurrence: DslSemanticOccurrence,
@@ -2302,7 +2339,8 @@ const occurrenceIsQualifiedTargetMember = (
 ): StatementIdentity | null => {
   if (occurrence.kind !== "reference") return null;
   const identity = occurrence.identity;
-  if (identity.kind !== "recordValue" && (identity.kind !== "module" || identity.target.kind !== "moduleSource")) return null;
+  if (identity.kind !== "recordValue" && (identity.kind !== "module" ||
+      (identity.target.kind !== "moduleSource" && identity.target.kind !== "moduleExportSlot"))) return null;
   for (const prior of statementOccurrences) {
     if (
       prior.kind !== "reference" ||
@@ -2390,7 +2428,7 @@ const verifyPreservedSemanticOwners = (
       beforeIndex,
       statementIndex,
       (occurrence) => !isTransientOptionalMatchBinderOccurrence(occurrence)
-    ).map((slot) => {
+    ).flatMap((slot) => {
       const owners = new Set<string>();
       const candidates = statementOccurrences.filter((candidate) =>
         candidate.kind === slot.kind && candidate.from === slot.from && candidate.to === slot.to
@@ -2398,8 +2436,18 @@ const verifyPreservedSemanticOwners = (
       // Module semantic occurrences are authoritative when binding analysis
       // also reports a synthetic typed occurrence at the same source span.
       const candidate = candidates.find((occurrence) => occurrence.identity.kind === "module") ?? candidates[0];
+      const publicSlot = candidate && inlineSourceSlotForIdentity(compiled, candidate.identity);
+      const receiver = publicSlot && candidate && occurrenceIsQualifiedTargetMember(
+        source, candidate, statementOccurrences, replacedStatementIds);
+      if (publicSlot && receiver) {
+        const mapping = mappingsByTarget.get(receiver);
+        return publicSlot.declarationStatementIds.map((id, index) => ({
+          ...slot, token: formatDslName(publicSlot.targetSegments[index]!.name),
+          owners: [`statement:${mapping?.bodyStatementIds.get(id) ?? ""}`]
+        }));
+      }
       if (candidate) owners.add(expectedOwnerToken(source, compiled, candidate, statementOccurrences, mappingsByTarget));
-      return { ...slot, owners: [...owners].sort() };
+      return [{ ...slot, owners: [...owners].sort() }];
     });
     const actual = occurrenceSlotsForStatement(
       nextCompiled.spans.sourceMap.source,
@@ -2670,32 +2718,20 @@ const moduleSourceIdentityForReference = (
   const analysis = semanticAnalysisFor(compiled);
   const instance = analysis?.instancesByStatementId.get(lookup.declaration.statementId);
   const arrayAnalysis = namespace.geometryArraySemanticAnalysis;
-  const exportedArray = instance?.callee && arrayAnalysis
-    ? arrayAnalysis.values.find((candidate) =>
-        candidate.ownerModuleDefinitionStatementIndex === instance.callee?.definitionStatementIndex &&
-        candidate.exported &&
-        candidate.name === memberName &&
-        (!expectedArrayType || isGeometryArrayTypeAssignable(candidate.type, expectedArrayType))
-      )
-    : undefined;
-  if (exportedArray) {
-    return semanticIdentityForModuleTarget(compiled, {
-      kind: "moduleSource",
-      statementId: exportedArray.statementId
-    });
+  const definition = instance?.callee && analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId);
+  const exported = definition?.exports.find(entry => entry.name === memberName);
+  if (expectedArrayType) {
+    if (!definition || exported?.kind !== "collection") return null;
+    const value = arrayAnalysis?.valuesByStatementId.get(exported.exportedStatementId);
+    if (!value || value.statementIndex !== exported.exportedStatementIndex ||
+        value.ownerModuleDefinitionStatementIndex !== definition.statementIndex ||
+        !isGeometryArrayTypeAssignable(value.type, expectedArrayType)) return null;
   }
-  if (expectedArrayType) return null;
-  const exported = instance?.callee
-    ? analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId)?.exports.find((candidate) =>
-        candidate.name === memberName
-      )
-    : undefined;
-  return exported
-    ? semanticIdentityForModuleTarget(compiled, {
-        kind: "moduleSource",
-        statementId: exported.exportedStatementId
-      })
-    : null;
+  if (!definition || !exported) return null;
+  return semanticIdentityForModuleTarget(compiled, exported.sourceSlot
+    ? publicSlotTarget(exported.sourceSlot, definition.statementId)
+    : { kind: "moduleSource", statementId: exported.exportedStatementId });
+
 };
 
 const geometryArrayInitializerOccurrencesFor = (
@@ -3672,7 +3708,8 @@ const authoredInlineMemberSplices = (
   const memberOccurrencesAt = new Map<number, typeof references>();
   for (const occurrence of references) {
     const identity = occurrence.identity;
-    if (identity.kind !== "recordValue" && (identity.kind !== "module" || identity.target.kind !== "moduleSource")) continue;
+    if (identity.kind !== "recordValue" && (identity.kind !== "module" ||
+        (identity.target.kind !== "moduleSource" && identity.target.kind !== "moduleExportSlot"))) continue;
     const matches = memberOccurrencesAt.get(occurrence.from) ?? [];
     matches.push(occurrence);
     memberOccurrencesAt.set(occurrence.from, matches);
@@ -3690,6 +3727,7 @@ const authoredInlineMemberSplices = (
     const matchingExports = entry.definition.exports.filter(exported => members.some(member => {
       const identity = member.identity;
       if (source.slice(member.from, member.to) !== exported.name) return false;
+      if (exported.sourceSlot) return inlineSourceSlotForIdentity(compiled, identity) === exported.sourceSlot;
       return identity.kind === "recordValue"
         ? exported.kind === "record" && identity.statementId === exported.exportedStatementId
         : identity.kind === "module" && identity.target.kind === "moduleSource" &&
@@ -3701,7 +3739,11 @@ const authoredInlineMemberSplices = (
     if (line === 0 || inlineSplices.some(splice => splice.startLine <= line && line <= splice.endLine)) return null;
     seen.add(occurrence.to);
     const replacements = replacementsByLine.get(line) ?? [];
-    replacements.push({ from: occurrence.to, to: occurrence.to + 1, text: "::" });
+    const publicSlot = matchingExports[0]?.sourceSlot;
+    const exactMember = publicSlot && members.find(member => inlineSourceSlotForIdentity(compiled, member.identity) === publicSlot);
+    if (publicSlot && !exactMember) return null;
+    replacements.push({ from: occurrence.to, to: exactMember?.to ?? occurrence.to + 1,
+      text: publicSlot ? "::" + publicSlot.targetSegments.map(segment => formatDslName(segment.name)).join("::") : "::" });
     replacementsByLine.set(line, replacements);
   }
   const result: LineSplice[] = [];

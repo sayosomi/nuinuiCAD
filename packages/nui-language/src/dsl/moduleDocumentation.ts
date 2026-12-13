@@ -5,6 +5,7 @@ import type { DslStatement } from "./dslTypes";
 import type {
   ModuleDefinitionSemantic,
   ModuleSemanticAnalysis,
+  ModuleSourceExportEntry,
   ResolvedModuleExport,
   ResolvedModuleParameter
 } from "./moduleSemanticTypes";
@@ -29,24 +30,33 @@ export type ModuleDocumentationExport = {
   documentation: ModuleDocumentation;
 };
 
+export type ModuleDocumentationExportSlot = {
+  blockStatementId: StatementIdentity;
+  entryIndex: number;
+  documentation: ModuleDocumentation;
+};
+
 /** Raw documentation attached to one defining Module identity. The public
  * API copies this metadata unchanged through generic re-export entries. */
 export type ModuleDocumentationMetadata = {
   definition: ModuleDocumentation | null;
   parameters: readonly ModuleDocumentationParameter[];
   exports: readonly ModuleDocumentationExport[];
+  sourceSlots?: readonly ModuleDocumentationExportSlot[];
 };
 
 /**
  * Source-semantic documentation keyed only by existing stable Module identities.
  * No textual name registry is introduced: parameter identity is
  * (definitionStatementId, parameterIndex) and export identity is
- * (ownerModuleDefinitionStatementId, exportedStatementId).
+ * (ownerModuleDefinitionStatementId, blockStatementId, entryIndex). The
+ * legacy declaration key is retained until the coordinated cutover.
  */
 export type ModuleDocumentationIndex = {
   definitions: ReadonlyMap<StatementIdentity, ModuleDocumentation>;
   parameters: ReadonlyMap<StatementIdentity, ReadonlyMap<number, ModuleDocumentation>>;
   exports: ReadonlyMap<StatementIdentity, ReadonlyMap<StatementIdentity, ModuleDocumentation>>;
+  sourceSlots: ReadonlyMap<StatementIdentity, ReadonlyMap<string, ModuleDocumentation>>;
 };
 
 type DocumentationSection = {
@@ -211,6 +221,7 @@ export const buildModuleDocumentationMetadata = ({
   definitionStatementIndex,
   parameterIndexes,
   exports: sourceExports,
+  statementIdByStatementIndex,
   lineStarts = moduleDocumentationLineStarts(spans.sourceMap.source)
 }: {
   statements: readonly DslStatement[];
@@ -218,6 +229,7 @@ export const buildModuleDocumentationMetadata = ({
   definitionStatementIndex: number;
   parameterIndexes: readonly number[];
   exports: readonly ModuleDocumentationSourceExport[];
+  statementIdByStatementIndex?: ReadonlyMap<number, StatementIdentity>;
   lineStarts?: readonly number[];
 }): ModuleDocumentationMetadata | null => {
   const statement = statements[definitionStatementIndex];
@@ -244,8 +256,30 @@ export const buildModuleDocumentationMetadata = ({
     if (documentation) parameters.push({ parameterIndex, documentation });
   }
 
+  const tables = statements.flatMap((candidate, index) =>
+    candidate.kind === "moduleExportBlock" && candidate.enclosing?.statementIndex === definitionStatementIndex
+      ? [{ candidate, index }] : []);
+  const table = tables.length === 1 ? tables[0] : undefined;
+  const blockStatementId = table && statementIdByStatementIndex?.get(table.index);
+  const sourceSlots: ModuleDocumentationExportSlot[] = [];
+  if (table && blockStatementId && statementIsCurrent(table.candidate, spans)) {
+    const firstLine = lineIndexAtOffset(lineStarts, table.candidate.documentRange.from);
+    for (const [entryIndex, entry] of table.candidate.entries.entries()) {
+      const physical = entry.namePhysicalSpan;
+      const range = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+      if (!range || physical?.sourceRevision !== spans.sourceMap.sourceRevision ||
+          spans.sourceMap.source.slice(range.from, range.to) !== entry.name) continue;
+      const lineIndex = lineIndexAtOffset(lineStarts, range.from);
+      // A forward group belongs only to the first token on this physical
+      // line. Neither a same-line sibling nor the table header inherits it.
+      if (lineIndex <= firstLine || spans.sourceMap.source.slice(lineStarts[lineIndex], range.from).trim()) continue;
+      const documentation = documentationBeforeLine(spans, lineIndex, firstLine + 1);
+      if (documentation) sourceSlots.push({ blockStatementId, entryIndex, documentation });
+    }
+  }
+
   const documentedExports: ModuleDocumentationExport[] = [];
-  for (const sourceExport of sourceExports) {
+  for (const sourceExport of tables.length ? [] : sourceExports) {
     const exportedStatement = statements[sourceExport.statementIndex];
     if (!exportedStatement || !statementIsCurrent(exportedStatement, spans)) continue;
     const documentation = documentationBeforeLine(
@@ -259,9 +293,13 @@ export const buildModuleDocumentationMetadata = ({
   return {
     definition,
     parameters,
-    exports: documentedExports
+    exports: documentedExports,
+    ...(sourceSlots.length ? { sourceSlots } : {})
   };
 };
+
+const slotDocumentationKey = (slot: Pick<ModuleSourceExportEntry, "blockStatementId" | "entryIndex">) =>
+  JSON.stringify([slot.blockStatementId, slot.entryIndex]);
 
 export const buildModuleDocumentationIndex = ({
   statements,
@@ -275,6 +313,7 @@ export const buildModuleDocumentationIndex = ({
   const definitions = new Map<StatementIdentity, ModuleDocumentation>();
   const parameters = new Map<StatementIdentity, Map<number, ModuleDocumentation>>();
   const exports = new Map<StatementIdentity, Map<StatementIdentity, ModuleDocumentation>>();
+  const sourceSlots = new Map<StatementIdentity, Map<string, ModuleDocumentation>>();
   const lineStarts = moduleDocumentationLineStarts(spans.sourceMap.source);
 
   for (const definition of semanticAnalysis.definitions) {
@@ -289,6 +328,8 @@ export const buildModuleDocumentationIndex = ({
         statementIndex: exported.exportedStatementIndex,
         statementId: exported.exportedStatementId
       })),
+      statementIdByStatementIndex: new Map(definition.sourceExportEntries?.map(slot =>
+        [slot.blockStatementIndex, slot.blockStatementId])),
       lineStarts
     });
     if (!metadata) continue;
@@ -299,9 +340,12 @@ export const buildModuleDocumentationIndex = ({
     for (const exported of metadata.exports) {
       setNested(exports, definition.statementId, exported.exportedStatementId, exported.documentation);
     }
+    for (const slot of metadata.sourceSlots ?? []) {
+      setNested(sourceSlots, definition.statementId, slotDocumentationKey(slot), slot.documentation);
+    }
   }
 
-  return { definitions, parameters, exports };
+  return { definitions, parameters, exports, sourceSlots };
 };
 
 export const documentationForModuleDefinition = (
@@ -316,8 +360,10 @@ export const documentationForModuleParameter = (
 
 export const documentationForModuleExport = (
   index: ModuleDocumentationIndex,
-  exported: Pick<ResolvedModuleExport, "ownerModuleDefinitionStatementId" | "exportedStatementId">
-) => index.exports.get(exported.ownerModuleDefinitionStatementId)?.get(exported.exportedStatementId) ?? null;
+  exported: Pick<ResolvedModuleExport, "ownerModuleDefinitionStatementId" | "exportedStatementId" | "sourceSlot">
+) => exported.sourceSlot
+  ? index.sourceSlots.get(exported.ownerModuleDefinitionStatementId)?.get(slotDocumentationKey(exported.sourceSlot)) ?? null
+  : index.exports.get(exported.ownerModuleDefinitionStatementId)?.get(exported.exportedStatementId) ?? null;
 
 export const documentationForModuleDefinitionMetadata = (
   metadata: ModuleDocumentationMetadata | null | undefined
@@ -330,5 +376,8 @@ export const documentationForModuleParameterMetadata = (
 
 export const documentationForModuleExportMetadata = (
   metadata: ModuleDocumentationMetadata | null | undefined,
-  exported: Pick<ResolvedModuleExport, "exportedStatementId">
-) => metadata?.exports.find((candidate) => candidate.exportedStatementId === exported.exportedStatementId)?.documentation ?? null;
+  exported: Pick<ResolvedModuleExport, "exportedStatementId" | "sourceSlot">
+) => exported.sourceSlot ? metadata?.sourceSlots?.find(slot =>
+  slot.blockStatementId === exported.sourceSlot?.blockStatementId &&
+  slot.entryIndex === exported.sourceSlot.entryIndex)?.documentation ?? null
+  : metadata?.exports.find(candidate => candidate.exportedStatementId === exported.exportedStatementId)?.documentation ?? null;

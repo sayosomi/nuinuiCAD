@@ -12,6 +12,7 @@ import type {
 } from "../types/geometry";
 import type { DocumentRange, DslPhysicalSpan, LogicalStatement, LogicalStatementSourceMap, SourceRevision } from "./logicalStatementSourceMap";
 import type { DslMajorVersion } from "./dslVersion";
+import type { DslReferencePathSegment } from "./dslReferenceTokens";
 import type { ModuleMaterialization } from "./moduleMaterialization";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
@@ -284,7 +285,18 @@ export type DslExtractPart = {
   sourcePhysicalSpan?: DslPhysicalSpan | null;
 });
 
+export type DslModuleExportEntry = {
+  name: string;
+  nameSpan: DslSpan;
+  targetSpan: DslSpan;
+  targetSegments: readonly DslReferencePathSegment[];
+  namePhysicalSpan?: DslPhysicalSpan | null;
+  targetPhysicalSpan?: DslPhysicalSpan | null;
+  targetSegmentPhysicalSpans?: readonly (DslPhysicalSpan | null)[];
+};
+
 export type DslStatement =
+  | (DslStatementBase & { kind: "moduleExportBlock"; entries: readonly DslModuleExportEntry[] })
   | (DslStatementBase & { kind: "example" })
   | (DslStatementBase & { kind: "layerDeclaration" })
   | (DslStatementBase & { kind: "layout" })

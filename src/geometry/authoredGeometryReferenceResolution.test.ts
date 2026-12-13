@@ -49,11 +49,13 @@ const fixture = [
   "extract E(source: L, parts: [whole: start..end])",
   "transformCopy C(startPoint: (2, 3), parts: [copy: L])",
   "module Marker() {",
-  "  export line Edge = segment(start: (0, 0), end: (11, 0))",
+  "  line Edge = segment(start: (0, 0), end: (11, 0))",
   "  line Hidden = segment(start: (0, 0), end: (13, 0))",
+  "  export { Edge: Edge }",
   "}",
   "module Other() {",
-  "  export line Edge = segment(start: (0, 0), end: (17, 0))",
+  "  line Edge = segment(start: (0, 0), end: (17, 0))",
+  "  export { Edge: Edge }",
   "}",
   "instance Item = Marker()",
   "group Holder {",
@@ -296,7 +298,8 @@ const compileAuthoredModuleScalar = (expression: string, qualified = false) => {
       "    line Edge = segment(start: (0, 0), end: (29, 0))",
       "  }"
     ] : []),
-    `  export const Measured: number = ${expression}`,
+    `  const Measured: number = ${expression}`,
+    "  export { Measured: Measured }",
     "}",
     "instance Use = Marker()"
   ].join("\n");
@@ -349,14 +352,16 @@ const compileAuthoredModuleMember = (expression: string, value = false, scalar =
   const text = [
     "nui 1",
     "module Part() {",
-    "  export line Edge = segment(start: (2, 0), end: (18, 0))",
+    "  line Edge = segment(start: (2, 0), end: (18, 0))",
     "  line Hidden = segment(start: (0, 0), end: (91, 0))",
-    ...(value ? ["  export const Outline: path = if (true) { Edge } else { Hidden }"] : []),
-    ...(scalar ? ["  export const Width: number = 19", "  const Private: number = 91"] : []),
+    ...(value ? ["  const Outline: path = if (true) { Edge } else { Hidden }"] : []),
+    ...(scalar ? ["  const Width: number = 19", "  const Private: number = 91"] : []),
+    `  export { Edge: Edge${value ? ", Outline: Outline" : ""}${scalar ? ", Width: Width" : ""} }`,
     "}",
     "module Owner() {",
     "  instance Child = Part()",
-    `  export const Measured: number = ${expression}`,
+    `  const Measured: number = ${expression}`,
+    "  export { Measured: Measured }",
     "}",
     "instance Use = Owner()"
   ].join("\n");
@@ -368,8 +373,8 @@ const compileAuthoredModuleMember = (expression: string, value = false, scalar =
 };
 
 it.each([
-  ["Child.Edge#length + 1", false, "Edge", 6],
-  ["Child.Outline#length + 1", true, "Outline", 7]
+  ["Child.Edge#length + 1", false, "Edge", 7],
+  ["Child.Outline#length + 1", true, "Outline", 8]
 ] as const)("#2320 reads public geometry %s of a lexically selected child instance", (expression, value, exportName, instanceIndex) => {
   const compiled = compileAuthoredModuleMember(expression, value);
   expect(compiled.diagnostics).toEqual([]);
@@ -414,7 +419,7 @@ it("#2320 reads a public scalar through its child instance, not a lexical namesp
   const member = definition.localScalars.find(entry => entry.name === "Measured")!;
   expect(member.initializer?.references).toMatchObject([{
     name: "Child.Width", target: { kind: "deferredModuleScalarExport",
-      instanceStatementId: "authored-export-8", exportedStatementId: "authored-export-4", exportName: "Width" }
+      instanceStatementId: "authored-export-9", exportedStatementId: "authored-export-4", exportName: "Width" }
   }]);
   const binding = moduleScalarBindingIdFor([instance.statementId], definition.statementId, member.statementId);
   const elements = compiled.document.elements;
@@ -440,9 +445,10 @@ const compileAuthoredRootModuleMember = (expression: string, drawable: boolean) 
     "  line Edge = segment(start: (0, 0), end: (7, 0))",
     "}",
     "module Part() {",
-    "  export line Edge = segment(start: (2, 0), end: (18, 0))",
+    "  line Edge = segment(start: (2, 0), end: (18, 0))",
     "  line Hidden = segment(start: (0, 0), end: (91, 0))",
-    ...(expression.includes("Width") ? ["  export const Width: number = 19"] : []),
+    ...(expression.includes("Width") ? ["  const Width: number = 19"] : []),
+    `  export { Edge: Edge${expression.includes("Width") ? ", Width: Width" : ""} }`,
     "}",
     "instance Child = Part()",
     drawable ? `point Use = coordinate(x: ${expression}, y: 0)` : `const measured: number = ${expression}`
@@ -461,16 +467,16 @@ it.each([
   const compiled = compileAuthoredRootModuleMember(expression, drawable);
   expect(compiled.diagnostics).toEqual([]);
   if (!isLastGoodDslDocument(compiled)) throw new Error("Expected complete compile");
-  const id = compiled.sourceElementsByStatementIndex.get(9)?.id;
+  const id = compiled.sourceElementsByStatementIndex.get(10)?.id;
   const binding = compiled.bindingAnalysis?.catalog.bindings.find(entry => entry.name === "measured");
   const instance = compiled.moduleSemanticAnalysis!.instances.find(entry => entry.name === "Child")!;
-  const childElement = compiled.moduleGeometryRuntime!.resolveRootAuthoredDrawableMember!(9, parseDslReferenceToken("Child"), "Edge");
+  const childElement = compiled.moduleGeometryRuntime!.resolveRootAuthoredDrawableMember!(10, parseDslReferenceToken("Child"), "Edge");
   expect(childElement).toBeTruthy();
   expect(compiled.moduleMaterialization?.originByRuntimeElementId.get(childElement!)?.instancePath).toEqual([instance.statementId]);
   expect(childElement).not.toBe(compiled.sourceElementsByStatementIndex.get(2)?.id);
   const numeric = drawable
     ? (compiled.materializedNumericBindings?.find(entry => entry.elementId === id && entry.binding.parameterKey === "x")?.binding ??
-        compiled.numericBindings?.get(propertyBindingOccurrenceKey(9, "x")))?.typedExpression
+        compiled.numericBindings?.get(propertyBindingOccurrenceKey(10, "x")))?.typedExpression
     : compiled.scalarProgram?.statements.find(statement => statement.bindingId === binding?.id)?.declaration.initializer;
   expect(numeric && geometryPropertiesIn(numeric)).toMatchObject([
     { elementId: childElement, property: "length" },
@@ -538,7 +544,8 @@ const compileAuthoredModuleOptional = (expression: string, present: boolean, opt
     `  const Outline: path${optional ? "?" : ""} = ${present ? "Edge" : "none"}`,
     `  const Info: Shape? = ${present ? `Shape(width: 27, outline: ${outlinePresent ? "Edge" : "none"})` : "none"}`,
     `  const Items: number[]? = ${present ? "[1, 2, 3]" : "none"}`,
-    `  export const Measured: number = ${expression} ?? 17`,
+    `  const Measured: number = ${expression} ?? 17`,
+    "  export { Measured: Measured }",
     "}",
     "instance Use = Marker()"
   ].join("\n");
@@ -801,7 +808,7 @@ const compileOrdinaryAuthoredMembers = (expression: string, root: false | "scala
     "record Size(width: number)",
     ...(root
       ? [...body, root === "scalar" ? `const measured: number = ${expression}` : `point Use = coordinate(x: ${expression}, y: 0)`]
-      : ["module Test() {", ...body.map(line => `  ${line}`), `  export const measured: number = ${expression}`, "}", "instance Use = Test()"])
+      : ["module Test() {", ...body.map(line => `  ${line}`), `  const measured: number = ${expression}`, "  export { measured: measured }", "}", "instance Use = Test()"])
   ].join("\n");
   const preparsed = parseDsl(text);
   return compileDslDocument(text, {
@@ -933,13 +940,13 @@ it.each([false, true])("#2320 uses authored endpoints on both sides of a transfo
   const body = [
     "line Edge = segment(start: (0, 0), end: (10, 0))",
     "line Guide = segment(start: (12, 0), end: (20, 0))",
-    `${inModule ? "export " : ""}const initial: number = Edge#length`,
+    "const initial: number = Edge#length",
     "extend Edge#end(to: Guide#end)",
-    `${inModule ? "export " : ""}const extended: number = Edge#length`
+    "const extended: number = Edge#length"
   ];
   const text = [
     "nui 1",
-    ...(inModule ? ["module Test() {", ...body.map(line => `  ${line}`), "}", "instance Use = Test()"] : body)
+    ...(inModule ? ["module Test() {", ...body.map(line => `  ${line}`), "  export { initial: initial, extended: extended }", "}", "instance Use = Test()"] : body)
   ].join("\n");
   const preparsed = parseDslSnapshot({ normalizedSource: text, sourceRevision: 0 }, true);
   expect(preparsed.diagnostics).toEqual([]);
@@ -1024,8 +1031,9 @@ it.each(["Copy.Edge#end", "Copy.Hidden#end", "Copy::Edge#end", "Root.Edge#end"])
       "  line Edge = segment(start: (0, 0), end: (7, 0))",
       "}",
       "module Part() {",
-      "  export line Edge = segment(start: (2, 3), end: (18, 9))",
+      "  line Edge = segment(start: (2, 3), end: (18, 9))",
       "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+      "  export { Edge: Edge }",
       "}",
       "instance Copy = Part()",
       `line Join = segment(start: (0, 0), end: ${reference})`
@@ -1266,7 +1274,8 @@ it.each([
     "  transformCopy Copy(startPoint: (0, 0), parts: [Part: Local])",
     `  const parameterLength: number = ${parameter}`,
     `  const partLength: number = ${member}`,
-    "  export point Result = coordinate(x: parameterLength, y: partLength)",
+    "  point Result = coordinate(x: parameterLength, y: partLength)",
+    "  export { Result: Result }",
     "}", "instance Use = Make(Axis: Input)"
   ].join("\n");
   const preparsed = parseDsl(source);
@@ -1302,8 +1311,9 @@ it.each([
   const source = [
     "nui 1",
     "module Maker() {",
-    "  export line Edge = segment(start: (0, 0), end: (13, 0))",
-    "  export point Start = coordinate(x: 30, y: 40)",
+    "  line Edge = segment(start: (0, 0), end: (13, 0))",
+    "  point Start = coordinate(x: 30, y: 40)",
+    "  export { Edge: Edge, Start: Start }",
     "  line Private = segment(start: (0, 0), end: (17, 0))",
     "}",
     "instance Use = Maker()",
@@ -1353,7 +1363,8 @@ it("#2320 materializes the named part of a Module-local generated path", () => {
     "  line Local = segment(start: (0, 0), end: (17, 0))",
     "  transformCopy Copy(startPoint: (0, 0), parts: [Piece: Local])",
     "  path Outline = from(source: Copy.Piece)",
-    "  export point Result = coordinate(x: Outline#length, y: 0)",
+    "  point Result = coordinate(x: Outline#length, y: 0)",
+    "  export { Result: Result }",
     "}",
     "instance Use = Maker()"
   ].join("\n");
@@ -1433,7 +1444,8 @@ it.each([
     "line Line = segment(start: (0, 0), end: (4, 0))",
     "arc Curve = arc(center: Point, radius: 5, start: 0, end: 120, direction: @counterclockwise)",
     "module Make() {",
-    "  export arc Edge = arc(center: (17, 9), radius: 5, start: 0, end: 120, direction: @counterclockwise)",
+    "  arc Edge = arc(center: (17, 9), radius: 5, start: 0, end: 120, direction: @counterclockwise)",
+    "  export { Edge: Edge }",
     "}",
     "instance Use = Make()",
     `point Result = offset(from: ${reference}, dx: 2, dy: 3)`

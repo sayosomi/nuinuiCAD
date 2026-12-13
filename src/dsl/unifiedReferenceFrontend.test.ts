@@ -39,7 +39,7 @@ describe("ordinary source-reference frontend", () => {
         "line AB = segment(start: (0, 0), end: (10, 0))",
         "point Far = coordinate(x: 15, y: 0)",
         "extract Cut(source: AB, parts: [Part: start..end])",
-        "module Shape() {", "  export point Tip = coordinate(x: 3, y: 4)", "}",
+        "module Shape() {", "  point Tip = coordinate(x: 3, y: 4)", "  export { Tip: Tip }", "}",
         "instance Use = Shape()",
         row
       ].join("\n");
@@ -54,7 +54,7 @@ describe("ordinary source-reference frontend", () => {
     expect(accepted.document).not.toBeNull();
     const rejected = compile(retired);
     expect(rejected.document).toBeNull();
-    expect(rejected.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.line === 9)).toBe(true);
+    expect(rejected.diagnostics.some(diagnostic => diagnostic.severity === "error" && diagnostic.line === 10)).toBe(true);
   });
 
   it("rejects a marked geometry reference with an exact source span", () => {

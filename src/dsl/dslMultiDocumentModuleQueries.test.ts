@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { queryDslCompletion, type DslCompletionQueryResult } from "@nuinuicad/nui-language";
+import { queryDslModuleExportDocumentationHoverTarget, queryDslCompletion, type DslCompletionQueryResult } from "@nuinuicad/nui-language";
 import { queryDslSignatureHelp, type DslSignatureHelpQueryResult } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -76,10 +76,11 @@ const edgeExportLibrarySource = [
   "nui 1",
   "",
   "export module ExportLine() {",
-  "  export line side = segment(",
+  "  line side = segment(",
   "    start: (0, 0),",
   "    end: (10, 0),",
   "  )",
+  "  export { side: side }",
   "}"
 ].join("\n");
 
@@ -88,10 +89,11 @@ const edgeExportLibraryWithPaddingSource = [
   "",
   "export module ExportLine() {",
   "  point padding = coordinate(x: 100, y: 100)",
-  "  export line side = segment(",
+  "  line side = segment(",
   "    start: (0, 0),",
   "    end: (10, 0),",
   "  )",
+  "  export { side: side }",
   "}"
 ].join("\n");
 
@@ -332,8 +334,9 @@ const signatureAt = (
 const panelSource = [
   "nui 1",
   "export module Panel(value: number, side: choice(left, right)?, count: number = 2) {",
-  "  export point Public = coordinate(x: value, y: 0)",
-  "  export const amount: number = value",
+  "  point Public = coordinate(x: value, y: 0)",
+  "  const amount: number = value",
+  "  export { Public: Public, amount: amount }",
   "}"
 ].join("\n");
 
@@ -356,16 +359,20 @@ const documentedPanelSource = [
   "  side: choice(left, right)?,",
   "  count: number = 2",
   ") {",
-  "  /// @ja",
-  "  /// 公開点。",
-  "  /// @en",
-  "  /// Public point.",
-  "  export point Public = coordinate(x: value, y: 0)",
-  "  /// @ja",
-  "  /// 金額。",
-  "  /// @en",
-  "  /// Amount.",
-  "  export const amount: number = value",
+  "  point Public = coordinate(x: value, y: 0)",
+  "  const amount: number = value",
+  "  export {",
+  "    /// @ja",
+  "    /// 公開点。",
+  "    /// @en",
+  "    /// Public point.",
+  "    Public: Public,",
+  "    /// @ja",
+  "    /// 金額。",
+  "    /// @en",
+  "    /// Amount.",
+  "    amount: amount,",
+  "  }",
   "}"
 ].join("\n");
 
@@ -442,6 +449,40 @@ describe("multi-document Module completion and Signature Help", () => {
     });
   });
 
+  it("#1967 transports exact public-entry documentation through a facade", async () => {
+    const source = [
+      "nui 1", 'import "./facade.nui" as lib', "instance use = lib::Panel()",
+      "const copied: number = use.Amount", "const quiet: number = use.Quiet"
+    ].join("\n");
+    const library = savedSource("slot-doc-library", "sha256:slot-doc-library", [
+      "nui 1", "export module Panel() {", "  /// @en", "  /// Internal only.",
+      "  const hidden: number = 11", "  const unused: number = 12", "  export {",
+      "    /// @ja", "    /// 金額。", "    /// @en", "    /// Public amount.",
+      "    Amount: hidden, Quiet: unused", "  }", "}"
+    ].join("\n"));
+    const facade = savedSource("slot-doc-facade", "sha256:slot-doc-facade",
+      'nui 1\nimport "./library.nui" as lib\nexport lib::Panel');
+    const { compiled } = await compileImported(source, new Map([
+      [`${documentIdFromHost("query-root")}|./facade.nui`, facade],
+      [`${facade.documentId}|./library.nui`, library]
+    ]));
+    const documentation = {
+      variants: [{ locale: "ja", markdown: "金額。" }, { locale: "en", markdown: "Public amount." }]
+    };
+    expect(completionAt(source, compiled, "use.Am")?.candidates.find(candidate => candidate.label === "Amount")?.documentation)
+      .toEqual(documentation);
+    expect(completionAt(source, compiled, "use.Qu")?.candidates.find(candidate => candidate.label === "Quiet")?.documentation)
+      .toBeUndefined();
+    const from = source.indexOf("use.Amount") + "use.".length;
+    const sourceSnapshot = { normalizedSource: source, sourceRevision: 1 };
+    const semantic = { sourceRevision: 1, compiled };
+    expect(queryDslModuleExportDocumentationHoverTarget({ source: sourceSnapshot, position: from + 1, semantic }))
+      .toEqual({ range: { from, to: from + "Amount".length }, documentation });
+    expect(queryDslModuleExportDocumentationHoverTarget({ source: { ...sourceSnapshot, sourceRevision: 2 }, position: from + 1, semantic }))
+      .toBeNull();
+    expect(queryDslModuleExportDocumentationHoverTarget({ source: sourceSnapshot, position: from - 2, semantic })).toBeNull();
+  });
+
   it("transports imported scalar and geometry export documentation", async () => {
     const source = [
       "nui 1",
@@ -457,9 +498,10 @@ describe("multi-document Module completion and Signature Help", () => {
     const definition = context.analysisFor(library.documentId)?.definitions.find((candidate) => candidate.name === "Panel");
     expect(definition?.identity).toBeTruthy();
     expect(context.moduleDocumentationFor(definition?.identity)).toMatchObject({
-      exports: expect.arrayContaining([
-        expect.objectContaining({ exportedStatementId: expect.any(String) })
-      ])
+      sourceSlots: [
+        expect.objectContaining({ blockStatementId: expect.any(String), entryIndex: 0 }),
+        expect.objectContaining({ blockStatementId: expect.any(String), entryIndex: 1 })
+      ]
     });
 
     const scalar = completionAt(source, compiled, "use.am");
@@ -525,7 +567,8 @@ describe("multi-document Module completion and Signature Help", () => {
     const directExport = directExportCompletion?.candidates.find((candidate) => candidate.label === "amount");
     const facadeExport = facadeExportCompletion?.candidates.find((candidate) => candidate.label === "amount");
     const facadeDefinition = throughFacade.context.analysisFor(library.documentId)?.definitions.find((definition) => definition.name === "Panel");
-    const facadeExportIdentity = facadeDefinition?.exports.find((entry) => entry.name === "amount")?.exportedIdentity;
+    const facadeExportIdentity = facadeDefinition?.exports.find((entry) => entry.name === "amount")?.sourceSlot;
+    expect(facadeExportIdentity?.entryIndex).toBe(1);
     expect(directExport).toMatchObject({
       identity: expect.any(String),
       documentation: {
@@ -538,7 +581,7 @@ describe("multi-document Module completion and Signature Help", () => {
     expect(facadeExportIdentity).toBeDefined();
     if (!facadeExportIdentity) return;
     expect(facadeExport).toMatchObject({
-      identity: moduleSemanticIdentityKey(facadeExportIdentity),
+      identity: `module-export-slot:${JSON.stringify([library.documentId, facadeDefinition!.statementId, 1])}`,
       documentation: directExport?.documentation
     });
   });
@@ -673,6 +716,8 @@ describe("multi-document Module completion and Signature Help", () => {
     const definition = context.analysisFor(library.documentId)?.definitions.find((candidate) => candidate.name === "Panel");
     const amount = definition?.exports.find((entry) => entry.name === "amount");
     const publicGeometry = definition?.exports.find((entry) => entry.name === "Public");
+    expect(amount?.sourceSlot).toMatchObject({ entryIndex: 1, targetStatementId: amount?.exportedStatementId });
+    expect(publicGeometry?.sourceSlot).toMatchObject({ entryIndex: 0, targetStatementId: publicGeometry?.exportedStatementId });
 
     expect(result?.category).toBe("elementParameter");
     expect(result?.replacementRange).toEqual({ from: source.indexOf("use.amount") + "use.".length, to: source.indexOf("use.amount") + "use.amount".length });
@@ -680,7 +725,7 @@ describe("multi-document Module completion and Signature Help", () => {
       expect.objectContaining({
         kind: "binding",
         label: "amount",
-        identity: moduleSemanticIdentityKey(amount!.exportedIdentity!)
+        identity: `module-export-slot:${JSON.stringify([library.documentId, definition!.statementId, 1])}`
       })
     ]);
     expect(geometry?.replacementRange).toEqual({ from: source.indexOf("use.Public") + "use.".length, to: source.indexOf("use.Public") + "use.Public".length });
@@ -688,7 +733,7 @@ describe("multi-document Module completion and Signature Help", () => {
       expect.objectContaining({
         kind: "geometry",
         label: "Public",
-        identity: moduleSemanticIdentityKey(publicGeometry!.exportedIdentity!)
+        identity: `module-export-slot:${JSON.stringify([library.documentId, definition!.statementId, 0])}`
       })
     ]);
   });
@@ -700,7 +745,8 @@ describe("multi-document Module completion and Signature Help", () => {
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line L = segment(start: A, end: B)",
-      "  export const edges: line[] = [L]",
+      "  const edges: line[] = [L]",
+      "  export { edges: edges }",
       "}"
     ].join("\n"));
     const source = [
@@ -714,6 +760,10 @@ describe("multi-document Module completion and Signature Help", () => {
     ]));
     const result = completionAt(source, compiled, "use.");
     const arrayValue = context.documentFor(library.documentId)?.sourceLexicalNamespace.geometryArraySemanticAnalysis?.values.find((value) => value.name === "edges");
+    const definition = context.analysisFor(library.documentId)?.definitions.find(entry => entry.name === "Maker");
+    expect(arrayValue?.statementId).toBeDefined();
+    expect(definition?.exports.find(entry => entry.name === "edges")?.sourceSlot)
+      .toMatchObject({ entryIndex: 0, targetStatementId: arrayValue?.statementId });
 
     expect(result?.category).toBe("elementParameter");
     expect(result?.replacementRange).toEqual({ from: source.indexOf("use.edges") + "use.".length, to: source.indexOf("use.edges") + "use.edges".length });
@@ -721,7 +771,7 @@ describe("multi-document Module completion and Signature Help", () => {
       expect.objectContaining({
         kind: "binding",
         label: "edges",
-        identity: moduleSemanticIdentityKey({ documentId: library.documentId, localIdentity: arrayValue!.statementId })
+        identity: `module-export-slot:${JSON.stringify([library.documentId, definition!.statementId, 0])}`
       })
     ]);
   });

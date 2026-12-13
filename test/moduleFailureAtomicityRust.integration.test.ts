@@ -80,12 +80,14 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module Failing() {",
-      "  export const Good: number = 7",
+      "  const Good: number = 7",
       "  point Bad = coordinate(x: 1 / 0, y: 0)",
+      "  export { Good: Good }",
       "}",
       "module Valid() {",
-      "  export const Good: number = 11",
-      "  export point Mark = coordinate(x: 3, y: 4)",
+      "  const Good: number = 11",
+      "  point Mark = coordinate(x: 3, y: 4)",
+      "  export { Good: Good, Mark: Mark }",
       "}",
       "instance A = Failing()",
       "instance B = Valid()",
@@ -137,8 +139,9 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M() {",
-      "  export point Good = coordinate(x: 1, y: 2)",
+      "  point Good = coordinate(x: 1, y: 2)",
       "  point Bad = coordinate(x: 1 / 0, y: 0)",
+      "  export { Good: Good }",
       "}",
       "instance A = M()",
       "line Use = segment(start: A.Good, end: (0, 0))"
@@ -167,8 +170,9 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M(amount: number) {",
-      "  export point Good = coordinate(x: 1, y: 2)",
+      "  point Good = coordinate(x: 1, y: 2)",
       "  point Bad = coordinate(x: amount, y: 0)",
+      "  export { Good: Good }",
       "}",
       "instance A = M(amount: sqrt(-1))",
       "line Use = segment(start: A.Good, end: (0, 0))"
@@ -194,8 +198,9 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M(x: number) {",
-      "  export point Good = coordinate(x: x + 1, y: 2)",
+      "  point Good = coordinate(x: x + 1, y: 2)",
       "  point Bad = coordinate(x: 1 / x, y: 0)",
+      "  export { Good: Good }",
       "}",
       "instance A = M(x: 0)",
       "instance B = M(x: 2)",
@@ -236,8 +241,9 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M() {",
-      "  export point Good = coordinate(x: 3, y: 4)",
+      "  point Good = coordinate(x: 3, y: 4)",
       "  line Other = segment(start: (0, 0), end: (2, 0))",
+      "  export { Good: Good }",
       "}",
       "instance A = M()",
       "line Use = segment(start: A.Good, end: (0, 0))"
@@ -267,8 +273,9 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M() {",
-      "  export point Good = coordinate(x: 1, y: 2)",
+      "  point Good = coordinate(x: 1, y: 2)",
       "  point Bad = coordinate(x: 1 / 0, y: 0)",
+      "  export { Good: Good }",
       "}",
       "instance A = M()",
       "line Use = segment(start: A.Good, end: (0, 0))",
@@ -301,7 +308,8 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
       "  }",
       "  line Disabled = segment(start: (0, 0), end: (1 / 0, 0), enabled: false)",
       "  const chosen: point = if (false) { coordinate(x: 1 / 0, y: 9) } else { coordinate(x: 3, y: 4) }",
-      "  export point Good = from(source: chosen)",
+      "  point Good = from(source: chosen)",
+      "  export { Good: Good }",
       "}",
       "instance A = M()",
       "line Use = segment(start: A.Good, end: (0, 0))"
@@ -334,8 +342,9 @@ describe("SAY-506 Module failure atomicity over persistent Rust stdio", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module M() {",
-      "  export point Good = coordinate(x: 1, y: 2)",
+      "  point Good = coordinate(x: 1, y: 2)",
       "  point Bad = coordinate(x: 1 / 0, y: 0)",
+      "  export { Good: Good }",
       "}",
       "instance A = M()",
       "line Use = segment(start: A.Good, end: (0, 0))"

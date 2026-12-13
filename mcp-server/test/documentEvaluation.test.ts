@@ -115,7 +115,8 @@ describe("document_evaluate", () => {
     const source = [
       "nui 1",
       "module Panel(width: number) {",
-      "  export line Edge = segment(start: (0, 0), end: (width, 4))",
+      "  line Edge = segment(start: (0, 0), end: (width, 4))",
+      "  export { Edge: Edge }",
       "}",
       "instance First = Panel(width: 3)",
       "instance Second = Panel(width: 12)",

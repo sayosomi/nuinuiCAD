@@ -14,6 +14,7 @@ import { optionsFor } from "./evaluationParitySupport";
 import { RustStdioTestLifecycle } from "./rustStdioTestLifecycle";
 import adjacent from "./fixtures/issue1412/adjacent.json";
 import { cells, type Cell } from "./fixtures/issue1412/cases";
+import { projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 
 const evidence = process.env.ISSUE1412_EVIDENCE;
 const requireRustStdioSnapshotPath = (): string => {
@@ -70,7 +71,7 @@ const reachableTargets = (value: unknown, input: EvaluateDocumentInput, seen = n
   return [target, ...Object.values(target).flatMap(v => reachableTargets(v, input, seen)),
     ...reachableTargets(dependency, input, seen)];
 };
-const admitted: Cell[] = [...(adjacent as Cell[]), ...cells.flatMap(c => [c, ...(c.contrastSource ? [{ ...c, id: `C-${c.id}`, suite: "adjacent", source: c.contrastSource, expected: 40, identity: { ...c.identity, stages: ["selected"] } }] : [])])];
+const admitted: Cell[] = [...(adjacent as Cell[]).map(cell => ({ ...cell, source: projectDedicatedModuleExportSource(cell.source) })), ...cells.flatMap(c => [c, ...(c.contrastSource ? [{ ...c, id: `C-${c.id}`, suite: "adjacent", source: c.contrastSource, expected: 40, identity: { ...c.identity, stages: ["selected"] } }] : [])])];
 // Keep every reduced defect/control, selected-invalid branch and diagnostic
 // contrast. Only the remaining positive exploratory products are sampled.
 const representativeIds = [

@@ -56,8 +56,9 @@ const sourceFor = (branchFlag: boolean) => [
   "const oneCount: number = selectedOne.length",
   "const oneFirst: number = selectedOne[0]#length",
   "module Measure(paths: path[], index: number) {",
-  "  export const count: number = paths.length",
-  "  export const selected: number = paths[index]#length",
+  "  const count: number = paths.length",
+  "  const selected: number = paths[index]#length",
+  "  export { count: count, selected: selected }",
   "}",
   "instance First = Measure(paths: [A, B], index: 0)",
   "instance Second = Measure(paths: [A, B], index: 1)",
@@ -183,12 +184,13 @@ describe("Issue #1817 indexed geometry collection properties through production 
       "const covarianceSecond: number = covariantPaths[1]#length",
       "module Measure(input: line[], pick: number, maybeLines: line[]?, maybePaths: path[]?, rows: Pair[]) {",
       "  const localPaths: path[] = input",
-      "  export const localSelected: number = localPaths[pick]#length",
-      "  export const paths: path[] = localPaths",
-      "  export const lineMatch: number = match maybeLines { none => 7 some selected => selected[pick]#length }",
-      "  export const pathMatch: number = match maybePaths { none => 8 some selected => selected[pick]#length }",
-      "  export const recordTag: number = rows[1].tag",
-      "  export const recordField: number = rows[1].xs[1]",
+      "  const localSelected: number = localPaths[pick]#length",
+      "  const paths: path[] = localPaths",
+      "  const lineMatch: number = match maybeLines { none => 7 some selected => selected[pick]#length }",
+      "  const pathMatch: number = match maybePaths { none => 8 some selected => selected[pick]#length }",
+      "  const recordTag: number = rows[1].tag",
+      "  const recordField: number = rows[1].xs[1]",
+      "  export { localSelected: localSelected, paths: paths, lineMatch: lineMatch, pathMatch: pathMatch, recordTag: recordTag, recordField: recordField }",
       "}",
       "instance Use = Measure(input: lines, pick: 1, maybeLines: lines, maybePaths: lines, rows: rows)",
       "instance Empty = Measure(input: lines, pick: 3, maybeLines: none, maybePaths: none, rows: rows)",
@@ -283,7 +285,8 @@ describe("Issue #1817 indexed geometry collection properties through production 
     const invalidMatchAngle = compileSource([
       "nui 1",
       "module Measure(values: path[]?) {",
-      "  export const angle: number = match values { none => 0 some selected => selected[0]#startAngleDeg }",
+      "  const angle: number = match values { none => 0 some selected => selected[0]#startAngleDeg }",
+      "  export { angle: angle }",
       "}",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "instance Use = Measure(values: [A])"
@@ -434,9 +437,10 @@ describe("Issue #2304 indexed point collection properties through production Rus
     await verify([...points,
       "module Read(input: point[], i: number, maybe: point[]?) {",
       "  const local: point[] = input",
-      "  export const values: point[] = local",
-      "  export const x: number = local[i]#x",
-      "  export const y: number = match maybe { none => 7 some selected => selected[i]#y }",
+      "  const values: point[] = local",
+      "  const x: number = local[i]#x",
+      "  const y: number = match maybe { none => 7 some selected => selected[i]#y }",
+      "  export { values: values, x: x, y: y }",
       "}",
       "instance One = Read(input: Points, i: 0, maybe: Points)",
       "instance Two = Read(input: [Second, First], i: 0, maybe: none)",
@@ -452,7 +456,7 @@ describe("Issue #2304 indexed point collection properties through production Rus
   it("uses the published point collection directly in both drawable axes", async () => {
     await verify([...points,
       "module Read(input: point[]) {",
-      "  export const values: point[] = input",
+      "  const values: point[] = input", "  export { values: values }",
       "}",
       "instance One = Read(input: Points)",
       "point Target = coordinate(x: One.values[1]#x + 3, y: One.values[1]#y + 4)"
@@ -480,7 +484,8 @@ describe("Issue #2304 indexed point collection properties through production Rus
     const library = [
       "nui 1",
       "export module Read(input: point[]) {",
-      "  export const values: point[] = input",
+      "  const values: point[] = input",
+      "  export { values: values }",
       "}"
     ].join("\n");
     const rootId = documentIdFromHost("/issue2304/root.nui");
@@ -563,10 +568,10 @@ describe("Issue #2304 indexed point collection properties through production Rus
   it("rejects a point property on an unresolved optional or nonexistent qualified member", () => {
     for (const lines of [
       [...points, "const maybe: point[]? = Points", "const xx: number = maybe[0]#x"],
-      [...points, "module Read() { export const x: number = 1 }", "instance One = Read()",
+      [...points, "module Read() {", "  const x: number = 1", "  export { x: x }", "}", "instance One = Read()",
         "const xx: number = One.missing[0]#x"],
       ...["One::values[1]#x", "One#values[1]#x", "One.values[false]#x"].map(spelling => [
-        ...points, "module Read(input: point[]) {", "  export const values: point[] = input", "}",
+        ...points, "module Read(input: point[]) {", "  const values: point[] = input", "  export { values: values }", "}",
         "instance One = Read(input: Points)", `const xx: number = ${spelling}`
       ])
     ]) {

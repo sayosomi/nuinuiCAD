@@ -199,7 +199,8 @@ const qualifiedTypedRenameCases: readonly TypedRenameCase[] = [
 
 const unrelatedModuleSource = [
   "module Unrelated() {",
-  "  export const marker: number = 1",
+  "  const marker: number = 1",
+  "  export { marker: marker }",
   "}"
 ].join("\n");
 
@@ -358,7 +359,8 @@ const importedExtractRenameLibrary = {
   normalizedSource: [
     "nui 1",
     "export module Helper() {",
-    "  export point P = coordinate(x: 0, y: 0)",
+    "  point P = coordinate(x: 0, y: 0)",
+    "  export { P: P }",
     "}"
   ].join("\n"),
   savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:issue-1711-library")
@@ -1595,7 +1597,8 @@ describe("host-neutral DSL rename query", () => {
       "module Inner(input: Pair) {",
       "  const copy: Pair = input",
       "  const member: number = input.x",
-      "  export const output: Pair = copy",
+      "  const output: Pair = copy",
+      "  export { output: output }",
       "}",
       "instance Use = Inner(input)",
       "const exported: number = Use.output.x"
@@ -2082,7 +2085,7 @@ it("#2141 renames a proven reference at the exact terminal including EOF, withou
 
 describe("#1678 same-call references follow declaration-wide Rename", () => {
   it.each([
-    "module Sample(width: number, height: number) {\n  export point Probe = coordinate(x: width, y: height)\n}\ninstance use = Sample(width: 100, height: if (.width > 0) { .width * 0.5 } else { 0 })",
+    "module Sample(width: number, height: number) {\n  point Probe = coordinate(x: width, y: height)\n  export { Probe: Probe }\n}\ninstance use = Sample(width: 100, height: if (.width > 0) { .width * 0.5 } else { 0 })",
     "record Dimensions(width: number, height: number)\nconst Size: Dimensions = Dimensions(width: 100, height: .width * 0.5)\npoint Probe = coordinate(x: Size.width, y: Size.height)"
   ])("renames the local use, authored label and declaration: %s", body => {
     const source = "nui 1\n" + body;
@@ -2106,7 +2109,7 @@ describe("#1678 same-call references follow declaration-wide Rename", () => {
 it("#2320 renames an authored public geometry member without touching same-named lexical geometry", () => {
   const source = [
     "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
-    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
     "line Q = segment(start: (0, 0), end: M.Edge#end)"
   ].join("\n");
@@ -2128,7 +2131,7 @@ it("#2320 renames an authored public geometry member without touching same-named
   if (plan.status !== "ok") throw new Error("Expected a complete authored rename plan");
   expect(plan.plan.edits).toHaveLength(3);
   const next = applyEdits(source, plan.plan.edits);
-  expect(next).toBe(source.replace("export line Edge", "export line Boundary").replaceAll("M.Edge#", "M.Boundary#"));
+  expect(next).toBe(source.replace("Edge: Edge", "Boundary: Edge").replaceAll("M.Edge#", "M.Boundary#"));
   const after = compileAuthored(next);
   expect(after.diagnostics).toEqual([]);
   expect(moduleSemanticStableFingerprint(after)).toBe(moduleSemanticStableFingerprint(compiled));
@@ -2171,4 +2174,39 @@ it("#2320 preserves root element identity and authored endpoint/property selecto
   expect(geometry("End")).toMatchObject({ kind: "point", x: 5, y: 4 });
   expect(geometry("Measure")).toMatchObject({ kind: "point", x: 5, y: 0 });
   expect(geometry("Other")).toMatchObject({ kind: "point", x: 10, y: 0 });
+});
+
+it("#1967 keeps the public export slot rename separate from its authored target and refuses public collisions", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  group Inner {",
+    "    line Edge = segment(start: (0, 0), end: (10, 0))",
+    "    line Second = segment(start: (0, 0), end: (8, 0))", "  }",
+    "  export { PublicEdge: Inner::Edge, Occupied: Inner::Second }", "}", "instance M = Maker()",
+    "point P = coordinate(x: M.PublicEdge#length, y: 0)",
+    "line Q = segment(start: (0, 0), end: M.PublicEdge#end)"
+  ].join("\n");
+  const state = snapshot(source, 39, true);
+  if (!state.semantic?.compiled) throw new Error("expected current Module export snapshot");
+  expect(state.semantic.compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const publicFrom = [at(source, "PublicEdge:"), at(source, "M.PublicEdge#length", 2), at(source, "M.PublicEdge#end", 2)];
+  const internalFrom = [at(source, "Edge ="), at(source, "Inner::Edge", "Inner::".length)];
+  for (const position of publicFrom) {
+    const plan = planDslRenameEdits(state, position, "Visible");
+    expect(plan?.edits).toEqual(publicFrom.map(from => ({
+      from, to: from + "PublicEdge".length, expectedText: "PublicEdge", newText: "Visible"
+    })));
+    expect(planDslRenameEdits(state, position, "Occupied")).toBeNull();
+    const otherNamespace = planDslRenameEdits(state, position, "Second");
+    expect(otherNamespace?.edits.map(edit => edit.from)).toEqual(publicFrom);
+    const candidate = applyEdits(source, plan!.edits);
+    expect(compile(candidate, 40, true).diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  }
+  for (const position of internalFrom) {
+    const plan = planDslRenameEdits(state, position, "Inside");
+    expect(plan?.edits).toEqual(internalFrom.map(from => ({
+      from, to: from + "Edge".length, expectedText: "Edge", newText: "Inside"
+    })));
+    const candidate = applyEdits(source, plan!.edits);
+    expect(compile(candidate, 40, true).diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  }
 });

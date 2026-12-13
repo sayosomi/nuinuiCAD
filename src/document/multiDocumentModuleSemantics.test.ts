@@ -55,7 +55,8 @@ const moduleDefinition = (analysis: ReturnType<typeof analyzeMultiDocumentModule
 const scalarBindingProbe = savedSource("probe", "sha256:scalar-binding-probe", [
   "nui 1",
   "export module Probe() {",
-  "  export point P = coordinate(x: 0, y: 0)",
+  "  point P = coordinate(x: 0, y: 0)",
+  "  export { P: P }",
   "}"
 ].join("\n"));
 

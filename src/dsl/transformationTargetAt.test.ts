@@ -175,7 +175,7 @@ describe("canonical bare transformation targets", () => {
   });
 
   it.each(["reverse", "extend"])("keeps qualified %s completion on drawable path owners", (operation) => {
-    const prefix = "nui 1\nmodule M() {\nexport point P = coordinate(x: 0, y: 0)\nexport line L = segment(start: (0, 0), end: (10, 0))\nexport const amount: number = 1\n}\ninstance front = M()\n";
+    const prefix = "nui 1\nmodule M() {\npoint P = coordinate(x: 0, y: 0)\nline L = segment(start: (0, 0), end: (10, 0))\nconst amount: number = 1\n  export { P: P, L: L, amount: amount }\n}\ninstance front = M()\n";
     const source = prefix + `${operation} front.`;
     const compiled = compileCurrent(source);
     const result = queryDslCompletion({ source: { normalizedSource: source, sourceRevision: 1 }, position: source.length,

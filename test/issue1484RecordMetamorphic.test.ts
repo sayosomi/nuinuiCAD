@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { projectDedicatedModuleExportBundle } from "./canonicalRegressionSource";
 import { readFileSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { SavedDocumentArtifactCache, analyzeMultiDocumentSource, documentIdFromHost } from "@nuinuicad/nui-language/workspace";
@@ -21,7 +22,7 @@ const executableCell = (cell: Cell) => {
   expect(Object.keys(entry.saved)).toEqual(Object.keys(cell.saved));
   expect(createHash("sha256").update(JSON.stringify({ source: entry.source, saved: entry.saved })).digest("hex"))
     .toBe(entry.fingerprint);
-  return entry;
+  return projectDedicatedModuleExportBundle(entry);
 };
 const sessions = new Map<string, { cache: SavedDocumentArtifactCache; first?: Awaited<ReturnType<typeof buildRecordImport>> }>();
 let rust: ReturnType<typeof createRustStdioParityClient>;

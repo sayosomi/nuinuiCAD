@@ -81,8 +81,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       "nui 1", "group Front {",
       "  line Seam = segment(start: (2, 3), end: (6, 3))", "}",
       "module Maker(x: number) {",
-      "  export line Public = segment(start: (x, 0), end: (x + 8, 0))",
-      "  line Private = segment(start: (0, 7), end: (2, 7))", "}",
+      "  line Public = segment(start: (x, 0), end: (x + 8, 0))",
+      "  line Private = segment(start: (0, 7), end: (2, 7))", "  export { Public: Public }", "}",
       "instance First = Maker(x: 10)", "instance Second = Maker(x: 30)"
     ].join("\n");
     const { evaluation, select } = setup(compile(source, true));
@@ -119,7 +119,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       "  }",
       "}",
       "module M() {",
-      "  export line Public = segment(start: (0, 40), end: (20, 40))",
+      "  line Public = segment(start: (0, 40), end: (20, 40))",
+      "  export { Public: Public }",
       "}",
       "instance X = M()"
     ].join("\n"), true);
@@ -166,8 +167,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:copy-reference-group-fixture"),
       normalizedSource: [
         "nui 1", "export module M(y: number) {",
-        "  export line Out = segment(start: (0, y), end: (20, y))",
-        "  line Private = segment(start: (0, y + 5), end: (20, y + 5))", "}"
+        "  line Out = segment(start: (0, y), end: (20, y))",
+        "  line Private = segment(start: (0, y + 5), end: (20, y + 5))", "  export { Out: Out }", "}"
       ].join("\n")
     };
     const graph = await buildMultiDocumentImportGraph({
@@ -199,7 +200,7 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       expect(id, declaration).toBeDefined();
       return id!;
     };
-    const outId = compilerStatementId(libraryArtifact, library.normalizedSource, "export line Out");
+    const outId = compilerStatementId(libraryArtifact, library.normalizedSource, "line Out");
     const privateId = compilerStatementId(libraryArtifact, library.normalizedSource, "line Private");
     const lineAt = (y: number) => {
       const rows = [...evaluation.computedGeometry.values()].filter(geometry =>
