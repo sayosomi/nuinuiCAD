@@ -102,3 +102,28 @@ describe("multi-document snapshot ownership transport", () => {
     expect(presentation.sourceEditing?.sourceText).toBe(fixture.source);
   });
 });
+
+it("#2257 round-trips the two same-Layer but distinct instance selectors as plain snapshot metadata", () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer Seam",
+    "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
+    "  export { seam: layer Seam }", "}",
+    "group Front {", "  instance A = Piece()", "  instance B = Piece()", "}",
+    "layout L {", "  place Front(at: (0, 0))", "}",
+    "svg S(layout: L, layers: [Front::A.seam, Front::B.seam], margin: 0)"
+  ].join("\n");
+  const current = compileDslDocument(source);
+  expect(current.diagnostics).toEqual([]);
+  const serialized = serializeSourceEditingDocument(current);
+  if (!serialized) throw new Error("expected compiled public Layer transport");
+  const { compiled, sourceText } = deserializeSourceEditingDocument(JSON.parse(JSON.stringify(serialized)), undefined);
+  const outputs = compiled.document.svgOutputs;
+  expect(sourceText).toBe(source);
+  expect(outputs[0]!.layers).toEqual(current.document!.svgOutputs[0]!.layers);
+  const [a, b] = outputs[0]!.layers;
+  expect(a!.publicLayer?.layerStatementId).toBeTruthy();
+  expect(a!.publicLayer?.layerStatementId).toBe(b!.publicLayer?.layerStatementId);
+  expect(a!.publicLayer?.instancePath).not.toEqual(b!.publicLayer?.instancePath);
+  expect([a, b].map(layer => source.slice(layer!.sourceSpan.start, layer!.sourceSpan.end)))
+    .toEqual(["Front::A.seam", "Front::B.seam"]);
+});

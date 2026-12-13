@@ -33,7 +33,7 @@ import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatement
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
-import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
   CompileDslResult,
@@ -1499,12 +1499,17 @@ const resolveOutputDeclaration = (
   ? sourceDeclarationFor(token, statementIndex, expected, sourceNamespace, line, diagnostics)
   : null;
 
+const publicOutputLayerDiagnostics = new WeakSet<DslDiagnostic>();
+export const isPublicOutputLayerDiagnostic = (item: DslDiagnostic) => publicOutputLayerDiagnostics.has(item);
+
 const outputLayerReferences = (
   statements: readonly DslStatement[],
   statement: Extract<DslStatement, { kind: "print" | "svg" }>,
   statementIndex: number,
   sourceNamespace: SourceLexicalNamespaceIndex | undefined,
-  diagnostics: DslDiagnostic[]
+  diagnostics: DslDiagnostic[],
+  moduleSemanticAnalysis?: CompileDslContext["moduleSemanticAnalysis"],
+  moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"]
 ): OutputLayerReference[] => {
   const attribute = statement.attrs.find((item) => item.key === "layers");
   if (!attribute) {
@@ -1536,11 +1541,15 @@ const outputLayerReferences = (
     const end = physicalOffsetForValue(span.end);
     return start !== null && end !== null && end > start ? { start, end } : null;
   };
-  const report = (code: string, message: string, span: DslSpan) => diagnostics.push({
-    ...diagnostic(statement.line, message, code),
-    logicalSpan: { start: sourceOffset + span.start, end: sourceOffset + span.end },
-    statementIndex
-  });
+  const report = (code: string, message: string, span: DslSpan, publicSelector = false) => {
+    const item = {
+      ...diagnostic(statement.line, message, code),
+      logicalSpan: { start: sourceOffset + span.start, end: sourceOffset + span.end },
+      statementIndex
+    };
+    if (publicSelector) publicOutputLayerDiagnostics.add(item);
+    diagnostics.push(item);
+  };
   if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
     report("output-layers-list-malformed", "layers は [layer, ...] 形式で指定してください。", { start: 0, end: trimmed.length });
     return [];
@@ -1587,6 +1596,41 @@ const outputLayerReferences = (
     }
     const token = trimmed.slice(start, end);
     const tokenSpan = { start, end };
+    const authored = parseDslAuthoredGeometryOperandReference(token);
+    const member = authored?.postfix?.length === 1 && authored.postfix[0]?.kind === "member" &&
+      !authored.postfix[0].optional ? authored.postfix[0] : null;
+    if (authored && member) {
+      const proof = sourceNamespace && moduleSemanticAnalysis
+        ? resolveSourcePublicLayer(sourceNamespace, statementIndex, authored.path, member.name, moduleSemanticAnalysis, moduleRuntimeContext)
+        : null;
+      if (!proof) {
+        report(moduleSemanticAnalysis ? "output-layer-reference-undefined" : "output-public-layer-reference-unavailable",
+          `公開レイヤー参照を解決できません: ${token}`, tokenSpan, true);
+        continue;
+      }
+      const sourceSpan = physicalSpanForValueRange(tokenSpan);
+      if (!sourceSpan) {
+        report("output-layer-reference-span-unavailable", "layers の参照位置をソース上で特定できません。", tokenSpan, true);
+        continue;
+      }
+      const { declaration, instance, definition, slot, documentId, instancePath } = proof;
+      const identity = sourcePublicLayerSelectionIdentity(instancePath, documentId, declaration.statementId);
+      if (identities.has(identity)) {
+        report("output-layers-duplicate-reference", "同じレイヤーを複数回選択できません。", tokenSpan, true);
+        continue;
+      }
+      identities.add(identity);
+      references.push({
+        identity, name: declaration.name, scopeId: declaration.scopeId, reference: token, sourceSpan,
+        publicLayer: {
+          receiverStatementId: instance.statementId, instancePath, moduleStatementId: definition.statementId,
+          slotBlockStatementId: slot.blockStatementId, slotEntryIndex: slot.entryIndex, slotName: slot.name,
+          layerStatementId: declaration.statementId,
+          ...(documentId === undefined ? {} : { documentId })
+        }
+      });
+      continue;
+    }
     const parsed = parseDslSourceReference(token);
     if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) {
       report("output-layers-entry-malformed", "layers の各項目はレイヤー名または修飾名で指定してください。", tokenSpan);
@@ -1674,11 +1718,15 @@ export const buildSourceOutputModel = ({
   elementIdByStatementIndex,
   stableStatementIdByIndex,
   diagnostics,
-  includeStatement
+  includeStatement,
+  moduleSemanticAnalysis,
+  moduleRuntimeContext
 }: {
   statements: DslStatement[];
   elements: CadElement[];
   nameIndex: NameIndex;
+  moduleSemanticAnalysis?: CompileDslContext["moduleSemanticAnalysis"];
+  moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"];
   sourceNamespace?: SourceLexicalNamespaceIndex;
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
   stableStatementIdByIndex?: ReadonlyMap<number, string>;
@@ -1811,7 +1859,9 @@ export const buildSourceOutputModel = ({
       "print/svg layout の宣言を取得できません。",
       "output-layout-unavailable"
     ));
-    const layers = outputLayerReferences(statements, statement, statementIndex, sourceNamespace, diagnostics);
+    const layers = outputLayerReferences(
+      statements, statement, statementIndex, sourceNamespace, diagnostics, moduleSemanticAnalysis, moduleRuntimeContext
+    );
     if (statement.kind === "print") {
       const paperSource = attr(statement.attrs, "paper") ?? "a4";
       const paper = printPaperOptions.find(option => option.id === paperSource);

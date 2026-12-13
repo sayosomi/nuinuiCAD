@@ -21,7 +21,7 @@ import type {
   PointAnchor
 } from "../types/geometry";
 import type { ForGroupElement, GeometryInputCollectionNode, GeometryInputTarget } from "../model/cadDocumentTypes";
-import { collectTransformationPrefixDeclarationsForSource, compileDslToElements } from "./dslCompiler";
+import { collectTransformationPrefixDeclarationsForSource, compileDslToElements, isPublicOutputLayerDiagnostic } from "./dslCompiler";
 import { resolveTransformationStageSelection } from "./transformationRecipes";
 import {
   buildRootScalarExecutionOrder,
@@ -2020,6 +2020,10 @@ export const compileDslDocument = (
     item.severity === "error" &&
     item.code !== MISSING_ATTRIBUTE_VALUE_CODE &&
     item.code !== "record-constructor-missing-field" &&
+    // The preliminary lexical pass has no final Module authority. Only the
+    // materialized pass can publish the selector; if it cannot run, its
+    // predecessor's diagnostic remains in the final error set.
+    !(hasModuleStatements && item.code === "output-public-layer-reference-unavailable") &&
     !isTransformationAuthoringDiagnostic(item, parsed.statements) &&
     !(hasModuleStatements && item.code?.includes("transformation"));
   const earlyFatalDiagnostics = baseDiagnostics.filter(isEarlyFatalDiagnostic);
@@ -2048,7 +2052,9 @@ export const compileDslDocument = (
       statementMap: versionValidation.majorVersion === 1 && parsed.statements.some((statement) => statement.kind === "transformation" || statement.kind === "extract" || statement.kind === "example")
         ? currentSourceStatementMap() : null,
       sourceLines,
-      diagnostics: baseDiagnostics,
+      diagnostics: hasModuleStatements && earlyFatalDiagnostics.length
+        ? baseDiagnostics.filter(item => item.code !== "output-public-layer-reference-unavailable")
+        : baseDiagnostics,
       spans,
       sourceElementsByStatementIndex: sourceElementsFor(compiled),
       ...(compiled.transformationRecipes ? { transformationRecipes: compiled.transformationRecipes } : {}),
@@ -5297,6 +5303,7 @@ export const compileDslDocument = (
         diagnostic.code === "source-reference-undefined" ||
         (diagnostic.logicalSpan !== undefined && diagnostic.statementIndex !== undefined &&
           (finalIndependentDiagnostics?.has(diagnostic) === true ||
+            isPublicOutputLayerDiagnostic(diagnostic) ||
             diagnostic.code === "module-undefined-export" || diagnostic.code === "module-private-member" ||
             diagnostic.code === "module-geometry-type-mismatch")))
         ? projectCompilerDiagnostic(diagnostic)
