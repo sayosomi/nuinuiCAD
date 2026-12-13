@@ -168,8 +168,7 @@ it("#2155 displays and copies just the selected index or length value from the n
   expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
 });
 
-const graphSetup = async () => {
-  const source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5';
+const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5') => {
   const harness = setup(source);
   harness.fixture.editor.selection.active.line = 2;
   const local = harness.authority();
@@ -1175,6 +1174,54 @@ it("#2172 copies just the selected value of the nested definition-local const vi
   picker.select(0);
   picker.accept();
   await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("11"));
+});
+
+it("#2158 displays one actual coalesce result and copies only the reached primitive", async () => {
+  const lines = ["nui 1", "record R(flag: boolean, label: string)",
+    'const r: R? = R(flag: false, label: "")', "const missing: R? = none",
+    "const flag: boolean = r?.flag ?? true", 'const label: string = r?.label ?? "fallback"',
+    'const reached: string = missing?.label ?? "fallback"'];
+  const { fixture, run, pickers, request } = setup(lines.join("\r\n"), "en", true);
+  for (const [i, token, copied, expression] of [
+    [4, "??", "false", "r?.flag ?? true"], [5, "??", "", 'r?.label ?? "fallback"'],
+    [6, '"fallback"', "fallback", '"fallback"']
+  ] as const) {
+    fixture.editor.selection.active = { line: i, character: lines[i]!.indexOf(token) };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items.map(item => [item.label, item.description])).toEqual([[i === 4 ? copied : JSON.stringify(copied), "= " + expression]]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(copied);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("?.") + 2 };
+  await run();
+  expect(request).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("true") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("??") };
+  await run();
+  pickers.at(-1)!.esc();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+});
+
+it("#2158 graph coalesce and fallback never dispatch or copy through the registered command", async () => {
+  for (const initializer of ["[]", "none"]) {
+    const line = "const seen: number = items?.length ?? 17";
+    const source = ["nui 1", 'import "./parts.nui" as lib', `const items: number[]? = ${initializer}`, line].join("\n");
+    const harness = await graphSetup(source);
+    for (const token of ["??", "17"]) {
+      harness.fixture.editor.selection.active = { line: 3, character: line.indexOf(token) };
+      await harness.run();
+      expect(harness.pickers.at(-1)!.items[0]?.label).toBe("Close");
+    }
+    expect(harness.request).not.toHaveBeenCalled();
+    expect(harness.rust.get).not.toHaveBeenCalled();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }
 });
 
 it.each([false, true])("#2156 shows only the selected authored field result and copies only its value (ordered=%s)", async ordered => {

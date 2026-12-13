@@ -2,7 +2,7 @@ import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isDrawableNumericInspectionKey, isInspectionCollectionLength, isPrimitiveInspectionCollectionIndex, isStaticDrawableNumericInspectionNode, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isDrawableNumericInspectionKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, isStaticDrawableNumericInspectionNode, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 const MAX_NODES = 20_000;
 const MAX_BYTES = 1_048_576;
@@ -130,7 +130,7 @@ const runtimeDrawableProof = (elements: ReadonlyMap<string, CadElement> | undefi
 };
 
 const childrenFor = (
-  node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean
+  node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean
 ): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
@@ -138,7 +138,8 @@ const childrenFor = (
     case "reference": return node.bindingId && !node.optionalCollectionMatch ? [] : null;
     case "unary": return [{ role: { role: "operand" }, node: node.operand }];
     case "binary": return node.operator === "??"
-      ? node.left.type?.kind === "optional" && (node.left.kind === "reference" || node.left.kind === "noneLiteral")
+      ? node.left.type?.kind === "optional" && (node.left.kind === "reference" || node.left.kind === "noneLiteral" ||
+        allowOptional && isPrimitiveOptionalInspectionWitness(node.left))
         ? [{ role: { role: "right" }, node: node.right }] : null
       : [{ role: { role: "left" }, node: node.left }, { role: { role: "right" }, node: node.right }];
     case "group": return [{ role: { role: "expression" }, node: node.expression }];
@@ -226,6 +227,7 @@ export const createScalarInspectionCapture = (
       if (!sameSpan(root.span, selector.rootSpan)) return undefined;
 
       // Index only this owner. Parent paths are not copied during discovery.
+      const allowOptional = selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector);
       const childrenByNode = new Map<TypedScalarExpression, readonly Child[]>();
       const pending = [root];
       const proveDrawable = root.type?.kind === "number" ? runtimeDrawableProof(elements) : undefined;
@@ -235,7 +237,7 @@ export const createScalarInspectionCapture = (
         if (childrenByNode.size + controlWitnesses.size >= MAX_NODES || childrenByNode.has(node) || controlWitnesses.has(node) || !spanValid(node.span) ||
             node.span.start < root.span.start || node.span.end > root.span.end) return undefined;
         if (selector.ownerKind === "drawableNumeric" && !isStaticDrawableNumericInspectionNode(node)) return undefined;
-        const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered");
+        const children = childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witness = node.kind === "valueMatch" ? node.scrutinee :
@@ -250,9 +252,13 @@ export const createScalarInspectionCapture = (
         for (const child of children) pending.push(child.node);
       }
       let target = root;
+      const enclosingOptional: Array<{ owner: TypedScalarExpression; witness: TypedScalarExpression; right: TypedScalarExpression }> = [];
       for (const role of selector.targetPath) {
         const child = childrenByNode.get(target)?.find(candidate => sameRole(candidate.role, role));
         if (!child) return undefined;
+        if (target.kind === "binary" && target.operator === "??" && target.left.kind === "optionalMember") {
+          enclosingOptional.push({ owner: target, witness: target.left, right: target.right });
+        }
         target = child.node;
       }
       if (!sameSpan(target.span, selector.targetSpan)) return undefined;
@@ -285,6 +291,10 @@ export const createScalarInspectionCapture = (
           const ownerRoot = values.get(root);
           if (invalid || !ownerRoot || published.status !== "ok" ||
               published.type.kind !== ownerRoot.kind || !sameValue(ownerRoot, published.value)) return null;
+          for (const { owner, witness, right } of enclosingOptional) {
+            const observation = controlWitnesses.get(witness);
+            if (!values.has(owner) || !observation || !("present" in observation) || observation.present || !values.has(right)) return null;
+          }
 
           const rows: ScalarInspectionNode[] = [];
           type Row = { node: TypedScalarExpression; parent: Row | null; role?: ScalarInspectionRole; depth: number; pathBytes: number };
