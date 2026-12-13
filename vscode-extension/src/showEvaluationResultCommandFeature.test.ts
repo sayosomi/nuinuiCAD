@@ -1467,3 +1467,242 @@ it("#2188 keeps strict failure and stale/cancelled publications out of the clipb
   pickers.at(-1)!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("");
 });
+
+it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
+  "#2199 uses the active materialized point name and copies only its selected value (%s)", async (language, label) => {
+    const lines = ["nui 1", "const P: point = coordinate(x: 3, y: 4)", "const Q: point = coordinate(x: 8, y: 9)",
+      "point Observed = from(source: P)", "point Twin = from(source: P, visible: false)", "point Other = from(source: Q)"];
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
+    fixture.editor.selection.anchor = { line: 5, character: 6 };
+    expect(request).not.toHaveBeenCalled();
+    for (const [i, delta, copied] of [[0, 0, "(3, 4)"], [1, 2, "3"], [2, "Observed".length, "4"]] as const) {
+      fixture.editor.selection.active = { line: 3, character: 6 + delta };
+      await run();
+      expect(request).toHaveBeenCalledTimes(i + 1);
+      expect(request.mock.calls[i]?.[0]).not.toHaveProperty("inspectionSelector");
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(row => [row.label, row.description])).toEqual([["(3, 4)", label], ["3", "x"], ["4", "y"]]);
+      picker.select(i);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(copied);
+    }
+    for (const [line, value] of [[4, "(3, 4)"], [5, "(8, 9)"]] as const) {
+      fixture.editor.selection.active = { line, character: 6 };
+      await run();
+      expect(pickers.at(-1)!.items.map(row => row.label)).toEqual([value, ...value.slice(1, -1).split(", ")]);
+    }
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+  }
+);
+
+it("#2199 refuses non-name, imported, failed and stale point results without copying", async () => {
+  const lines = ["nui 1", "const Zero: number = 0", "const P: point = coordinate(x: 3, y: 4)",
+    "const Bad: point = coordinate(x: 3 / Zero, y: 4)", "point Observed = from(source: P)",
+    "point Failed = from(source: Bad)", "const Edge: line = segment(start: (0, 0), end: (3, 4))",
+    "line Supported = from(source: Edge)"];
+  const local = setup(lines.join("\n"), "en", true);
+  const { fixture, run, pickers, request, rust, replaceSession, authority } = local;
+  for (const caret of [{ line: 4, character: 0 }, { line: 4, character: lines[4]!.lastIndexOf("P") },
+    { line: 4, character: lines[4]!.indexOf(" =") + 1 }, { line: 7, character: lines[7]!.lastIndexOf("Edge") }]) {
+    fixture.editor.selection.active = caret;
+    await run();
+    expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  }
+  expect(request).not.toHaveBeenCalled();
+  expect(rust.get).not.toHaveBeenCalled();
+  fixture.editor.selection.active = { line: 5, character: 6 };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers.at(-1)?.items[0]).toMatchObject({ label: "Close", detail: expect.any(String) });
+
+  fixture.editor.selection.active = { line: 4, character: 6 };
+  request.mockRejectedValueOnce(new Error("Rust unavailable"));
+  await run();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+
+  for (const invalidate of [
+    () => pickers.at(-1)!.esc(),
+    () => { fixture.editor.selection.active.character++; },
+    () => { fixture.generation++; },
+    () => { fixture.doc.version++; }
+  ]) {
+    fixture.editor.selection.active = { line: 4, character: 6 };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toHaveLength(3);
+    picker.select(0);
+    invalidate();
+    picker.accept();
+  }
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  fixture.editor.selection.active = { line: 4, character: 6 };
+  await run();
+  const snapshotPicker = pickers.at(-1)!;
+  expect(snapshotPicker.items.map(row => row.label)).toEqual(["(3, 4)", "3", "4"]);
+  const live = authority()!.session.runtimeEvaluationSnapshot()!.compiled;
+  const version = fixture.doc.version, generation = fixture.generation, selection = { ...fixture.editor.selection.active };
+  const replacement = createNuiLanguageSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });
+  expect(replacement.runtimeEvaluationSnapshot()!.compiled).not.toBe(live);
+  replaceSession(replacement);
+  expect([fixture.doc.version, fixture.generation, fixture.editor.selection.active]).toEqual([version, generation, selection]);
+  snapshotPicker.select(0);
+  snapshotPicker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  const graph = await graphSetup(['nui 1', 'import "./parts.nui" as lib', lines[2]!, lines[4]!].join("\n"));
+  graph.fixture.editor.selection.active = { line: 3, character: 6 };
+  await graph.run();
+  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  expect(graph.request).not.toHaveBeenCalled();
+  expect(graph.rust.get).not.toHaveBeenCalled();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it.each(["en", "ja"] as const)("#2199 shows materialized line/path result rows and copies raw values (%s)", async language => {
+  const prefix = ["nui 1", "group G {",
+    "  line Edge = segment(start: (0,0), end: (10,0))",
+    "  const Round: path = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+    "  line Offset = offset(sources: [Edge], distance: 2, side: @right, closed: false)",
+    "  line Next = segment(start: (10,0), end: (10,10))",
+    "  line Joined = join(paths: [Edge, Next], closed: false)",
+    "  const Poly: path = polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)"];
+  const cases = [
+    ["line", "Straight", "Edge", [0, 3, 4, 5, 6], ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    ["path", "Wide", "Edge", [0, 3, 4, 5, 6], ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    ["path", "Arc", "Round", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      [String(Math.PI * 5), "10", "(0, 0)", "(10, 0)", `(${Math.cos(Math.PI / 2) * 10}, 10)`, "90", "0", "90", "0", "90"]],
+    ["path", "Bezier", "Curve", [0, 3, 4, 5, 6], ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    ["path", "Inset", "Offset", [0, 3, 4, 10, 5, 6], ["10", "(0, -2)", "(10, -2)", "false", "0", "180"]],
+    ["path", "Joint", "Joined", [0, 3, 4, 10, 5, 6], ["20", "(0, 0)", "(10, 10)", "false", "0", "270"]],
+    ["path", "Polygon", "Poly", [0, 3, 4, 10, 5, 6], ["7", "(0, 0)", "(4, 3)", "false", "0", "270"]]
+  ] as const;
+  const lines = [...prefix, ...cases.map(([category, name, operand]) => `  ${category} ${name} = from(source: ${operand})`), "}"];
+  const { fixture, run, request, pickers, rust } = setup(lines.join("\r\n"), language, true);
+  const descriptions = language === "en"
+    ? ["Length", "Radius", "Center point", "Start point", "End point", "Start angle", "End angle", "Sweep angle",
+      "Start radius angle", "End radius angle", "Closed"]
+    : ["長さ", "半径", "中心点", "始点", "終点", "始点角度", "終点角度", "回転角", "始点半径角度", "終点半径角度", "閉じているか"];
+  expect(request).not.toHaveBeenCalled();
+  expect(rust.get).not.toHaveBeenCalled();
+  let count = 0;
+  const destinations = new Set<string>();
+  for (const [offset, [, name, operand, fields, values]] of cases.entries()) {
+    const line = prefix.length + offset;
+    const opening = lines[line]!.indexOf(name);
+    for (const [row, value] of values.entries()) {
+      fixture.editor.selection.active = { line, character: opening + [0, 1, name.length][row % 3]! };
+      await run();
+      expect(request).toHaveBeenCalledTimes(++count);
+      const input = request.mock.calls.at(-1)![0];
+      expect(input).not.toHaveProperty("inspectionSelector");
+      const id = input.elements.find(element => element.name === name)?.id;
+      expect(id).toBeTruthy();
+      expect(id).not.toBe(input.elements.find(element => element.name === operand)?.id);
+      destinations.add(id!);
+      const picker = pickers.at(-1)!;
+      expect(picker.activeItems).toEqual([picker.items[0]]);
+      expect(picker.items.map(item => item.description)).toEqual(fields.map(field => descriptions[field]));
+      expect(picker.items[row]?.label).toBe(value);
+      picker.select(row);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(count);
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+    }
+    fixture.editor.selection.active = { line, character: lines[line]!.lastIndexOf(operand) };
+    await run();
+    expect(request).toHaveBeenCalledTimes(count);
+    expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([language === "en" ? "Close" : "閉じる"]);
+  }
+  expect(destinations.size).toBe(cases.length);
+});
+
+it.each(["line", "path"] as const)("#2199 %s admission preserves invalid, failed and stale no-copy behavior", async category => {
+  const lines = ["nui 1", "const Zero: number = 0",
+    "const Good: line = segment(start: (0,0), end: (10,0))",
+    "const Bad: line = segment(start: (0,0), end: (10 / Zero,0))",
+    `${category} Valid = from(source: Good)`, `${category} Failed = from(source: Bad)`];
+  const { fixture, run, request, rust, pickers } = setup(lines.join("\n"), "en", true);
+  const active = { line: 4, character: lines[4]!.indexOf("Valid") };
+  for (const caret of [{ line: 4, character: 0 }, { line: 4, character: lines[4]!.lastIndexOf("Good") }]) {
+    fixture.editor.selection.active = caret;
+    await run();
+    expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  }
+  expect(rust.get).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("Failed") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers.at(-1)?.items).toEqual([expect.objectContaining({ label: "Close", detail: expect.any(String) })]);
+  fixture.editor.selection.active = { ...active };
+  request.mockRejectedValueOnce(new Error("eligible Rust failed"));
+  await run();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  let invocations = 2;
+  for (const invalidate of [
+    () => pickers.at(-1)!.esc(),
+    () => { fixture.editor.selection.active.character++; },
+    () => { fixture.generation++; },
+    () => { fixture.doc.version++; }
+  ]) {
+    fixture.editor.selection.active = { ...active };
+    await run();
+    expect(request).toHaveBeenCalledTimes(++invocations);
+    expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("inspectionSelector");
+    const picker = pickers.at(-1)!;
+    expect(picker.items.map(row => row.label)).toEqual(["10", "(0, 0)", "(10, 0)", "0", "180"]);
+    picker.select(1);
+    invalidate();
+    picker.accept();
+  }
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  const graph = await graphSetup(["nui 1", 'import "./parts.nui" as lib', lines[2]!, lines[4]!].join("\n"));
+  graph.fixture.editor.selection.active = { line: 3, character: active.character };
+  await graph.run();
+  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  expect(graph.request).not.toHaveBeenCalled();
+});
+
+it.each(["line", "path"] as const)("#2199 %s command selects the final destination rather than its source or sibling", async category => {
+  const lines = [
+    "nui 1", "line Source = segment(start: (0,0), end: (10,0))",
+    `${category} Destination = from(source: Source)`,
+    `${category} Sibling = from(source: Source)`,
+    "move Destination(from: (0,0), to: (20,0))", "move Sibling(from: (0,0), to: (60,0))"
+  ];
+  const { fixture, run, request, pickers, replaceSession, authority } = setup(lines.join("\n"), "en", true);
+  fixture.editor.selection.active = { line: 2, character: lines[2]!.indexOf("Destination") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  const input = request.mock.calls[0]![0];
+  expect(input).not.toHaveProperty("inspectionSelector");
+  const [destination, source, sibling] = ["Destination", "Source", "Sibling"].map(name =>
+    input.elements.find(element => element.name === name)!.id
+  );
+  expect(new Set([destination, source, sibling]).size).toBe(3);
+  const picker = pickers.at(-1)!;
+  expect(picker.items.map(row => row.label)).toEqual(["10", "(20, 0)", "(30, 0)", "0", "180"]);
+  picker.select(1);
+  picker.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("(20, 0)");
+  mocks.clipboard.mockClear();
+
+  await run();
+  const snapshotPicker = pickers.at(-1)!;
+  expect(snapshotPicker.items.map(row => row.label)).toEqual(["10", "(20, 0)", "(30, 0)", "0", "180"]);
+  const captured = authority()!.session.runtimeEvaluationSnapshot()!.compiled;
+  const version = fixture.doc.version, generation = fixture.generation, selection = { ...fixture.editor.selection.active };
+  const replacement = createNuiLanguageSession(fixture.doc.getText(), { stagedRootScalarReferenceRoles: true });
+  expect(replacement.runtimeEvaluationSnapshot()!.compiled).not.toBe(captured);
+  replaceSession(replacement);
+  expect([fixture.doc.version, fixture.generation, fixture.editor.selection.active]).toEqual([version, generation, selection]);
+  snapshotPicker.select(1);
+  snapshotPicker.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
