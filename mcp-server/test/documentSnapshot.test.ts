@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -283,7 +284,7 @@ describe("inspectNuiDocument", () => {
 describe("#2351 example-scoped imports in document_inspect", () => {
   it("inspects both reciprocal examples and a normal importer with actual current compile results", async () => {
     const a = [
-      "nui 1", "export module A() {", "  line fromA = segment(start: (0, 0), end: (20, 0))", "}",
+      "nui 1", "const SpareValue: number = 31", "export module A() {", "  line fromA = segment(start: (0, 0), end: (20, 0))", "}",
       "example {", '  import "./b.nui" as b', "  instance a = A()", "  instance sample = b::B()", "}"
     ].join("\r\n");
     const b = [
@@ -300,6 +301,12 @@ describe("#2351 example-scoped imports in document_inspect", () => {
       expect(result.compileStatus).toBe("valid");
       expect(result.diagnostics.compile).toEqual([]);
       expect(result.diagnostics.binding).toEqual([]);
+      if (name === "a.nui") {
+        const rows = result.diagnostics.lint.filter(row => row.code === "unused-typed-declaration");
+        expect(rows.map(row => [row.severity, row.range?.segments[0]?.from.line, rangeText(a, row.range!)])).toEqual([
+          ["warning", 2, "SpareValue"]
+        ]);
+      }
       expect(result.currentSemantics).toEqual({ available: true, sourceRevision: result.lifecycle.sourceRevision });
       expect(result.lifecycle.currentCompiledSourceRevision).toBe(result.lifecycle.sourceRevision);
       expect(result.summary.elements.filter(element => element.type === "line").map(element => element.name).sort()).toEqual(elements);
@@ -352,5 +359,39 @@ describe("#2351 example-scoped imports in document_inspect", () => {
     const diagnostic = result.diagnostics.compile.find(item => item.code === "import-missing");
     expect(diagnostic).toMatchObject({ severity: "error", sourceRevision: result.lifecycle.sourceRevision });
     expect(rangeText(source, diagnostic!.range!)).toBe('  import "./missing.nui" as missing');
+  });
+  it("reports the exact root ordinary import error when the root also has a legal example import", async () => {
+    const source = ["nui 1", 'import "./missing.nui" as ordinary', "const SpareValue: number = 31",
+      "example {", '  import "./ok.nui" as preview', "  point local = coordinate(x: 3, y: 4)", "}"].join("\r\n");
+    const files = await makeTempWorkspace({ "main.nui": source, "ok.nui": "nui 1" });
+    const result = await inspectNuiDocument(files.get("main.nui")!);
+    expect(result.currentSemantics).toEqual({ available: false, sourceRevision: null });
+    expect(result.summary.elements).toEqual([]);
+    const rows = result.diagnostics.compile.filter(row => row.code === "import-missing");
+    expect(rows.map(row => [row.severity, row.sourceRevision, rangeText(source, row.range!)])).toEqual([
+      ["error", result.lifecycle.sourceRevision, 'import "./missing.nui" as ordinary']
+    ]);
+    expect(result.diagnostics.lint.filter(row => row.code === "unused-typed-declaration")).toEqual([]);
+  });
+
+  it("keeps a saved Module recursion diagnostic on its saved document rather than the root", async () => {
+    const saved = ["nui 1", "export module Loop() {", "  instance Again = Loop()", "}"].join("\n");
+    const source = ["nui 1", "example {", '  import "./saved.nui" as saved',
+      "  instance Preview = saved::Loop()", "}"].join("\n");
+    const files = await makeTempWorkspace({ "main.nui": source, "saved.nui": saved });
+    const result = await inspectNuiDocument(files.get("main.nui")!);
+    expect(result.compileStatus).toBe("fatal");
+    expect(result.summary.elements).toEqual([]);
+    expect(result.diagnostics.compile.map(row => row.code)).not.toContain("module-unresolved-callee");
+    const from = saved.indexOf("Again");
+    const to = from + "Again".length;
+    expect(result.diagnostics.dependencies).toEqual([expect.objectContaining({
+      code: "module-recursion", severity: "error",
+      location: {
+        source: { kind: "dependency-saved", documentId: expect.stringContaining("/saved.nui"),
+          savedSourceFingerprint: "sha256:" + createHash("sha256").update(saved).digest("hex") },
+        range: { from, to }
+      }
+    })]);
   });
 });

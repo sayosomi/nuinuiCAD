@@ -100,6 +100,68 @@ it("#2351 resolves the used and unused example-local imports before lint", async
   })]);
 });
 
+
+it.each(["dependency", "formal-output"].flatMap(purpose =>
+  [false, true].map(used => ({ purpose, used }))))(
+  "#2351 keeps omitted example lint local ($purpose, omitted alias used=$used)",
+  async ({ purpose, used }) => {
+    const outsideId = "projected-caller";
+    const previewHostId = "projected-preview-host";
+    const peerId = "projected-peer";
+    const local = [
+      "nui 1", 'import "./spare.nui" as LocalSpare', 'import "./peer.nui" as PeerLib',
+      "export module Visible() {", "}", "instance LocalPeer = PeerLib::Peer()",
+      "example {", '  import "./preview.nui" as PreviewLib',
+      ...(used ? ["  instance Example = PreviewLib::Pocket()"] : []), "}"
+    ].join("\n");
+    const peer = ["nui 1", 'import "./peerSpare.nui" as PeerSpare', "export module Peer() {", "}"].join("\n");
+    const outside = ["nui 1", 'import "./host.nui" as HostLib', "instance Caller = HostLib::Visible()"].join("\n");
+    const deps = new Map([
+      [outsideId + "|./host.nui", savedSource(previewHostId, "sha256:preview-host", local)],
+      [previewHostId + "|./spare.nui", library("unused-retained")],
+      [previewHostId + "|./peer.nui", savedSource(peerId, "sha256:peer", peer)],
+      [previewHostId + "|./preview.nui", library("preview-only-omitted")],
+      [peerId + "|./peerSpare.nui", library("peer-spare")]
+    ]);
+    const dependency = purpose === "dependency";
+    const root = dependency ? rootSource(outsideId, outside, 2) : rootSource(previewHostId, local, 2);
+    const baseLoader = loaderFrom(deps);
+    const load = vi.spyOn(baseLoader, "loadSavedDependency");
+    const graph = await buildMultiDocumentImportGraph({
+      root, loader: baseLoader, declarationContributors: [moduleDeclarationContributor],
+      rootPurpose: dependency ? "authoring" : "formal-output"
+    });
+    const analysis = analyzeMultiDocumentModuleSemantics(graph);
+    expect(graph.valid).toBe(true);
+    expect(analysis.valid).toBe(true);
+    const node = graph.nodes.get(documentIdFromHost(previewHostId))!;
+    expect(node.imports.map(edge => edge.alias)).toEqual(["LocalSpare", "PeerLib"]);
+    expect(load.mock.calls.map(call => call[1]).sort()).toEqual([
+      ...(dependency ? ["./host.nui"] : []), "./peer.nui", "./peerSpare.nui", "./spare.nui"
+    ]);
+    expect(graph.dependencyFingerprints.has(documentIdFromHost("preview-only-omitted"))).toBe(false);
+    const proof = analyzeAuthoredModuleSemanticsForLint(graph, analysis, node.documentId);
+    expect(proof.status).toBe(used ? "incomplete" : "available");
+    const owner = dependency
+      ? { kind: "dependency-saved", documentId: previewHostId, savedSourceFingerprint: "sha256:preview-host" }
+      : { kind: "root-current", documentId: previewHostId, sourceRevision: 2 };
+    const warning = (text: string, alias: string, source: unknown) => {
+      const from = text.indexOf(alias);
+      expect(from).toBeGreaterThan(0);
+      return expect.objectContaining({
+        code: "unused-import", severity: "warning",
+        location: { source, range: { from, to: from + alias.length } }
+      });
+    };
+    const diagnostics = analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis });
+    expect(diagnostics).toHaveLength(used ? 1 : 2);
+    expect(diagnostics).toEqual(expect.arrayContaining([
+      warning(peer, "PeerSpare", { kind: "dependency-saved", documentId: peerId, savedSourceFingerprint: "sha256:peer" }),
+      ...(used ? [] : [warning(local, "LocalSpare", owner)])
+    ]));
+  }
+);
+
 describe("multi-document unused-import lint diagnostics", () => {
 
   it.each(["authoring", "dependency", "formal-output"] as const)(

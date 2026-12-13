@@ -14,6 +14,7 @@ import {
   documentIdFromHost,
   moduleDeclarationContributor,
   savedSourceFingerprintFromHost,
+  type DocumentQualifiedSourceLocation,
   type MultiDocumentSavedSourceLoader
 } from "@nuinuicad/nui-language/workspace";
 
@@ -100,6 +101,14 @@ export type DocumentInspectDto = {
     compile: DiagnosticDto[];
     binding: DiagnosticDto[];
     lint: DiagnosticDto[];
+    /** Dependency errors use the saved document's authority and offsets, not root coordinates. */
+    dependencies?: Array<{
+      severity: "error";
+      code: string;
+      message: string;
+      presentation?: DslDiagnostic["presentation"];
+      location: DocumentQualifiedSourceLocation;
+    }>;
   };
   summary: {
     declarations: DeclarationSummaryDto[];
@@ -451,28 +460,36 @@ export const inspectNuiDocument = async (
   const declarations = currentCompiled.statements
     .map(declarationSummary)
     .filter((item): item is DeclarationSummaryDto => item !== null);
-  const exampleImportDiagnostics = graphCompileUnavailable ? graph.diagnostics.flatMap(diagnostic => {
+  const unavailableGraphDiagnostics = graphCompileUnavailable
+    ? [...graph.diagnostics, ...(moduleAnalysis?.diagnostics ?? [])] : [];
+  const isCurrentRootRange = ({ source: owner, range }: DocumentQualifiedSourceLocation): boolean =>
+    owner.kind === "root-current" && owner.documentId === rootDocumentId &&
+    owner.sourceRevision === source.sourceRevision && range.from >= 0 &&
+    range.to <= source.normalizedSource.length && range.to > range.from;
+  const graphRootDiagnostics = unavailableGraphDiagnostics.flatMap(diagnostic => {
     const { location } = diagnostic;
-    if (location.source.kind !== "root-current" || location.source.documentId !== rootDocumentId ||
-        location.source.sourceRevision !== source.sourceRevision ||
-        !exampleImports.some(directive => directive.location.range.from === location.range.from &&
-          directive.location.range.to === location.range.to)) return [];
+    if (!isCurrentRootRange(location)) return [];
     const position = positionAt(lineStarts, source.normalizedSource.length, location.range.from);
     return [diagnosticDto({
       severity: "error", code: diagnostic.code, message: diagnostic.message, presentation: diagnostic.presentation,
       line: position.line, column: position.column, sourceRevision: source.sourceRevision,
       physicalSpan: { sourceRevision: source.sourceRevision, segments: [location.range] }, exactSpanOnly: true
     }, source.sourceRevision, source.normalizedSource, lineStarts)];
-  }) : [];
+  });
+  const dependencyDiagnostics = unavailableGraphDiagnostics.flatMap(({ code, message, presentation, location }) => {
+    const { source: owner, range } = location;
+    if (owner.kind !== "dependency-saved") return [];
+    const saved = graph.nodes.get(owner.documentId)?.artifact.source;
+    if (saved?.kind !== "dependency-saved" || saved.savedSourceFingerprint !== owner.savedSourceFingerprint ||
+        range.from < 0 || range.to > saved.normalizedSource.length || range.to <= range.from) return [];
+    return [{ severity: "error" as const, code, message, ...(presentation ? { presentation } : {}), location }];
+  });
+  const acceptedCompileDiagnostics = graphCompileUnavailable
+    ? root?.artifact.parsed.diagnostics ?? [] : currentCompiled.diagnostics;
+  const acceptedBindingDiagnostics = graphCompileUnavailable ? [] : currentCompiled.bindingIssueDiagnostics ?? [];
+  const acceptedLintDiagnostics = graphCompileUnavailable ? [] : analyzeDslLintDiagnostics(currentCompiled);
   const rootLintDiagnostics = analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis })
-    .filter((diagnostic) =>
-      diagnostic.location.source.kind === "root-current" &&
-      diagnostic.location.source.documentId === rootDocumentId &&
-      diagnostic.location.source.sourceRevision === source.sourceRevision &&
-      diagnostic.location.range.from >= 0 &&
-      diagnostic.location.range.to <= source.normalizedSource.length &&
-      diagnostic.location.range.to > diagnostic.location.range.from
-    )
+    .filter(diagnostic => isCurrentRootRange(diagnostic.location))
     .map((diagnostic) => {
       const position = positionAt(lineStarts, source.normalizedSource.length, diagnostic.location.range.from);
       const asDslDiagnostic: DslDiagnostic = {
@@ -509,15 +526,16 @@ export const inspectNuiDocument = async (
         : null
     },
     diagnostics: {
-      compile: currentCompiled.diagnostics.map((diagnostic) =>
+      compile: acceptedCompileDiagnostics.map((diagnostic) =>
         diagnosticDto(diagnostic, source.sourceRevision, source.normalizedSource, lineStarts)
-      ).concat(exampleImportDiagnostics),
-      binding: (currentCompiled.bindingIssueDiagnostics ?? []).map((diagnostic) =>
+      ).concat(graphRootDiagnostics),
+      binding: acceptedBindingDiagnostics.map((diagnostic) =>
         diagnosticDto(diagnostic, source.sourceRevision, source.normalizedSource, lineStarts)
       ),
-      lint: analyzeDslLintDiagnostics(localCompiled).map((diagnostic) =>
+      lint: acceptedLintDiagnostics.map((diagnostic) =>
         diagnosticDto(diagnostic, source.sourceRevision, source.normalizedSource, lineStarts)
-      ).concat(rootLintDiagnostics)
+      ).concat(rootLintDiagnostics),
+      ...(dependencyDiagnostics.length ? { dependencies: dependencyDiagnostics } : {})
     },
     summary: {
       declarations,
