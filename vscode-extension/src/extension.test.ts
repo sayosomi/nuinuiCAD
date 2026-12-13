@@ -20753,43 +20753,152 @@ it.each(["normal-only", "main-only", "normal-first", "main-first", "two-importer
         return;
       }
 
-      const normalReady = async (document: TestDocument) => vi.waitFor(() => {
-        expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({
-          status: "current", owner: "multi-document", documentVersion: document.version
+      // Observe the real event-handler promises and the collection writes made
+      // inside each synchronous host notification, without substituting results.
+      const lifecycle = host as unknown as {
+        activateRoot(document: vscode.TextDocument): Promise<void>;
+        refreshRootsContaining(documentId: string, exclude?: string): Promise<void>;
+        savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void>;
+        readSavedSnapshot(uri: vscode.Uri): Promise<{ normalizedSource: string; savedSourceFingerprint: string }>;
+        notifyDiagnosticsChanged(uri: string): void;
+      };
+      const activateRoot = vi.spyOn(lifecycle, "activateRoot");
+      const refreshRoots = vi.spyOn(lifecycle, "refreshRootsContaining");
+      const savedFileChanged = vi.spyOn(lifecycle, "savedFileChanged");
+      const readSavedSnapshot = vi.spyOn(lifecycle, "readSavedSnapshot");
+      const current = (doc: TestDocument, source: string) => {
+        const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        if (state.status !== "current" || state.owner !== "multi-document") {
+          throw new Error(`expected a settled multi-document graph for ${doc.uri.toString()}`);
+        }
+        expect(state.documentVersion).toBe(doc.version);
+        expect(state.snapshot.graph.rootSource).toMatchObject({
+          documentId: doc.uri.toString(), normalizedSource: source, kind: "root-current"
         });
-      });
-      const updateSource = async (source: string) => {
+        expect(state.snapshot.graph.valid).toBe(true);
+        return state.snapshot;
+      };
+      const publications: Array<{ root: string; snapshot: unknown; keys: string[] }> = [];
+      const notify = lifecycle.notifyDiagnosticsChanged.bind(lifecycle);
+      const notifications = vi.spyOn(lifecycle, "notifyDiagnosticsChanged").mockImplementation(uri => {
         const priorWrites = collection.set.mock.calls.length;
+        notify(uri);
+        const doc = mocks.textDocuments.find(candidate => candidate.uri.toString() === uri);
+        const state = doc && host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        if (state && state.status === "current" && state.owner === "multi-document") {
+          publications.push({
+            root: uri, snapshot: state.snapshot,
+            keys: collection.set.mock.calls.slice(priorWrites).map(([target]) => target.toString())
+          });
+        }
+      });
+      const normalUri = normal.uri.toString();
+      const mainUri = main.uri.toString();
+      const published = (since: number, root: string, snapshot: unknown) => {
+        const matching = publications.slice(since).findLast(row => row.root === root);
+        expect(matching?.snapshot).toBe(snapshot);
+        expect(matching?.keys).toContain(normalUri);
+      };
+      const savedDependency = (snapshot: ReturnType<typeof current>, source: string) => {
+        const node = [...snapshot.graph.nodes.values()].find(node => node.artifact.source.documentId === normalUri);
+        expect(node?.artifact.source).toMatchObject({
+          kind: "dependency-saved", normalizedSource: source,
+          savedSourceFingerprint: `sha256:${createHash("sha256").update(source).digest("hex")}`
+        });
+      };
+      const unusedRow = "Import alias 'unused' is not used anywhere. | warning | 2:24–2:30";
+      const bangRow = "Import alias 'bangLib' is not used anywhere. | warning | 1:22–1:29";
+      const rows = () => warnings().map(({ message, severity, range }) =>
+        `${message} | ${severity === 1 ? "warning" : severity} | ${range.start.line}:${range.start.character}–${range.end.line}:${range.end.character}`
+      ).sort();
+      const updateSource = async (source: string) => {
+        const before = current(normal, normal.getText());
+        const importer = current(main, mainSource);
+        const since = publications.length;
+        const activation = activateRoot.mock.calls.length;
         normal.isDirty = true;
         normal.setSourceText(source);
         normal.version += 1;
         emitDocumentChange(normal);
-        await normalReady(normal);
-        await vi.waitFor(() => expect(collection.set.mock.calls.slice(priorWrites).some(([uri]) =>
-          uri.toString() === normal.uri.toString())).toBe(true));
+        expect(activateRoot.mock.calls[activation]?.[0]).toBe(normal);
+        await activateRoot.mock.results[activation]!.value;
+        const after = current(normal, source);
+        expect(after.graph.rootSource.sourceRevision).toBeGreaterThan(before.graph.rootSource.sourceRevision);
+        published(since, normalUri, after);
+        expect(current(main, mainSource)).toBe(importer);
+        savedDependency(importer, normalSource);
       };
 
-      expect.soft(warnings(), "initial clean aggregate").toEqual([unused]);
-      await updateSource(normalSource.slice(0, normalSource.indexOf("\nexample")));
-      expect.soft(warnings().map(item => item.message).sort(), "dirty authoring after deleting the example").toEqual([
-        "Import alias 'bangLib' is not used anywhere.", "Import alias 'unused' is not used anywhere."
-      ]);
-      await updateSource(normalSource);
-      expect.soft(warnings(), "dirty authoring after restoring the example").toEqual([unused]);
+      try {
+        savedDependency(current(main, mainSource), normalSource);
+        expect.soft(rows(), "initial clean aggregate").toEqual([unusedRow]);
+        await updateSource(normalSource.slice(0, normalSource.indexOf("\nexample")));
+        expect.soft(rows(), "dirty authoring after deleting the example").toEqual([bangRow, unusedRow]);
+        await updateSource(normalSource);
+        expect.soft(rows(), "dirty authoring after restoring the example").toEqual([unusedRow]);
 
-      await writeFile(normalPath, normalSource);
-      normal.isDirty = false;
-      for (const listener of mocks.documentSaveListeners) listener(normal);
-      await normalReady(normal);
-      expect.soft(warnings(), "save restores clean exact saved publication").toEqual([unused]);
+        const beforeSave = [current(normal, normalSource), current(main, mainSource)];
+        const saveIndex = savedFileChanged.mock.calls.length;
+        const readIndex = readSavedSnapshot.mock.calls.length;
+        const savePublications = publications.length;
+        await writeFile(normalPath, normalSource);
+        normal.isDirty = false;
+        for (const listener of mocks.documentSaveListeners) listener(normal);
+        expect(savedFileChanged.mock.calls[saveIndex]).toEqual([normal.uri, "change"]);
+        await savedFileChanged.mock.results[saveIndex]!.value;
+        expect(readSavedSnapshot.mock.calls[readIndex]).toEqual([normal.uri]);
+        expect(await readSavedSnapshot.mock.results[readIndex]!.value).toMatchObject({
+          normalizedSource: normalSource,
+          savedSourceFingerprint: `sha256:${createHash("sha256").update(normalSource).digest("hex")}`
+        });
+        expect(current(normal, normalSource)).toBe(beforeSave[0]);
+        expect(current(main, mainSource)).toBe(beforeSave[1]);
+        // An unchanged saved fingerprint does not require a graph rebuild.
+        // If the host republishes diagnostics, tie the write to the retained graph.
+        for (const root of [normalUri, mainUri]) {
+          if (publications.slice(savePublications).some(row => row.root === root)) {
+            published(savePublications, root, beforeSave[root === normalUri ? 0 : 1]);
+          }
+        }
+        expect.soft(rows(), "completed unchanged-byte save retains the settled publication").toEqual([unusedRow]);
 
-      mocks.textDocuments = [main];
-      emitDocumentClose(normal);
-      const reopened = documentFor(normalPath, normal.uri.toString(), normalSource);
-      mocks.textDocuments = [main, reopened];
-      emitDocumentOpen(reopened);
-      await normalReady(reopened);
-      expect.soft(warnings(), "reopened exact source").toEqual([unused]);
+        const closeIndex = refreshRoots.mock.calls.length;
+        const closePublications = publications.length;
+        mocks.textDocuments = [main];
+        emitDocumentClose(normal);
+        expect(refreshRoots.mock.calls[closeIndex]).toEqual([normalUri, normalUri]);
+        await refreshRoots.mock.results[closeIndex]!.value;
+        expect(host.diagnosticsStateFor(normal as unknown as vscode.TextDocument).status).toBe("unavailable");
+        const closedImporter = current(main, mainSource);
+        expect(closedImporter).not.toBe(beforeSave[1]);
+        savedDependency(closedImporter, normalSource);
+        published(closePublications, mainUri, closedImporter);
+        expect.soft(rows(), "closed dependency after importer publication").toEqual([unusedRow]);
+
+        const reopened = documentFor(normalPath, normalUri, normalSource);
+        const openPublications = publications.length;
+        const openIndex = refreshRoots.mock.calls.length;
+        const openActivation = activateRoot.mock.calls.length;
+        mocks.textDocuments = [main, reopened];
+        emitDocumentOpen(reopened);
+        expect(activateRoot.mock.calls[openActivation]?.[0]).toBe(reopened);
+        await activateRoot.mock.results[openActivation]!.value;
+        expect(refreshRoots.mock.calls[openIndex]).toEqual([normalUri]);
+        await refreshRoots.mock.results[openIndex]!.value;
+        const openedRoot = current(reopened, normalSource);
+        const openedImporter = current(main, mainSource);
+        expect(openedImporter).not.toBe(closedImporter);
+        savedDependency(openedImporter, normalSource);
+        published(openPublications, normalUri, openedRoot);
+        published(openPublications, mainUri, openedImporter);
+        expect.soft(rows(), "reopened exact source after both root publications").toEqual([unusedRow]);
+      } finally {
+        notifications.mockRestore();
+        readSavedSnapshot.mockRestore();
+        savedFileChanged.mockRestore();
+        refreshRoots.mockRestore();
+        activateRoot.mockRestore();
+      }
     } finally {
       for (const subscription of context?.subscriptions.splice(0) ?? []) subscription.dispose();
       await rm(folder, { recursive: true, force: true });
