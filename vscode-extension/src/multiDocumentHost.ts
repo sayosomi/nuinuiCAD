@@ -653,6 +653,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private readonly coordinator = new MultiDocumentGraphCoordinator<unknown>();
   private readonly discoveryCache = new SavedDocumentArtifactCache<unknown>();
   private readonly rootByDocumentId = new Map<DocumentId, RootState>();
+  private readonly diagnosticRootIdByDocument = new WeakMap<vscode.TextDocument, DocumentId>();
   private readonly lastGoodCanvasRuntimeByRootId = new Map<DocumentId, LastGoodCanvasRuntime>();
   private readonly openDocumentAnalysis: OpenDocumentAnalysisRegistry;
   private readonly knownDocumentIdByUri = new Map<string, DocumentId>();
@@ -663,6 +664,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private readonly pendingSavedFileObservations = new WeakSet<SavedFileObservation>();
   private readonly savedGraphChecks = new WeakMap<MultiDocumentImportGraph<unknown>, Promise<boolean>>();
   private readonly diagnosticsListeners = new Set<(documentUri: string) => void>();
+  private readonly savedDiagnosticObservationListeners = new Set<(event: {
+    documentId: DocumentId; previousDocumentId: DocumentId; uriKey: string
+  }) => void>();
   private readonly subscriptions: vscode.Disposable[] = [];
   private publicationRevision = 0;
   private disposed = false;
@@ -759,6 +763,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (activeHost === this) activeHost = null;
     for (const subscription of this.subscriptions.splice(0)) subscription.dispose();
     this.diagnosticsListeners.clear();
+    this.savedDiagnosticObservationListeners.clear();
     for (const state of this.rootByDocumentId.values()) {
       state.rootIdentityAuthorityRelease?.();
       state.buildRequest?.rootIdentityAuthorityRelease?.();
@@ -774,6 +779,45 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return {
       dispose: () => this.diagnosticsListeners.delete(listener)
     };
+  }
+
+  onSavedDiagnosticObservationChanged(listener: (event: {
+    documentId: DocumentId; previousDocumentId: DocumentId; uriKey: string
+  }) => void): vscode.Disposable {
+    if (this.disposed) return { dispose: () => undefined };
+    this.savedDiagnosticObservationListeners.add(listener);
+    return { dispose: () => this.savedDiagnosticObservationListeners.delete(listener) };
+  }
+
+  private emitSavedDiagnosticObservation(event: {
+    documentId: DocumentId; previousDocumentId: DocumentId; uriKey: string
+  }): void {
+    for (const listener of this.savedDiagnosticObservationListeners) {
+      if (this.disposed) break;
+      try { listener(event); } catch { /* Problems listeners cannot change observation settlement. */ }
+    }
+  }
+
+  isCurrentUnusedImportDiagnosticSnapshot(
+    document: vscode.TextDocument, snapshot: VscodeMultiDocumentDiagnosticSnapshot
+  ): boolean {
+    if (this.disposed) return false;
+    const state = this.rootByDocumentId.get(snapshot.graph.rootDocumentId);
+    if (!state || state.document !== document || state.documentUri !== document.uri.toString() ||
+        state.diagnosticsStatus !== "current" || state.diagnostics !== snapshot ||
+        state.graph !== snapshot.graph || !snapshot.graph.valid ||
+        state.documentVersion !== document.version || snapshot.documentVersion !== document.version ||
+        !this.openDocumentAnalysis.isOpen(document)) return false;
+    const captured = document.getText();
+    const session = this.openDocumentAnalysis.peekWithCapturedSource(document, captured);
+    return !!session && state.sourceText === captured && session.getSource() === captured &&
+      session.getSourceRevision() === snapshot.graph.rootSource.sourceRevision &&
+      normalizedSourceFor(captured) === snapshot.graph.rootSource.normalizedSource;
+  }
+
+  installedDiagnosticTargetId(document: vscode.TextDocument): DocumentId | undefined {
+    const uri = document.uri.toString();
+    return this.diagnosticRootIdByDocument.get(document) ?? this.knownDocumentIdByUri.get(uri);
   }
 
   /**
@@ -963,16 +1007,30 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return this.savedGraphSourcesCurrent(graph, snapshotIsCurrent);
   }
 
+  private savedDiagnosticEdgeUriMatches(
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot, predicate: (uri: string) => boolean
+  ): boolean {
+    return snapshot.graph.edges.some(edge => {
+      const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
+      return !!uri && predicate(uri.toString());
+    });
+  }
+
+  isSavedDiagnosticObservationRelevant(
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot, event: { documentId: DocumentId; previousDocumentId: DocumentId; uriKey: string }
+  ): boolean {
+    return snapshot.graph.dependencyFingerprints.has(event.documentId) ||
+      snapshot.graph.dependencyFingerprints.has(event.previousDocumentId) ||
+      this.savedDiagnosticEdgeUriMatches(snapshot, uri => uri === event.uriKey);
+  }
+
   hasPendingSavedPickGraphObservation(snapshot: VscodeMultiDocumentDiagnosticSnapshot): boolean {
     const isPending = (observation: SavedFileObservation | undefined): boolean =>
       observation !== undefined && this.pendingSavedFileObservations.has(observation);
     for (const id of snapshot.graph.dependencyFingerprints.keys()) {
       if (isPending(this.latestSavedObservationByDocumentId.get(id))) return true;
     }
-    return snapshot.graph.edges.some(edge => {
-      const uri = this.savedDependencyUriFor(edge.importerDocumentId, edge.importPath);
-      return !!uri && isPending(this.latestSavedObservationByUri.get(uri.toString()));
-    });
+    return this.savedDiagnosticEdgeUriMatches(snapshot, uri => isPending(this.latestSavedObservationByUri.get(uri)));
   }
 
   private captureStaleReferenceObservations(graph: MultiDocumentImportGraph<unknown>): () => boolean {
@@ -2311,6 +2369,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (this.disposed || !supportedDocument(document)) return;
     const documentId = this.documentIdForUri(document.uri);
     if (this.openDocumentFor(documentId) !== document) return;
+    this.diagnosticRootIdByDocument.set(document, documentId);
     const documentUri = document.uri.toString();
     const documentVersion = document.version;
     let state = this.rootByDocumentId.get(documentId);
@@ -3459,6 +3518,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     this.latestSavedObservationByDocumentId.set(documentId, observation);
     this.latestSavedObservationByUri.set(uriKey, observation);
     this.pendingSavedFileObservations.add(observation);
+    const diagnosticEvent = { documentId, previousDocumentId, uriKey };
+    this.emitSavedDiagnosticObservation(diagnosticEvent);
     let affectedRootIds: DocumentId[];
     try {
       const result = await outcome;
@@ -3495,6 +3556,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       // Pending protects superseded graph authority, not downstream rebuilds.
       // Every affected old root has been retired before any new one can publish.
       this.pendingSavedFileObservations.delete(observation);
+      this.emitSavedDiagnosticObservation(diagnosticEvent);
     }
     for (const rootId of affectedRootIds) {
       const document = this.openDocumentFor(rootId);

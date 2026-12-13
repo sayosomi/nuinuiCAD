@@ -8835,3 +8835,36 @@ it.each(proof2350Cases)("#2350 authored proof probe host %s", async (name, initi
     } finally { host.dispose(); compile.mockRestore(); activate.mockRestore(); }
   }
 });
+
+it("#2350 Problems authority notifies start and settlement and isolates disposed or throwing observers", async () => {
+  const target = vscode.Uri.file("/workspace/unused-observer.nui");
+  mocks.files.set(target.fsPath, encoder.encode("nui 1"));
+  const host = createVscodeModuleMultiDocumentHost();
+  const lifecycle = host as unknown as {
+    savedFileChanged(uri: vscode.Uri, kind: "change" | "delete"): Promise<void>;
+    pendingSavedFileObservations: WeakSet<object>;
+    latestSavedObservationByUri: ReadonlyMap<string, object>;
+  };
+  const pending = () => {
+    const observed = lifecycle.latestSavedObservationByUri.get(target.toString());
+    return observed !== undefined && lifecycle.pendingSavedFileObservations.has(observed);
+  };
+  const seen: unknown[] = [];
+  const discarded = vi.fn();
+  host.onSavedDiagnosticObservationChanged(() => { throw new Error("diagnostic listener failed"); });
+  const removed = host.onSavedDiagnosticObservationChanged(discarded);
+  removed.dispose();
+  host.onSavedDiagnosticObservationChanged(event => seen.push({ event, pending: pending() }));
+  const event = { documentId: target.toString(), previousDocumentId: target.toString(), uriKey: target.toString() };
+  const changed = lifecycle.savedFileChanged(target, "change");
+  expect([...seen]).toEqual([{ event, pending: true }]);
+  await changed;
+  expect(seen).toEqual([{ event, pending: true }, { event, pending: false }]);
+  expect(discarded).not.toHaveBeenCalled();
+  const deleted = lifecycle.savedFileChanged(target, "delete");
+  expect(seen.at(-1)).toEqual({ event, pending: true });
+  host.dispose();
+  await deleted;
+  expect(seen).toHaveLength(3);
+  expect(pending()).toBe(false);
+});
