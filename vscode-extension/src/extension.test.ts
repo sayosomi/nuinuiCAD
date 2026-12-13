@@ -4363,18 +4363,21 @@ describe("VS Code production document lifecycle", () => {
           await Promise.all([...pending]);
         });
         try {
-          for (const [target, platform] of [[checkbox, "mac"], [checkbox.closest("label")!, "key"]] as const) {
+          // Keep both native-shortcut models on the real checkbox/Host seam. The
+          // associated label's trusted forwarding is covered in Chromium by
+          // CanvasLayerPanel.test.tsx; jsdom forwards an untrusted click instead.
+          for (const platform of ["mac", "key"] as const) {
             await select(subjects[0]!.id);
             expect(checkbox.checked).toBe(true);
             const notices = mocks.showErrorMessage.mock.calls.length;
             const focus = vi.spyOn(viewport, "focus");
             await act(async () => {
               const pointer = { pointerType: "mouse", pointerId: 2138, isPrimary: true, button: 0 };
-              fireEvent.pointerDown(target, { ...pointer, buttons: 1 });
+              fireEvent.pointerDown(checkbox, { ...pointer, buttons: 1 });
               checkbox.focus(); // Emulate the browser's native activation focus in jsdom.
               expect(owner.activeElement).toBe(checkbox);
-              fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
-              fireEvent.click(target, { ...pointer, detail: 1 });
+              fireEvent.pointerUp(checkbox, { ...pointer, buttons: 0 });
+              fireEvent.click(checkbox, { ...pointer, detail: 1 });
               await Promise.all([...pending]);
             });
             await vi.waitFor(empty);

@@ -14,6 +14,7 @@ type CanvasLayerPanelDrag = {
 type LayerMouseGesture = {
   control: HTMLInputElement;
   pointerId: number;
+  fromLabel: boolean;
   x: number;
   y: number;
   phase: "down" | "released" | "cancelled";
@@ -208,7 +209,8 @@ export const CanvasLayerPanel = ({
   const panelRef = useRef<HTMLFieldSetElement>(null);
   const dragRef = useRef<CanvasLayerPanelDrag | null>(null);
   const layerMouse = useRef<LayerMouseGesture | null>(null);
-  const mouseToggle = useRef<{ control: HTMLInputElement } | null>(null);
+  const mouseToggle = useRef<{ control: HTMLInputElement; click: MouseEvent } | null>(null);
+  const labelActivation = useRef<{ control: HTMLInputElement; click: PointerEvent } | null>(null);
   const manuallyPositionedRef = useRef(false);
   const [position, setPosition] = useState(INITIAL_POSITION);
   const safeTopInset = Number.isFinite(topInset) ? Math.max(0, topInset) : 0;
@@ -334,13 +336,22 @@ export const CanvasLayerPanel = ({
   const cancelLayerMouse = () => {
     if (layerMouse.current) layerMouse.current.phase = "cancelled";
     mouseToggle.current = null;
+    labelActivation.current = null;
   };
   const startLayerMouse = (event: ReactPointerEvent<HTMLFieldSetElement>) => {
     mouseToggle.current = null;
+    labelActivation.current = null;
     const control = layerControlFor(event.target);
     layerMouse.current = onMouseToggleComplete && control && event.isPrimary &&
       event.pointerType === "mouse" && event.button === 0
-      ? { control, pointerId: event.pointerId, x: event.clientX, y: event.clientY, phase: "down" }
+      ? {
+          control,
+          pointerId: event.pointerId,
+          fromLabel: event.target !== control,
+          x: event.clientX,
+          y: event.clientY,
+          phase: "down"
+        }
       : null;
   };
   const movedLayerMouse = (event: ReactPointerEvent<HTMLFieldSetElement>, gesture: LayerMouseGesture) =>
@@ -361,19 +372,36 @@ export const CanvasLayerPanel = ({
     const control = layerControlFor(event.target);
     const gesture = layerMouse.current;
     layerMouse.current = null;
-    if (event.detail === 0 || event.button !== 0 || !control || gesture?.control !== control) return;
-    if (gesture.phase !== "released") {
+    const click = event.nativeEvent;
+    // Chromium forwards a native label click after a microtask checkpoint. It
+    // keeps the originating mouse click's metadata, but is a separate event.
+    const priorLabel = labelActivation.current;
+    labelActivation.current = null;
+    mouseToggle.current = null;
+    if (event.detail === 0 || event.button !== 0 || !control) return;
+    if (priorLabel && control === priorLabel.control && event.target === control &&
+        click instanceof PointerEvent && click.isTrusted && !priorLabel.click.defaultPrevented &&
+        click.pointerType === "mouse" && click.pointerId === priorLabel.click.pointerId &&
+        click.timeStamp === priorLabel.click.timeStamp && click.detail === priorLabel.click.detail) {
+      mouseToggle.current = { control, click };
+      return;
+    }
+    if (gesture?.control !== control) return;
+    const active = control.ownerDocument.activeElement;
+    const viewport = panelRef.current?.closest(".canvas-viewport");
+    const nativeFocusLeft = click.isTrusted && active !== control && active !== viewport;
+    if (gesture.phase !== "released" || nativeFocusLeft) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    // The label may forward a separate click with detail 0 to its checkbox.
-    // Keep the proof only through that native activation, never for a later click.
-    const activation = { control };
-    mouseToggle.current = activation;
-    queueMicrotask(() => {
-      if (mouseToggle.current === activation) mouseToggle.current = null;
-    });
+    if (event.target === control) {
+      // React's onChange consumes this exact native click, not a later toggle.
+      mouseToggle.current = { control, click };
+    } else if (click instanceof PointerEvent && click.isTrusted &&
+               click.pointerType === "mouse" && click.pointerId === gesture.pointerId) {
+      labelActivation.current = { control, click };
+    }
   };
 
   return (
@@ -394,10 +422,18 @@ export const CanvasLayerPanel = ({
       onLostPointerCapture={(event) => { cancelLayerMouse(); endDrag(event); }}
       onWheel={(event) => { cancelLayerMouse(); event.stopPropagation(); }}
       onContextMenu={(event) => { cancelLayerMouse(); event.stopPropagation(); }}
-      onKeyDown={(event) => { layerMouse.current = null; mouseToggle.current = null; event.stopPropagation(); }}
+      onKeyDown={(event) => { layerMouse.current = null; cancelLayerMouse(); event.stopPropagation(); }}
       onBlur={(event) => {
         const gesture = layerMouse.current;
-        if (gesture && layerControlFor(event.target) === gesture.control) cancelLayerMouse();
+        const target: EventTarget = event.target;
+        if (
+          (gesture && layerControlFor(target) === gesture.control &&
+            // Mousedown on label text may briefly move the already focused
+            // checkbox to this same viewport before native label forwarding.
+            !(gesture.fromLabel && gesture.phase === "down" &&
+              event.relatedTarget === panelRef.current?.closest(".canvas-viewport"))) ||
+          target === labelActivation.current?.control
+        ) cancelLayerMouse();
       }}
     >
       <legend>Layers</legend>
@@ -421,7 +457,8 @@ export const CanvasLayerPanel = ({
               onChange={(event) => {
                 if (event.defaultPrevented || event.nativeEvent.defaultPrevented) return;
                 const control = event.currentTarget;
-                const completedWithMouse = mouseToggle.current?.control === control;
+                const completedWithMouse = mouseToggle.current?.control === control &&
+                  mouseToggle.current.click === event.nativeEvent;
                 mouseToggle.current = null;
                 onToggle(layer.id);
                 if (completedWithMouse) onMouseToggleComplete?.(control);

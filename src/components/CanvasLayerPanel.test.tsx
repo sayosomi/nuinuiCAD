@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { accessSync, constants, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { chromium } from "playwright";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CanvasLayerRow } from "../model/canvasLayerPresentation";
@@ -157,13 +159,10 @@ describe("Canvas layer panel", () => {
     const end = (target: HTMLElement) => fireEvent.pointerUp(target, { ...pointer, buttons: 0 });
     const click = (target: HTMLElement) => fireEvent.click(target, { detail: 1, button: 0 });
     const draft = layers[1]!.id;
-    for (const target of [checkbox, labelText]) {
-      effects.length = 0;
-      begin(target);
-      end(target);
-      click(target);
-      expect(effects).toEqual([draft, checkbox]);
-    }
+    begin(checkbox);
+    end(checkbox);
+    click(checkbox);
+    expect(effects).toEqual([draft, checkbox]);
 
     for (const abort of [
       () => fireEvent.pointerCancel(checkbox, pointer),
@@ -191,6 +190,127 @@ describe("Canvas layer panel", () => {
     fireEvent.click(labelText, { detail: 0 });
     expect(effects).toEqual([draft]);
   });
+
+  it("retires focus for trusted native mouse activation of a checkbox and its label, not repeated Space", async () => {
+    const executablePath = [
+      process.env.CHROME_BIN?.trim(),
+      "/usr/bin/google-chrome",
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      chromium.executablePath()
+    ].find(path => {
+      if (!path) return false;
+      try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+    });
+    if (!executablePath) throw new Error("Chromium is required for the native layer activation regression");
+    // Build outside jsdom so browser React and the production component see real browser events.
+    const bundle = execFileSync(process.execPath, [
+      "-e",
+      "const contents = require('node:fs').readFileSync(0, 'utf8'); " +
+      "const result = require('esbuild').buildSync({ stdin: { contents, loader: 'tsx', resolveDir: process.cwd() }, " +
+      "bundle: true, jsx: 'automatic', write: false }); process.stdout.write(result.outputFiles[0].text);"
+    ], {
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+      input: `
+        import { useState } from "react";
+        import { createRoot } from "react-dom/client";
+        import { CanvasLayerPanel } from "./src/components/CanvasLayerPanel";
+        let toggles = 0;
+        let focusTransfers = 0;
+        const root = document.getElementById("root");
+        root.dataset.toggles = "0";
+        root.dataset.focusTransfers = "0";
+        function Panel() {
+          const [hidden, setHidden] = useState(false);
+          return <div id="viewport" className="canvas-viewport" tabIndex={0}>
+            <CanvasLayerPanel layers={[{id:"draft",name:"draft",label:"draft",isDefault:false}]}
+              hiddenLayerIds={new Set(hidden ? ["draft"] : [])}
+              onToggle={() => { root.dataset.toggles = String(++toggles); setHidden(value => !value); }}
+              onMouseToggleComplete={control => {
+                if (document.activeElement === control) {
+                  root.dataset.focusTransfers = String(++focusTransfers);
+                  document.getElementById("viewport").focus({preventScroll:true});
+                }
+              }} />
+          </div>;
+        }
+        createRoot(root).render(<Panel />);
+      `
+    });
+    const browser = await chromium.launch({ executablePath, headless: true });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`
+        <style>
+          #viewport { position:relative; width:500px; height:250px; }
+          .canvas-layer-panel { position:absolute; }
+          .canvas-layer-row span { display:inline-block; padding:4px; }
+        </style>
+        <div id="root"></div><input id="outside" aria-label="Outside">
+      `);
+      await page.addScriptTag({ content: bundle });
+      const checkbox = page.getByRole("checkbox", { name: "Show layer draft" });
+      const viewport = page.locator("#viewport");
+      const root = page.locator("#root");
+      await viewport.focus();
+      await page.locator("label span").click();
+      const label = [await viewport.evaluate(el => document.activeElement === el), await checkbox.isChecked(),
+        await root.getAttribute("data-toggles"), await root.getAttribute("data-focus-transfers")];
+      await checkbox.click();
+      const direct = [await viewport.evaluate(el => document.activeElement === el), await checkbox.isChecked(),
+        await root.getAttribute("data-toggles"), await root.getAttribute("data-focus-transfers")];
+      await viewport.focus();
+      await page.keyboard.press("Tab"); // move handle
+      await page.keyboard.press("Tab"); // ordinary checkbox
+      for (const [expectedChecked, expectedCount] of [[false, "3"], [true, "4"]] as const) {
+        expect(await checkbox.evaluate(el => document.activeElement === el)).toBe(true);
+        await page.keyboard.press("Space");
+        expect(await checkbox.evaluate(el => document.activeElement === el)).toBe(true);
+        expect(await checkbox.isChecked()).toBe(expectedChecked);
+        expect(await root.getAttribute("data-toggles")).toBe(expectedCount);
+      }
+      expect({ label, direct }).toEqual({
+        label: [true, false, "1", "1"],
+        direct: [true, true, "2", "2"]
+      });
+      expect(await root.getAttribute("data-focus-transfers")).toBe("2");
+
+      // A completed mouse activation must still work after a keyboard toggle.
+      await page.locator("label span").click();
+      expect(await viewport.evaluate(el => document.activeElement === el)).toBe(true);
+      expect(await checkbox.isChecked()).toBe(false);
+      expect(await root.getAttribute("data-toggles")).toBe("5");
+      expect(await root.getAttribute("data-focus-transfers")).toBe("3");
+
+      // A drag that releases within the same label still must not toggle.
+      const labelText = page.locator("label span");
+      const bounds = await labelText.boundingBox();
+      if (!bounds) throw new Error("Missing layer label bounds");
+      const x = bounds.x + bounds.width / 2 - 4;
+      const y = bounds.y + bounds.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 8, y);
+      await page.mouse.up();
+      expect(await checkbox.isChecked()).toBe(false);
+      expect(await root.getAttribute("data-toggles")).toBe("5");
+      expect(await root.getAttribute("data-focus-transfers")).toBe("3");
+
+      // Another surface can claim focus before native label default activation.
+      await page.evaluate(() => {
+        document.addEventListener("mouseup", () => document.getElementById("outside")?.focus(),
+          { capture: true, once: true });
+      });
+      await labelText.click();
+      const outside = page.locator("#outside");
+      expect(await outside.evaluate(el => document.activeElement === el)).toBe(true);
+      expect(await checkbox.isChecked()).toBe(false);
+      expect(await root.getAttribute("data-toggles")).toBe("5");
+      expect(await root.getAttribute("data-focus-transfers")).toBe("3");
+    } finally {
+      await browser.close();
+    }
+  }, 20_000);
 
   it("places itself at the upper-right clear of the measured default ribbon stack", () => {
     const measurements: PanelMeasurements = {
