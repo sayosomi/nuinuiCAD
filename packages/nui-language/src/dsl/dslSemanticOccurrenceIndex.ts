@@ -1191,7 +1191,8 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     statementIndex: number,
     span: { start: number; end: number },
     instanceStatementId: string,
-    exportName: string
+    exportName: string,
+    family: "geometry" | "collection"
   ) => {
     const parsed = parsedReferenceAt(statementIndex, span);
     if (!parsed) return;
@@ -1220,6 +1221,11 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
       addQualifiedPathOccurrences(compiled, add, statementIndex, parsed.pathSpan, instanceIdentity);
     } else if (instanceRange) {
       add("reference", instanceRange.start, instanceRange.end, instanceIdentity);
+    }
+    if (family === "geometry") {
+      const target = moduleSourceTargetForDeferredGeometry(compiled, { instanceStatementId, exportName });
+      if (target && exportRange) add("reference", exportRange.start, exportRange.end, { kind: "module", target });
+      return;
     }
     const instance = semantic?.instancesByStatementId.get(instanceStatementId);
     const callee = instance?.callee;
@@ -1251,7 +1257,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
       return;
     }
     const deferred = parseGeometryArrayDeferredModuleExportId(targetValueId);
-    if (deferred) addDeferredExportReference(statementIndex, span, deferred.instanceStatementId, deferred.exportName);
+    if (deferred) addDeferredExportReference(statementIndex, span, deferred.instanceStatementId, deferred.exportName, "collection");
   };
   const moduleAnalysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   for (const value of [
@@ -1297,7 +1303,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
           continue;
         }
         if (member.target.kind === "deferredModuleExport") {
-          addDeferredExportReference(statementIndex, member.sourceSpan, member.target.instanceStatementId, member.target.exportName);
+          addDeferredExportReference(statementIndex, member.sourceSpan, member.target.instanceStatementId, member.target.exportName, "geometry");
           continue;
         }
         const elementId = elementIdForStatementIndex(compiled, member.target.statementIndex);
@@ -1316,7 +1322,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
           addReference(statementIndex, value.sourceSpan, geometryArrayParameterIdentity(parameter.definitionStatementId, parameter.parameterIndex), true);
         } else {
           const deferred = parseGeometryArrayDeferredModuleExportId(value.sourceValueId);
-          if (deferred) addDeferredExportReference(statementIndex, value.sourceSpan, deferred.instanceStatementId, deferred.exportName);
+          if (deferred) addDeferredExportReference(statementIndex, value.sourceSpan, deferred.instanceStatementId, deferred.exportName, "collection");
         }
       }
       const binderIdentity: DslSemanticIdentity = { kind: "typed", bindingId: value.binderId };
@@ -1366,7 +1372,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
           continue;
         }
         if (member.target.kind === "deferredModuleExport") {
-          addDeferredExportReference(value.statementIndex, member.sourceSpan, member.target.instanceStatementId, member.target.exportName);
+          addDeferredExportReference(value.statementIndex, member.sourceSpan, member.target.instanceStatementId, member.target.exportName, "geometry");
           continue;
         }
         const elementId = elementIdForStatementIndex(compiled, member.target.statementIndex);
@@ -1391,7 +1397,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
           );
         } else {
           const deferred = parseGeometryArrayDeferredModuleExportId(value.value.sourceValueId);
-          if (deferred) addDeferredExportReference(value.statementIndex, value.value.sourceSpan, deferred.instanceStatementId, deferred.exportName);
+          if (deferred) addDeferredExportReference(value.statementIndex, value.value.sourceSpan, deferred.instanceStatementId, deferred.exportName, "collection");
         }
       }
       const binderIdentity: DslSemanticIdentity = { kind: "typed", bindingId: value.value.binderId };
@@ -1451,7 +1457,7 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     }
     const deferred = parseGeometryArrayDeferredModuleExportId(value.value.targetValueId);
     if (deferred) {
-      addDeferredExportReference(value.statementIndex, value.value.sourceSpan, deferred.instanceStatementId, deferred.exportName);
+      addDeferredExportReference(value.statementIndex, value.value.sourceSpan, deferred.instanceStatementId, deferred.exportName, "collection");
     }
   }
 };

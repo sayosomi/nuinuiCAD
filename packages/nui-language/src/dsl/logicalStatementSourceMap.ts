@@ -122,6 +122,23 @@ const structuralKind = (code: string): LogicalStatement["structural"] => {
   return null;
 };
 
+const isRegularModuleExportContinuation = (code: string): boolean =>
+  /^\s*(?:$|\}\s*$|[\p{L}_][\p{L}\p{N}_]*\s*:(?!:))/u.test(code);
+
+// An invalid entry can still belong to a closed table. Prove the closing
+// brace before accepting malformed fragments, and never cross independent
+// statements or structural boundaries to find it.
+const closedModuleExportRecoveryEnd = (lines: readonly DslLexedLine[], start: number): number => {
+  for (let index = start; index < lines.length; index += 1) {
+    const code = lines[index]!.codeText;
+    if (structuralKind(code) === "close") return index;
+    if (!isRegularModuleExportContinuation(code) &&
+        !/^\s*[\p{L}_][\p{L}\p{N}_]*\s*,?\s*$/u.test(code) &&
+        isUnsafeDslContinuationFragment(code)) return -1;
+  }
+  return -1;
+};
+
 const isTypedDeclarationValueControlFlowStart = (code: string): boolean =>
   /^\s*(?:export\s+)?(?:const|let)\b[\s\S]*=\s*(?:if\s*\(|match\b|for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+[^{}]+\{)/.test(code);
 
@@ -331,6 +348,7 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
     let statementForCarryContinuation = false;
     const moduleExportBlock = /^\s*export\s*\{/.test(first.codeText);
     let moduleExportDepth = 0;
+    let moduleExportRecoveryEnd = -1;
     let cursor = index;
     let physicalNewlineInString: LogicalStatement["physicalNewlineInString"];
     while (true) {
@@ -368,8 +386,12 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
       if (moduleExportBlock) {
         // An export table is one non-executable logical statement. Do not
         // let an unclosed table absorb the next independent declaration.
-        if (moduleExportDepth <= 0 || next >= lines.length ||
-            !/^\s*(?:$|\}\s*$|[\p{L}_][\p{L}\p{N}_]*\s*:(?!:))/u.test(nextCode)) break;
+        if (moduleExportDepth <= 0 || next >= lines.length) break;
+        if (next > moduleExportRecoveryEnd && !isRegularModuleExportContinuation(nextCode)) {
+          if (moduleExportDepth !== 1) break;
+          moduleExportRecoveryEnd = closedModuleExportRecoveryEnd(lexicalLines, next);
+          if (moduleExportRecoveryEnd < next) break;
+        }
         continuationLines.push(cursor + 1);
         cursor = next;
         continue;

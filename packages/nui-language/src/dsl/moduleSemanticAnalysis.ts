@@ -71,7 +71,7 @@ import { scopeChain, type ScopeId } from "../scalars/lexicalScopeIndex";
 import { geometryValueConstructionControlFlowUnsupported } from "./geometryValueConstructionScope";
 import {
   resolveModuleLexicalDeclaration as resolveSharedModuleLexicalDeclaration,
-  resolveModuleExportEntryTarget,
+  resolveModuleExportTable,
   resolveModuleLexicalPath as resolveSharedModuleLexicalPath
 } from "./moduleLexicalResolution";
 import type { ScalarExpressionType, ScalarType } from "../scalars/types";
@@ -735,35 +735,26 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const sourceExportEntriesByDefinition = new Map<number, readonly ModuleSourceExportEntry[]>();
   for (const definition of definitionStates) {
-    const blockIndex = definition.bodyStatementIndexes.find(index =>
-      statements[index]?.kind === "moduleExportBlock" && statements[index]?.enclosing?.statementIndex === definition.statementIndex);
-    if (blockIndex === undefined) continue;
-    const block = statements[blockIndex];
+    const blocks = definition.bodyStatementIndexes.flatMap(index => {
+      const statement = statements[index];
+      return statement?.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definition.statementIndex
+        ? [{ index, entries: statement.entries }] : [];
+    });
+    const table = resolveModuleExportTable(moduleResolutionInputFor(defaultParameterOverlaysFor(definition.statementIndex)),
+      blocks, definition.bodyScopeId, (blockIndex, entry, reason, segmentIndex) => {
+        addLocal(blockIndex, reason === "duplicate"
+          ? issue("module-export-target-duplicate", entry.targetSpan, "同じ宣言を複数の名前で公開できません。")
+          : issue("module-export-reference-" + reason,
+            entry.targetSegments[segmentIndex ?? 0] ?? entry.targetSpan, "この参照を Module から公開できません。"));
+      });
+    if (!table) continue;
+    const blockIndex = table.block.index;
     const blockId = stableStatementIdByIndex.get(blockIndex);
-    if (block?.kind !== "moduleExportBlock" || !blockId) continue;
-    const targets = new Set<StatementIdentity>();
-    const entries: ModuleSourceExportEntry[] = [];
-    for (const [entryIndex, entry] of block.entries.entries()) {
-      const result = resolveModuleExportEntryTarget(moduleResolutionInputFor(defaultParameterOverlaysFor(definition.statementIndex)),
-        blockIndex, definition.bodyScopeId, entry.targetSegments.map(segment => segment.name));
-      if (result.kind === "invalid") {
-        addLocal(blockIndex, issue("module-export-reference-" + result.reason,
-          entry.targetSegments[result.segmentIndex] ?? entry.targetSpan,
-          "この参照を Module から公開できません。"));
-        continue;
-      }
-      const declaration = result.declarations.at(-1)!;
-      if (targets.has(declaration.statementId)) {
-        addLocal(blockIndex, issue("module-export-target-duplicate", entry.targetSpan,
-          "同じ宣言を複数の名前で公開できません。"));
-        continue;
-      }
-      targets.add(declaration.statementId);
-      entries.push({ ...entry, blockStatementId: blockId, blockStatementIndex: blockIndex, entryIndex,
-        declarationStatementIds: result.declarations.map(item => item.statementId),
-        targetStatementId: declaration.statementId, targetStatementIndex: declaration.statementIndex });
-    }
-    sourceExportEntriesByDefinition.set(definition.statementIndex, entries);
+    sourceExportEntriesByDefinition.set(definition.statementIndex, blockId ? [...table.entries.values()].map(slot => ({
+      ...slot.entry, blockStatementId: blockId, blockStatementIndex: blockIndex, entryIndex: slot.entryIndex,
+      declarationStatementIds: slot.declarations.map(item => item.statementId),
+      targetStatementId: slot.target.statementId, targetStatementIndex: slot.target.statementIndex
+    })) : []);
   }
 
   type ModuleCalleeResolution = {

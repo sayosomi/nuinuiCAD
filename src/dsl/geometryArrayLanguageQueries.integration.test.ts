@@ -136,3 +136,35 @@ point Read = coordinate(x: joined#length, y: 0)`;
   });
 
 });
+
+it("#1967 keeps public drawable array members distinct from the exported array alias", () => {
+  const text = [
+    "nui 1", "module Provider() {",
+    "  group Inner {", "    point Hidden = coordinate(x: 2, y: 3)", "  }",
+    "  point Local = coordinate(x: 4, y: 5)",
+    "  const hiddenPins: point[] = [Local]",
+    "  export { tip: Inner::Hidden, pins: hiddenPins }", "}",
+    "instance A = Provider()", "instance B = Provider()",
+    "const Flat: point[] = [A.tip, B.tip]",
+    "const Conditional: point[] = if (true) { [A.tip] } else { [B.tip] }",
+    "const Alias: point[] = A.pins"
+  ].join("\n");
+  const snapshot = { source: sourceSnapshot(text), semantic: semantic(text, true) };
+  expect(snapshot.semantic.compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const range = (from: number, length = 3) => ({ from, to: from + length });
+  const declaration = range(text.indexOf("tip:"));
+  const members = [...text.matchAll(/[AB]\.tip/g)].map(match => range(match.index + 2));
+  for (const member of members) {
+    const position = member.from + 1;
+    expect(queryDslDefinition({ ...snapshot, position })).toMatchObject({
+      referenceRange: member, declarationRange: declaration
+    });
+    expect(queryDslReferences({ ...snapshot, position })).toMatchObject({ declarationRange: declaration, referenceRanges: members });
+  }
+  const alias = range(text.lastIndexOf("A.pins") + 2, 4);
+  expect(queryDslDefinition({ ...snapshot, position: alias.from + 1 })).toMatchObject({
+    referenceRange: alias, declarationRange: range(text.indexOf("pins:"), 4)
+  });
+  const plan = planDslRenameEdits(snapshot, members[0]!.from + 1, "visibleTip");
+  expect(plan?.edits).toEqual([declaration, ...members].map(span => ({ ...span, expectedText: "tip", newText: "visibleTip" })));
+});

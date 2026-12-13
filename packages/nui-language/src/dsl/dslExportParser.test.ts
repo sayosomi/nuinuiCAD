@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { compileFreshCanonicalText } from "../document/canonicalDocument";
+import { buildSourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { analyzeModuleSemantics } from "./moduleSemanticAnalysis";
+import { moduleExplicitExportTargets } from "./moduleLexicalResolution";
 import { parseDslSnapshot } from "./dslParser";
 import { parseDslModuleExportBlock } from "./dslExportParser";
 
@@ -88,11 +91,38 @@ it.each([
   expect(parsed.diagnostics.filter(row => row.severity === "error").map(row => [row.line, row.code])).toEqual([[line, code]]);
 });
 
-it("#1967 does not swallow independently authored statements after an unclosed table", () => {
-  const normalizedSource = "nui 1\nmodule M() {\n  export {\n    tip: P,\n  point P = coordinate(x: 0, y: 0)\n}";
+it.each(["P", '"tip": P', "123"])(
+  "#1967 keeps a closed multiline table with invalid entry %s within the Module",
+  entry => {
+    const normalizedSource = ["nui 1", "module M() {", "  export {", "    " + entry + ",",
+      "    // keep the closing brace with the table", "  }", "  point P = coordinate(x: 0, y: 0)",
+      "}", "point Outside = coordinate(x: 1, y: 1)"].join("\n");
+    const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 21 });
+    const from = normalizedSource.indexOf("    " + entry + ",") + 4;
+    expect(parsed.diagnostics.filter(row => row.severity === "error")).toEqual([
+      expect.objectContaining({
+        code: "module-export-entry-invalid",
+        physicalSpan: { sourceRevision: 21, segments: [{ from, to: from + entry.length }] }
+      })
+    ]);
+    expect(parsed.statements.find(row => row.kind === "moduleExportBlock")).toMatchObject({
+      line: 3, endLine: 6, entries: [], enclosing: { statementIndex: 1, branch: "then" }
+    });
+    expect(parsed.statements.find(row => row.name === "P")).toMatchObject({
+      kind: "element", line: 7, enclosing: { statementIndex: 1, branch: "then" }
+    });
+    expect(parsed.statements.filter(row => row.kind === "blockEnd").map(row => row.line)).toEqual([8]);
+    expect(parsed.statements.find(row => row.name === "Outside")?.enclosing).toBeFalsy();
+  }
+);
+
+it.each(["tip: P", '"tip": P'])(
+  "#1967 does not swallow independently authored statements after an unclosed table with %s", entry => {
+  const normalizedSource = `nui 1\nmodule M() {\n  export {\n    ${entry},\n  point P = coordinate(x: 0, y: 0)\n}`;
   const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 12 });
   expect(parsed.diagnostics.map(row => row.code)).toContain("module-export-block-unclosed");
-  expect(parsed.statements.find(row => row.name === "P")).toMatchObject({ line: 5, kind: "element" });
+  expect(parsed.statements.find(row => row.name === "P")).toMatchObject({ line: 5, kind: "element",
+    enclosing: { statementIndex: 1, branch: "then" } });
   expect(parsed.statements.at(-1)?.kind).toBe("blockEnd");
 });
 
@@ -154,6 +184,40 @@ it.each([
   expect(found).toHaveLength(1);
   const from = source.lastIndexOf(token);
   expect(found[0]?.physicalSpan?.segments).toEqual([{ from, to: from + token.length }]);
+});
+
+it.each([
+  [["export { tip: P, again: P }"], "module-export-target-duplicate", []],
+  [["export { tip: P, missing: Missing }"], "module-export-reference-unresolved", []],
+  [["export { tip: P, bad: G }"], "module-export-reference-ineligible", []],
+  [["export { tip: P }", "export { other: Q }"], "module-export-block-duplicate", []],
+  [["export { tip: P, other: Q }"], null, [["tip", "P"], ["other", "Q"]]]
+] as const)("#1967 agrees on complete table authority: %j", (tables, code, expected) => {
+  const source = ["nui 1", "module Provider() {",
+    "  point P = coordinate(x: 10, y: 0)", "  point Q = coordinate(x: 20, y: 0)",
+    "  group G {", "    point R = coordinate(x: 30, y: 0)", "  }",
+    ...tables.map(table => "  " + table), "}", "instance A = Provider()"].join("\n");
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 21 });
+  const ids = new Map(parsed.statements.map((_, index) => [index, "s" + index]));
+  const namespace = buildSourceLexicalNamespaceIndex(parsed.statements, ids);
+  const lexical = moduleExplicitExportTargets({ sourceNamespace: namespace, stableStatementIdByIndex: ids },
+    parsed.statements, 1, "s1");
+  expect(lexical).toBeDefined();
+  expect([...lexical!].map(([name, slot]) => [name, slot.target.statement.name])).toEqual(expected);
+
+  const current = compileFreshCanonicalText(source).currentCompiled;
+  // The compiler skips semantic publication on duplicate-block parser errors;
+  // the semantic producer itself must fail closed even when invoked directly.
+  const semantics = code === "module-export-block-duplicate" ? analyzeModuleSemantics({
+    statements: parsed.statements, sourceNamespace: namespace, stableStatementIdByIndex: ids, spans: current.spans
+  }) : current.moduleSemanticAnalysis;
+  const definition = semantics?.definitions.find(row => row.name === "Provider");
+  const statements = code === "module-export-block-duplicate" ? parsed.statements : current.statements;
+  expect(definition).toBeDefined();
+  expect(current.diagnostics.filter(row => row.severity === "error").map(row => row.code))
+    .toEqual(code ? [code] : []);
+  expect(definition!.exports.map(slot => [slot.name, statements[slot.exportedStatementIndex]?.name])).toEqual(expected);
+  expect(definition!.sourceExportEntries?.map(slot => [slot.name, statements[slot.targetStatementIndex]?.name])).toEqual(expected);
 });
 
 it("#1967 connects the public slot name to the canonical local Module export descriptor", () => {

@@ -8,7 +8,7 @@ import {
   type SourceLexicalLookup,
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
-import type { DslStatement } from "./dslTypes";
+import type { DslModuleExportEntry, DslStatement } from "./dslTypes";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { DslNonArrayValueType } from "./dslValueTypes";
 
@@ -151,6 +151,43 @@ export const resolveModuleExportEntryTarget = <T, D>(
   return declarations.length ? { kind: "resolved", declarations } : { kind: "invalid", segmentIndex: 0, reason: "unresolved" };
 };
 
+type ModuleExportBlockSite = { index: number; entries: readonly DslModuleExportEntry[] };
+
+/** Shared all-or-nothing authority for the single direct export table. Keep
+ * rejected entries for the semantic diagnostic owner, never for consumers. */
+export const resolveModuleExportTable = <T, D>(
+  input: ModuleLexicalResolutionInput<T, D>, blocks: readonly ModuleExportBlockSite[], scope: ScopeId,
+  reportInvalid?: (blockIndex: number, entry: DslModuleExportEntry,
+    reason: "unresolved" | "ambiguous" | "ineligible" | "duplicate", segmentIndex?: number) => void
+) => {
+  if (!blocks.length) return undefined;
+  const block = blocks[0]!;
+  const result = new Map<string, { entry: DslModuleExportEntry; entryIndex: number;
+    target: SourceLexicalDeclaration; declarations: readonly SourceLexicalDeclaration[] }>();
+  if (blocks.length !== 1 || !input.sourceNamespace.scopeIndex.scopes.has(scope)) return { block, entries: result };
+
+  const targetIds = new Set<string>();
+  let invalid = false;
+  for (const [entryIndex, entry] of block.entries.entries()) {
+    const lookup = resolveModuleExportEntryTarget(input, block.index, scope, entry.targetSegments.map(segment => segment.name));
+    if (lookup.kind === "invalid") {
+      invalid = true;
+      reportInvalid?.(block.index, entry, lookup.reason, lookup.segmentIndex);
+      continue;
+    }
+    const target = lookup.declarations.at(-1)!;
+    if (targetIds.has(target.statementId) || result.has(entry.name)) {
+      invalid = true;
+      reportInvalid?.(block.index, entry, "duplicate");
+      continue;
+    }
+    targetIds.add(target.statementId);
+    result.set(entry.name, { entry, target, entryIndex, declarations: lookup.declarations });
+  }
+  if (invalid) result.clear();
+  return { block, entries: result };
+};
+
 /** Source-only projection of a complete table. No table, or an invalid or empty table, grants no public names. */
 export const moduleExplicitExportTargets = <T, D>(
   input: ModuleLexicalResolutionInput<T, D>,
@@ -160,21 +197,8 @@ export const moduleExplicitExportTargets = <T, D>(
 ): ReadonlyMap<string, { target: SourceLexicalDeclaration; entryIndex: number }> | undefined => {
   const blocks = statements.flatMap((statement, index) =>
     statement.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definitionIndex
-      ? [{ statement, index }] : []);
-  if (!blocks.length) return undefined;
-  const scope = `module:${definitionId}`;
-  const result = new Map<string, { target: SourceLexicalDeclaration; entryIndex: number }>();
-  const block = blocks.length === 1 ? blocks[0] : undefined;
-  if (!block || !input.sourceNamespace.scopeIndex.scopes.has(scope)) return result;
-  const targetIds = new Set<string>();
-  for (const [entryIndex, entry] of block.statement.entries.entries()) {
-    const lookup = resolveModuleExportEntryTarget(input, block.index, scope, entry.targetSegments.map(segment => segment.name));
-    const target = lookup.kind === "resolved" ? lookup.declarations.at(-1) : undefined;
-    if (!target || targetIds.has(target.statementId) || result.has(entry.name)) return new Map();
-    targetIds.add(target.statementId);
-    result.set(entry.name, { target, entryIndex });
-  }
-  return result;
+      ? [{ entries: statement.entries, index }] : []);
+  return resolveModuleExportTable(input, blocks, `module:${definitionId}`)?.entries;
 };
 
 const isDescendantOrSelf = (index: SourceLexicalNamespaceIndex, child: ScopeId, ancestor: ScopeId): boolean => {

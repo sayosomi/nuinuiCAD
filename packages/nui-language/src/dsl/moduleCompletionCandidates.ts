@@ -1689,7 +1689,9 @@ const sourceQualifiedGeometryArrayCandidates = (
         candidates.push({ kind: "binding", label: name, identity });
       }
     } else {
-      const actual = moduleGeometryInterfaceTypeOfElement(target.statement);
+      const actual = target.statement.kind === "typedDeclaration"
+        ? isDslGeometryValueType(target.statement.valueType) ? target.statement.valueType.kind : null
+        : moduleGeometryInterfaceTypeOfElement(target.statement);
       if (actual) candidates.push(...geometryArrayMemberCandidates(name, actual, identity, context.expectedType, endpointSeparator));
     }
   }
@@ -1733,7 +1735,7 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
       return definition.exports
         .filter((entry): entry is Extract<typeof entry, { kind: "geometry" }> => entry.kind === "geometry")
         .filter((entry) => isModuleGeometryInterfaceAssignable(
-          moduleGeometryInterfaceTypeOfElement(statements[entry.exportedStatementIndex]),
+          entry.sourceSlot ? entry.interfaceType : moduleGeometryInterfaceTypeOfElement(statements[entry.exportedStatementIndex]),
           geometryInterfaceType
         ))
         .map((entry) => ({ kind: "geometry" as const, label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) }));
@@ -1763,7 +1765,8 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
   return definition.exports
     .filter((entry) => entry.kind === "geometry")
     .filter((entry) => !request.expectedGeometryInterfaceType || isModuleGeometryInterfaceAssignable(
-      moduleGeometryInterfaceTypeOfElement(definitionDocumentStatements(compiled, definition)[entry.exportedStatementIndex]),
+      entry.sourceSlot ? entry.interfaceType :
+        moduleGeometryInterfaceTypeOfElement(definitionDocumentStatements(compiled, definition)[entry.exportedStatementIndex]),
       request.expectedGeometryInterfaceType
     ))
     .map((entry) => ({ kind: "geometry" as const, label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) }));

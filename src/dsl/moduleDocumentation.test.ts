@@ -168,7 +168,10 @@ describe("Module documentation extraction", () => {
       "module Plain() {",
       "  /// @en",
       "  point P = coordinate(x: 0, y: 0)",
-      "  export { P: P }",
+      "  export {",
+      "    /// @en",
+      "    P: P,",
+      "  }",
       "}",
       "instance Root = Plain()"
     ].join("\n");
