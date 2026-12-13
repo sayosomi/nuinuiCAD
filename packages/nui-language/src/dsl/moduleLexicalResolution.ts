@@ -4,6 +4,7 @@ import {
   resolveSourceLexicalPath,
   resolveSourceLexicalPathFromDeclaration,
   sourceDeclarationsInNamespace,
+  type SourceLexicalDeclaration,
   type SourceLexicalLookup,
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
@@ -119,6 +120,33 @@ export const resolveModuleLexicalPath = <T, D = unknown>(
   // Keep an imported namespace fail-closed here instead of widening the
   // established module lookup contract to multi-document catalog payloads.
   return lookup.kind === "external" ? { kind: "undefined" } : lookup;
+};
+
+/** An export mapping starts inside the declaring Module and traverses only
+ * authored Groups. Each hop uses the same source namespace as normal lookups. */
+export const resolveModuleExportEntryTarget = <T, D>(
+  input: ModuleLexicalResolutionInput<T, D>, blockIndex: number, bodyScopeId: ScopeId, path: readonly string[]
+): { kind: "resolved"; declarations: readonly SourceLexicalDeclaration[] } |
+   { kind: "invalid"; segmentIndex: number; reason: "unresolved" | "ambiguous" | "ineligible" } => {
+  const declarations: SourceLexicalDeclaration[] = [];
+  let previous: SourceLexicalDeclaration | undefined;
+  for (const [i, name] of path.entries()) {
+    const lookup = previous
+      ? resolveSourceLexicalPathFromDeclaration(input.sourceNamespace, previous, [name])
+      : resolveModuleLexicalDeclaration(input, blockIndex, name, { scopeId: bodyScopeId });
+    if (lookup.kind !== "resolved") return { kind: "invalid", segmentIndex: i,
+      reason: lookup.kind === "ambiguous" ? "ambiguous" : lookup.kind === "parameter" || lookup.kind === "iteration" ? "ineligible" : "unresolved" };
+    const declaration = lookup.declaration;
+    if ((!previous && declaration.scopeId !== bodyScopeId) ||
+        (i + 1 < path.length ? declaration.kind !== "group" :
+          !(declaration.kind === "geometry" && declaration.statement.kind === "element" && !declaration.statement.extractPart ||
+            declaration.kind === "typedDeclaration" && declaration.statement.kind === "typedDeclaration" && declaration.statement.bindingKind === "const"))) {
+      return { kind: "invalid", segmentIndex: i, reason: "ineligible" };
+    }
+    declarations.push(declaration);
+    previous = declaration;
+  }
+  return declarations.length ? { kind: "resolved", declarations } : { kind: "invalid", segmentIndex: 0, reason: "unresolved" };
 };
 
 const isDescendantOrSelf = (index: SourceLexicalNamespaceIndex, child: ScopeId, ancestor: ScopeId): boolean => {

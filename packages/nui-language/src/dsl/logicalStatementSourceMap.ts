@@ -329,6 +329,8 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
     let awaitingValueControlFlowHeader = !valueControlFlowContinuation && isTypedDeclarationValueControlFlowTrailingEquals(first.codeText);
     let valueControlFlowBraceDepth = 0;
     let statementForCarryContinuation = false;
+    const moduleExportBlock = /^\s*export\s*\{/.test(first.codeText);
+    let moduleExportDepth = 0;
     let cursor = index;
     let physicalNewlineInString: LogicalStatement["physicalNewlineInString"];
     while (true) {
@@ -360,8 +362,18 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
         end: lineEnd
       });
       if (valueControlFlowContinuation) valueControlFlowBraceDepth += valueControlFlowBraceDelta(line.codeText);
+      if (moduleExportBlock) moduleExportDepth += valueControlFlowBraceDelta(line.codeText);
       const next = cursor + 1;
       const nextCode = next < lines.length ? lexicalLines[next]!.codeText : "";
+      if (moduleExportBlock) {
+        // An export table is one non-executable logical statement. Do not
+        // let an unclosed table absorb the next independent declaration.
+        if (moduleExportDepth <= 0 || next >= lines.length ||
+            !/^\s*(?:$|\}\s*$|[\p{L}_][\p{L}\p{N}_]*\s*:(?!:))/u.test(nextCode)) break;
+        continuationLines.push(cursor + 1);
+        cursor = next;
+        continue;
+      }
       const nextIsValueControlFlowHeader = /^\s*(?:if\s*\(|match\b|for\s+[A-Za-z_][A-Za-z0-9_]*\s+in\s+[^{}]+\{)/.test(nextCode);
       const nextIsValueMatchArm = /^\s*(?:[^\s{}]+|some\s+[^\s{}]+)\s*=>/.test(nextCode);
       const activatesValueControlFlowOnNextLine = awaitingValueControlFlowHeader && nextIsValueControlFlowHeader;

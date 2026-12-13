@@ -44,7 +44,7 @@ import {
   type DslModuleParsedStatement,
   type DslModuleParseResult
 } from "./dslModuleParser";
-import { parseDslExportStatement } from "./dslExportParser";
+import { parseDslExportStatement, parseDslModuleExportBlock } from "./dslExportParser";
 import {
   parseDslFileReExportStatement,
   parseDslImportStatement,
@@ -984,6 +984,19 @@ const parseLine = (
       diagnostics: [removedProfileSyntax]
     };
   }
+  const exportBlock = /^export\s*\{/.test(logicalText) ? parseDslModuleExportBlock(logicalText) : null;
+  if (exportBlock) {
+    return {
+      statement: {
+        ...baseFrom({ name: "", nameSpan: null, keywordSpan: { start: 0, end: 6 },
+          opensBlock: false, payloadSpans: {}, attrs: [] }, line, endLine),
+        kind: "moduleExportBlock",
+        entries: exportBlock.entries
+      },
+      diagnostics: exportBlock.diagnostics.map(item =>
+        diagnostic(line, item.message, item.code, project(item.span) ?? undefined, item.presentation))
+    };
+  }
   if (keyword === dslStatementKeywords.export) {
     const target = splitDslTerms(logicalText)[1]?.text;
     if (target && (target.startsWith("@") || target.includes("::"))) {
@@ -1075,6 +1088,7 @@ export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | nu
 const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnostic[]) => {
   const stack: BlockFrame[] = [];
   let hasExample = false;
+  const modulesWithExportBlock = new Set<number>();
   const enclosingOf = () => {
     const top = stack.at(-1);
     return top ? { statementIndex: top.statementIndex, branch: top.branch } : null;
@@ -1147,6 +1161,17 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
     }
     if (statement.kind === "fileReExport" && statement.enclosing) {
       diagnostics.push(diagnostic(statement.line, "file re-export は文書のトップレベルにのみ書けます。", "file-reexport-top-level-only"));
+    }
+    if (statement.kind === "moduleExportBlock") {
+      if (top?.kind !== "moduleDefinition") {
+        diagnostics.push(diagnostic(statement.line, "export ブロックは Module 定義の直下にのみ書けます。",
+          "module-export-block-scope", statement.keywordPhysicalSpan ?? undefined));
+      } else if (modulesWithExportBlock.has(top.statementIndex)) {
+        diagnostics.push(diagnostic(statement.line, "Module 内の export ブロックは1つだけです。",
+          "module-export-block-duplicate", statement.keywordPhysicalSpan ?? undefined));
+      } else {
+        modulesWithExportBlock.add(top.statementIndex);
+      }
     }
     if (statement.kind === "moduleDefinition" && statement.exported && statement.enclosing) {
       diagnostics.push(diagnostic(statement.line, "export module は文書のトップレベルにのみ書けます。", "module-export-top-level-only"));
@@ -1299,6 +1324,12 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
     keywordPhysicalSpan: project(statement.keywordSpan),
     payloadPhysicalSpans: Object.fromEntries(Object.entries(statement.payloadSpans).map(([key, span]) => [key, project(span)]))
   });
+  if (statement.kind === "moduleExportBlock") {
+    statement.entries = statement.entries.map(entry => ({
+      ...entry, namePhysicalSpan: project(entry.nameSpan), targetPhysicalSpan: project(entry.targetSpan),
+      targetSegmentPhysicalSpans: entry.targetSegments.map(segment => project(segment))
+    }));
+  }
   if (statement.kind === "example" && statement.modifierNameSpans) {
     statement.modifierNamePhysicalSpans = statement.modifierNameSpans.map(span => project(span));
   }

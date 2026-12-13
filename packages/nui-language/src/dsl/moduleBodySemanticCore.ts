@@ -493,6 +493,7 @@ export const analyzeModuleBody = ({
 
   for (const statementIndex of definition.bodyStatementIndexes) {
     const statement = statements[statementIndex];
+    if (statement.kind === "moduleExportBlock") continue;
     const statementId = stableStatementIdByIndex.get(statementIndex) ??
       (statement.kind === "transformation" ? `transformation:${statementIndex}` : undefined);
     if (!isAllowedModuleBodyStatement(statement)) {

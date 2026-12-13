@@ -12,7 +12,10 @@ import {
   type DslModuleParseResult,
   type DslModuleParsedStatement
 } from "./dslModuleParser";
-import type { DslDiagnosticPresentation, DslSpan } from "./dslTypes";
+import type { DslDiagnosticPresentation, DslModuleExportEntry, DslSpan } from "./dslTypes";
+import { readDslReferencePathSegments, parseDslSourceReference } from "./dslReferenceTokens";
+import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
+import { IDENTIFIER_PATTERN } from "../scalars/literalScanner";
 
 export type DslExportedGeometryParseResult = {
   exportSpan: DslSpan;
@@ -231,4 +234,59 @@ export const parseDslExportStatement = (
       presentation: { key: "diagnostic.invalid-export-statement" }
     }]
   };
+};
+
+export type DslModuleExportBlockParseResult = {
+  entries: readonly DslModuleExportEntry[];
+  diagnostics: readonly DslExportDiagnostic[];
+};
+
+/** Parse the closed slot mapping. The caller retains ordinary declaration
+ * identity and Module scope authority; an entry itself is never executable. */
+export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportBlockParseResult | null => {
+  const header = /^export\s*\{/.exec(logicalText);
+  if (!header) return null;
+  const open = header[0].length - 1;
+  const end = logicalText.trimEnd().length;
+  if (logicalText[end - 1] !== "}") {
+    return { entries: [], diagnostics: [{
+      code: "module-export-block-unclosed", message: "export ブロックを閉じる「}」が必要です。",
+      span: { start: open, end: open + 1 }
+    }] };
+  }
+  const entries: DslModuleExportEntry[] = [];
+  const diagnostics: DslExportDiagnostic[] = [];
+  const names = new Set<string>();
+  const spans = splitDslTopLevelSpans(logicalText, { start: open + 1, end: end - 1 }, ",");
+  for (const [index, span] of spans.entries()) {
+    if (span.start === span.end && index === spans.length - 1) continue;
+    const parsedName = readDslReferencePathSegments(logicalText, span.start, span.end);
+    const name = parsedName.kind === "valid" && !parsedName.absolute && parsedName.segments.length === 1
+      ? parsedName.segments[0] : undefined;
+    const delimiter = name && trimDslSpan(logicalText, { start: name.end, end: span.end }).start;
+    const nameToken = name && logicalText.slice(name.start, name.end);
+    if (!name || !name.name || !nameToken ||
+        IDENTIFIER_PATTERN.exec(nameToken)?.[0] !== nameToken ||
+        delimiter === undefined || logicalText[delimiter] !== ":") {
+      diagnostics.push({ code: "module-export-entry-invalid", message: "公開名: 内部参照 の形式が必要です。", span });
+      continue;
+    }
+    const nameSpan = { start: name.start, end: name.end };
+    const targetSpan = trimDslSpan(logicalText, { start: delimiter + 1, end: span.end });
+    const text = logicalText.slice(targetSpan.start, targetSpan.end);
+    const parsed = parseDslSourceReference(text);
+    const segments = readDslReferencePathSegments(logicalText, targetSpan.start, targetSpan.end);
+    if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathRange.end !== text.length ||
+        segments.kind !== "valid" || segments.end !== targetSpan.end) {
+      diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
+      continue;
+    }
+    if (names.has(name.name)) {
+      diagnostics.push({ code: "module-export-name-duplicate", message: "公開名が重複しています。", span: nameSpan });
+      continue;
+    }
+    names.add(name.name);
+    entries.push({ name: name.name, nameSpan, targetSpan, targetSegments: segments.segments });
+  }
+  return { entries, diagnostics };
 };
