@@ -1177,6 +1177,38 @@ it("#2172 copies just the selected value of the nested definition-local const vi
   await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("11"));
 });
 
+it("#2158 displays one actual coalesce result and copies only the reached primitive", async () => {
+  const lines = ["nui 1", "record R(flag: boolean, label: string)",
+    'const r: R? = R(flag: false, label: "")', "const missing: R? = none",
+    "const flag: boolean = r?.flag ?? true", 'const label: string = r?.label ?? "fallback"',
+    'const reached: string = missing?.label ?? "fallback"'];
+  const { fixture, run, pickers, request } = setup(lines.join("\r\n"), "en", true);
+  for (const [i, token, copied, expression] of [
+    [4, "??", "false", "r?.flag ?? true"], [5, "??", "", 'r?.label ?? "fallback"'],
+    [6, '"fallback"', "fallback", '"fallback"']
+  ] as const) {
+    fixture.editor.selection.active = { line: i, character: lines[i]!.indexOf(token) };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items.map(item => [item.label, item.description])).toEqual([[i === 4 ? copied : JSON.stringify(copied), "= " + expression]]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(copied);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("?.") + 2 };
+  await run();
+  expect(request).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("true") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("??") };
+  await run();
+  pickers.at(-1)!.esc();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+});
+
 it.each([false, true])("#2156 shows only the selected authored field result and copies only its value (ordered=%s)", async ordered => {
   const declaration = 'const c: Config = Config(label: "", amount: 5 + 7, flag: false)';
   const lines = ["nui 1", "record Config(amount: number, flag: boolean, label: string)",

@@ -16,6 +16,54 @@ const compiled = (text: string, authored?: true) => {
   return result.compiled;
 };
 
+it("#2158 refuses mismatched canonical optional guard, nominal projection and consumer coordinates", () => {
+  const text = "const result: number = items[0]?.amount ?? 17";
+  const source = ["nui 1", "record R(amount: number)", "const r: R = R(amount: 7)",
+    "const items: R?[] = [r]", text].join("\r\n");
+  const doc = compiled(source, true);
+  const at = (candidate: typeof doc, token: string) => queryDslEvaluationResult(candidate, {
+    line: 4, character: text.indexOf(token)
+  });
+  const root = at(doc, "??")!;
+  expect(root).toMatchObject({ expression: "items[0]?.amount ?? 17", requiresPublicBinding: true });
+  expect(at(doc, "17")?.selector?.targetPath).toEqual([{ role: "right" }]);
+  for (const token of ["items", "0", "amount"]) expect(at(doc, token)).toBeNull();
+  const versions = doc.bindingVersions!;
+  const version = versions.versionsById.get(root.owner.versionId)!;
+  const init = version.initializer!;
+  if (init.kind !== "binary" || init.left.kind !== "optionalMember" || init.left.target?.kind !== "recordField") {
+    throw new Error("missing actual optional record fixture");
+  }
+  for (const left of [
+    { ...init.left, operatorSpan: init.left.memberSpan },
+    { ...init.left, target: { ...init.left.target, collectionValueId: "another-collection" } },
+    { ...init.left, target: { ...init.left.target, field: { ...init.left.target.field, recordStatementId: "different-nominal-record" } } }
+  ]) {
+    const candidate = { ...doc, bindingVersions: { ...versions, versionsById: new Map([
+      ...versions.versionsById, [version.id, { ...version, initializer: { ...init, left } }]
+    ]) } };
+    expect(at(candidate, "??")).toBeNull();
+    expect(at(candidate, "17")).toBeNull();
+  }
+  const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+  const owner = semantic.rootScalarExpressionsByStatementId.get(root.owner.statementId)!;
+  const [site] = owner.expression.optionalMembers!;
+  if (site?.target?.kind !== "recordField" || site.target.record.kind !== "recordCollectionIndex" ||
+      !site.target.record.directOptionalRead) throw new Error("missing exact source consumer proof");
+  for (const record of [
+    { ...site.target.record, directOptionalRead: { ...site.target.record.directOptionalRead, statementId: "another-owner" } },
+    { ...site.target.record, index: { ...site.target.record.index,
+      ast: { ...site.target.record.index.ast, kind: "numberLiteral" as const, value: 1 } } }
+  ]) {
+    const target = { ...site.target, record };
+    const expressions = new Map(semantic.rootScalarExpressionsByStatementId);
+    expressions.set(root.owner.statementId, { ...owner, expression: {
+      ...owner.expression, optionalMembers: [{ ...site, target }]
+    } });
+    expect(at({ ...doc, moduleSemanticAnalysis: { ...semantic, rootScalarExpressionsByStatementId: expressions } }, "17")).toBeNull();
+  }
+});
+
 describe("#2155 exact authored array selection", () => {
   it("selects the receiver and each belonging bracket, with exact nested child ownership", () => {
     const lines = [
