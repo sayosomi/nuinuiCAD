@@ -1684,7 +1684,7 @@ describe("host-neutral DSL rename query", () => {
       "  next Old = i", "}", "const Result: number = Old"
     ] }
   ])("#2040 $family rename accepts an occupied different namespace but rejects a real collision",
-    ({ identityKind, body }) => {
+    ({ family, identityKind, body }) => {
       const source = ["nui 1", ...body].join("\n");
       const original = snapshot(source, 7, true);
       expect(original.semantic!.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
@@ -1706,11 +1706,14 @@ describe("host-neutral DSL rename query", () => {
       const next = compile(nextSource, 7, true);
       expect(next.diagnostics.filter(d => d.severity === "error")).toEqual([]);
       let identity = initial.identity.kind === "modifier" ? { ...initial.identity, name: "Taken" } : initial.identity;
-      if (identity.kind === "typed" && identity.bindingId.includes(":carry:")) {
-        const owner = original.semantic!.compiled!.statements.findIndex(statement =>
-          source.slice(statement.documentRange.from, statement.documentRange.to).includes(" carry Old:")
-        );
-        expect(identity.bindingId).toBe(`binding:rename-test:${owner}:carry:0:Old`);
+      if (family === "carry") {
+        const owner = original.semantic!.compiled!.statements.findIndex(statement => {
+          const { from, to } = statement.documentRange;
+          return from <= oldOffsets[0]! && to > oldOffsets[0]! &&
+            source.slice(from, to).includes(" carry Old: number = 0");
+        });
+        expect(owner).toBeGreaterThanOrEqual(0);
+        expect(initial.identity).toEqual({ kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0:Old` });
         identity = { kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0:Taken` };
       }
       expect(oldOffsets.map((from, offset) => occurrenceAt(next, from + offset * 2, 5)?.identity))
