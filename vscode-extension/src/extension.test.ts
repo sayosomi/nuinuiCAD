@@ -22449,13 +22449,17 @@ it("#2261 keeps the first dispatched edit's proof after a competing drag and lat
   expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
 });
 
-it.each(["unchanged", "changed", "superseded", "pending-reopen", "deleted", "unavailable"] as const)(
+it.each(["unchanged", "changed", "superseded", "pending-reopen", "settled-reopen", "deleted", "unavailable"] as const)(
   "#2350 Problems authority hides closed saved warnings through %s observation",
   async mode => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2350-obs-"));
     let context: ReturnType<typeof setup> | undefined;
     let release: (() => void) | undefined;
     let pendingEvent: Promise<void> | undefined;
+    let releaseBuild: (() => void) | undefined;
+    let pendingReopen: Promise<void> | undefined;
+    let releaseRefresh: (() => void) | undefined;
+    let pendingRefresh: Promise<void> | undefined;
     try {
       const mainPath = join(folder, "main.nui");
       const normalPath = join(folder, "normal.nui");
@@ -22495,6 +22499,8 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "deleted", "una
         savedFileChanged(uri: vscode.Uri, kind: "change" | "delete" | "create"): Promise<void>;
         readSavedSnapshot(uri: vscode.Uri): Promise<unknown>;
         activateRoot(document: vscode.TextDocument): Promise<void>;
+        refreshRootsContaining(id: string, exclude?: string): Promise<void>;
+        rebuildRoot(document: vscode.TextDocument, state: unknown, request: unknown): Promise<void>;
         retireRootStates(rootIds: readonly string[]): void;
       };
       const processObservation = vi.spyOn(lifecycle, "savedFileChanged");
@@ -22526,14 +22532,17 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "deleted", "una
         graph: unknown;
         fingerprint: unknown;
         pending: boolean;
+        targetStatus: string | undefined;
         rows: Warning[];
       }> = [];
+      let reopenTarget: vscode.TextDocument | undefined;
       const capture = (step: typeof frames[number]["step"], rows = warnings()) => {
         const state = host.diagnosticsStateFor(native);
         const graph = state.status === "current" && state.owner === "multi-document" ? state.snapshot.graph : null;
         frames.push({ step, status: state.status, graph, rows,
           fingerprint: graph && [...graph.dependencyFingerprints].find(([id]) => String(id) === normalUri)?.[1],
-          pending: host.hasPendingSavedPickGraphObservation(original) });
+          pending: host.hasPendingSavedPickGraphObservation(original),
+          targetStatus: reopenTarget && host.diagnosticsStateFor(reopenTarget).status });
       };
       const setRows = collection.set.getMockImplementation()!;
       collection.set.mockImplementation((uri, rows) => {
@@ -22609,6 +22618,81 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "deleted", "una
         expect(host.diagnosticsStateFor(reopened as unknown as vscode.TextDocument)).toMatchObject({
           status: "current", owner: "local"
         });
+      } else if (mode === "settled-reopen") {
+        release!();
+        await pendingEvent;
+        expect(host.hasPendingSavedPickGraphObservation(original)).toBe(false);
+        expect(current()).toBe(original);
+        expect(warnings()).toEqual(row("Spare"));
+        const invalid = documentFor(normalPath, normalUri,
+          'nui 1\nimport "./lib.nui" as broken\ninstance A = broken::NotExported()');
+        invalid.isDirty = true;
+        reopenTarget = invalid as unknown as vscode.TextDocument;
+        const rebuilding = lifecycle.rebuildRoot.bind(lifecycle);
+        const holdBuild = new Promise<void>(resolve => { releaseBuild = resolve; });
+        let entered!: () => void;
+        const buildStarted = new Promise<void>(resolve => { entered = resolve; });
+        const rebuild = vi.spyOn(lifecycle, "rebuildRoot").mockImplementation(async (document, state, request) => {
+          if (document === reopenTarget) {
+            entered();
+            await holdBuild;
+          }
+          return rebuilding(document, state, request);
+        });
+        // The open listener refreshes importers after the target settles. Keep
+        // their real saved candidate installed through both tested boundaries.
+        const refreshActual = lifecycle.refreshRootsContaining.bind(lifecycle);
+        const holdRefresh = new Promise<void>(resolve => { releaseRefresh = resolve; });
+        const refresh = vi.spyOn(lifecycle, "refreshRootsContaining").mockImplementation(async (id, exclude) => {
+          if (id === normalUri && exclude === undefined) await holdRefresh;
+          return refreshActual(id, exclude);
+        });
+        const start = activate.mock.calls.length;
+        const firstReopenFrame = frames.length;
+        const expectedFingerprint = "sha256:" + createHash("sha256").update(saved).digest("hex");
+        mocks.textDocuments = [doc, invalid];
+        emitDocumentOpen(invalid);
+        expect(activate.mock.calls[start]?.[0]).toBe(invalid);
+        pendingReopen = activate.mock.results[start]!.value;
+        await buildStarted;
+        expect(host.diagnosticsStateFor(reopenTarget).status).toBe("building");
+        expect(current()).toBe(original);
+        expect(host.hasPendingSavedPickGraphObservation(original)).toBe(false);
+        expect(warnings()).toEqual([]);
+
+        releaseBuild!();
+        await pendingReopen;
+        expect(host.diagnosticsStateFor(reopenTarget)).toMatchObject({
+          status: "current", owner: "multi-document", snapshot: {
+            diagnostics: expect.arrayContaining([expect.objectContaining({ severity: "error" })])
+          }
+        });
+        expect(current()).toBe(original);
+        expect(host.hasPendingSavedPickGraphObservation(original)).toBe(false);
+        expect(warnings()).toEqual([]);
+        expect(refresh).toHaveBeenCalledExactlyOnceWith(normalUri);
+        pendingRefresh = refresh.mock.results[0]!.value;
+        const writes = frames.slice(firstReopenFrame).filter(frame => frame.step === "set" || frame.step === "delete");
+        expect(writes.map(frame => frame.targetStatus)).toContain("building");
+        expect(writes.map(frame => frame.targetStatus)).toContain("current");
+        for (const frame of writes) {
+          expect(frame.graph).toBe(original.graph);
+          expect(frame.fingerprint).toBe(expectedFingerprint);
+          expect(frame.pending).toBe(false);
+          expect(frame.rows).toEqual([]);
+        }
+        releaseRefresh!();
+        await pendingRefresh;
+        expect(warnings()).toEqual([]);
+        rebuild.mockRestore();
+        mocks.textDocuments = [doc];
+        emitDocumentClose(invalid);
+        expect(refresh.mock.calls[1]).toEqual([normalUri, normalUri]);
+        pendingRefresh = refresh.mock.results[1]!.value;
+        await pendingRefresh;
+        expect(current().graph.valid).toBe(true);
+        refresh.mockRestore();
+        expect(warnings()).toEqual(row("Spare"));
       } else if (mode === "superseded") {
         await writeFile(normalPath, changed);
         const savingDocument = documentFor(normalPath, normalUri, changed);
@@ -22712,7 +22796,11 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen", "deleted", "una
       processObservation.mockRestore();
     } finally {
       release?.();
+      releaseBuild?.();
+      releaseRefresh?.();
       await pendingEvent;
+      await pendingReopen;
+      await pendingRefresh;
       for (const subscription of context?.subscriptions.splice(0) ?? []) subscription.dispose();
       await rm(folder, { recursive: true, force: true });
     }
