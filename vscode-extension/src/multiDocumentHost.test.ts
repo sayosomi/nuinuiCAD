@@ -8701,6 +8701,11 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
   mocks.textDocuments = [a, dirtyB];
   const host = createVscodeModuleMultiDocumentHost();
   const reads = vi.mocked(vscode.workspace.fs.readFile);
+  const builds = vi.mocked(buildMultiDocumentSemanticOccurrenceIndex);
+  builds.mockClear();
+  const saved = vi.spyOn(host as unknown as {
+    savedFileChanged(uri: TestUri, kind: string): Promise<void>;
+  }, "savedFileChanged");
   reads.mockClear();
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
@@ -8788,6 +8793,24 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     expect(await host.isSavedGraphSnapshotCurrent(asTextDocument(a), formalA)).toBe(true);
     expect(reads).not.toHaveBeenCalled();
 
+    expect(builds).not.toHaveBeenCalled();
+    const unchanged = snapshot(a);
+    const graphWork = observeMultiDocumentGraphWorkForTest();
+    graphWork.catalog.mockClear();
+    graphWork.bind.mockClear();
+    try {
+      for (const callback of mocks.watcherChangeListeners) callback(dirtyB.uri);
+      const unchangedObservation = saved.mock.results.at(-1);
+      if (!unchangedObservation) throw new Error("missing unchanged save observation");
+      await unchangedObservation.value;
+      expect(snapshot(a)).toBe(unchanged);
+      expect(graphWork.catalog).not.toHaveBeenCalled();
+      expect(graphWork.bind).not.toHaveBeenCalled();
+      expect(builds).not.toHaveBeenCalled();
+    } finally {
+      graphWork.catalog.mockRestore();
+      graphWork.bind.mockRestore();
+    }
     mocks.files.set(bPath, encoder.encode(dirtyB.getText()));
     dirtyB.isDirty = false;
     for (const callback of mocks.saveListeners) callback(dirtyB);
@@ -8838,7 +8861,59 @@ it("#2351 publishes reciprocal example roots without lending preview dependencie
     expect(await host.isSavedGraphSnapshotCurrent(asTextDocument(a), missingA.formalOutput!)).toBe(true);
     expect(reads).not.toHaveBeenCalled();
   } finally {
+    saved.mockRestore();
     await rust.dispose();
     host.dispose();
   }
 }, 20_000);
+
+it("#2351 resolves Record type and constructor separately from the scoped alias", async () => {
+  const rootPath = "/workspace/2351-record.nui";
+  const libraryPath = "/workspace/2351-record-library.nui";
+  const originPath = "/workspace/2351-formal-library.nui";
+  const source = ["nui 1", 'import "./2351-formal-library.nui" as taken', "example {", '  import "./2351-record-library.nui" as sample',
+    "  const opts: sample::Options = sample::Options(width: 27)",
+    "  const other: taken::Options = taken::Options(width: 41)",
+    "  point P = coordinate(x: opts.width, y: other.width)", "}"].join("\n");
+  const root = documentFor(rootPath, source);
+  mocks.files.set(libraryPath, encoder.encode("nui 1\nexport record Options(width: number)"));
+  mocks.files.set(originPath, encoder.encode("nui 1\nexport record Options(width: number)"));
+  mocks.textDocuments = [root];
+  const host = createVscodeModuleMultiDocumentHost();
+  host.start();
+  try {
+    const doc = asTextDocument(root);
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc)).toMatchObject({
+      status: "current", owner: "multi-document", snapshot: { compiled: expect.anything() }
+    }));
+    const session = (value: vscode.TextDocument) => createLanguageAnalysisSession(value.getText());
+    const defs = createNuiDefinitionProvider(session);
+    const refs = createNuiReferenceProvider(session);
+    const rename = createNuiRenameProvider(session);
+    const aliases = [source.indexOf("sample"), source.indexOf("sample::"), source.lastIndexOf("sample::")];
+    for (const alias of aliases.slice(1)) {
+      const member = normalizedPositionAt(source, alias + "sample::".length + 1);
+      const links = await defs.provideDefinition(doc, member, undefined as never) as vscode.DefinitionLink[];
+      expect(links?.map(link => [link.targetUri.fsPath, link.targetSelectionRange.start.line,
+        link.targetSelectionRange.start.character, link.targetSelectionRange.end.character]))
+        .toEqual([[libraryPath, 1, 14, 21]]);
+    }
+    const outerOffset = source.indexOf("taken::Options") + "taken::".length + 1;
+    const outer = await defs.provideDefinition(doc, normalizedPositionAt(source, outerOffset), undefined as never) as vscode.DefinitionLink[];
+    expect(outer?.map(link => link.targetUri.fsPath)).toEqual([originPath]);
+    const captured = await host.provideRenameEdits(doc, normalizedPositionAt(source, aliases[2]! + 1), "taken");
+    expect(captured).toEqual({ handled: true, value: undefined });
+    const hits = await refs.provideReferences(doc, normalizedPositionAt(source, aliases[1]! + 1),
+      { includeDeclaration: true }, undefined as never);
+    expect(hits?.map(hit => [hit.uri.fsPath, normalizedOffsetAt(source, hit.range.start),
+      normalizedOffsetAt(source, hit.range.end)]).sort((a, b) => Number(a[1]) - Number(b[1])))
+      .toEqual(aliases.map(offset => [rootPath, offset, offset + "sample".length]));
+    const plan = await rename.provideRenameEdits!(doc, normalizedPositionAt(source, aliases[2]! + 1), "preview",
+      undefined as never) as unknown as { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> };
+    expect(plan?.replacements.map(edit => [edit.uri.fsPath, normalizedOffsetAt(source, edit.range.start),
+      normalizedOffsetAt(source, edit.range.end), edit.newText]).sort((a, b) => Number(a[1]) - Number(b[1])))
+      .toEqual(aliases.map(offset => [rootPath, offset, offset + "sample".length, "preview"]));
+  } finally {
+    host.dispose();
+  }
+});

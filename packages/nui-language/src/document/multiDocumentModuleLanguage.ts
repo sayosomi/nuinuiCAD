@@ -5,6 +5,7 @@ import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import type { ModuleGeometryReferenceSite } from "../dsl/moduleSemanticTypes";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import {
+  createDslSemanticOccurrenceIndex,
   dslSemanticIdentityKey,
   type DslSemanticIdentity,
   type DslSemanticOccurrenceIndex
@@ -42,8 +43,10 @@ import {
 import {
   buildMultiDocumentPublicApiCatalog,
   resolveMultiDocumentPublicApiMember,
+  type MultiDocumentPublicApiEntry,
   type MultiDocumentPublicApiCatalog
 } from "./multiDocumentPublicApi";
+import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
 import {
@@ -302,6 +305,51 @@ const moduleCallImportAliasReferences = (
   });
 };
 
+/** Split a compiler-proven imported nominal Record reference into its two
+ * independently owned tokens. This is explicit navigation, not lint coverage. */
+const scopedRecordImportReferences = (
+  compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot, index: DslSemanticOccurrenceIndex
+) => {
+  const references: Array<MultiDocumentSemanticDocumentView["occurrences"][number]> = [];
+  const replaced = new Set<string>();
+  const context = compiled.moduleRuntimeContext;
+  if (!context?.valid || !compiledSourceIsExact(source, compiled)) return { references, replaced };
+  const graph = context.graph;
+  const root = graph.nodes.get(source.documentId);
+  if (!root || root.artifact.source !== graph.rootSource ||
+      !root.artifact.imports.some(item => root.artifact.parsed.statements[item.statementIndex]?.enclosing)) {
+    return { references, replaced };
+  }
+  const resolve = createGraphExternalNamespaceResolver(graph, source.documentId);
+  const directivesById = new Map(root.artifact.imports.map(item => [item.identity.localIdentity, item]));
+  const statements = root.artifact.parsed.statements;
+  let statementIndex = 0;
+  for (const occurrence of index.occurrences) {
+    if (occurrence.kind !== "reference" || occurrence.identity.kind !== "recordType") continue;
+    const { from, to } = occurrence;
+    while (statements[statementIndex + 1] && statements[statementIndex + 1]!.documentRange.from <= from) statementIndex++;
+    const statement = statements[statementIndex];
+    if (!statement || statement.documentRange.from > from || statement.documentRange.to < to) continue;
+    const ranges = readDslReferencePathSegments(source.normalizedSource, from, to);
+    if (ranges.kind !== "valid" || ranges.end !== to || ranges.segments.length !== 2) continue;
+    const lookup = resolveSourceLexicalPath(root.artifact.sourceLexicalNamespace, statementIndex,
+      parseDslReferenceToken(source.normalizedSource.slice(from, to)), { externalNamespaceResolver: resolve });
+    if (lookup.kind !== "external") continue;
+    const entry = lookup.member.value as MultiDocumentPublicApiEntry;
+    const directive = directivesById.get(lookup.namespace.statementId);
+    if (!directive || entry.family !== "record" ||
+        documentRecordTypeIdentity(entry.identity.documentId, entry.identity.localIdentity) !== occurrence.identity.statementId) continue;
+    const [alias, member] = ranges.segments;
+    if (alias!.name !== directive.alias || source.normalizedSource.slice(alias!.start, alias!.end) !== directive.alias) continue;
+    references.push(
+      { kind: "reference", identity: directive.identity, range: { from: alias!.start, to: alias!.end } },
+      { kind: "reference", identity: entry.identity, range: { from: member!.start, to: member!.end } }
+    );
+    replaced.add(`${from}:${to}:${dslSemanticIdentityKey(occurrence.identity)}`);
+  }
+  return { references, replaced };
+};
+
 /** Build an exact Module-aware semantic document view for generic queries. */
 export const projectMultiDocumentModuleSemanticDocumentView = (input: {
   source: MultiDocumentSourceSnapshot;
@@ -309,13 +357,21 @@ export const projectMultiDocumentModuleSemanticDocumentView = (input: {
   occurrenceIndex?: DslSemanticOccurrenceIndex;
   valid?: boolean;
 }): MultiDocumentSemanticDocumentView => {
+  const occurrenceIndex = input.occurrenceIndex ?? createDslSemanticOccurrenceIndex(input.compiled);
   const view = projectDslSemanticDocumentView({
     ...input,
+    occurrenceIndex,
     identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
   });
+  const records = scopedRecordImportReferences(input.compiled, input.source, occurrenceIndex);
   return {
     ...view,
-    occurrences: [...view.occurrences, ...moduleCallImportAliasReferences(input.compiled, input.source)],
+    occurrences: [
+      ...view.occurrences.filter(occurrence => !records.replaced.has(
+        `${occurrence.range.from}:${occurrence.range.to}:${occurrence.identity.localIdentity}`)),
+      ...moduleCallImportAliasReferences(input.compiled, input.source),
+      ...records.references
+    ],
     publicMemberDeclarations: publicGeometryMemberDeclarations(input.compiled, input.source)
   };
 };
@@ -332,6 +388,60 @@ const compiledSourceIsExact = (
   if (source.kind === "root-current" && compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return false;
   if (compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") || analysis.diagnostics.some((diagnostic) => diagnostic.severity === "error")) return false;
   return true;
+};
+
+/** Explicit F2 proof. Compare candidate owners at the exact transformed ranges,
+ * using the same saved dependencies and the canonical occurrence projection. */
+export const proveScopedImportAliasCandidate = (input: {
+  compiled: CompiledDslDocument;
+  statementId: string;
+  name: string;
+  candidateSource: string;
+  edits: readonly MultiDocumentRenameEdit[];
+}): boolean => {
+  const graph = input.compiled.moduleRuntimeContext?.graph;
+  if (!graph?.valid || !compiledSourceIsExact(graph.rootSource, input.compiled)) return false;
+  const root = graph.nodes.get(graph.rootDocumentId);
+  if (!root?.artifact.imports.some(item => item.identity.localIdentity === input.statementId)) return false;
+  const checked = compileSourceSemanticRenameCandidate(input.candidateSource, input.compiled, {
+    statementId: input.statementId, name: input.name
+  });
+  const candidateGraph = checked?.moduleRuntimeContext?.graph;
+  if (!checked || !candidateGraph?.valid || !compiledSourceIsExact(candidateGraph.rootSource, checked)) return false;
+  const candidateRoot = candidateGraph.nodes.get(candidateGraph.rootDocumentId);
+  if (!candidateRoot || candidateRoot.publicApi.publicEntriesByName.size !== root.publicApi.publicEntriesByName.size ||
+      [...root.publicApi.publicEntriesByName].some(([name, entry]) => {
+        const current = candidateRoot.publicApi.publicEntriesByName.get(name);
+        return !current || !sameIdentity(current.identity, entry.identity);
+      })) return false;
+  const refs = (value: CompiledDslDocument, owner: MultiDocumentImportGraph<unknown>) => {
+    const index = buildMultiDocumentSemanticOccurrenceIndex({
+      graph: owner, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: owner.rootSource, compiled: value })]
+    });
+    return index.valid ? index.occurrences.filter(item => item.location.source.documentId === owner.rootDocumentId) : null;
+  };
+  const original = refs(input.compiled, graph);
+  const candidate = refs(checked, candidateGraph);
+  if (!original || !candidate) return false;
+  const edits = [...input.edits].sort((left, right) => left.from - right.from);
+  const changeAfter: number[] = [0];
+  for (const edit of edits) changeAfter.push(changeAfter.at(-1)! + edit.newText.length - (edit.to - edit.from));
+  const mapOffset = (offset: number) => {
+    let lo = 0;
+    let hi = edits.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (edits[mid]!.to <= offset) lo = mid + 1;
+      else hi = mid;
+    }
+    return offset + changeAfter[lo]!;
+  };
+  const identityKey = (item: MultiDocumentSemanticOccurrence, from: number, to: number) =>
+    JSON.stringify([item.kind, item.identity.documentId, item.identity.localIdentity, from, to]);
+  const actual = new Set(candidate.map(occurrence => identityKey(occurrence, occurrence.location.range.from, occurrence.location.range.to)));
+  const expected = new Set(original.map(occurrence => identityKey(occurrence,
+    mapOffset(occurrence.location.range.from), mapOffset(occurrence.location.range.to))));
+  return actual.size === expected.size && [...expected].every(key => actual.has(key));
 };
 
 const definitionForIdentity = (
