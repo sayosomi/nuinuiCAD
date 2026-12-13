@@ -59,14 +59,23 @@ const currentCase = (archived: Case): Case => {
   const edits = archived.edits.map(edit => edit.expectedText === "@seed"
     ? { ...edit, from: edit.from + 1, expectedText: "seed", newText: edit.newText.replace(": @", ": ") }
     : edit);
+  const publicSlotFrom = archived.id === "C3" ? replay.source.indexOf("    Tip: Tip,\n") + 4 : null;
+  if (publicSlotFrom !== null) expect(replay.source.slice(publicSlotFrom, publicSlotFrom + 9)).toBe("Tip: Tip,");
+  const publicRange = publicSlotFrom === null ? null : { from: publicSlotFrom, to: publicSlotFrom + 3 };
+  const after = authoredProjection(archived.afterSource).source;
+  if (publicRange) {
+    expect(after.split(" point Apex = coordinate")).toHaveLength(2);
+    expect(after.split("    Apex: Apex,")).toHaveLength(2);
+  }
   return {
     ...archived,
     source: replay.source,
-    afterSource: authoredProjection(archived.afterSource).source,
+    afterSource: publicRange ? after.replace(" point Apex = coordinate", " point Tip = coordinate")
+      .replace("    Apex: Apex,", "    Apex: Tip,") : after,
     selection: range({ from: archived.selection, to: archived.selection }).from,
-    declaration: range(archived.declaration),
+    declaration: publicRange ?? range(archived.declaration),
     references: replay.ranges(archived.references),
-    edits: replay.ranges(edits),
+    edits: replay.ranges(edits).map((edit, index) => index === 0 && publicRange ? { ...edit, ...publicRange } : edit),
     ...(archived.distractors ? { distractors: replay.ranges(archived.distractors) } : {}),
     ...(archived.dualDeclaration ? { dualDeclaration: range(archived.dualDeclaration) } : {})
   };
@@ -133,6 +142,17 @@ describe("Issue #1450 frozen cross-feature identities and physical Rename preser
     const compiled = compile(row);
     assertLegal(compiled);
     const current = snapshot(row, compiled);
+    if (row.id === "C3") {
+      const internal = authoredProjection(archived.source).ranges([archived.declaration])[0]!;
+      const rhs = { from: row.declaration.from + 5, to: row.declaration.from + 8 };
+      expect(queryDslDefinition({ ...current, position: rhs.from })).toEqual({ referenceRange: rhs, declarationRange: internal });
+      expect(queryDslReferences({ ...current, position: internal.from })).toEqual({ declarationRange: internal, referenceRanges: [rhs] });
+      const internalPlan = planDslRenameEditsResult(current, internal.from, row.newName);
+      expect(internalPlan).toMatchObject({ status: "ok", plan: { edits: [
+        { ...internal, expectedText: "Tip", newText: "Apex" },
+        { ...rhs, expectedText: "Tip", newText: "Apex" }
+      ] } });
+    }
     const ranges: Range[] = [row.declaration, ...row.references];
     const actual = ranges.map((range) => {
       const input = { ...current, position: range.from };

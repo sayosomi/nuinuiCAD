@@ -1,18 +1,48 @@
 import { createHash } from "node:crypto";
 import { expect } from "vitest";
 import sealedSources from "./fixtures/canonical-regression-sources.json";
+import activeModuleExportProjections from "./fixtures/module-export-regression-projections.json";
 import sealedScopedStyleSources from "./fixtures/scoped-style-regression-sources.json";
 
 const fingerprint = (source: string) => createHash("sha256").update(source).digest("hex");
 const sources: Readonly<Record<string, { source: string; sha256: string } | undefined>> = sealedSources;
 
-/** Returns the separately sealed current spelling of an archived regression. */
-export const canonicalRegressionSource = (archived: string): string => {
-  const canonical = sources[fingerprint(archived)];
-  if (!canonical) return archived;
-  expect(fingerprint(canonical.source)).toBe(canonical.sha256);
-  return canonical.source;
+type SourceEdit = Readonly<{ from: number; before: string; after: string }>;
+export type ModuleExportProjection = Readonly<{
+  beforeSha256: string;
+  activeSha256: string;
+  edits: readonly SourceEdit[];
+}>;
+const projections: Readonly<Record<string, ModuleExportProjection | undefined>> = activeModuleExportProjections;
+
+/** Only the separately sealed active input changes. Archive keys, bytes and oracles stay fixed. */
+export const applyModuleExportProjection = (source: string, projection: ModuleExportProjection): string => {
+  expect(fingerprint(source)).toBe(projection.beforeSha256);
+  let cursor = 0;
+  const parts: string[] = [];
+  for (const { from, before, after } of projection.edits) {
+    expect(Number.isInteger(from) && from >= cursor && from + before.length <= source.length).toBe(true);
+    expect(source.slice(from, from + before.length)).toBe(before);
+    parts.push(source.slice(cursor, from), after);
+    cursor = from + before.length;
+  }
+  parts.push(source.slice(cursor));
+  const active = parts.join("");
+  expect(fingerprint(active)).toBe(projection.activeSha256);
+  return active;
 };
+
+const replay = (archived: string) => {
+  const key = fingerprint(archived);
+  const canonical = sources[key];
+  const source = canonical?.source ?? archived;
+  if (canonical) expect(fingerprint(source)).toBe(canonical.sha256);
+  const projection = projections[key];
+  return { source, projection, active: projection ? applyModuleExportProjection(source, projection) : source };
+};
+
+/** Returns the separately sealed current spelling of an archived regression. */
+export const canonicalRegressionSource = (archived: string): string => replay(archived).active;
 
 /** Preserve archived output fixtures and their oracles when only a Style
  * declaration and its selectors need distinct names in the current namespace. */
@@ -27,27 +57,38 @@ export const canonicalRegressionFiles = (archived: Record<string, string>) => Ob
   Object.entries(archived).map(([file, source]) => [file, canonicalRegressionSource(source)])
 );
 
-/** Projects a fixed UTF-16 oracle through a source change limited to removed reference markers. */
+/** Projects a fixed UTF-16 oracle without accepting a changed selected substring. */
 export const canonicalRegressionRanges = <T extends { from: number; to: number }>(
   archived: string,
   ranges: readonly T[]
 ): T[] => {
-  const current = canonicalRegressionSource(archived);
+  const { source, projection, active } = replay(archived);
   const removed: number[] = [];
   let currentOffset = 0;
   for (let archivedOffset = 0; archivedOffset < archived.length; archivedOffset++) {
-    if (archived[archivedOffset] === current[currentOffset]) {
+    if (archived[archivedOffset] === source[currentOffset]) {
       currentOffset++;
     } else {
       expect(archived[archivedOffset]).toBe("@");
       removed.push(archivedOffset);
     }
   }
-  expect(currentOffset).toBe(current.length);
-  const project = (offset: number) => offset - removed.filter(marker => marker < offset).length;
+  expect(currentOffset).toBe(source.length);
+  const project = (offset: number, includeInsertion: boolean) => {
+    const canonical = offset - removed.filter(marker => marker < offset).length;
+    let projected = canonical;
+    for (const { from, before, after } of projection?.edits ?? []) {
+      if (canonical < from || (canonical === from && !includeInsertion)) break;
+      expect(canonical >= from + before.length).toBe(true);
+      projected += after.length - before.length;
+    }
+    return projected;
+  };
   return ranges.map(range => {
-    const projected = { ...range, from: project(range.from), to: project(range.to) };
-    expect(current.slice(projected.from, projected.to)).toBe(archived.slice(range.from, range.to));
+    const from = project(range.from, true);
+    const to = range.from === range.to ? from : project(range.to, false);
+    const projected = { ...range, from, to };
+    expect(active.slice(from, to)).toBe(archived.slice(range.from, range.to));
     return projected;
   });
 };

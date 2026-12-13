@@ -19,8 +19,10 @@ import { reducers } from "./fixtures/issue-1464/reducers";
 import { extensions } from "./fixtures/issue-1464/extensions";
 import { references, type ReferenceOracle } from "./fixtures/issue-1464/references";
 import freeze from "./fixtures/issue-1464/freeze.json";
+import { expectedModuleReplaySlot } from "./moduleExportReplayOracle";
+import moduleExportProjections from "./fixtures/issue-1464/module-export-projections.json";
 import authoredReferenceSources from "./fixtures/issue-1464/authored-reference-sources.json";
-import { canonicalRegressionSource } from "./canonicalRegressionSource";
+import { applyModuleExportProjection, canonicalRegressionSource, type ModuleExportProjection } from "./canonicalRegressionSource";
 
 const records: Array<Record<string, unknown>> = [];
 const state = () => useCadDocumentStore.getState();
@@ -30,7 +32,8 @@ const authoredFixtureSource = (archived: string): string => {
   const authored = (authoredReferenceSources as Readonly<Record<string, { source: string; sha256: string } | undefined>>)[hash(archived)];
   if (!authored) return canonicalRegressionSource(archived);
   expect(hash(authored.source)).toBe(authored.sha256);
-  return authored.source;
+  const projection = (moduleExportProjections as Readonly<Record<string, ModuleExportProjection | undefined>>)[hash(archived)];
+  return projection ? applyModuleExportProjection(authored.source, projection) : authored.source;
 };
 const statementPath = (doc: LastGoodDslDocument, index: number): string => {
   const s = doc.statements[index];
@@ -104,13 +107,17 @@ const assertReferences = (expected: ReferenceOracle[]) => {
       continue;
     }
     const toId=statementId(reference.to);
-    const target=candidates.filter(o=>source.slice(o.from,o.to)===reference.to.split("::").at(-1)&&ownerId(o)===toId);
+    const name=reference.to.split("::").at(-1)!;
+    // The frozen owner path moves under the generated group on inline;
+    // before inline it points inside the separate Module definition.
+    const inlined = reference.via && reference.to.startsWith(reference.via + "::");
+    const viaId = reference.via ? statementId(reference.via) : undefined;
+    const slot = viaId && !inlined ? expectedModuleReplaySlot(state().doc, viaId, statementAt(reference.to), name) : undefined;
+    const target=candidates.filter(o=>source.slice(o.from,o.to)===name&&
+      (slot ? o.identity.kind==="module" && dslSemanticIdentityKey(o.identity)===dslSemanticIdentityKey({kind:"module",target:slot})
+        : ownerId(o)===toId));
     expect(target,`reference ${reference.from} -> ${reference.to}`).not.toHaveLength(0);
     if(reference.via) {
-      const viaId=statementId(reference.via);
-      // The frozen owner path moves under the generated group on inline;
-      // before inline it points inside the separate Module definition.
-      const inlined = reference.to.startsWith(reference.via + "::");
       expect(state().doc.statements[statementAt(reference.via)]?.kind).toBe(inlined ? "group" : "moduleInstance");
       const delimiter = inlined ? "::" : ".";
       expect(candidates.some(o=>ownerId(o)===viaId && target.some(t=>source.slice(o.to,t.from)===delimiter)),`qualified route ${reference.via} -> ${reference.to}`).toBe(true);

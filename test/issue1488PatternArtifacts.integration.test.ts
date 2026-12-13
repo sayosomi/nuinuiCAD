@@ -391,7 +391,14 @@ for (const archived of reducers) {
 
 it("F1 private grouped record export fails closed", async () => {
   const row = reducers[0];
-  const b = await buildRecordImport(authoredRecordSource(row.source).replace("export const out", "const out"), canonicalRegressionFiles(row.saved));
+  const source = authoredRecordSource(row.source);
+  const publication = "    out: out,\n";
+  expect(source.split(publication)).toHaveLength(2);
+  const privateSource = source.replace(publication, "");
+  expect(privateSource).not.toBe(source);
+  expect(privateSource).toContain("const out");
+  expect(privateSource).toContain(".out");
+  const b = await buildRecordImport(privateSource, canonicalRegressionFiles(row.saved));
   expect(b.errors.length).toBeGreaterThan(0);
 });
 

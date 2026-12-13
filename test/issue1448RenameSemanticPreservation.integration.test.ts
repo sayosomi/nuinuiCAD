@@ -126,18 +126,36 @@ describe("Issue #1448 actual production Rename semantic preservation", () => {
       const [targetPosition] = authored.ranges([
         { from: archived.targetOffset, to: archived.targetOffset + 1 }
       ]);
+      const publicSlotFrom = archived.id === "M4" ? authored.source.indexOf("    Tip: Tip,\n") + 4 : null;
+      if (publicSlotFrom !== null) expect(authored.source.slice(publicSlotFrom, publicSlotFrom + 9)).toBe("Tip: Tip,");
       const row: Case = {
         ...archived,
         source: authored.source,
-        expectedEdits: authored.ranges(archived.expectedEdits),
-        targetOffset: targetPosition.from
+        expectedEdits: authored.ranges(archived.expectedEdits).map((edit, index) =>
+          publicSlotFrom !== null && index === 0 ? { ...edit, from: publicSlotFrom, to: publicSlotFrom + 3 } : edit),
+        targetOffset: publicSlotFrom ?? targetPosition.from
       };
       const before = compile(row);
       expect(diagnostics(before)).toEqual([]);
       const current = snapshot(row.source, before);
-      expect(queryDslRenameTarget(current, row.targetOffset)).toEqual({ ...frozenRow.target, range: targetRange });
+      expect(queryDslRenameTarget(current, row.targetOffset)).toEqual({
+        ...frozenRow.target, range: publicSlotFrom === null ? targetRange : { from: publicSlotFrom, to: publicSlotFrom + 3 }
+      });
       const selected = occurrences(before).filter((entry) => entry.from === row.targetOffset);
-      expect(selected.map((entry) => entry.identity)).toEqual(frozenRow.identities.map((entry) => entry.key));
+      // The authored export table is exactly one new source statement at index 3.
+      const expectedIds = archived.id === "M3" ? ["module:moduleInstance:hunt:M3:5"] : publicSlotFrom === null
+        ? frozenRow.identities.map(entry => entry.key)
+        : [dslSemanticIdentityKey({ kind: "module", target: {
+            kind: "moduleExportSlot", statementId: "hunt:M4:3", moduleStatementId: "hunt:M4:1", entryIndex: 0
+          } })];
+      expect(selected.map(entry => entry.identity)).toEqual(expectedIds);
+      if (publicSlotFrom !== null) {
+        const internalPlan = planDslRenameEditsResult(current, targetRange.from, row.newName);
+        expect(internalPlan).toMatchObject({ status: "ok", plan: { edits: [
+          { ...targetRange, expectedText: "Tip", newText: "Apex" },
+          { from: publicSlotFrom + 5, to: publicSlotFrom + 8, expectedText: "Tip", newText: "Apex" }
+        ] } });
+      }
       record.target = selected;
       const baseOptions = buildEvaluationOptions({ compiledDocument: before, evaluationLimitIndex: before.document.evaluationLimitIndex });
       const baseReference = evaluateElementsReferencePayload(before.document.elements, baseOptions);
