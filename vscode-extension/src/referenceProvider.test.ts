@@ -177,4 +177,27 @@ describe("VS Code native nui references provider", () => {
     expect(untitled).toEqual([]);
     expect(noResult).toEqual([]);
   });
+
+  it("#2257 references the public Layer slot across receivers, not its backing name", () => {
+    const lines = [
+      "nui 1", "// 🧵", "module Piece() {", "  layer 縫い目",
+      "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
+      "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
+      "  export { seam: layer 縫い目, edge: 縫い目 } // retained", "}",
+      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "layout L {", "  place Pieces(at: (10, 10))", "}",
+      "svg One(layout: L, layers: [Pieces::A.seam])",
+      "svg Two(layout: L, layers: [Pieces::B.seam])"
+    ];
+    const source = lines.join("\r\n");
+    const select = source.indexOf("A.seam") + "A.s".length;
+    const locations = provide(source, select, true);
+    expect(locations.map(({ range }) => [range.start.line, range.start.character, range.end.character])).toEqual(
+      [6, 15, 16].map(line => {
+        const start = lines[line]!.indexOf("seam");
+        return [line, start, start + 4];
+      })
+    );
+    expect(provide(source, select, false).map(({ range }) => range.start.line)).toEqual([15, 16]);
+  });
 });

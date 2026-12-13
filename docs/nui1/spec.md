@@ -1808,6 +1808,13 @@ export {
 Each entry must use `PublicName: InternalTarget`. The colon and both sides are
 required; shorthand such as `export { Corner }` is invalid.
 
+The typed form `PublicName: layer InternalLayer` publishes a named Layer
+declaration owned by the Module. The explicit `layer` keyword selects the
+Layer namespace even when another declaration has identical spelling; an
+ordinary untyped entry cannot publish a Layer. The builtin `default` is not
+publishable. This public slot creates no value export or drawable. It is
+available only as a Layer selector on an instance in `print` and `svg`.
+
 A relative path such as `Outline::Corner` can traverse ordinary Groups owned
 by the Module. The target cannot be a Group itself, a parameter, a nested
 instance’s member, an index or property, an expression, or a declaration
@@ -2225,8 +2232,15 @@ scale, `place.angle = 0`, `place.mirror = false`, portrait orientation, and
 ...]` selector. A bare selector resolves in the Layer namespace; `::Outline`
 selects a root Layer. In `Detail::Outline`, the prefix traverses an ordinary
 container and the terminal name resolves in that scope's Layer namespace.
-Selectors identify Layer declarations, not spelling alone. `default` is selectable explicitly. Paper
-sizes `a4` and `a3` and orientations `portrait` and `landscape` are dedicated
+Selectors identify Layer declarations, not spelling alone. `default` is selectable explicitly.
+A public Module Layer selector consists of a concrete instance, optionally
+qualified through ordinary Groups, followed by one dot and the public Layer
+name (for example `::Pieces::A.seam`). It selects the combination of that
+instance's canonical runtime path and the Layer declaration in its defining
+document, including saved imported Modules. It never selects a peer instance
+or caller Layer with the same spelling. Private and non-Layer members,
+optional access, indices, and additional member traversal are not valid
+Layer selectors. Paper sizes `a4` and `a3` and orientations `portrait` and `landscape` are dedicated
 print syntax and do not use choice-literal spelling. Only
 drawables whose source membership is selected are included; Canvas visibility
 does not change output selection. A valid selector that matches no drawable

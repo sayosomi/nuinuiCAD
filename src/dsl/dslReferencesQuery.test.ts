@@ -858,3 +858,45 @@ describe("queryDslReferences", () => {
     expect(inner!.referenceRanges.every((range) => source.slice(range.from, range.to) !== "Outer::Inner")).toBe(true);
   });
 });
+
+it("#2257 keeps the authored output slot, backing Layer, Group and receiver as separate identities", () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer Seam",
+    "  line Edge in Seam = segment(start: (0, 0), end: (20, 0))",
+    "  export { publicSeam: layer Seam }", "}",
+    "group Placed {", "  instance A = Piece()", "  instance B = Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "print P(layout: L, layers: [Placed::A.publicSeam], paper: a4, overlap: 0)",
+    "svg S(layout: L, layers: [Placed::B.publicSeam], margin: 0)"
+  ].join("\n");
+  const doc = compile(source);
+  expect(doc.diagnostics).toEqual([]);
+  const range = (text: string, offset: number, length: number) => {
+    const from = source.indexOf(text) + offset;
+    return { from, to: from + length };
+  };
+  const a = "Placed::A.publicSeam", b = "Placed::B.publicSeam";
+  const publicName = range("publicSeam:", 0, 10);
+  const references = [range(a, "Placed::A.".length, 10), range(b, "Placed::B.".length, 10)];
+  const query = (position: number) => ({
+    source: { normalizedSource: source, sourceRevision: 7 }, position, semantic: snapshot(source, 7, doc)
+  });
+  for (const ref of references) {
+    expect(queryDslDefinition(query(ref.from + 1))).toEqual({ referenceRange: ref, declarationRange: publicName });
+    expect(queryDslReferences(query(ref.from + 1))).toMatchObject({ declarationRange: publicName, referenceRanges: references });
+  }
+  const backing = range("  layer Seam", "  layer ".length, 4);
+  const rhs = range("publicSeam: layer Seam", "publicSeam: layer ".length, 4);
+  expect(queryDslDefinition(query(rhs.from + 1))).toEqual({ referenceRange: rhs, declarationRange: backing });
+  expect(queryDslReferences(query(rhs.from + 1))?.referenceRanges).toEqual([
+    range("Edge in Seam", "Edge in ".length, 4), rhs
+  ]);
+  const group = range("group Placed", "group ".length, 6);
+  expect(queryDslDefinition(query(source.indexOf(a) + 1))).toEqual({
+    referenceRange: range(a, 0, 6), declarationRange: group
+  });
+  const instance = range("instance A =", "instance ".length, 1);
+  expect(queryDslDefinition(query(source.indexOf(a) + "Placed::".length))).toEqual({
+    referenceRange: range(a, "Placed::".length, 1), declarationRange: instance
+  });
+});

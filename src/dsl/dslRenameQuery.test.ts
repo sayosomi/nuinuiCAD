@@ -2210,3 +2210,30 @@ it("#1967 keeps the public export slot rename separate from its authored target 
     expect(compile(candidate, 40, true).diagnostics.filter(row => row.severity === "error")).toEqual([]);
   }
 });
+
+it("#2257 renames the public Layer slot, backing Layer and same-name line independently", () => {
+  const source = [
+    "nui 1", "module Piece() {", "  layer Seam",
+    "  line Seam = segment(start: (0, 0), end: (20, 0))",
+    "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
+    "  export { publicSeam: layer Seam, publicLine: Seam }", "}",
+    "group Placed {", "  instance A = Piece()", "}", "layout L {", "  place Placed(at: (0, 0))", "}",
+    "svg S(layout: L, layers: [Placed::A.publicSeam], margin: 0)"
+  ].join("\n");
+  const state = snapshot(source, 39, true);
+  expect(state.semantic?.compiled?.diagnostics).toEqual([]);
+  for (const [oldName, newName, froms] of [
+    ["publicSeam", "PublicChanged", [at(source, "publicSeam:"), at(source, ".publicSeam", 1)]],
+    ["Seam", "LayerChanged", [at(source, "  layer Seam", 8), at(source, "in Seam", 3), at(source, "layer Seam, publicLine", 6)]],
+    ["Seam", "LineChanged", [at(source, "  line Seam", 7), at(source, "publicLine: Seam", 12)]]
+  ] as const) {
+    for (const position of froms) {
+      const plan = planDslRenameEdits(state, position, newName);
+      expect(plan?.edits, newName).toEqual(froms.map(from => ({
+        from, to: from + oldName.length, expectedText: oldName, newText: newName
+      })));
+      expect(compile(applyEdits(source, plan!.edits), 40, true).diagnostics).toEqual([]);
+    }
+  }
+  expect(planDslRenameEdits(state, at(source, "publicSeam:"), "publicLine")).toBeNull();
+});

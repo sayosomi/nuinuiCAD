@@ -30,6 +30,7 @@ vi.mock("vscode", () => {
 }, { virtual: true });
 
 import * as vscode from "vscode";
+import { compileDslDocument } from "@nuinuicad/nui-language";
 import {
   createNuiDocumentFormattingProvider,
   createNuiDocumentRangeFormattingProvider,
@@ -152,4 +153,41 @@ describe("VS Code native .nui formatting providers", () => {
       defaultOptions
     )).toEqual([]);
   });
+});
+
+it("#2257 preserves the typed Layer target, qualified selector and comments through native formatting", async () => {
+    const lines = [
+      "nui 1", "// 🧵", "module Piece() {", "  layer 縫い目",
+      "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
+      "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
+      "  export { seam: layer 縫い目, edge: 縫い目 } // retained", "}",
+      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "layout L {", "  place Pieces(at: (10, 10))", "}",
+      "svg One(layout: L, layers: [Pieces::A.seam])",
+      "svg Two(layout: L, layers: [Pieces::B.seam])"
+    ];
+    const source = lines.join("\r\n");
+  const unformatted = source.replace("seam: layer", "seam:layer").replace("layout: L", "layout:L");
+  const provider = createNuiDocumentFormattingProvider();
+  const edits = await provider.provideDocumentFormattingEdits(
+    documentFor(unformatted, { eol: vscode.EndOfLine.CRLF }) as unknown as vscode.TextDocument,
+    defaultOptions, undefined as never
+  );
+  expect(edits).toBeDefined();
+  if (!edits) throw new Error("Expected native formatting edits");
+  const offsetAt = ({ line, character }: { line: number; character: number }) =>
+    unformatted.split("\r\n").slice(0, line).reduce((offset, line) => offset + line.length + 2, character);
+  const after = [...edits].reverse().reduce((source, edit) =>
+    source.slice(0, offsetAt(edit.range.start)) + edit.newText + source.slice(offsetAt(edit.range.end)),
+  unformatted);
+  expect(edits.length).toBeGreaterThan(0);
+  expect(after).toContain("export { seam:layer 縫い目, edge: 縫い目 } // retained");
+  expect(after).toContain("Pieces::A.seam");
+  expect(after).toContain("Pieces::B.seam");
+  const compiled = compileDslDocument(after);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(compiled.document!.svgOutputs.map(output => output.layers[0]!.reference))
+    .toEqual(["Pieces::A.seam", "Pieces::B.seam"]);
+  expect(compiled.document!.svgOutputs.every(output => output.layers[0]!.publicLayer !== undefined)).toBe(true);
+  expect(after.replaceAll("\r\n", "")).not.toContain("\n");
 });

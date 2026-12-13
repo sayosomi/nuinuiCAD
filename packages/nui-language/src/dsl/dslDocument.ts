@@ -503,7 +503,15 @@ const serializeSourceOutputLines = (data: DslDocumentData, stagedAuthoredGeometr
     }
     lines.push("}");
   }
-  const layersText = (layers: PrintOutput["layers"]) => `[${layers.map((layer) => sourceReference(layer.reference)).join(", ")}]`;
+  const layersText = (layers: PrintOutput["layers"]) => `[${layers.map(layer => {
+    if (!layer.publicLayer) return sourceReference(layer.reference);
+    const parsed = parseDslAuthoredGeometryOperandReference(layer.reference);
+    const member = parsed?.postfix?.length === 1 ? parsed.postfix[0] : undefined;
+    if (!parsed || member?.kind !== "member" || member.optional || member.name !== layer.publicLayer.slotName) {
+      return layer.reference;
+    }
+    return `${formatDslReferencePath(parsed.path)}.${formatDslName(member.name)}`;
+  }).join(", ")}]`;
   for (const output of data.printOutputs) {
     lines.push(`print ${formatDslName(output.name)}(`);
     lines.push(`${DSL_INDENT}layout: ${sourceReference(data.layouts.find((layout) => layout.id === output.layoutId)?.name ?? output.layoutId)},`);

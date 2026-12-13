@@ -600,4 +600,36 @@ describe("VS Code native nui definition provider", () => {
     expect(unsupported).toBeUndefined();
     expect(untitled).toBeUndefined();
   });
+
+  it("#2257 navigates a public Layer to its slot and the typed RHS to the backing Layer", () => {
+    const lines = [
+      "nui 1", "// 🧵", "module Piece() {", "  layer 縫い目",
+      "  line 縫い目 = segment(start: (0, 0), end: (3, 4))",
+      "  line Stitch in 縫い目 = segment(start: (0, 0), end: (1, 2))",
+      "  export { seam: layer 縫い目, edge: 縫い目 } // retained", "}",
+      "group Pieces {", "  instance A = Piece()", "  instance B = Piece()", "}",
+      "layout L {", "  place Pieces(at: (10, 10))", "}",
+      "svg One(layout: L, layers: [Pieces::A.seam])",
+      "svg Two(layout: L, layers: [Pieces::B.seam])"
+    ];
+    const source = lines.join("\r\n");
+    const use = lines[15]!.indexOf(".seam") + 1;
+    const slot = lines[6]!.indexOf("seam");
+    const typedTarget = lines[6]!.indexOf("縫い目");
+    const backing = definitionFor(source, 6, typedTarget + 1);
+    const external = definitionFor(source, 15, use + 1);
+    expect(external).toHaveLength(1);
+    expect(external?.[0]).toMatchObject({
+      originSelectionRange: { start: { line: 15, character: use }, end: { line: 15, character: use + 4 } },
+      targetSelectionRange: { start: { line: 6, character: slot }, end: { line: 6, character: slot + 4 } }
+    });
+    expect(backing).toHaveLength(1);
+    expect(backing?.[0]?.targetSelectionRange).toMatchObject({
+      start: { line: 3, character: 8 }, end: { line: 3, character: 11 }
+    });
+    const drawable = definitionFor(source, 6, lines[6]!.lastIndexOf("縫い目") + 1);
+    expect(drawable?.[0]?.targetSelectionRange).toMatchObject({
+      start: { line: 4, character: 7 }, end: { line: 4, character: 10 }
+    });
+  });
 });

@@ -1539,3 +1539,28 @@ it("#2320 accepts the native # trigger for a proven construction-input operand, 
   expect(items).toContainEqual(expect.objectContaining({ label: "start", insertText: "A#input#start" }));
   expect(await request(4, "// extend A#".length)).toEqual([]);
 });
+
+it("#2257 projects native CRLF completion ranges for public selectors and typed Layer RHS", () => {
+  const lines = [
+    "nui 1", "// 🧵", "module Piece() {", "  layer Seam",
+    "  line Seam = segment(start: (0, 0), end: (20, 0))",
+    "  export { publicSeam: layer Seam, publicLine: Seam }", "}",
+    "group Placed {", "  instance A = Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "svg S(layout: L, layers: [Placed::A.publicSeam, default], margin: 0)"
+  ];
+  const source = lines.join("\r\n");
+  const exact = (line: number, token: string, expected: string, from: number) => {
+    const got = itemsFor(source, line, from + 1, true);
+    expect(got.map(row => row.label)).toEqual([expected]);
+    expect(got[0]?.range).toEqual(new vscode.Range(new vscode.Position(line, from), new vscode.Position(line, from + token.length)));
+    expect(got[0]?.insertText).toBe(expected);
+  };
+  exact(13, "publicSeam", "publicSeam", lines[13]!.indexOf("publicSeam"));
+  exact(5, "Seam", "Seam", lines[5]!.indexOf("layer Seam") + "layer ".length);
+  const open = source.replace("A.publicSeam, default", "A., default");
+  const at = lines[13]!.indexOf("publicSeam");
+  const choices = itemsFor(open, 13, at, true);
+  expect(choices.map(row => row.label)).toEqual(["publicSeam"]);
+  expect(choices[0]?.range).toEqual(new vscode.Range(new vscode.Position(13, at), new vscode.Position(13, at)));
+});

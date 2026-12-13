@@ -1,3 +1,4 @@
+import { moduleSemanticTargetKey, publicSlotTarget } from "./moduleSemanticEditor";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import { indexedForGroupTemplateDeclarationsAt, isIndexedModuleConstructionInputSite, isUnindexedModuleConstructionInputSite } from "./moduleSemanticAnalysis";
 import { readableRecordFields } from "./recordSemanticAnalysis";
@@ -36,7 +37,7 @@ import {
   type GeometryArrayCompletionContext
 } from "./dslGeometryArrayCompletionContext";
 import { geometryArrayTypeOfDslValueType, isGeometryArrayTypeAssignable, type GeometryArrayType } from "./geometryArrayTypes";
-import { resolveSourceLexicalPath, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, resolveSourcePublicLayer, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { numericGeometryPropertiesForStaticTarget, type NumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import type { DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
@@ -302,6 +303,22 @@ const moduleDefinitionForAuthoredReceiver = (
   if (!instance || instance.calleeResolution !== "resolved") return null;
   const definition = definitionForInstance(compiled, instance);
   return definition ?? null;
+};
+
+export const moduleAuthoredPublicLayerCandidates = (
+  compiled: CompiledDslDocument, statementIndex: number, receiver: string
+) => {
+  const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
+  const namespace = compiled.sourceLexicalNamespace, analysis = compiled.moduleSemanticAnalysis;
+  if (!definition || !namespace || !analysis) return [];
+  const path = parseDslReferenceToken(receiver);
+  return (definition.sourceExportEntries ?? []).flatMap(slot => {
+    if (!slot.layerKeywordSpan) return [];
+    const proof = resolveSourcePublicLayer(namespace, statementIndex, path, slot.name, analysis, compiled.moduleRuntimeContext);
+    if (!proof || proof.slot !== slot) return [];
+    return [{ kind: "layer" as const, label: slot.name, sourceText: slot.name,
+      identity: moduleSemanticTargetKey(publicSlotTarget(slot, proof.definition.statementId, proof.documentId)) }];
+  });
 };
 
 export const moduleAuthoredOrdinaryExportMemberCandidates = (

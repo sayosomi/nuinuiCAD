@@ -1,3 +1,4 @@
+import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import type { ModuleGeometryReferenceSite } from "../dsl/moduleSemanticTypes";
@@ -944,8 +945,19 @@ const provePublicMemberRename = (
   if (!definingCandidate || [...candidates.keys()].some(documentId => !provedRoots.has(documentId))) return null;
 
   const exactMember = (compiled: CompiledDslDocument) =>
-    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition =>
-      definition.exports.flatMap<{ entry: ResolvedModuleExport; target: ModuleSemanticTarget }>(entry => {
+    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition => {
+      const layers = (definition.sourceExportEntries ?? []).flatMap(slot => {
+        if (!slot.layerKeywordSpan || definition.identity?.documentId !== identity.documentId ||
+            !sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
+            compiled.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
+            compiled.statementMap?.statementIdByStatementIndex?.get(slot.targetStatementIndex) !== slot.targetStatementId) return [];
+        return [{
+          entry: { kind: "layer" as const, name: slot.name, exportedStatementId: slot.targetStatementId,
+            ownerModuleDefinitionStatementId: definition.statementId },
+          target: publicSlotTarget(slot, definition.statementId)
+        }];
+      });
+      const values = definition.exports.flatMap<{ entry: ResolvedModuleExport; target: ModuleSemanticTarget }>(entry => {
         if (entry.exportedIdentity?.documentId !== identity.documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
             entry.ownerModuleDefinitionStatementId !== definition.statementId) return [];
@@ -962,7 +974,9 @@ const provePublicMemberRename = (
           sameIdentity(publicGeometryMemberIdentity(identity.documentId, entry.exportedStatementId), identity)
           ? [{ entry, target: { kind: "moduleSource", statementId: entry.exportedStatementId } }]
           : [];
-      }))[0];
+      });
+      return [...layers, ...values];
+    })[0];
   const declaration = exactMember(defining);
   const renamed = exactMember(definingCandidate);
   const definingEdits = candidates.get(identity.documentId);

@@ -14,6 +14,7 @@ import {
   createModuleSemanticRangeIndex,
   moduleSemanticTargetKey,
   modulePublicSlotForTypedReference,
+  publicSlotTarget,
   moduleSourceTargetForDeferredGeometry,
   moduleShorthandParameterTargetAt,
   type ModuleSemanticTarget
@@ -32,6 +33,7 @@ import {
   resolveSourceLexicalPath,
   resolveSourceLexicalPathSegments,
   resolveSourceOutputLayerPath,
+  resolveSourcePublicLayer,
   resolveSourceLexicalDeclaration,
   type SourceLexicalDeclaration
 } from "./sourceLexicalNamespaceIndex";
@@ -2273,6 +2275,30 @@ const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccur
       while (end > start && /\s/.test(trimmed[end - 1]!)) end -= 1;
       if (start === end) continue;
       const token = trimmed.slice(start, end);
+      const authored = parseDslAuthoredGeometryOperandReference(token);
+      const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
+      if (authored && member?.kind === "member" && !member.optional) {
+        const analysis = compiled.moduleSemanticAnalysis;
+        const proof = analysis && resolveSourcePublicLayer(namespace, statementIndex, authored.path, member.name,
+          analysis, compiled.moduleRuntimeContext);
+        if (!proof) continue;
+        const spanStart = valueStart + start;
+        const receiver = readDslReferencePathSegments(token, authored.pathRange.start, authored.pathRange.end);
+        if (receiver.kind !== "valid" || receiver.segments.length !== proof.receiver.segments.length) continue;
+        proof.receiver.segments.forEach((declaration, i) => {
+          const segment = receiver.segments[i]!;
+          const identity: DslSemanticIdentity | null = declaration.kind === "moduleInstance"
+            ? { kind: "module", target: { kind: "moduleInstance", statementId: declaration.statementId } }
+            : declarationIdentity(compiled, declaration);
+          addPhysicalOccurrence(add, compiled, statementIndex, {
+            start: spanStart + segment.start, end: spanStart + segment.end
+          }, identity, "reference");
+        });
+        addPhysicalOccurrence(add, compiled, statementIndex, {
+          start: spanStart + member.nameRange.start, end: spanStart + member.nameRange.end
+        }, { kind: "module", target: publicSlotTarget(proof.slot, proof.definition.statementId, proof.documentId) }, "reference");
+        continue;
+      }
       const parsed = parseDslSourceReference(token);
       if (parsed.kind !== "valid" || parsed.reference.property) continue;
       addQualifiedPathOccurrences(compiled, add, statementIndex, {

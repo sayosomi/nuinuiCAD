@@ -2,7 +2,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElements } from "../geometry/evaluate";
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, planDslRenameEditsResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, planDslRenameEditsResult, queryDslCompletion } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentModuleSemantics,
@@ -1003,4 +1003,61 @@ it("#2257 projects an authored Layer slot from its exact defining saved artifact
   ]);
   const wrong = projectMultiDocumentModuleSemanticDocumentView({ source: { ...root, sourceRevision: root.sourceRevision + 1 }, compiled });
   expect(wrong.publicMemberDeclarations).toEqual([]);
+});
+
+it("#2257 sends an imported Layer selector to the saved public slot, and F2 edits that slot instead of the backing Layer", async () => {
+  const library = savedSource("2257-language-piece", "2257-saved-v1", [
+    "nui 1", "export module Piece() {", "  layer Seam",
+    "  line Seam = segment(start: (0, 0), end: (20, 0))",
+    "  line Stitch in Seam = segment(start: (0, 5), end: (20, 5))",
+    "  export { publicSeam: layer Seam, publicLine: Seam }", "}"
+  ].join("\n"));
+  const root = rootSource("2257-language-root", [
+    "nui 1", 'import "./piece.nui" as p',
+    "group Placed {", "  instance A = p::Piece()", "  instance B = p::Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "svg SA(layout: L, layers: [Placed::A.publicSeam], margin: 0)",
+    "svg SB(layout: L, layers: [Placed::B.publicSeam], margin: 0)"
+  ].join("\n"));
+  const location = root.documentId + "|./piece.nui";
+  const { graph, compiled, analysis } = await buildRoot(root, new Map([[location, library]]), undefined, undefined, true);
+  expect(compiled.diagnostics).toEqual([]);
+  const makeIndex = (source: typeof root, document: typeof compiled, ownerGraph: typeof graph) =>
+    buildMultiDocumentSemanticOccurrenceIndex({
+      graph: ownerGraph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source, compiled: document })]
+    });
+  const index = makeIndex(root, compiled, graph);
+  const definingRoot = rootSource(library.documentId, library.normalizedSource);
+  const definingIds = graph.nodes.get(library.documentId)!.artifact.statementIdByStatementIndex;
+  const defining = await buildRoot(definingRoot, new Map(), definingIds, undefined, true);
+  const definingIndex = makeIndex(definingRoot, defining.compiled, defining.graph);
+  const starts = ["Placed::A.", "Placed::B."].map(prefix => root.normalizedSource.indexOf(prefix + "publicSeam") + prefix.length);
+  const left = library.normalizedSource.indexOf("publicSeam:");
+  const refRange = (from: number) => ({ from, to: from + "publicSeam".length });
+  const declaration = { source: { documentId: library.documentId }, range: refRange(left) };
+  for (const from of starts) {
+    expect(queryMultiDocumentDefinition({ index, documentId: root.documentId, position: from + 1 })).toMatchObject({
+      reference: { range: refRange(from) }, target: declaration
+    });
+  }
+  const refs = queryMultiDocumentReferences({ index, documentId: root.documentId, position: starts[0]! + 1,
+    reverseImporters: { status: "complete", indexes: [definingIndex] } });
+  expect(refs?.references.map(row => [row.source.documentId, row.range])).toEqual(starts.map(from => [root.documentId, refRange(from)]));
+  const renamed = planMultiDocumentRename({
+    index, documentId: root.documentId, position: starts[0]! + 1, newName: "visibleSeam",
+    reverseImporters: { status: "complete", indexes: [definingIndex] },
+    proveDocument: createMultiDocumentModuleRenameDocumentProof({
+      graph, analysis, graphs: [defining.graph],
+      compiledByDocument: new Map([[root.documentId, compiled], [library.documentId, defining.compiled]])
+    })
+  });
+  expect(renamed, JSON.stringify(renamed)).toMatchObject({ status: "ok", plan: { documents: [
+    { source: { documentId: library.documentId }, edits: [{ ...refRange(left), expectedText: "publicSeam", newText: "visibleSeam" }] },
+    { source: { documentId: root.documentId }, edits: starts.map(from => ({ ...refRange(from), expectedText: "publicSeam", newText: "visibleSeam" })) }
+  ] } });
+  const offer = queryDslCompletion({
+    source: root, position: starts[0]! + 3, semantic: { sourceRevision: root.sourceRevision, compiled }
+  });
+  expect(offer?.candidates.map(row => [row.kind, row.label])).toEqual([["layer", "publicSeam"]]);
+  expect(offer?.replacementRange).toEqual(refRange(starts[0]!));
 });

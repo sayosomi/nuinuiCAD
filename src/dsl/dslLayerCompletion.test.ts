@@ -308,3 +308,44 @@ describe("lexical Layer reference completion (#1581)", () => {
     }
   });
 });
+
+describe("#2257 role-specific Layer completion", () => {
+  const prefix = [
+    "nui 1", "layer Elsewhere", "module Piece() {", "  layer Seam",
+    "  line Seam = segment(start: (0, 0), end: (10, 0))", "  layer Hidden",
+    "  group Inner {", "    layer Mark", "  }",
+    "  export { publicSeam: layer Seam, publicLine: Seam }", "}",
+    "group Placed {", "  instance A = Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}"
+  ].join("\n");
+
+  it("offers only the current receiver's public Layer at the output member", () => {
+    const { source, result } = query(prefix + "\nsvg S(layout: L, layers: [default, Placed::A.pub|licSeam], margin: 0)");
+    expect(result?.category).toBe("publicLayerMember");
+    expect(result?.candidates.map(row => [row.kind, row.label])).toEqual([["layer", "publicSeam"]]);
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("publicSeam");
+    for (const member of ["pub|", "|"]) {
+      const editing = query(prefix + `\nsvg S(layout: L, layers: [Placed::A.${member}], margin: 0)`);
+      expect(editing.result?.category, member).toBe("publicLayerMember");
+      expect(editing.result?.candidates.map(row => row.label), member).toEqual(["publicSeam"]);
+      expect(editing.source.slice(editing.result!.replacementRange.from, editing.result!.replacementRange.to)).toBe(member.replace("|", ""));
+    }
+    const uncertain = query(prefix + "\nsvg S(layout: L, layers: [Placed::Missing.pub|], margin: 0)");
+    expect(uncertain.result?.candidates).toEqual([]);
+    const ordinary = query(prefix + "\nline Q = segment(start: (0,0), end: Placed::A.pub|licLine#end)");
+    expect(ordinary.result?.candidates.map(row => row.label)).not.toContain("publicSeam");
+  });
+
+  it("keeps ordinary and typed RHS namespaces separate and binds the exact Group", () => {
+    const { source, result } = query(prefix.replace("layer Seam, publicLine:", "layer S|eam, publicLine:"));
+    expect(result?.category).toBe("exportLayerTarget");
+    expect(result?.candidates.map(row => [row.kind, row.label])).toEqual([["layer", "Seam"]]);
+    expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("Seam");
+    const empty = query(prefix.replace("layer Seam, publicLine:", "layer |, publicLine:"));
+    expect(empty.result?.candidates.map(row => row.label)).toEqual(["Seam", "Hidden"]);
+    const nested = query(prefix.replace("layer Seam, publicLine:", "layer Inner::M|ark, publicLine:"));
+    expect(nested.result?.candidates.map(row => row.label)).toEqual(["Mark"]);
+    expect(nested.source.slice(nested.result!.replacementRange.from, nested.result!.replacementRange.to)).toBe("Mark");
+    expect(query(prefix.replace("publicLine: Seam", "publicLine: S|eam")).result?.category).not.toBe("exportLayerTarget");
+  });
+});

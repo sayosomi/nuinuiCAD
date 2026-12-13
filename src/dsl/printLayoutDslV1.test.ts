@@ -717,3 +717,37 @@ describe("#2257 public Module Layer output selection", () => {
       .toEqual([[code, [{ from, to: from + token.length }]]]);
   });
 });
+
+it("#2257 round-trips generated source without collapsing the receiver and public name into one token", () => {
+  const saved = [
+    "nui 1", "module 型紙() {", "  layer 内側",
+    "  line 縫い in 内側 = segment(start: (0, 5), end: (20, 5))",
+    "  export { 公開: layer 内側 }", "}",
+    "group 前 {", "  instance 部品 = 型紙()", "}",
+    "layout L {", "  place 前(at: (10, 10))", "}",
+    'svg S(layout: L, layers: [default, ::前::部品.公開], margin: 0)'
+  ];
+  const quoted = saved.join("\r\n").replace("::前::部品.公開", '"前"::"部品".公開');
+  expect(compileFreshCanonicalText(quoted).diagnostics.filter(row => row.severity === "error").map(row => row.code))
+    .toEqual(["output-layers-entry-malformed"]);
+  const original = compileFreshCanonicalText(saved.join("\r\n"));
+  expect(original.diagnostics).toEqual([]);
+  if (original.status !== "valid") throw new Error("expected admissible qualified selector");
+  const output = original.doc.document.svgOutputs[0]!;
+  const block = planSourceOutputSection(original.doc.document, true).blocks.find(row => row.layoutId === output.id);
+  expect(block?.lines.find(line => line.trimStart().startsWith("layers:"))?.trim())
+    .toBe("layers: [default, ::前::部品.公開],");
+  const candidate = compileFreshCanonicalText([...saved.slice(0, -1), ...block!.lines].join("\r\n"));
+  expect(candidate.diagnostics).toEqual([]);
+  if (candidate.status !== "valid") throw new Error("expected valid projected source");
+  const actual = candidate.doc.document.svgOutputs[0]!.layers;
+  const prefix = candidate.doc.statements.findIndex(row => row.name === "部品");
+  const layerIndex = candidate.doc.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "内側");
+  const ids = candidate.doc.statementMap!.statementIdByStatementIndex!;
+  expect(actual).toMatchObject([
+    { name: "default", reference: "default" },
+    { name: "内側", reference: "::前::部品.公開", publicLayer: {
+      slotName: "公開", instancePath: [ids.get(prefix)], layerStatementId: ids.get(layerIndex)
+    } }
+  ]);
+});

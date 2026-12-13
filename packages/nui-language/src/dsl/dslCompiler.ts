@@ -32,7 +32,7 @@ import { constructionFor, type DslConstructionSpec } from "./dslConstructions";
 import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatementInclusion } from "./dslCompilationGuard";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
-import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, type DslSourceReference } from "./dslReferenceTokens";
+import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, parseDslSourceReferenceAt, type DslSourceReference } from "./dslReferenceTokens";
 import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, resolveSourcePublicLayer, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
@@ -1630,6 +1630,17 @@ const outputLayerReferences = (
         }
       });
       continue;
+    }
+    // Preserve current source authority during typing a final bare dot, but
+    // never return an output selector for that incomplete token.
+    if (!moduleSemanticAnalysis && token.endsWith(".")) {
+      const incomplete = parseDslSourceReferenceAt(token, 0, token.length, { rolePostfix: true, allowIncompleteProperty: true });
+      const suffix = incomplete.kind === "valid" && incomplete.end === token.length &&
+        incomplete.reference.postfix?.length === 1 ? incomplete.reference.postfix[0] : null;
+      if (suffix?.kind === "member" && !suffix.optional && suffix.name === "") {
+        report("output-public-layer-reference-unavailable", "公開レイヤー名が必要です。", tokenSpan, true);
+        continue;
+      }
     }
     const parsed = parseDslSourceReference(token);
     if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) {
