@@ -738,3 +738,33 @@ it("keeps an example Style header's order, comments and opener identity through 
   expect(edited.doc.statements[i]?.modifierNames).toEqual(["Guide", "Ink"]);
   expect(edited.doc.statementMap.statementIdByStatementIndex!.get(i)).toBe(first.doc.statementMap.statementIdByStatementIndex!.get(i));
 });
+
+it("#1967 formats and reloads a public table without changing its comments, slot or geometry", () => {
+  const source = [
+    "nui 1", "module Maker(){", "group Frame{",
+    "point Anchor = coordinate(x: 3,y: 4)", "}", "export {",
+    "/// @en", "/// Public anchor.", "Visible: Frame::Anchor, // exact authored target", "}", "}",
+    "instance One=Maker()", "point P = offset(from: One.Visible,dx: 1,dy: 2)"
+  ].join("\n");
+  const initial = compileFreshCanonicalText(source);
+  const formatted = formatText(initial.sourceText);
+  expect(formatted).toContain("  export {\n    /// @en\n    /// Public anchor.\n    Visible: Frame::Anchor, // exact authored target\n  }");
+  const revised = compileCanonicalText(initial, formatted);
+  expect(initial.status).toBe("valid");
+  expect(revised.status).toBe("valid");
+  const before = initial.doc.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries?.[0];
+  const after = revised.doc.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries?.[0];
+  expect(before?.targetSegments.map(segment => segment.name)).toEqual(["Frame", "Anchor"]);
+  expect(after).toMatchObject({ name: "Visible", blockStatementId: before?.blockStatementId,
+    entryIndex: 0, declarationStatementIds: before?.declarationStatementIds, targetStatementId: before?.targetStatementId });
+  expect(after?.targetSegments.map(segment => segment.name)).toEqual(["Frame", "Anchor"]);
+  const compiled = revised.doc;
+  const point = compiled.document.elements.find(element => element.name === "P");
+  expect(point).toBeDefined();
+  const value = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  expect(value.errors).toEqual([]);
+  expect(value.computedGeometry.get(point!.id)).toMatchObject({ kind: "point", x: 4, y: 6 });
+  expect(format(formatted)).toEqual([]);
+});

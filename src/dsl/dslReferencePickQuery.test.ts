@@ -39,7 +39,7 @@ const expectNoCompilerErrors = (compiled: CompiledDslDocument) => {
 };
 
 describe("exported geometry construction target contrast", () => {
-  const ordinarySource = generatedInputFixture.replace("  export line Use =", "  line Use =");
+  const ordinarySource = generatedInputFixture.replace("    Use: Use,\n", "");
 
   const resolutionAtInput = (source: string, sourceRevision = 17) => {
     const compiled = compileWithIds(source, sourceRevision);
@@ -90,7 +90,8 @@ describe("exported geometry construction target contrast", () => {
 
   it("resolves the non-exported declaration as a positive control", () => {
     expect(generatedInputFixture).toContain("showGenerated: true");
-    expect(ordinarySource.replace("  line Use =", "  export line Use =")).toBe(generatedInputFixture);
+    expect(ordinarySource).not.toBe(generatedInputFixture);
+    expect(ordinarySource.replace("  export {\n", "  export {\n    Use: Use,\n")).toBe(generatedInputFixture);
     expectExactModuleInputTarget(ordinarySource);
   });
 

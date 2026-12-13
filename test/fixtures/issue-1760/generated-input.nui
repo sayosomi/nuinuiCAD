@@ -1,7 +1,10 @@
 nui 1
 
 module Draft(input: line) {
-  export line Use = offset(sources: [input], distance: 1, side: @left)
+  line Use = offset(sources: [input], distance: 1, side: @left)
+  export {
+    Use: Use,
+  }
 }
 example {
   for i in range(min: 0, max: 2, step: 1, showGenerated: true) {

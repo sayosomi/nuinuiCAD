@@ -1351,7 +1351,13 @@ group Outer {
       oldText: "[input]"
     });
     expect(source.slice(expectedProof?.sourceAnchor.statementRange.from, expectedProof?.sourceAnchor.statementRange.to).trimStart())
-      .toContain("export line Use = offset(");
+      .toContain("line Use = offset(");
+    const slot = semantic.compiled.moduleSemanticAnalysis?.definitions.find(definition => definition.name === "Draft")
+      ?.sourceExportEntries?.find(entry => entry.name === "Use");
+    const statementIndex = semantic.compiled.statements.findIndex(statement =>
+      statement.kind === "element" && statement.name === "Use");
+    expect(slot).toMatchObject({ targetStatementIndex: statementIndex });
+    expect(statementIndex).toBeGreaterThan(0);
     expect(editor.selection.active.offset).toBe(caret);
     expect(bridge.start).toHaveBeenCalledTimes(1);
 

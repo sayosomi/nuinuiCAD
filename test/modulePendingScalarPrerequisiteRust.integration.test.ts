@@ -66,8 +66,9 @@ describe("SAY-467 pending Module scalar prerequisites over persistent Rust stdio
           "nui 1",
           "module M() {",
           "  const measured: number = L#length",
-          "  export const value: number = measured",
+          "  const value: number = measured",
           "  line L = segment(start: (0, 0), end: (5, 0))",
+          "  export { value: value }",
           "}",
           "instance A = M()",
           "const result: number = A.value"
@@ -81,7 +82,8 @@ describe("SAY-467 pending Module scalar prerequisites over persistent Rust stdio
           "module M() {",
           "  line L = segment(start: (0, 0), end: (5, 0))",
           "  const measured: number = L#length",
-          "  export const value: number = measured",
+          "  const value: number = measured",
+          "  export { value: value }",
           "}",
           "instance A = M()",
           "const result: number = A.value"
@@ -93,8 +95,9 @@ describe("SAY-467 pending Module scalar prerequisites over persistent Rust stdio
         source: [
           "nui 1",
           "module M() {",
-          "  export const value: number = L#length",
+          "  const value: number = L#length",
           "  line L = segment(start: (0, 0), end: (5, 0))",
+          "  export { value: value }",
           "}",
           "instance A = M()",
           "const result: number = A.value"
@@ -133,8 +136,9 @@ describe("SAY-467 pending Module scalar prerequisites over persistent Rust stdio
       "nui 1",
       "module M(flag: boolean) {",
       "  const measured: number = L#length",
-      "  export const value: number = if (flag) { measured } else { 17 }",
+      "  const value: number = if (flag) { measured } else { 17 }",
       "  line L = segment(start: (0, 0), end: (5, 0))",
+      "  export { value: value }",
       "}",
       "instance A = M(flag: true)",
       "const result: number = A.value"

@@ -21,18 +21,20 @@ const twoNestedInstancesSource = (reordered: boolean, outerExportBeforeNested = 
   "nui 1",
   "module Inner(width: number) {",
   "  line Shape = segment(start: (0, 0), end: (width, 0))",
-  "  export const value: number = Shape#length",
+  "  const value: number = Shape#length",
+  "  export { value: value }",
   "}",
   "module Outer(width: number) {",
   ...(outerExportBeforeNested
     ? [
-        "  export const value: number = Nested.value",
+        "  const value: number = Nested.value",
         "  instance Nested = Inner(width: width)"
       ]
     : [
         "  instance Nested = Inner(width: width)",
-        "  export const value: number = Nested.value"
+        "  const value: number = Nested.value"
       ]),
+  "  export { value: value }",
   "}",
   ...(reordered
     ? [
@@ -52,11 +54,13 @@ const twoNestedInstancesSource = (reordered: boolean, outerExportBeforeNested = 
 const twoScalarNestedInstancesSource = (reordered: boolean) => [
   "nui 1",
   "module Inner(width: number) {",
-  "  export const value: number = width",
+  "  const value: number = width",
+  "  export { value: value }",
   "}",
   "module Outer(width: number) {",
-  "  export const forwarded: number = Nested.value",
+  "  const forwarded: number = Nested.value",
   "  instance Nested = Inner(width: width)",
+  "  export { forwarded: forwarded }",
   "}",
   ...(reordered
     ? [
@@ -191,11 +195,13 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
     const fixture = fixtureFromSource([
       "nui 1",
       "module Inner(width: number) {",
-      "  export const value: number = width",
+      "  const value: number = width",
+      "  export { value: value }",
       "}",
       "module Outer(width: number) {",
       "  instance Nested = Inner(width: width)",
-      "  export const forwarded: number = Nested.value",
+      "  const forwarded: number = Nested.value",
+      "  export { forwarded: forwarded }",
       "}",
       "instance Root = Outer(width: 20)",
       "const Got: number = Root.forwarded"
@@ -241,11 +247,13 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
     const exactFixture = fixtureFromSource([
       "nui 1",
       "module Inner() {",
-      "  export const Value: number = 20",
+      "  const Value: number = 20",
+      "  export { Value: Value }",
       "}",
       "module Outer() {",
-      "  export const Forwarded: number = Nested.Value",
+      "  const Forwarded: number = Nested.Value",
       "  instance Nested = Inner()",
+      "  export { Forwarded: Forwarded }",
       "}",
       "instance Root = Outer()",
       "const Got: number = Root.Forwarded"
@@ -333,11 +341,13 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
     const fixture = fixtureFromSource([
       "nui 1",
       "module Inner() {",
-      "  export const value: number = 1 / 0",
+      "  const value: number = 1 / 0",
+      "  export { value: value }",
       "}",
       "module Outer() {",
-      "  export const forwarded: number = Nested.value",
+      "  const forwarded: number = Nested.value",
       "  instance Nested = Inner()",
+      "  export { forwarded: forwarded }",
       "}",
       "instance Root = Outer()",
       "const Got: number = Root.forwarded"
@@ -381,8 +391,9 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
     const compiled = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), [
       "nui 1",
       "module Inner() {",
-      "  export const First: number = Second",
-      "  export const Second: number = First",
+      "  const First: number = Second",
+      "  const Second: number = First",
+      "  export { First: First, Second: Second }",
       "}",
       "instance Root = Inner()",
       "const Got: number = Root.First"
@@ -398,7 +409,8 @@ describe("SAY-464/SAY-465 nested Module scalar export forwarding through persist
       "nui 1",
       "module Inner(width: number) {",
       "  line Shape = segment(start: (0, 0), end: (width, 0))",
-      "  export const value: number = Shape#length",
+      "  const value: number = Shape#length",
+      "  export { value: value }",
       "}",
       "instance Direct = Inner(width: 20)",
       "const DirectValue: number = Direct.value"

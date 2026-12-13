@@ -1679,10 +1679,11 @@ it.each(["no-program", "ordinary", "ordered"] as const)("#2187 reads canonical p
 describe("#2171 explicit Module primitive inspection", () => {
   const sample = [
     'module Sample(val: number = 77, flag: boolean = true, word: string = "default") {',
-    "  export const answer: number = val + 1",
-    "  export const active: boolean = flag",
-    "  export const label: string = word",
+    "  const InternalAnswer: number = val + 1",
+    "  const InternalActive: boolean = flag",
+    "  const InternalLabel: string = word",
     "  const secret: number = 999",
+    "  export { answer: InternalAnswer, active: InternalActive, label: InternalLabel }",
     "}"
   ];
   it.each([false, true] as const)(
