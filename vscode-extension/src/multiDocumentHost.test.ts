@@ -8725,3 +8725,80 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
     host.dispose();
   }
 });
+
+const proof2350Library = "nui 1\nexport record Pair(x: number)";
+const proof2350Cases = [
+  ["coalesce", "maybe ?? for item in pairs { ctorLib::Pair(x: item.x + 1) }"],
+  ["direct", "for item in pairs {\n    ctorLib::Pair(x: item.x + 1)\n  }"],
+  ["unused-constructor", "for item in pairs {\n    typeLib::Pair(x: item.x + 1)\n  }"],
+  ["two-branches", "if (true) {\n    for item in pairs { ctorLib::Pair(x: item.x + 1) }\n  } else {\n    for item in pairs { typeLib::Pair(x: item.x + 2) }\n  }"]
+] as const;
+const proof2350Source = (initializer: string) => [
+  "nui 1",
+  'import "./lib.nui" as typeLib',
+  'import "./lib.nui" as ctorLib',
+  'import "./lib.nui" as unusedLib',
+  "export module Anchor() {", "}", "example {",
+  "  const pairs: typeLib::Pair[] = [typeLib::Pair(x: 1)]",
+  "  const maybe: typeLib::Pair[]? = none",
+  "  const mapped: typeLib::Pair[] = " + initializer,
+  "}"
+].join("\n");
+const proof2350Importer = [
+  "nui 1", 'import "./normal.nui" as normal',
+  'import "./lib.nui" as importerUnused', "instance a = normal::Anchor()"
+].join("\n");
+
+it.each(proof2350Cases)("#2350 authored proof probe host %s", async (name, initializer) => {
+  const folder = "/workspace/proof2350-" + name;
+  const source = proof2350Source(initializer);
+  for (const mode of ["direct", "saved"] as const) {
+    const expectedSource = mode === "direct" ? source : proof2350Importer;
+    const fake = documentFor(folder + (mode === "direct" ? "/normal.nui" : "/main.nui"), expectedSource);
+    mocks.textDocuments = [fake];
+    mocks.files.set(folder + "/lib.nui", encoder.encode(proof2350Library));
+    mocks.files.set(folder + "/normal.nui", encoder.encode(source));
+    const host = createVscodeModuleMultiDocumentHost();
+    const { options } = host as unknown as { options: VscodeMultiDocumentHostOptions };
+    const compile = vi.spyOn(options, "semanticRootCompiler");
+    const activate = vi.spyOn(host as unknown as {
+      activateRoot(document: TestDocument): Promise<void>
+    }, "activateRoot");
+    try {
+      host.start();
+      expect(activate).toHaveBeenCalledExactlyOnceWith(fake);
+      const activation = activate.mock.results[0];
+      expect(activation?.type).toBe("return");
+      await activation?.value;
+      expect(compile).toHaveBeenCalledTimes(mode === "direct" ? 2 : 1);
+      expect(latestCurrentPublicationFor(fake.uri.toString())).toMatchObject({
+        status: "current", documentVersion: fake.version
+      });
+      for (const [i, [graph]] of compile.mock.calls.entries()) {
+        expect(graph.valid).toBe(true);
+        expect(graph.diagnostics).toEqual([]);
+        expect(graph.rootSource.normalizedSource).toBe(expectedSource);
+        const root = graph.nodes.get(graph.rootDocumentId)!;
+        const normal = [...graph.nodes.values()].find(node => node.artifact.source.normalizedSource === source)!;
+        expect(normal.valid).toBe(true);
+        const presented = normal.artifact.parsed.statements.some(statement => statement.name === "mapped");
+        expect(presented).toBe(mode === "direct" && i === 0);
+        if (mode === "saved") expect(normal.artifact.source).toMatchObject({ kind: "dependency-saved",
+          savedSourceFingerprint: expect.any(String) });
+        else expect(normal).toBe(root);
+        const result = compile.mock.results[i];
+        expect(result?.type).toBe("return");
+        const compiled = result?.type === "return" ? result.value : null;
+        expect(compiled?.document).not.toBeNull();
+        expect(compiled).toBeTruthy();
+        expect([...compiled!.diagnostics, ...(compiled!.bindingIssueDiagnostics ?? [])]
+          .filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+        const semantic = analyzeMultiDocumentModuleSemantics(graph);
+        expect(semantic.valid).toBe(true);
+        expect(semantic.analysesByDocument.get(normal.documentId)?.mappedRecordCollectionBodies).toHaveLength(
+          !presented || name === "coalesce" ? 0 : name === "two-branches" ? 2 : 1
+        );
+      }
+    } finally { host.dispose(); compile.mockRestore(); activate.mockRestore(); }
+  }
+});
