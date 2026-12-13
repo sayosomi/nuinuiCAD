@@ -852,7 +852,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       ["T2 present absolute", present, "${::aliased.inner?.x ?? 0}", "7", "optional"],
       ["T2 none relative", absent, "${aliased.inner?.x ?? 0}", "0", "optional"],
       ["T2 none absolute", absent, "${::aliased.inner?.x ?? 0}", "0", "optional"],
-      ["T3 immutable", point, "${p.x} ${::p.x}", "12 12", "point"],
+      ["T3 immutable", point, "${p#x} ${::p#x}", "12 12", "point"],
+      ["T3 immutable line", ["line L = segment(start: (0, 0), end: (5, 0))", "const saved: line = L"], "${saved#length}", "5", "control"],
       ["T1 const control", [...collection, "const selected: number = numbers[i + 1]", "const count: number = numbers.length"],
         "${selected} ${count}", "20 3", "control"],
       ["T4 ordinary drawable", ["point A = coordinate(x: 12, y: 4)"], "${A#x}", "12", "control"]

@@ -5460,7 +5460,15 @@ export const compileDslDocument = (
                   property: ({ node }) => {
                     if (node.occurrenceIndex || (node.property !== "length" && node.property !== "x" && node.property !== "y")) return null;
                     const value = rootGeometryValuePropertyResolver?.({ statementIndex, node });
-                    return value?.kind === "collection" || value?.kind === "geometryValue" ? value : null;
+                    if (value?.kind === "geometryValue") return value;
+                    if (value?.kind !== "collection" || !sourceLexicalNamespace) return null;
+                    // The first scalar pass can return a provisional Module collection.
+                    // Only an actual lexical collection owner proves an authored member.
+                    const owner = resolveSourceLexicalPath(
+                      sourceLexicalNamespace, statementIndex, parseDslReferenceToken(node.elementName)
+                    );
+                    return owner.kind === "resolved" &&
+                      (owner.declaration.kind === "typedDeclaration" || owner.declaration.kind === "carry") ? value : null;
                   }
                 }
               } : {}),

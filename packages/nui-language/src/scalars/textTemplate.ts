@@ -255,7 +255,7 @@ export const analyzeTextTemplate = (
       const rootTypedValue = !authoredGeometryBuiltin ? authoredGeometry?.rootTypedValue : undefined;
       const ast = parsed.ast && rootTypedValue
         ? projectAuthoredInitializerAccesses(parsed.ast, undefined, undefined, undefined,
-          node => rootTypedValue.property({ node }) !== null, true)
+          node => rootTypedValue.property({ node })?.kind === "collection", true)
         : parsed.ast;
       const collectionIndexResolutions = ast && rootTypedValue
         ? collectionIndexResolutionsFor(ast, statementIndex, rootTypedValue.index, undefined, new Map())

@@ -581,7 +581,8 @@ describe("#2240 root typed label holes use canonical values without a const cons
     ["optional present absolute", present, "${::aliased.inner?.x ?? 0}", "7"],
     ["optional none relative", absent, "${aliased.inner?.x ?? 0}", "0"],
     ["optional none absolute", absent, "${::aliased.inner?.x ?? 0}", "0"],
-    ["immutable point", point, "${p.x} ${::p.x}", "12 12"],
+    ["immutable point", point, "${p#x} ${::p#x}", "12 12"],
+    ["immutable line hash", ["line L = segment(start: (0, 0), end: (5, 0))", "const saved: line = L"], "${saved#length}", "5"],
     ["const control", [...collection, "const selected: number = numbers[i + 1]", "const count: number = numbers.length"],
       "${selected} ${count}", "20 3"],
     ["ordinary drawable control", ["point A = coordinate(x: 12, y: 4)"], "${A#x}", "12"]
@@ -599,16 +600,31 @@ describe("#2240 root typed label holes use canonical values without a const cons
     expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "text", text: expected });
   });
   it.each([
+    ["immutable point dot", point, "${p.x}", "dot"],
+    ["absolute immutable point dot", point, "${::p.x}", "dot"],
+    ["immutable line dot", ["line L = segment(start: (0, 0), end: (5, 0))", "const saved: line = L"], "${saved.length}", "dot"],
+    ["retired Module qualifier", [
+      "module M() {\n  const Values: number[] = [10, 20]\n  export { Values: Values }\n}", "instance I = M()"
+    ], "${I::Values.length}", "dot"],
     ["unknown name", collection, "${unavailable[i]}"],
     ["nominal field does not exist", present, "${aliased.inner?.noSuchField ?? 0}"],
     ["a record is not a label scalar", present, "${aliased}"],
     ["an array is not a label scalar", collection, "${numbers}"]
-  ] as const)("rejects %s without publishing a typed template", (_name, declarations, hole) => {
+  ] as const)("rejects %s without publishing a typed template", (_name, declarations, hole, rejectedRole) => {
     const source = ["nui 1", ...declarations, label(hole)].join("\n");
     const snapshot = compileFreshCanonicalText(source);
     expect(snapshot.status).toBe("fatal");
     expect(snapshot.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
-      diagnostic.line === declarations.length + 2 && diagnostic.exactSpanOnly && diagnostic.physicalSpan)).toBe(true);
+      diagnostic.line === source.split("\n").length && diagnostic.exactSpanOnly && diagnostic.physicalSpan)).toBe(true);
+    if (rejectedRole === "dot") {
+      const marker = source.lastIndexOf(hole) + hole.lastIndexOf(".");
+      expect(snapshot.diagnostics).toEqual([expect.objectContaining({
+        code: "text-template-hole-invalid",
+        severity: "error",
+        exactSpanOnly: true,
+        physicalSpan: expect.objectContaining({ segments: [{ from: marker, to: marker + 1 }] })
+      })]);
+    }
   });
 
 });
