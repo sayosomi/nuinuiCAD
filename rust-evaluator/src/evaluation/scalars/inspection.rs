@@ -616,7 +616,7 @@ fn drawable_provenance<'state>(
 }
 
 fn valid_collection_length(length: Option<f64>) -> bool {
-    length.is_none_or(|length| {
+    length.map_or(true, |length| {
         ordinary_order(length) && length.fract() == 0.0 && length <= MAX_SAFE_INTEGER as f64
     })
 }

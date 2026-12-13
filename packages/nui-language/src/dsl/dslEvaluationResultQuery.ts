@@ -294,13 +294,24 @@ const sourceCollectionInspectionProof = (
     scopeProofs.set(start, proved);
     return proved;
   };
-  const sameAuthoredOwner = (id: string, index: number, name: string, kind?: Primitive): boolean => {
-    const collection = namespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(id);
+  const sameAuthoredOwner = (target: {
+    statementId: string; statementIndex: number; valueType: { kind: string; elementType: { kind: string } };
+    identity?: unknown;
+  }, name: string, kind?: Primitive): boolean => {
+    const { statementId: id, statementIndex: index } = target;
+    const arrays = namespace.geometryArraySemanticAnalysis;
+    const collection = arrays?.genericValuesByStatementId.get(id);
     const statement = compiled.statements[index];
-    if (!collection || collection.statementIndex !== index || collection.name !== name ||
+    const element = target.valueType.elementType.kind;
+    // Standalone lexical authority is document-local; never substitute a
+    // qualified identity or accept a second, inconsistent canonical carrier.
+    if (target.valueType.kind !== "array" || !primitive(element) || (kind !== undefined && element !== kind) || target.identity !== undefined ||
+        !collection || arrays?.genericValuesByStatementIndex.get(index) !== collection ||
+        collection.statementId !== id || collection.statementIndex !== index || collection.name !== name ||
         collection.ownerModuleDefinitionStatementIndex !== null || collection.declaredValueType.kind !== "array" ||
-        !primitive(collection.valueType.elementType.kind) || kind && collection.valueType.elementType.kind !== kind ||
+        collection.declaredValueType.elementType.kind !== element || collection.valueType.elementType.kind !== element ||
         statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" || statement.name !== name ||
+        statement.valueType?.kind !== "array" || statement.valueType.elementType.kind !== element ||
         compiled.statementMap?.statementIdByStatementIndex?.get(index) !== id) return false;
     return ordinaryCollectionScope(index);
   };
@@ -311,7 +322,7 @@ const sourceCollectionInspectionProof = (
       return ref?.resolution === "resolved" && target?.kind === "collectionValue" &&
         ref.collectionValueId === node.collectionValueId && target.statementId === node.collectionValueId &&
         ref.collectionElementType?.kind === node.type?.kind && sameSpan(ref.nameSpan, node.nameSpan) &&
-        ref.name === node.name && sameAuthoredOwner(target.statementId, target.statementIndex, node.name,
+        ref.name === node.name && sameAuthoredOwner(target, node.name,
           primitive(node.type?.kind) ? node.type.kind : undefined);
     }
     if (node.kind !== "geometryProperty" || !isInspectionCollectionLength(node)) return false;
@@ -321,7 +332,7 @@ const sourceCollectionInspectionProof = (
       target.valueId === node.collectionValueId && target.statementId === node.collectionValueId &&
       sameSpan(property.span, node.span) && sameSpan(property.elementNameSpan, node.elementNameSpan) &&
       sameSpan(property.propertySpan, node.propertySpan) && property.geometryName === node.elementName &&
-      sameAuthoredOwner(target.statementId, target.statementIndex, node.elementName);
+      sameAuthoredOwner(target, node.elementName);
   };
 };
 
@@ -407,6 +418,39 @@ const selectionForInitializer = (
   const candidates: Array<{ visit: Visit; tokenSpan: DslSpan; span: ReturnType<typeof caretSpan> }> = [];
   const stack: Visit[] = [{ node: root }];
   const visited = new Set<TypedScalarExpression>();
+  let bracketPairs: Map<number, number> | undefined;
+  const collectionTokens = (node: Extract<TypedScalarExpression, { kind: "collectionIndex" }>) => {
+    if (!bracketPairs) {
+      bracketPairs = new Map();
+      const open: number[] = [];
+      // Only the already byte-bounded initializer is visited, once.
+      for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i]?.kind === "leftBracket") open.push(i);
+        else if (tokens[i]?.kind === "rightBracket") {
+          const start = open.pop();
+          if (start !== undefined) bracketPairs.set(start, i);
+        }
+      }
+    }
+    const i = lowerBound(tokens.length, k => spanOf(tokens[k]!).start < node.nameSpan.start);
+    const name = tokens[i], open = tokens[i + 1];
+    const closeAt = bracketPairs.get(i + 1);
+    if (name?.kind !== "reference" || name.name !== node.name || !sameSpan(name.nameSpan, node.nameSpan) ||
+        !sameSpan(name.span, node.nameSpan) || node.span.start !== name.span.start ||
+        open?.kind !== "leftBracket" || closeAt === undefined || closeAt <= i + 2) return null;
+    const close = tokens[closeAt];
+    const first = tokens[i + 2]!, last = tokens[closeAt - 1]!;
+    const firstChild = spanOf(first), lastChild = spanOf(last);
+    const childEnd = last.kind === "literal" && last.numericMetadata ? last.numericMetadata.span.end : lastChild.end;
+    if (close?.kind !== "rightBracket" || close.span.end !== node.span.end ||
+        node.index.span.start !== firstChild.start || node.index.span.end !== childEnd ||
+        node.index.span.start < open.span.end || node.index.span.end > close.span.start ||
+        node.index.span.start >= node.index.span.end ||
+        (node.index.kind === "numberLiteral" &&
+          (first !== last || first.kind !== "literal" || first.literal.kind !== "number" ||
+            !Object.is(first.literal.value, node.index.value)))) return null;
+    return { name, open, close };
+  };
   const operatorFits = (token: ScalarExpressionToken, operator: string, start: number, end: number) => {
     if (token.kind !== "operator" || token.value !== operator ||
         token.span.start < start || token.span.end > end) return false;
@@ -421,6 +465,8 @@ const selectionForInitializer = (
         node.span.start < root.span.start || node.span.start >= node.span.end || node.span.end > root.span.end) return null;
     visited.add(node);
     if (staticDrawableOnly && !isStaticDrawableNumericInspectionNode(node) || admitsNode && !admitsNode(node)) return null;
+    const array = node.kind === "collectionIndex" && proveCollection ? collectionTokens(node) : null;
+    if (node.kind === "collectionIndex" && !array) return null;
     const children = inspectionChildren(node, proveDrawable, proveCollection);
     if (!children || visited.size + stack.length + children.length > maxInspectionNodes) return null;
     for (const child of children) {
@@ -464,10 +510,9 @@ const selectionForInitializer = (
             token.propertySpan.end === node.span.end && token.property === node.property.split(".").at(-1)) {
           span = token.propertySpan;
         }
-      } else if (node.kind === "collectionIndex") {
-        if (token.kind === "reference" && token.name === node.name && sameSpan(token.nameSpan, node.nameSpan)) span = node.nameSpan;
-        else if (token.kind === "leftBracket" && token.span.start >= node.nameSpan.end && token.span.end <= node.index.span.start ||
-                 token.kind === "rightBracket" && token.span.end === node.span.end && token.span.start >= node.index.span.end) span = token.span;
+      } else if (array) {
+        if (token === array.name) span = array.name.nameSpan;
+        else if (token === array.open || token === array.close) span = token.span;
       } else if (node.kind === "group") {
         if ((token.kind === "leftParen" && token.span.start === node.span.start) ||
             (token.kind === "rightParen" && token.span.end === node.span.end)) span = token.span;

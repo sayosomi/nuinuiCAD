@@ -47,6 +47,44 @@ it("#2155 closes the declaration-only index role and rejects malformed or duplic
   })).toBeUndefined();
 });
 
+it("#2155 checks exact length provenance and excludes collection roots from ordinary and drawable capture", () => {
+  const fixture = fixtureFromSource([
+    "nui 1", "const items: number[] = [2, 7]", "const count: number = items.length",
+    "const read: number = items[1]", "point Guide = coordinate(x: 1, y: 0)"
+  ].join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const count = queryDslEvaluationResult(doc, { line: 2, character: 28 })!;
+  const read = queryDslEvaluationResult(doc, { line: 3, character: 21 })!;
+  const length = count.authored!.node;
+  const index = read.authored!.node;
+  if (length.kind !== "geometryProperty" || index.kind !== "collectionIndex") throw new Error("missing actual array nodes");
+  const elements = new Map(fixture.elements.map(element => [element.id, element]));
+  const id = fixture.elements.find(element => element.name === "Guide")!.id;
+  for (const [target, root] of [[count, length], [read, index]] as const) {
+    const ordered = target.selector!;
+    expect(ordered).toMatchObject({ mode: "ordered", targetPath: [] });
+    expect(inspection.createScalarInspectionCapture(ordered, elements).frame(ordered, root)).toBeDefined();
+    const address = { rootSpan: root.span, targetSpan: root.span, targetPath: [] };
+    const ordinary = { ...address, mode: "ordinary", bindingId: ordered.bindingId,
+      sourceOrder: ordered.sourceOrder } as const;
+    expect(inspection.createScalarInspectionCapture(ordinary, elements).frame(ordinary, root)).toBeUndefined();
+    const drawable = { ...address, ownerKind: "drawableNumeric", mode: "ordered", elementId: id, parameterKey: "y" } as const;
+    const capture = inspection.createScalarInspectionCapture(drawable, elements);
+    expect(capture.beginDrawableAttempt(id)).toBe(true);
+    expect(capture.frame(drawable, root)).toBeUndefined();
+    const clean = inspection.createScalarInspectionCapture(drawable, elements);
+    expect(clean.beginDrawableAttempt(id)).toBe(true);
+    expect(clean.frame(drawable, { kind: "numberLiteral", type: { kind: "number" }, value: 2, span: root.span }))
+      .toBeDefined();
+  }
+  const selector = count.selector!;
+  for (const patch of [{ collectionValueId: "" }, { elementId: id }, { stagePath: [] },
+    { geometryValueBinderId: "binder" }, { collectionLength: -1 }, { targetSourceOrder: -1 },
+    { property: "x" }]) {
+    expect(inspection.createScalarInspectionCapture(selector, elements).frame(selector, { ...length, ...patch })).toBeUndefined();
+  }
+});
+
 describe("#1939 actual selected scalar evaluation", () => {
   it.each([false, true])("publishes only values produced by the selected subtree (ordered=%s)", ordered => {
     const source = sourceFor(ordered);

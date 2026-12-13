@@ -376,8 +376,112 @@ fn array_inspection_index_is_closed_and_restricted_to_ordered_declarations() {
         "rootSpan":{"start":0,"end":8},"targetSpan":{"start":6,"end":7},"targetPath":[{"role":"index"}]
     });
     assert!(InspectionSelector::parse(&ordinary).is_none());
+    let mut ordinary_root = ordinary;
+    ordinary_root["targetPath"] = json!([]);
+    ordinary_root["targetSpan"] = ordinary_root["rootSpan"].clone();
+    let ordinary_root = InspectionSelector::parse(&ordinary_root).unwrap();
+    assert!(
+        InspectionFrame::with_drawable_proof(&ordinary_root, &node("array", 0.0), |_| true)
+            .is_none()
+    );
     assert!(
         InspectionFrame::with_drawable_proof(&valid, &node("array", -1.0), |_| false).is_none()
     );
     assert!(InspectionFrame::with_drawable_proof(&valid, &node("", 0.0), |_| false).is_none());
+}
+
+#[test]
+fn collection_length_only_bypasses_drawable_provenance_for_exact_ordered_shape() {
+    use super::{
+        inspection::InspectionFrame,
+        types::{ScalarSpan, ScalarType, TypedScalarExpression},
+    };
+    let span = ScalarSpan { start: 0, end: 12 };
+    let node = |id: Option<&str>,
+                drawable: &str,
+                property: &str,
+                length,
+                order,
+                stage_path,
+                binder: Option<&str>| {
+        TypedScalarExpression::GeometryProperty {
+            span,
+            element_name_span: ScalarSpan { start: 0, end: 5 },
+            property_span: ScalarSpan { start: 6, end: 12 },
+            element_name: "items".into(),
+            element_id: drawable.into(),
+            collection_value_id: id.map(str::to_owned),
+            collection_length: length,
+            geometry_value_occurrence: None,
+            geometry_value_binder_id: binder.map(str::to_owned),
+            geometry_value_point_key: None,
+            for_group_template_element_id: None,
+            for_group_target_source_order: None,
+            for_group_index: None,
+            geometry_collection_property_argument: None,
+            geometry_collection_declared_member_type: None,
+            geometry_collection_point_key: None,
+            property: property.into(),
+            stage_path,
+            target_source_order: order,
+            r#type: ScalarType::Number,
+        }
+    };
+    let ordered = InspectionSelector::parse(&json!({
+        "mode":"ordered","bindingId":"owner","versionId":"version","statementId":"stmt","sourceOrder":3,
+        "rootSpan":{"start":0,"end":12},"targetSpan":{"start":0,"end":12},"targetPath":[]
+    })).unwrap();
+    let ordinary = InspectionSelector::parse(&json!({
+        "mode":"ordinary","bindingId":"owner","sourceOrder":3,
+        "rootSpan":{"start":0,"end":12},"targetSpan":{"start":0,"end":12},"targetPath":[]
+    }))
+    .unwrap();
+    let actual = node(Some("array"), "", "length", Some(2.0), 0.0, None, None);
+    assert!(
+        InspectionFrame::with_drawable_proof(&ordered, &actual, |_| panic!("not a drawable"))
+            .is_some()
+    );
+    assert!(InspectionFrame::with_drawable_proof(&ordinary, &actual, |_| true).is_none());
+    for malformed in [
+        node(None, "", "length", Some(2.0), 0.0, None, None),
+        node(Some(""), "", "length", Some(2.0), 0.0, None, None),
+        node(
+            Some("array"),
+            "drawable",
+            "length",
+            Some(2.0),
+            0.0,
+            None,
+            None,
+        ),
+        node(Some("array"), "", "length", Some(-1.0), 0.0, None, None),
+        node(Some("array"), "", "length", Some(0.5), 0.0, None, None),
+        node(Some("array"), "", "length", Some(2.0), -1.0, None, None),
+        node(
+            Some("array"),
+            "",
+            "length",
+            Some(2.0),
+            0.0,
+            Some(vec![]),
+            None,
+        ),
+        node(
+            Some("array"),
+            "",
+            "length",
+            Some(2.0),
+            0.0,
+            None,
+            Some("binder"),
+        ),
+        node(Some("array"), "", "x", Some(2.0), 0.0, None, None),
+    ] {
+        assert!(InspectionFrame::with_drawable_proof(&ordered, &malformed, |_| true).is_none());
+    }
+    let drawable = node(None, "shape", "length", None, 0.0, None, None);
+    assert!(
+        InspectionFrame::with_drawable_proof(&ordinary, &drawable, |id| id == "shape").is_some()
+    );
+    assert!(InspectionFrame::with_drawable_proof(&ordinary, &drawable, |_| false).is_none());
 }
