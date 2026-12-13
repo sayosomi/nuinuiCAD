@@ -862,6 +862,46 @@ const queryDslNamedDrawable = (
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
       mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
+  if (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath") {
+    const category = element.type === "materializedPoint" ? "point" : element.type === "materializedLine" ? "line" : "path";
+    const allowedKinds: readonly DslDrawableEvaluationPublicationKind[] = category === "path"
+      ? ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]
+      : [category];
+    const declaration = authored[0]!;
+    const statementId = mapping.statementIdByStatementIndex?.get(index);
+    const info = mapping.byElementId.get(id);
+    if (!compiled.document || (pointOnly && category !== "point") || statement.category !== category ||
+        statement.construction !== "from" || statement.sourceRevision !== map.sourceRevision ||
+        !namespace || !scope || !statementId || !info || !statement.nameSpan ||
+        declaration.statement !== statement || declaration.scopeId !== scope || declaration.name !== statement.name ||
+        declaration.nameSpan?.start !== statement.nameSpan.start || declaration.nameSpan.end !== statement.nameSpan.end ||
+        element.name !== statement.name || mapping.statementIndexByStatementId?.get(statementId) !== index ||
+        mapping.statements[index] !== info || mapping.statementRangeById.get(statementId) !== info) return null;
+    // The selected declaration must be inside actual authored Groups all
+    // the way to the canonical root, not just a chain labeled "group".
+    const { scopeIndex } = namespace;
+    let ownerId = scope;
+    let member = index;
+    for (let remaining = maxInspectionNodes; remaining > 0; remaining--) {
+      const owner = scopeIndex.scopes.get(ownerId);
+      if (!owner || owner.id !== ownerId || scopeIndex.scopeOfStatement.get(member) !== ownerId ||
+          member < owner.entryStatementIndex || member >= owner.exitStatementIndex) return null;
+      if (ownerId === scopeIndex.rootScopeId) {
+        if (owner.kind !== "root" || owner.parentId !== null || owner.openingStatementIndex !== null ||
+            compiled.statements[member]?.enclosing !== null) return null;
+        return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
+      }
+      const opening = owner.openingStatementIndex;
+      const group = opening === null ? undefined : compiled.statements[opening];
+      if (owner.kind !== "group" || !owner.parentId || opening === null || opening >= member ||
+          group?.kind !== "group" || !group.opensBlock || group.sourceRevision !== map.sourceRevision ||
+          compiled.statements[member]?.enclosing?.statementIndex !== opening ||
+          compiled.statements[member]?.enclosing?.branch !== "then") return null;
+      member = opening;
+      ownerId = owner.parentId;
+    }
+    return null;
+  }
   const allowedKinds = drawablePublicationKinds(element);
   if (!allowedKinds || (pointOnly && allowedKinds[0] !== "point")) return null;
   return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
