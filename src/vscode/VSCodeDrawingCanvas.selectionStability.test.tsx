@@ -1426,10 +1426,45 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     fireEvent.pointerUp(viewport, { buttons: 0, ...hiddenPointCoordinates, pointerId: 10 });
     expect(useCadUiStore.getState().selectedElementId).toBeNull();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Show layer marks" }));
-    expect(view.container.querySelectorAll(".overlay-draggable-point")).toHaveLength(1);
+    const marks = screen.getByRole("checkbox", { name: "Show layer marks" }) as HTMLInputElement;
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const focusSpy = vi.spyOn(viewport, "focus");
+    const pointer = { pointerId: 2138, pointerType: "mouse", button: 0, isPrimary: true };
+    const toggleMarksWithMouse = () => {
+      fireEvent.pointerDown(marks, { ...pointer, buttons: 1 });
+      marks.focus();
+      fireEvent.pointerUp(marks, { ...pointer, buttons: 0 });
+      fireEvent.click(marks, { detail: 1, button: 0 });
+    };
     fireEvent.click(screen.getByRole("checkbox", { name: "Show layer seams" }));
+    clickRenderedGeometry(view.container.querySelector<SVGCircleElement>(".overlay-draggable-point")!, hiddenPointCoordinates);
+    focusSpy.mockClear();
+    toggleMarksWithMouse();
+    expect(focusSpy).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+    expect(document.activeElement).toBe(viewport);
     expect(view.container.querySelectorAll(".overlay-draggable-point")).toHaveLength(2);
+    expect(state.elements.find((element) => element.id === useCadUiStore.getState().selectedElementId)?.name).toBe("A");
+    toggleMarksWithMouse(); // ON also returns focus; the remaining selection survives.
+    expect(focusSpy).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(viewport);
+    expect(state.elements.find((element) => element.id === useCadUiStore.getState().selectedElementId)?.name).toBe("A");
+    toggleMarksWithMouse();
+    expect(view.container.querySelectorAll(".overlay-draggable-point")).toHaveLength(2);
+    const otherSurface = document.body.appendChild(document.createElement("input"));
+    try {
+      fireEvent.pointerDown(marks, { ...pointer, buttons: 1 });
+      marks.focus();
+      fireEvent.pointerUp(marks, { ...pointer, buttons: 0 });
+      otherSurface.focus();
+      fireEvent.click(marks, { detail: 1, button: 0 });
+      expect(document.activeElement).toBe(otherSurface);
+      expect(focusSpy).toHaveBeenCalledTimes(3);
+      expect(view.container.querySelectorAll(".overlay-draggable-point")).toHaveLength(2);
+    } finally {
+      otherSurface.remove();
+    }
+    focusSpy.mockRestore();
+    hasFocus.mockRestore();
     expect(useCadUiStore.getState().hiddenCanvasLayerIds.size).toBe(1);
     expect(useCadDocumentStore.getState().sourceText).toBe(sourceBeforeToggle);
     expect(useCadDocumentStore.getState().compiledDocumentRevision).toBe(revisionBeforeToggle);

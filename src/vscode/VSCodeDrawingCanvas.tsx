@@ -2679,6 +2679,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             layers={canvasLayerPresentation.layers}
             hiddenLayerIds={hiddenCanvasLayerIds}
             onToggle={useCadUiStore.getState().toggleCanvasLayerVisibility}
+            onMouseToggleComplete={(control) => {
+              const viewport = canvasFocusRef.current;
+              if (viewport?.isConnected && viewport.contains(control) &&
+                  viewport.ownerDocument.activeElement === control && viewport.ownerDocument.hasFocus()) {
+                viewport.focus({ preventScroll: true });
+              }
+            }}
             topInset={layout.canvasModeChromeHeight}
           />
           {coordinatePointConversionSession && !coordinatePointConversionCanvasBasePick ? (

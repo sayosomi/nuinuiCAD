@@ -1,5 +1,5 @@
 import type { CanvasLayerRow } from "../model/canvasLayerPresentation";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 type CanvasLayerPanelPosition = { left: number; top: number };
@@ -11,6 +11,28 @@ type CanvasLayerPanelDrag = {
   startClientY: number;
   startPosition: CanvasLayerPanelPosition;
 };
+type LayerMouseGesture = {
+  control: HTMLInputElement;
+  pointerId: number;
+  fromLabel: boolean;
+  x: number;
+  y: number;
+  phase: "down" | "released" | "cancelled";
+};
+type LayerLabelActivation = {
+  label: HTMLLabelElement;
+  control: HTMLInputElement;
+  viewport: Element;
+  origin: PointerEvent;
+  cancelled: boolean;
+};
+const layerLabelFor = (target: EventTarget | null): HTMLLabelElement | null =>
+  target instanceof Element ? target.closest("label") : null;
+const layerControlFor = (target: EventTarget | null): HTMLInputElement | null => {
+  const control = layerLabelFor(target)?.control;
+  return control instanceof HTMLInputElement && control.type === "checkbox" ? control : null;
+};
+
 type CanvasLayerPanelLayout = {
   viewport: CanvasLayerPanelSize;
   panel: CanvasLayerPanelSize;
@@ -184,15 +206,20 @@ export const CanvasLayerPanel = ({
   layers,
   hiddenLayerIds,
   onToggle,
+  onMouseToggleComplete,
   topInset = 0
 }: {
   layers: readonly CanvasLayerRow[];
   hiddenLayerIds: ReadonlySet<string>;
   onToggle: (layerId: string) => void;
+  onMouseToggleComplete?: (control: HTMLInputElement) => void;
   topInset?: number;
 }) => {
   const panelRef = useRef<HTMLFieldSetElement>(null);
   const dragRef = useRef<CanvasLayerPanelDrag | null>(null);
+  const layerMouse = useRef<LayerMouseGesture | null>(null);
+  const mouseToggle = useRef<{ control: HTMLInputElement; click: MouseEvent } | null>(null);
+  const labelActivation = useRef<LayerLabelActivation | null>(null);
   const manuallyPositionedRef = useRef(false);
   const [position, setPosition] = useState(INITIAL_POSITION);
   const safeTopInset = Number.isFinite(topInset) ? Math.max(0, topInset) : 0;
@@ -284,6 +311,46 @@ export const CanvasLayerPanel = ({
     };
   }, [safeTopInset]);
 
+  const observesMouseCompletion = onMouseToggleComplete !== undefined;
+  useLayoutEffect(() => {
+    const owner = panelRef.current?.ownerDocument;
+    if (!owner || !observesMouseCompletion) return;
+    const cancelPending = () => {
+      const pending = labelActivation.current;
+      if (!pending) return;
+      pending.cancelled = true;
+      // If this happens in a later listener of the originating click, cancel
+      // its native label default before it can move the newly claimed focus.
+      // This never focuses an element or cancels the intervening event.
+      if (pending.origin.eventPhase !== Event.NONE) pending.origin.preventDefault();
+    };
+    const abandonPending = () => {
+      cancelPending();
+      labelActivation.current = null;
+    };
+    const observeFocus = (event: FocusEvent) => {
+      const pending = labelActivation.current;
+      if (pending && event.target !== pending.viewport && event.target !== pending.control) cancelPending();
+    };
+    const observeClick = (event: MouseEvent) => {
+      const pending = labelActivation.current;
+      if (pending && event.target !== pending.control) abandonPending();
+    };
+    owner.addEventListener("focusin", observeFocus, true);
+    owner.addEventListener("click", observeClick, true);
+    owner.addEventListener("keydown", abandonPending, true);
+    owner.addEventListener("pointerdown", abandonPending, true);
+    owner.defaultView?.addEventListener("blur", cancelPending);
+    return () => {
+      abandonPending();
+      owner.removeEventListener("focusin", observeFocus, true);
+      owner.removeEventListener("click", observeClick, true);
+      owner.removeEventListener("keydown", abandonPending, true);
+      owner.removeEventListener("pointerdown", abandonPending, true);
+      owner.defaultView?.removeEventListener("blur", cancelPending);
+    };
+  }, [observesMouseCompletion]);
+
   const beginDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     if (event.button !== 0 || !event.isPrimary) return;
@@ -315,20 +382,115 @@ export const CanvasLayerPanel = ({
     if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
   };
 
+  const cancelLayerMouse = () => {
+    if (layerMouse.current) layerMouse.current.phase = "cancelled";
+    mouseToggle.current = null;
+    labelActivation.current = null;
+  };
+  const startLayerMouse = (event: ReactPointerEvent<HTMLFieldSetElement>) => {
+    mouseToggle.current = null;
+    labelActivation.current = null;
+    const control = layerControlFor(event.target);
+    layerMouse.current = onMouseToggleComplete && control && event.isPrimary &&
+      event.pointerType === "mouse" && event.button === 0
+      ? {
+          control,
+          pointerId: event.pointerId,
+          fromLabel: event.target !== control,
+          x: event.clientX,
+          y: event.clientY,
+          phase: "down"
+        }
+      : null;
+  };
+  const movedLayerMouse = (event: ReactPointerEvent<HTMLFieldSetElement>, gesture: LayerMouseGesture) =>
+    Math.abs(event.clientX - gesture.x) > 4 || Math.abs(event.clientY - gesture.y) > 4;
+  const trackLayerMouse = (event: ReactPointerEvent<HTMLFieldSetElement>) => {
+    const gesture = layerMouse.current;
+    if (gesture?.pointerId === event.pointerId && movedLayerMouse(event, gesture)) cancelLayerMouse();
+  };
+  const releaseLayerMouse = (event: ReactPointerEvent<HTMLFieldSetElement>) => {
+    const gesture = layerMouse.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (gesture.phase === "down" && event.button === 0 && !movedLayerMouse(event, gesture) &&
+        layerControlFor(event.target) === gesture.control) {
+      gesture.phase = "released";
+    } else cancelLayerMouse();
+  };
+  const captureLayerClick = (event: ReactMouseEvent<HTMLFieldSetElement>) => {
+    const control = layerControlFor(event.target);
+    const gesture = layerMouse.current;
+    layerMouse.current = null;
+    const click = event.nativeEvent;
+    // Native forwarding is a separate click with the source click's timestamp.
+    // Some Chromium versions forward mouse metadata; others use non-pointer
+    // click metadata also used for keyboard activation. Only the immediately
+    // associated control of a proven label gesture can use this one-shot proof.
+    const priorLabel = labelActivation.current;
+    labelActivation.current = null;
+    mouseToggle.current = null;
+    if (priorLabel && control === priorLabel.control && event.target === control &&
+        click.isTrusted && click.button === 0 && click.timeStamp === priorLabel.origin.timeStamp &&
+        priorLabel.origin.eventPhase === Event.NONE) {
+      if (priorLabel.cancelled || priorLabel.origin.defaultPrevented ||
+          !priorLabel.label.isConnected || priorLabel.label.control !== control ||
+          !priorLabel.viewport.isConnected || !priorLabel.viewport.contains(control) ||
+          control.ownerDocument.activeElement !== control || !control.ownerDocument.hasFocus()) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      mouseToggle.current = { control, click };
+      return;
+    }
+    if (event.detail === 0 || event.button !== 0 || !control) return;
+    if (gesture?.control !== control) return;
+    const active = control.ownerDocument.activeElement;
+    const viewport = panelRef.current?.closest(".canvas-viewport");
+    const nativeFocusLeft = click.isTrusted && active !== control && active !== viewport;
+    if (gesture.phase !== "released" || nativeFocusLeft) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (event.target === control) {
+      // React's onChange consumes this exact native click, not a later toggle.
+      mouseToggle.current = { control, click };
+    } else if (viewport && click instanceof PointerEvent && click.isTrusted &&
+               click.pointerType === "mouse" && click.pointerId === gesture.pointerId) {
+      const label = layerLabelFor(event.target);
+      if (label) labelActivation.current = { label, control, viewport, origin: click, cancelled: false };
+    }
+  };
+
   return (
     <fieldset
       ref={panelRef}
       className="canvas-layer-panel"
       aria-label="Canvas layer visibility"
       style={{ left: `${position.left}px`, top: `${position.top}px` }}
+      onPointerDownCapture={startLayerMouse}
+      onPointerMoveCapture={trackLayerMouse}
+      onPointerUpCapture={releaseLayerMouse}
+      onClickCapture={captureLayerClick}
+      onPointerLeave={cancelLayerMouse}
       onPointerDown={(event) => event.stopPropagation()}
       onPointerMove={movePanel}
       onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onLostPointerCapture={endDrag}
-      onWheel={(event) => event.stopPropagation()}
-      onContextMenu={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()}
+      onPointerCancel={(event) => { cancelLayerMouse(); endDrag(event); }}
+      onLostPointerCapture={(event) => { cancelLayerMouse(); endDrag(event); }}
+      onWheel={(event) => { cancelLayerMouse(); event.stopPropagation(); }}
+      onContextMenu={(event) => { cancelLayerMouse(); event.stopPropagation(); }}
+      onKeyDown={(event) => { layerMouse.current = null; cancelLayerMouse(); event.stopPropagation(); }}
+      onBlur={(event) => {
+        const gesture = layerMouse.current;
+        const target: EventTarget = event.target;
+        if (gesture && layerControlFor(target) === gesture.control &&
+            // Mousedown on label text may briefly move the already focused
+            // checkbox to this same viewport before native label forwarding.
+            !(gesture.fromLabel && gesture.phase === "down" &&
+              event.relatedTarget === panelRef.current?.closest(".canvas-viewport"))) cancelLayerMouse();
+      }}
     >
       <legend>Layers</legend>
       <button
@@ -348,7 +510,15 @@ export const CanvasLayerPanel = ({
               type="checkbox"
               aria-label={`Show layer ${layer.label}`}
               checked={!hiddenLayerIds.has(layer.id)}
-              onChange={() => onToggle(layer.id)}
+              onChange={(event) => {
+                if (event.defaultPrevented || event.nativeEvent.defaultPrevented) return;
+                const control = event.currentTarget;
+                const completedWithMouse = mouseToggle.current?.control === control &&
+                  mouseToggle.current.click === event.nativeEvent;
+                mouseToggle.current = null;
+                onToggle(layer.id);
+                if (completedWithMouse) onMouseToggleComplete?.(control);
+              }}
             />
             <span>{layer.label}</span>
           </label>
