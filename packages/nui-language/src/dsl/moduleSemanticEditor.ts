@@ -11,7 +11,8 @@ import type {
   ModuleRecordValueExpressionSemantic,
   ModuleRecordReferenceSemantic,
   ModuleSourceTarget,
-  ModuleSemanticAnalysis
+  ModuleSemanticAnalysis,
+  ModuleSourceExportEntry
 } from "./moduleSemanticTypes";
 import type { DslSpan } from "./dslTypes";
 import type { StatementIdentity } from "../document/statementIdentity";
@@ -27,6 +28,7 @@ export type ModuleSemanticTarget =
   | { kind: "moduleParameter"; slot: ModuleParameterSlot }
   | { kind: "moduleInstance"; statementId: StatementIdentity }
   | { kind: "moduleSource"; statementId: StatementIdentity; documentId?: DocumentId }
+  | { kind: "moduleExportSlot"; statementId: StatementIdentity; moduleStatementId: StatementIdentity; entryIndex: number; documentId?: DocumentId }
   | { kind: "moduleElementLocalVariable"; statementId: StatementIdentity; variableIndex: number }
   | { kind: "moduleIteration"; statementId: StatementIdentity }
   | { kind: "documentBinding"; bindingId: BindingId };
@@ -93,11 +95,21 @@ export const moduleSemanticTargetKey = (target: ModuleSemanticTarget): string =>
     return `parameter:${target.slot.definitionStatementId}:${target.slot.parameterIndex}`;
   }
   if (target.kind === "documentBinding") return `documentBinding:${target.bindingId}`;
+  if (target.kind === "moduleExportSlot") {
+    return `moduleExportSlot:${JSON.stringify([target.documentId ?? null, target.moduleStatementId,
+      target.statementId, target.entryIndex])}`;
+  }
   if (target.kind === "moduleSource" && target.documentId !== undefined) {
     return `foreignModuleSource:${JSON.stringify([target.documentId, target.statementId])}`;
   }
   return `${target.kind}:${target.statementId}`;
 };
+
+const publicSlotTarget = (source: ModuleSourceExportEntry, moduleStatementId: StatementIdentity, documentId?: DocumentId):
+  Extract<ModuleSemanticTarget, { kind: "moduleExportSlot" }> => ({
+  kind: "moduleExportSlot", statementId: source.blockStatementId, moduleStatementId, entryIndex: source.entryIndex,
+  ...(documentId !== undefined ? { documentId } : {})
+});
 
 export const moduleShorthandParameterTargetAt = (
   compiled: CompiledDslDocument,
@@ -419,6 +431,18 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
         }
       });
     }
+    for (const slot of definition.sourceExportEntries ?? []) {
+      if (slot.namePhysicalSpan?.sourceRevision !== compiled.spans.sourceMap.sourceRevision) continue;
+      addPhysical(slot.namePhysicalSpan, publicSlotTarget(slot, definition.statementId), true);
+      for (const [i, targetId] of slot.declarationStatementIds.entries()) {
+        const targetIndex = indexById.get(targetId);
+        const range = slot.targetSegmentPhysicalSpans?.[i];
+        if (targetIndex === undefined || range?.sourceRevision !== compiled.spans.sourceMap.sourceRevision) continue;
+        const target = { kind: "moduleSource" as const, statementId: targetId };
+        addPhysical(nameSpanFor(compiled, targetIndex), target, true);
+        addPhysical(range, target);
+      }
+    }
     for (const body of definition.bodyStatements) {
       const bodyStatement = compiled.statements[body.statementIndex];
       if (bodyStatement) statementRanges.set(body.statementIndex, { from: bodyStatement.documentRange.from, to: bodyStatement.documentRange.to });
@@ -550,7 +574,7 @@ export const moduleSourceTargetForDeferredGeometry = (
     exportName: string;
     exportedIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
   }
-): Extract<ModuleSemanticTarget, { kind: "moduleSource" }> | null => {
+): Extract<ModuleSemanticTarget, { kind: "moduleSource" | "moduleExportSlot" }> | null => {
   const analysis = compiled.moduleSemanticAnalysis;
   if (!analysis) return null;
   const instance = analysis.instancesByStatementId.get(target.instanceStatementId);
@@ -566,11 +590,14 @@ export const moduleSourceTargetForDeferredGeometry = (
     if (!identity || identity.documentId !== callee.definitionDocumentId ||
         (target.exportedIdentity && (target.exportedIdentity.documentId !== identity.documentId ||
           target.exportedIdentity.localIdentity !== identity.localIdentity))) return null;
-    return { kind: "moduleSource", statementId: identity.localIdentity, documentId: identity.documentId };
+    return entry?.sourceSlot && definition
+      ? publicSlotTarget(entry.sourceSlot, definition.statementId, identity.documentId)
+      : { kind: "moduleSource", statementId: identity.localIdentity, documentId: identity.documentId };
   }
   const local = analysis.definitionsByStatementId.get(callee.definitionStatementId);
   const entry = local?.exports.find(item => item.kind === "geometry" && item.name === target.exportName);
-  return entry ? { kind: "moduleSource", statementId: entry.exportedStatementId } : null;
+  return entry?.sourceSlot && local ? publicSlotTarget(entry.sourceSlot, local.statementId) :
+    entry ? { kind: "moduleSource", statementId: entry.exportedStatementId } : null;
 };
 
 const addGeometryReference = (

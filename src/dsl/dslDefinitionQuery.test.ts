@@ -925,3 +925,43 @@ it("#2320 gives writable member targets separate exact receiver and member defin
   }
   expect(find(source.indexOf("M.Edge#end") + 8)).toBeNull();
 });
+
+it("#1967 sends public use to its slot and each table target segment to its internal declaration", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  group Inner {",
+    "    line Edge = segment(start: (0, 0), end: (10, 0))", "  }",
+    "  export { PublicEdge: Inner::Edge }", "}", "instance M = Maker()",
+    "point P = coordinate(x: M.PublicEdge#length, y: 0)",
+    "line Q = segment(start: (0, 0), end: M.PublicEdge#end)"
+  ].join("\n");
+  const sourceRevision = 27;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `export-definition-${index}`])) });
+  expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const publicDeclaration = source.indexOf("PublicEdge:");
+  const innerDeclaration = source.indexOf("Inner {");
+  const edgeDeclaration = source.indexOf("Edge =");
+  const publicUse = source.indexOf("M.PublicEdge#length") + 2;
+  const endpointUse = source.indexOf("M.PublicEdge#end") + 2;
+  const rhs = source.indexOf("Inner::Edge");
+  const range = (from: number, token: string) => ({ from, to: from + token.length });
+  const semantic = { sourceRevision, compiled };
+  const current = { normalizedSource: source, sourceRevision };
+  const definition = (from: number) => queryDslDefinition({ source: current, semantic, position: from + 1 });
+  expect(definition(publicUse)).toEqual({
+    referenceRange: range(publicUse, "PublicEdge"), declarationRange: range(publicDeclaration, "PublicEdge")
+  });
+  expect(definition(rhs)).toEqual({
+    referenceRange: range(rhs, "Inner"), declarationRange: range(innerDeclaration, "Inner")
+  });
+  expect(definition(rhs + "Inner::".length)).toEqual({
+    referenceRange: range(rhs + "Inner::".length, "Edge"), declarationRange: range(edgeDeclaration, "Edge")
+  });
+  expect(queryDslReferences({ source: current, semantic, position: publicUse + 1 })).toEqual({
+    declarationRange: range(publicDeclaration, "PublicEdge"),
+    referenceRanges: [range(publicUse, "PublicEdge"), range(endpointUse, "PublicEdge")]
+  });
+  expect(queryDslDefinition({ source: { ...current, sourceRevision: sourceRevision + 1 }, semantic,
+    position: publicUse + 1 })).toBeNull();
+});
