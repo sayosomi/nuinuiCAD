@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseDslTypedDeclarationStatement } from "@nuinuicad/nui-language";
-import { parseDslSnapshot } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot } from "@nuinuicad/nui-language";
 import { geometryArrayTypeOfTypedDeclaration } from "@nuinuicad/nui-language";
 import { dslValueTypeName, isDslValueTypeAssignable } from "@nuinuicad/nui-language";
 
@@ -8,6 +8,69 @@ const parse = (source: string) => parseDslTypedDeclarationStatement(source);
 const messages = (source: string) => parse(source).diagnostics.map((diagnostic) => diagnostic.message);
 
 describe("DSL typed declaration parser", () => {
+  it.each([["point", "Ink"], ["line", "default"], ["path", "Seam"]])(
+    "#2165 parses a singular %s with an exact source-only Layer clause", (type, layer) => {
+      const source = `const A: ${type}\tin ${layer} = coordinate(x: 3, y: 4)`;
+      const result = parse(source);
+      expect(result.diagnostics).toEqual([]);
+      const statement = result.statement!;
+      const slice = (span: { start: number; end: number }) => source.slice(span.start, span.end);
+      expect(statement.valueType).toEqual({ kind: type });
+      expect(statement.layerReference).toBe(layer);
+      expect(slice(statement.layerReferenceSpan!)).toBe(layer);
+      expect(slice(statement.payloadSpans.type)).toBe(type);
+      expect(slice(statement.payloadSpans.initializer)).toBe("coordinate(x: 3, y: 4)");
+    }
+  );
+
+  it.each(["number", "string", "boolean", "choice(left, right)", "point[]", "point?", "RecordName"])(
+    "#2165 rejects an explicit Layer on %s without admitting membership", type => {
+      const source = `const A: ${type} in Ink = value`;
+      const result = parse(source);
+      const diagnostic = result.diagnostics.find(entry => entry.code === "layer-membership-const-type-ineligible");
+      const start = source.indexOf("in Ink");
+      expect(diagnostic?.span).toEqual({ start, end: start + "in Ink".length });
+      expect(result.statement?.layerReference).toBeUndefined();
+    }
+  );
+
+  it("#2165 distinguishes incomplete and malformed Layers from invalid type and initializer syntax", () => {
+    for (const [clause, expected] of [
+      ["in", "layer-membership-reference-required"],
+      ["in Scope::Ink", "layer-membership-invalid-reference"],
+      ["in Ink[0]", "layer-membership-invalid-reference"],
+      ["in Ink#x", "layer-membership-invalid-reference"]
+    ]) {
+      const result = parse(`const A: point ${clause} = (3, 4)`);
+      expect(result.diagnostics.map(item => item.code)).toEqual([expected]);
+      expect(result.statement?.valueType).toEqual({ kind: "point" });
+      expect(result.statement?.layerReference).toBeUndefined();
+    }
+    const initializer = '[(1, 2) for i in Inputs]';
+    const collection = parse(`const A: point[] = ${initializer}`);
+    expect(collection.diagnostics).toEqual([]);
+    expect(collection.statement).toMatchObject({ initializer });
+    expect(collection.statement?.layerReference).toBeUndefined();
+    expect(parse('const A: string = "in Ink"').statement?.initializer).toBe('"in Ink"');
+  });
+
+  it("#2165 preserves existing Record types named in", () => {
+    const source = [
+      "nui 1", "record in(width: number)", "const Probe: in = in(width: 4)",
+      "point Location = coordinate(x: Probe.width, y: 0)"
+    ].join("\n");
+    const preparsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 1 });
+    const compiled = compileDslDocument(source, {
+      preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `record-in:${i}`]))
+    });
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.document?.elements.find(element => element.name === "Location")).toBeDefined();
+    const parsed = parse("const Probe: in = in(width: 4)");
+    expect(parsed.statement).toMatchObject({ valueType: { kind: "record", name: "in" }, initializer: "in(width: 4)" });
+    expect(parsed.statement?.layerReference).toBeUndefined();
+    expect(parse("const Probe: in? = none").diagnostics).toEqual([]);
+  });
+
   it("returns null for a non-declaration keyword", () => {
     expect(parse("point A = coordinate(x: 0,y: 0)").statement).toBeNull();
     expect(parse("var x = 1").statement).toBeNull();

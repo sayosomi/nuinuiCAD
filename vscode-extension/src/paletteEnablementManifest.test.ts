@@ -39,7 +39,7 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.moveElementToGroup", `${sourceWhen} && !editorReadonly`],
   ["nuinuiCAD.extractModule", `(${sourceWhen} && !editorReadonly && nuinuiCAD.extractModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.extractModuleCanvasTarget)`],
   ["nuinuiCAD.copyCanvasReference", `${canvasWhen} && (nuinuiCAD.canvasCanCopyReference || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainPrivateCopy || nuinuiCAD.canvasCanExplainMultiCopy)`],
-  ["nuinuiCAD.goToSourceDefinition", `${canvasWhen} && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))`],
+  ["nuinuiCAD.goToSourceDefinition", `${canvasWhen} && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))`],
   ["nuinuiCAD.revealInCanvas", `${sourceWhen} && nuinuiCAD.revealInCanvasSourceTarget`],
   ["nuinuiCAD.revealInOutputPreview", `${sourceWhen} && nuinuiCAD.revealInOutputPreviewSourceTarget`],
   ["nuinuiCAD.pickReferenceFromCanvas", `${sourceWhen} && !editorReadonly`],

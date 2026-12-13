@@ -19,6 +19,26 @@ const proposal = (text: string, direction: GeometryConstConversionDirection, rev
 };
 
 describe("geometry const conversion header proposal", () => {
+  it("#2165 preserves the conversion refusal for valid explicit named and default Layers", () => {
+    const prefix = "nui 1\nlayer Ink\n";
+    for (const layer of ["Ink", "default"]) {
+      const constant = prefix + `const A: point in ${layer} = coordinate(x: 3, y: 4)`;
+      const drawable = prefix + `point A in ${layer} = coordinate(x: 3, y: 4)`;
+      for (const source of [constant, drawable]) {
+        expect(compileDslDocument(source).diagnostics).toEqual([]);
+      }
+      expect(proposal(constant, "to-drawable")).toBeNull();
+      const source = { normalizedSource: drawable, sourceRevision: 1 };
+      const preparsed = parseDslSnapshot(source);
+      const compiled = compileDslDocument(drawable, {
+        preparsed, assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `test:${index}`]))
+      });
+      expect(verifyGeometryConstConversionSemantics(source, compiled, drawable.indexOf("A in"), "to-const").status).toBe("rejected");
+    }
+    expect(proposal(prefix + "const A: point = coordinate(x: 3, y: 4)", "to-drawable")).not.toBeNull();
+    expect(proposal(prefix + "point A = coordinate(x: 3, y: 4)", "to-const")).not.toBeNull();
+  });
+
   it("keeps the unrelated diagnostic, indentation, initializer, comments and use spelling outside the header", () => {
     const drawable = [
       "nui 1",

@@ -1,5 +1,23 @@
 # Declarations
 
+## Label a geometry const with a Layer
+
+A singular `point`, `line`, or `path` const can carry a source Layer reference
+between its type and initializer. Arrays and optional types cannot.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+layer guide
+layer finished
+const Anchor: point in guide = coordinate(x: 3, y: 4)
+line Edge in finished = segment(start: (0, 0), end: Anchor)
+```
+
+`Anchor` is still an immutable, non-drawable value. Canvas toggles and SVG/print
+filtering use the concrete drawable's own Layer (`finished` for `Edge`), not the
+const's Source-only selection. `in default` is also valid.
+
 ## Extract named path intervals
 
 `extract` keeps its source path and creates independent named drawable

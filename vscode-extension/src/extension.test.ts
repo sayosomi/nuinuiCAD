@@ -3512,6 +3512,84 @@ describe("VS Code production document lifecycle", () => {
         beforeQueries = selectedQuery.mock.calls.length;
         mocks.writeReferenceClipboard.mockClear();
       }
+      const defId = "nuinuiCAD.goToSourceDefinition";
+      const explainDefId = "nuinuiCAD.explainEmptyCanvasDefinitionShortcut";
+      const definitionManifest = (multiCopyProbe || emptyCopyProbe)
+        ? (JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
+          contributes: {
+            keybindings: { command: string; key: string; mac: string; when: string }[];
+            commands: { command: string; enablement?: string }[];
+            menus: Record<string, { command: string }[]>;
+          };
+        }).contributes : undefined;
+      const f12Context = (surface = "nuinuiCAD.canvas", inputFocus = false, terminalFocus = false) => ({
+        activeWebviewPanelId: surface, inputFocus, terminalFocus,
+        nuinuiCAD: Object.fromEntries([
+          "canvasHasSelection", "canvasHasMultipleSelection", "canvasCanDefineGeneratedSelection",
+          "canvasCanExplainOverlap", "canvasCanExplainMissingDefinition", "canvasCanExplainEmptyDefinition",
+          "canvasCanExplainMultiDefinition", "webviewEditableFocus"
+        ].map(key => [key, latestContextValueFor("nuinuiCAD." + key) === true]))
+      });
+      const enabledF12 = (mac: boolean, values = f12Context()) => definitionManifest!.keybindings.filter(item => {
+        const enablement = definitionManifest!.commands.find(row => row.command === item.command)?.enablement;
+        return (mac ? item.mac : item.key) === "f12" &&
+          runInNewContext(item.when, values, { timeout: 100 }) === true &&
+          (!enablement || runInNewContext(enablement, values, { timeout: 100 }) === true);
+      }).map(item => item.command);
+      const invokeDefinition = async (id: string, ...args: unknown[]) => act(async () => {
+        await commandHandlerFor(id)!(...args);
+        await Promise.all([...pending]);
+      });
+      const definitionCheck = (reason: "no-definition-selection" | "multi-definition-selection") => {
+        const check = [...toView].reverse().find(m => m.type === "canvasOperationRefusalCheck");
+        if (!check || check.type !== "canvasOperationRefusalCheck" || !check.definitionFrame) {
+          throw new Error("Missing captured definition frame");
+        }
+        expect(check).toMatchObject({ reason, operation: "source-definition" });
+        return check;
+      };
+      const holdDefinitionRefusalReply = async (id: string) => {
+        delayedRefusal = undefined;
+        holdRefusalCheck = true;
+        try { await invokeDefinition(id); } finally { holdRefusalCheck = false; }
+        expect(delayedRefusal).toMatchObject({ current: true, requestId: definitionCheck(
+          id === explainDefId ? "no-definition-selection" : "multi-definition-selection").requestId });
+        return delayedRefusal!;
+      };
+      const expectEditableFocusRetiresDefinitionReply = async (id: string) => {
+        const checkbox = viewport.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        expect(checkbox).toBeInstanceOf(HTMLInputElement);
+        const { bindVscodeWebviewEditableFocus } = await import("../../src/vscode/webviewEditableFocus");
+        const owner = viewport.ownerDocument;
+        let disposeFocusBridge!: () => void;
+        await act(async () => {
+          viewport.focus();
+          disposeFocusBridge = bindVscodeWebviewEditableFocus(api, owner);
+          await Promise.all([...pending]);
+        });
+        try {
+          const held = await holdDefinitionRefusalReply(id);
+          const notices = mocks.showErrorMessage.mock.calls.length;
+          const beforeFocus = toHost.length;
+          await act(async () => {
+            checkbox!.focus();
+            expect(owner.activeElement).toBe(checkbox);
+            viewport.focus();
+            expect(owner.activeElement).toBe(viewport);
+            await Promise.all([...pending]);
+          });
+          // The ordinary editable-focus bridge samples after the round trip.
+          expect(toHost.slice(beforeFocus).filter(m => m.type === "webviewEditableFocus")).toEqual([]);
+          await act(async () => {
+            await handle(held);
+            await Promise.all([...pending]);
+          });
+          expect.soft(mocks.showErrorMessage, `${id}: stale ACK after editable focus round trip`)
+            .toHaveBeenCalledTimes(notices);
+        } finally {
+          disposeFocusBridge();
+        }
+      };
       if (multiCopyProbe) {
         const pointer = (x: number, y: number) => worldToScreen({ x, y }, { width: 500, height: 400 },
           useCadUiStore.getState().canvasViewport);
@@ -3630,16 +3708,79 @@ describe("VS Code production document lifecycle", () => {
             expect(notices()).toBe(noticeCount);
 
           }
+          // #2183: all three canonical multi subjects use the public F12
+          // command; the ordinary projection alone is not the authority.
+          await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanExplainMultiDefinition")).toBe(true));
+          const definitionNotices = notices();
+          const definitionClipboard = mocks.writeReferenceClipboard.mock.calls.length;
+          const definitionSubject = useCadUiStore.getState().selectionSubject;
           const caret = editor.selection;
           const shows = mocks.showTextDocument.mock.calls.length;
           const requests = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
-          await act(async () => {
-            await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
-            await Promise.all([...pending]);
-          });
+          expect(enabledF12(true)).toEqual([defId]);
+          expect(enabledF12(false)).toEqual([defId]);
+          expect(enabledF12(true, f12Context("nuinuiCAD.canvas", true))).toEqual([]);
+          expect(enabledF12(true, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
+          const beforeDefinitionWork = counts();
+          const beforeDefinitionQuery = queried();
+          await invokeDefinition(enabledF12(true)[0]!);
+          const ack = [...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked")!;
+          expect(ack).toMatchObject({ current: true, requestId: definitionCheck("multi-definition-selection").requestId });
+          await handle(ack);
+          expect(counts()).toEqual(beforeDefinitionWork);
+          expect(queried()).toBe(beforeDefinitionQuery);
+          expect(mocks.showErrorMessage.mock.calls.slice(definitionNotices)).toEqual([[
+            "nuinuiCAD: To go to the definition, select exactly one element."
+          ]]);
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(definitionClipboard);
+          expect(useCadUiStore.getState().selectionSubject).toBe(definitionSubject);
           expect(toView.filter(m => m.type === "canvasSourceDefinitionRequest")).toHaveLength(requests);
           expect(editor.selection).toBe(caret);
           expect(mocks.showTextDocument.mock.calls).toHaveLength(shows);
+          if (literal === "[RailA, Mark[1]]") {
+            mocks.displayLanguage = "ja";
+            await invokeDefinition(defId); // Public Palette dispatch uses no arguments.
+            expect(mocks.showErrorMessage).toHaveBeenLastCalledWith("nuinuiCAD: 定義に移動するには、図形を1つだけ選択してください。");
+            mocks.displayLanguage = "en";
+            if (snapshotProbe) await expectEditableFocusRetiresDefinitionReply(defId);
+            const beforeRetirement = notices();
+            await act(async () => { viewport.focus(); });
+            const beforeBlur = await holdDefinitionRefusalReply(defId);
+            const outsideCanvas = window.document.createElement("button");
+            window.document.body.append(outsideCanvas);
+            try {
+              await act(async () => {
+                outsideCanvas.focus();
+                viewport.focus();
+                await Promise.all([...pending]);
+              });
+              await handle(beforeBlur);
+              expect(notices()).toBe(beforeRetirement);
+              expect(useCadUiStore.getState().selectionSubject).toBe(definitionSubject);
+            } finally { outsideCanvas.remove(); }
+            await invokeDefinition(defId, menu);
+            expect(notices()).toBe(beforeRetirement);
+            const held = await holdDefinitionRefusalReply(defId);
+            const check = definitionCheck("multi-definition-selection");
+            const frame = check.definitionFrame!;
+            await act(async () => {
+              postToView({ ...check, requestId: check.requestId + 10_000,
+                definitionFrame: { ...frame, evaluationRevision: frame.evaluationRevision + 1 } });
+              await Promise.all([...pending]);
+            });
+            expect([...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked"))
+              .toMatchObject({ current: false, requestId: check.requestId + 10_000 });
+
+            await click(...first);
+            await click(30, 5, true);
+            await vi.waitFor(() => expect(enabledF12(true)).toEqual([defId]));
+            expect(useCadUiStore.getState().selectionSubject).not.toBe(definitionSubject);
+            await handle(held);
+            expect(notices()).toBe(beforeRetirement);
+            await click(...first);
+            await click(...last, true);
+          }
+
           expect(toView.filter(m => m.type === "canvasReferenceCopyOpen" && m.batch !== true)).toHaveLength(0);
         }
 
@@ -4003,6 +4144,39 @@ describe("VS Code production document lifecycle", () => {
         expect(runInNewContext(enablement, context())).toBe(false);
         expect(manifest.menus.commandPalette.find(item => item.command === id)?.when).toBe("activeWebviewPanelId == 'nuinuiCAD.canvas'");
         expect(manifest.menus["webview/context"].filter(item => item.command === id).every(item => !item.when.includes("blank"))).toBe(true);
+        // The platform condition is intersected with the contributed command precondition.
+        await vi.waitFor(() => expect(emptyGate()).toBe(true));
+        expect(enabledF12(true)).toEqual([explainDefId]);
+        expect(enabledF12(false)).toEqual([explainDefId]);
+        expect(enabledF12(true, f12Context("nuinuiCAD.outputPreview"))).toEqual([]);
+        expect(enabledF12(true, f12Context(""))).toEqual([]);
+        expect(enabledF12(true, f12Context("nuinuiCAD.canvas", true))).toEqual([]);
+        expect(enabledF12(false, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
+        expect(manifest.commands.some(row => row.command === explainDefId)).toBe(false);
+        expect(Object.values(definitionManifest!.menus).flat().some(row => row.command === explainDefId)).toBe(false);
+        const showEmptyDefinitionNotice = async (expected: string) => {
+          const before = effects();
+          const notices = mocks.showErrorMessage.mock.calls.length;
+          await invokeDefinition(enabledF12(true)[0]!);
+          const ack = [...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked")!;
+          expect(ack).toMatchObject({ current: true, requestId: definitionCheck("no-definition-selection").requestId });
+          await handle(ack);
+          expect(mocks.showErrorMessage.mock.calls.slice(notices)).toEqual([[expected]]);
+          expect(effects()).toEqual(before);
+        };
+        await showEmptyDefinitionNotice("nuinuiCAD: Select an element to go to its definition.");
+        expect(runInNewContext(manifest.commands.find(row => row.command === defId)!.enablement, f12Context())).toBe(false);
+        await expectEditableFocusRetiresDefinitionReply(explainDefId);
+        const beforeDefinitionABA = mocks.showErrorMessage.mock.calls.length;
+        const heldDefinitionABA = await holdDefinitionRefusalReply(explainDefId);
+        await act(async () => {
+          useCadUiStore.getState().setSelectedElementId(subjects[0]!.id);
+          useCadUiStore.getState().setSelectedElementId(null);
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(() => expect(enabledF12(true)).toEqual([explainDefId]));
+        await handle(heldDefinitionABA);
+        expect(mocks.showErrorMessage).toHaveBeenCalledTimes(beforeDefinitionABA);
         const noDirectNotice = mocks.showErrorMessage.mock.calls.length;
         await act(async () => { await command(publicBinding.args); await Promise.all([...pending]); });
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(noDirectNotice);
@@ -4161,9 +4335,101 @@ describe("VS Code production document lifecycle", () => {
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(beforeLayer);
         mocks.displayLanguage = "ja";
         await showEmptyNotice("layer OFF", ja);
+        await showEmptyDefinitionNotice("nuinuiCAD: 定義に移動する図形を選択してください。");
         await act(async () => { useCadUiStore.getState().toggleCanvasLayerVisibility("source-layer:builtin:default"); });
         empty();
         expect(emptyGate()).toBe(true);
+        // #2138: real layer activation, the shipping editable-focus bridge,
+        // and native when + command enablement precede the registered dispatch.
+        const { bindVscodeWebviewEditableFocus } = await import("../../src/vscode/webviewEditableFocus");
+        const { createWebviewEditableFocusContext } = await import("./webviewEditableFocusContext");
+        const focusContext = createWebviewEditableFocusContext((key, value) => mocks.executeCommand("setContext", key, value));
+        let receiveEditableFocus!: (message: unknown) => unknown;
+        focusContext.attach({ onDidReceiveMessage: listener => {
+          receiveEditableFocus = listener;
+          return disposable();
+        } });
+        const focusApi: VscodeWebviewApi = { postMessage: message => {
+          receiveEditableFocus(message);
+          api.postMessage(message);
+        } };
+        const owner = viewport.ownerDocument;
+        const checkbox = viewport.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        expect(checkbox).toBeInstanceOf(HTMLInputElement);
+        let disposeFocusBridge!: () => void;
+        await act(async () => {
+          viewport.focus();
+          disposeFocusBridge = bindVscodeWebviewEditableFocus(focusApi, owner);
+          await Promise.all([...pending]);
+        });
+        try {
+          // Keep both native-shortcut models on the real checkbox/Host seam. The
+          // associated label's trusted forwarding is covered in Chromium by
+          // CanvasLayerPanel.test.tsx; jsdom forwards an untrusted click instead.
+          for (const platform of ["mac", "key"] as const) {
+            await select(subjects[0]!.id);
+            expect(checkbox.checked).toBe(true);
+            const notices = mocks.showErrorMessage.mock.calls.length;
+            const focus = vi.spyOn(viewport, "focus");
+            await act(async () => {
+              const pointer = { pointerType: "mouse", pointerId: 2138, isPrimary: true, button: 0 };
+              fireEvent.pointerDown(checkbox, { ...pointer, buttons: 1 });
+              checkbox.focus(); // Emulate the browser's native activation focus in jsdom.
+              expect(owner.activeElement).toBe(checkbox);
+              fireEvent.pointerUp(checkbox, { ...pointer, buttons: 0 });
+              fireEvent.click(checkbox, { ...pointer, detail: 1 });
+              await Promise.all([...pending]);
+            });
+            await vi.waitFor(empty);
+            await settle();
+            expect(checkbox.checked).toBe(false);
+            expect(mocks.showErrorMessage).toHaveBeenCalledTimes(notices);
+            expect.soft(owner.activeElement, "primary mouse must restore Canvas focus").toBe(viewport);
+            expect.soft(focus, "restore without scroll").toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+            focus.mockRestore();
+            const editable = latestContextValueFor("nuinuiCAD.webviewEditableFocus") === true;
+            const keys = context(editable);
+            const effectiveBindings = manifest.keybindings.filter(item =>
+              item[platform] === (platform === "mac" ? "cmd+c" : "ctrl+c") &&
+              runInNewContext(item.when, keys, { timeout: 100 }) === true &&
+              (!manifest.commands.find(entry => entry.command === item.command)?.enablement ||
+                runInNewContext(manifest.commands.find(entry => entry.command === item.command)!.enablement,
+                  keys, { timeout: 100 }) === true)
+            );
+            expect.soft(editable, "Host must not remain in editable focus").toBe(false);
+            expect.soft(effectiveBindings.map(item => item.command), "effective native Copy binding").toEqual([emptyId]);
+            const countBeforeCopy = effects();
+            if (effectiveBindings.length === 1 && effectiveBindings[0]!.command === emptyId) {
+              await invoke(effectiveBindings[0]!.args);
+              await invoke(effectiveBindings[0]!.args);
+            }
+            expect.soft(mocks.showErrorMessage.mock.calls.slice(notices), "two deliberate native-copy actions")
+              .toEqual([[ja], [ja]]);
+            expect(effects()).toEqual(countBeforeCopy);
+
+            // Model separate native Space activations without refocusing between them.
+            await act(async () => { checkbox.focus(); await Promise.all([...pending]); });
+            for (const checked of [true, false, true]) {
+              await act(async () => {
+                fireEvent.keyDown(checkbox, { key: " ", code: "Space" });
+                fireEvent.keyUp(checkbox, { key: " ", code: "Space" });
+                fireEvent.click(checkbox, { detail: 0 });
+                await Promise.all([...pending]);
+              });
+              expect(checkbox.checked).toBe(checked);
+              expect(owner.activeElement).toBe(checkbox);
+              expect(latestContextValueFor("nuinuiCAD.webviewEditableFocus")).toBe(true);
+              empty();
+            }
+            await act(async () => {
+              viewport.focus();
+              await Promise.all([...pending]);
+            });
+          }
+        } finally {
+          disposeFocusBridge();
+          focusContext.dispose();
+        }
         const heldDispose = await holdReply();
         const beforeDispose = mocks.showErrorMessage.mock.calls.length;
         mounted!.unmount();
@@ -7785,7 +8051,11 @@ describe("VS Code production document lifecycle", () => {
         })
       };
     });
-    const { VSCodeApp } = await import("../../src/vscode/VSCodeApp");
+    // Unmocking dependencies does not evict a parent module that already
+    // captured them. Keep this intentionally mocked app out of the router's cache.
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?observation-stale-selection"
+    );
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
     const webviewMessages: Promise<void>[] = [];
@@ -12995,6 +13265,104 @@ describe("VS Code production document lifecycle", () => {
       await rm(folder, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("#2305 pins resolved window settings per native Canvas before its first render", async () => {
+    const source = "nui 1\npoint P = coordinate(x: 3, y: 4)";
+    const a = editorFor(documentFor("/tmp/display-a.nui", "file:///tmp/display-a.nui", source));
+    const b = editorFor(documentFor("/tmp/display-b.nui", "file:///tmp/display-b.nui", source));
+    setup(false, a);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const prefix = "nuinuiCAD.canvas.display.";
+    const user: Record<string, unknown> = { showPoints: false, showPointNames: false, showGeometryNames: true, showDirectionArrows: true };
+    let workspace: Record<string, unknown> = { showPoints: true, showDirectionArrows: false };
+    const original = mocks.getConfiguration.getMockImplementation()!;
+    const reads: string[] = [];
+    mocks.getConfiguration.mockImplementation((section?: string, scope?: unknown) => {
+      const service = original(section, scope);
+      return { ...service, get: (key: string) => {
+        if (!key.startsWith(prefix)) return service.get(key);
+        expect(scope).toBeUndefined();
+        reads.push(key);
+        const name = key.slice(prefix.length);
+        // Model VS Code's resolved get(), including explicit false.
+        return Object.hasOwn(workspace, name) ? workspace[name] : user[name];
+      } };
+    });
+    const { prepareVscodeWebviewSurface } = await import("../../src/vscode/webviewSurfaceRouter");
+    const bootstrap = (panel: TestPanel) => {
+      const document = new DOMParser().parseFromString(panel.webview.html, "text/html");
+      return document.getElementById("root")?.getAttribute("data-nuinui-canvas-display-defaults");
+    };
+    const values = () => {
+      const state = useCadUiStore.getState();
+      return [state.showCanvasPoints, state.showCanvasPointNames, state.showCanvasGeometryNames, state.showCanvasDirectionArrows];
+    };
+    let snapshot: unknown;
+    const api: VscodeWebviewApi = {
+      postMessage: vi.fn(),
+      getState: () => snapshot,
+      setState: next => { snapshot = next; }
+    };
+    const panelA = openPanelFor(a);
+    expect(bootstrap(panelA)).toBe("1010");
+    const before = [...reads];
+    expect(before).toEqual([
+      prefix + "showPoints", prefix + "showPointNames", prefix + "showGeometryNames", prefix + "showDirectionArrows"
+    ]);
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const A = () => prepareVscodeWebviewSurface("canvas", api, bootstrap(panelA));
+    let prepared = A();
+    let component: ReturnType<typeof render> | undefined;
+    try {
+      expect(values()).toEqual([true, false, true, false]);
+      expect(snapshot).toBeUndefined(); // no seed written simply for mounting
+      component = render(prepared.surface);
+      const viewport = component.container.querySelector("[data-canvas-viewport='true']");
+      const rawContext = viewport?.getAttribute("data-vscode-context");
+      expect(rawContext).toEqual(expect.any(String));
+      const context = JSON.parse(rawContext!);
+      expect(context).toMatchObject({
+        "nuinuiCAD.showCanvasPoints": true, "nuinuiCAD.showCanvasPointNames": false,
+        "nuinuiCAD.showCanvasGeometryNames": true, "nuinuiCAD.showCanvasDirectionArrows": false
+      });
+      component.unmount();
+      component = undefined;
+      workspace = {};
+      for (const listener of mocks.configurationChangeListeners) listener({
+        affectsConfiguration: (section: string) => section.startsWith("nuinuiCAD.canvas.display")
+      });
+      expect(openPanelFor(a)).toBe(panelA);
+      expect(reads).toEqual(before);
+      prepared.disposeCanvasState?.();
+      prepared = A(); // re-created renderer; the HTML is still panel A's
+      expect(values()).toEqual([true, false, true, false]);
+      expect(snapshot).toBeUndefined();
+      useCadUiStore.getState().setShowCanvasPoints(false);
+      useCadUiStore.getState().setShowCanvasDirectionArrows(true);
+      prepared.disposeCanvasState?.();
+      prepared = A();
+      expect(values()).toEqual([false, false, true, true]); // saved local toggles beat bootstrap
+      const panelB = openPanelFor(b);
+      expect(bootstrap(panelB)).toBe("0011");
+      expect(panelB).not.toBe(panelA);
+      expect(bootstrap(panelA)).toBe("1010");
+      expect(bootstrap(openOutputPreviewPanelFor(a))).toBeNull();
+
+      for (const [dispose] of panelA.onDidDispose.mock.calls) dispose();
+      workspace = { showGeometryNames: false, showDirectionArrows: "malformed" };
+      const reopened = openPanelFor(a);
+      expect(reopened).not.toBe(panelA);
+      expect(bootstrap(reopened)).toBe("0000");
+      expect(mocks.configurationUpdates).toEqual([]);
+      expect(user).toEqual({ showPoints: false, showPointNames: false, showGeometryNames: true, showDirectionArrows: true });
+    } finally {
+      component?.unmount();
+      prepared.disposeCanvasState?.();
+      useCadUiStore.setState(initialCadUiState());
+      canvas.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("#2096 keeps Canvas panel identity across reveal and isolates fresh panels from other surfaces", () => {
     const a = documentFor("/tmp/2096-a.nui", "file:///tmp/2096-a.nui", "nui 1");
@@ -21302,7 +21670,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
   };
   const manifestIds = Object.values(inventory).flatMap(ids => ids.split(" ").map(id => "nuinuiCAD." + id));
-  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
+  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
     .map(id => "nuinuiCAD." + id);
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
@@ -21681,3 +22049,190 @@ it.each(["round trip", "pending dependency"] as const)(
     finally { rust.dispose(); await rm(folder, { recursive: true, force: true }); }
   }
 }, 30000);
+
+it.each([
+  "hidden point", "hidden Bezier handle", "already visible", "no tab", "same group",
+  "wrong URI", "not a drag", "stale version", "wrong incarnation", "replacement editor",
+  "layout race", "focus leaves and returns", "window blurs and returns", "graph stale before reveal", "graph stale after reveal", "graph recheck Source ABA",
+  "readonly returns true", "edit returns false", "native edit throws",
+  "native focus moves after apply", "later intervening Source edit"
+] as const)("#2261 respects the exact existing Source target: %s", async scenario => {
+  const source = scenario === "hidden Bezier handle"
+    ? "nui 1\npoint Grip = coordinate(x: 0, y: 0)\npoint End = coordinate(x: 40, y: 0)\ncurve Curve = bezier(start: Grip, startAngle: 0, startLength: 15, end: End, endAngle: 0, endLength: 10)"
+    : "nui 1\npoint A = coordinate(x: 0, y: 0)";
+  const editLine = scenario === "hidden Bezier handle" ? 4 : 2;
+  const changed = editLine === 4 ? source.replace("startLength: 15", "startLength: 23") : source.replace("x: 0", "x: 12");
+  const a = documentFor("/tmp/nui2261-a.nui", "file:///tmp/nui2261-a.nui", source);
+  const b = documentFor("/tmp/nui2261-b.nui", "file:///tmp/nui2261-b.nui", "nui 1\n// other");
+  const editorA = editorFor(a), editorB = editorFor(b);
+  editorA.viewColumn = editorB.viewColumn = 2;
+  setup(false, editorA, [a, b]);
+  const panel = openPanelFor(editorA);
+  const handler = messageHandlerFor(panel);
+  const incarnationId = await confirmRawCanvasIncarnation(panel, handler);
+  await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId });
+  const canvasInput = mocks.activeTabInput;
+  const canvasTab = { input: canvasInput, isActive: true };
+  const tabA = { input: new mocks.TabInputText(scenario === "wrong URI"
+    ? documentFor("/else/nui2261-a.nui", "file:///else/nui2261-a.nui", source).uri : a.uri), isActive: false, isPreview: false };
+  const tabB = { input: new mocks.TabInputText(b.uri), isActive: true, isPreview: false };
+  const canvasGroup = Object.assign(mockTabGroup(1, true), { tabs: [canvasTab] });
+  const sourceGroup = { viewColumn: 2, tabs: [tabA, tabB], get activeTab() { return tabA.isActive ? tabA : tabB; } };
+  if (scenario === "same group") canvasGroup.tabs.push(tabA);
+  if (scenario === "no tab" || scenario === "same group") sourceGroup.tabs.shift();
+  mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
+  mocks.activeTabColumn = 1;
+  mocks.activeTextEditor = editorB;
+  const graphAuthority = scenario.startsWith("graph ") ? {
+    rootDocumentId: String(canonicalVscodeDocumentId(a.uri as vscode.Uri)), graphRevision: 11
+  } : undefined;
+  const graphCheck = vi.fn().mockResolvedValue(false);
+  if (graphAuthority) {
+    if (scenario === "graph stale after reveal") graphCheck.mockResolvedValueOnce(true);
+    if (scenario === "graph recheck Source ABA") {
+      graphCheck.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+        for (const sourceActive of [false, true]) {
+          tabA.isActive = sourceActive;
+          tabB.isActive = !sourceActive;
+          mocks.visibleTextEditors = sourceActive ? [editorA] : [editorB];
+          emitTabsChange();
+        }
+        return true;
+      });
+    }
+    mocks.multiDocumentHost = {
+      diagnosticsStateFor: vi.fn(), onDiagnosticsChanged: vi.fn(), isCanvasGraphCommitAuthorityCurrent: graphCheck
+    };
+  }
+  mocks.visibleTextEditors = scenario === "already visible" ? [editorA] : [editorB];
+  if (scenario === "already visible") { tabA.isActive = true; tabB.isActive = false; }
+  mocks.showTextDocument.mockImplementation(async (document, options) => {
+    expect(document).toBe(a);
+    expect(options).toMatchObject({ viewColumn: 2, preserveFocus: true });
+    tabA.isActive = true;
+    tabB.isActive = false;
+    mocks.visibleTextEditors = [editorA];
+    if (scenario === "layout race") {
+      sourceGroup.viewColumn = 3;
+      // A native column resolver can add a group after a valid dispatch.
+      mocks.tabGroupsForDefinition.push({ viewColumn: 2, tabs: [{ input: tabA.input }] });
+    }
+    if (scenario === "focus leaves and returns") {
+      panel.active = false;
+      emitPanelViewState(panel);
+      panel.active = true;
+      emitPanelViewState(panel);
+    }
+    if (scenario === "window blurs and returns") {
+      for (const focused of [false, true]) {
+        mocks.windowFocused = focused;
+        for (const listener of mocks.windowStateListeners) listener({ focused, active: focused });
+      }
+    }
+    emitTabsChange();
+    return scenario === "replacement editor" ? editorFor(documentFor(a.fileName, a.uri.toString(), source)) : editorA;
+  });
+  editorA.edit.mockImplementation(async (callback: (builder: typeof editorA.editBuilder) => void, options: unknown) => {
+    expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
+    callback(editorA.editBuilder);
+    if (scenario === "readonly returns true") return true;
+    if (scenario === "edit returns false") return false;
+    if (scenario === "native edit throws") throw new Error("synthetic native failure");
+    a.setSourceText(changed);
+    a.version = 2;
+    emitDocumentChange(a);
+    if (scenario === "native focus moves after apply") {
+      panel.active = false;
+      emitPanelViewState(panel);
+    }
+    if (scenario === "later intervening Source edit") {
+      a.version = 3;
+      a.setSourceText(changed + "\n// later");
+      emitDocumentChange(a);
+    }
+    return true;
+  });
+  await handler({
+    type: "canvasCommit", mutationKind: "model-patch",
+    ...(scenario === "not a drag" ? {} : { dragOrigin: { incarnationId: scenario === "wrong incarnation" ? "old" : incarnationId } }),
+    sourceText: changed, expectedDocumentVersion: scenario === "stale version" ? 0 : 1, hostDocumentUri: String(canonicalVscodeDocumentId(a.uri as vscode.Uri)),
+    operationId: 2261, ...(graphAuthority ? { graphAuthority } : {}), splices: [{ startLine: editLine, endLine: editLine, replacementLines: [changed.split("\n")[editLine - 1]] }]
+  });
+  const accepted = ["hidden point", "hidden Bezier handle", "already visible", "native focus moves after apply",
+    "later intervening Source edit"].includes(scenario);
+  const reveal = accepted && scenario !== "already visible" ||
+    ["replacement editor", "layout race", "focus leaves and returns", "window blurs and returns", "graph stale after reveal", "graph recheck Source ABA",
+      "readonly returns true", "edit returns false",
+      "native edit throws"].includes(scenario);
+  const edit = accepted || ["readonly returns true", "edit returns false", "native edit throws"].includes(scenario);
+  expect(mocks.showTextDocument).toHaveBeenCalledTimes(Number(reveal));
+  if (graphAuthority) expect(graphCheck).toHaveBeenCalledTimes(scenario === "graph stale before reveal" ? 1 : 2);
+  expect(editorA.edit).toHaveBeenCalledTimes(Number(edit));
+  expect(mocks.showErrorMessage).toHaveBeenCalledTimes(accepted || scenario === "not a drag" || scenario === "wrong incarnation" ? 0 : 1);
+  expect(editorB.edit).not.toHaveBeenCalled();
+  expect(a.getText()).toBe(accepted ? changed + (scenario === "later intervening Source edit" ? "\n// later" : "") : source);
+  expect(b.getText()).toBe("nui 1\n// other");
+  expect(mocks.activeTabColumn).toBe(1);
+  expect(mocks.activeTabInput).toBe(canvasInput);
+  if (scenario === "layout race") {
+    expect(mocks.tabGroupsForDefinition).toHaveLength(3);
+    expect(panel.reveal).not.toHaveBeenCalled(); // no attempted cleanup or focus steal
+  } else {
+    expect(mocks.tabGroupsForDefinition).toEqual([canvasGroup, sourceGroup]);
+  }
+  expect(panel.webview.postMessage).toHaveBeenCalledWith({
+    type: "canvasCommitResult", operationId: 2261, status: accepted ? "accepted" : "rejected", documentVersion: accepted ? 2 : 1
+  });
+});
+
+it("#2261 keeps the first dispatched edit's proof after a competing drag and later Source change", async () => {
+  const source = "nui 1\npoint A = coordinate(x: 0, y: 0)";
+  const a = documentFor("/tmp/nui2261-concurrent.nui", "file:///tmp/nui2261-concurrent.nui", source);
+  const editor = editorFor(a);
+  setup(false, editor, [a]);
+  const panel = openPanelFor(editor);
+  const handler = messageHandlerFor(panel);
+  const incarnationId = await confirmRawCanvasIncarnation(panel, handler);
+  await handler({ type: "webviewAuthoritativeDocumentReady", documentVersion: 1, incarnationId });
+  const hostDocumentUri = String(canonicalVscodeDocumentId(a.uri as vscode.Uri));
+  const dispatched: Array<{ apply: (next: string) => boolean; reply: (success: boolean) => void }> = [];
+  editor.edit.mockImplementation((build: (builder: typeof editor.editBuilder) => void) => {
+    const modelVersion = a.version;
+    build(editor.editBuilder);
+    return new Promise<boolean>(reply => dispatched.push({
+      reply,
+      apply(next) {
+        if (a.version !== modelVersion) return false;
+        a.setSourceText(next);
+        a.version++;
+        emitDocumentChange(a);
+        return true;
+      }
+    }));
+  });
+  const drag = (operationId: number, sourceText: string) => handler({
+    type: "canvasCommit", mutationKind: "model-patch", dragOrigin: { incarnationId }, expectedDocumentVersion: 1,
+    hostDocumentUri, operationId, sourceText, splices: [{ startLine: 2, endLine: 2, replacementLines: [sourceText.split("\n")[1]] }]
+  });
+  const landed = source.replace("x: 0", "x: 12");
+  const first = drag(22611, landed);
+  await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+  const second = drag(22612, source.replace("x: 0", "x: 99"));
+  await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+  expect(dispatched[0]!.apply(landed)).toBe(true);
+  expect(dispatched[1]!.apply(source.replace("x: 0", "x: 99"))).toBe(false);
+  dispatched[1]!.reply(false);
+  await second;
+  const subsequent = landed + "\n// later";
+  a.setSourceText(subsequent);
+  a.version = 3;
+  emitDocumentChange(a);
+  dispatched[0]!.reply(true);
+  await first;
+  expect(a.getText()).toBe(subsequent);
+  expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommitResult",
+    operationId: 22612, status: "rejected", documentVersion: 2 });
+  expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "canvasCommitResult",
+    operationId: 22611, status: "accepted", documentVersion: 2 });
+  expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+});

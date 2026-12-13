@@ -6,6 +6,22 @@ import {
 } from "./localization";
 
 export const canvasPresentationTranslationCatalog = {
+  "canvas.definitionNoSelection": {
+    en: "nuinuiCAD: Select an element to go to its definition.",
+    ja: "nuinuiCAD: 定義に移動する図形を選択してください。"
+  },
+  "canvas.definitionMultipleSelection": {
+    en: "nuinuiCAD: To go to the definition, select exactly one element.",
+    ja: "nuinuiCAD: 定義に移動するには、図形を1つだけ選択してください。"
+  },
+  "canvas.dragSourcePlacement": {
+    en: "nuinuiCAD: The drag was not applied. Keep the drawing active and open its Source in a separate editor group, then retry.",
+    ja: "nuinuiCAD: ドラッグを反映できませんでした。Canvas を開いたまま、対応する Source を別のエディターグループで表示してからやり直してください。"
+  },
+  "canvas.dragSourceEdit": {
+    en: "nuinuiCAD: The drag was not applied to Source. Check that the file is editable and try again.",
+    ja: "nuinuiCAD: ドラッグを Source に反映できませんでした。ファイルを編集できることを確認してからやり直してください。"
+  },
   "canvas.sourceAnchor": {
     en: "nuinuiCAD: Confirm the Source insertion position first. Move the Source caret explicitly and try again.",
     ja: "nuinuiCAD: 先に Source の挿入位置を確定してください。Source でキャレットを明示的に移動してから再試行してください。"

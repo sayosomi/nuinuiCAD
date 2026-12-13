@@ -585,7 +585,9 @@ export const buildSourceLexicalNamespaceIndex = (
     const isGroupAssignment = statement.kind === "group";
     const isInstanceAssignment = statement.kind === "moduleInstance";
     const isDrawableMembership = statement.kind === "element" && isGeometryDeclarationCategory(statement.category);
-    if (!isGroupAssignment && !isInstanceAssignment && !isDrawableMembership) return;
+    const isExplicitConstAssignment = statement.kind === "typedDeclaration" &&
+      statement.layerReference !== undefined && isDslGeometryValueType(statement.valueType);
+    if (!isGroupAssignment && !isInstanceAssignment && !isDrawableMembership && !isExplicitConstAssignment) return;
     const sourceStatementId = stableStatementIdByIndex.get(statementIndex);
     if (sourceStatementId === undefined) {
       throw new Error(`sourceLexicalNamespaceIndex: no stable statement id supplied for Layer assignment statement index ${statementIndex}`);

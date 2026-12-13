@@ -1145,3 +1145,62 @@ it("#2172 copies just the selected value of the nested definition-local const vi
   picker.accept();
   await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("11"));
 });
+
+it.each([false, true])("#2156 shows only the selected authored field result and copies only its value (ordered=%s)", async ordered => {
+  const declaration = 'const c: Config = Config(label: "", amount: 5 + 7, flag: false)';
+  const lines = ["nui 1", "record Config(amount: number, flag: boolean, label: string)",
+    ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []), declaration];
+  const { fixture, run, pickers, request } = setup(lines.join("\r\n"), "en", true);
+  const row = lines.indexOf(declaration);
+  let attempts = 0;
+  for (const [token, value, expression] of [["amount", "12", "5 + 7"], ["+", "12", "5 + 7"], ["5", "5", "5"],
+    ["7", "7", "7"], ["flag", "false", "false"], ["label", "", '""']] as const) {
+    fixture.editor.selection.active = { line: row, character: declaration.indexOf(token) };
+    await run();
+    expect(request).toHaveBeenCalledTimes(++attempts);
+    const picker = pickers.at(-1)!;
+    expect(picker.items.map(item => [item.label, item.description])).toEqual([[value === "" ? '""' : value, "= " + expression]]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+  }
+  fixture.editor.selection.active = { line: row, character: declaration.indexOf("amount:") + "amount:".length };
+  await run();
+  expect(request).toHaveBeenCalledTimes(attempts);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(attempts);
+  fixture.editor.selection.active = { line: row, character: declaration.indexOf("amount") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(attempts + 1);
+  pickers.at(-1)!.esc();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(attempts);
+
+  await run();
+  const stale = pickers.at(-1)!;
+  stale.select(0);
+  fixture.doc.version += 1;
+  stale.accept();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(attempts);
+});
+
+it.each([false, true])("#2156 B1 refuses unsupported field initializers before runtime (ordered=%s)", async ordered => {
+  const direct = "const sample: R = R(amount: nums[0])";
+  const nested = "const enclosed: R = R(amount: 1 + nums[0])";
+  const supported = "const control: R = R(amount: 3 + 7)";
+  const lines = ["nui 1", "record R(amount: number)", "const nums: number[] = [3, 7]",
+    ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry total: number = 0 {",
+      "  next total = total + 1", "}"] : []), direct, nested, supported];
+  const { fixture, run, pickers, request, rust } = setup(lines.join("\r\n"), "en", true);
+  for (const [source, token, adjust] of [[direct, "amount", 0], [direct, "amount", 6], [direct, "nums", 0],
+    [nested, "amount", 0], [nested, "+", 0]] as const) {
+    fixture.editor.selection.active = { line: lines.indexOf(source), character: source.indexOf(token) + adjust };
+    await run();
+    expect(request, source + " / " + token).not.toHaveBeenCalled();
+    expect(rust.get).not.toHaveBeenCalled();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }
+  fixture.editor.selection.active = { line: lines.indexOf(supported), character: supported.indexOf("amount") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(pickers.at(-1)?.items.map(item => [item.label, item.description])).toEqual([["10", "= 3 + 7"]]);
+});

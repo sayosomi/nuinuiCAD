@@ -16,6 +16,42 @@ describe("VS Code Webview surface routing", () => {
     expect(routeVscodeWebviewSurface("outputPreview", api).type).toBe(OutputPreviewApp);
   });
 
+  it("#2305 installs the new Canvas display snapshot before its first render", () => {
+    const panel = { ...api, getState: vi.fn(() => undefined), setState: vi.fn() };
+    const prepared = prepareVscodeWebviewSurface("canvas", panel, "0011");
+    try {
+      expect(prepared.surface.type).toBe(VSCodeApp);
+      expect(useCadUiStore.getState()).toMatchObject({
+        showCanvasPoints: false, showCanvasPointNames: false,
+        showCanvasGeometryNames: true, showCanvasDirectionArrows: true,
+        hiddenCanvasLayerIds: new Set(), canvasViewport: { panX: 0, panY: 0, zoom: 1 }
+      });
+      expect(panel.setState).not.toHaveBeenCalled();
+    } finally {
+      prepared.disposeCanvasState?.();
+      useCadUiStore.setState(initialCadUiState());
+    }
+  });
+
+  it("#2305 falls back to panel defaults for a malformed stored state and skips them entirely on Output Preview", () => {
+    const panel = { ...api, getState: vi.fn(() => ({ version: 2 })), setState: vi.fn() };
+    const output = prepareVscodeWebviewSurface("outputPreview", panel, "0011");
+    expect(output.disposeCanvasState).toBeUndefined();
+    expect(panel.getState).not.toHaveBeenCalled();
+    const restored = prepareVscodeWebviewSurface("canvas", panel, "1010");
+    try {
+      expect(useCadUiStore.getState()).toMatchObject({
+        showCanvasPoints: true, showCanvasPointNames: false,
+        showCanvasGeometryNames: true, showCanvasDirectionArrows: false,
+        hiddenCanvasLayerIds: new Set(), canvasViewport: { panX: 0, panY: 0, zoom: 1 }
+      });
+      expect(panel.setState).not.toHaveBeenCalled();
+    } finally {
+      restored.disposeCanvasState?.();
+      useCadUiStore.setState(initialCadUiState());
+    }
+  });
+
   it("restores Canvas before rendering and never reads/writes state for Output Preview", () => {
     const panel = {
       ...api,

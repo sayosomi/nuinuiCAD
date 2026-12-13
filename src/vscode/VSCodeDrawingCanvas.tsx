@@ -1,3 +1,4 @@
+import { isEditableFocusTarget } from "./webviewEditableFocus";
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
 import type { CanvasDragReleaseReceipt } from "../components/canvasHostAdapter";
@@ -189,6 +190,7 @@ type VSCodeDrawingCanvasProps = {
   documentVersion?: number | null;
   currentSelectionGeneration?: () => number;
   emptyCopyDisplay?: CanvasRefusalDisplayIdentity | null;
+  retireDefinitionRefusalFocus?: () => void;
   publishEmptyCopyDisplay?: (gate: number, display: CanvasRefusalDisplayIdentity | null, documentVersion: number) => void;
   missingDefinitionDisplay?: CanvasRefusalDisplayIdentity | null;
   publishMissingDefinitionDisplay?: (gate: number, display: CanvasRefusalDisplayIdentity | null, documentVersion: number) => void;
@@ -236,6 +238,7 @@ export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
   isReferencePickActive: () => boolean;
   hasCurrentMultiCopyRefusal?: () => boolean;
+  hasCurrentMultiDefinitionRefusal?: () => boolean;
   hasCurrentEmptyCopyDisplay?: (gate: number) => boolean;
   hasCurrentMissingDefinitionDisplay?: (gate: number) => boolean;
   fitDrawing: () => void;
@@ -277,6 +280,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     currentSelectionGeneration,
     emptyCopyDisplay = null,
     publishEmptyCopyDisplay,
+    retireDefinitionRefusalFocus,
     missingDefinitionDisplay = null,
     publishMissingDefinitionDisplay,
     verifiedLocalFrameGraphAssociation = null,
@@ -1699,6 +1703,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         canvasSelectionMemberCount(state.selectionSubject, state.selectedElementIds.length) > 1 &&
         drawingCanvasRef.current?.isCanvasReferenceCopyReady?.() === true;
     }, [copySurfaceCurrent, hasEmptyCopyFocus, referenceCopy.popup]);
+    const hasCurrentMultiDefinitionRefusal = useCallback(() => {
+      const state = useCadUiStore.getState();
+      return copySurfaceCurrent && hasEmptyCopyFocus() && !referenceCopy.popup &&
+        !referencePickActiveRef.current && !state.activePickModeSession &&
+        useCadDocumentStore.getState().previewElements === null &&
+        canvasSelectionMemberCount(state.selectionSubject, state.selectedElementIds.length) > 1 &&
+        drawingCanvasRef.current?.isCanvasEmptyCopyReady?.() === true;
+    }, [copySurfaceCurrent, hasEmptyCopyFocus, referenceCopy.popup]);
     const retireEmptyCopyOffer = useCallback(() => {
       const prior = currentEmptyCopyOffer.current;
       if (!prior) return;
@@ -1715,6 +1727,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       const refresh = () => setEmptyCopyBoundaryEpoch(epoch => epoch + 1);
       const blur = () => {
         emptyCopyWindowBlurred.current = true;
+        retireDefinitionRefusalFocus?.();
         retireEmptyCopyOffer();
       };
       const focus = () => {
@@ -1723,12 +1736,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       };
       const onFocusIn = (event: FocusEvent) => {
         if (isCanvasFocusTarget(event.target)) {
+          // The shared editable-focus publisher can coalesce a same-turn return.
+          if (event.target instanceof Element && isEditableFocusTarget(event.target)) {
+            retireDefinitionRefusalFocus?.();
+          }
           if (!currentEmptyCopyOffer.current) refresh();
         } else retireEmptyCopyOffer();
       };
       const onFocusOut = (event: FocusEvent) => {
         if (isCanvasFocusTarget(event.relatedTarget)) return;
         // Retire synchronously, even if focus leaves and returns before React commits.
+        retireDefinitionRefusalFocus?.();
         retireEmptyCopyOffer();
       };
       owner.addEventListener("focusin", onFocusIn, true);
@@ -1741,7 +1759,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         view.removeEventListener("blur", blur);
         view.removeEventListener("focus", focus);
       };
-    }, [canvasFocusRef, publishEmptyCopyDisplay, retireEmptyCopyOffer]);
+    }, [canvasFocusRef, publishEmptyCopyDisplay, retireDefinitionRefusalFocus, retireEmptyCopyOffer]);
     useLayoutEffect(() => {
       if (!publishEmptyCopyDisplay) return;
       // Invalidate even an empty → selected → empty cycle batched into one
@@ -2661,6 +2679,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             layers={canvasLayerPresentation.layers}
             hiddenLayerIds={hiddenCanvasLayerIds}
             onToggle={useCadUiStore.getState().toggleCanvasLayerVisibility}
+            onMouseToggleComplete={(control) => {
+              const viewport = canvasFocusRef.current;
+              if (viewport?.isConnected && viewport.contains(control) &&
+                  viewport.ownerDocument.activeElement === control && viewport.ownerDocument.hasFocus()) {
+                viewport.focus({ preventScroll: true });
+              }
+            }}
             topInset={layout.canvasModeChromeHeight}
           />
           {coordinatePointConversionSession && !coordinatePointConversionCanvasBasePick ? (
@@ -2791,9 +2816,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hasCurrentMissingDefinitionDisplay,
       hasCurrentEmptyCopyDisplay,
       hasCurrentMultiCopyRefusal,
+      hasCurrentMultiDefinitionRefusal,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
+    }), [dispatchSharedCanvasCommand, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
 
     // An imported graph's ephemeral edit preview stays in the shared edit
     // boundary. The graph evaluator and canonical frame read the Host snapshot.

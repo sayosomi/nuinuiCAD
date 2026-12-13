@@ -69,6 +69,24 @@ it("#2040 renames only the chosen declaration and the exact qualified segment", 
   }
 });
 
+it("#2165 edits only the selected Layer declaration and its const and drawable references", () => {
+  const source = [
+    "nui 1", "layer Ink", "point Origin = coordinate(x: 3, y: 4)",
+    "const Anchor: point in Ink = Origin",
+    "line Edge in Ink = segment(start: (0, 0), end: Anchor)",
+    "group Side {", "  layer Ink", "  const Pin: point in Ink = coordinate(x: 1, y: 2)", "}"
+  ].join("\n");
+  const atClause = source.indexOf("in Ink") + 4;
+  const result = planDslRenameEditsResult(snapshot(source), atClause, "Seam");
+  expect(result.status).toBe("ok");
+  if (result.status !== "ok") return;
+  expect(result.plan.edits).toHaveLength(3);
+  const actual = applyEdits(source, result.plan.edits);
+  expect(actual).toBe(source.replace("layer Ink", "layer Seam").replace("Anchor: point in Ink", "Anchor: point in Seam")
+    .replace("Edge in Ink", "Edge in Seam"));
+  expect(compile(actual).diagnostics).toEqual([]);
+});
+
 const geometryWithoutNames = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(geometryWithoutNames);
   if (value instanceof Map) return new Map([...value].map(([key, entry]) => [key, geometryWithoutNames(entry)]));

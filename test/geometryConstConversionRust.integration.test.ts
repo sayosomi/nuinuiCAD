@@ -5,6 +5,8 @@ import {
   type GeometryConstConversionDirection
 } from "@nuinuicad/nui-language";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
+import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
 import { proveGeometryConstConversion } from "../src/geometry/geometryConstConversionProof";
 import { evaluateOutputPlan } from "../src/output/outputCore";
@@ -103,6 +105,81 @@ const evaluateBoth = async (plan: ReturnType<typeof planFor>) => {
   expect(observed).toHaveLength(2);
   return [observed[0]!, observed[1]!] as const;
 };
+
+it.each([
+  ["point", "coordinate(x: 3, y: 4)", "line Edge in Cut = segment(start: (0, 0), end: Subject)", point(3, 4), line(0, 0, 3, 4)],
+  ["line", "segment(start: (0, 0), end: (3, 4))", "line Edge in Cut = from(source: Subject)", line(0, 0, 3, 4), line(0, 0, 3, 4)],
+  ["path", "polyline(points: [Origin, Tip, Third], closed: false)", "line Edge in Cut = segment(start: (0, 0), end: Subject#end)",
+    expectedGeometry[14], line(0, 0, 5, 1)]
+] as const)("#2165 keeps a %s annotation out of real TS and Rust evaluation", async (type, initializer, edge, expected, expectedEdge) => {
+  const frames = [];
+  for (const clause of ["", " in GuideLayer"]) {
+    const header = clause || " ".repeat(" in GuideLayer".length);
+    const source = fixture(`const Subject: ${type}${header} = ${initializer}`, edge)
+      .replace("nui 1", "nui 1\nlayer GuideLayer\nlayer Cut");
+    const { compiled } = documentFor(source);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!compiled.document || !compiled.statementMap) throw new Error("expected a current good document");
+    const { document, statementMap } = compiled;
+    const index = compiled.statements.findIndex(item => item.kind === "typedDeclaration" && item.name === "Subject");
+    const id = statementMap.statementIdByStatementIndex!.get(index)!;
+    expect(statementMap.elementIdByStatementIndex.has(index)).toBe(false);
+    expect(document.sourceLayerMembershipsByElementId?.has(id)).toBe(false);
+    const own = document.sourceLayerMembershipsBySourceStatementId?.get(id);
+    if (clause) {
+      const layer = compiled.sourceLexicalNamespace!.layerDeclarations.find(item => item.name === "GuideLayer")!;
+      expect(own).toEqual({ layerName: "GuideLayer", layerIdentity: layer.statementId, explicit: true });
+    } else {
+      expect(own).toBeUndefined();
+    }
+    const edgeElement = document.elements.find(item => item.name === "Edge")!;
+    expect(document.sourceLayerMembershipsByElementId?.get(edgeElement.id)?.layerName).toBe("Cut");
+    const options = buildEvaluationOptions({
+      compiledDocument: { ...compiled, document, statementMap }, evaluationLimitIndex: document.evaluationLimitIndex
+    });
+    const prepared = prepareRustEvaluation(document.elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    frames.push(prepared.input);
+    for (const result of [evaluateElementsReferencePayload(document.elements, options), await rust.evaluateInput(prepared.input)]) {
+      checkPayload(result, id, false, expected);
+      expect(result.computedGeometry.find(item => item.elementId === edgeElement.id)).toMatchObject(expectedEdge);
+    }
+  }
+  expect(frames[1]).toEqual(frames[0]);
+});
+
+it("#2165 keeps the const's source Layer out of both output filters", async () => {
+  const source = [
+    "nui 1", "layer GuideLayer", "layer Cut",
+    "const Anchor: point in GuideLayer = coordinate(x: 3, y: 4)",
+    "group Pattern {",
+    "  point Guide in GuideLayer = coordinate(x: 99, y: 100)",
+    "  line Edge in Cut = segment(start: (0, 0), end: Anchor)",
+    "}",
+    "layout L {", "  place Pattern(at: (10, 20))", "}",
+    "print Printed(layout: L, layers: [Cut], paper: a4, overlap: 0)",
+    "svg Vector(layout: L, layers: [Cut], margin: 0)"
+  ].join("\n");
+  const { compiled } = documentFor(source);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document || !compiled.statementMap) throw new Error("expected a current good document");
+  const { document, statementMap } = compiled;
+  const outputs = [...document.printOutputs, ...document.svgOutputs];
+  expect(outputs).toHaveLength(2);
+  for (const output of outputs) {
+    const plan = await evaluateOutputPlan({
+      compiledDocument: { ...compiled, document, statementMap }, output,
+      evaluate: (elements, options) => {
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        return evaluatePreparedRust(prepared, input => rust.evaluateInput(input));
+      }
+    });
+    expect(plan.drawables).toEqual([
+      expect.objectContaining({ kind: "line", name: "Edge", start: { x: 10, y: 20 }, end: { x: 13, y: 24 } })
+    ]);
+  }
+});
 
 describe("geometry/const conversion through production Rust", () => {
   const cases = [

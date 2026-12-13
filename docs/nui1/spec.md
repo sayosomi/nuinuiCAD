@@ -1239,8 +1239,15 @@ are diagnostics. A nearer Layer shadows an outer Layer. An ordinary
 declaration or Style with the same name does not participate in membership lookup.
 
 The clause applies to drawable declarations, including a drawable created by
-`from(source: value)`. Immutable `const` geometry values are not drawable and
-have no layer membership. Every concrete runtime drawable has exactly one
+`from(source: value)`. A singular immutable geometry declaration may instead
+carry a Source-only Layer selection: `const NAME: point in LAYER = ...`, with
+the same rule for `line` and `path`. The clause follows the type and precedes
+the initializer. Existing Layer syntax, lexical identity, diagnostics and
+`default` rules apply, including for legal `export const` declarations. Other
+types, including optional and array geometry types, do not accept the clause.
+An omitted const clause creates no implicit selection. The const remains
+non-drawable and has no runtime membership; a drawable that uses the const has
+its own independent membership. Every concrete runtime drawable has exactly one
 effective membership. Repeated instances keep distinct runtime drawable and
 geometry identities, even when their Module-body source declaration is shared.
 An instance's Layer resolves in the Layer namespace of the instance caller's lexical scope;

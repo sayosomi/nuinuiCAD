@@ -223,10 +223,16 @@
         "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !nuinuiCAD.canvasCanExplainMultiCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
+        "command": "nuinuiCAD.explainEmptyCanvasDefinitionShortcut",
+        "key": "f12",
+        "mac": "f12",
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyDefinition && !nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.canvasCanDefineGeneratedSelection && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus && !inputFocus && !terminalFocus"
+      },
+      {
         "command": "nuinuiCAD.goToSourceDefinition",
         "key": "f12",
         "mac": "f12",
-        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainOverlap) || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainMissingDefinition) && !nuinuiCAD.webviewEditableFocus)) && !inputFocus"
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection && !nuinuiCAD.canvasCanExplainOverlap) || ((nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || nuinuiCAD.canvasCanExplainMissingDefinition) && !nuinuiCAD.webviewEditableFocus) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus)) && !inputFocus"
       }
     ],
     "menus": {
@@ -761,7 +767,7 @@
         "title": "%command.goToSourceDefinition.title%",
         "shortTitle": "%command.goToSourceDefinition.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && (nuinuiCAD.canvasHasSelection || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))"
+        "enablement": "activeWebviewPanelId == 'nuinuiCAD.canvas' && ((nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasHasMultipleSelection) || (nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.webviewEditableFocus && !terminalFocus) || nuinuiCAD.canvasCanDefineGeneratedSelection || nuinuiCAD.canvasCanExplainOverlap || (nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus))"
       },
       {
         "command": "nuinuiCAD.revealInCanvas",
@@ -1062,6 +1068,30 @@
           "type": "boolean",
           "default": false,
           "description": "%configuration.inlineModule.includeDisabledInstances.description%"
+        },
+        "nuinuiCAD.canvas.display.showPoints": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showPoints.description%"
+        },
+        "nuinuiCAD.canvas.display.showPointNames": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showPointNames.description%"
+        },
+        "nuinuiCAD.canvas.display.showGeometryNames": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showGeometryNames.description%"
+        },
+        "nuinuiCAD.canvas.display.showDirectionArrows": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "%configuration.canvas.display.showDirectionArrows.description%"
         },
         "nuinuiCAD.canvas.grid.enabled": {
           "type": "boolean",

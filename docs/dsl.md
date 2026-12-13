@@ -114,9 +114,11 @@ resolved in the caller's Layer namespace and changes descendant
 presentation membership only. An explicitly assigned Module-body drawable
 retains its definition-local Layer identity, even when the caller has a
 different Layer with the same name. Repeated instances retain separate runtime
-drawable and geometry identities. A `const` geometry value has no layer; an
-exported drawable remains a drawable and can be referenced through the
-instance. A drawable created with `from(source: value)` has its own membership.
+drawable and geometry identities. A singular `point`, `line`, or `path` const
+may carry a Source-only `in NAME` clause after its type. This does not make the
+const drawable or assign it runtime Layer membership. A drawable using
+the value has its own membership. An exported drawable remains a drawable
+and can be referenced through the instance.
 Layer annotations preserve source and do not change geometry evaluation,
 Module argument binding, or computation visibility. Canvas toggles aggregate
 exact Layer names, while print and SVG filters use the resolved lexical Layer

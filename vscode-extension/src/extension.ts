@@ -1,3 +1,7 @@
+import {
+  canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, resolveCanvasDisplayDefaults,
+  type CanvasDisplayDefaults
+} from "../../src/state/canvasDisplayDefaults";
 import { registerVscodeMoveElementToGroupCommandFeature } from "./moveElementToGroupCommandFeature";
 import { NativeCanvasReleaseHostTimeline } from "../../src/performance/nativeCanvasReleaseHostTimeline";
 import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
@@ -504,12 +508,16 @@ const presentRevealInCanvasOutcome = (outcome: RevealInCanvasPresentationOutcome
 const webviewHtml = (
   panel: vscode.WebviewPanel,
   context: vscode.ExtensionContext,
-  surfaceKind: VscodeWebviewSurfaceKind
+  surfaceKind: VscodeWebviewSurfaceKind,
+  initialCanvasDisplay?: CanvasDisplayDefaults
 ): string => {
   const presentation = webviewPresentationFor(extensionDisplayLanguage());
   const script = panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "dist", "webview.js"));
   const style = panel.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, "dist", "webview.css"));
   const contentNonce = nonce();
+  const displayBootstrap = surfaceKind === "canvas" && initialCanvasDisplay
+    ? ` ${canvasDisplayDefaultsDataAttribute}="${encodeCanvasDisplayDefaults(initialCanvasDisplay)}"`
+    : "";
   return `<!doctype html>
 <html lang="${presentation.locale}" ${vscodeWebviewSurfaceDataAttribute}="${surfaceKind}">
   <head>
@@ -519,7 +527,7 @@ const webviewHtml = (
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${panel.webview.cspSource}; ${surfaceKind === "canvas" ? `img-src ${panel.webview.cspSource} blob: data:; ` : ""}script-src 'nonce-${contentNonce}';" />
   </head>
   <body class="vscode-canvas-webview">
-    <div id="root"></div>
+    <div id="root"${displayBootstrap}></div>
     <script nonce="${contentNonce}" src="${script}"></script>
   </body>
 </html>`;
@@ -758,14 +766,14 @@ export const activate = (
   const surfaceFeedbackDiagnostics = new SurfaceFeedbackDiagnostics((key, parameters) =>
     webviewPresentationTextFor(key, extensionDisplayLanguage(), parameters));
   const operationFailureEventsBySession = new WeakMap<DocumentSession, Set<string>>();
-  type CanvasRefusalReason = "overlap" | "private-module" | "missing-dependency" | "no-copy-selection" | "multi-copy-selection";
+  type CanvasRefusalReason = "overlap" | "private-module" | "missing-dependency" | "no-copy-selection" | "multi-copy-selection" | "no-definition-selection" | "multi-definition-selection";
   type CanvasEmptyCopyOffer = Extract<VscodeToExtensionMessage, { type: "canvasEmptyCopyOffer" }>;
   const canvasEmptyCopyOffers = new WeakMap<DocumentSession, CanvasEmptyCopyOffer>();
   type CanvasMissingDefinitionOffer = Extract<VscodeToExtensionMessage, { type: "canvasMissingDefinitionDisplay" }>;
   const canvasMissingDefinitionOffers = new WeakMap<DocumentSession, CanvasMissingDefinitionOffer>();
   type CanvasRefusalOperation = "copy" | "source-definition";
   const canvasMissingDefinitionOfferedVersion = new WeakMap<DocumentSession, number>();
-  type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string; missingProof?: { isCurrent(): boolean; confirmMissing(): Promise<boolean> }; phase?: "reading" | "final"; focus?: ReturnType<typeof generatedDefinitionFocusFor> };
+  type CanvasRefusalRequest = { reason: CanvasRefusalReason; operation: CanvasRefusalOperation; gate: number; documentVersion: number; incarnationId: string; missingProof?: { isCurrent(): boolean; confirmMissing(): Promise<boolean> }; definitionProof?: () => boolean; phase?: "reading" | "final"; focus?: ReturnType<typeof generatedDefinitionFocusFor> };
   const canvasOverlapWatchBySession = new WeakMap<DocumentSession, Extract<VscodeToExtensionMessage, { type: "canvasOverlapFocusWatch" }>>();
   const canvasRefusalEditableSessions = new WeakSet<DocumentSession>();
   const canvasRefusalRequests = new WeakMap<DocumentSession, Map<number, CanvasRefusalRequest>>();
@@ -871,12 +879,17 @@ export const activate = (
   }>();
   let canvasHistoryHandoffContextUpdate: Promise<void> = Promise.resolve();
   let nextNavigationRequestId = 1;
+  const hiddenDragObservers = new Set<{ observe(): boolean; retire(): void }>();
+  type DragAttempt = { stopObservingSource?: () => void };
+  const dispatchedDragSourceObservers = new WeakMap<DocumentSession, Set<(document: vscode.TextDocument) => void>>();
+  const currentDragAttempts = new WeakMap<DocumentSession, DragAttempt>();
   let generatedDefinitionSession: DocumentSession | undefined;
   let definitionNoticeFocus: ReturnType<typeof generatedDefinitionFocusFor>;
   let inactiveDefinitionTransfer: { requestId: number; focus: NonNullable<typeof definitionNoticeFocus> } | undefined;
   const observeGeneratedDefinitionFocus = (
     changedPanel?: vscode.WebviewPanel, groupsChanged?: vscode.TabGroupChangeEvent
   ): void => {
+    for (const watch of hiddenDragObservers) watch.observe();
     for (const canvas of sessions.valuesForSurface("canvas")) {
       const requests = canvasRefusalRequests.get(canvas);
       for (const [id, request] of requests ?? []) {
@@ -1208,9 +1221,34 @@ export const activate = (
         ? offer.gate : undefined;
   };
 
+  const definitionSelectionRefusal = (session: DocumentSession, multiple: boolean) => {
+    const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    const snapshot = ordinaryDefinitionObservation(session);
+    const selection = snapshot?.nativeSelection;
+    if (benchmarkConfig || !vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
+        canvasRefusalEditableSessions.has(session) || session.inFlightCanvasHistory || canvasHistoryHandoffSession ||
+        !isOpenDocument(session.document) || session.authoritativeDocumentVersion !== session.document.version ||
+        !surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession) ||
+        publication?.status !== "current" || !publication.graph.valid ||
+        publication.documentVersion !== session.document.version || publication.hostDocumentUri !== session.hostDocumentUri ||
+        !snapshot?.isCurrent || snapshot.isStale || snapshot.previewActive ||
+        snapshot.documentVersion !== session.document.version || snapshot.selectionSubject.kind !== "elements" || !selection) return undefined;
+    if (multiple) {
+      if (selection.count <= 1) return undefined;
+      return { gate: selection.generation, publication, snapshot };
+    }
+    const gate = canvasEmptyCopyGateFor(session);
+    if (selection.count !== 0 || snapshot.selectedElementIds.length !== 0 || gate === undefined) return undefined;
+    return { gate, publication, snapshot };
+  };
+
+  const isDefinitionSelectionRefusal = (reason: CanvasRefusalReason) =>
+    reason === "no-definition-selection" || reason === "multi-definition-selection";
+
   const canvasRefusalGateFor = (session: DocumentSession, reason: CanvasRefusalReason): number | undefined => {
     if (reason === "private-module") return session.referenceCopy?.privateRefusalGeneration();
     if (reason === "missing-dependency") return canvasMissingDefinitionFor(session)?.offer.gate;
+    if (isDefinitionSelectionRefusal(reason)) return definitionSelectionRefusal(session, reason === "multi-definition-selection")?.gate;
     if (reason === "no-copy-selection") return canvasEmptyCopyGateFor(session);
     if (reason === "multi-copy-selection") {
       const snapshot = ordinaryDefinitionObservation(session);
@@ -1238,13 +1276,36 @@ export const activate = (
     }
     if (requests.size >= 32) return true;
     const requestId = nextCanvasRefusalRequest++;
-    const mustProveFocus = reason === "no-copy-selection" || reason === "multi-copy-selection";
+    const definition = isDefinitionSelectionRefusal(reason);
+    const mustProveFocus = definition || reason === "no-copy-selection" || reason === "multi-copy-selection";
     const focus = mustProveFocus ? generatedDefinitionFocusFor(session.panel) : undefined;
-    if (mustProveFocus && (!focus || operation !== "copy")) return false;
+    if (mustProveFocus && (!focus || operation !== (definition ? "source-definition" : "copy"))) return false;
     const request: CanvasRefusalRequest = { reason, operation, gate, documentVersion, incarnationId, ...(focus ? { focus } : {}) };
+    let definitionFrame: Extract<ExtensionToVscodeMessage, { type: "canvasOperationRefusalCheck" }>["definitionFrame"];
+    if (definition) {
+      const multiple = reason === "multi-definition-selection";
+      const first = definitionSelectionRefusal(session, multiple);
+      if (!first) return false;
+      definitionFrame = {
+        graphRevision: first.publication.graph.revision,
+        sourceRevision: first.publication.graph.rootSource.sourceRevision,
+        compiledDocumentRevision: first.snapshot.compiledDocumentRevision,
+        evaluationRevision: first.snapshot.evaluationRevision,
+        evaluationRequestRevision: first.snapshot.evaluationRequestRevision
+      };
+      request.definitionProof = () => {
+        const now = definitionSelectionRefusal(session, multiple);
+        return !!now && now.gate === first.gate && now.publication.graph === first.publication.graph &&
+          now.snapshot.compiledDocumentRevision === first.snapshot.compiledDocumentRevision &&
+          now.snapshot.evaluationRevision === first.snapshot.evaluationRevision &&
+          now.snapshot.evaluationRequestRevision === first.snapshot.evaluationRequestRevision &&
+          now.snapshot.nativeSelection?.generation === first.snapshot.nativeSelection?.generation;
+      };
+    }
     requests.set(requestId, request);
     const send = () => void Promise.resolve(session.panel.webview.postMessage({
-      type: "canvasOperationRefusalCheck", requestId, reason, operation, gate, documentVersion, incarnationId
+      type: "canvasOperationRefusalCheck", requestId, reason, operation, gate, documentVersion, incarnationId,
+      ...(definitionFrame ? { definitionFrame } : {})
     } satisfies ExtensionToVscodeMessage)).then(delivered => {
       if (!delivered) requests.delete(requestId);
     }, () => requests.delete(requestId));
@@ -1270,6 +1331,10 @@ export const activate = (
     const session = canvasSessionForCommand();
     void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainEmptyCopy",
       Boolean(session && canvasEmptyCopyGateFor(session) !== undefined));
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainEmptyDefinition",
+      Boolean(session && definitionSelectionRefusal(session, false)));
+    void vscode.commands.executeCommand("setContext", "nuinuiCAD.canvasCanExplainMultiDefinition",
+      Boolean(session && definitionSelectionRefusal(session, true)));
   };
 
   const updateCanvasReferenceCopyContext = (): void => {
@@ -1293,13 +1358,15 @@ export const activate = (
 
   let emptyCopyWindowFocused = vscode.window.state.focused;
   const emptyCopyWindowFocusListener = vscode.window.onDidChangeWindowState(({ focused }) => {
+    if (!focused) for (const watch of hiddenDragObservers) watch.retire();
     if (focused === emptyCopyWindowFocused) return;
     emptyCopyWindowFocused = focused;
     if (!focused) {
       for (const session of sessions.valuesForSurface("canvas")) {
         const requests = canvasRefusalRequests.get(session);
         for (const [id, request] of requests ?? []) {
-          if (request.reason === "no-copy-selection" || request.reason === "multi-copy-selection") requests?.delete(id);
+          if (request.reason === "no-copy-selection" || request.reason === "multi-copy-selection" ||
+              isDefinitionSelectionRefusal(request.reason)) requests?.delete(id);
         }
       }
     }
@@ -3590,24 +3657,80 @@ export const activate = (
   const postCanvasCommitResult = (
     session: DocumentSession,
     message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>,
-    status: "accepted" | "rejected"
+    status: "accepted" | "rejected",
+    documentVersion = session.document.version
   ): void => {
     if (message.operationId === undefined || sessions.get(session.documentUri, "canvas") !== session) return;
     void session.panel.webview.postMessage({
       type: "canvasCommitResult",
       operationId: message.operationId,
       status,
-      documentVersion: session.document.version
+      documentVersion
     } satisfies ExtensionToVscodeMessage);
   };
 
-  const applyCanvasCommit = async (
+  const captureHiddenDragPlacement = (session: DocumentSession, document: vscode.TextDocument) => {
+    const tabs = vscode.window.tabGroups;
+    const canvasGroup = tabs.activeTabGroup;
+    const canvasTab = canvasGroup.activeTab;
+    const canvasColumn = canvasGroup.viewColumn;
+    const groups = [...tabs.all];
+    if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
+        !canvasTab || !isNuiCanvasTab(canvasTab.input) ||
+        !groups.includes(canvasGroup) || !canvasGroup.tabs.includes(canvasTab)) return undefined;
+    const uri = documentKey(document);
+    const placement = groups.flatMap(group => {
+      const column = group.viewColumn;
+      if (group === canvasGroup || column === canvasColumn || !Number.isSafeInteger(column) || column < 1) return [];
+      const tab = group.tabs.find(item => item.input instanceof vscode.TabInputText && documentKey(document) === item.input.uri.toString());
+      return tab ? [{ group, tab, column }] : [];
+    })[0];
+    if (!placement || groups.filter(group => group.viewColumn === placement.column).length !== 1) return undefined;
+    const { group, tab, column } = placement;
+    const preview = tab.isPreview;
+    const layout = groups.map(item => ({ item, column: item.viewColumn, tabs: [...item.tabs] }));
+    let retired = false;
+    let targetActivated = group.activeTab === tab;
+    const retire = () => { retired = true; };
+    const observe = () => {
+      if (retired) return false;
+      const targetIsActive = group.activeTab === tab;
+      if (targetActivated && !targetIsActive) {
+        retire();
+        return false;
+      }
+      targetActivated ||= targetIsActive;
+      const live = tabs.all;
+      if (!vscode.window.state.focused || !session.panel.active || !session.panel.visible ||
+          tabs.activeTabGroup !== canvasGroup || canvasGroup.activeTab !== canvasTab ||
+          live.length !== layout.length ||
+          layout.some((entry, index) => live[index] !== entry.item || entry.item.viewColumn !== entry.column ||
+            entry.item.tabs.length !== entry.tabs.length || entry.item.tabs.some((item, index) => item !== entry.tabs[index])) ||
+          !(tab.input instanceof vscode.TabInputText) || tab.input.uri.toString() !== uri || tab.isPreview !== preview) retire();
+      return !retired;
+    };
+    return { observe, retire, group, tab, column, preview };
+  };
+
+  const applyCanvasCommitWithPlacement = async (
     session: DocumentSession,
-    message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>
+    message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>,
+    placement: ReturnType<typeof captureHiddenDragPlacement>,
+    attempt: DragAttempt | undefined
   ): Promise<void> => {
     const document = session.document;
     const documentUri = document.uri.toString();
     const sourceText = document.getText();
+    const drag = message.dragOrigin;
+    const dragIsCurrent = () => attempt !== undefined && currentDragAttempts.get(session) === attempt &&
+      sessions.get(session.documentUri, "canvas") === session && !!drag &&
+      typeof drag.incarnationId === "string" &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, drag.incarnationId);
+    const reject = (reason: "canvas.dragSourcePlacement" | "canvas.dragSourceEdit" = "canvas.dragSourcePlacement") => {
+      resync(session);
+      postCanvasCommitResult(session, message, "rejected");
+      if (dragIsCurrent()) void vscode.window.showErrorMessage(canvasPresentationTextFor(reason, extensionDisplayLanguage()));
+    };
     const nativeTimeline = nativeReleaseHostTimelines.get(session);
     const canvasSessionAndDocumentAreCurrent = (): boolean =>
       sessions.get(session.documentUri, "canvas") === session &&
@@ -3620,10 +3743,16 @@ export const activate = (
 
     if (
       !canvasSessionAndDocumentAreCurrent() ||
+      (drag !== undefined && (!dragIsCurrent() || typeof message.operationId !== "number" || !Number.isSafeInteger(message.operationId) ||
+        message.mutationKind !== "model-patch" || message.hostDocumentUri !== session.hostDocumentUri ||
+        message.coordinatePointConversionRequestId !== undefined || !vscode.workspace.textDocuments.includes(document))) ||
       (message.hostDocumentUri !== undefined && message.hostDocumentUri !== session.hostDocumentUri) ||
       (message.mutationKind === "text-insertion" && message.hostDocumentUri !== session.hostDocumentUri)
     ) {
-      resync(session);
+      reject();
+      return;
+    }
+    if (drag && message.sourceText === sourceText) {
       postCanvasCommitResult(session, message, "rejected");
       return;
     }
@@ -3631,16 +3760,14 @@ export const activate = (
     if (!message.graphAuthority) {
       const partial = await activeVscodeMultiDocumentHost()?.isCanvasEvaluationOnlyFor?.(session.document);
       if (partial || !canvasSessionAndDocumentAreCurrent()) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
     }
 
-    const editor = visibleEditorFor(session.document);
-    if (!editor) {
-      resync(session);
-      postCanvasCommitResult(session, message, "rejected");
+    let editor = visibleEditorFor(session.document);
+    if (!editor && (!placement || !placement.observe())) {
+      reject();
       return;
     }
 
@@ -3648,21 +3775,18 @@ export const activate = (
     let textInsertionEdit: { position: vscode.Position; insertedText: string } | null = null;
     if (message.mutationKind === "model-patch") {
       if (!message.splices) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
       try {
         const patchedText = applyLineSplices(sourceText, message.splices);
         if (patchedText !== message.sourceText) {
-          resync(session);
-          postCanvasCommitResult(session, message, "rejected");
+          reject();
           return;
         }
         lineEdits.push(...message.splices.map((splice) => textEditForLineSplice(session.document, sourceText, splice)));
       } catch {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
     } else if (message.mutationKind === "text-insertion") {
@@ -3678,14 +3802,12 @@ export const activate = (
         sourceText !== insertion.originalSourceText ||
         `${insertion.originalSourceText.slice(0, insertion.offset)}${insertion.insertedText}${insertion.originalSourceText.slice(insertion.offset)}` !== message.sourceText
       ) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
       const position = session.document.positionAt(insertion.offset);
       if (session.document.offsetAt(position) !== insertion.offset) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
       textInsertionEdit = { position, insertedText: insertion.insertedText };
@@ -3694,8 +3816,7 @@ export const activate = (
       const graphAuthorityCurrent = await activeVscodeMultiDocumentHost()
         ?.isCanvasGraphCommitAuthorityCurrent(session.document, message.graphAuthority);
       if (!graphAuthorityCurrent || !canvasSessionAndDocumentAreCurrent()) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
     }
@@ -3708,10 +3829,47 @@ export const activate = (
         message.hostDocumentUri !== session.hostDocumentUri ||
         session.document.getText() !== insertion.originalSourceText
       ) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+        reject();
         return;
       }
+    }
+    if (placement) {
+      const placementIsCurrent = () => placement.observe() && dragIsCurrent() &&
+        canvasSessionAndDocumentAreCurrent() && vscode.workspace.textDocuments.includes(document);
+      if (!placementIsCurrent()) {
+        reject();
+        return;
+      }
+      try {
+        editor = await vscode.window.showTextDocument(document, {
+          viewColumn: placement.column, preserveFocus: true, preview: placement.preview
+        });
+        if (!placementIsCurrent() || placement.group.activeTab !== placement.tab) {
+          reject();
+          return;
+        }
+        const host = activeVscodeMultiDocumentHost();
+        const authorityCurrent = message.graphAuthority
+          ? await host?.isCanvasGraphCommitAuthorityCurrent(document, message.graphAuthority)
+          : !await host?.isCanvasEvaluationOnlyFor?.(document);
+        if (!authorityCurrent) {
+          reject();
+          return;
+        }
+      } catch {
+        reject();
+        return;
+      }
+      if (!placementIsCurrent() || editor.document !== document || editor.viewColumn !== placement.column ||
+          placement.group.activeTab !== placement.tab || !vscode.window.visibleTextEditors.includes(editor)) {
+        reject();
+        return;
+      }
+    }
+    if (!editor || (drag && (editor.document !== document || !dragIsCurrent() ||
+        !vscode.workspace.textDocuments.includes(document) || !vscode.window.visibleTextEditors.includes(editor)))) {
+      reject();
+      return;
     }
     if (message.operationId !== undefined && message.coordinatePointConversionRequestId === undefined) {
       canvasFreePointAtPointerFeature?.markCanvasEdit(message.operationId);
@@ -3724,13 +3882,34 @@ export const activate = (
           message.operationId,
           normalizedSourceFor(message.sourceText)
         ))) {
-      resync(session);
-      postCanvasCommitResult(session, message, "rejected");
+      reject();
       return;
     }
+    let appliedVersion: number | undefined;
+    const observeAppliedSource = (changed: vscode.TextDocument) => {
+      if (appliedVersion === undefined && changed === document &&
+          changed.version > message.expectedDocumentVersion && changed.getText() === message.sourceText) {
+        appliedVersion = changed.version;
+      }
+    };
     let editResult: Thenable<boolean>;
     try {
       nativeTimeline?.beginEditorEdit();
+      if (attempt) {
+        // Admission tracks the latest attempt, but observed Source belongs to
+        // the specific native edit until that edit's promise settles.
+        let observers = dispatchedDragSourceObservers.get(session);
+        if (!observers) {
+          observers = new Set();
+          dispatchedDragSourceObservers.set(session, observers);
+        }
+        const active = observers;
+        active.add(observeAppliedSource);
+        attempt.stopObservingSource = () => {
+          active.delete(observeAppliedSource);
+          if (!active.size) dispatchedDragSourceObservers.delete(session);
+        };
+      }
       editResult = editor.edit((editBuilder) => {
         if (message.mutationKind === "model-patch") {
           for (const edit of lineEdits) editBuilder.replace(edit.range, edit.replacement);
@@ -3743,8 +3922,7 @@ export const activate = (
         editBuilder.replace(fullDocumentRange(session.document), message.sourceText);
       }, { undoStopBefore: true, undoStopAfter: true });
     } catch {
-      resync(session);
-      postCanvasCommitResult(session, message, "rejected");
+      reject("canvas.dragSourceEdit");
       return;
     }
 
@@ -3754,15 +3932,31 @@ export const activate = (
         nativeTimeline.editorEditFinished();
         publishNativeReleaseHostTimeline(session, nativeTimeline);
       }
-      if (!editCompleted) {
-        resync(session);
-        postCanvasCommitResult(session, message, "rejected");
+      if (attempt && session.document === document && vscode.workspace.textDocuments.includes(document)) {
+        observeAppliedSource(document);
+      }
+      if (!editCompleted || (drag && appliedVersion === undefined)) {
+        reject("canvas.dragSourceEdit");
         return;
       }
-      postCanvasCommitResult(session, message, "accepted");
+      postCanvasCommitResult(session, message, "accepted", appliedVersion);
     } catch {
-      resync(session);
-      postCanvasCommitResult(session, message, "rejected");
+      reject("canvas.dragSourceEdit");
+    }
+  };
+
+  const applyCanvasCommit = async (session: DocumentSession, message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>) => {
+    const attempt: DragAttempt | undefined = message.dragOrigin ? {} : undefined;
+    if (attempt) currentDragAttempts.set(session, attempt);
+    else currentDragAttempts.delete(session);
+    const placement = attempt && !visibleEditorFor(session.document) ? captureHiddenDragPlacement(session, session.document) : undefined;
+    if (placement) hiddenDragObservers.add(placement);
+    try {
+      await applyCanvasCommitWithPlacement(session, message, placement, attempt);
+    } finally {
+      if (placement) hiddenDragObservers.delete(placement);
+      attempt?.stopObservingSource?.();
+      if (attempt && currentDragAttempts.get(session) === attempt) currentDragAttempts.delete(session);
     }
   };
 
@@ -3973,7 +4167,9 @@ export const activate = (
         localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, "dist")]
       }
     );
-    panel.webview.html = webviewHtml(panel, context, "canvas");
+    const configuration = canvasConfiguration();
+    const initialDisplay = resolveCanvasDisplayDefaults(setting => configuration?.get<unknown>(setting));
+    panel.webview.html = webviewHtml(panel, context, "canvas", initialDisplay);
     const session: DocumentSession = {
       documentUri,
       hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
@@ -4109,6 +4305,7 @@ export const activate = (
         if (event.document === session.document && openDocumentAnalysis.isOpen(event.document) &&
             sessions.get(session.documentUri, "canvas") === session) {
           if (event.contentChanges.length === 0) return;
+          for (const observe of dispatchedDragSourceObservers.get(session) ?? []) observe(event.document);
           const nativeTimeline = nativeReleaseHostTimelines.get(session);
           if (nativeTimeline?.observeDocumentChange(event.document.version, normalizedSourceFor(event.document.getText()))) {
             publishNativeReleaseHostTimeline(session, nativeTimeline);
@@ -4257,6 +4454,16 @@ export const activate = (
         updateCanvasMissingDefinitionContext();
         return;
       }
+      if (message.type === "canvasDefinitionRefusalFocusLost") {
+        if (message.documentVersion !== session.document.version ||
+            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
+        // A DOM focus departure can occur without changing the native editor tab.
+        const requests = canvasRefusalRequests.get(session);
+        for (const [id, request] of requests ?? []) {
+          if (isDefinitionSelectionRefusal(request.reason)) requests?.delete(id);
+        }
+        return;
+      }
       if (message.type === "canvasOperationRefusalChecked") {
         const requests = canvasRefusalRequests.get(session);
         const request = requests?.get(message.requestId);
@@ -4269,6 +4476,7 @@ export const activate = (
           surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, request.incarnationId) &&
           canvasRefusalGateFor(session, request.reason) === request.gate &&
           (request.reason === "overlap" || canvasRefusalGateFor(session, "overlap") === undefined) &&
+          (!isDefinitionSelectionRefusal(request.reason) || (request.focus?.observe() === true && request.definitionProof?.() === true)) &&
           (request.reason !== "multi-copy-selection" || request.focus?.observe() === true) &&
           (request.reason !== "no-copy-selection" || (request.focus?.observe() === true &&
             canvasRefusalGateFor(session, "private-module") === undefined));
@@ -4305,7 +4513,9 @@ export const activate = (
           // the native notice; do not claim atomicity across the two surfaces.
           if (!proof?.isCurrent()) return;
         } else requests.delete(message.requestId);
-        const key = request.reason === "overlap" ? "canvas.refusalOverlap" : request.reason === "missing-dependency"
+        const key = request.reason === "no-definition-selection" ? "canvas.definitionNoSelection"
+          : request.reason === "multi-definition-selection" ? "canvas.definitionMultipleSelection"
+          : request.reason === "overlap" ? "canvas.refusalOverlap" : request.reason === "missing-dependency"
           ? "canvas.sourceDefinitionMissingDependency" : request.reason === "no-copy-selection"
             ? "canvas.referenceCopyNoSelection" : request.reason === "multi-copy-selection"
               ? "canvas.refusalMultiCopy" : "canvas.refusalPrivateModule";
@@ -5686,6 +5896,10 @@ export const activate = (
       if (context === undefined) requestCanvasRefusal(session, "source-definition", "missing-dependency");
       return;
     }
+    if ((ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1) {
+      if (context === undefined) requestCanvasRefusal(session, "source-definition", "multi-definition-selection");
+      return;
+    }
     const captured = context && typeof context === "object" ? context as Record<string, unknown> : undefined;
     const menuGeneration = captured?.["nuinuiCAD.canvasGeneratedSelectionGeneration"];
     const generated = currentNativeGeneratedSelection(session);
@@ -5967,6 +6181,15 @@ export const activate = (
       requestCanvasRefusal(session, "copy", "no-copy-selection");
     }
   );
+  const explainEmptyCanvasDefinitionShortcutCommand = vscode.commands.registerCommand(
+    "nuinuiCAD.explainEmptyCanvasDefinitionShortcut", (context?: unknown) => {
+      if (context !== undefined) return;
+      const session = canvasSessionForCommand();
+      if (!session || canvasRefusalGateFor(session, "overlap") !== undefined ||
+          canvasMissingDefinitionFor(session) || currentNativeGeneratedSelection(session)?.canDefine) return;
+      requestCanvasRefusal(session, "source-definition", "no-definition-selection");
+    }
+  );
   const goToSourceDefinitionCommand = vscode.commands.registerCommand(
     "nuinuiCAD.goToSourceDefinition",
     goToSourceDefinition
@@ -6042,6 +6265,7 @@ export const activate = (
     extractModuleFeature,
     copyCanvasReferenceCommand,
     explainEmptyCanvasCopyShortcutCommand,
+    explainEmptyCanvasDefinitionShortcutCommand,
     goToSourceDefinitionCommand,
     generatedDefinitionFocusListener,
     emptyCopyWindowFocusListener,

@@ -4032,6 +4032,7 @@ describe("VSCodeApp Canvas history coordinator", () => {
     const firstCommit = canvasCommitFor(221);
     expect(firstCommit).toBeDefined();
     expect(firstCommit).not.toHaveProperty("graphAuthority");
+    expect(firstCommit).not.toHaveProperty("dragOrigin");
     expect(firstCommit?.sourceText).toContain("line Guide = segment(start: Left, end: Right)");
     expect(firstCommit?.sourceText).toContain("point = coordinate(\n  x: 12.5,\n  y: -8,\n)");
     expect(firstCommit?.sourceText.indexOf("point = coordinate(\n  x: 12.5,\n  y: -8,\n)")).toBeGreaterThan(
@@ -6538,9 +6539,13 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     expect(commit).toMatchObject({ expectedDocumentVersion: initialVersion, hostDocumentUri: uri });
     if (nativeCapture) {
       expect(commit.nativeReleaseCapture).toEqual({ runId: nativeCapture.runId, purpose: "release" });
+      expect(commit.dragOrigin).toBeUndefined();
       expect(nativeTrace?.complete()).toBeNull();
     } else {
       expect(commit.nativeReleaseCapture).toBeUndefined();
+      const ready = api.postMessage.mock.calls.map(([msg]) => msg).find(msg => msg.type === "webviewReady");
+      expect(ready?.incarnationId).toEqual(expect.any(String));
+      expect(commit).toMatchObject({ mutationKind: "model-patch", dragOrigin: { incarnationId: ready!.incarnationId } });
     }
     expect(commit.graphAuthority).toEqual(rootOnly ? undefined : { rootDocumentId: uri, graphRevision: 41 });
     const updated = useCadDocumentStore.getState().sourceText;
