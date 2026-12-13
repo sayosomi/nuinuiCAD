@@ -3,6 +3,7 @@ import {
   getDefiningModuleSemanticOccurrenceIndexBuilderForTest
 } from "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import {
+  analyzeAuthoredModuleSemanticsForLint,
   analyzeMultiDocumentLintDiagnostics,
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
@@ -562,4 +563,172 @@ it.each(proof2350Cases)("#2350 authored proof probe core %s", async (name, initi
     expect(rootBodies).toHaveLength(name === "coalesce" ? 0 : constructors.length);
     if (name === "two-branches") expect(rootBodies[0]!.binderId).toBe(rootBodies[1]!.binderId);
   }
+});
+
+const adapter2350Graphs = async (text: string, revision = 2, fingerprint = "sha256:adapter-normal") => {
+  const authoredRoot = rootSource("adapter-normal", text, revision);
+  const importer = rootSource("adapter-importer", proof2350Importer, revision);
+  const normal = savedSource("adapter-normal", fingerprint, text);
+  const lib = savedSource("adapter-lib", "sha256:adapter-lib", proof2350Library);
+  const baseLoader = loaderFrom(new Map([
+    ["adapter-normal|./lib.nui", lib], ["adapter-importer|./lib.nui", lib], ["adapter-importer|./normal.nui", normal]
+  ]));
+  const loader = { loadSavedDependency: vi.fn(baseLoader.loadSavedDependency) };
+  const common = { loader, cache: new SavedDocumentArtifactCache(), declarationContributors: [moduleDeclarationContributor] };
+  const authoring = await buildMultiDocumentImportGraph({ ...common, root: authoredRoot });
+  const ids = authoring.nodes.get(normal.documentId)!.artifact.statementIdByStatementIndex;
+  const formal = await buildMultiDocumentImportGraph({ ...common, root: authoredRoot, rootPurpose: "formal-output",
+    rootStatementIdByStatementIndex: ids });
+  const saved = await buildMultiDocumentImportGraph({ ...common, root: importer,
+    savedDependencyStatementIdsForDocument: snapshot => snapshot === normal ? ids : undefined });
+  return { authoring, formal, saved, authoredRoot, normal, importer, lib, loader, ids };
+};
+
+it.each(proof2350Cases)("#2350 authored adapter preserves checked bodies and exact authored identity: %s", async (name, initializer) => {
+  const text = proof2350Source(initializer) + "\nconst retained: number = 17";
+  const { authoring, formal, saved, authoredRoot, normal, importer, lib, loader, ids } = await adapter2350Graphs(text);
+  const authoredNode = authoring.nodes.get(normal.documentId)!;
+  const authoredIndex = authoredNode.artifact.parsed.statements.findIndex(s => s.name === "mapped");
+  const statementId = ids.get(authoredIndex);
+  expect(statementId).toBeTruthy();
+  const nominal = authoring.nodes.get(lib.documentId)?.artifact.sourceLexicalNamespace.recordSemanticAnalysis
+    ?.definitionsByStatementIndex.get(1)?.statementId;
+  expect(nominal).toBeTruthy();
+  const logicalText = authoredNode.artifact.parsed.logicalStatementByRangeFrom
+    .get(authoredNode.artifact.parsed.statements[authoredIndex]!.documentRange.from)!.logicalText;
+  const constructors = name === "two-branches" ? ["ctorLib", "typeLib"] :
+    [name === "unused-constructor" ? "typeLib" : "ctorLib"];
+  const expected = constructors.map((constructor, index) => {
+    const call = `${constructor}::Pair(x: item.x + ${index + 1})`;
+    const start = logicalText.indexOf(call);
+    expect(start).toBeGreaterThan(0);
+    return { name: `${constructor}::Pair`, start, end: start + call.length };
+  });
+  const loads = loader.loadSavedDependency.mock.calls.slice();
+  for (const [mode, graph] of [["authoring", authoring], ["projected", formal], ["projected", saved]] as const) {
+    const analysis = analyzeMultiDocumentModuleSemantics(graph);
+    expect(graph.valid).toBe(true);
+    expect(analysis.valid).toBe(true);
+    const node = graph.nodes.get(normal.documentId)!;
+    const artifact = node.artifact;
+    const original = analysis.analysesByDocument.get(normal.documentId)!;
+    if (mode === "projected") {
+      expect(artifact.parsed.statements.some(s => s.name === "mapped")).toBe(false);
+      expect(original.mappedRecordCollectionBodies).toEqual([]);
+    }
+    const found = analyzeAuthoredModuleSemanticsForLint(graph, analysis, normal.documentId);
+    expect(found.status).toBe("available");
+    if (found.status !== "available") throw new Error("missing exact authored analysis");
+    expect(found.mode).toBe(mode);
+    expect(found.source).toBe(graph === saved ? normal : authoredRoot);
+    expect(found.parsed.sourceMap).toBe(artifact.parsed.sourceMap);
+    expect(found.statementIdByStatementIndex.get(authoredIndex)).toBe(statementId);
+    expect(found.parsed.statements[authoredIndex]?.name).toBe("mapped");
+    expect(found.sourceLexicalNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(statementId!))
+      .toMatchObject({ statementId, statementIndex: authoredIndex, name: "mapped", ownerModuleDefinitionStatementIndex: null });
+    if (mode === "authoring") {
+      expect(found.analysis).toBe(original);
+      expect(found.sourceLexicalNamespace).toBe(artifact.sourceLexicalNamespace);
+      expect(artifact.authoredLintSource).toBeUndefined();
+    } else {
+      expect(found.parsed).toBe(artifact.authoredLintSource?.parsed);
+      const retained = found.parsed.statements.findIndex(s => s.name === "retained");
+      const projected = artifact.parsed.statements.findIndex(s => s.name === "retained");
+      expect(retained).toBeGreaterThan(projected);
+      expect(found.statementIdByStatementIndex.get(retained)).toBe(artifact.statementIdByStatementIndex.get(projected));
+    }
+    const bodies = found.analysis.mappedRecordCollectionBodies;
+    expect(bodies).toHaveLength(name === "coalesce" ? 0 : expected.length);
+    if (name !== "coalesce") {
+      for (const { name: constructor, start, end } of expected) {
+        const matches = bodies.filter(body => body.expression.span.start === start && body.expression.span.end === end);
+        expect(matches).toEqual([expect.objectContaining({
+          statementId, statementIndex: authoredIndex, sourceTypeIdentity: nominal, resultTypeIdentity: nominal,
+          expression: expect.objectContaining({ kind: "constructor",
+            constructor: expect.objectContaining({ name: constructor, targetTypeIdentity: nominal }) })
+        })]);
+      }
+    }
+    if (name === "two-branches") expect(bodies[0]!.binderId).toBe(bodies[1]!.binderId);
+    expect(analyzeAuthoredModuleSemanticsForLint(graph, analysis, normal.documentId)).toBe(found);
+    expect(graph.nodes.get(normal.documentId)?.artifact).toBe(artifact);
+    expect(analysis.analysesByDocument.get(normal.documentId)).toBe(original);
+    if (graph === saved) {
+      const independent = analyzeAuthoredModuleSemanticsForLint(graph, analysis, importer.documentId);
+      expect(independent).toMatchObject({ status: "available", mode: "authoring", analysis: analysis.root });
+      expect(analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis })).toContainEqual(
+        expect.objectContaining({ presentation: expect.objectContaining({ parameters: { name: "importerUnused" } }) })
+      );
+    }
+  }
+  expect(loader.loadSavedDependency.mock.calls).toEqual(loads);
+});
+
+it("#2350 authored adapter rejects stale proofs and memoizes the invalid omitted node only", async () => {
+  const text = proof2350Source("for item in pairs { ctorLib::Unknown(x: item.x) }");
+  const { saved, formal, normal, importer } = await adapter2350Graphs(text);
+  const analysis = analyzeMultiDocumentModuleSemantics(saved);
+  expect(saved.valid).toBe(true);
+  expect(analysis.valid).toBe(true);
+  const invalid = analyzeAuthoredModuleSemanticsForLint(saved, analysis, normal.documentId);
+  expect(invalid.status).toBe("incomplete");
+  expect(analyzeAuthoredModuleSemanticsForLint(saved, analysis, normal.documentId)).toBe(invalid);
+  expect(analyzeAuthoredModuleSemanticsForLint(saved, analysis, importer.documentId).status).toBe("available");
+  expect(analyzeAuthoredModuleSemanticsForLint(formal, analysis, normal.documentId).status).toBe("unavailable");
+  expect(analyzeAuthoredModuleSemanticsForLint(saved, { ...analysis }, normal.documentId).status).toBe("unavailable");
+  const other = await adapter2350Graphs(text, 3, "sha256:replacement");
+  expect(analyzeAuthoredModuleSemanticsForLint(other.saved, analysis, normal.documentId).status).toBe("unavailable");
+  const analyzed = analyzeMultiDocumentModuleSemantics(other.saved);
+  expect(analyzeAuthoredModuleSemanticsForLint(saved, analyzed, normal.documentId).status).toBe("unavailable");
+});
+
+it("#2350 authored adapter retains nothing for a projected no-import example and reuses no-example analysis", async () => {
+  const empty = rootSource("adapter-empty", "nui 1\nexample {\n  const test: number = 7\n}");
+  const graph = await buildMultiDocumentImportGraph({ root: empty, rootPurpose: "formal-output", loader: loaderFrom(new Map()) });
+  expect(graph.valid).toBe(true);
+  expect(graph.nodes.get(empty.documentId)?.artifact.authoredLintSource).toBeUndefined();
+  const result = analyzeMultiDocumentModuleSemantics(graph);
+  expect(analyzeAuthoredModuleSemanticsForLint(graph, result, empty.documentId).status).toBe("unavailable");
+  const fixture = await buildFixture('nui 1\nimport "./test.nui" as test', dependencyMap("lint-root", { "./test.nui": library() }));
+  const node = fixture.graph.nodes.get(fixture.root.documentId)!;
+  expect(node.artifact.authoredLintSource).toBeUndefined();
+  const available = analyzeAuthoredModuleSemanticsForLint(fixture.graph, fixture.analysis, fixture.root.documentId);
+  expect(available.status).toBe("available");
+  if (available.status === "available") expect(available.analysis).toBe(fixture.analysis.root);
+});
+
+it("#2350 authored adapter reuses defining Module and Record default objects of the saved graph", async () => {
+  const source = ["nui 1", 'import "./lib.nui" as saved', "example {",
+    "  instance Example = saved::Use(s: saved::Options())", "}", "const keep: number = 1"].join("\n");
+  const root = rootSource("adapter-default-root", source, 9);
+  const lib = savedSource("adapter-default-lib", "sha256:defaults", [
+    "nui 1", "const offset: number = 5", "export record Options(width: number = offset + 2)",
+    "export module Use(s: Options) {", "  point Mark = coordinate(x: s.width, y: 0)", "}"
+  ].join("\n"));
+  const loader = { loadSavedDependency: vi.fn(loaderFrom(dependencyMap(String(root.documentId), { "./lib.nui": lib })).loadSavedDependency) };
+  const graph = await buildMultiDocumentImportGraph({ root, rootPurpose: "formal-output",
+    loader, declarationContributors: [moduleDeclarationContributor] });
+  expect(graph.valid).toBe(true);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph);
+  expect(analysis.valid).toBe(true);
+  expect(analysis.root?.instances).toEqual([]);
+  const defining = analysis.analysesByDocument.get(lib.documentId)!;
+  const defaults = [...defining.recordDefaults?.values() ?? []];
+  expect(defaults).toHaveLength(1);
+  const definition = defining.definitions.find(item => item.name === "Use")!;
+  const view = analyzeAuthoredModuleSemanticsForLint(graph, analysis, root.documentId);
+  expect(view.status).toBe("available");
+  if (view.status !== "available") throw new Error("missing exact authored Module");
+  expect(view.analysis.instances).toHaveLength(1);
+  const instance = view.analysis.instances[0]!;
+  expect(instance.name).toBe("Example");
+  expect(instance.callee?.definition).toBe(definition);
+  expect(instance.callee?.definitionIdentity).toEqual(definition.identity);
+  expect(instance.parameterBindings[0]?.value).toMatchObject({
+    kind: "record", reference: { constructor: { name: "saved::Options",
+      fields: [expect.objectContaining({ fieldName: "width", defaultOrigin: expect.anything() })] } }
+  });
+  expect(analysis.analysesByDocument.get(lib.documentId)).toBe(defining);
+  expect(loader.loadSavedDependency).toHaveBeenCalledTimes(1);
+  expect(analyzeAuthoredModuleSemanticsForLint(graph, analysis, root.documentId)).toBe(view);
 });

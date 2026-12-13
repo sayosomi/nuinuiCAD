@@ -72,12 +72,21 @@ export type MultiDocumentImportDirective = {
   aliasLocation: DocumentQualifiedSourceLocation;
 };
 
+/** Retained compiler inputs for the lint-only authored view of a projection. */
+export type MultiDocumentAuthoredLintSource = Readonly<{
+  source: MultiDocumentSourceSnapshot;
+  parsed: ParseDslResult;
+  statementIdByStatementIndex: ReadonlyMap<number, string>;
+  projectedIndexByAuthoredIndex: ReadonlyMap<number, number>;
+}>;
+
 export type MultiDocumentSourceArtifact<Metadata = unknown> = {
   source: MultiDocumentSourceSnapshot;
   parsed: ParseDslResult;
   statementIdByStatementIndex: ReadonlyMap<number, string>;
   /** Exact authored identities when this artifact uses projected indexes. */
   authoredStatementIds?: ReadonlyMap<number, string>;
+  authoredLintSource?: MultiDocumentAuthoredLintSource;
   sourceLexicalNamespace: SourceLexicalNamespaceIndex;
   imports: readonly MultiDocumentImportDirective[];
   reExports: readonly FileReExportDescriptor[];
@@ -388,6 +397,10 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
     parsed,
     statementIdByStatementIndex,
     ...(projection ? { authoredStatementIds: authoredIds } : {}),
+    ...(projection && imports.length ? { authoredLintSource: {
+      source, parsed: authored, statementIdByStatementIndex: authoredIds,
+      projectedIndexByAuthoredIndex: projection.indexes
+    } } : {}),
     sourceLexicalNamespace,
     imports,
     reExports,
