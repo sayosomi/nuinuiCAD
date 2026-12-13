@@ -4323,6 +4323,56 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
+  it.each(["normal", "main", "formal-output"] as const)(
+    "#2263 S1 keeps example-only import usage in the %s diagnostic projection",
+    async purpose => {
+      const path = "/workspace/issue2263/";
+      const normalSource = [
+        "nui 1", 'import "./lib.nui" as bangLib', 'import "./other.nui" as unused',
+        "export module Expression() {", "  line L = segment(start: (0, 0), end: (10, 0))", "}",
+        "example {", "  group face {", "    instance bang = bangLib::Bang()", "  }", "}"
+      ].join("\n");
+      const mainSource = ["nui 1", 'import "./normal.nui" as faceParts', "instance expression = faceParts::Expression()"].join("\n");
+      mocks.files.set(path + "normal.nui", encoder.encode(normalSource));
+      mocks.files.set(path + "lib.nui", encoder.encode("nui 1\nexport module Bang() {\n}"));
+      mocks.files.set(path + "other.nui", encoder.encode("nui 1\nexport module Other() {\n}"));
+      const root = purpose === "main" ? documentFor(path + "main.nui", mainSource) :
+        documentFor(path + "normal.nui", normalSource);
+      mocks.textDocuments = [root];
+      const host = createVscodeModuleMultiDocumentHost();
+      host.start();
+      try {
+        await vi.waitFor(() => {
+          expect(host.diagnosticsStateFor(root))
+            .toMatchObject({ status: "current", owner: "multi-document", documentVersion: root.version });
+        });
+        const state = host.diagnosticsStateFor(root);
+        if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing current diagnostics");
+        const snapshot = purpose === "formal-output" ? state.snapshot.formalOutput : state.snapshot;
+        if (!snapshot) throw new Error("missing formal-output snapshot");
+        expect(snapshot.graph.valid).toBe(true);
+        expect(snapshot.documentVersion).toBe(root.version);
+        const node = [...snapshot.graph.nodes.values()].find(item => String(item.documentId).endsWith("/normal.nui"));
+        if (!node) throw new Error("missing normal source node");
+        expect(node.artifact.source.kind).toBe(purpose === "main" ? "dependency-saved" : "root-current");
+        expect(node.artifact.parsed.statements.some(item => item.kind === "example")).toBe(purpose === "normal");
+        const offset = normalSource.indexOf("unused");
+        const warnings = snapshot.diagnostics.filter(item => item.code === "unused-import" &&
+          item.location.source.documentId === node.documentId);
+        expect(warnings).toEqual([expect.objectContaining({
+          severity: "warning",
+          presentation: { key: "diagnostic.unused-import", parameters: { name: "unused" } },
+          location: expect.objectContaining({
+            source: expect.objectContaining({ kind: node.artifact.source.kind, documentId: node.documentId }),
+            range: { from: offset, to: offset + "unused".length }
+          })
+        })]);
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+
   it("projects graph-backed unused imports through the multi-document diagnostic owner", async () => {
     const rootPath = "/workspace/root-unused-import.nui";
     const dependencyPath = "/workspace/library-unused-import.nui";

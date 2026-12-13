@@ -75,6 +75,89 @@ const lintFor = async (
 };
 
 describe("multi-document unused-import lint diagnostics", () => {
+
+  it.each(["authoring", "dependency", "formal-output"] as const)(
+    "#2263 S1 checks complete authored import usage in %s",
+    async (purpose) => {
+      const id = "issue2262-normal";
+      const mainId = "issue2262-main";
+      const normal = [
+        "nui 1",
+        'import "./lib.nui" as bangLib',
+        'import "./other.nui" as unused',
+        "export module Expression() {",
+        "  line L = segment(start: (0, 0), end: (10, 0))",
+        "}",
+        "example {",
+        "  group face {",
+        "    instance bang = bangLib::Bang()",
+        "  }",
+        "}"
+      ].join("\n");
+      const main = [
+        "nui 1",
+        'import "./normal.nui" as faceParts',
+        "instance expression = faceParts::Expression()"
+      ].join("\n");
+      const lib = savedSource("issue2262-lib", "sha256:lib", [
+        "nui 1",
+        "export module Bang() {",
+        "  line L = segment(start: (0, 0), end: (30, 20))",
+        "}"
+      ].join("\n"));
+      const deps = new Map([
+        [`${id}|./lib.nui`, lib],
+        [`${id}|./other.nui`, library("issue2262-other")],
+        [`${mainId}|./normal.nui`, savedSource(id, "sha256:normal", normal)]
+      ]);
+      const root = purpose === "dependency"
+        ? rootSource(mainId, main, 2)
+        : rootSource(id, normal, 2);
+      const graph = await buildMultiDocumentImportGraph({
+        root,
+        loader: loaderFrom(deps),
+        declarationContributors: [moduleDeclarationContributor],
+        rootPurpose: purpose === "formal-output" ? "formal-output" : "authoring"
+      });
+      const analysis = analyzeMultiDocumentModuleSemantics(graph);
+      expect(graph.valid).toBe(true);
+      expect(analysis.valid).toBe(true);
+      const node = graph.nodes.get(documentIdFromHost(id))!;
+      expect(node.artifact.parsed.statements.some(s => s.kind === "example"))
+        .toBe(purpose === "authoring");
+      const from = normal.indexOf("unused");
+      const source = purpose === "dependency"
+        ? { kind: "dependency-saved", documentId: id, savedSourceFingerprint: "sha256:normal" }
+        : { kind: "root-current", documentId: id, sourceRevision: 2 };
+      const diagnostics = analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis: analysis });
+      // This checks canonical whole-document lint semantics even for projected
+      // graphs. Independently trace whether formal-output warnings are exposed.
+      expect(diagnostics).toEqual([expect.objectContaining({
+        severity: "warning",
+        code: "unused-import",
+        presentation: {
+          key: "diagnostic.unused-import",
+          parameters: { name: "unused" }
+        },
+        location: { source, range: { from, to: from + "unused".length } }
+      })]);
+    }
+  );
+
+  it("#2263 S1 controls actual authoring usage when the example is removed and restored", async () => {
+    const withoutExample = ["nui 1", 'import "./lib.nui" as bangLib', 'import "./other.nui" as unused'].join("\n");
+    const withExample = [withoutExample, "example {", "  instance Sample = bangLib::Pocket()", "}"].join("\n");
+    const dependencies = dependencyMap("lint-root", { "./lib.nui": library(), "./other.nui": library("other") });
+    for (const [source, aliases] of [
+      [withExample, ["unused"]], [withoutExample, ["bangLib", "unused"]], [withExample, ["unused"]]
+    ] as const) {
+      const { graph, analysis, diagnostics } = await lintFor(source, dependencies);
+      expect(graph.valid).toBe(true);
+      expect(analysis.valid).toBe(true);
+      expect(diagnostics.map(item => item.presentation?.parameters?.name)).toEqual(aliases);
+    }
+  });
+
   it("#1841 instruments the real explicit builder and keeps automatic re-export lint independent", async () => {
     const source = [
       "nui 1",

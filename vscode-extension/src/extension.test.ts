@@ -20692,6 +20692,111 @@ it("#1918 rejects superseded inspections and removes warnings when saved graph a
   }
 });
 
+it.each(["normal-only", "main-only", "normal-first", "main-first", "two-importers", "edit-save-reopen"] as const)(
+  "#2263 S1 reports a single authored unused alias through Problems for %s",
+  async mode => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2263-"));
+    let context: ReturnType<typeof setup> | undefined;
+    try {
+      const normalSource = [
+        "nui 1", 'import "./lib.nui" as bangLib', 'import "./other.nui" as unused',
+        "export module Expression() {", "  line L = segment(start: (0, 0), end: (10, 0))", "}",
+        "example {", "  group face {", "    instance bang = bangLib::Bang()", "  }", "}"
+      ].join("\n");
+      const mainSource = ["nui 1", 'import "./normal.nui" as faceParts', "instance expression = faceParts::Expression()"].join("\n");
+      const normalPath = join(folder, "normal.nui");
+      const mainPath = join(folder, "main.nui");
+      const secondPath = join(folder, "second.nui");
+      await Promise.all([
+        writeFile(normalPath, normalSource), writeFile(mainPath, mainSource), writeFile(secondPath, mainSource),
+        writeFile(join(folder, "lib.nui"), "nui 1\nexport module Bang() {\n}"),
+        writeFile(join(folder, "other.nui"), "nui 1\nexport module Other() {\n}")
+      ]);
+      const normal = documentFor(normalPath, `file://${normalPath}`, normalSource);
+      const main = documentFor(mainPath, `file://${mainPath}`, mainSource);
+      const second = documentFor(secondPath, `file://${secondPath}`, mainSource);
+      const docs = mode === "normal-only" ? [normal] : mode === "main-only" ? [main] :
+        mode === "normal-first" || mode === "edit-save-reopen" ? [normal, main] :
+        mode === "main-first" ? [main, normal] : [main, second];
+      context = setup(false, editorFor(docs[0]!), docs, undefined, undefined, activateProductionEntry);
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+      const collection = mocks.diagnosticCollections[0]!;
+      const entries = () => (collection.entries.get(normal.uri.toString()) ?? []) as vscode.Diagnostic[];
+      const warnings = () => entries().filter(item => item.code === "unused-import");
+      await vi.waitFor(() => {
+        for (const doc of docs) {
+          expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument)).toMatchObject({
+            status: "current", owner: "multi-document", documentVersion: doc.version,
+            snapshot: { graph: { valid: true } }
+          });
+        }
+        // Settle on the independent legitimate alias publication, not RED.
+        expect(warnings().some(item => item.message === "Import alias 'unused' is not used anywhere.")).toBe(true);
+      });
+      const line = normalSource.split("\n")[2]!;
+      const start = line.lastIndexOf("unused");
+      const unused = expect.objectContaining({
+        severity: 1, code: "unused-import", message: "Import alias 'unused' is not used anywhere.",
+        range: expect.objectContaining({
+          start: expect.objectContaining({ line: 2, character: start }),
+          end: expect.objectContaining({ line: 2, character: start + "unused".length })
+        })
+      });
+      if (mode !== "edit-save-reopen") {
+        if (mode === "normal-only") {
+          const state = host.diagnosticsStateFor(normal as unknown as vscode.TextDocument);
+          if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing authoring snapshot");
+          // Problems uses the authoring bucket, not the parallel formal-output projection.
+          expect(state.snapshot.formalOutput?.graph.valid).toBe(true);
+        }
+        expect(warnings()).toEqual([unused]);
+        return;
+      }
+
+      const normalReady = async (document: TestDocument) => vi.waitFor(() => {
+        expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({
+          status: "current", owner: "multi-document", documentVersion: document.version
+        });
+      });
+      const updateSource = async (source: string) => {
+        const priorWrites = collection.set.mock.calls.length;
+        normal.isDirty = true;
+        normal.setSourceText(source);
+        normal.version += 1;
+        emitDocumentChange(normal);
+        await normalReady(normal);
+        await vi.waitFor(() => expect(collection.set.mock.calls.slice(priorWrites).some(([uri]) =>
+          uri.toString() === normal.uri.toString())).toBe(true));
+      };
+
+      expect.soft(warnings(), "initial clean aggregate").toEqual([unused]);
+      await updateSource(normalSource.slice(0, normalSource.indexOf("\nexample")));
+      expect.soft(warnings().map(item => item.message).sort(), "dirty authoring after deleting the example").toEqual([
+        "Import alias 'bangLib' is not used anywhere.", "Import alias 'unused' is not used anywhere."
+      ]);
+      await updateSource(normalSource);
+      expect.soft(warnings(), "dirty authoring after restoring the example").toEqual([unused]);
+
+      await writeFile(normalPath, normalSource);
+      normal.isDirty = false;
+      for (const listener of mocks.documentSaveListeners) listener(normal);
+      await normalReady(normal);
+      expect.soft(warnings(), "save restores clean exact saved publication").toEqual([unused]);
+
+      mocks.textDocuments = [main];
+      emitDocumentClose(normal);
+      const reopened = documentFor(normalPath, normal.uri.toString(), normalSource);
+      mocks.textDocuments = [main, reopened];
+      emitDocumentOpen(reopened);
+      await normalReady(reopened);
+      expect.soft(warnings(), "reopened exact source").toEqual([unused]);
+    } finally {
+      for (const subscription of context?.subscriptions.splice(0) ?? []) subscription.dispose();
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+);
+
 it.each(["A→B→A", "close/reopen", "another Source", "disposal", "unchanged reinspection"] as const)(
   "#1918 drops a completed-but-unpublished inspection after %s",
   async (transition) => {
