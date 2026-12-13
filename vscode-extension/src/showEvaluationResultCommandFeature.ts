@@ -66,6 +66,8 @@ const displayText = (text: string): string => text
 
 const numberText = (number: number): string => Object.is(number, -0) ? "-0" : String(number);
 
+const resultDescription = (text: string): string => "= " + displayText(text);
+
 const resultItemFor = (
   value: { kind: "number"; value: number } | { kind: "boolean"; value: boolean } | { kind: "string"; value: string },
   description: { expression: string } | { field: string }
@@ -73,8 +75,7 @@ const resultItemFor = (
   const copy = value.kind === "number" ? numberText(value.value) : String(value.value);
   return {
     label: value.kind === "string" ? displayText(JSON.stringify(value.value)) : copy,
-    description: "expression" in description
-      ? "= " + displayText(description.expression) : displayText(description.field),
+    description: resultDescription("expression" in description ? description.expression : description.field),
     copy
   };
 };
@@ -98,7 +99,7 @@ const resultItemForDrawable = (row: DrawableResultRow, fields: Record<DrawableRe
   if (typeof value === "boolean") return resultItemFor({ kind: "boolean", value }, { field: description });
   if (typeof value === "string") return resultItemFor({ kind: "string", value }, { field: description });
   const copy = `(${numberText(value[0])}, ${numberText(value[1])})`;
-  return { label: copy, description, copy };
+  return { label: copy, description: resultDescription(description), copy };
 };
 
 const messages = {

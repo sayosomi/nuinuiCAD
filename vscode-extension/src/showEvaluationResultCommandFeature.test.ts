@@ -1057,7 +1057,7 @@ it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
     expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
     const picker = pickers[0]!;
     expect(picker.items.map(item => [item.label, item.description])).toEqual([
-      ["(25, 10)", coordinates], ["25", "x"], ["10", "y"]
+      ["(25, 10)", `= ${coordinates}`], ["25", "= x"], ["10", "= y"]
     ]);
     expect(picker.activeItems).toEqual([picker.items[0]]);
     picker.select(0);
@@ -1293,7 +1293,7 @@ it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
       expect(request).toHaveBeenCalledTimes(i + 1);
       expect(request.mock.calls[i]?.[0].inspectionSelector).toBeUndefined();
       const picker = pickers[i]!;
-      expect(picker.items.map(item => [item.label, item.description])).toEqual([["(3, 4)", label], ["3", "x"], ["4", "y"]]);
+      expect(picker.items.map(item => [item.label, item.description])).toEqual([["(3, 4)", `= ${label}`], ["3", "= x"], ["4", "= y"]]);
       picker.select(i);
       picker.accept();
       expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
@@ -1370,8 +1370,8 @@ it("#2188 shows and copies the canonical ordinary line length through the regist
   expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
   const picker = pickers[0]!;
   expect(picker.items.map(item => [item.label, item.description])).toEqual([
-    ["10", "Length"], ["(0, 0)", "Start point"], ["(10, 0)", "End point"],
-    ["0", "Start angle"], ["180", "End angle"]
+    ["10", "= Length"], ["(0, 0)", "= Start point"], ["(10, 0)", "= End point"],
+    ["0", "= Start angle"], ["180", "= End angle"]
   ]);
   picker.select(0);
   picker.accept();
@@ -1420,7 +1420,7 @@ it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only 
       expect(request).toHaveBeenCalledTimes(++invocations);
       expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("inspectionSelector");
       const picker = pickers.at(-1)!;
-      expect(picker.items.map(row => row.description)).toEqual(descriptions.map(i => rowLabels[language][i]));
+      expect(picker.items.map(row => row.description)).toEqual(descriptions.map(i => `= ${rowLabels[language][i]}`));
       expect(picker.activeItems).toEqual([picker.items[0]]);
       expect(picker.items[index]?.label).toBe(line === 9 && index === 0 ? '"🧵\\u0024(mark)"' : copy);
       picker.select(index);
@@ -1481,7 +1481,7 @@ it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
       expect(request).toHaveBeenCalledTimes(i + 1);
       expect(request.mock.calls[i]?.[0]).not.toHaveProperty("inspectionSelector");
       const picker = pickers.at(-1)!;
-      expect(picker.items.map(row => [row.label, row.description])).toEqual([["(3, 4)", label], ["3", "x"], ["4", "y"]]);
+      expect(picker.items.map(row => [row.label, row.description])).toEqual([["(3, 4)", `= ${label}`], ["3", "= x"], ["4", "= y"]]);
       picker.select(i);
       picker.accept();
       expect(mocks.clipboard).toHaveBeenLastCalledWith(copied);
@@ -1605,7 +1605,7 @@ it.each(["en", "ja"] as const)("#2199 shows materialized line/path result rows a
       destinations.add(id!);
       const picker = pickers.at(-1)!;
       expect(picker.activeItems).toEqual([picker.items[0]]);
-      expect(picker.items.map(item => item.description)).toEqual(fields.map(field => descriptions[field]));
+      expect(picker.items.map(item => item.description)).toEqual(fields.map(field => `= ${descriptions[field]}`));
       expect(picker.items[row]?.label).toBe(value);
       picker.select(row);
       picker.accept();
