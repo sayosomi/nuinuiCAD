@@ -248,7 +248,10 @@ describe("planExtractModule record-valued interfaces", () => {
     const transformed = expectCleanTransformedSource(source, result);
     expect(transformed).toContain([
       "module Extracted(config: Config) {",
-      "  export const inside: Config = config",
+      "  const inside: Config = config",
+      "  export {",
+      "    inside: inside,",
+      "  }",
       "}",
       "instance Part = Extracted(config: config)",
       "const after: number = Part.inside.amount"

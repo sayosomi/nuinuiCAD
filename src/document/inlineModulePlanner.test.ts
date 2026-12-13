@@ -2174,3 +2174,29 @@ it("#2320 inlines a Record provider by exact receiver and export identities", ()
     }
   }
 });
+
+it("#1967 inlines a grouped public alias to its proven internal path and retains entry comments", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  group Frame {",
+    "    line Edge = segment(start: (0, 0), end: (8, 0))", "  }",
+    "  export {", "    // Keep this authored note.", "    Visible: Frame::Edge, // Keep this trailing note.",
+    "  }", "}", "instance Part = Maker()",
+    "point P = offset(from: Part.Visible#end, dx: 1, dy: 0)"
+  ].join("\n");
+  const { result } = plan(source, ["Part"], {}, true);
+  expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
+  if (result.status !== "planned") return;
+  const next = applyLineSplices(source, result.splices);
+  expect(next).toContain("group Part {");
+  expect(next).toContain("offset(from: Part::Frame::Edge#end, dx: 1, dy: 0)");
+  expect(next.match(/export \{/gu)).toHaveLength(1);
+  expect(next.match(/Keep this authored note\./gu)).toHaveLength(2);
+  expect(next.match(/Keep this trailing note\./gu)).toHaveLength(2);
+  const compiled = compileCurrent(next, "inlined-export-slot", true);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected exact compiled inline result");
+  const point = compiled.document.elements.find(element => element.name === "P");
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+  expect(point).toBeDefined();
+  expect(evaluateElements(compiled.document.elements, options).computedGeometry.get(point!.id))
+    .toMatchObject({ kind: "point", x: 9, y: 0 });
+});

@@ -1,3 +1,4 @@
+import { IDENTIFIER_PATTERN } from "../scalars/literalScanner";
 import { modifierConstReference } from "../dsl/dslModifierAuthoring";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import {
@@ -345,6 +346,7 @@ const semanticOwnerKey = (compiled: CompiledDslDocument, identity: DslSemanticId
   if (identity.kind === "recordField") return `record-field:${identity.field.recordStatementId}:${identity.field.fieldIndex}`;
 
   const target = identity.target;
+  if (target.kind === "moduleExportSlot") return dslSemanticIdentityKey(identity);
   if (target.kind === "documentBinding") {
     const statementIndex = compiled.bindingAnalysis?.catalog.bindingsById.get(target.bindingId)?.statementIndex;
     const statementId = statementIdForIndex(compiled, statementIndex);
@@ -931,7 +933,7 @@ const sourceReferenceSequencesByStatementId = (
   compiled: CompiledDslDocument,
   index: DslSemanticOccurrenceIndex,
   excludedStatementIds: ReadonlySet<StatementIdentity>,
-  generatedReceiver?: { instanceId: StatementIdentity; ownerKeys: ReadonlySet<string> }
+  generatedReceiver?: { instanceId: StatementIdentity; ownerBySlot: ReadonlyMap<string, string> }
 ): ReadonlyMap<StatementIdentity, readonly string[]> => {
   const source = compiled.spans.sourceMap.source;
   const finalReferences = canonicalFinalReferenceOccurrences(source, index.occurrences);
@@ -944,7 +946,7 @@ const sourceReferenceSequencesByStatementId = (
     const member = byStart.get(occurrence.to + 1);
     // Permit only the newly introduced receiver for a proven moved export.
     // Existing instance receivers remain part of the outside-resolution check.
-    return !member || !generatedReceiver.ownerKeys.has(semanticOwnerKey(compiled, member.identity));
+    return !member || !generatedReceiver.ownerBySlot.has(dslSemanticIdentityKey(member.identity));
   });
   const result = new Map<StatementIdentity, string[]>();
 
@@ -957,7 +959,8 @@ const sourceReferenceSequencesByStatementId = (
         occurrence.from >= statement.documentRange.from &&
         occurrence.to <= statement.documentRange.to
       )
-      .map((occurrence) => semanticOwnerKey(compiled, occurrence.identity));
+      .map(occurrence => generatedReceiver?.ownerBySlot.get(dslSemanticIdentityKey(occurrence.identity)) ??
+        semanticOwnerKey(compiled, occurrence.identity));
     if (identities.length > 0) result.set(statementId, identities);
   }
   return result;
@@ -991,11 +994,6 @@ const replacementSplicesOutsideSelection = (
     splices.push({ startLine: line, endLine: line, replacementLines: [replacement] });
   }
   return splices;
-};
-
-const exportInsertionPoint = (statement: DslStatement): number | null => {
-  const span = statement.keywordPhysicalSpan;
-  return span?.segments.length === 1 ? span.segments[0]!.from : null;
 };
 
 const cleanCompile = (compiled: CompiledDslDocument): boolean =>
@@ -1090,6 +1088,7 @@ const checkpointStructuralDescendantRejection = (
     statement.kind === "group" || statement.kind === "modifierDefinition" ||
     isConditionalGroupStatement(statement) ||
     isForGroupStatement(statement) ||
+    (insideModuleDefinition && statement.kind === "moduleExportBlock") ||
     statement.kind === "moduleDefinition" ||
     statement.kind === "moduleInstance"
   ) return null;
@@ -1455,6 +1454,13 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
     movedEntries.push({ statementId, statementIndex, statement });
   }
   const movedIndexSet = new Set(movedEntries.map((entry) => entry.statementIndex));
+  for (const definition of compiled.moduleSemanticAnalysis?.definitions ?? []) {
+    if (movedIndexSet.has(definition.statementIndex)) continue;
+    const survivingSlot = definition.sourceExportEntries?.find(entry => movedIndexSet.has(entry.targetStatementIndex));
+    if (survivingSlot) return reject("existing-public-interface",
+      "既存の公開項目が指す宣言を別の Module へ移すことはできません。",
+      { statementId: survivingSlot.targetStatementId, statementIndex: survivingSlot.targetStatementIndex });
+  }
   const movedModuleDeclarationNames = new Set(
     movedEntries
       .filter((entry) => entry.statement.kind === "moduleDefinition" || entry.statement.kind === "moduleInstance")
@@ -1817,14 +1823,11 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       );
     }
 
-    const insertion = exportInsertionPoint(statement);
-    if (insertion === null) {
-      return reject("unsafe-rewrite", "export keyword の exact source insertion point を確定できません。", {
-        statementId,
-        statementIndex
+    if (IDENTIFIER_PATTERN.exec(statement.name)?.[0] !== statement.name) {
+      return reject("unrepresentable-export", "この名前を明示的な Module 公開名として表現できません。", {
+        statementId, statementIndex
       });
     }
-    internalReplacements.push({ from: insertion, to: insertion, text: "export " });
 
     for (const reference of recordOutsideReferences) {
       const path = isRecordValue
@@ -1860,12 +1863,20 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
     .split("\n")
     .map((line) => line.trim().length === 0 ? line : `${DSL_INDENT}${line}`);
 
+  const exportLines = exports.length ? [
+    `${outerIndent}${DSL_INDENT}export {`,
+    ...exports.map(entry =>
+      `${outerIndent}${DSL_INDENT}${DSL_INDENT}${entry.name}: ${formatDslName(entry.name)},`),
+    `${outerIndent}${DSL_INDENT}}`
+  ] : [];
+
   const selectedSplice: LineSplice = {
     startLine: selectedStartLine,
     endLine: selectedEndLine,
     replacementLines: [
       `${outerIndent}module ${formatDslName(moduleName)}(${parameterText}) {`,
       ...bodyLines,
+      ...exportLines,
       `${outerIndent}}`,
       `${outerIndent}instance ${formatDslName(instanceName)} = ${formatDslName(moduleName)}(${argumentText})`
     ]
@@ -2145,15 +2156,29 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   if (generatedModuleStatement.parameters.length !== dependencies.length) {
     return reject("unsafe-rewrite", "生成した nested Module の parameter interface が計画内容と一致しません。");
   }
-  for (const exported of exports) {
+  const ownerBySlot = new Map<string, string>();
+  if (generatedModuleSemantic.exports.length !== exports.length ||
+      (generatedModuleSemantic.sourceExportEntries?.length ?? 0) !== exports.length) {
+    return reject("unsafe-rewrite", "生成した Module の公開項目が計画内容と一致しません。");
+  }
+  for (const [entryIndex, exported] of exports.entries()) {
+    const generatedExport = generatedModuleSemantic.exports.find(candidate =>
+      candidate.name === exported.name && candidate.exportedStatementId === exported.statementId &&
+      candidate.ownerModuleDefinitionStatementId === generatedModule.statementId);
+    const slot = generatedExport?.sourceSlot;
+    if (!slot || slot.entryIndex !== entryIndex || slot.targetStatementId !== exported.statementId ||
+        slot.declarationStatementIds.length !== 1 || slot.declarationStatementIds[0] !== exported.statementId) {
+      return reject("unsafe-rewrite", "生成した公開名が移動前の宣言を一意に参照していません。", {
+        statementId: exported.statementId, statementIndex: exported.statementIndex
+      });
+    }
+    ownerBySlot.set(dslSemanticIdentityKey({ kind: "module", target: {
+      kind: "moduleExportSlot", moduleStatementId: generatedModule.statementId,
+      statementId: slot.blockStatementId, entryIndex: slot.entryIndex
+    } }), `statement:${exported.statementId}`);
     const originalStatement = compiled.statements[exported.statementIndex];
     if (originalStatement?.kind !== "typedDeclaration" || !nominalRecordTypeOfDslValueType(originalStatement.valueType)) continue;
     const originalValue = namespace.recordSemanticAnalysis?.valuesByStatementId.get(exported.statementId);
-    const generatedExport = generatedModuleSemantic.exports.find((candidate) =>
-      candidate.kind === "record" &&
-      candidate.name === exported.name &&
-      candidate.exportedStatementId === exported.statementId
-    );
     if (
       !originalValue?.typeIdentity ||
       !generatedExport ||
@@ -2395,29 +2420,14 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   // Outside-resolution comparison stays the final guard.
   const oldSequences = sourceReferenceSequencesByStatementId(compiled, occurrenceIndex, movedIds);
   const nextSequences = sourceReferenceSequencesByStatementId(nextCompiled, nextOccurrenceIndex, movedIds, authoredRoles ? {
-    instanceId: generatedInstance.statementId,
-    ownerKeys: new Set(exports.flatMap(entry => [`statement:${entry.statementId}`, entry.identityKey,
-      dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId: entry.statementId } })]))
+    instanceId: generatedInstance.statementId, ownerBySlot
   } : undefined);
-  const recordExportIdentityTransitions = new Set(
-    exports.flatMap((entry) => {
-      const statement = compiled.statements[entry.statementIndex];
-      return statement?.kind === "typedDeclaration" && nominalRecordTypeOfDslValueType(statement.valueType)
-        ? [`${entry.identityKey}\u0000${dslSemanticIdentityKey({
-            kind: "module",
-            target: { kind: "moduleSource", statementId: entry.statementId }
-          })}`]
-        : [];
-    })
-  );
-  const sameOutsideIdentity = (before: string, after: string): boolean =>
-    before === after || recordExportIdentityTransitions.has(`${before}\u0000${after}`);
   for (const [statementId, identities] of oldSequences) {
     const after = nextSequences.get(statementId);
     if (
       !after ||
       identities.length !== after.length ||
-      identities.some((identity, index) => !sameOutsideIdentity(identity, after[index]!))
+      identities.some((identity, index) => identity !== after[index])
     ) {
       return reject(
         "unsafe-rewrite",

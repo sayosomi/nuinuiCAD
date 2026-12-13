@@ -1225,6 +1225,17 @@ const addGeometryArrayOccurrences = (compiled: CompiledDslDocument, add: AddOccu
     const callee = instance?.callee;
     const foreign = callee?.definitionDocumentId !== undefined &&
       callee.definitionDocumentId !== compiled.moduleSemanticAnalysis?.documentId;
+    const definition = callee && (foreign ? compiled.moduleRuntimeContext?.definitionFor(callee.definitionIdentity)
+      : semantic?.definitionsByStatementId.get(callee.definitionStatementId));
+    const collection = definition?.exports.find(entry => entry.kind === "collection" && entry.name === exportName);
+    if (collection?.sourceSlot) {
+      const slot = typedPublicSlotIdentity(compiled, {
+        instanceStatementId, exportName, exportedStatementId: collection.exportedStatementId,
+        exportedIdentity: collection.exportedIdentity
+      }, "collection");
+      if (slot && exportRange) add("reference", exportRange.start, exportRange.end, slot);
+      return;
+    }
     if (foreign) {
       const target = moduleSourceTargetForDeferredGeometry(compiled, { instanceStatementId, exportName });
       if (target && exportRange) add("reference", exportRange.start, exportRange.end, semanticIdentityForModuleTarget(compiled, target));

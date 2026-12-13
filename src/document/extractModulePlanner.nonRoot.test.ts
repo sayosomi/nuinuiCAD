@@ -90,7 +90,10 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
       "group Pocket {",
       "  const length: number = 10",
       "  module Extracted(Root: point, length: number) {",
-      "    export line AB = segment(start: Root, end: (length, 0))",
+      "    line AB = segment(start: Root, end: (length, 0))",
+      "    export {",
+      "      AB: AB,",
+      "    }",
       "  }",
       "  instance Part = Extracted(Root: Root, length: length)",
       "  point After = offset(from: Part.AB#start, dx: 1, dy: 0)",
@@ -288,7 +291,10 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
       "nui 1",
       "module Outer() {",
       "  module Extracted() {",
-      "    export const inside: number = 1",
+      "    const inside: number = 1",
+      "    export {",
+      "      inside: inside,",
+      "    }",
       "  }",
       "  instance Part = Extracted()",
       "  const after: number = Part.inside + 1",
@@ -367,11 +373,12 @@ describe("planExtractModule checkpoint 10 non-root source scopes", () => {
     }
   });
 
-  it("rejects moving an existing outer Module export", () => {
+  it.each([true, false])("rejects moving an existing outer Module export (explicit=%s)", explicit => {
     const source = [
       "nui 1",
       "module Outer() {",
-      "  export const publicValue: number = 1",
+      ...(explicit ? ["  const publicValue: number = 1", "  export { Published: publicValue }"]
+        : ["  export const publicValue: number = 1"]),
       "}"
     ].join("\n");
 
