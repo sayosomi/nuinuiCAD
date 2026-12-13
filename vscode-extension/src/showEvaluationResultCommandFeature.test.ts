@@ -105,9 +105,32 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   function pickerFor() {
     const hide = mocks.event<void>();
     const accept = mocks.event<void>();
-    return {
-      hide: vi.fn(() => hide.emit()), dispose: vi.fn(), show: vi.fn(), busy: false,
-      items: [] as readonly { label: string; description?: string; detail?: string }[],
+    type ObservedItem = { label: string; description?: string; detail?: string; copy?: string };
+    let published: readonly ObservedItem[] = [];
+    const picker = {
+      hide: vi.fn(() => hide.emit()), dispose: vi.fn(), busy: false,
+      placeholder: undefined as string | undefined,
+      show: vi.fn(() => {
+        expect(published).toEqual([]);
+        expect(picker.busy).toBe(true);
+        expect(picker.placeholder).toMatch(/^(?!= ).+/u);
+      }),
+      get items() { return published; },
+      set items(items: readonly ObservedItem[]) {
+        for (const item of items) {
+          if (item.copy !== undefined) {
+            // Copy-bearing rows identify success independently of their description.
+            expect(typeof item.copy).toBe("string");
+            expect(item.description).toMatch(/^= (?![= ]).+/u);
+            expect(item.detail).toBeUndefined();
+          } else {
+            expect(item.label).toBe(language === "en" ? "Close" : "閉じる");
+            expect(item.description).toBeUndefined();
+            expect(item.detail).toEqual(expect.any(String));
+          }
+        }
+        published = items;
+      },
       selectedItems: [] as readonly vscode.QuickPickItem[], activeItems: [] as readonly vscode.QuickPickItem[],
       onDidHide: hide.subscribe, onDidAccept: accept.subscribe,
       esc: () => hide.emit(), accept: () => accept.emit(),
@@ -115,6 +138,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
         this.selectedItems = this.items.slice(index, index + 1);
       }
     };
+    return picker;
   }
   mocks.quickPick.mockImplementation(() => {
     const picker = pickerFor();
@@ -1086,6 +1110,24 @@ it.each([[0, "(0, -2.125)"], [1, "0"], [2, "-2.125"]] as const)(
     picker.accept();
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(expected);
     expect(request).toHaveBeenCalledTimes(2);
+  }
+);
+
+it.each([[0, "(-0, 0)"], [1, "-0"], [2, "0"]] as const)(
+  "preserves negative and positive zero in the published point rows and raw copy (%s)", async (row, expected) => {
+    const line = "point Signed = coordinate(x: -0, y: 0)";
+    const { fixture, run, request, pickers } = setup("nui 1\n" + line);
+    fixture.editor.selection.active = { line: 1, character: line.indexOf("Signed") };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+    const picker = pickers[0]!;
+    expect(picker.items.map(item => [item.label, item.description])).toEqual([
+      ["(-0, 0)", "= Coordinates"], ["-0", "= x"], ["0", "= y"]
+    ]);
+    picker.select(row);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(expected);
   }
 );
 
