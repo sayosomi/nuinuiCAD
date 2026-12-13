@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -126,9 +127,9 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1260_IDS
   expect(frozen.find(row => row.id === c.id)).toMatchObject({ id: c.id, sha256: hash(c.source), expected: c.expected, geometry: c.geometry ?? [], errors: c.errors ?? [], expectedIssues: c.expectedIssues ?? {} });
   let output: Awaited<ReturnType<typeof compile>>;
   const canonical = (canonicalSources as Record<string, { sha256: string; source: string } | undefined>)[sha256];
-  const fixture = canonical ? { ...c, source: canonical.source } : c;
+  if (canonical) expect(hash(canonical.source)).toBe(canonical.sha256);
+  const fixture = { ...c, source: projectDedicatedModuleExportSource(canonical?.source ?? c.source) };
   const canonicalSha256 = hash(fixture.source);
-  if (canonical) expect(canonicalSha256).toBe(canonical.sha256);
   try { output = await compile(fixture); }
   catch (e) {
     if (e instanceof RangeError || /out of memory|stack overflow|allocation failed/i.test(String(e))) resourceError = e instanceof Error ? e : new Error(String(e));

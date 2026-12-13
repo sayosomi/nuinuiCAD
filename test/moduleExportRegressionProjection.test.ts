@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { applyModuleExportProjection, type ModuleExportProjection } from "./canonicalRegressionSource";
@@ -10,12 +11,35 @@ import projections1503 from "./fixtures/issue-1503/module-export-projections.jso
 import source1511 from "./fixtures/issue-1511/authored-reference-sources.json";
 import projections1511 from "./fixtures/issue-1511/module-export-projections.json";
 
+import additionalProjections from "./fixtures/module-export-dedicated-replay-projections.json";
+import generatedCarrySources from "./fixtures/issue1408/canonical-sources.json";
+import recordMatrixSources from "./fixtures/issue-1484/canonical-sources.json";
+import endpointSources from "./fixtures/issue1260-d1/canonical-sources.json";
+import ordinalSources from "./fixtures/issue1194-d1/canonical-sources.json";
+import ordinalResidualSources from "./fixtures/issue1194-d1/residual-authored-sources.json";
+import ordinalResidual3Sources from "./fixtures/issue1194-d1/residual3-authored-sources.json";
+
+const individualSeals = (
+  registries: readonly Readonly<Record<string, { source: string; saved?: Record<string, string> }>>[]
+) => Object.fromEntries(registries.flatMap(registry => Object.values(registry).flatMap(bundle =>
+  [bundle.source, ...Object.values(bundle.saved ?? {})].map(source => {
+    const sha256 = createHash("sha256").update(source).digest("hex");
+    return [sha256, { sha256, source }] as const;
+  })
+)));
+
+const additionalSources = individualSeals([
+  generatedCarrySources, recordMatrixSources, endpointSources,
+  ordinalSources, ordinalResidualSources, ordinalResidual3Sources
+]);
+
 type SealedSources = Readonly<Record<string, { source: string; sha256: string }>>;
 const ledgers: readonly [string, SealedSources, Readonly<Record<string, ModuleExportProjection>>, number, number][] = [
   ["central", canonical, canonicalProjections, 329, 518],
   ["#1464", source1464, projections1464, 7, 8],
   ["#1503", source1503, projections1503, 15, 52],
-  ["#1511", source1511, projections1511, 1, 3]
+  ["#1511", source1511, projections1511, 1, 3],
+  ["additional exact replay sources", additionalSources, additionalProjections, 241, 419]
 ];
 const legacy = /^[ \t]*export[ \t]+(?:const|point|line|path|curve|arc|text|image)\b/gm;
 

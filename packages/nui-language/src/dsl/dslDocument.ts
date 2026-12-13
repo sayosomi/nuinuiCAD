@@ -6545,9 +6545,9 @@ export const compileDslDocument = (
     transformationRecipes: compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes,
     geometryValueProgram: geometryValueProgramWithSourcePositions,
     moduleExportedGeometryValueStatementIds: new Set(
-      moduleSemanticCompilation?.geometryValues
-        .filter((value) => value.exported)
-        .map((value) => value.statementId) ?? []
+      moduleSemanticCompilation?.definitions.flatMap(definition => definition.exports.flatMap(entry =>
+        entry.kind === "geometry" && entry.backingTarget?.kind === "geometryValue" ? [entry.exportedStatementId] : []
+      )) ?? []
     ),
     moduleMaterialization: compiled.moduleMaterialization
   });

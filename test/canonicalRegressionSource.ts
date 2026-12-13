@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect } from "vitest";
 import sealedSources from "./fixtures/canonical-regression-sources.json";
+import dedicatedExportProjections from "./fixtures/module-export-dedicated-replay-projections.json";
 import activeModuleExportProjections from "./fixtures/module-export-regression-projections.json";
 import sealedScopedStyleSources from "./fixtures/scoped-style-regression-sources.json";
 
@@ -31,6 +32,23 @@ export const applyModuleExportProjection = (source: string, projection: ModuleEx
   expect(fingerprint(active)).toBe(projection.activeSha256);
   return active;
 };
+
+const dedicatedProjections: Readonly<Record<string, ModuleExportProjection | undefined>> = dedicatedExportProjections;
+
+/** Apply after verifying the caller's independently sealed source or bundle. */
+export const projectDedicatedModuleExportSource = (source: string): string => {
+  const projection = dedicatedProjections[fingerprint(source)];
+  return projection ? applyModuleExportProjection(source, projection) : source;
+};
+
+export const projectDedicatedModuleExportBundle = <T extends { source: string; saved?: Record<string, string> }>(
+  fixture: T
+): T => ({
+  ...fixture,
+  source: projectDedicatedModuleExportSource(fixture.source),
+  ...(fixture.saved ? { saved: Object.fromEntries(Object.entries(fixture.saved).map(([path, source]) =>
+    [path, projectDedicatedModuleExportSource(source)])) } : {})
+});
 
 const replay = (archived: string) => {
   const key = fingerprint(archived);

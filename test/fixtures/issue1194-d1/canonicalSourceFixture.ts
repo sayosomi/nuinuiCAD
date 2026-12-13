@@ -1,4 +1,5 @@
 import { expect } from "vitest";
+import { projectDedicatedModuleExportBundle } from "../../canonicalRegressionSource";
 import canonicalSources from "./canonical-sources.json";
 
 type SourceBundle = { source: string; saved?: Record<string, string> };
@@ -18,5 +19,5 @@ export const canonicalSourceFixture = <T extends SourceBundle>(
   const fixture = { ...historical, source, ...(saved ? { saved } : {}) };
   expect(Object.keys(fixture.saved ?? {}).sort()).toEqual(Object.keys(historical.saved ?? {}).sort());
   expect(bundleHash(fixture)).toBe(sha256);
-  return fixture;
+  return projectDedicatedModuleExportBundle(fixture);
 };
