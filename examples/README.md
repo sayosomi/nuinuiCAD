@@ -77,3 +77,11 @@ Validation uses the repository's existing compiler, production Rust document eva
 - Independent blocking review and formal Human Manual E2E: **not performed**. Historical dogfood feedback must not be used as either result.
 
 This slice does not complete Issue #1596. Samples 045–088 and additional uncovered modes remain sequential follow-up work after the integration checkpoint and fresh applicable admission.
+
+## Multi-file example
+
+Download [a.nui](example-import/a.nui) and [b.nui](example-import/b.nui)
+into the same folder. Open either file in Canvas. Each preview shows both
+public Modules' lines, 20 mm and 30 mm. Neither file's preview-only import
+is needed when another file imports it or when formal output is compiled.
+This is a paired Source example, separate from the numbered PNG samples above.

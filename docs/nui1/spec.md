@@ -90,15 +90,18 @@ folding and source-preserving edits use the same logical boundaries.
 ## Multi-document imports
 
 Each `.nui` source file is an independent ordinary `nui 1` document. Documents
-are not concatenated. A file may import another `.nui` document with a
-top-level import declaration:
+are not concatenated. A file may import another `.nui` document with an
+import at the root or directly inside its single anonymous root `example` block:
 
 ```text
 import "./path/file.nui" as alias
 ```
 
 Imports require an alias and participate in the importing document's legal
-lexical scope. An import path is an importer-relative `./...` or `../...` filesystem path that
+lexical scope. An example import is visible only in that example and its
+lexically reachable child scopes. It may shadow a root alias, but does not
+participate in root re-exports or Module bodies. Imports are not declarations
+inside Group, control-flow, or Module bodies. An import path is an importer-relative `./...` or `../...` filesystem path that
 must end in `.nui`. nui1 does not provide package search, URL imports,
 absolute-path imports, or extension inference.
 
@@ -494,8 +497,8 @@ the example's default color nor its header Styles apply to geometry authored
 inside a Module definition, even when an instance is placed in the example.
 Ordinary Group and instance Styles still cascade as usual.
 Its body may contain ordinary values, drawables, groups, layers, instances,
-control flow, and transformation recipes. Keep the version, imports, Module
-definitions, exports, record type and style definitions, output declarations,
+control flow, transformation recipes, and imports directly in the example body.
+Keep the version, Module definitions, exports, record type and style definitions, output declarations,
 and document-wide settings at their usual locations outside the example.
 
 The example body has an independent lexical scope whose parent is the document
@@ -509,7 +512,11 @@ generated occurrences. If any target is outside, the entire recipe is invalid.
 An independent drawable materialized from an outer value can be transformed.
 
 Direct authoring and direct file evaluation include the example. Saved import
-dependencies and formal SVG and print output exclude it. Errors confined to
+dependencies and formal SVG and print output exclude it, including discovery,
+loading and fingerprinting of its example-only imports. Two files may import
+each other through their examples, since a saved dependency never explores its
+example. Self-import and any cycle in the graph actually traversed are invalid.
+Errors confined to
 a structurally proven example do not invalidate those consumers. An ambiguous
 block boundary blocks formal output and saved import. Both consumers require
 valid current source and dependencies for their own compilation.

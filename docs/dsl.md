@@ -30,8 +30,10 @@ occurrence zero when multiple loop occurrences are available. Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 
 Use a top-level `example { ... }` block to keep trial geometry and Module
-instances in the same Source file. Open the file in the usual Canvas. Imports,
-Output Preview, SVG, and PDF use the declarations outside the example.
+instances in the same Source file. Open the file in the usual Canvas. Put an
+import directly inside the example if only the preview needs it. Other files
+importing this file, Output Preview, SVG, and PDF skip those example-only imports
+and use declarations outside the example.
 Directly authored example helpers default to the muted theme color. An
 optional header, such as `example [Guide] { ... }`, applies Styles to those
 helpers without restyling the Module instances.

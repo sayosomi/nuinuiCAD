@@ -1,6 +1,6 @@
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
 import { createModuleRuntimeContext } from "../dsl/moduleRuntimeContext";
-import { analyzeMultiDocumentSource, createGraphExternalNamespaceResolver } from "./multiDocumentImportGraph";
+import { analyzeMultiDocumentSource, createGraphExternalNamespaceResolver, resolvedFileRootImportEdge } from "./multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "./multiDocumentModuleSemantics";
 import { buildMultiDocumentPublicApiCatalog } from "./multiDocumentPublicApi";
 import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
@@ -36,7 +36,7 @@ export const compileSourceSemanticRenameCandidate = (source: string, before: Com
       })) return null;
   const publicApi = buildMultiDocumentPublicApiCatalog({ documentId: snapshot.documentId, declarations: artifact.declarations,
     reExports: artifact.reExports, resolveImportCatalog: alias => {
-      const edge = root.imports.find(item => item.alias === alias && item.status === "resolved");
+      const edge = resolvedFileRootImportEdge(artifact.sourceLexicalNamespace, root.imports, alias);
       return edge?.targetDocumentId ? graph.nodes.get(edge.targetDocumentId)?.publicApi ?? null : null;
     } });
   const namespace = bindDocumentRecordSemantics(artifact, root.imports.flatMap(edge => {

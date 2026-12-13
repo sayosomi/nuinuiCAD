@@ -1,4 +1,6 @@
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
+import { parseDslReferenceToken, readDslReferencePathSegments } from "../dsl/dslReferenceTokens";
+import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
 import { exactPhysicalSpan } from "../dsl/dslDiagnosticSpan";
 import type { ModuleGeometryReferenceSite } from "../dsl/moduleSemanticTypes";
 import { compileDslDocument, type CompiledDslDocument } from "../dsl/dslDocument";
@@ -32,6 +34,7 @@ import {
 import {
   analyzeMultiDocumentSource,
   createGraphExternalNamespaceResolver,
+  resolvedFileRootImportEdge,
   type MultiDocumentGraphNode,
   type MultiDocumentImportEdge,
   type MultiDocumentImportGraph
@@ -265,19 +268,57 @@ const publicGeometryMemberDeclarations = (
   return result;
 };
 
+/** Project only the alias segment of a proven graph-backed Module callee. */
+const moduleCallImportAliasReferences = (
+  compiled: CompiledDslDocument, source: MultiDocumentSourceSnapshot
+): MultiDocumentSemanticDocumentView["occurrences"] => {
+  const context = compiled.moduleRuntimeContext;
+  const analysis = compiled.moduleSemanticAnalysis;
+  if (!context?.valid || !analysis || !compiledSourceIsExact(source, compiled)) return [];
+  const graph = context.graph;
+  const root = graph.nodes.get(source.documentId);
+  if (!root || root.artifact.source !== graph.rootSource || analysis !== context.analysisFor(source.documentId)) return [];
+  const resolve = createGraphExternalNamespaceResolver(graph, source.documentId);
+  const directivesById = new Map(root.artifact.imports.map(directive => [directive.identity.localIdentity, directive]));
+  return analysis.instances.flatMap(instance => {
+    const statement = compiled.statements[instance.statementIndex];
+    const callee = instance.callee?.definitionIdentity;
+    if (!callee || instance.calleeResolution !== "resolved" || statement?.kind !== "moduleInstance" ||
+        root.artifact.statementIdByStatementIndex.get(instance.statementIndex) !== instance.statementId) return [];
+    const span = statement.moduleNamePhysicalSpan;
+    if (!span || span.sourceRevision !== compiled.spans.sourceMap.sourceRevision || span.segments.length !== 1) return [];
+    const { from, to } = span.segments[0]!;
+    const ranges = readDslReferencePathSegments(source.normalizedSource, from, to);
+    if (ranges.kind !== "valid" || ranges.end !== to || ranges.segments.length !== 2) return [];
+    const lookup = resolveSourceLexicalPath(root.artifact.sourceLexicalNamespace, instance.statementIndex,
+      parseDslReferenceToken(source.normalizedSource.slice(from, to)), { externalNamespaceResolver: resolve });
+    if (lookup.kind !== "external") return [];
+    const directive = directivesById.get(lookup.namespace.statementId);
+    const entry = lookup.member.value as { family?: string; identity?: DocumentQualifiedSemanticIdentity<string> };
+    if (!directive || entry.family !== "module" || !entry.identity || !sameIdentity(entry.identity, callee)) return [];
+    const alias = ranges.segments[0]!;
+    if (directive.alias !== alias.name || source.normalizedSource.slice(alias.start, alias.end) !== directive.alias) return [];
+    return [{ kind: "reference", range: { from: alias.start, to: alias.end }, identity: directive.identity }];
+  });
+};
+
 /** Build an exact Module-aware semantic document view for generic queries. */
 export const projectMultiDocumentModuleSemanticDocumentView = (input: {
   source: MultiDocumentSourceSnapshot;
   compiled: CompiledDslDocument;
   occurrenceIndex?: DslSemanticOccurrenceIndex;
   valid?: boolean;
-}): MultiDocumentSemanticDocumentView => ({
-  ...projectDslSemanticDocumentView({
+}): MultiDocumentSemanticDocumentView => {
+  const view = projectDslSemanticDocumentView({
     ...input,
     identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
-  }),
-  publicMemberDeclarations: publicGeometryMemberDeclarations(input.compiled, input.source)
-});
+  });
+  return {
+    ...view,
+    occurrences: [...view.occurrences, ...moduleCallImportAliasReferences(input.compiled, input.source)],
+    publicMemberDeclarations: publicGeometryMemberDeclarations(input.compiled, input.source)
+  };
+};
 
 const compiledSourceIsExact = (
   source: MultiDocumentSourceSnapshot,
@@ -401,9 +442,7 @@ const candidatePublicApiCatalogsForGraph = (
         : declaration
     );
     const reExports = node.artifact.reExports.map((reExport) => {
-      const edge = node.imports.find((candidate) =>
-        candidate.alias === reExport.importAlias && candidate.status === "resolved"
-      );
+      const edge = resolvedFileRootImportEdge(node.artifact.sourceLexicalNamespace, node.imports, reExport.importAlias);
       const targetNode = edge?.targetDocumentId ? graph.nodes.get(edge.targetDocumentId) : undefined;
       const targetCatalog = targetNode?.publicApi;
       const lookup = targetCatalog
@@ -419,9 +458,7 @@ const candidatePublicApiCatalogsForGraph = (
       declarations,
       reExports,
       resolveImportCatalog: (alias) => {
-        const edge = node.imports.find((candidate) =>
-          candidate.alias === alias && candidate.status === "resolved"
-        );
+        const edge = resolvedFileRootImportEdge(node.artifact.sourceLexicalNamespace, node.imports, alias);
         return edge?.targetDocumentId ? catalogs.get(edge.targetDocumentId) ?? null : null;
       }
     });

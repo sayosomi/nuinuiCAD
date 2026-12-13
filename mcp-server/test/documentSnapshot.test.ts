@@ -279,3 +279,48 @@ describe("inspectNuiDocument", () => {
     await expect(inspectNuiDocument(otherFile)).rejects.toThrow(/only \.nui/);
   });
 });
+
+describe("#2351 example-scoped imports in document_inspect", () => {
+  it("inspects both reciprocal examples and a normal importer with actual current compile results", async () => {
+    const a = [
+      "nui 1", "export module A() {", "  line fromA = segment(start: (0, 0), end: (20, 0))", "}",
+      "example {", '  import "./b.nui" as b', "  instance a = A()", "  instance sample = b::B()", "}"
+    ].join("\r\n");
+    const b = [
+      "nui 1", "export module B() {", "  line fromB = segment(start: (0, 10), end: (30, 10))", "}",
+      "example {", '  import "./a.nui" as a', "  instance b = B()", "  instance sample = a::A()", "}"
+    ].join("\n");
+    const files = await makeTempWorkspace({
+      "a.nui": a, "b.nui": b, "peer.nui": ['nui 1', 'import "./a.nui" as a', 'instance peer = a::A()'].join("\n")
+    });
+    for (const [name, elements] of [
+      ["a.nui", ["fromA", "fromB"]], ["b.nui", ["fromA", "fromB"]], ["peer.nui", ["fromA"]]
+    ] as const) {
+      const result = await inspectNuiDocument(files.get(name)!);
+      expect(result.compileStatus).toBe("valid");
+      expect(result.diagnostics.compile).toEqual([]);
+      expect(result.diagnostics.binding).toEqual([]);
+      expect(result.currentSemantics).toEqual({ available: true, sourceRevision: result.lifecycle.sourceRevision });
+      expect(result.lifecycle.currentCompiledSourceRevision).toBe(result.lifecycle.sourceRevision);
+      expect(result.summary.elements.filter(element => element.type === "line").map(element => element.name).sort()).toEqual(elements);
+      expect(new Set(result.summary.elements.map(element => element.id)).size).toBe(result.summary.elements.length);
+    }
+    await writeFile(files.get("b.nui")!, b.replace("line fromB", "line changedB"));
+    const updated = await inspectNuiDocument(files.get("a.nui")!);
+    expect(updated.summary.elements.filter(element => element.type === "line").map(element => element.name).sort())
+      .toEqual(["changedB", "fromA"]);
+  });
+
+  it("reports an example-only missing dependency on the authored import and refuses geometry", async () => {
+    const source = ["nui 1", "example {", '  import "./missing.nui" as missing',
+      "  point local = coordinate(x: 3, y: 4)", "}"].join("\r\n");
+    const file = await makeTempDocument(source);
+    const result = await inspectNuiDocument(file);
+    expect(result.compileStatus).toBe("fatal");
+    expect(result.currentSemantics).toEqual({ available: false, sourceRevision: null });
+    expect(result.summary.elements).toEqual([]);
+    const diagnostic = result.diagnostics.compile.find(item => item.code === "import-missing");
+    expect(diagnostic).toMatchObject({ severity: "error", sourceRevision: result.lifecycle.sourceRevision });
+    expect(rangeText(source, diagnostic!.range!)).toBe('  import "./missing.nui" as missing');
+  });
+});

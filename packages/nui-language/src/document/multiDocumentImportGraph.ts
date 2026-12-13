@@ -105,6 +105,18 @@ export type MultiDocumentImportEdge = {
   failureReason?: MultiDocumentImportEdgeFailureReason;
 };
 
+/** File re-exports select the root lexical import, never an example alias. */
+export const resolvedFileRootImportEdge = (
+  namespace: SourceLexicalNamespaceIndex, edges: readonly MutableEdge[], alias: string
+): MutableEdge | undefined => {
+  // The version statement is the root lexical site for every valid file.
+  if (namespace.scopeIndex.scopeOfStatement.get(0) !== namespace.scopeIndex.rootScopeId) return undefined;
+  const lookup = resolveSourceLexicalDeclaration(namespace, 0, alias);
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "import") return undefined;
+  return edges.find(edge => edge.importIdentity.localIdentity === lookup.declaration.statementId &&
+    edge.status === "resolved");
+};
+
 export type MultiDocumentGraphDiagnosticCode =
   | "import-root-unaddressable"
   | "import-missing"
@@ -627,12 +639,8 @@ const buildImportGraph = async <Metadata>(
       declarations: artifact.declarations,
       reExports: artifact.reExports,
       resolveImportCatalog: (alias) => {
-        // Re-exports are file-root-only. Resolve from the version
-        // statement's root scope, never from an example or loader order.
-        if (namespace.scopeIndex.scopeOfStatement.get(0) !== namespace.scopeIndex.rootScopeId) return null;
-        const lookup = resolveSourceLexicalDeclaration(namespace, 0, alias);
-        return lookup.kind === "resolved" && lookup.declaration.kind === "import"
-          ? catalogForImportDeclaration(lookup.declaration) : null;
+        const edge = resolvedFileRootImportEdge(namespace, node.imports, alias);
+        return edge?.targetDocumentId ? nodes.get(edge.targetDocumentId)?.publicApi ?? null : null;
       }
     });
     node.publicApi = publicApi;

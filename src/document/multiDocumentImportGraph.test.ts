@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseDslReferenceToken } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, parseDslReferenceToken, planDslRenameEditsResult, queryDslFormatting } from "@nuinuicad/nui-language";
 import { resolveSourceLexicalPath } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentSource,
@@ -12,7 +12,7 @@ import {
   type MultiDocumentSavedSourceLoader,
   type SavedDependencyLoadResult
 } from "@nuinuicad/nui-language/workspace";
-import { moduleDeclarationContributor } from "@nuinuicad/nui-language/workspace";
+import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "@nuinuicad/nui-language/workspace";
 import type { ModuleDocumentationMetadata } from "@nuinuicad/nui-language";
 import {
   documentIdFromHost,
@@ -962,6 +962,56 @@ describe("#2351 scoped aliases and deliberate traversal boundaries", () => {
     expect(formal.graph.valid).toBe(true);
     expect(formal.reads).toEqual(["scope|./formal.nui"]);
     expect(formal.node.publicApi.publicEntriesByName.get("Shared")?.identity.documentId).toBe(rootLib.documentId);
+  });
+
+  it.each([false, true])("keeps a root re-export bound during a local F2 candidate recompile (example first=%s)", async first => {
+    const source = ["nui 1", ...(first ? [...example, rootImport] : [rootImport, ...example]),
+      "export alias::OnlyRoot", "point Seed = coordinate(x: 0, y: 0)",
+      "point Result = offset(from: Seed, dx: 1, dy: 2)"].join("\n");
+    const values = new Map(table).set("scope|./formal.nui", {
+      ...rootLib, normalizedSource: rootLib.normalizedSource + "\nexport module OnlyRoot() {\n}"
+    });
+    const { graph, node } = await build(source, "authoring", values);
+    const definition = node.publicApi.publicEntriesByName.get("OnlyRoot");
+    expect(definition?.identity.documentId).toBe(rootLib.documentId);
+    const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+    expect(context.valid).toBe(true);
+    const compiled = compileDslDocument(source, {
+      preparsed: node.artifact.parsed, assignedStatementIds: node.artifact.statementIdByStatementIndex,
+      sourceRevision: 6, moduleRuntimeContext: context
+    });
+    expect(compiled.diagnostics).toEqual([]);
+    const result = planDslRenameEditsResult({
+      source: { normalizedSource: source, sourceRevision: 6 },
+      semantic: { sourceRevision: 6, compiled }
+    }, source.lastIndexOf("Seed") + 1, "Anchor");
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") throw new Error("missing local rename plan");
+    expect(result.plan.edits).toEqual([source.indexOf("Seed"), source.lastIndexOf("Seed")].map(from => ({
+      from, to: from + 4, expectedText: "Seed", newText: "Anchor"
+    })));
+  });
+
+  it("preserves lexical owners and authored import spans through formatting", async () => {
+    const source = ["nui 1", "example {", ' import "./demo.nui" as alias',
+      " instance Demo = alias::Shared()", "}", rootImport, "instance Main = alias::Shared()"].join("\n");
+    const edits = queryDslFormatting({ normalizedSource: source, options: { tabSize: 2, insertSpaces: true } });
+    const formatted = [...edits].sort((left, right) => right.range.from - left.range.from)
+      .reduce((value, edit) => value.slice(0, edit.range.from) + edit.newText + value.slice(edit.range.to), source);
+    expect(formatted).toContain('\n  import "./demo.nui" as alias\n');
+    expect(formatted).toContain(`\n${rootImport}\n`);
+    expect(queryDslFormatting({ normalizedSource: formatted, options: { tabSize: 2, insertSpaces: true } })).toEqual([]);
+    const { graph, node } = await build(formatted);
+    expect(graph.valid).toBe(true);
+    expect(node.artifact.imports.map((directive) => ({
+      name: formatted.slice(directive.aliasLocation.range.from, directive.aliasLocation.range.to),
+      path: directive.importPath,
+      nested: !!node.artifact.parsed.statements[directive.statementIndex]?.enclosing
+    }))).toEqual([
+      { name: "alias", path: "./demo.nui", nested: true },
+      { name: "alias", path: "./formal.nui", nested: false }
+    ]);
+    expect(node.imports.map(edge => edge.targetDocumentId)).toEqual([demoLib.documentId, rootLib.documentId]);
   });
 
   it("does not expose an example-only alias at root, in another Module, or through a file re-export", async () => {

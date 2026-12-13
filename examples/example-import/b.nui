@@ -1,0 +1,9 @@
+nui 1
+export module B() {
+  line outline = segment(start: (0, 10), end: (30, 10))
+}
+example {
+  import "./a.nui" as a
+  instance b = B()
+  instance sample = a::A()
+}

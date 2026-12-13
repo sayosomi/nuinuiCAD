@@ -5,7 +5,7 @@ import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import * as promiseFs from "node:fs/promises";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { observeMultiDocumentGraphWorkForTest } from "../../packages/nui-language/test-support/observeMultiDocumentGraphWork";
@@ -220,6 +220,9 @@ import { createNuiReferenceProvider } from "./referenceProvider";
 import { createNuiRenameProvider } from "./renameProvider";
 import { createNuiCompletionProvider, normalizedOffsetAt, normalizedPositionAt } from "./completionProvider";
 import { evaluateElements } from "../../src/geometry/evaluate";
+import { buildOutputPlan } from "../../src/output/outputCore";
+import { RustEvaluationProcess } from "../../src/node/rustEvaluationProcess";
+import { parsePdf } from "../../test/pdfArtifactInspector";
 import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -8675,3 +8678,167 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
     host.dispose();
   }
 });
+
+it("#2351 publishes reciprocal example roots without lending preview dependencies to formal output", async () => {
+  const aPath = "/workspace/2351-a.nui";
+  const bPath = "/workspace/2351-b.nui";
+  const aText = [
+    "nui 1", "group Printed {", "  line Formal = segment(start: (0, 50), end: (7, 50))", "}",
+    "layout Sheet {", "  place Printed(at: (0, 0))", "}",
+    "svg Vector(layout: Sheet, layers: [default], margin: 0)",
+    "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)",
+    "export module A() {", "  line FromA = segment(start: (0, 0), end: (20, 0))", "}",
+    "example {", '  import "./2351-b.nui" as b', "  instance Own = A()", "  instance Other = b::B()", "}"
+  ].join("\n");
+  const bText = [
+    "nui 1", "export module B() {", "  line FromB = segment(start: (0, 10), end: (30, 10))", "}",
+    "example {", '  import "./2351-a.nui" as a', "  instance Own = B()", "  instance Other = a::A()", "}"
+  ].join("\n");
+  const a = documentFor(aPath, aText);
+  const dirtyB = documentFor(bPath, bText.replace("(30, 10)", "(40, 10)"), { version: 2, dirty: true });
+  mocks.files.set(aPath, encoder.encode(aText));
+  mocks.files.set(bPath, encoder.encode(bText));
+  mocks.textDocuments = [a, dirtyB];
+  const host = createVscodeModuleMultiDocumentHost();
+  const reads = vi.mocked(vscode.workspace.fs.readFile);
+  reads.mockClear();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  host.start();
+  const snapshot = (document: TestDocument) => {
+    const state = host.diagnosticsStateFor(asTextDocument(document));
+    return state.status === "current" && state.owner === "multi-document" ? state.snapshot : null;
+  };
+  const lengths = (compiled: NonNullable<NonNullable<ReturnType<typeof snapshot>>["compiled"]>) => {
+    if (!compiled.document) throw new Error("missing accepted compile");
+    const result = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(result.errors).toEqual([]);
+    return [...result.computedGeometry.values()].flatMap(value => value.kind === "line" ? [value.length] : []).sort((a, b) => a - b);
+  };
+  const rustLengths = async (compiled: NonNullable<NonNullable<ReturnType<typeof snapshot>>["compiled"]>) => {
+    if (!compiled.document) throw new Error("missing accepted Rust compile");
+    const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    expect(prepared.rustEligible).toBe(true);
+    if (!prepared.rustEligible) throw new Error("expected canonical production wire");
+    const result = await rust.evaluateInput(prepared.input);
+    expect(result.errors).toEqual([]);
+    return result.computedGeometry.flatMap(value => value.kind === "line" ? [value.length] : []).sort((a, b) => a - b);
+  };
+  try {
+    await vi.waitFor(() => {
+      expect(snapshot(a)?.documentVersion).toBe(a.version);
+      expect(snapshot(dirtyB)?.documentVersion).toBe(dirtyB.version);
+    });
+    const initialA = snapshot(a)!;
+    const initialB = snapshot(dirtyB)!;
+    const formalA = initialA.formalOutput!;
+    for (const [compiled, expected] of [[initialA.compiled!, [7, 20, 30]],
+      [initialB.compiled!, [20, 40]], [formalA.compiled!, [7]]] as const) {
+      expect(lengths(compiled)).toEqual(expected);
+      expect(await rustLengths(compiled)).toEqual(expected);
+    }
+    expect([...initialA.graph.dependencyFingerprints.keys()].map(String)).toEqual([String(canonicalVscodeDocumentId(dirtyB.uri))]);
+    expect([...initialB.graph.dependencyFingerprints.keys()].map(String)).toEqual([String(canonicalVscodeDocumentId(a.uri))]);
+    expect(formalA.graph.edges).toEqual([]);
+    expect(formalA.graph.dependencyFingerprints.size).toBe(0);
+    const exportDir = mkdtempSync(join(tmpdir(), "nui-2351-output-"));
+    const exporter = new RustEvaluationProcess(binary);
+    try {
+      const compiled = formalA.compiled!;
+      const evaluation = evaluateElements(compiled.document!.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document!.evaluationLimitIndex
+      }));
+      expect(evaluation.errors).toEqual([]);
+      expect(compiled.document!.svgOutputs).toHaveLength(1);
+      expect(compiled.document!.printOutputs).toHaveLength(1);
+      for (const output of [...compiled.document!.svgOutputs, ...compiled.document!.printOutputs]) {
+        const plan = buildOutputPlan({ compiledDocument: compiled, evaluation, output });
+        expect(plan.drawables.map(drawable => drawable.name)).toEqual(["Formal"]);
+        const pathname = join(exportDir, plan.kind === "svg" ? "pattern.svg" : "pattern.pdf");
+        expect(await exporter.exportOutput({ path: pathname, payload: plan.rustPayload })).toEqual({ exported: true });
+        if (plan.kind === "svg") {
+          const markup = new DOMParser().parseFromString(readFileSync(pathname, "utf8"), "image/svg+xml");
+          expect(markup.querySelector("parsererror")).toBeNull();
+          const paths = [...markup.querySelectorAll("path")];
+          expect(paths).toHaveLength(1);
+          const coordinates = paths[0]!.getAttribute("d")!.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+          expect(coordinates).toHaveLength(4);
+          expect(coordinates[2]! - coordinates[0]!).toBeCloseTo(7, 2);
+          expect(coordinates[3]).toBe(coordinates[1]);
+        } else {
+          const pdf = parsePdf(readFileSync(pathname));
+          expect(pdf.pages).toHaveLength(1);
+          const pathOps = pdf.pages[0]!.ops.filter(op => op.op === "m" || op.op === "l");
+          expect(pathOps.map(op => op.op)).toEqual(["m", "l"]);
+          const [start, end] = pathOps.map(op => op.args.map(Number));
+          expect(end![0]! - start![0]!).toBeCloseTo(7 * 72 / 25.4, 2);
+          expect(end![1]).toBe(start![1]);
+        }
+      }
+    } finally {
+      exporter.dispose();
+      rmSync(exportDir, { recursive: true, force: true });
+    }
+    reads.mockClear();
+    expect(await host.isSavedGraphSnapshotCurrent(asTextDocument(a), formalA)).toBe(true);
+    expect(reads).not.toHaveBeenCalled();
+
+    mocks.files.set(bPath, encoder.encode(dirtyB.getText()));
+    dirtyB.isDirty = false;
+    for (const callback of mocks.saveListeners) callback(dirtyB);
+    await vi.waitFor(() => expect(snapshot(a)?.graphRevision).toBeGreaterThan(initialA.graphRevision));
+    const savedA = snapshot(a)!;
+    expect(lengths(savedA.compiled!)).toEqual([7, 20, 40]);
+    expect(await rustLengths(savedA.compiled!)).toEqual([7, 20, 40]);
+    expect(lengths(savedA.formalOutput!.compiled!)).toEqual([7]);
+    expect(savedA.formalOutput!.graph.dependencyFingerprints.size).toBe(0);
+
+    const sourceDocument = asTextDocument(a);
+    const session = (doc: vscode.TextDocument) => createLanguageAnalysisSession(doc.getText(), { stagedRootScalarReferenceRoles: true });
+    const aliasOffset = aText.indexOf("b::B()");
+    const memberOffset = aliasOffset + "b::".length;
+    const definition = createNuiDefinitionProvider(session);
+    const links = await definition.provideDefinition(sourceDocument, normalizedPositionAt(aText, memberOffset),
+      undefined as never) as vscode.DefinitionLink[];
+    expect(links.map(link => [link.targetUri.fsPath, link.targetSelectionRange.start.line,
+      link.targetSelectionRange.start.character, link.targetSelectionRange.end.character]))
+      .toEqual([[bPath, 1, 14, 15]]);
+    const references = createNuiReferenceProvider(session);
+    const refs = await references.provideReferences(sourceDocument, normalizedPositionAt(aText, aliasOffset),
+      { includeDeclaration: true }, undefined as never);
+    expect(refs?.map(location => [location.uri.fsPath, normalizedOffsetAt(aText, location.range.start),
+      normalizedOffsetAt(aText, location.range.end)]).sort((a, b) => Number(a[1]) - Number(b[1])))
+      .toEqual([aText.indexOf("as b") + 3, aliasOffset].map(offset => [aPath, offset, offset + 1]));
+    const rename = createNuiRenameProvider(session);
+    const edits = await rename.provideRenameEdits!(sourceDocument, normalizedPositionAt(aText, aliasOffset), "demo",
+      undefined as never) as unknown as { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> };
+    expect(edits.replacements.map(edit => [edit.uri.fsPath, normalizedOffsetAt(aText, edit.range.start),
+      normalizedOffsetAt(aText, edit.range.end), edit.newText]).sort((a, b) => Number(a[1]) - Number(b[1])))
+      .toEqual([aText.indexOf("as b") + 3, aliasOffset].map(offset => [aPath, offset, offset + 1, "demo"]));
+    const completion = createNuiCompletionProvider(session);
+    const items = await completion.provideCompletionItems(sourceDocument, normalizedPositionAt(aText, memberOffset),
+      undefined as never, undefined as never) as vscode.CompletionItem[];
+    expect(items.map(item => typeof item.label === "string" ? item.label : item.label.label)).toContain("B");
+
+
+    mocks.files.delete(bPath);
+    for (const callback of mocks.watcherDeleteListeners) callback(dirtyB.uri);
+    await vi.waitFor(() => expect(snapshot(a)?.graphRevision).toBeGreaterThan(savedA.graphRevision));
+    const missingA = snapshot(a)!;
+    expect(missingA.graph.valid).toBe(false);
+    expect(missingA.graph.diagnostics).toContainEqual(expect.objectContaining({ code: "import-missing" }));
+    expect(lengths(missingA.formalOutput!.compiled!)).toEqual([7]);
+    expect(await rustLengths(missingA.formalOutput!.compiled!)).toEqual([7]);
+    reads.mockClear();
+    expect(await host.isSavedGraphSnapshotCurrent(asTextDocument(a), missingA.formalOutput!)).toBe(true);
+    expect(reads).not.toHaveBeenCalled();
+  } finally {
+    await rust.dispose();
+    host.dispose();
+  }
+}, 20_000);

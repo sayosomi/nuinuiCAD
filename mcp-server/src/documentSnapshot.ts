@@ -3,12 +3,13 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AutomationDocument } from "@nuinuicad/nui-language/document";
-import { analyzeDslLintDiagnostics, compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, compileDslDocument, createModuleRuntimeContext, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { DslDiagnostic, DslDiagnosticRelatedInformation, DslStatement } from "@nuinuicad/nui-language";
 import type { DslPhysicalSpan, SourceSnapshot } from "@nuinuicad/nui-language";
 import type { CadElement, ElementId } from "@nuinuicad/nui-language";
 import {
   analyzeMultiDocumentLintDiagnostics,
+  analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
   documentIdFromHost,
   moduleDeclarationContributor,
@@ -394,16 +395,19 @@ export const inspectNuiDocument = async (
   stagedRootScalarReferenceRoles?: true
 ): Promise<DocumentInspectDto> => {
   const snapshot = await loadFreshNuiDocumentSnapshot(requestedPath, "document_inspect", stagedRootScalarReferenceRoles);
-  const {
-    currentCompiled,
-    source,
-    lineStarts,
-    currentSemanticsAvailable
-  } = snapshot;
-
-  const declarations = currentCompiled.statements
-    .map(declarationSummary)
-    .filter((item): item is DeclarationSummaryDto => item !== null);
+  const { source, lineStarts } = snapshot;
+  const localCompiled = snapshot.currentCompiled;
+  // Even a failed standalone attempt has the authored statement positions.
+  // Stable root IDs must be set before resolving the graph, not rewritten
+  // after it has attached identities to import edges and semantic owners.
+  const rootIds = localCompiled.statementMap?.statementIdByStatementIndex ??
+    (localCompiled.statements.some(statement => statement.kind === "import")
+      ? new Map(localCompiled.statements.map((statement, index) => [
+        index, statement.kind === "element"
+          ? stableSnapshotElementId(snapshot.sourceIdentity.hash, index, statement.type ?? "element")
+          : stableSnapshotStatementId(snapshot.sourceIdentity.hash, index)
+      ]))
+      : undefined);
 
   const rootDocumentId = documentIdForPath(snapshot.path);
   const graph = await buildMultiDocumentImportGraph({
@@ -416,10 +420,49 @@ export const inspectNuiDocument = async (
     loader: multiDocumentSavedLoaderFor(),
     declarationContributors: [moduleDeclarationContributor],
     stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
-    ...(currentCompiled.statementMap?.statementIdByStatementIndex
-      ? { rootStatementIdByStatementIndex: currentCompiled.statementMap.statementIdByStatementIndex }
-      : {})
+    rootStatementIdByStatementIndex: rootIds
   });
+  const root = graph.nodes.get(rootDocumentId);
+  const exampleImports = root?.artifact.imports.filter(directive =>
+    root.artifact.parsed.statements[directive.statementIndex]?.enclosing
+  ) ?? [];
+  let currentCompiled = localCompiled;
+  let graphCompileUnavailable = false;
+  // Use the existing authoring graph and its already-parsed exact root.
+  // Do not construct a second graph or change the edit/evaluate snapshot API.
+  if (root?.imports.length) {
+    if (graph.valid && root.valid && root.artifact.source === graph.rootSource) {
+      const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
+      const context = createModuleRuntimeContext(graph, analysis);
+      if (context.valid || context.isolatedRootTransformCopyDiagnostic) {
+        currentCompiled = compileDslDocument(source.normalizedSource, {
+          preparsed: root.artifact.parsed,
+          assignedStatementIds: root.artifact.statementIdByStatementIndex,
+          sourceRevision: source.sourceRevision,
+          stagedRootScalarReferenceRoles,
+          moduleRuntimeContext: context
+        });
+      } else graphCompileUnavailable = exampleImports.length > 0;
+    } else graphCompileUnavailable = exampleImports.length > 0;
+  }
+  const compileStatus = graphCompileUnavailable ? "fatal" : compileStatusFor(currentCompiled);
+  const currentSemanticsAvailable = compileStatus !== "fatal";
+  const declarations = currentCompiled.statements
+    .map(declarationSummary)
+    .filter((item): item is DeclarationSummaryDto => item !== null);
+  const exampleImportDiagnostics = graphCompileUnavailable ? graph.diagnostics.flatMap(diagnostic => {
+    const { location } = diagnostic;
+    if (location.source.kind !== "root-current" || location.source.documentId !== rootDocumentId ||
+        location.source.sourceRevision !== source.sourceRevision ||
+        !exampleImports.some(directive => directive.location.range.from === location.range.from &&
+          directive.location.range.to === location.range.to)) return [];
+    const position = positionAt(lineStarts, source.normalizedSource.length, location.range.from);
+    return [diagnosticDto({
+      severity: "error", code: diagnostic.code, message: diagnostic.message, presentation: diagnostic.presentation,
+      line: position.line, column: position.column, sourceRevision: source.sourceRevision,
+      physicalSpan: { sourceRevision: source.sourceRevision, segments: [location.range] }, exactSpanOnly: true
+    }, source.sourceRevision, source.normalizedSource, lineStarts)];
+  }) : [];
   const rootLintDiagnostics = analyzeMultiDocumentLintDiagnostics({ graph })
     .filter((diagnostic) =>
       diagnostic.location.source.kind === "root-current" &&
@@ -457,7 +500,7 @@ export const inspectNuiDocument = async (
       automationCompiledRevision: snapshot.automationCompiledRevision,
       currentCompiledSourceRevision: currentCompiled.spans.sourceMap.sourceRevision
     },
-    compileStatus: snapshot.compileStatus,
+    compileStatus,
     currentSemantics: {
       available: currentSemanticsAvailable,
       sourceRevision: currentSemanticsAvailable
@@ -467,11 +510,11 @@ export const inspectNuiDocument = async (
     diagnostics: {
       compile: currentCompiled.diagnostics.map((diagnostic) =>
         diagnosticDto(diagnostic, source.sourceRevision, source.normalizedSource, lineStarts)
-      ),
+      ).concat(exampleImportDiagnostics),
       binding: (currentCompiled.bindingIssueDiagnostics ?? []).map((diagnostic) =>
         diagnosticDto(diagnostic, source.sourceRevision, source.normalizedSource, lineStarts)
       ),
-      lint: analyzeDslLintDiagnostics(currentCompiled).map((diagnostic) =>
+      lint: analyzeDslLintDiagnostics(localCompiled).map((diagnostic) =>
         diagnosticDto(diagnostic, source.sourceRevision, source.normalizedSource, lineStarts)
       ).concat(rootLintDiagnostics)
     },
