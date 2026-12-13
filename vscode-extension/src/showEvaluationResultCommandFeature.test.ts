@@ -1113,6 +1113,24 @@ it.each([[0, "(0, -2.125)"], [1, "0"], [2, "-2.125"]] as const)(
   }
 );
 
+it.each([[0, "(-0, 0)"], [1, "-0"], [2, "0"]] as const)(
+  "preserves negative and positive zero in the published point rows and raw copy (%s)", async (row, expected) => {
+    const line = "point Signed = coordinate(x: -0, y: 0)";
+    const { fixture, run, request, pickers } = setup("nui 1\n" + line);
+    fixture.editor.selection.active = { line: 1, character: line.indexOf("Signed") };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+    const picker = pickers[0]!;
+    expect(picker.items.map(item => [item.label, item.description])).toEqual([
+      ["(-0, 0)", "= Coordinates"], ["-0", "= x"], ["0", "= y"]
+    ]);
+    picker.select(row);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(expected);
+  }
+);
+
 it("#2187 refuses point failure, outside-name and disabled without fallback copy", async () => {
   const a = "point A = coordinate(x: 0, y: 1)";
   const b = "point B = coordinate(x: 3, y: 2, enabled: false)";
