@@ -1,3 +1,4 @@
+import type { DslSpan } from "../dsl/dslTypes";
 import { projectAuthoredConstructionInput, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, projectAuthoredRecordFieldCollectionIndex, projectAuthoredIndexedGeometryProperty, projectAuthoredOrdinaryMember } from "./expressionAst";
 import { isRootNumericConstructionInputBinding, numericConstructionInputBindingIdFor } from "../dsl/rootNumericConstructionInputs";
 import { moduleRecordFieldExpressionFor } from "./recordScalarLowering";
@@ -171,6 +172,11 @@ export type MaterializedForGroupCollectionSource = {
   iterationElementType?: ScalarExpressionType;
 };
 
+type LoweredRootOptionalTextHole = {
+  span: DslSpan; contentSpan: DslSpan; expression: TypedScalarExpression;
+  references: ReturnType<typeof lowerExpression>["references"];
+};
+
 export type ModuleScalarRuntimeCompilation = {
   diagnostics: readonly DslDiagnostic[];
   bindingAnalysis: BindingAnalysis;
@@ -183,6 +189,7 @@ export type ModuleScalarRuntimeCompilation = {
   materializedNumericBindings: readonly MaterializedNumericBindingSource[];
   materializedTransformationNumericBindings: readonly CompiledTransformationNumericBinding[];
   materializedTextTemplates: readonly MaterializedTextTemplateSource[];
+  rootOptionalTextHolesByStatementIndex: ReadonlyMap<number, readonly LoweredRootOptionalTextHole[]>;
   materializedForGroupCollectionSourcesByElementId: ReadonlyMap<ElementId, MaterializedForGroupCollectionSource>;
   materializedConditionalGroupConditions: readonly { elementId: ElementId; expression: TypedScalarExpression }[];
   conditionalOwnerStatementIdByElementId: ReadonlyMap<ElementId, string>;
@@ -5887,6 +5894,13 @@ export const compileModuleScalarRuntime = ({
       }
     }
 
+    for (const sites of moduleSemanticAnalysis.rootOptionalTextHolesByStatementId?.values() ?? []) {
+      for (const site of sites) {
+        appendRecordFieldProjection(site.expression, null);
+        appendOptionalMemberProjection(site.expression, null);
+      }
+    }
+
     const appendOptionalCollectionMatchAliases = (
       semantic: ModuleScalarExpressionSemantic | null | undefined,
       context: InstanceContext | null
@@ -7345,6 +7359,21 @@ export const compileModuleScalarRuntime = ({
   const statementIndexByIdentity = new Map(
     [...stableStatementIdByIndex].map(([statementIndex, statementId]) => [statementId, statementIndex] as const)
   );
+  const rootOptionalTextHolesByStatementIndex = new Map<number, readonly LoweredRootOptionalTextHole[]>();
+  if (!moduleRuntimeContext) for (const [statementId, sites] of moduleSemanticAnalysis.rootOptionalTextHolesByStatementId ?? []) {
+    const statementIndex = statementIndexByIdentity.get(statementId);
+    if (statementIndex === undefined) continue;
+    const loweredSites = sites.flatMap(site => {
+      const lowered = lowerExpression(site.expression,
+        target => rootBindingForTarget(target, statementIndex), bindingsById,
+        rootGeometryPropertyFor, rootCollectionLengthFor, resolvedGeometryBuiltinForRoot,
+        valueId => collectionValueIdFor(valueId, null),
+        order => order >= 0 ? executionPositionForValue([], order) : order);
+      return !lowered.expression.type || lowered.unavailableAuthoredGuards?.length || lowered.unavailableAuthoredProperties?.length
+        ? [] : [{ span: site.span, contentSpan: site.contentSpan, expression: lowered.expression, references: lowered.references }];
+    });
+    if (loweredSites.length) rootOptionalTextHolesByStatementIndex.set(statementIndex, loweredSites);
+  }
   for (const [statementId, sites] of moduleSemanticAnalysis.rootElementScalarExpressionsByStatementId) {
     const statementIndex = statementIndexByIdentity.get(statementId);
     if (statementIndex === undefined) continue;
@@ -9548,6 +9577,7 @@ export const compileModuleScalarRuntime = ({
     materializedNumericBindings,
     materializedTransformationNumericBindings,
     materializedTextTemplates,
+    rootOptionalTextHolesByStatementIndex,
     materializedForGroupCollectionSourcesByElementId,
     materializedConditionalGroupConditions,
     conditionalOwnerStatementIdByElementId,

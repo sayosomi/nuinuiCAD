@@ -162,12 +162,13 @@ type ParsedInitializer = { ast: ScalarExpressionAst; references: readonly TypedD
 
 // The root catalog still owns dependencies and lazy branch handling. Give
 // it the source reference only after Module semantics proved this exact slot.
-const projectAuthoredInitializerAccesses = (
+export const projectAuthoredInitializerAccesses = (
   ast: ScalarExpressionAst,
   members: ReadonlyMap<number, { name: string; nameSpan: DslSpan; span: DslSpan }> | undefined,
   ordinaryMembers: ReadonlyMap<number, AuthoredOrdinaryMemberProof> | undefined,
   publicCollections: ReadonlyMap<number, number> | undefined,
-  resolvesLocalOrdinaryMember?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => boolean
+  resolvesLocalOrdinaryMember?: (node: Extract<ScalarExpressionAst, { kind: "geometryProperty" }>) => boolean,
+  rootTextValueOnly?: true
 ): ScalarExpressionAst => {
   const localBinders = new Set<string>();
   const visit = (node: ScalarExpressionAst): ScalarExpressionAst => {
@@ -176,6 +177,12 @@ const projectAuthoredInitializerAccesses = (
         const collectionIndex = projectAuthoredCollectionIndex(node) ??
           (publicCollections?.get(node.span.start) === node.span.end ? projectAuthoredPublicCollectionIndex(node) : null);
         if (collectionIndex) return visit(collectionIndex);
+        if (rootTextValueOnly) {
+          const ordinary = projectAuthoredOrdinaryMember(node);
+          if (ordinary && !localBinders.has(ordinary.elementName) && resolvesLocalOrdinaryMember?.(ordinary)) return visit(ordinary);
+          return { ...node, receiver: visit(node.receiver), postfix: node.postfix.map(part =>
+            part.kind === "index" ? { ...part, index: visit(part.index) } : part) };
+        }
         const recordField = projectAuthoredRecordFieldCollectionIndex(node);
         if (recordField) return visit(recordField);
         const reference = members?.get(node.span.start);
@@ -357,7 +364,7 @@ const shouldEmitRecordProjectionDiagnostic = (
   return !projection || projection.diagnosticOwner || !sharedRecordControlFlowDiagnostic(diagnostic, projection);
 };
 
-const collectionIndexResolutionsFor = (
+export const collectionIndexResolutionsFor = (
   ast: ScalarExpressionAst,
   statementIndex: number,
   resolver: CollectionIndexResolver | undefined,
@@ -452,7 +459,7 @@ const collectionIndexBaseStartsFor = (ast: ScalarExpressionAst): ReadonlySet<num
   return starts;
 };
 
-const referenceResolutionsForAst = (
+export const referenceResolutionsForAst = (
   ast: ScalarExpressionAst,
   collectionResolutions: ReadonlyMap<number, ScalarExpressionResolvedCollectionIndex>,
   ordinary: readonly (BindingResolution | ScalarExpressionResolvedReference)[],

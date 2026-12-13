@@ -28,6 +28,19 @@ struct ResolverEnvironment<'a> {
     geometry_element_ids: Option<&'a HashMap<String, String>>,
 }
 
+/// Borrow the resolver already scoped to the current text evaluation frame.
+pub(super) fn text_scalar_environment<'a>(
+    resolver: &'a dyn ScalarDocumentBindingResolver,
+    state: &'a EvaluationState,
+) -> impl ScalarEvaluationEnvironment + 'a {
+    ResolverEnvironment {
+        resolver,
+        state,
+        current_source_order: None,
+        geometry_element_ids: None,
+    }
+}
+
 pub(crate) struct ForGroupGeometryPropertyRequest<'a> {
     pub(crate) current_element_ids: Option<&'a HashMap<String, String>>,
     pub(crate) template_element_id: &'a str,

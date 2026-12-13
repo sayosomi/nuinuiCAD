@@ -837,6 +837,110 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     }
   }, 30000);
 
+  describe("#2240 exact root typed label holes over real Rust stdio", () => {
+    const collection = ["const numbers: number[] = [10, 20, 30]", "const i: number = 0"];
+    const records = ["record Inner(x: number)", "record Box(inner: Inner?)"];
+    const present = [...records, "const inner: Inner = Inner(x: 7)", "const aliased: Box = Box(inner: inner)"];
+    const absent = [...records, "const aliased: Box = Box(inner: none)"];
+    const point = ["point A = coordinate(x: 12, y: 4)", "const p: point = A"];
+    const geometryText = (source: string[]) => fixtureFromSource(["nui 1", ...source].join("\n"), true);
+    const label = (value: string) => `text T = label(text: "${value}", anchor: none, size: 3)`;
+    it.each([
+      ["T1 relative", collection, "${numbers[i + 1]} ${numbers.length}", "20 3", "array"],
+      ["T1 absolute", collection, "${::numbers[::i + 1]} ${::numbers.length}", "20 3", "array"],
+      ["T2 present relative", present, "${aliased.inner?.x ?? 0}", "7", "optional"],
+      ["T2 present absolute", present, "${::aliased.inner?.x ?? 0}", "7", "optional"],
+      ["T2 none relative", absent, "${aliased.inner?.x ?? 0}", "0", "optional"],
+      ["T2 none absolute", absent, "${::aliased.inner?.x ?? 0}", "0", "optional"],
+      ["T3 immutable", point, "${p.x} ${::p.x}", "12 12", "point"],
+      ["T1 const control", [...collection, "const selected: number = numbers[i + 1]", "const count: number = numbers.length"],
+        "${selected} ${count}", "20 3", "control"],
+      ["T4 ordinary drawable", ["point A = coordinate(x: 12, y: 4)"], "${A#x}", "12", "control"]
+    ] as const)("%s", async (_name, declarations, value, expected, mode) => {
+      const fixture = geometryText([...declarations, label(value)]);
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      const text = fixture.elements.find(element => element.type === "text" && element.name === "T");
+      expect(text).toBeDefined();
+      const segments = input.textTemplates?.find(template => template.elementId === text!.id)?.segments.filter(s => s.kind === "hole");
+      const bindings = fixture.compiled!.doc.bindingAnalysis?.catalog.bindings ?? [];
+      if (mode === "array") {
+        const canonical = fixture.compiled!.doc.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === "numbers");
+        const arrayId = fixture.compiled!.doc.statementMap?.statementIdByStatementIndex?.get(canonical);
+        const i = bindings.find(b => b.name === "i")?.id;
+        expect(arrayId).toBeDefined();
+        expect(i).toBeDefined();
+        expect(fixture.compiled!.doc.typedDependencyGraph?.edges).toContainEqual(expect.objectContaining({
+          kind: "template-hole", from: expect.objectContaining({ kind: "element", id: text!.id }),
+          to: expect.objectContaining({ kind: "binding", id: i }), requiredness: "required"
+        }));
+        expect(segments).toMatchObject([
+          { holeKind: "number", expression: { kind: "collectionIndex", collectionValueId: arrayId,
+            index: { kind: "binary", left: { kind: "reference", bindingId: i }, right: { kind: "numberLiteral", value: 1 } } } },
+          { holeKind: "number", expression: { kind: "geometryProperty", collectionValueId: arrayId, property: "length" } }
+        ]);
+      } else if (mode === "optional") {
+        const expectedIds = ["Box", "Inner"].map(name => {
+          const statement = fixture.compiled!.doc.statements.findIndex(s => s.kind === "recordDefinition" && s.name === name);
+          return fixture.compiled!.doc.statementMap?.statementIdByStatementIndex?.get(statement);
+        });
+        expect(expectedIds.every(Boolean)).toBe(true);
+        expect(segments).toMatchObject([{ holeKind: "number", expression: { kind: "binary", operator: "??",
+          left: { kind: "optionalMember", target: { kind: "recordField",
+            field: { fieldPath: expectedIds.map(id => ({ recordStatementId: id, fieldIndex: 0 })) } } } } }]);
+      } else if (mode === "point") {
+        const pointIndex = fixture.compiled!.doc.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === "p");
+        const pointId = fixture.compiled!.doc.statementMap?.statementIdByStatementIndex?.get(pointIndex);
+        expect(pointId).toBeDefined();
+        expect(segments).toMatchObject([0,1].map(() => ({ holeKind: "number", expression: { kind: "geometryProperty",
+          elementId: null, property: "x", geometryValueOccurrence: { sourceStatementId: pointId, instancePath: [] } } })));
+      }
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.errors).toEqual([]);
+        expect(result.computedGeometry.get(text!.id)).toMatchObject({ kind: "text", text: expected });
+      }
+    });
+
+    it.each([
+      ["present avoids invalid fallback", true, 99, "7"],
+      ["none reaches valid fallback", false, 1, "20"],
+      ["none reaches invalid fallback", false, 99, null]
+    ] as const)("T2/T5 %s", async (_test, hasPresent, fallbackIndex, expected) => {
+      const value = "${::aliased.inner?.x ?? numbers[fallbackIndex]}" +
+        (expected === null ? " ${numbers[secondIndex]}" : "");
+      const fixture = geometryText([
+        ...(hasPresent ? present : absent), ...collection,
+        `const fallbackIndex: number = ${fallbackIndex}`,
+        ...(expected === null ? ["const secondIndex: number = 123"] : []),
+        label(value)
+      ]);
+      const doc = fixture.compiled!.doc;
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      const id = fixture.elements.find(element => element.type === "text" && element.name === "T")!.id;
+      const fallbackBinding = doc.bindingAnalysis!.catalog.bindings.find(b => b.name === "fallbackIndex")!.id;
+      const edges = doc.typedDependencyGraph?.edges.filter(edge => edge.from.id === id && edge.to.id === fallbackBinding);
+      expect(edges).toHaveLength(1);
+      expect(edges?.[0]).toMatchObject({ kind: "template-hole", requiredness: "conditional",
+        activation: { guards: [expect.objectContaining({ branch: "right" })] } });
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
+        const result = evaluationPayloadToResult(payload);
+        if (expected === null) {
+          expect(result.computedGeometry.has(id)).toBe(false);
+          expect(result.errors.filter(error => error.elementId === id)).toHaveLength(1);
+        } else {
+          expect(result.errors).toEqual([]);
+          expect(result.computedGeometry.get(id)).toMatchObject({ kind: "text", text: expected });
+        }
+      }
+    });
+  });
+
   it.each([false, true])("#1704 keeps canonical geometry and iteration identities in one label (shadowed=%s)", async (shadowed) => {
     const body = [
       "const First: number = 1",

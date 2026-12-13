@@ -24,10 +24,14 @@ use super::scalars::{
     evaluate_text_template_segments, resolve_geometry_builtin_target, GeometryBuiltinRuntimeError,
     GeometryBuiltinRuntimeTarget, NumericExpressionHoleEvaluator, ScalarDocumentBindingResolver,
     ScalarEvaluation, ScalarEvaluationEnvironment, ScalarExpressionResolvedGeometryTarget,
-    ScalarType, TextTemplateHoleOrigin, TypedBuiltinArgument, ValidatedTextTemplate,
+    ScalarExpressionResolvedOptionalMemberTarget, ScalarType, TextTemplateHoleOrigin,
+    TypedBuiltinArgument, ValidatedTextTemplate,
 };
 use super::text_evaluator::{normalize_text_expression, text_number};
-use super::types::{element_id, element_name, find_element_name, DependencyError, EvaluationState};
+use super::types::{
+    element_id, element_name, find_element_name, DependencyError, EvaluationState,
+    GeometryValueOccurrence,
+};
 
 /// Text-specific message wrapping matching `src/geometry/textEvaluator.ts`'s
 /// own `${element.name} のテキストを評価できません。...` prefix exactly -
@@ -84,6 +88,82 @@ impl ScalarEvaluationEnvironment for TextTemplateRuntimeContext<'_> {
             .resolver
             .expect("scalar binding resolver must exist when typed text evaluation reaches a binding reference");
         resolver.resolve_binding(binding_id, self.state)
+    }
+
+    fn lookup_collection_index(
+        &self,
+        collection_value_id: &str,
+        index: f64,
+        element_type: &ScalarType,
+        collection_length: Option<f64>,
+        target_source_order: f64,
+    ) -> ScalarEvaluation {
+        self.resolver.map_or_else(
+            || ScalarEvaluation::Error {
+                r#type: element_type.clone(),
+                issue_code: "evaluation-collection-index-unavailable".to_owned(),
+                binding_id: None,
+                context: None,
+            },
+            |resolver| {
+                super::scalar_expression_runtime::text_scalar_environment(resolver, self.state)
+                    .lookup_collection_index(
+                        collection_value_id,
+                        index,
+                        element_type,
+                        collection_length,
+                        target_source_order,
+                    )
+            },
+        )
+    }
+
+    fn lookup_collection_length_evaluation(
+        &self,
+        collection_value_id: &str,
+    ) -> Result<Option<f64>, ScalarEvaluation> {
+        self.resolver.map_or(Ok(None), |resolver| {
+            super::scalar_expression_runtime::text_scalar_environment(resolver, self.state)
+                .lookup_collection_length_evaluation(collection_value_id)
+        })
+    }
+
+    fn lookup_optional_member(
+        &self,
+        target: &ScalarExpressionResolvedOptionalMemberTarget,
+        r#type: &ScalarType,
+    ) -> ScalarEvaluation {
+        self.resolver.map_or_else(
+            || ScalarEvaluation::Error {
+                r#type: r#type.clone(),
+                issue_code: "evaluation-optional-member-unavailable".to_owned(),
+                binding_id: None,
+                context: None,
+            },
+            |resolver| {
+                super::scalar_expression_runtime::text_scalar_environment(resolver, self.state)
+                    .lookup_optional_member(target, r#type)
+            },
+        )
+    }
+
+    fn lookup_geometry_value_property(
+        &self,
+        occurrence: &GeometryValueOccurrence,
+        point_key: Option<&str>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+    ) -> ScalarEvaluation {
+        super::scalar_expression_runtime::lookup_geometry_value_property(
+            self.state,
+            occurrence,
+            point_key,
+            property,
+            target_source_order,
+            None,
+            property_type,
+        )
     }
 
     fn lookup_geometry_builtin_target(

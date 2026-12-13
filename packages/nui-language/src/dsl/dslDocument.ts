@@ -3882,7 +3882,7 @@ export const compileDslDocument = (
     [...sourceSemanticCompilation.rootElementScalarExpressionsByStatementId.values()].some(sites =>
       sites.some(usesAuthoredRecordOrCollection))
   );
-  const moduleSemanticCompilation = hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
+  const moduleSemanticCompilation = sourceSemanticCompilation?.rootOptionalTextHolesByStatementId?.size || hasAuthoredOrdinaryMembers || hasInlinePointOffsets || hasDeferredRecordDefaults || hasModuleStatements || hasGeometryValueStatements || hasMaterializationStatements || hasGeometryCarryStatements || hasRecordValueControlFlowStatements || hasGeneralizedRecordFields || hasNonScalarOptionalOrCoalescingStatements || hasGenericCollectionIndexStatements || hasGeometryCollectionIndexStatements || hasCollectionControlFlowStatements || hasImmutableCarryCollectionControlFlow || hasNominalRecordCollectionValueFor || hasOptionalRecordCollectionMembers || hasNominalRecordCollectionAccess || hasOptionalMemberStatements || hasStageAwareGeometryReferences || hasConstructionInputReferences || hasRootForGroupOccurrenceGeometryTargets ? sourceSemanticCompilation : undefined;
   const geometryInputTargetsByElementId = new Map<ElementId, Map<string, GeometryInputTarget | readonly GeometryInputTarget[]>>();
   const constructionInputConsumerElementIds = new Set<ElementId>();
   const coordinateTargetFor = (coordinate: import("./moduleSemanticTypes").ModulePointCoordinateSemantic, statementIndex: number, sourceText: string): GeometryInputTarget => {
@@ -5453,6 +5453,17 @@ export const compileDslDocument = (
         includeStatement,
         authoredGeometryForStatement: options.stagedRootScalarReferenceRoles
           ? statementIndex => ({
+              ...(!options.moduleRuntimeContext && !parsed.statements[statementIndex]?.enclosing ? {
+                rootTypedValue: {
+                  index: rootCollectionIndexResolver,
+                  optionalHoles: moduleScalarCompilation?.rootOptionalTextHolesByStatementIndex.get(statementIndex),
+                  property: ({ node }) => {
+                    if (node.occurrenceIndex || (node.property !== "length" && node.property !== "x" && node.property !== "y")) return null;
+                    const value = rootGeometryValuePropertyResolver?.({ statementIndex, node });
+                    return value?.kind === "collection" || value?.kind === "geometryValue" ? value : null;
+                  }
+                }
+              } : {}),
               elementIdForStatementIndex: index => compiled.elementIdsByStatementIndex?.get(index),
               isRuntimeDrawableId: id => authoredTextRuntimeStatements?.has(id) ?? false,
               builtinContext: authoredTextDeclarations && sourceLexicalNamespace ? {

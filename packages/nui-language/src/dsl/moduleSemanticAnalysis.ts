@@ -1,3 +1,4 @@
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { analyzeExtractMember, extractOperandLookupIndex } from "./extractSemantic";
@@ -131,6 +132,7 @@ import type {
   ModuleScalarExpressionSemantic,
   ModuleOptionalMemberReference,
   ModuleScalarExpressionSite,
+  ModuleTextTemplateHoleSite,
   ModuleScalarSourceTarget,
   ModuleSourceTarget,
   ModuleSemanticAnalysis,
@@ -2458,7 +2460,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     if (qualified) return { kind: "notRecord" };
 
-    const lookup = path.segments.length > 1
+    const lookup = path.segments.length > 1 || (ownerIndex === null && path.absolute)
       ? ownerIndex === null
         ? qualifiedSourceDeclarationResolution(sourceNamespace, statementIndex, path) ?? sourceDeclarationResolution(sourceNamespace, statementIndex, base)
         : resolveModuleLexicalPath(statementIndex, ownerIndex, path)
@@ -8659,6 +8661,37 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   }
 
+  const rootOptionalTextHolesByStatementId = new Map<StatementIdentity, ModuleTextTemplateHoleSite[]>();
+  if (input.stagedRootScalarReferenceRoles) for (const [statementIndex, statement] of statements.entries()) {
+    if (statement.kind !== "element" || statement.type !== "text" || statement.enclosing) continue;
+    const attr = statement.attrs.find(candidate => candidate.key === "text");
+    if (!attr) continue;
+    const source = " ".repeat(attr.valueStart) + attr.value;
+    const scanned = scanLabelTextTemplate(source, { start: attr.valueStart, end: attr.valueEnd });
+    if (scanned?.kind !== "string") continue;
+    for (const hole of scanned.segments) {
+      if (hole.kind !== "hole") continue;
+      const raw = source.slice(hole.contentSpan.start, hole.contentSpan.end);
+      if (!raw.includes("?.")) continue;
+      const before = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
+      const expression = analyzeExpression(statementIndex, null, raw, hole.contentSpan,
+        hole.stringOperand ? { kind: "string" } : null,
+        (reference) => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
+        undefined, (reference) => resolveGeometryProperty(statementIndex, null, reference));
+      const diagnostics = localDiagnosticsByStatement.get(statementIndex);
+      const newDiagnostics = diagnostics?.splice(before) ?? [];
+      if (diagnostics?.length === 0) localDiagnosticsByStatement.delete(statementIndex);
+      // An invalid or unsupported hole still receives the existing template
+      // diagnostic; this narrow handoff publishes only an exact checked proof.
+      if (!expression?.optionalMembers?.length || newDiagnostics.length ||
+          expression.optionalMembers.some(member => member.resolution !== "resolved" || member.target?.kind !== "recordField")) continue;
+      const statementId = statementIdAt(stableStatementIdByIndex, statementIndex);
+      const sites = rootOptionalTextHolesByStatementId.get(statementId) ?? [];
+      sites.push({ span: hole.span, contentSpan: hole.contentSpan, expression });
+      rootOptionalTextHolesByStatementId.set(statementId, sites);
+    }
+  }
+
   // A root value-for body is still a scalar expression, but its containing
   // declaration is an array and therefore is intentionally absent from the
   // root typed-declaration loop above. Analyze the body through the same
@@ -9606,6 +9639,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     callEdges,
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
+    ...(rootOptionalTextHolesByStatementId.size ? { rootOptionalTextHolesByStatementId } : {}),
     rootGeometryReferencesByStatementId,
     rootRecordValuesByStatementId,
     ...(authoredRecordImports.length ? { authoredRecordImports } : {}),
@@ -9958,6 +9992,10 @@ export const decorateDocumentQualifiedModuleSemantics = (
     callEdges,
     rootScalarExpressionsByStatementId,
     rootElementScalarExpressionsByStatementId,
+    ...(analysis.rootOptionalTextHolesByStatementId ? {
+      rootOptionalTextHolesByStatementId: new Map([...analysis.rootOptionalTextHolesByStatementId].map(([id, sites]) =>
+        [id, sites.map(site => ({ ...site, expression: mapExpression(site.expression) }))]))
+    } : {}),
     rootGeometryReferencesByStatementId,
     rootRecordValuesByStatementId,
     ...(analysis.recordDefaults ? { recordDefaults: new Map([...analysis.recordDefaults].map(([key, definition]) =>

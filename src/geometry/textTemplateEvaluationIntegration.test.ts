@@ -10,6 +10,7 @@ import {
   resolveGeometryPropertyMetadata,
   typecheckScalarExpression
 } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { evaluationPayloadToResult } from "./evaluationPayload";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
@@ -564,4 +565,50 @@ describe("Task 27 production routing: compileDslDocument -> evaluateElements/can
     expect(options.scalarProgram).toBeUndefined();
     expect(canUseRustEvaluationForElements(elements, options)).toBe(true);
   });
+});
+
+describe("#2240 root typed label holes use canonical values without a const consumer", () => {
+  const collection = ["const numbers: number[] = [10, 20, 30]", "const i: number = 0"];
+  const records = ["record Inner(x: number)", "record Box(inner: Inner?)"];
+  const present = [...records, "const inner: Inner = Inner(x: 7)", "const aliased: Box = Box(inner: inner)"];
+  const absent = [...records, "const aliased: Box = Box(inner: none)"];
+  const point = ["point A = coordinate(x: 12, y: 4)", "const p: point = A"];
+  const label = (value: string) => `text T = label(text: "${value}", anchor: none, size: 3)`;
+  it.each([
+    ["array relative", collection, "${numbers[i + 1]} ${numbers.length}", "20 3"],
+    ["array absolute", collection, "${::numbers[::i + 1]} ${::numbers.length}", "20 3"],
+    ["optional present relative", present, "${aliased.inner?.x ?? 0}", "7"],
+    ["optional present absolute", present, "${::aliased.inner?.x ?? 0}", "7"],
+    ["optional none relative", absent, "${aliased.inner?.x ?? 0}", "0"],
+    ["optional none absolute", absent, "${::aliased.inner?.x ?? 0}", "0"],
+    ["immutable point", point, "${p.x} ${::p.x}", "12 12"],
+    ["const control", [...collection, "const selected: number = numbers[i + 1]", "const count: number = numbers.length"],
+      "${selected} ${count}", "20 3"],
+    ["ordinary drawable control", ["point A = coordinate(x: 12, y: 4)"], "${A#x}", "12"]
+  ] as const)("%s", (_name, declarations, hole, expected) => {
+    const source = ["nui 1", ...declarations, label(hole)].join("\n");
+    const snapshot = compileFreshCanonicalText(source);
+    expect(snapshot.diagnostics).toEqual([]);
+    expect(snapshot.doc).not.toBeNull();
+    const { doc } = snapshot;
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const result = evaluateElements(doc.document.elements, options);
+    expect(result.errors).toEqual([]);
+    const id = doc.document.elements.find(element => element.type === "text" && element.name === "T")?.id;
+    expect(id).toBeDefined();
+    expect(result.computedGeometry.get(id!)).toMatchObject({ kind: "text", text: expected });
+  });
+  it.each([
+    ["unknown name", collection, "${unavailable[i]}"],
+    ["nominal field does not exist", present, "${aliased.inner?.noSuchField ?? 0}"],
+    ["a record is not a label scalar", present, "${aliased}"],
+    ["an array is not a label scalar", collection, "${numbers}"]
+  ] as const)("rejects %s without publishing a typed template", (_name, declarations, hole) => {
+    const source = ["nui 1", ...declarations, label(hole)].join("\n");
+    const snapshot = compileFreshCanonicalText(source);
+    expect(snapshot.status).toBe("fatal");
+    expect(snapshot.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
+      diagnostic.line === declarations.length + 2 && diagnostic.exactSpanOnly && diagnostic.physicalSpan)).toBe(true);
+  });
+
 });

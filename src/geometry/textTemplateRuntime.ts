@@ -28,6 +28,7 @@ import type { NumericExpressionError } from "@nuinuicad/nui-language";
 import { evaluateNumericValue, normalizeNumericExpressionInput, textNumber } from "./numericExpressions";
 import type { PropertyBindingRuntimeEntry } from "./propertyBindingRuntime";
 import type { ScalarEvaluationEnvironment } from "../scalars/expressionEvaluator";
+import type { TextTemplateCollectionLookups } from "./elementEvaluatorTypes";
 
 export type TextTemplateRuntimeSource = {
   textTemplates: ReadonlyMap<string, TextTemplateAst>;
@@ -142,7 +143,7 @@ export type TextTemplateElementContext = {
   elements?: CadElement[];
   resolveGeometryProperty?: ScalarEvaluationEnvironment["lookupGeometryProperty"];
   resolveGeometryTarget?: ScalarEvaluationEnvironment["lookupGeometryTarget"];
-  resolveGeometryCollectionEndpoint?: ScalarEvaluationEnvironment["lookupGeometryCollectionEndpoint"];
+  collectionLookups?: TextTemplateCollectionLookups;
 };
 
 /** Evaluation result consumed by textEvaluator.ts. */
@@ -186,7 +187,7 @@ export const evaluateElementTextTemplate = (
     lookupBinding: resolveBinding,
     lookupGeometryProperty: context.resolveGeometryProperty,
     lookupGeometryTarget: context.resolveGeometryTarget,
-    lookupGeometryCollectionEndpoint: context.resolveGeometryCollectionEndpoint
+    ...context.collectionLookups
   }, evaluateNumericExpressionHole, textNumber);
   if (result.status === "ok") return { text: result.text };
 
