@@ -606,10 +606,10 @@ describe("#2240 root typed label holes use canonical values without a const cons
     ["retired Module qualifier", [
       "module M() {\n  const Values: number[] = [10, 20]\n  export { Values: Values }\n}", "instance I = M()"
     ], "${I::Values.length}", "dot"],
-    ["unknown name", collection, "${unavailable[i]}"],
-    ["nominal field does not exist", present, "${aliased.inner?.noSuchField ?? 0}"],
-    ["a record is not a label scalar", present, "${aliased}"],
-    ["an array is not a label scalar", collection, "${numbers}"]
+    ["unknown name", collection, "${unavailable[i]}", undefined],
+    ["nominal field does not exist", present, "${aliased.inner?.noSuchField ?? 0}", undefined],
+    ["a record is not a label scalar", present, "${aliased}", undefined],
+    ["an array is not a label scalar", collection, "${numbers}", undefined]
   ] as const)("rejects %s without publishing a typed template", (_name, declarations, hole, rejectedRole) => {
     const source = ["nui 1", ...declarations, label(hole)].join("\n");
     const snapshot = compileFreshCanonicalText(source);
