@@ -342,3 +342,252 @@ fn flat_numeric_descriptors_check_type_active_placement_and_actual_literal_field
         .terminal_kind(&json!({"type":"polarOffsetPoint"}))
         .is_none());
 }
+
+#[test]
+fn array_inspection_index_is_closed_and_restricted_to_ordered_declarations() {
+    use super::{
+        inspection::InspectionFrame,
+        types::{ScalarSpan, ScalarType, TypedScalarExpression},
+    };
+    let mut selector = json!({
+        "mode":"ordered","bindingId":"array-read","versionId":"version","statementId":"stmt","sourceOrder":3,
+        "rootSpan":{"start":0,"end":8},"targetSpan":{"start":6,"end":7},"targetPath":[{"role":"index"}]
+    });
+    let node = |collection_id: &str, source_order| TypedScalarExpression::CollectionIndex {
+        span: ScalarSpan { start: 0, end: 8 },
+        name_span: ScalarSpan { start: 0, end: 5 },
+        name: "items".to_owned(),
+        collection_value_id: Some(collection_id.to_owned()),
+        collection_length: Some(2.0),
+        target_source_order: Some(source_order),
+        index: Box::new(TypedScalarExpression::NumberLiteral {
+            span: ScalarSpan { start: 6, end: 7 },
+            value: 1.0,
+            r#type: ScalarType::Number,
+        }),
+        r#type: Some(ScalarType::Number),
+    };
+    let valid = InspectionSelector::parse(&selector).unwrap();
+    assert!(InspectionFrame::with_drawable_proof(&valid, &node("array", 0.0), |_| false).is_some());
+    selector["targetPath"][0]["index"] = 0.into();
+    assert!(InspectionSelector::parse(&selector).is_none());
+    let ordinary = json!({
+        "mode":"ordinary","bindingId":"array-read","sourceOrder":3,
+        "rootSpan":{"start":0,"end":8},"targetSpan":{"start":6,"end":7},"targetPath":[{"role":"index"}]
+    });
+    assert!(InspectionSelector::parse(&ordinary).is_none());
+    let mut ordinary_root = ordinary;
+    ordinary_root["targetPath"] = json!([]);
+    ordinary_root["targetSpan"] = ordinary_root["rootSpan"].clone();
+    let ordinary_root = InspectionSelector::parse(&ordinary_root).unwrap();
+    assert!(
+        InspectionFrame::with_drawable_proof(&ordinary_root, &node("array", 0.0), |_| true)
+            .is_none()
+    );
+    assert!(
+        InspectionFrame::with_drawable_proof(&valid, &node("array", -1.0), |_| false).is_none()
+    );
+    assert!(InspectionFrame::with_drawable_proof(&valid, &node("", 0.0), |_| false).is_none());
+}
+
+#[test]
+fn collection_length_only_bypasses_drawable_provenance_for_exact_ordered_shape() {
+    use super::{
+        inspection::InspectionFrame,
+        types::{ScalarSpan, ScalarType, TypedScalarExpression},
+    };
+    let span = ScalarSpan { start: 0, end: 12 };
+    let node = |id: Option<&str>,
+                drawable: &str,
+                property: &str,
+                length,
+                order,
+                stage_path,
+                binder: Option<&str>| {
+        TypedScalarExpression::GeometryProperty {
+            span,
+            element_name_span: ScalarSpan { start: 0, end: 5 },
+            property_span: ScalarSpan { start: 6, end: 12 },
+            element_name: "items".into(),
+            element_id: drawable.into(),
+            collection_value_id: id.map(str::to_owned),
+            collection_length: length,
+            geometry_value_occurrence: None,
+            geometry_value_binder_id: binder.map(str::to_owned),
+            geometry_value_point_key: None,
+            for_group_template_element_id: None,
+            for_group_target_source_order: None,
+            for_group_index: None,
+            geometry_collection_property_argument: None,
+            geometry_collection_declared_member_type: None,
+            geometry_collection_point_key: None,
+            property: property.into(),
+            stage_path,
+            target_source_order: order,
+            r#type: ScalarType::Number,
+        }
+    };
+    let ordered = InspectionSelector::parse(&json!({
+        "mode":"ordered","bindingId":"owner","versionId":"version","statementId":"stmt","sourceOrder":3,
+        "rootSpan":{"start":0,"end":12},"targetSpan":{"start":0,"end":12},"targetPath":[]
+    })).unwrap();
+    let ordinary = InspectionSelector::parse(&json!({
+        "mode":"ordinary","bindingId":"owner","sourceOrder":3,
+        "rootSpan":{"start":0,"end":12},"targetSpan":{"start":0,"end":12},"targetPath":[]
+    }))
+    .unwrap();
+    let actual = node(Some("array"), "", "length", Some(2.0), 0.0, None, None);
+    assert!(
+        InspectionFrame::with_drawable_proof(&ordered, &actual, |_| panic!("not a drawable"))
+            .is_some()
+    );
+    assert!(InspectionFrame::with_drawable_proof(&ordinary, &actual, |_| true).is_none());
+    for malformed in [
+        node(None, "", "length", Some(2.0), 0.0, None, None),
+        node(Some(""), "", "length", Some(2.0), 0.0, None, None),
+        node(
+            Some("array"),
+            "drawable",
+            "length",
+            Some(2.0),
+            0.0,
+            None,
+            None,
+        ),
+        node(Some("array"), "", "length", Some(-1.0), 0.0, None, None),
+        node(Some("array"), "", "length", Some(0.5), 0.0, None, None),
+        node(Some("array"), "", "length", Some(2.0), -1.0, None, None),
+        node(
+            Some("array"),
+            "",
+            "length",
+            Some(2.0),
+            0.0,
+            Some(vec![]),
+            None,
+        ),
+        node(
+            Some("array"),
+            "",
+            "length",
+            Some(2.0),
+            0.0,
+            None,
+            Some("binder"),
+        ),
+        node(Some("array"), "", "x", Some(2.0), 0.0, None, None),
+    ] {
+        assert!(InspectionFrame::with_drawable_proof(&ordered, &malformed, |_| true).is_none());
+    }
+    let drawable = node(None, "shape", "length", None, 0.0, None, None);
+    assert!(
+        InspectionFrame::with_drawable_proof(&ordinary, &drawable, |id| id == "shape").is_some()
+    );
+    assert!(InspectionFrame::with_drawable_proof(&ordinary, &drawable, |_| false).is_none());
+}
+
+#[test]
+fn optional_coalesce_selected_right_needs_exact_enclosing_witness() {
+    use super::{
+        inspection::InspectionFrame,
+        types::{
+            ScalarBinaryOperator, ScalarEvaluation, ScalarExpressionResolvedOptionalMemberTarget,
+            ScalarSpan, ScalarType, ScalarValue, TypedScalarExpression,
+        },
+    };
+    let span = |start, end| ScalarSpan { start, end };
+    let root = TypedScalarExpression::Binary {
+        span: span(0, 19),
+        operator: ScalarBinaryOperator::Coalesce,
+        left: Box::new(TypedScalarExpression::OptionalMember {
+            span: span(0, 13),
+            receiver_span: span(0, 5),
+            operator_span: span(5, 7),
+            member_span: span(7, 13),
+            member: "length".into(),
+            target: Some(
+                ScalarExpressionResolvedOptionalMemberTarget::CollectionLength {
+                    collection_value_id: "items".into(),
+                    collection_length: Some(0.0),
+                    target_source_order: 0.5,
+                },
+            ),
+            r#type: Some(ScalarType::Optional {
+                value_type: Box::new(ScalarType::Number),
+            }),
+        }),
+        right: Box::new(TypedScalarExpression::NumberLiteral {
+            span: span(17, 19),
+            value: 17.0,
+            r#type: ScalarType::Number,
+        }),
+        r#type: Some(ScalarType::Number),
+    };
+    let selector_data = json!({
+        "mode":"ordered","bindingId":"binding:owner","versionId":"owner","statementId":"owner","sourceOrder":3,
+        "rootSpan":{"start":0,"end":19},"targetSpan":{"start":17,"end":19},"targetPath":[{"role":"right"}]
+    });
+    let selector = InspectionSelector::parse(&selector_data).unwrap();
+    let TypedScalarExpression::Binary { left, right, .. } = &root else {
+        unreachable!()
+    };
+    let absent = ScalarEvaluation::Ok {
+        r#type: ScalarType::Optional {
+            value_type: Box::new(ScalarType::Number),
+        },
+        value: ScalarValue::None,
+    };
+    let present_equal = ScalarEvaluation::Ok {
+        r#type: ScalarType::Optional {
+            value_type: Box::new(ScalarType::Number),
+        },
+        value: ScalarValue::Number(17.0),
+    };
+    let wrong_type = ScalarEvaluation::Ok {
+        r#type: ScalarType::Optional {
+            value_type: Box::new(ScalarType::Boolean),
+        },
+        value: ScalarValue::None,
+    };
+    let failed = ScalarEvaluation::Error {
+        r#type: ScalarType::Optional {
+            value_type: Box::new(ScalarType::Number),
+        },
+        issue_code: "not-available".into(),
+        binding_id: None,
+        context: None,
+    };
+    let value = ScalarEvaluation::Ok {
+        r#type: ScalarType::Number,
+        value: ScalarValue::Number(17.0),
+    };
+    let publication =
+        json!({"status":"ok","type":{"kind":"number"},"value":{"kind":"number","value":17.0}});
+    let expected = json!({"selector":selector_data,"status":"ok","ownerRoot":{"kind":"number","value":17.0},
+        "nodes":[{"path":[],"span":{"start":17,"end":19},"value":{"kind":"number","value":17.0}}]});
+    for (witnesses, should_report) in [
+        (vec![&absent], true),
+        (vec![], false),
+        (vec![&present_equal], false),
+        (vec![&absent, &absent], false),
+        (vec![&wrong_type], false),
+        (vec![&failed], false),
+    ] {
+        let mut frame = InspectionFrame::with_drawable_proof(&selector, &root, |_| true).unwrap();
+        for witness in witnesses {
+            frame.observe(left, witness);
+        }
+        frame.observe(right, &value);
+        frame.observe(&root, &value);
+        let result = frame.result(&selector, &publication);
+        if should_report {
+            assert_eq!(result, Some(expected.clone()));
+        } else {
+            assert!(result.is_none());
+        }
+    }
+    let mut foreign = selector_data;
+    foreign["bindingId"] = json!("module-binding:local");
+    let foreign = InspectionSelector::parse(&foreign).unwrap();
+    assert!(InspectionFrame::with_drawable_proof(&foreign, &root, |_| true).is_none());
+}

@@ -27,6 +27,7 @@ import type {
   TypedScalarExpression
 } from "./typedExpressionAst";
 import type { ScalarProgram, ScalarProgramCollection, ScalarProgramRecordField } from "./scalarProgram";
+import { isDirectIndexedRecordReadId } from "./recordScalarLowering";
 import type { TransformationOperation, TransformationRecipe, TransformationTargetSelector } from "../dsl/transformationRecipes";
 import { moduleOwnerIdFor } from "../dsl/moduleMaterialization";
 import type { ModuleMaterialization } from "../dsl/moduleMaterialization";
@@ -309,6 +310,15 @@ export const referencesIn = (
       if (node.collectionValueId) visitCollection(node.collectionValueId, node.index, lazy, activation, localBindingIds, new Set());
     } else if (node.kind === "optionalMember" && node.target?.kind === "collectionLength") {
       visitCollection(node.target.collectionValueId, undefined, lazy, activation, localBindingIds, new Set());
+    } else if (node.kind === "optionalMember" && node.target?.kind === "recordField") {
+      const field = collections.get(node.target.collectionValueId);
+      if (field?.kind === "recordField" && isDirectIndexedRecordReadId(field.sourceValueId)) {
+        // The field projects ordinal zero of the selected singleton, not
+        // ordinal zero of the authored array. Its descriptor owns the index.
+        const zero: TypedScalarExpression = { kind: "numberLiteral", span: node.receiverSpan,
+          type: { kind: "number" }, value: 0 };
+        visitCollection(field.valueId, zero, lazy, activation, localBindingIds, new Set());
+      }
     }
     else if (node.kind === "geometryProperty") {
       if (node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation, localBindingIds);
@@ -390,15 +400,42 @@ export const referencesIn = (
 
 export const geometryPropertiesIn = (
   expression: TypedScalarExpression,
-  options?: { readonly authoredOnly?: boolean }
+  options?: { readonly authoredOnly?: boolean; readonly collections?: ReadonlyMap<string, ScalarProgramCollection> }
 ): readonly TypedDependencyGeometryPropertyNode[] => {
   const result: TypedDependencyGeometryPropertyNode[] = [];
+  const walkSelectedRecord = (
+    id: string, lazy: boolean, activation: TypedDependencyActivation | undefined, seen: ReadonlySet<string>
+  ): void => {
+    if (seen.has(id)) return;
+    const value = options?.collections?.get(id);
+    if (!value) return;
+    const next = new Set([...seen, id]);
+    const follow = (child: string, guarded = activation) => walkSelectedRecord(child, lazy || guarded !== activation, guarded, next);
+    if (value.kind === "alias") follow(value.targetValueId);
+    else if (value.kind === "if") {
+      visit(value.condition, lazy, activation);
+      for (const [branch, child] of [["then", value.thenValueId], ["else", value.elseValueId]] as const) {
+        follow(child, appendActivationGuard(activation, { controllerId: `collection:${id}`, branch, controllerExpression: value.condition }));
+      }
+    } else if (value.kind === "match") {
+      visit(value.scrutinee, lazy, activation);
+      for (const arm of value.arms) follow(arm.valueId, appendActivationGuard(activation, {
+        controllerId: `collection:${id}`, branch: `match:${arm.label}`, controllerExpression: value.scrutinee
+      }));
+    }
+  };
   const visit = (node: TypedScalarExpression, lazy = false, activation?: TypedDependencyActivation): void => {
     if (node.kind === "geometryProperty") {
       result.push({ ...node, ...(lazy ? { lazy: true } : {}), ...(activation ? { activation } : {}) });
       if (node.forGroupOccurrenceIndex) visit(node.forGroupOccurrenceIndex, lazy, activation);
       const target = node.geometryCollectionPropertyArgument?.target;
       if (target?.kind === "geometryCollectionIndex" && target.index) visit(target.index, lazy, activation);
+    }
+    else if (node.kind === "optionalMember" && node.target?.kind === "recordField") {
+      const field = options?.collections?.get(node.target.collectionValueId);
+      if (field?.kind === "recordField" && isDirectIndexedRecordReadId(field.sourceValueId)) {
+        walkSelectedRecord(field.sourceValueId, lazy, activation, new Set());
+      }
     }
     else if (node.kind === "optionalMember" && node.target?.kind === "geometryProperty") {
       // Optional reads need the same compiled geometry prerequisite as ordinary
@@ -1295,7 +1332,7 @@ export const buildTypedDependencyGraph = ({
   }
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
-    for (const reference of geometryPropertiesIn(statement.declaration.initializer)) {
+    for (const reference of geometryPropertiesIn(statement.declaration.initializer, { collections: scalarCollectionsById })) {
       if (addIndexedInputOwnerDependency(from, reference)) continue;
       const requiredness = reference.lazy ? "conditional" : "required";
       const ownerId = reference.elementId ?? sameFrameGeometryPropertyOwner(reference);
@@ -1834,7 +1871,7 @@ export const buildTypedDependencyGraph = ({
     (bindingAnalysis?.catalog.bindingsById.has(bindingId) ? bindingEndpoint(bindingAnalysis, bindingId) : undefined);
   if (bindingAnalysis) for (const statement of scalarProgram?.statements ?? []) {
     const from = bindingEndpoint(bindingAnalysis, statement.bindingId);
-    for (const reference of geometryPropertiesIn(statement.declaration.initializer)) {
+    for (const reference of geometryPropertiesIn(statement.declaration.initializer, { collections: scalarCollectionsById })) {
       const to = reference.geometryCarryBindingId ? geometryBindingEndpoint(reference.geometryCarryBindingId) : undefined;
       if (to && typedDependencyEndpointId(to) !== typedDependencyEndpointId(from)) add({
         kind: "geometry-property", from, to, span: reference.span,

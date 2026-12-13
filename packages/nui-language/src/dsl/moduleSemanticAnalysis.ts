@@ -5133,6 +5133,41 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   type NumericInputSlot = Extract<ModuleGeometryPropertySourceTarget, { kind: "constructionInputScalarSlot" }>;
   const numericInputSlotsByDefinition = new Map<number, Map<string, NumericInputSlot>>();
   const numericConstructionInputSites: NumericConstructionInputSourceSite[] = [];
+  const ordinaryRootScalarSite = (statementIndex: number): boolean => {
+    const statement = statements[statementIndex];
+    if (statement?.kind !== "typedDeclaration") return false;
+    for (let parent = statement.enclosing; parent; ) {
+      const owner = statements[parent.statementIndex];
+      if (owner?.kind !== "group") return false;
+      parent = owner.enclosing;
+    }
+    return true;
+  };
+  // The selected-record producer already handles these exact array shapes.
+  // In particular, don't apply an array-level coalesce to the selected
+  // element's presence: a present array may contain an absent record.
+  const directIndexedRecordSourceProof = new WeakMap<DslArraySemanticValue<GenericArraySourceTarget>, boolean>();
+  const supportsDirectIndexedRecordSource = (value: DslArraySemanticValue<GenericArraySourceTarget>): boolean => {
+    const existing = directIndexedRecordSourceProof.get(value);
+    if (existing !== undefined) return existing;
+    directIndexedRecordSourceProof.set(value, false); // Break alias cycles.
+    let supported = false;
+    if (value.kind === "literal") {
+      supported = value.members.every(member => member.target.kind === "recordValue" ||
+        (member.target.kind === "scalarValue" && member.sourceText.trim() === "none"));
+    } else if (value.kind === "none") supported = true;
+    else if (value.kind === "alias") {
+      const source = sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(value.targetValueId);
+      supported = source?.ownerModuleDefinitionStatementIndex === null && !!source.value && supportsDirectIndexedRecordSource(source.value);
+    } else if (value.kind === "if") {
+      supported = supportsDirectIndexedRecordSource(value.thenValue) && supportsDirectIndexedRecordSource(value.elseValue);
+    } else if (value.kind === "match") {
+      supported = value.arms.every(arm => !arm.binderId && supportsDirectIndexedRecordSource(arm.value));
+    }
+    directIndexedRecordSourceProof.set(value, supported);
+    return supported;
+  };
+
   const resolveGeometryProperty = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -5481,7 +5516,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           : collectionValue && "valueType" in collectionValue
             ? collectionValue.valueType
             : null;
-      const elementType = collectionType?.elementType;
+      const declaredElementType = collectionType?.elementType;
+      const indexedOptionalRecord = ownerIndex === null && collectionValue !== null && "valueType" in collectionValue &&
+        !isDslOptionalValueType(collectionValue.declaredValueType) && !!collectionValue.value &&
+        ordinaryRootScalarSite(statementIndex) && reference.allowOptionalTraversal === true &&
+        isDslOptionalValueType(declaredElementType) && declaredElementType.valueType.kind === "record" &&
+        !!declaredElementType.valueType.identity &&
+        recordAnalysis?.definitionsByStatementId.has(declaredElementType.valueType.identity) === true &&
+        supportsDirectIndexedRecordSource(collectionValue.value);
+      const elementType = indexedOptionalRecord ? declaredElementType.valueType : declaredElementType;
       if (elementType?.kind === "record" && elementType.identity) {
         const source = input.logicalTextByStatementIndex?.get(statementIndex);
         const indexEnd = reference.occurrenceRange?.end ?? reference.occurrenceIndexSpan?.end;
@@ -5495,7 +5538,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             ownerIndex,
             indexedSource,
             indexedSpan,
-            elementType.identity
+            elementType.identity,
+            indexedOptionalRecord
           );
           if (recordReference.target?.kind === "recordCollectionIndex") {
             const definition = recordDefinitionFor(elementType.identity);
@@ -5507,6 +5551,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                   definition
                 }, reference.property)
               : null;
+            if (indexedOptionalRecord && definition && !member) {
+              return { target: null, type: null, resolution: "invalid", diagnostic: issue(
+                "module-record-field-unknown", reference.propertySpan,
+                `record「${definition.name}」に field「${reference.property}」はありません。`,
+                { presentation: { key: "diagnostic.module-record-field-unknown", parameters: { record: definition.name, field: reference.property } } }
+              ) };
+            }
             if (definition && member) {
               const fieldTarget = recordFieldTargetFor({
                 kind: "record",
@@ -5514,7 +5565,17 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 typeIdentity: elementType.identity,
                 definition
               }, reference);
-              if (fieldTarget) return { target: fieldTarget, type: fieldTarget.type, resolution: fieldTarget.type ? "resolved" : "invalid" };
+              const primitiveField = fieldTarget && dslRequiredValueTypeOf(fieldTarget.valueType)?.kind;
+              if (fieldTarget && indexedOptionalRecord && fieldTarget.type && !fieldTarget.property &&
+                  (primitiveField === "number" || primitiveField === "boolean" || primitiveField === "string")) {
+                return { target: { ...fieldTarget, record: {
+                  ...recordReference.target,
+                  directOptionalRead: { statementId: statementIdAt(stableStatementIdByIndex, statementIndex), statementIndex }
+                } }, type: fieldTarget.type, resolution: "resolved" };
+              }
+              if (fieldTarget && !indexedOptionalRecord) {
+                return { target: fieldTarget, type: fieldTarget.type, resolution: fieldTarget.type ? "resolved" : "invalid" };
+              }
             }
           }
         }

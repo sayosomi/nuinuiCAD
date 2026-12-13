@@ -19,6 +19,109 @@ const sourceFor = (ordered: boolean) => [
   "const result: number = abs(a - b)"
 ].join("\n");
 
+it("#2155 closes the declaration-only index role and rejects malformed or duplicate rows", () => {
+  const rootSpan = { start: 0, end: 8 }, indexSpan = { start: 6, end: 7 };
+  const selector = {
+    mode: "ordered", bindingId: "binding", statementId: "stmt", versionId: "version", sourceOrder: 3,
+    rootSpan, targetSpan: indexSpan, targetPath: [{ role: "index" }]
+  } as const;
+  expect(isScalarInspectionSelector(selector)).toBe(true);
+  expect(isScalarInspectionSelector({ ...selector, targetPath: [{ role: "index", index: 0 }] })).toBe(false);
+  expect(isScalarInspectionSelector({ ...selector, targetPath: [{ role: "index", extra: true }] })).toBe(false);
+  expect(isScalarInspectionSelector({
+    mode: "ordinary", bindingId: "binding", sourceOrder: 3, rootSpan,
+    targetSpan: indexSpan, targetPath: selector.targetPath
+  })).toBe(false);
+  expect(isScalarInspectionSelector({
+    mode: "ordered", ownerKind: "drawableNumeric", elementId: "shape", parameterKey: "x",
+    rootSpan, targetSpan: indexSpan, targetPath: selector.targetPath
+  })).toBe(false);
+  const addressed = { ...selector, targetPath: [], targetSpan: rootSpan };
+  const value = { kind: "number" as const, value: 7 };
+  const rows = [{ path: [], span: rootSpan, value }, { path: [{ role: "index" }], span: indexSpan, value }];
+  const capture = { selector: addressed, status: "ok", ownerRoot: value, nodes: rows };
+  expect(parseScalarInspectionResult(capture)).toBeDefined();
+  expect(parseScalarInspectionResult({ ...capture, nodes: [...rows, rows[1]] })).toBeUndefined();
+  expect(parseScalarInspectionResult({
+    ...capture, nodes: [rows[0], { ...rows[1], path: [{ role: "index", index: 0 }] }]
+  })).toBeUndefined();
+});
+
+it("#2155 checks exact length provenance and excludes collection roots from ordinary and drawable capture", () => {
+  const fixture = fixtureFromSource([
+    "nui 1", "const items: number[] = [2, 7]", "const count: number = items.length",
+    "const read: number = items[1]", "point Guide = coordinate(x: 1, y: 0)"
+  ].join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const count = queryDslEvaluationResult(doc, { line: 2, character: 28 })!;
+  const read = queryDslEvaluationResult(doc, { line: 3, character: 21 })!;
+  const length = count.authored!.node;
+  const index = read.authored!.node;
+  if (length.kind !== "geometryProperty" || index.kind !== "collectionIndex") throw new Error("missing actual array nodes");
+  const elements = new Map(fixture.elements.map(element => [element.id, element]));
+  const id = fixture.elements.find(element => element.name === "Guide")!.id;
+  for (const [target, root] of [[count, length], [read, index]] as const) {
+    const ordered = target.selector!;
+    expect(ordered).toMatchObject({ mode: "ordered", targetPath: [] });
+    expect(inspection.createScalarInspectionCapture(ordered, elements).frame(ordered, root)).toBeDefined();
+    const address = { rootSpan: root.span, targetSpan: root.span, targetPath: [] };
+    const ordinary = { ...address, mode: "ordinary", bindingId: ordered.bindingId,
+      sourceOrder: ordered.sourceOrder } as const;
+    expect(inspection.createScalarInspectionCapture(ordinary, elements).frame(ordinary, root)).toBeUndefined();
+    const drawable = { ...address, ownerKind: "drawableNumeric", mode: "ordered", elementId: id, parameterKey: "y" } as const;
+    const capture = inspection.createScalarInspectionCapture(drawable, elements);
+    expect(capture.beginDrawableAttempt(id)).toBe(true);
+    expect(capture.frame(drawable, root)).toBeUndefined();
+    const clean = inspection.createScalarInspectionCapture(drawable, elements);
+    expect(clean.beginDrawableAttempt(id)).toBe(true);
+    expect(clean.frame(drawable, { kind: "numberLiteral", type: { kind: "number" }, value: 2, span: root.span }))
+      .toBeDefined();
+  }
+  const selector = count.selector!;
+  for (const patch of [{ collectionValueId: "" }, { elementId: id }, { stagePath: [] },
+    { geometryValueBinderId: "binder" }, { collectionLength: -1 }, { targetSourceOrder: -1 },
+    { property: "x" }]) {
+    expect(inspection.createScalarInspectionCapture(selector, elements).frame(selector, { ...length, ...patch })).toBeUndefined();
+  }
+});
+
+it("#2158 requires the enclosing actual absent witness before reporting a selected fallback", () => {
+  const source = ["nui 1", "const items: number[]? = none", "const result: number = items?.length ?? 17"];
+  const fixture = fixtureFromSource(source.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const selected = queryDslEvaluationResult(doc, { line: 2, character: source[2]!.lastIndexOf("17") })!;
+  const selector = selected.selector!;
+  if (selector.mode !== "ordered") throw new Error("missing exact ordered capture");
+  const root = doc.bindingVersions!.versionsById.get(selector.versionId)!.initializer!;
+  if (root.kind !== "binary" || root.left.kind !== "optionalMember") throw new Error("missing coalesce witness");
+  const optional = { kind: "optional", valueType: { kind: "number" } } as const;
+  const number = { kind: "number" } as const;
+  const absent = { status: "ok", type: optional, value: { kind: "none" } } as const;
+  const present = { status: "ok", type: optional, value: { kind: "number", value: 17 } } as const;
+  const result = { status: "ok", type: number, value: { kind: "number", value: 17 } } as const;
+  const wrong = { ...result, type: { kind: "optional", valueType: { kind: "boolean" } }, value: { kind: "boolean", value: false } } as const;
+  const failed = { status: "error", type: optional, issueCode: "evaluation-collection-index-unavailable" } as const;
+  for (const [observations, ok] of [
+    [[absent], true], [[], false], [[present], false], [[absent, absent], false], [[wrong], false], [[failed], false]
+  ] as const) {
+    const frame = inspection.createScalarInspectionCapture(selector).frame(selector, root);
+    expect(frame).toBeDefined();
+    for (const observation of observations) frame!.observe(root.left, observation);
+    frame!.observe(root.right, result);
+    frame!.observe(root, result);
+    const captured = frame!.finish(result);
+    expect(captured?.status === "ok" ? captured.nodes : null).toEqual(ok
+      ? [{ path: [], span: root.right.span, value: result.value }] : null);
+  }
+  const wrongOwner = { ...selector, bindingId: "module-binding:local" };
+  expect(inspection.createScalarInspectionCapture(wrongOwner).frame(wrongOwner, root)).toBeUndefined();
+  for (const left of [
+    { ...root.left, target: null }, { ...root.left, operatorSpan: root.left.memberSpan },
+    { ...root.left, target: { kind: "collectionLength" as const, collectionValueId: "",
+      collectionLength: 2, targetSourceOrder: 0 } }
+  ]) expect(inspection.createScalarInspectionCapture(selector).frame(selector, { ...root, left })).toBeUndefined();
+});
+
 describe("#1939 actual selected scalar evaluation", () => {
   it.each([false, true])("publishes only values produced by the selected subtree (ordered=%s)", ordered => {
     const source = sourceFor(ordered);

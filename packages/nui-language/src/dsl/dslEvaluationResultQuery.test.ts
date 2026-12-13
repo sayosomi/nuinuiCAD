@@ -6,7 +6,7 @@ import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
-import { isCurrentDrawableNumericInspectionSelector, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -15,6 +15,255 @@ const compiled = (text: string, authored?: true) => {
   if (!result) throw new Error("fixture did not compile");
   return result.compiled;
 };
+
+it("#2158 refuses mismatched canonical optional guard, nominal projection and consumer coordinates", () => {
+  const text = "const result: number = items[0]?.amount ?? 17";
+  const source = ["nui 1", "record R(amount: number)", "const r: R = R(amount: 7)",
+    "const items: R?[] = [r]", text].join("\r\n");
+  const doc = compiled(source, true);
+  const at = (candidate: typeof doc, token: string) => queryDslEvaluationResult(candidate, {
+    line: 4, character: text.indexOf(token)
+  });
+  const root = at(doc, "??")!;
+  expect(root).toMatchObject({ expression: "items[0]?.amount ?? 17", requiresPublicBinding: true });
+  expect(at(doc, "17")?.selector?.targetPath).toEqual([{ role: "right" }]);
+  for (const token of ["items", "0", "amount"]) expect(at(doc, token)).toBeNull();
+  const versions = doc.bindingVersions!;
+  const version = versions.versionsById.get(root.owner.versionId)!;
+  const init = version.initializer!;
+  if (init.kind !== "binary" || init.left.kind !== "optionalMember" || init.left.target?.kind !== "recordField") {
+    throw new Error("missing actual optional record fixture");
+  }
+  for (const left of [
+    { ...init.left, operatorSpan: init.left.memberSpan },
+    { ...init.left, target: { ...init.left.target, collectionValueId: "another-collection" } },
+    { ...init.left, target: { ...init.left.target, field: { ...init.left.target.field, recordStatementId: "different-nominal-record" } } }
+  ]) {
+    const candidate = { ...doc, bindingVersions: { ...versions, versionsById: new Map([
+      ...versions.versionsById, [version.id, { ...version, initializer: { ...init, left } }]
+    ]) } };
+    expect(at(candidate, "??")).toBeNull();
+    expect(at(candidate, "17")).toBeNull();
+  }
+  const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+  const owner = semantic.rootScalarExpressionsByStatementId.get(root.owner.statementId)!;
+  const [site] = owner.expression.optionalMembers!;
+  if (site?.target?.kind !== "recordField" || site.target.record.kind !== "recordCollectionIndex" ||
+      !site.target.record.directOptionalRead) throw new Error("missing exact source consumer proof");
+  for (const record of [
+    { ...site.target.record, directOptionalRead: { ...site.target.record.directOptionalRead, statementId: "another-owner" } },
+    { ...site.target.record, index: { ...site.target.record.index,
+      ast: { ...site.target.record.index.ast, kind: "numberLiteral" as const, value: 1 } } }
+  ]) {
+    const target = { ...site.target, record };
+    const expressions = new Map(semantic.rootScalarExpressionsByStatementId);
+    expressions.set(root.owner.statementId, { ...owner, expression: {
+      ...owner.expression, optionalMembers: [{ ...site, target }]
+    } });
+    expect(at({ ...doc, moduleSemanticAnalysis: { ...semantic, rootScalarExpressionsByStatementId: expressions } }, "17")).toBeNull();
+  }
+});
+
+it("#2197 keeps authored immutable point names separate from drawable and scalar query owners", () => {
+  const lines = ["nui 1", "// 🧵", "const Saved: point = coordinate(x: 3, y: 4) // Saved",
+    "const Twin: point = coordinate(x: 3, y: 4)", "const Other: point = coordinate(x: 12)",
+    "point Drawn = coordinate(x: 3, y: 4)", "const n: number = 2"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+  const seen = new Set<string>();
+  for (const [row, name] of [[2, "Saved"], [3, "Twin"], [4, "Other"]] as const) {
+    const statement = doc.statements.findIndex(s => s.name === name);
+    const id = doc.statementMap?.statementIdByStatementIndex?.get(statement);
+    const owner = semantic.geometryValuesByStatementIndex.get(statement);
+    const nameSpan = doc.statements[statement]?.nameSpan;
+    const start = lines[row]!.indexOf(name);
+    expect(id).toBeTruthy();
+    expect(owner).toBe(semantic.geometryValuesByStatementId.get(id!));
+    expect(owner).toMatchObject({ statementId: id, statementIndex: statement, name });
+    expect(seen.has(id!)).toBe(false);
+    seen.add(id!);
+    expect(doc.statementMap?.elementIdByStatementIndex.get(statement)).toBeUndefined();
+    expect(nameSpan).toEqual({ start, end: start + name.length });
+    const logical = doc.spans.sourceMap.statements.find(site => site.range.startLine === row + 1)!;
+    const physical = physicalSpanForLogicalRange(doc.spans.sourceMap, logical, nameSpan!);
+    const from = lines.slice(0, row).join("\n").length + 1 + start;
+    expect(physical?.segments).toEqual([{ from, to: from + name.length }]);
+    expect(logical.range.sourceRevision).toBe(doc.spans.sourceMap.sourceRevision);
+    for (const character of [start, start + 2, start + name.length, start + name.length + 1]) {
+      expect(queryDslPointEvaluationResult(doc, { line: row, character })).toBeNull();
+      expect(queryDslEvaluationResult(doc, { line: row, character })).toBeNull();
+    }
+  }
+  expect(queryDslPointEvaluationResult(doc, { line: 2, character: lines[2]!.lastIndexOf("Saved") })).toBeNull();
+  expect(queryDslPointEvaluationResult(doc, { line: 5, character: lines[5]!.indexOf("Drawn") })).toMatchObject({
+    elementId: doc.statementMap!.elementIdByStatementIndex.get(doc.statements.findIndex(s => s.name === "Drawn"))
+  });
+  expect(queryDslEvaluationResult(doc, { line: 6, character: "const ".length })?.owner.type).toBe("number");
+});
+
+describe("#2155 exact authored array selection", () => {
+  it("selects the receiver and each belonging bracket, with exact nested child ownership", () => {
+    const lines = [
+      "nui 1", "const items: number[] = [2, 7]", "const slots: number[] = [1]",
+      "const result: number = items[slots[0]]",
+      "const count: number = items.length"
+    ];
+    const source = lines.join("\r\n");
+    const doc = compiled(source, true);
+    const text = lines[3]!;
+    const query = (character: number) => queryDslEvaluationResult(doc, { line: 3, character });
+    const outer = [text.indexOf("items"), text.indexOf("["), text.lastIndexOf("]")];
+    const inner = [text.indexOf("slots"), text.lastIndexOf("["), text.indexOf("]")];
+    // The language session exposes normalized LF offsets after CRLF input.
+    const normalized = lines.join("\n");
+    const start = normalized.indexOf(text);
+    for (const [carets, path, expression] of [
+      [outer, [], "items[slots[0]]"], [inner, [{ role: "index" }], "slots[0]"]
+    ] as const) {
+      for (const at of carets) {
+        expect(query(at)).toMatchObject({
+          selector: { mode: "ordered", targetPath: path }, expression,
+          token: { from: start + at, to: start + at + (at === carets[0] ? 5 : 1) }
+        });
+      }
+    }
+    expect(query(text.lastIndexOf("0"))).toMatchObject({
+      selector: { targetPath: [{ role: "index" }, { role: "index" }] }
+    });
+    const length = lines[4]!;
+    const property = length.indexOf("length");
+    expect(queryDslEvaluationResult(doc, { line: 4, character: property })).toMatchObject({
+      selector: { mode: "ordered", targetPath: [] }, expression: "items.length",
+      token: { from: normalized.indexOf(length) + property, to: normalized.indexOf(length) + property + 6 }
+    });
+    expect(queryDslEvaluationResult(doc, { line: 4, character: length.indexOf("items") })).toBeNull();
+  });
+
+  it("retains an authored multiline pair, spaced receiver and numeric step trivia", () => {
+    const lines = ["nui 1", "const items: number[] = [2, 7]",
+      "const value: number = items [", "  1(step: 1)", "]"];
+    const doc = compiled(lines.join("\r\n"), true);
+    for (const [line, character] of [[2, lines[2]!.indexOf("items")], [2, lines[2]!.indexOf("[")], [4, 0]]) {
+      expect(queryDslEvaluationResult(doc, { line: line!, character: character! })?.selector)
+        .toMatchObject({ mode: "ordered", targetPath: [] });
+    }
+    // An annotated literal retains the existing protected-literal behavior.
+    expect(queryDslEvaluationResult(doc, { line: 3, character: 2 })).toBeNull();
+    const plain = compiled(lines.join("\r\n").replace("(step: 1)", ""), true);
+    expect(queryDslEvaluationResult(plain, { line: 3, character: 2 })?.selector?.targetPath).toEqual([{ role: "index" }]);
+    expect(queryDslEvaluationResult(doc, { line: 3, character: 6 })).toBeNull();
+  });
+
+  it("requires both canonical collection views and each resolved semantic target type", () => {
+    const lines = ["nui 1", "const items: number[] = [2, 7]", "const value: number = items[1]",
+      "const count: number = items.length"];
+    const doc = compiled(lines.join("\n"), true);
+    const points = [{ line: 2, character: lines[2]!.indexOf("items") },
+      { line: 3, character: lines[3]!.indexOf("length") }];
+    const owners = points.map(caret => queryDslEvaluationResult(doc, caret)!.owner);
+    const namespace = doc.sourceLexicalNamespace!;
+    const arrays = namespace.geometryArraySemanticAnalysis!;
+    const [carrier] = arrays.genericValues;
+    if (!carrier) throw new Error("missing authored collection");
+    const refuse = (candidate: typeof doc) => {
+      for (const caret of points) expect(queryDslEvaluationResult(candidate, caret)).toBeNull();
+    };
+    refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
+      ...arrays, genericValuesByStatementIndex: new Map([[carrier.statementIndex, { ...carrier, name: "another" }]])
+    } } });
+    const wrongId = { ...carrier, statementId: "another" };
+    refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
+      ...arrays, genericValuesByStatementIndex: new Map([[carrier.statementIndex, wrongId]]),
+      genericValuesByStatementId: new Map([[carrier.statementId, wrongId]])
+    } } });
+    const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+    const expressions = new Map(semantic.rootScalarExpressionsByStatementId);
+    const valueType = { kind: "array", elementType: { kind: "boolean" } } as const;
+    for (const { statementId } of owners) {
+      const entry = expressions.get(statementId)!;
+      const { expression } = entry;
+      expressions.set(statementId, { ...entry, expression: { ...expression,
+        references: expression.references.map(ref => ref.target?.kind === "collectionValue"
+          ? { ...ref, target: { ...ref.target, valueType } } : ref),
+        geometryProperties: expression.geometryProperties.map(ref => ref.target?.kind === "collectionValueLength"
+          ? { ...ref, target: { ...ref.target, valueType } } : ref)
+      } });
+    }
+    refuse({ ...doc, moduleSemanticAnalysis: { ...semantic, rootScalarExpressionsByStatementId: expressions } });
+  });
+
+  it("refuses truncated, overlapping, synthetic, or cross-paired index roots at all entry points", () => {
+    const lines = ["nui 1", "const items: number[] = [2, 7]", "const slots: number[] = [1, 0]",
+      "const value: number = items[0 + slots[1]] + items[0]"];
+    const doc = compiled(lines.join("\n"), true);
+    const text = lines[3]!;
+    const name = text.indexOf("items");
+    const carets = [name, text.indexOf("["), text.indexOf("]]") + 1, text.lastIndexOf("]")];
+    const query = (candidate: typeof doc, character: number) => queryDslEvaluationResult(candidate, { line: 3, character });
+    for (const caret of carets) expect(query(doc, caret)).not.toBeNull();
+    // Terminal after the outer closing bracket belongs to that exact pair.
+    expect(query(doc, text.indexOf("]]") + 2)?.expression).toBe("items[0 + slots[1]]");
+    const versions = doc.bindingVersions!;
+    const version = versions.versionsById.get(query(doc, name)!.owner.versionId)!;
+    const root = version.initializer;
+    if (root?.kind !== "binary" || root.left.kind !== "collectionIndex" ||
+        root.right.kind !== "collectionIndex" || root.left.index.kind !== "binary" ||
+        root.left.index.right.kind !== "collectionIndex") throw new Error("no exact nested array fixture");
+    const outer = root.left, index = root.left.index, inner = root.left.index.right;
+    for (const next of [
+      { ...outer, index: inner },
+      { ...outer, index: { ...index, span: outer.span } },
+      { ...outer, index: { kind: "numberLiteral" as const, value: 0, type: { kind: "number" as const },
+        span: index.span } },
+      { ...outer, index: { kind: "numberLiteral" as const, value: 0, type: { kind: "number" as const },
+        span: { start: index.span.start, end: index.span.start } } },
+      { ...outer, span: { ...outer.span, end: inner.span.end } },
+      { ...outer, span: root.span },
+      { ...outer, nameSpan: { ...outer.nameSpan, end: outer.nameSpan.end + 1 } }
+    ]) {
+      const candidate = { ...doc, bindingVersions: { ...versions, versionsById: new Map([
+        ...versions.versionsById, [version.id, { ...version, initializer: { ...root, left: next } }]
+      ]) } };
+      for (const caret of carets) expect(query(candidate, caret)).toBeNull();
+    }
+  });
+
+  it("rejects a supplied collection leaf even when the caret selects a retained condition sibling", () => {
+    const text = "if (2 > 1) {";
+    const doc = compiled(["nui 1", text, "  point Guide = coordinate(x: 1, y: 0)", "}"].join("\n"), true);
+    const caret = { line: 1, character: text.indexOf("1") };
+    expect(queryDslConditionEvaluationResult(doc, caret)?.expression).toBe("1");
+    const conditions = doc.conditionalGroupConditions!;
+    const [entry] = conditions;
+    if (!entry) throw new Error("missing compiled condition");
+    const [key, root] = entry;
+    if (root.kind !== "binary") throw new Error("missing condition operands");
+    const span = root.left.span;
+    const leaf = { kind: "geometryProperty", elementName: "items", elementId: null, property: "length",
+      collectionValueId: "items", collectionLength: 2, targetSourceOrder: 0, span, elementNameSpan: span,
+      propertySpan: span, type: { kind: "number" } } as const;
+    expect(queryDslConditionEvaluationResult({ ...doc, conditionalGroupConditions: new Map([
+      ...conditions, [key, { ...root, left: leaf }]
+    ]) }, caret)).toBeNull();
+  });
+
+  it("does not invent an index selection in trivia, collection declarations or unsupported conditions", () => {
+    const source = [
+      "nui 1", "const items: number[] = [2, 7]",
+      "const result: number = items[   0 + 1   ] // items"
+    ];
+    const doc = compiled(source.join("\n"), true);
+    const read = source[2]!;
+    expect(queryDslEvaluationResult(doc, { line: 2, character: read.indexOf("[") + 3 })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 2, character: read.lastIndexOf("items") })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 1, character: source[1]!.indexOf("items") })).toBeNull();
+    const condition = compileFreshCanonicalText([
+      ...source, "if (items[0] > 1) {", "  point Guide = coordinate(x: 1, y: 0)", "}"
+    ].join("\n"), true);
+    expect(condition.status).toBe("fatal");
+    expect(condition.diagnostics).toContainEqual(expect.objectContaining({ line: 4, code: "geometry-property-invalid" }));
+  });
+});
 
 describe("#2167 imported-root scalar result selection", () => {
   it("uses actual saved-import graph compilation for root and ordinary-group primitive selections", async () => {
@@ -977,4 +1226,200 @@ it("#2156 does not turn a Module record field or a branch constructor into an or
     expect(queryDslEvaluationResult(result.doc, { line, character: lines[line]!.indexOf("amount") })).toBeNull();
     expect(queryDslEvaluationResult(result.doc, { line, character: lines[line]!.indexOf("12") })).toBeNull();
   }
+});
+
+describe("#2197 standalone immutable point declarations", () => {
+  const lines = ["nui 1", "// 🧵", "style Saved {", "  width: 0.8px,", "}",
+    "const Saved: point = coordinate(x: 3, y: 4) // Saved", "const Twin: point = coordinate(x: 3, y: 4)",
+    "const Alias: point = Saved", "const Optional: point? = none",
+    "const Conditional: point = if (true) { coordinate(x: 1, y: 2) } else { coordinate(x: 9, y: 8) }",
+    "group G {", "  const InGroup: point = coordinate(x: 3, y: 4)", "}",
+    "module M() {", "  export const InModule: point = coordinate(x: 3, y: 4)", "}",
+    "point Drawn = offset(from: Saved, dx: 0, dy: 0)", "const n: number = 2"];
+  const caret = (line: number, token: string) => ({ line, character: lines[line]!.indexOf(token) });
+  it("proves identity at the exact UTF-16 name and excludes other access roles", () => {
+    const doc = compiled(lines.join("\r\n"), true);
+    const site = caret(5, "Saved");
+    const { character } = site;
+    const from = lines.slice(0, 5).join("\n").length + 1 + character;
+    const saved = queryDslLocalImmutablePointEvaluationResult(doc, site);
+    const statementIndex = doc.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === "Saved");
+    expect(saved).toEqual({
+      statementIndex, sourceRevision: doc.spans.sourceMap.sourceRevision, offset: from,
+      token: { from, to: from + 5 },
+      occurrence: { sourceStatementId: doc.statementMap!.statementIdByStatementIndex!.get(statementIndex), instancePath: [] }
+    });
+    for (const extra of [2, 5]) expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 5, character: character + extra })?.occurrence)
+      .toEqual(saved!.occurrence);
+    expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 5, character: character + 6 })).toBeNull();
+    const twin = queryDslLocalImmutablePointEvaluationResult(doc, caret(6, "Twin"));
+    const twinIndex = doc.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === "Twin");
+    const twinId = doc.statementMap!.statementIdByStatementIndex!.get(twinIndex);
+    expect(twinId).toBeTruthy();
+    expect(twin).toMatchObject({ statementIndex: twinIndex, occurrence: { sourceStatementId: twinId, instancePath: [] } });
+    expect(twin!.occurrence.sourceStatementId).not.toBe(saved!.occurrence.sourceStatementId);
+    for (const [row, token] of [[2, "Saved"], [5, "point"], [5, "coordinate"], [7, "Alias"], [7, "Saved"],
+      [8, "Optional"], [9, "Conditional"], [11, "InGroup"], [14, "InModule"], [16, "Drawn"], [16, "Saved"], [17, "n:"]] as const) {
+      expect(queryDslLocalImmutablePointEvaluationResult(doc, caret(row, token)), token).toBeNull();
+    }
+    expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 5, character: lines[5]!.lastIndexOf("Saved") })).toBeNull();
+    expect(queryDslPointEvaluationResult(doc, caret(16, "Drawn"))).not.toBeNull();
+    expect(queryDslEvaluationResult(doc, caret(17, "n:"))?.owner.type).toBe("number");
+  });
+
+  it("does not take a matched point, collection, or its value reference as an authored construction owner", () => {
+    const source = ["nui 1", "const side: choice(left, right) = @left",
+      "const Matched: point = match side { @left => coordinate(x: 3, y: 4) @right => coordinate(x: 300, y: 400) }",
+      "const Base: point = coordinate(x: 1, y: 2)", "const Points: point[] = [Base]"];
+    const doc = compiled(source.join("\n"), true);
+    for (const [line, name] of [[2, "Matched"], [4, "Points"], [4, "Base"]] as const) {
+      expect(queryDslLocalImmutablePointEvaluationResult(doc, { line, character: source[line]!.indexOf(name) })).toBeNull();
+    }
+    expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 3, character: 6 })).not.toBeNull();
+  });
+
+  it("refuses valid point coalesce and generated point consts at their authored names", () => {
+    const source = ["nui 1", "const Origin: point = coordinate(x: 7, y: 4)", "const Maybe: point? = none",
+      "const Coalesced: point = Maybe ?? Origin", "module Stamp(x: number) {",
+      "  const Inside: point = coordinate(x: x, y: 9)", "  point Guide = offset(from: Inside, dx: 0, dy: 0)", "}",
+      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "  const Generated: point = Origin", "  point FromConst = offset(from: Generated, dx: 0, dy: 0)",
+      "  instance Repeated = Stamp(x: i)", "}"];
+    const doc = compiled(source.join("\r\n"), true);
+    const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+    const namespace = doc.sourceLexicalNamespace!;
+    const id = (name: string) => {
+      const index = doc.statements.findIndex(statement => statement.name === name);
+      expect(index, name).toBeGreaterThan(0);
+      const statementId = doc.statementMap!.statementIdByStatementIndex!.get(index)!;
+      expect(statementId, name).toBeTruthy();
+      return { index, statementId };
+    };
+    const coalesced = id("Coalesced");
+    expect(semantic.geometryValuesByStatementId.get(coalesced.statementId)?.valueExpression?.kind).toBe("coalesce");
+    expect(doc.geometryValueProgram).toContainEqual(expect.objectContaining({
+      occurrence: { sourceStatementId: coalesced.statementId, instancePath: [] },
+      construction: expect.objectContaining({ kind: "coalesce" })
+    }));
+
+    const generated = id("Generated");
+    const forScope = namespace.scopeIndex.scopeOfStatement.get(generated.index)!;
+    expect(namespace.scopeIndex.scopes.get(forScope)?.kind).toBe("forGroup");
+    expect(semantic.geometryValuesByStatementId.get(generated.statementId)?.initializer?.resolution).toBe("resolved");
+    expect(doc.geometryValueProgram).toContainEqual(expect.objectContaining({
+      occurrence: { sourceStatementId: generated.statementId, instancePath: [] },
+      construction: expect.objectContaining({ kind: "reference" })
+    }));
+
+    // A real direct construction is also lowered through a Module instance
+    // owned by this for, not merely an uninstantiated definition/array.
+    const inside = id("Inside");
+    const repeated = id("Repeated");
+    expect(namespace.scopeIndex.scopeOfStatement.get(repeated.index)).toBe(forScope);
+    expect(semantic.geometryValuesByStatementId.get(inside.statementId)).toMatchObject({
+      exported: false, construction: { kind: "coordinate" }
+    });
+    expect(doc.geometryValueProgram).toContainEqual(expect.objectContaining({
+      occurrence: { sourceStatementId: inside.statementId, instancePath: [repeated.statementId] },
+      construction: expect.objectContaining({ kind: "coordinate" })
+    }));
+    for (const [line, name] of [[3, "Coalesced"], [5, "Inside"], [9, "Generated"]] as const) {
+      const start = source[line]!.indexOf(name);
+      for (const character of [start, start + 1, start + name.length]) {
+        expect(queryDslLocalImmutablePointEvaluationResult(doc, { line, character }), name).toBeNull();
+      }
+    }
+    expect(queryDslLocalImmutablePointEvaluationResult(doc, { line: 1, character: 6 })?.occurrence)
+      .toEqual({ sourceStatementId: id("Origin").statementId, instancePath: [] });
+  });
+
+  it("fails closed for stale or contradictory ownership and never enumerates the program", () => {
+    const doc = compiled("nui 1\nconst Saved: point = coordinate(x: 3, y: 4)", true);
+    const at = { line: 1, character: 6 };
+    const value = queryDslLocalImmutablePointEvaluationResult(doc, at)!;
+    const id = value.occurrence.sourceStatementId;
+    const index = value.statementIndex;
+    const graph = doc.typedDependencyGraph!;
+    const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+    const namespace = doc.sourceLexicalNamespace!;
+    const scopeId = namespace.scopeIndex.rootScopeId;
+    const names = namespace.declarationsByScopeAndName.get(scopeId)!;
+    const owner = names.get("Saved")![0]!;
+    const noProgramRead = new Proxy(doc.geometryValueProgram!, { get: () => { throw new Error("unexpected program traversal"); } });
+    expect(queryDslLocalImmutablePointEvaluationResult({ ...doc, geometryValueProgram: noProgramRead }, at)).toEqual(value);
+    const statement = doc.statements[index]!;
+    for (const candidate of [
+      { ...doc, statementMap: { ...doc.statementMap!, sourceRevision: value.sourceRevision + 1 } },
+      { ...doc, statementMap: { ...doc.statementMap!, statementIndexByStatementId: new Map([[id, index + 1]]) } },
+      { ...doc, statements: doc.statements.map((s, i) => i === index ? { ...statement, namePhysicalSpan: null } : s) },
+      { ...doc, typedDependencyGraph: { ...graph, geometryValueExecutionPositionByOccurrence: new Map() } },
+      { ...doc, moduleSemanticAnalysis: { ...semantic, geometryValuesByStatementIndex: new Map() } },
+      { ...doc, sourceLexicalNamespace: { ...namespace, scopeIndex: { ...namespace.scopeIndex, scopeOfStatement: new Map() } } },
+      { ...doc, sourceLexicalNamespace: { ...namespace, declarationsByScopeAndName: new Map([[scopeId,
+        new Map([["Saved", [owner, { ...owner, statementId: "conflict" }]]])]]) } }
+    ]) expect(queryDslLocalImmutablePointEvaluationResult(candidate, at)).toBeNull();
+    const competing = [{ value, label: "immutable" }, { value, label: "other" }];
+    expect(selectDslEvaluationResultCandidate(competing, value.offset, doc.spans.sourceMap.source.length)).toBeNull();
+    const prior = { value: { ...value, token: { from: value.offset - 1, to: value.offset } }, label: "terminal" };
+    expect(selectDslEvaluationResultCandidate([prior, competing[0]!], value.offset, doc.spans.sourceMap.source.length)?.label)
+      .toBe("immutable");
+  });
+});
+
+describe("#2188 Source target proof for ordinary non-point declarations", () => {
+  const lines = [
+    "nui 1", "// UTF-16 🧵", "group G {",
+    "  line Left = segment(", "    start: (0, 0), end: (10, 0)) // Left",
+    "  line Next = segment(start: (10, 0), end: (10, 10))",
+    "  line Split = split(source: Left, at: (4, 0))",
+    "  arc Through = through(point1: (0, 0), point2: (5, 5), point3: (10, 0), start: 0, end: 180)",
+    "  arc Corner = corner(end1: Left#end, end2: Next#start, radius: 2, index: 0)",
+    "  arc Round = arc(center: (30, 30), radius: 5, start: 0, end: 360, direction: @counterclockwise)",
+    "  line Tangent = commonTangent(first: Through, second: Round, kind: @external, side: @left)",
+    "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Left])",
+    "  line Copy = from(source: Next)", "  const Value: line = Next",
+    "  reverse Next()", "}",
+    "module M() {", "  export line Public = segment(start: (0, 0), end: (10, 0))", "}",
+    "if (2 < 3) {", "  line Conditional = segment(start: (0, 0), end: (10, 0))", "}",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  line Generated = segment(start: (0, 0), end: (10, 0))", "}",
+    "point Point = coordinate(x: 1, y: 2)"
+  ];
+  const at = (line: number, name: string) => ({ line, character: lines[line]!.indexOf(name) });
+  it("retains exact ordinary identity and closed split / alternate-construction kind sets", () => {
+    const doc = compiled(lines.join("\r\n"), true);
+    for (const [row, name, allowedKinds] of [[3, "Left", ["line"]], [6, "Split",
+      ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]], [7, "Through", ["arcLine"]],
+    [8, "Corner", ["arcLine"]], [10, "Tangent", ["line"]], [25, "Point", ["point"]]] as const) {
+      const site = at(row, name);
+      const sourceIndex = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === name);
+      const elementId = doc.statementMap!.elementIdByStatementIndex.get(sourceIndex)!;
+      expect(elementId).toBeTruthy();
+      const from = lines.slice(0, row).join("\n").length + 1 + site.character;
+      for (const delta of [0, 1, name.length]) expect(queryDslDrawableEvaluationResult(doc, { line: row, character: site.character + delta }))
+        .toEqual({ elementId, statementIndex: sourceIndex, sourceRevision: doc.spans.sourceMap.sourceRevision,
+          token: { from, to: from + name.length }, offset: from + delta, allowedKinds });
+    }
+    expect(queryDslPointEvaluationResult(doc, at(3, "Left"))).toBeNull();
+    for (const [row, name] of [[4, "Left"], [6, "Left"], [11, "Preview"], [12, "Copy"], [13, "Value"],
+      [14, "Next"], [17, "Public"], [20, "Conditional"], [23, "Generated"]] as const) {
+      expect(queryDslDrawableEvaluationResult(doc, at(row, name)), name).toBeNull();
+    }
+    expect(queryDslDrawableEvaluationResult(doc, { line: 3, character: at(3, "Left").character + "Left ".length })).toBeNull();
+    expect(queryDslDrawableEvaluationResult(doc, at(3, "line"))).toBeNull();
+  });
+
+  it("does not treat a tie, stale mapping, or an element of the wrong source type as proof", () => {
+    const doc = compiled(["nui 1", "line Base = segment(start: (0, 0), end: (10, 0))"].join("\n"), true);
+    const caret = { line: 1, character: 5 };
+    const valid = queryDslDrawableEvaluationResult(doc, caret)!;
+    expect(valid.allowedKinds).toEqual(["line"]);
+    const statement = doc.statements[valid.statementIndex]!;
+    const other = compiled("nui 1\npoint P = coordinate(x: 0, y: 0)", true);
+    for (const candidate of [
+      { ...doc, statements: [...doc.statements, { ...statement }] },
+      { ...doc, statementMap: { ...doc.statementMap!, sourceRevision: valid.sourceRevision + 1 } },
+      { ...doc, sourceElementsByStatementIndex: new Map(other.sourceElementsByStatementIndex) }
+    ]) expect(queryDslDrawableEvaluationResult(candidate, caret)).toBeNull();
+  });
 });

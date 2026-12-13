@@ -2,7 +2,8 @@
 //! Node addresses are used only as identities within that immutable AST.
 use super::types::{
     BuiltinArgumentType, BuiltinFunctionName, GeometryInterfaceType, ScalarBinaryOperator,
-    ScalarEvaluation, ScalarExpressionResolvedGeometryTarget, ScalarSpan, ScalarType, ScalarValue,
+    ScalarEvaluation, ScalarExpressionResolvedGeometryTarget,
+    ScalarExpressionResolvedOptionalMemberTarget, ScalarSpan, ScalarType, ScalarValue,
     TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
 };
 use crate::evaluation::types::{element_type, EvaluationState, GeometryValueOccurrence};
@@ -50,6 +51,7 @@ enum Role {
     Condition,
     Then,
     Else,
+    Index,
     Argument { index: usize },
     Arm { index: usize },
 }
@@ -67,6 +69,7 @@ impl Role {
             ("condition", 1) => Some(Self::Condition),
             ("then", 1) => Some(Self::Then),
             ("else", 1) => Some(Self::Else),
+            ("index", 1) => Some(Self::Index),
             (kind @ ("argument" | "arm"), 2) => {
                 let index = usize::try_from(fields.get("index")?.as_u64()?).ok()?;
                 (index < MAX_NODES).then_some(if kind == "arm" {
@@ -206,7 +209,11 @@ impl DrawableNumericInspectionSelector {
         }
         let mut path = 2;
         for (index, raw) in route.iter().enumerate() {
-            path = append_role_bound(path, Role::from_closed_json(raw)?, index > 0)?;
+            let role = Role::from_closed_json(raw)?;
+            if role == Role::Index {
+                return None;
+            }
+            path = append_role_bound(path, role, index > 0)?;
             if path > MAX_BYTES {
                 return None;
             }
@@ -321,6 +328,7 @@ fn role_bound(role: Role) -> Option<usize> {
         Role::Condition => "condition",
         Role::Then => "then",
         Role::Else => "else",
+        Role::Index => "index",
         Role::Argument { .. } => "argument",
         Role::Arm { .. } => "arm",
     };
@@ -387,7 +395,11 @@ impl InspectionSelector {
         }
         let mut path = 2;
         for (index, raw) in route.iter().enumerate() {
-            path = append_role_bound(path, Role::from_closed_json(raw)?, index > 0)?;
+            let role = Role::from_closed_json(raw)?;
+            if role == Role::Index && mode != "ordered" {
+                return None;
+            }
+            path = append_role_bound(path, role, index > 0)?;
             if path > MAX_BYTES {
                 return None;
             }
@@ -604,6 +616,28 @@ fn drawable_provenance<'state>(
     }
 }
 
+fn valid_collection_length(length: Option<f64>) -> bool {
+    length.map_or(true, |length| {
+        ordinary_order(length) && length.fract() == 0.0 && length <= MAX_SAFE_INTEGER as f64
+    })
+}
+
+fn collection_length_node(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::GeometryProperty {
+            element_id, property, collection_value_id: Some(id), collection_length,
+            target_source_order, r#type: ScalarType::Number,
+            geometry_value_occurrence: None, geometry_value_binder_id: None,
+            geometry_value_point_key: None, for_group_template_element_id: None,
+            for_group_target_source_order: None, for_group_index: None,
+            geometry_collection_property_argument: None, geometry_collection_declared_member_type: None,
+            geometry_collection_point_key: None, stage_path: None, ..
+        } if element_id.is_empty() && property == "length" && !id.is_empty()
+            && ordinary_order(*target_source_order) && valid_collection_length(*collection_length)
+    )
+}
+
 fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> bool) -> bool {
     match node {
         Node::GeometryProperty {
@@ -628,13 +662,16 @@ fn geometry_provenance(node: &Node, prove_drawable: &mut impl FnMut(&str) -> boo
 
 fn is_static_drawable_numeric_node(node: &Node) -> bool {
     match node {
+        Node::CollectionIndex { .. } => false,
         Node::GeometryProperty {
             element_id,
             property,
             geometry_value_occurrence,
+            collection_value_id,
             ..
         } => {
             !element_id.is_empty()
+                && collection_value_id.is_none()
                 && matches!(property.as_str(), "x" | "y" | "length")
                 && geometry_value_occurrence.is_none()
         }
@@ -661,7 +698,82 @@ fn is_static_drawable_numeric_node(node: &Node) -> bool {
     }
 }
 
-fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
+fn primitive_optional_witness(node: &Node) -> bool {
+    let Node::OptionalMember {
+        span,
+        receiver_span,
+        operator_span,
+        member_span,
+        member,
+        target: Some(target),
+        r#type: Some(ScalarType::Optional { value_type }),
+        ..
+    } = node
+    else {
+        return false;
+    };
+    if !matches!(
+        value_type.as_ref(),
+        ScalarType::Number | ScalarType::Boolean | ScalarType::String
+    ) || member.is_empty()
+        || span.start != receiver_span.start
+        || receiver_span.start >= receiver_span.end
+        || receiver_span.end > operator_span.start
+        || operator_span.end.checked_sub(operator_span.start) != Some(2)
+        || operator_span.end > member_span.start
+        || member_span.start >= member_span.end
+        || member_span.end != span.end
+    {
+        return false;
+    }
+    match target {
+        ScalarExpressionResolvedOptionalMemberTarget::CollectionLength {
+            collection_value_id,
+            collection_length,
+            target_source_order,
+        } => {
+            member == "length"
+                && **value_type == ScalarType::Number
+                && !collection_value_id.is_empty()
+                && ordinary_order(*target_source_order)
+                && valid_collection_length(*collection_length)
+        }
+        ScalarExpressionResolvedOptionalMemberTarget::RecordField {
+            collection_value_id,
+            collection_length,
+            target_source_order,
+            field,
+        } => {
+            !collection_value_id.is_empty()
+                && *collection_length == Some(1.0)
+                && ordinary_order(*target_source_order)
+                && match &field.r#type {
+                    ScalarType::Optional {
+                        value_type: field_value_type,
+                    } => field_value_type == value_type,
+                    ty => ty == value_type.as_ref(),
+                }
+                && !field.record_statement_id.is_empty()
+                && field.field_index as u64 <= MAX_SAFE_INTEGER
+                && field.field_path.len() < MAX_NODES
+                && field
+                    .field_path
+                    .iter()
+                    .all(|(record, index)| !record.is_empty() && *index as u64 <= MAX_SAFE_INTEGER)
+                && field.field_path.last().map_or(true, |(record, index)| {
+                    *record == field.record_statement_id && *index == field.field_index
+                })
+        }
+        _ => false,
+    }
+}
+
+fn shape(
+    node: &Node,
+    ordinary_numeric: bool,
+    allow_collection: bool,
+    allow_optional: bool,
+) -> Option<NodeShape<'_>> {
     use TypedScalarExpression::*;
     let (span, ty, children): (_, _, Vec<_>) = match node {
         NumberLiteral { span, r#type, .. }
@@ -686,7 +798,7 @@ fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
             right,
             r#type: Some(ty),
         } => {
-            if !matches!(
+            if !(matches!(
                 left.as_ref(),
                 Reference {
                     r#type: Some(ScalarType::Optional { .. }),
@@ -696,7 +808,8 @@ fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
                     r#type: ScalarType::Optional { .. },
                     ..
                 }
-            ) {
+            ) || allow_optional && primitive_optional_witness(left))
+            {
                 return None;
             }
             (span, ty, vec![(Role::Right, right.as_ref())])
@@ -732,6 +845,26 @@ fn shape(node: &Node, ordinary_numeric: bool) -> Option<NodeShape<'_>> {
                 (Role::Else, else_branch.as_ref()),
             ],
         ),
+        CollectionIndex {
+            span,
+            collection_value_id: Some(id),
+            collection_length,
+            target_source_order: Some(order),
+            index,
+            r#type: Some(ty),
+            ..
+        } if allow_collection
+            && !id.is_empty()
+            && ordinary_order(*order)
+            && valid_collection_length(*collection_length)
+            && super::expression_evaluator::static_expression_type(index)
+                == Some(ScalarType::Number) =>
+        {
+            (span, ty, vec![(Role::Index, index.as_ref())])
+        }
+        GeometryProperty {
+            span, r#type: ty, ..
+        } if allow_collection && collection_length_node(node) => (span, ty, vec![]),
         GeometryProperty {
             span,
             element_id,
@@ -892,8 +1025,16 @@ pub(crate) struct InspectionFrame {
     target: usize,
     nodes: HashMap<usize, NodeProof>,
     control_witnesses: HashMap<usize, Option<ControlWitness>>,
+    enclosing_optional: Vec<(usize, usize, usize)>,
     retained: usize,
     rejected: bool,
+}
+
+enum InspectionLane {
+    Ordinary,
+    Ordered,
+    OrderedLocal,
+    Drawable,
 }
 
 impl InspectionFrame {
@@ -910,13 +1051,25 @@ impl InspectionFrame {
         root: &Node,
         prove_drawable: impl FnMut(&str) -> bool,
     ) -> Option<Self> {
+        let lane = if selector.mode == InspectionMode::Ordinary {
+            InspectionLane::Ordinary
+        } else if selector.version_id.as_deref() == selector.statement_id.as_deref()
+            && selector
+                .statement_id
+                .as_deref()
+                .is_some_and(|id| selector.binding_id.strip_prefix("binding:") == Some(id))
+        {
+            InspectionLane::OrderedLocal
+        } else {
+            InspectionLane::Ordered
+        };
         Self::with_address(
             selector.root_span,
             &selector.target_path,
             selector.target_span,
             root,
             prove_drawable,
-            false,
+            lane,
         )
     }
 
@@ -936,7 +1089,7 @@ impl InspectionFrame {
             selector.target_span,
             root,
             drawable_provenance(state),
-            true,
+            InspectionLane::Drawable,
         )
     }
 
@@ -946,11 +1099,15 @@ impl InspectionFrame {
         target_span: Span,
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
-        static_drawable_only: bool,
+        lane: InspectionLane,
     ) -> Option<Self> {
+        let static_drawable_only = matches!(lane, InspectionLane::Drawable);
+        let allow_collection =
+            matches!(lane, InspectionLane::Ordered | InspectionLane::OrderedLocal);
+        let allow_optional = matches!(lane, InspectionLane::OrderedLocal);
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
-        let (span, _, _) = shape(root, ordinary_numeric)?;
+        let (span, _, _) = shape(root, ordinary_numeric, allow_collection, allow_optional)?;
         if span != root_span {
             return None;
         }
@@ -958,12 +1115,16 @@ impl InspectionFrame {
         let mut pending = vec![(root, span)];
         let mut nodes = HashMap::new();
         let mut control_witnesses = HashMap::new();
+        let mut optional_nodes = HashMap::new();
         let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
-            let (span, ty, children) = shape(node, ordinary_numeric)?;
+            let (span, ty, children) =
+                shape(node, ordinary_numeric, allow_collection, allow_optional)?;
             if static_drawable_only && !is_static_drawable_numeric_node(node)
                 || !parent.contains(span)
-                || ordinary_numeric && !geometry_provenance(node, &mut prove_drawable)
+                || ordinary_numeric
+                    && !(allow_collection && collection_length_node(node))
+                    && !geometry_provenance(node, &mut prove_drawable)
                 || control_witnesses.contains_key(&identity(node))
                 || nodes.len() + control_witnesses.len() + pending.len() + children.len()
                     >= MAX_NODES
@@ -1003,6 +1164,12 @@ impl InspectionFrame {
                     Node::Reference { span, .. }
                     | Node::NoneLiteral { span, .. }
                     | Node::ChoiceLiteral { span, .. } => Span::from(*span),
+                    Node::OptionalMember { span, .. }
+                        if allow_optional && primitive_optional_witness(carrier) =>
+                    {
+                        optional_nodes.insert(identity(node), witness);
+                        Span::from(*span)
+                    }
                     _ => return None,
                 };
                 if !span.contains(witness_span)
@@ -1046,13 +1213,18 @@ impl InspectionFrame {
             }
         }
         let mut target = root_key;
+        let mut enclosing_optional = Vec::new();
         for role in target_path {
-            target = nodes
+            let next = nodes
                 .get(&target)?
                 .children
                 .iter()
                 .find(|(step, _)| step == role)?
                 .1;
+            if let Some(&witness) = optional_nodes.get(&target) {
+                enclosing_optional.push((target, witness, next));
+            }
+            target = next;
         }
         if nodes.get(&target)?.span != target_span {
             return None;
@@ -1064,6 +1236,7 @@ impl InspectionFrame {
             target,
             nodes,
             control_witnesses,
+            enclosing_optional,
             retained: static_bytes,
             rejected: false,
         })
@@ -1077,7 +1250,13 @@ impl InspectionFrame {
         }
         if let Some(witness) = self.control_witnesses.get_mut(&identity(node)) {
             if let ScalarEvaluation::Ok { r#type: ty, value } = evaluation {
-                if witness.is_none() && super::scalar_payload::scalar_value_matches_type(ty, value)
+                let exact_type = match node {
+                    Node::OptionalMember { r#type, .. } => r#type.as_ref() == Some(ty),
+                    _ => true,
+                };
+                if witness.is_none()
+                    && exact_type
+                    && super::scalar_payload::scalar_value_matches_type(ty, value)
                 {
                     match (ty, value) {
                         (ScalarType::Optional { .. }, value) => {
@@ -1167,6 +1346,17 @@ impl InspectionFrame {
             || *published_owner.get("value")? != owner_json
         {
             return None;
+        }
+
+        for &(ancestor, witness, right) in &self.enclosing_optional {
+            if !matches!(
+                self.control_witnesses.get(&witness)?.as_ref()?,
+                ControlWitness::Optional(false)
+            ) {
+                return None;
+            }
+            self.nodes.get(&ancestor)?.value.as_ref()?;
+            self.nodes.get(&right)?.value.as_ref()?;
         }
 
         // Materialize only reached target-relative paths, after testing the

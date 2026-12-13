@@ -231,6 +231,12 @@ export const recordScalarBindingIdForPath = (
       ...path.flatMap((field) => [field.recordStatementId, String(field.fieldIndex)])
     ])}`;
 
+export const isDirectIndexedRecordReadId = (valueId: string): boolean => {
+  const identity = recordValueCollectionIdentityFor(valueId);
+  return identity?.path.length === 2 && identity.path[0] === identity.statementId &&
+    identity.path[1]!.startsWith("index:direct:");
+};
+
 /** Stable collection-runtime identity for a whole nominal record value. */
 export const recordValueCollectionIdFor = (path: readonly string[], statementId: string): string =>
   `record-value:${JSON.stringify([path, statementId])}`;
@@ -252,8 +258,12 @@ export const recordValueCollectionIdentityFor = (valueId: string): { path: strin
 
 
 /** A selected record owns a singleton, distinct from its source array. */
-export const indexedRecordValueCollectionIdFor = (collectionValueId: string, index: ScalarExpressionAst): string =>
-  recordValueCollectionIdFor([collectionValueId, index.kind === "numberLiteral" ? String(index.value) : `index:${index.span.start}:${index.span.end}`], collectionValueId);
+export const indexedRecordValueCollectionIdFor = (
+  collectionValueId: string, index: ScalarExpressionAst, authoredConsumer?: string
+): string => recordValueCollectionIdFor([collectionValueId, authoredConsumer === undefined
+  ? index.kind === "numberLiteral" ? String(index.value) : `index:${index.span.start}:${index.span.end}`
+  : `index:direct:${JSON.stringify([authoredConsumer, index.span.start, index.span.end])}`
+], collectionValueId);
 
 /** Stable collection-runtime identity for a scalar field projected from a
  * whole nominal record value. */

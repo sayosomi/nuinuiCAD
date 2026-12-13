@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { compileDslDocument, createModuleRuntimeContext, createNuiLanguageSession } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, createNuiLanguageSession, queryDslLocalImmutablePointEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -137,8 +137,38 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   };
 }
 
-const graphSetup = async () => {
-  const source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5';
+it("#2155 displays and copies just the selected index or length value from the native command", async () => {
+  const lines = [
+    "nui 1", "const items: number[] = [2, 7]", "const result: number = items[0 + 1]",
+    "const count: number = items.length", "const invalid: number = items[8]"
+  ];
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+  const inspected = [
+    [2, "items", "7", "items[0 + 1]"], [2, "[", "7", "items[0 + 1]"], [2, "]", "7", "items[0 + 1]"],
+    [2, "+", "1", "0 + 1"], [2, "0", "0", "0"], [3, "length", "2", "items.length"]
+  ] as const;
+  for (const [line, token, value, expression] of inspected) {
+    fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toHaveLength(1);
+    expect(picker.items[0]).toMatchObject({ label: value, description: `= ${expression}` });
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+  }
+  expect(request).toHaveBeenCalledTimes(inspected.length);
+  fixture.editor.selection.active = { line: 2, character: lines[2]!.indexOf("+") };
+  await run();
+  pickers.at(-1)!.esc();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("items") };
+  await run();
+  expect(pickers.at(-1)!.items[0]?.label).toBe("Close");
+  expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
+});
+
+const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5') => {
   const harness = setup(source);
   harness.fixture.editor.selection.active.line = 2;
   const local = harness.authority();
@@ -1146,6 +1176,54 @@ it("#2172 copies just the selected value of the nested definition-local const vi
   await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("11"));
 });
 
+it("#2158 displays one actual coalesce result and copies only the reached primitive", async () => {
+  const lines = ["nui 1", "record R(flag: boolean, label: string)",
+    'const r: R? = R(flag: false, label: "")', "const missing: R? = none",
+    "const flag: boolean = r?.flag ?? true", 'const label: string = r?.label ?? "fallback"',
+    'const reached: string = missing?.label ?? "fallback"'];
+  const { fixture, run, pickers, request } = setup(lines.join("\r\n"), "en", true);
+  for (const [i, token, copied, expression] of [
+    [4, "??", "false", "r?.flag ?? true"], [5, "??", "", 'r?.label ?? "fallback"'],
+    [6, '"fallback"', "fallback", '"fallback"']
+  ] as const) {
+    fixture.editor.selection.active = { line: i, character: lines[i]!.indexOf(token) };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items.map(item => [item.label, item.description])).toEqual([[i === 4 ? copied : JSON.stringify(copied), "= " + expression]]);
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(copied);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("?.") + 2 };
+  await run();
+  expect(request).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("true") };
+  await run();
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+  fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("??") };
+  await run();
+  pickers.at(-1)!.esc();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+});
+
+it("#2158 graph coalesce and fallback never dispatch or copy through the registered command", async () => {
+  for (const initializer of ["[]", "none"]) {
+    const line = "const seen: number = items?.length ?? 17";
+    const source = ["nui 1", 'import "./parts.nui" as lib', `const items: number[]? = ${initializer}`, line].join("\n");
+    const harness = await graphSetup(source);
+    for (const token of ["??", "17"]) {
+      harness.fixture.editor.selection.active = { line: 3, character: line.indexOf(token) };
+      await harness.run();
+      expect(harness.pickers.at(-1)!.items[0]?.label).toBe("Close");
+    }
+    expect(harness.request).not.toHaveBeenCalled();
+    expect(harness.rust.get).not.toHaveBeenCalled();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }
+});
+
 it.each([false, true])("#2156 shows only the selected authored field result and copies only its value (ordered=%s)", async ordered => {
   const declaration = 'const c: Config = Config(label: "", amount: 5 + 7, flag: false)';
   const lines = ["nui 1", "record Config(amount: number, flag: boolean, label: string)",
@@ -1203,4 +1281,189 @@ it.each([false, true])("#2156 B1 refuses unsupported field initializers before r
   await run();
   expect(request).toHaveBeenCalledTimes(1);
   expect(pickers.at(-1)?.items.map(item => [item.label, item.description])).toEqual([["10", "= 3 + 7"]]);
+});
+
+it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
+  "#2197 reads an immutable authored point with no drawable and copies its exact rows (%s)", async (language, label) => {
+    const line = "const Saved: point = coordinate(x: 3, y: 4)";
+    const { fixture, run, request, pickers } = setup("nui 1\r\n" + line, language, true);
+    for (const [i, column, copy] of [[0, 6, "(3, 4)"], [1, 8, "3"], [2, 11, "4"]] as const) {
+      fixture.editor.selection.active = { line: 1, character: column };
+      await run();
+      expect(request).toHaveBeenCalledTimes(i + 1);
+      expect(request.mock.calls[i]?.[0].inspectionSelector).toBeUndefined();
+      const picker = pickers[i]!;
+      expect(picker.items.map(item => [item.label, item.description])).toEqual([["(3, 4)", label], ["3", "x"], ["4", "y"]]);
+      picker.select(i);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
+    }
+    expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+  }
+);
+
+it("#2197 does not acquire evaluation for an import-backed point or a non-name token", async () => {
+  const line = "const Saved: point = coordinate(x: 3, y: 4)";
+  const graph = await graphSetup(['nui 1', 'import "./parts.nui" as lib', line].join("\n"));
+  graph.fixture.editor.selection.active = { line: 2, character: 6 };
+  const graphCompile = graph.authority()?.graphAuthority?.compiled;
+  expect(graphCompile?.moduleRuntimeContext).toBeDefined();
+  expect(queryDslLocalImmutablePointEvaluationResult(graphCompile!, graph.fixture.editor.selection.active)).toBeNull();
+  await graph.run();
+  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  expect(graph.request).not.toHaveBeenCalled();
+  expect(graph.rust.get).not.toHaveBeenCalled();
+  expect(graph.verifySaved).not.toHaveBeenCalled();
+  const local = setup("nui 1\n" + line, "en", true);
+  local.fixture.editor.selection.active = { line: 1, character: line.indexOf("coordinate") };
+  await local.run();
+  expect(local.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  expect(local.request).not.toHaveBeenCalled();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#2197 shares current no-selector work and refuses failed, cancelled or stale native results", async () => {
+  const source = ["nui 1", "const Saved: point = coordinate(x: 3, y: 4)",
+    "const Broken: point = coordinate(x: 1 / 0, y: 4)"].join("\n");
+  const { fixture, run, request, payload, pickers } = setup(source, "en", true);
+  fixture.editor.selection.active = { line: 1, character: 6 };
+  let release!: (result: EvaluationPayload) => void;
+  request.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const first = run();
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  const second = run();
+  release(payload(request.mock.calls[0]![0]));
+  await Promise.all([first, second]);
+  expect(request).toHaveBeenCalledOnce();
+  const valid = pickers.at(-1)!;
+  expect(valid.items).toHaveLength(3);
+  valid.select(0);
+  fixture.generation++;
+  valid.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  fixture.editor.selection.active = { line: 2, character: 6 };
+  await run();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+
+  fixture.editor.selection.active = { line: 1, character: 6 };
+  request.mockRejectedValueOnce(new Error("offline"));
+  await run();
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  await run();
+  const cancelled = pickers.at(-1)!;
+  expect(cancelled.items).toHaveLength(3);
+  cancelled.select(0);
+  cancelled.esc();
+  cancelled.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
+
+it("#2188 shows and copies the canonical ordinary line length through the registered command", async () => {
+  const line = "line Edge = segment(start: (0, 0), end: (10, 0))";
+  const { fixture, run, request, pickers } = setup("nui 1\n" + line, "en", true);
+  fixture.editor.selection.active = { line: 1, character: line.indexOf("Edge") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+  const picker = pickers[0]!;
+  expect(picker.items.map(item => [item.label, item.description])).toEqual([
+    ["10", "Length"], ["(0, 0)", "Start point"], ["(10, 0)", "End point"],
+    ["0", "Start angle"], ["180", "End angle"]
+  ]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("10");
+});
+
+it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only the active raw row (%s)", async language => {
+  const source = [
+    "nui 1", "group G {",
+    "  line Edge = segment(start: (0, 0), end: (10, 0))",
+    "  arc Round = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+    "  line Offset = offset(sources: [Edge], distance: 2, side: @right, closed: false)",
+    "  line Next = segment(start: (10,0), end: (10,10))",
+    "  line Joined = join(paths: [Edge, Next], closed: false)",
+    "  line Poly = polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
+    '  text Caption = label(text: "🧵$(mark)", anchor: (2,3), size: 6, angleDeg: -30)',
+    '  image Image = image(source: "positive.png", origin: (2,3), naturalWidthPx: 300, naturalHeightPx: 150, sourceDpi: 300, targetPixelsPerMm: 10, scale: 2, angleDeg: -30, mirrorX: false)',
+    "}"
+  ];
+  const { fixture, run, request, pickers } = setup(source.join("\r\n"), language, true);
+  const rowLabels = {
+    en: ["Length", "Radius", "Center point", "Start point", "End point", "Start angle", "End angle", "Sweep angle",
+      "Start radius angle", "End radius angle", "Closed", "Text", "Anchor", "Font size", "Angle", "Origin", "Width", "Height"],
+    ja: ["長さ", "半径", "中心点", "始点", "終点", "始点角度", "終点角度", "回転角", "始点半径角度", "終点半径角度",
+      "閉じているか", "文字列", "基準座標", "文字サイズ", "角度", "基準座標", "幅", "高さ"]
+  } as const;
+  const cases = [
+    [2, "Edge", [0, 3, 4, 5, 6], ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    [3, "Round", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      [String(Math.PI * 5), "10", "(0, 0)", "(10, 0)", `(${Math.cos(Math.PI / 2) * 10}, 10)`, "90", "0", "90", "0", "90"]],
+    [4, "Curve", [0, 3, 4, 5, 6], ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    [5, "Offset", [0, 3, 4, 10, 5, 6], ["10", "(0, -2)", "(10, -2)", "false", "0", "180"]],
+    [7, "Joined", [0, 3, 4, 10, 5, 6], ["20", "(0, 0)", "(10, 10)", "false", "0", "270"]],
+    [8, "Poly", [0, 3, 4, 10, 5, 6], ["7", "(0, 0)", "(4, 3)", "false", "0", "270"]],
+    [9, "Caption", [11, 12, 13, 14], ["🧵$(mark)", "(2, 3)", "6", "-30"]],
+    [10, "Image", [15, 16, 17, 14], ["(2, 3)", "50.8", "25.4", "-30"]]
+  ] as const;
+  let invocations = 0;
+  for (const [line, name, descriptions, copies] of cases) {
+    const start = source[line]!.indexOf(name);
+    for (const [index, copy] of copies.entries()) {
+      fixture.editor.selection.anchor = { line: 0, character: 0 };
+      fixture.editor.selection.active = { line, character: start + [0, 1, name.length][index % 3]! };
+      await run();
+      expect(request).toHaveBeenCalledTimes(++invocations);
+      expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("inspectionSelector");
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(row => row.description)).toEqual(descriptions.map(i => rowLabels[language][i]));
+      expect(picker.activeItems).toEqual([picker.items[0]]);
+      expect(picker.items[index]?.label).toBe(line === 9 && index === 0 ? '"🧵\\u0024(mark)"' : copy);
+      picker.select(index);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(invocations);
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
+    }
+  }
+});
+
+it("#2188 keeps strict failure and stale/cancelled publications out of the clipboard", async () => {
+  const line = "line Edge = segment(start: (0, 0), end: (10, 0))";
+  const caption = 'text Caption = label(text: "", anchor: (2, 3), size: 6)';
+  const { fixture, run, request, pickers } = setup(["nui 1", line, caption].join("\n"));
+  fixture.editor.selection.active = { line: 1, character: line.indexOf("Edge") + "Edge ".length };
+  await run();
+  expect(request).not.toHaveBeenCalled();
+
+  fixture.editor.selection.active.character = line.indexOf("Edge");
+  request.mockRejectedValueOnce(new Error("Rust failed"));
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+
+  await run();
+  const stale = pickers.at(-1)!;
+  expect(stale.items).toHaveLength(5);
+  stale.select(0);
+  fixture.doc.version++;
+  stale.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  fixture.editor.selection.active = { line: 2, character: caption.indexOf("Caption") };
+  await run();
+  const empty = pickers.at(-1)!;
+  expect(empty.items[0]?.label).toBe('""');
+  empty.select(0);
+  empty.esc();
+  empty.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  await run();
+  pickers.at(-1)!.select(0);
+  pickers.at(-1)!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("");
 });

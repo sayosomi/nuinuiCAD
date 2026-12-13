@@ -1465,8 +1465,16 @@ export const lowerExpression = (
       };
     }
     if (target.record.kind === "recordCollectionIndex") {
+      const record = target.record;
+      const collectionId = collectionValueIdFor(record.collectionValueId);
+      if (record.directOptionalRead) return {
+        collectionValueId: indexedRecordValueCollectionIdFor(collectionId, record.index.ast, record.directOptionalRead.statementId),
+        collectionLength: 1,
+        targetSourceOrder: collectionSourceOrderFor(record.directOptionalRead.statementIndex),
+        fieldPath
+      };
       return {
-        collectionValueId: collectionValueIdFor(target.record.collectionValueId),
+        collectionValueId: collectionId,
         collectionLength: target.record.collectionLength,
         targetSourceOrder: collectionSourceOrderFor(target.record.targetSourceOrder),
         fieldPath
@@ -4220,7 +4228,9 @@ export const compileModuleScalarRuntime = ({
       context: InstanceContext | null,
       sourceOrder: number
     ): void => {
-      const valueId = indexedRecordValueCollectionIdFor(collectionValueIdFor(target.collectionValueId, context), target.index.ast);
+      const valueId = indexedRecordValueCollectionIdFor(
+        collectionValueIdFor(target.collectionValueId, context), target.index.ast, target.directOptionalRead?.statementId
+      );
       if (registeredRecordValueIds.has(valueId)) return;
       registeredRecordValueIds.add(valueId);
       const index = lowerCollectionScalar(target.index, context ?? undefined);
@@ -5070,10 +5080,18 @@ export const compileModuleScalarRuntime = ({
             ? Math.max(0, Math.floor(executionPositionForValue(context.path, target.record.statementIndex)))
             : Math.max(0, Math.floor(executionPositionForValue([], target.record.statementIndex)));
         } else if (target.record.kind === "recordCollectionIndex") {
-          sourceValueId = collectionValueIdFor(target.record.collectionValueId, context);
-          sourceOrder = context
-            ? Math.max(0, Math.floor(executionPositionForValue(context.path, target.record.targetSourceOrder)))
-            : target.record.targetSourceOrder;
+          const record = target.record;
+          const collectionId = collectionValueIdFor(record.collectionValueId, context);
+          if (record.directOptionalRead) {
+            sourceOrder = executionPositionForValue(context?.path ?? [], record.directOptionalRead.statementIndex);
+            appendIndexedRecordSelection(record, context, sourceOrder);
+            sourceValueId = indexedRecordValueCollectionIdFor(collectionId, record.index.ast, record.directOptionalRead.statementId);
+          } else {
+            sourceValueId = collectionId;
+            sourceOrder = context
+              ? Math.max(0, Math.floor(executionPositionForValue(context.path, record.targetSourceOrder)))
+              : record.targetSourceOrder;
+          }
         } else if (target.record.kind === "deferredModuleRecordExport" || target.record.kind === "recordParameter" && context) {
           const recordParameter = recordParameterCollectionForTargetContext(target, context);
           if (recordParameter) {
