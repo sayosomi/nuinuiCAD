@@ -143,6 +143,41 @@ const directFixture = async () => {
   return { library, root, rootBundle, libraryRoot, libraryBundle, rootView, libraryView, rootIndex, libraryIndex, proof };
 };
 
+it("#1967 uses the defining saved slots for typed public names and keeps Record field identity", async () => {
+  const library = savedSource("typed-export-library", "typed-export-v1", [
+    "nui 1", "export record Box(x: number)", "export module Maker(n: number) {",
+    "  const Hidden: number = n + 1", "  const PrivateBox: Box = Box(x: n)",
+    "  const PrivateList: number[] = [n, n + 1]",
+    "  export { Amount: Hidden, Data: PrivateBox, Values: PrivateList }", "}"
+  ].join("\n"));
+  const root = rootSource("typed-export-caller", [
+    "nui 1", 'import "./library.nui" as lib', "instance M = lib::Maker(n: 9)",
+    "const R: lib::Box = M.Data",
+    "point A = coordinate(x: M.Amount, y: M.Data.x)",
+    "point B = coordinate(x: M.Values[0], y: M.Values.length)"
+  ].join("\n"));
+  const { graph, compiled } = await buildRoot(root, new Map([[root.documentId + "|./library.nui", library]]),
+    undefined, undefined, true);
+  expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const view = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled });
+  const index = buildMultiDocumentSemanticOccurrenceIndex({ graph, documentViews: [view] });
+  for (const [selector, name] of [
+    ["M.Amount", "Amount"], ["M.Data\n", "Data"], ["M.Data.x", "Data"], ["M.Values[0]", "Values"], ["M.Values.length", "Values"]
+  ] as const) {
+    const from = root.normalizedSource.indexOf(selector) + 2;
+    const left = library.normalizedSource.indexOf(name + ":");
+    expect.soft(queryMultiDocumentDefinition({ index, documentId: root.documentId, position: from + 1 }), selector)
+      .toMatchObject({
+        reference: { range: { from, to: from + name.length } },
+        target: { source: { documentId: library.documentId }, range: { from: left, to: left + name.length } }
+      });
+  }
+  const field = root.normalizedSource.indexOf("M.Data.x") + "M.Data.".length;
+  const fieldIdentity = view.occurrences.find(row => row.kind === "reference" && row.range.from === field &&
+    row.range.to === field + 1)?.identity;
+  expect(fieldIdentity?.localIdentity).toMatch(/^recordField:/);
+});
+
 describe("#1890 coordinated public member proof", () => {
   it("#1967 follows only the exact saved public slot, not a same-named foreign slot or the internal target", async () => {
     const memberText = [

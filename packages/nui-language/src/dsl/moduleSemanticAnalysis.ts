@@ -1042,6 +1042,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             exportedStatementId: scalarExport.exportedStatementId,
             exportedStatementIndex: scalarExport.exportedStatementIndex,
             declaredType: scalarExport.declaredType,
+            ...(scalarExport.exportedIdentity ? { exportedIdentity: scalarExport.exportedIdentity } : {}),
             referenceSpan,
             instanceSpan: qualified.instanceSpan,
             memberSpan: qualified.memberSpan
@@ -1416,6 +1417,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           exportedStatementId: exported.exportedStatementId,
           exportedStatementIndex: exported.exportedStatementIndex,
           valueType: exported.valueType,
+          ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
           referenceSpan: reference.span,
           instanceSpan: qualified.instanceSpan,
           memberSpan: qualified.memberSpan,
@@ -2281,7 +2283,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const qualifiedScalarExportFor = (
     qualified: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
-  ): { kind: "scalar"; exportedStatementId: StatementIdentity; exportedStatementIndex: number; declaredType: ScalarType }
+  ): { kind: "scalar"; exportedStatementId: StatementIdentity; exportedStatementIndex: number; declaredType: ScalarType; exportedIdentity?: ResolvedModuleExport["exportedIdentity"] }
     | Pick<ResolvedModuleGeometryExport, "kind" | "exportedStatementId" | "exportedStatementIndex" | "category" | "interfaceType" | "exportedIdentity">
     | { kind: "private"; exportedStatementIndex: number }
     | null => {
@@ -2294,7 +2296,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           kind: "scalar",
           exportedStatementId: exported.exportedStatementId,
           exportedStatementIndex: exported.exportedStatementIndex,
-          declaredType: exported.declaredType
+          declaredType: exported.declaredType,
+          ...(exported.sourceSlot && exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {})
         };
       }
       return exported?.kind === "geometry"
@@ -2353,7 +2356,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const qualifiedCollectionExportFor = (
     qualified: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
-  ): { kind: "collection"; exportedStatementId: StatementIdentity; exportedStatementIndex: number; valueType: import("./dslValueTypes").DslArrayValueType; declaredValueType?: DslValueType }
+  ): { kind: "collection"; exportedStatementId: StatementIdentity; exportedStatementIndex: number; valueType: import("./dslValueTypes").DslArrayValueType; declaredValueType?: DslValueType; exportedIdentity?: ResolvedModuleExport["exportedIdentity"] }
     | { kind: "private"; exportedStatementIndex: number }
     | null => {
     const instance = instances.find((candidate) => candidate.statementId === qualified.instance.statementId);
@@ -2366,6 +2369,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             exportedStatementId: exported.exportedStatementId,
             exportedStatementIndex: exported.exportedStatementIndex,
             valueType: exported.valueType,
+            ...(exported.sourceSlot && exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
             ...(exported.declaredValueType ? { declaredValueType: exported.declaredValueType } : {})
           }
         : null;
@@ -5396,6 +5400,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               exportedStatementId: exported.exportedStatementId,
               exportedStatementIndex: exported.exportedStatementIndex,
               valueType: exported.valueType,
+              ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
               referenceSpan: reference.span,
               instanceSpan: qualified.instanceSpan,
               memberSpan: qualified.memberSpan
@@ -6542,6 +6547,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             exportedStatementId: exported.exportedStatementId,
             exportedStatementIndex: exported.exportedStatementIndex,
             valueType: exported.valueType,
+            ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {}),
             referenceSpan: span,
             instanceSpan: deferredQualified!.instanceSpan,
             memberSpan: deferredQualified!.memberSpan

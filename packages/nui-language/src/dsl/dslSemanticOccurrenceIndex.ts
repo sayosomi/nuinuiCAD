@@ -13,6 +13,7 @@ import type { CompiledDslDocument } from "./dslDocument";
 import {
   createModuleSemanticRangeIndex,
   moduleSemanticTargetKey,
+  modulePublicSlotForTypedReference,
   moduleSourceTargetForDeferredGeometry,
   moduleShorthandParameterTargetAt,
   type ModuleSemanticTarget
@@ -141,6 +142,15 @@ export const semanticIdentityForModuleTarget = (
     if (elementId) return { kind: "element", elementId };
   }
   return { kind: "module", target };
+};
+
+const typedPublicSlotIdentity = (
+  compiled: CompiledDslDocument,
+  reference: Parameters<typeof modulePublicSlotForTypedReference>[1],
+  family: Parameters<typeof modulePublicSlotForTypedReference>[2]
+): DslSemanticIdentity | null => {
+  const target = modulePublicSlotForTypedReference(compiled, reference, family);
+  return target && { kind: "module", target };
 };
 
 const elementIdentity = (compiled: CompiledDslDocument, elementId: string | null): DslSemanticIdentity | null =>
@@ -301,6 +311,8 @@ const addTypedOccurrences = (
       kind: "module", target: { kind: "moduleInstance", statementId: instance.statementId }
     });
     add("reference", physical.from + member.nameRange.start, physical.from + member.nameRange.end,
+      typedPublicSlotIdentity(compiled, { instanceStatementId: instance.statementId, exportName: exported.name,
+        exportedStatementId: exported.exportedStatementId, exportedIdentity: exported.exportedIdentity }, "scalar") ??
       semanticIdentityForModuleTarget(compiled, {
         kind: "moduleSource", statementId: exported.exportedStatementId, documentId: definition.documentId
       }));
@@ -685,10 +697,10 @@ const addRootRecordReferenceOccurrence = (
     kind: "module",
     target: { kind: "moduleInstance", statementId: qualified.instanceStatementId }
   });
-  add("reference", qualified.memberRange.from, qualified.memberRange.to, {
-    kind: "module",
-    target: { kind: "moduleSource", statementId: qualified.exportedStatementId }
-  });
+  add("reference", qualified.memberRange.from, qualified.memberRange.to,
+    typedPublicSlotIdentity(compiled, { ...qualified, exportName: qualified.exported.name,
+      exportedIdentity: qualified.exported.exportedIdentity }, "record") ??
+    { kind: "module", target: { kind: "moduleSource", statementId: qualified.exportedStatementId } });
 };
 
 const addRootRecordCollectionIndexOccurrence = (
@@ -858,10 +870,9 @@ const addModuleRecordTarget = (
         kind: "module",
         target: { kind: "moduleInstance", statementId: collection.instanceStatementId }
       }, "reference");
-      addPhysicalOccurrence(add, compiled, statementIndex, collection.memberSpan, {
-        kind: "module",
-        target: { kind: "moduleSource", statementId: collection.exportedStatementId }
-      }, "reference");
+      addPhysicalOccurrence(add, compiled, statementIndex, collection.memberSpan,
+        typedPublicSlotIdentity(compiled, collection, "collection") ??
+        { kind: "module", target: { kind: "moduleSource", statementId: collection.exportedStatementId } }, "reference");
     } else if (collection.kind === "collectionParameter") {
       addPhysicalOccurrence(add, compiled, statementIndex, target.nameSpan, semanticIdentityForModuleTarget(compiled, {
         kind: "moduleParameter",
@@ -890,9 +901,9 @@ const addModuleRecordTarget = (
   const localRecord = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles &&
     (!target.exportedIdentity || target.exportedIdentity.documentId === compiled.moduleRuntimeContext?.rootDocumentId) &&
     compiled.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.has(target.exportedStatementId);
-  addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan, localRecord
-    ? recordValueIdentityOccurrence(target.exportedStatementId)
-    : { kind: "module", target: { kind: "moduleSource", statementId: target.exportedStatementId } }, "reference");
+  addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan, typedPublicSlotIdentity(compiled, target, "record") ??
+    (localRecord ? recordValueIdentityOccurrence(target.exportedStatementId)
+      : { kind: "module", target: { kind: "moduleSource", statementId: target.exportedStatementId } }), "reference");
 };
 
 type QualifiedModuleRecordExportOccurrence = {
@@ -923,9 +934,14 @@ const qualifiedModuleRecordExportAt = (
   const instanceLookup = resolveSourceLexicalDeclaration(namespace, statementIndex, instanceSegment.name);
   if (instanceLookup.kind !== "resolved" || instanceLookup.declaration.kind !== "moduleInstance") return null;
   const instance = analysis.instancesByStatementId.get(instanceLookup.declaration.statementId);
-  const definition = instance?.callee && analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
+  const callee = instance?.callee;
+  const definition = callee && (callee.definitionDocumentId !== undefined && callee.definitionDocumentId !== analysis.documentId
+    ? compiled.moduleRuntimeContext?.definitionFor(callee.definitionIdentity)
+    : analysis.definitionsByStatementId.get(callee.definitionStatementId));
   const exported = definition?.exports.find((entry) => entry.kind === "record" && entry.name === memberSegment.name);
-  if (!instance || !exported || exported.kind !== "record" || (expectedTypeIdentity !== null && exported.typeIdentity !== expectedTypeIdentity)) return null;
+  if (!instance || !exported || exported.kind !== "record" ||
+      (callee?.definitionDocumentId !== undefined && callee.definitionDocumentId !== analysis.documentId && !exported.sourceSlot) ||
+      (expectedTypeIdentity !== null && exported.typeIdentity !== expectedTypeIdentity)) return null;
   return {
     instanceRange: { from: instanceSegment.start, to: instanceSegment.end },
     memberRange: { from: memberSegment.start, to: memberSegment.end },
@@ -1015,10 +1031,10 @@ const addSyntheticRecordFieldOccurrences = (compiled: CompiledDslDocument, add: 
         kind: "module",
         target: { kind: "moduleInstance", statementId: qualified.instanceStatementId }
       });
-      add("reference", qualified.memberRange.from, qualified.memberRange.to, {
-        kind: "module",
-        target: { kind: "moduleSource", statementId: qualified.exportedStatementId }
-      });
+      add("reference", qualified.memberRange.from, qualified.memberRange.to,
+        typedPublicSlotIdentity(compiled, { ...qualified, exportName: qualified.exported.name,
+          exportedIdentity: qualified.exported.exportedIdentity }, "record") ??
+        { kind: "module", target: { kind: "moduleSource", statementId: qualified.exportedStatementId } });
       addRecordFieldPathOccurrences(qualified.exported.definition, fieldRange.start, fieldName);
     }
   }
@@ -1535,6 +1551,14 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       return;
     }
     if (target.kind === "deferredModuleCollectionExportLength") {
+      const slot = typedPublicSlotIdentity(compiled, target, "collection");
+      if (slot) {
+        addPhysicalOccurrence(add, compiled, statementIndex, target.instanceSpan, {
+          kind: "module", target: { kind: "moduleInstance", statementId: target.instanceStatementId }
+        }, "reference");
+        addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan, slot, "reference");
+        return;
+      }
       const physical = physicalRange(compiled, statementIndex, nameSpan);
       const source = compiled.spans.sourceMap.source;
       const ranges = physical ? readDslReferencePathSegments(source, physical.from, physical.to) : null;
@@ -1667,10 +1691,9 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         kind: "module",
         target: { kind: "moduleInstance", statementId: target.instanceStatementId }
       }, "reference");
-      addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan, {
-        kind: "module",
-        target: { kind: "moduleSource", statementId: target.exportedStatementId }
-      }, "reference");
+      addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan,
+        typedPublicSlotIdentity(compiled, target, "collection") ??
+        { kind: "module", target: { kind: "moduleSource", statementId: target.exportedStatementId } }, "reference");
       return;
     }
     if (target.kind === "deferredModuleExportProperty") {
@@ -1737,10 +1760,9 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         kind: "module",
         target: { kind: "moduleInstance", statementId: target.instanceStatementId }
       }, "reference");
-      addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan, {
-        kind: "module",
-        target: { kind: "moduleSource", statementId: target.exportedStatementId }
-      }, "reference");
+      addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan,
+        typedPublicSlotIdentity(compiled, target, "collection") ??
+        { kind: "module", target: { kind: "moduleSource", statementId: target.exportedStatementId } }, "reference");
     }
   };
   const addRecordValueExpression = (statementIndex: number, expression: ModuleRecordValueExpressionSemantic): void => {
@@ -2088,8 +2110,27 @@ const addModuleOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence)
       .filter((declaration) => declaration.kind === "recordValue")
       .map((declaration) => declaration.statementId)
   );
+  // Record declarations are already contributed by their own semantic owner;
+  // only the source-only export RHS is additionally projected here.
+  const recordExportTargets = new Set<string>();
+  for (const definition of semanticCompiled.moduleSemanticAnalysis?.definitions ?? []) {
+    for (const slot of definition.sourceExportEntries ?? []) {
+      const physical = slot.targetSegmentPhysicalSpans?.at(-1);
+      if (physical?.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+          !recordValueStatementIds.has(slot.targetStatementId)) continue;
+      for (const range of physical.segments) {
+        recordExportTargets.add(JSON.stringify([slot.targetStatementId, range.from, range.to]));
+      }
+    }
+  }
   for (const token of index.tokens) {
-    if (token.target.kind === "moduleSource" && token.target.documentId === undefined && recordValueStatementIds.has(token.target.statementId)) continue;
+    if (token.target.kind === "moduleSource" && token.target.documentId === undefined && recordValueStatementIds.has(token.target.statementId)) {
+      const { statementId } = token.target;
+      if (recordExportTargets.has(JSON.stringify([statementId, token.from, token.to]))) {
+        add("reference", token.from, token.to, recordValueIdentityOccurrence(statementId));
+      }
+      continue;
+    }
     const identity = semanticIdentityForModuleTarget(compiled, token.target);
     if (!identity) continue;
     const declaration = index.declarationByTarget.get(moduleSemanticTargetKey(token.target));

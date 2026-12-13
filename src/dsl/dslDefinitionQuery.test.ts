@@ -965,3 +965,39 @@ it("#1967 sends public use to its slot and each table target segment to its inte
   expect(queryDslDefinition({ source: { ...current, sourceRevision: sourceRevision + 1 }, semantic,
     position: publicUse + 1 })).toBeNull();
 });
+
+it("#1967 follows typed public scalar, Record and collection selectors to their authored left slots", () => {
+  const source = [
+    "nui 1", "record Box(x: number)",
+    "module Maker(n: number) {", "  const PrivateNumber: number = n + 1",
+    "  const PrivateBox: Box = Box(x: n)", "  const PrivateList: number[] = [n, n + 1]",
+    "  export { Amount: PrivateNumber, Data: PrivateBox, Values: PrivateList }", "}",
+    "instance M = Maker(n: 9)",
+    "const A: number = M.Amount", "const R: Box = M.Data",
+    "const X: number = M.Data.x",
+    "const Y: number = M.Values[0]", "const L: number = M.Values.length"
+  ].join("\n");
+  const sourceRevision = 18;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `typed-slot-${index}`])) });
+  expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const semantic = { sourceRevision, compiled };
+  const current = { normalizedSource: source, sourceRevision };
+  const definition = (from: number) => queryDslDefinition({ source: current, semantic, position: from + 1 });
+  const ref = (from: number, token: string) => ({ from, to: from + token.length });
+  for (const [selector, publicName] of [
+    ["M.Amount", "Amount"], ["M.Data\n", "Data"], ["M.Data.x", "Data"], ["M.Values[0]", "Values"], ["M.Values.length", "Values"]
+  ] as const) {
+    const from = source.indexOf(selector) + 2;
+    expect.soft(definition(from), selector).toEqual({
+      referenceRange: ref(from, publicName), declarationRange: ref(source.indexOf(publicName + ":"), publicName)
+    });
+  }
+  for (const name of ["PrivateNumber", "PrivateBox", "PrivateList"]) {
+    expect.soft(definition(source.lastIndexOf(name)), name).toEqual({
+      referenceRange: ref(source.lastIndexOf(name), name),
+      declarationRange: ref(source.indexOf(name), name)
+    });
+  }
+});

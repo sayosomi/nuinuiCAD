@@ -12,7 +12,8 @@ import type {
   ModuleRecordReferenceSemantic,
   ModuleSourceTarget,
   ModuleSemanticAnalysis,
-  ModuleSourceExportEntry
+  ModuleSourceExportEntry,
+  ResolvedModuleExport
 } from "./moduleSemanticTypes";
 import type { DslSpan } from "./dslTypes";
 import type { StatementIdentity } from "../document/statementIdentity";
@@ -110,6 +111,34 @@ const publicSlotTarget = (source: ModuleSourceExportEntry, moduleStatementId: St
   kind: "moduleExportSlot", statementId: source.blockStatementId, moduleStatementId, entryIndex: source.entryIndex,
   ...(documentId !== undefined ? { documentId } : {})
 });
+
+/** Reuse the exact compiler-approved instance export, never a same-named local declaration. */
+export const modulePublicSlotForTypedReference = (
+  compiled: CompiledDslDocument,
+  reference: {
+    instanceStatementId: StatementIdentity;
+    exportName: string;
+    exportedStatementId: StatementIdentity;
+    exportedIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
+  },
+  family: ResolvedModuleExport["kind"]
+): Extract<ModuleSemanticTarget, { kind: "moduleExportSlot" }> | null => {
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  const instance = analysis?.instancesByStatementId.get(reference.instanceStatementId);
+  const callee = instance?.callee;
+  if (!callee || instance.calleeResolution !== "resolved") return null;
+  const documentId = callee.definitionDocumentId;
+  const foreign = documentId !== undefined && analysis?.documentId !== documentId;
+  const context = compiled.moduleRuntimeContext;
+  if (foreign && (!context?.valid || context.rootDocumentId !== analysis?.documentId)) return null;
+  const definition = foreign ? context?.definitionFor(callee.definitionIdentity)
+    : analysis?.definitionsByStatementId.get(callee.definitionStatementId);
+  const entry = definition?.exports.find(item => item.kind === family && item.name === reference.exportName);
+  if (!definition || !entry?.sourceSlot || entry.exportedStatementId !== reference.exportedStatementId ||
+      (reference.exportedIdentity && (entry.exportedIdentity?.documentId !== reference.exportedIdentity.documentId ||
+        entry.exportedIdentity.localIdentity !== reference.exportedIdentity.localIdentity))) return null;
+  return publicSlotTarget(entry.sourceSlot, definition.statementId, foreign ? documentId : undefined);
+};
 
 export const moduleShorthandParameterTargetAt = (
   compiled: CompiledDslDocument,
@@ -360,10 +389,15 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
       addSourceTarget(statementIndex, target.collectionTarget, target.nameSpan);
       return;
     }
-    if (target?.kind === "deferredModuleCollectionExport") {
-      add(statementIndex, target.instanceSpan, { kind: "moduleInstance", statementId: target.instanceStatementId });
-      add(statementIndex, target.memberSpan, { kind: "moduleSource", statementId: target.exportedStatementId });
-      return;
+    if (target?.kind === "deferredModuleCollectionExport" || target?.kind === "deferredModuleCollectionExportLength" ||
+        target?.kind === "deferredModuleRecordExport") {
+      const slot = modulePublicSlotForTypedReference(compiled, target,
+        target.kind === "deferredModuleRecordExport" ? "record" : "collection");
+      if (slot || target.kind === "deferredModuleCollectionExport") {
+        add(statementIndex, target.instanceSpan, { kind: "moduleInstance", statementId: target.instanceStatementId });
+        add(statementIndex, target.memberSpan, slot ?? { kind: "moduleSource", statementId: target.exportedStatementId });
+        return;
+      }
     }
     const editorTarget = sourceTarget(target);
     if (!editorTarget) return;
@@ -376,7 +410,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     if (!expression) return;
     for (const reference of expression.references) {
       if (reference.target?.kind === "recordField") continue;
-      if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(statementIndex, reference, add, addSourceTarget);
+      if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(compiled, statementIndex, reference, add, addSourceTarget);
       else addSourceTarget(statementIndex, reference.target, reference.nameSpan);
     }
     for (const reference of expression.geometryProperties) {
@@ -424,7 +458,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
         }}, true);
         if (parameter.defaultExpression) {
           for (const reference of parameter.defaultExpression.references) {
-            if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(statementIndex, reference, add, addSourceTarget);
+            if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(compiled, statementIndex, reference, add, addSourceTarget);
             else addSourceTarget(statementIndex, reference.target, scalarReferenceSpan(reference));
           }
           for (const reference of parameter.defaultExpression.geometryProperties) addGeometryPropertyReference(compiled, statementIndex, reference, add, addSourceTarget);
@@ -498,7 +532,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
       }});
       if (binding.argumentIndex !== null && binding.value?.kind === "scalar") {
         for (const reference of binding.value.expression.references) {
-          if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(statementIndex, reference, add, addSourceTarget);
+          if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(compiled, statementIndex, reference, add, addSourceTarget);
           else addSourceTarget(statementIndex, reference.target, scalarReferenceSpan(reference));
         }
         for (const reference of binding.value.expression.geometryProperties) addGeometryPropertyReference(compiled, statementIndex, reference, add, addSourceTarget);
@@ -519,12 +553,29 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
   // The role parser retains each authored module member's exact split
   // spans, even in a drawable's numeric argument. Do not reconstruct
   // a member from the already-lowered runtime scalar identifier.
+  const drawableIndexById = new Map([...compiled.statementMap?.elementIdByStatementIndex ?? []]
+    .map(([statementIndex, elementId]) => [elementId, statementIndex]));
   for (const [statementId, sites] of analysis.rootElementScalarExpressionsByStatementId) {
-    const statementIndex = indexById.get(statementId);
+    const statementIndex = indexById.get(statementId) ?? drawableIndexById.get(statementId);
     if (statementIndex === undefined) continue;
-    for (const site of sites) for (const reference of site.expression.references) {
-      if (reference.authoredMember && reference.target?.kind === "deferredModuleScalarExport") {
-        addScalarReference(statementIndex, reference, add, addSourceTarget);
+    for (const site of sites) {
+      for (const reference of site.expression.references) {
+        const target = reference.target;
+        if (reference.authoredMember && target?.kind === "deferredModuleScalarExport") {
+          if (indexById.has(statementId) || modulePublicSlotForTypedReference(compiled, target, "scalar")) {
+            addScalarReference(compiled, statementIndex, reference, add, addSourceTarget);
+          }
+        } else if (target?.kind === "deferredModuleCollectionExport" &&
+            modulePublicSlotForTypedReference(compiled, target, "collection")) {
+          addSourceTarget(statementIndex, target, reference.nameSpan);
+        }
+      }
+      for (const reference of site.expression.geometryProperties) {
+        const target = reference.target;
+        if (target?.kind === "deferredModuleCollectionExportLength" &&
+            modulePublicSlotForTypedReference(compiled, target, "collection")) {
+          addSourceTarget(statementIndex, target, reference.elementNameSpan);
+        }
       }
     }
   }
@@ -536,7 +587,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     for (const reference of site.expression.references) {
       if (reference.target?.kind === "recordField") continue;
       if (reference.target?.kind === "deferredModuleScalarExport") {
-        addScalarReference(statementIndex, reference, add, addSourceTarget);
+        addScalarReference(compiled, statementIndex, reference, add, addSourceTarget);
         continue;
       }
       if (!isRootGeometryValue) continue;
@@ -625,6 +676,7 @@ const addGeometryReference = (
 };
 
 const addScalarReference = (
+  compiled: CompiledDslDocument,
   statementIndex: number,
   reference: { nameSpan: DslSpan; target: ModuleSourceTarget | null },
   add: (statementIndex: number, span: DslSpan | null | undefined, target: ModuleSemanticTarget, declaration?: boolean) => void,
@@ -632,7 +684,9 @@ const addScalarReference = (
 ) => {
   const target = reference.target;
   if (target?.kind === "deferredModuleScalarExport") {
-    add(statementIndex, target.memberSpan, { kind: "moduleSource", statementId: target.exportedStatementId });
+    add(statementIndex, target.memberSpan, modulePublicSlotForTypedReference(compiled, target,
+      "scalar") ??
+      { kind: "moduleSource", statementId: target.exportedStatementId });
     add(statementIndex, target.instanceSpan, { kind: "moduleInstance", statementId: target.instanceStatementId });
     return;
   }
@@ -688,7 +742,9 @@ const addRecordReference = (
   const target = reference.target;
   if (!target) return;
   if (target.kind === "deferredModuleRecordExport") {
-    add(statementIndex, target.memberSpan, { kind: "moduleSource", statementId: target.exportedStatementId });
+    add(statementIndex, target.memberSpan, modulePublicSlotForTypedReference(compiled, target,
+      "record") ??
+      { kind: "moduleSource", statementId: target.exportedStatementId });
     add(statementIndex, target.instanceSpan, { kind: "moduleInstance", statementId: target.instanceStatementId });
     return;
   }
@@ -707,7 +763,7 @@ const addBodyReferences = (
       if (reference.target?.kind === "recordField") continue;
       const target = sourceTarget(reference.target);
       if (target?.kind === "moduleParameter") add(statementIndex, reference.nameSpan, target);
-      else if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(statementIndex, reference, add, addSourceTarget);
+      else if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(compiled, statementIndex, reference, add, addSourceTarget);
       else addSourceTarget(statementIndex, reference.target, reference.nameSpan);
     }
     for (const reference of site.expression.geometryProperties) addGeometryPropertyReference(compiled, statementIndex, reference, add, addSourceTarget);
@@ -718,7 +774,7 @@ const addBodyReferences = (
     const target = sourceTarget(reference.target);
     const span = reference.nameSpan;
     if (target?.kind === "moduleParameter") add(statementIndex, span, target);
-    else if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(statementIndex, reference, add, addSourceTarget);
+    else if (reference.target?.kind === "deferredModuleScalarExport") addScalarReference(compiled, statementIndex, reference, add, addSourceTarget);
     else addSourceTarget(statementIndex, reference.target, span);
   }
   for (const site of body.textTemplateHoles) {
