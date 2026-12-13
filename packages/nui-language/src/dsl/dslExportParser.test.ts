@@ -91,11 +91,13 @@ it.each([
   expect(parsed.diagnostics.filter(row => row.severity === "error").map(row => [row.line, row.code])).toEqual([[line, code]]);
 });
 
-it.each(["P", '"tip": P', "123"])(
-  "#1967 keeps a closed multiline table with invalid entry %s within the Module",
-  entry => {
-    const normalizedSource = ["nui 1", "module M() {", "  export {", "    " + entry + ",",
-      "    // keep the closing brace with the table", "  }", "  point P = coordinate(x: 0, y: 0)",
+it.each(["P", '"tip": P', "123"].flatMap(entry => [true, false].map(sameLine => ({ entry, sameLine }))))(
+  "#1967 keeps a closed malformed multiline table within the Module ($entry; inline close=$sameLine)",
+  ({ entry, sameLine }) => {
+    const closingLines = sameLine ? ["    " + entry + ", }"] :
+      ["    " + entry + ",", "    // keep the closing brace with the table", "  }"];
+    const endLine = sameLine ? 4 : 6;
+    const normalizedSource = ["nui 1", "module M() {", "  export {", ...closingLines, "  point P = coordinate(x: 0, y: 0)",
       "}", "point Outside = coordinate(x: 1, y: 1)"].join("\n");
     const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: 21 });
     const from = normalizedSource.indexOf("    " + entry + ",") + 4;
@@ -106,12 +108,12 @@ it.each(["P", '"tip": P', "123"])(
       })
     ]);
     expect(parsed.statements.find(row => row.kind === "moduleExportBlock")).toMatchObject({
-      line: 3, endLine: 6, entries: [], enclosing: { statementIndex: 1, branch: "then" }
+      line: 3, endLine, entries: [], enclosing: { statementIndex: 1, branch: "then" }
     });
     expect(parsed.statements.find(row => row.name === "P")).toMatchObject({
-      kind: "element", line: 7, enclosing: { statementIndex: 1, branch: "then" }
+      kind: "element", line: endLine + 1, enclosing: { statementIndex: 1, branch: "then" }
     });
-    expect(parsed.statements.filter(row => row.kind === "blockEnd").map(row => row.line)).toEqual([8]);
+    expect(parsed.statements.filter(row => row.kind === "blockEnd").map(row => row.line)).toEqual([endLine + 2]);
     expect(parsed.statements.find(row => row.name === "Outside")?.enclosing).toBeFalsy();
   }
 );

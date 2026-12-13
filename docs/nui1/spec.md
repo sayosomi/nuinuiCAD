@@ -1805,6 +1805,9 @@ export {
 }
 ```
 
+Each entry must use `PublicName: InternalTarget`. The colon and both sides are
+required; shorthand such as `export { Corner }` is invalid.
+
 A relative path such as `Outline::Corner` can traverse ordinary Groups owned
 by the Module. The target cannot be a Group itself, a parameter, a nested
 instance’s member, an index or property, an expression, or a declaration
@@ -1813,10 +1816,18 @@ twice. Placement within the Module is independent of declaration order;
 same-name mapping and a trailing comma are allowed. An absent or empty
 block publishes nothing.
 
-Callers use the public name, for example `foo.角`. The public entry and its
-internal target have separate source identities: Go to Definition from a
-caller lands on the entry’s left side; the right side points to the actual
-internal declaration. A public-name rename does not rename that declaration.
+Callers use the public name, for example `foo.角`. An explicit reference to
+a private member gets the dedicated `module-private-member` visibility
+diagnostic rather than treating it as a missing name.
+
+The public entry and its internal target have separate source identities.
+Go to Definition from an external use lands on the entry’s left side; the
+right-side path segments resolve to their internal declarations. Find
+References and Rename on a public name use the public slot and its external
+uses, including external mutation selectors, not the backing name. Find
+References and Rename on an internal declaration use its internal references,
+including the relevant right-side export path segment, and never change the
+public slot or its external uses.
 An export entry is not an executable declaration and does not create a new
 value, drawable, or runtime identity.
 

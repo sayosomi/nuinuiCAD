@@ -2642,7 +2642,8 @@ Module body declarations are private unless listed in its single optional
 `export { PublicName: internal::Name }` block. Entries can publish a named drawable
 or an eligible named const, including geometry, scalar, Record, and collection values.
 An internal reference may traverse ordinary Groups in the same Module with `::`.
-Public names are unique in their own namespace; a declaration may appear only once.
+Each entry requires both names separated by a colon; `export { Edge }` is
+not shorthand for `export { Edge: Edge }`. Public names are unique in their own namespace; a declaration may appear only once.
 An absent or empty block publishes nothing. The old `export` declaration prefix
 is not used for Module members.
 
@@ -2655,6 +2656,12 @@ may carry direct `enabled` and `visible` options. `enabled: false` prevents
 the instance body from evaluating/materializing; `visible: false` evaluates the
 instance and its exports but hides its presentation. Both options accept
 boolean literals or shared boolean references.
+
+An explicit private-member reference reports a visibility diagnostic.
+From an external use, Go to Definition opens the public entry’s left side.
+Find References and Rename follow the public name at external uses, including
+mutation selectors. Internal uses, including the right side of the export
+entry, follow the backing declaration instead.
 
 Module locals and exports may use the scalar, choice, geometry, and nominal-record
 collection value-for form.

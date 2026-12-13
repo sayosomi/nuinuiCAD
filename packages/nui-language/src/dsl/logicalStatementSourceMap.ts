@@ -130,11 +130,17 @@ const isRegularModuleExportContinuation = (code: string): boolean =>
 // statements or structural boundaries to find it.
 const closedModuleExportRecoveryEnd = (lines: readonly DslLexedLine[], start: number): number => {
   for (let index = start; index < lines.length; index += 1) {
-    const code = lines[index]!.codeText;
-    if (structuralKind(code) === "close") return index;
-    if (!isRegularModuleExportContinuation(code) &&
-        !/^\s*[\p{L}_][\p{L}\p{N}_]*\s*,?\s*$/u.test(code) &&
-        isUnsafeDslContinuationFragment(code)) return -1;
+    const line = lines[index]!;
+    const code = line.codeText.trimEnd();
+    if (line.unterminatedQuote) return -1;
+    const closes = code.endsWith("}") && valueControlFlowBraceDelta(code) === -1;
+    const fragment = closes ? code.slice(0, -1) : code;
+    // Braces and assignments within a quoted invalid name are not structural.
+    const structural = fragment.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "#");
+    if (/[{}]/.test(structural) || (!isRegularModuleExportContinuation(fragment) &&
+        !/^\s*[\p{L}_][\p{L}\p{N}_]*\s*,?\s*$/u.test(fragment) &&
+        isUnsafeDslContinuationFragment(structural))) return -1;
+    if (closes) return index;
   }
   return -1;
 };

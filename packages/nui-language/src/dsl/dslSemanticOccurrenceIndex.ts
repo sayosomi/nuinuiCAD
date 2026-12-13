@@ -2326,7 +2326,10 @@ const addTransformationOccurrences = (compiled: CompiledDslDocument, add: AddOcc
             kind: "module", target: { kind: "moduleInstance", statementId: instance.statementId }
           }, "reference");
           addPhysicalOccurrence(add, compiled, statementIndex, relative(selector.nameRange),
-            semanticIdentityForModuleTarget(compiled, { kind: "moduleSource",
+            exported.sourceSlot ? typedPublicSlotIdentity(compiled, {
+              instanceStatementId: instance.statementId, exportName: selector.name,
+              exportedStatementId: exported.exportedStatementId, exportedIdentity: exported.exportedIdentity
+            }, "geometry") : semanticIdentityForModuleTarget(compiled, { kind: "moduleSource",
               statementId: exported.exportedStatementId, documentId: definition?.documentId }), "reference");
         } else {
           addQualifiedPathOccurrences(compiled, add, statementIndex, relative(authored.pathRange),
@@ -2361,10 +2364,13 @@ const addTransformationOccurrences = (compiled: CompiledDslDocument, add: AddOcc
             kind: "module",
             target: { kind: "moduleInstance", statementId: moduleInstance.statementId }
           });
-          if (memberRange) add("reference", memberRange.start, memberRange.end, semanticIdentityForModuleTarget(compiled, {
-            kind: "moduleSource",
-            statementId: exported.exportedStatementId
-          }));
+          if (memberRange) add("reference", memberRange.start, memberRange.end,
+            exported.sourceSlot ? typedPublicSlotIdentity(compiled, {
+              instanceStatementId: moduleInstance.statementId, exportName: exported.name,
+              exportedStatementId: exported.exportedStatementId, exportedIdentity: exported.exportedIdentity
+            }, "geometry") : semanticIdentityForModuleTarget(compiled, {
+              kind: "moduleSource", statementId: exported.exportedStatementId
+            }));
         } else {
           addQualifiedPathOccurrences(
             compiled,
