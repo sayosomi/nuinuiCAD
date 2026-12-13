@@ -2447,7 +2447,7 @@ describe("#2188 multi-knot and closed-path independent result oracles", () => {
   }, 90_000);
 });
 
-describe("#2199 S0 materialized point final publication", () => {
+describe("#2199 materialized point final publication", () => {
   it("uses the materialized destination, not an immutable source or a different transformation stage", async () => {
     const source = [
       "nui 1", "const P: point = coordinate(x: 3, y: 4)", "const Q: point = coordinate(x: 3, y: 4)",
@@ -2470,10 +2470,18 @@ describe("#2199 S0 materialized point final publication", () => {
       expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name, type: "materializedPoint" });
       return id;
     };
-    const observed = identity("Observed");
-    const twin = identity("Twin");
-    const transformed = identity("Transformed");
-    const disabled = identity("Disabled");
+    const queried = (name: string) => {
+      const id = identity(name);
+      const line = source.findIndex(text => text.includes("point " + name + " ="));
+      expect(line).toBeGreaterThanOrEqual(0);
+      const value = queryDslDrawableEvaluationResult(doc, { line, character: source[line]!.indexOf(name) });
+      expect(value).toMatchObject({ elementId: id, allowedKinds: ["point"] });
+      return value!;
+    };
+    const observed = queried("Observed").elementId;
+    const twin = queried("Twin").elementId;
+    const transformed = queried("Transformed").elementId;
+    const disabled = queried("Disabled").elementId;
     expect(new Set([observed, twin, transformed, disabled]).size).toBe(4);
     const occurrence = (line: number, character: number) =>
       queryDslLocalImmutablePointEvaluationResult(doc, { line, character })!.occurrence;
@@ -2483,8 +2491,8 @@ describe("#2199 S0 materialized point final publication", () => {
     expect(doc.statements[5]?.name).toBe("Prefix");
     expect(prefix.sourceStatementId).toBeTruthy();
     expect(new Set([p.sourceStatementId, q.sourceStatementId, prefix.sourceStatementId]).size).toBe(3);
-    expect(queryDslPointEvaluationResult(doc, { line: 3, character: 6 })).toBeNull();
-    expect(queryDslPointEvaluationResult(doc, { line: 10, character: 8 })).toBeNull();
+    expect(queryDslPointEvaluationResult(doc, { line: 3, character: 6 })?.elementId).toBe(observed);
+    expect(queryDslPointEvaluationResult(doc, { line: 10, character: 8 })?.elementId).toBe(twin);
     expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
     const wire = buildRustEvaluationInput(fixture.elements, options);
     expect(wire).not.toHaveProperty("inspectionSelector");
@@ -2523,12 +2531,27 @@ describe("#2199 S0 materialized point final publication", () => {
         }
         for (const [id, name, x, y] of [[observed, "Observed", 3, 4], [twin, "Twin", 3, 4], [transformed, "Transformed", 11, 2]] as const) {
           expect(result.computedGeometry.get(id)).toMatchObject({ kind: "point", elementId: id, name, x, y });
-          expect(pointEvaluationResultRows(result, id)).toEqual(rows(x, y));
+          expect(drawableEvaluationResultRows(result, queried(name).elementId, queried(name).allowedKinds)).toEqual(rows(x, y));
         }
         expect(result.computedGeometry.get(seedId)).toMatchObject({ kind: "line", start: { x: 111, y: 202 }, end: { x: 117, y: 202 } });
         expect(result.effectiveVisibleElementIds?.has(twin)).toBe(false);
         expect(result.computedGeometry.has(disabled)).toBe(false);
         expect(pointEvaluationResultRows(result, disabled)).toBeNull();
+      }
+      const cutoff = fixture.elements.findIndex(element => element.id === transformed);
+      const earlier = fixture.elements.findIndex(element => element.id === observed);
+      expect(earlier).toBeGreaterThanOrEqual(0);
+      expect(cutoff).toBeGreaterThan(earlier);
+      const partial = { ...options, evaluationLimitIndex: cutoff };
+      const partialWire = buildRustEvaluationInput(fixture.elements, partial);
+      expect(partialWire.elements.slice(0, cutoff).map(element => element.id)).toContain(observed);
+      expect(partialWire.elements.slice(0, cutoff).map(element => element.id)).not.toContain(transformed);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, partial), await rust.evaluateInput(partialWire)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.evaluatedElementIds.has(observed)).toBe(true);
+        expect(result.evaluatedElementIds.has(transformed)).toBe(false);
+        expect(drawableEvaluationResultRows(result, queried("Observed").elementId, queried("Observed").allowedKinds)).toEqual(rows(3, 4));
+        expect(drawableEvaluationResultRows(result, queried("Transformed").elementId, queried("Transformed").allowedKinds)).toBeNull();
       }
       const limited = { ...options, evaluationLimitIndex: 0 };
       for (const payload of [evaluateElementsReferencePayload(fixture.elements, limited),

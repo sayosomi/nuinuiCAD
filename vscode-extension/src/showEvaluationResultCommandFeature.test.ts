@@ -1467,3 +1467,82 @@ it("#2188 keeps strict failure and stale/cancelled publications out of the clipb
   pickers.at(-1)!.accept();
   expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("");
 });
+
+it.each([["en", "Coordinates"], ["ja", "座標"]] as const)(
+  "#2199 uses the active materialized point name and copies only its selected value (%s)", async (language, label) => {
+    const lines = ["nui 1", "const P: point = coordinate(x: 3, y: 4)", "const Q: point = coordinate(x: 8, y: 9)",
+      "point Observed = from(source: P)", "point Twin = from(source: P, visible: false)", "point Other = from(source: Q)"];
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
+    fixture.editor.selection.anchor = { line: 5, character: 6 };
+    expect(request).not.toHaveBeenCalled();
+    for (const [i, delta, copied] of [[0, 0, "(3, 4)"], [1, 2, "3"], [2, "Observed".length, "4"]] as const) {
+      fixture.editor.selection.active = { line: 3, character: 6 + delta };
+      await run();
+      expect(request).toHaveBeenCalledTimes(i + 1);
+      expect(request.mock.calls[i]?.[0]).not.toHaveProperty("inspectionSelector");
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(row => [row.label, row.description])).toEqual([["(3, 4)", label], ["3", "x"], ["4", "y"]]);
+      picker.select(i);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(copied);
+    }
+    for (const [line, value] of [[4, "(3, 4)"], [5, "(8, 9)"]] as const) {
+      fixture.editor.selection.active = { line, character: 6 };
+      await run();
+      expect(pickers.at(-1)!.items.map(row => row.label)).toEqual([value, ...value.slice(1, -1).split(", ")]);
+    }
+    expect(request).toHaveBeenCalledTimes(5);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+  }
+);
+
+it("#2199 refuses non-name, imported, failed and stale point results without copying", async () => {
+  const lines = ["nui 1", "const Zero: number = 0", "const P: point = coordinate(x: 3, y: 4)",
+    "const Bad: point = coordinate(x: 3 / Zero, y: 4)", "point Observed = from(source: P)",
+    "point Failed = from(source: Bad)", "const Edge: line = segment(start: (0, 0), end: (3, 4))",
+    "line Unsupported = from(source: Edge)"];
+  const local = setup(lines.join("\n"), "en", true);
+  const { fixture, run, pickers, request, rust } = local;
+  for (const caret of [{ line: 4, character: 0 }, { line: 4, character: lines[4]!.lastIndexOf("P") },
+    { line: 4, character: lines[4]!.indexOf(" =") + 1 }, { line: 7, character: 5 }]) {
+    fixture.editor.selection.active = caret;
+    await run();
+    expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  }
+  expect(request).not.toHaveBeenCalled();
+  expect(rust.get).not.toHaveBeenCalled();
+  fixture.editor.selection.active = { line: 5, character: 6 };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers.at(-1)?.items[0]).toMatchObject({ label: "Close", detail: expect.any(String) });
+
+  fixture.editor.selection.active = { line: 4, character: 6 };
+  request.mockRejectedValueOnce(new Error("Rust unavailable"));
+  await run();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+
+  for (const invalidate of [
+    () => pickers.at(-1)!.esc(),
+    () => { fixture.editor.selection.active.character++; },
+    () => { fixture.generation++; },
+    () => { fixture.doc.version++; }
+  ]) {
+    fixture.editor.selection.active = { line: 4, character: 6 };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toHaveLength(3);
+    picker.select(0);
+    invalidate();
+    picker.accept();
+  }
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  const graph = await graphSetup(['nui 1', 'import "./parts.nui" as lib', lines[2]!, lines[4]!].join("\n"));
+  graph.fixture.editor.selection.active = { line: 3, character: 6 };
+  await graph.run();
+  expect(graph.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  expect(graph.request).not.toHaveBeenCalled();
+  expect(graph.rust.get).not.toHaveBeenCalled();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+});
