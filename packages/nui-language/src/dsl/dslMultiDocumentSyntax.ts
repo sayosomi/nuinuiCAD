@@ -1,6 +1,16 @@
 import { parseDslSourceReference, readDslReferencePathSegments } from "./dslReferenceTokens";
 import { isBareDslIdentifierChar, splitDslTerms, unquoteDslString } from "./dslTokens";
-import type { DslAttribute, DslDiagnosticPresentation, DslSpan } from "./dslTypes";
+import type { DslAttribute, DslDiagnosticPresentation, DslSpan, DslStatement } from "./dslTypes";
+
+/** Direct child of an authored root example; no nested block admits imports. */
+export const directRootExampleImportOwner = (
+  statements: readonly DslStatement[], statement: DslStatement
+): number | undefined => {
+  if (statement.kind !== "import" || !statement.enclosing) return undefined;
+  const index = statement.enclosing.statementIndex;
+  const opener = statements[index];
+  return opener?.kind === "example" && opener.enclosing === null ? index : undefined;
+};
 
 export type DslMultiDocumentSyntaxDiagnostic = {
   message: string;

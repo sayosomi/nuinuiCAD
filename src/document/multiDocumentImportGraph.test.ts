@@ -869,3 +869,207 @@ describe("multi-document import graph", () => {
     expect(coordinator.graphForRoot(root.documentId)).toBeUndefined();
   });
 });
+
+describe("#2351 example-only authored import graph", () => {
+  const moduleWithExample = (member: string, alias: string, path: string, rootImport = "") => [
+    "nui 1", ...(rootImport ? [rootImport] : []), `export module ${member}() {`, "}",
+    "example {", `  import "${path}" as ${alias}`, "}"
+  ].join("\n");
+
+  it("retains exact direct edges while formal and third-root graphs never read omitted examples", async () => {
+    const a = moduleWithExample("A", "other", "./b.nui");
+    const b = moduleWithExample("B", "other", "./a.nui");
+    const table = new Map([
+      ["pair-a|./b.nui", savedSource("pair-b", "sha256:b", b)],
+      ["pair-b|./a.nui", savedSource("pair-a", "sha256:a", a)],
+      ["third|./a.nui", savedSource("pair-a", "sha256:a", a)]
+    ]);
+    for (const [id, source, purpose, expected] of [
+      ["pair-a", a, "authoring", [["pair-a", "./b.nui", "pair-b"]]],
+      ["pair-b", b, "authoring", [["pair-b", "./a.nui", "pair-a"]]],
+      ["pair-a", a, "formal-output", []], ["pair-b", b, "formal-output", []],
+      ["third", 'nui 1\nimport "./a.nui" as only\ninstance i = only::A()', "authoring", [["third", "./a.nui", "pair-a"]]]
+    ] as const) {
+      const root = rootSource(id, source, 5);
+      const read: string[][] = [];
+      const loader = loaderFrom(table);
+      const graph = await buildMultiDocumentImportGraph({ root, rootPurpose: purpose, declarationContributors: [moduleDeclarationContributor],
+        loader: { loadSavedDependency: (from, path) => { read.push([from, path]); return loader.loadSavedDependency(from, path); } } });
+      expect(graph.diagnostics).toEqual([]);
+      expect(graph.valid, id + "/" + purpose).toBe(true);
+      expect(read).toEqual(expected.map(([from, path]) => [from, path]));
+      expect(graph.edges.map(edge => [edge.importerDocumentId, edge.importPath, edge.targetDocumentId])).toEqual(expected);
+      expect([...graph.dependencyFingerprints.keys()]).toEqual(expected.map(edge => edge[2]));
+      expect([...graph.nodes.keys()]).toEqual([id, ...expected.map(edge => edge[2])]);
+      for (const edge of graph.edges) {
+        const node = graph.nodes.get(edge.importerDocumentId)!;
+        const importOwner = node.artifact.parsed.statements.findIndex(statement => statement.kind === "import");
+        expect(edge.importIdentity).toEqual({ documentId: node.documentId, localIdentity: node.artifact.statementIdByStatementIndex.get(importOwner) });
+        expect(source.slice(edge.aliasLocation.range.from, edge.aliasLocation.range.to)).toBe(id === "third" ? "only" : "other");
+        const dependency = graph.nodes.get(edge.targetDocumentId!)!;
+        expect(dependency.artifact.authoredStatementIds!.size).toBeGreaterThan(dependency.artifact.statementIdByStatementIndex.size);
+        const definition = dependency.artifact.parsed.statements.findIndex(statement => statement.kind === "moduleDefinition");
+        expect(dependency.artifact.statementIdByStatementIndex.get(definition)).toBe(dependency.artifact.authoredStatementIds!.get(1));
+      }
+    }
+  });
+});
+
+describe("#2351 scoped aliases and deliberate traversal boundaries", () => {
+  const rootLib = savedSource("formal-lib", "sha256:formal", "nui 1\nexport module Shared() {\n}\nmodule Private() {\n}");
+  const demoLib = savedSource("demo-lib", "sha256:demo", "nui 1\nexport module Shared() {\n}");
+  const table = new Map([
+    ["scope|./formal.nui", rootLib], ["scope|./demo.nui", demoLib]
+  ]);
+  const rootImport = 'import "./formal.nui" as alias';
+  const example = ['example {', '  group G {', '    instance Demo = alias::Shared()', "  }", '  import "./demo.nui" as alias', "}"];
+  const build = async (source: string, purpose: "authoring" | "formal-output" = "authoring",
+    values: ReadonlyMap<string, DependencySavedSourceSnapshot> = table) => {
+    const root = rootSource("scope", source, 6);
+    const loader = loaderFrom(values);
+    const reads: string[] = [];
+    const graph = await buildMultiDocumentImportGraph({ root, rootPurpose: purpose, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: (from, path) => { reads.push(`${from}|${path}`); return loader.loadSavedDependency(from, path); } } });
+    return { graph, node: graph.nodes.get(root.documentId)!, reads };
+  };
+
+  it.each([false, true])("root re-export and example child use distinct source identities (example first=%s)", async first => {
+    const source = ["nui 1", ...(first ? [...example, rootImport] : [rootImport, ...example]),
+      "export alias::Shared", "instance Visible = alias::Shared()"].join("\n");
+    const { graph, node, reads } = await build(source);
+    expect(graph.valid).toBe(true);
+    expect(reads).toEqual(first ? ["scope|./demo.nui", "scope|./formal.nui"] : ["scope|./formal.nui", "scope|./demo.nui"]);
+    expect(node.publicApi.publicEntriesByName.get("Shared")).toMatchObject({
+      identity: { documentId: rootLib.documentId, localIdentity: graph.nodes.get(rootLib.documentId)!.artifact.statementIdByStatementIndex.get(1) }
+    });
+    const resolve = createGraphExternalNamespaceResolver(graph, node.documentId);
+    const sites = node.artifact.parsed.statements;
+    const distinct = new Set<string>();
+    for (const [name, expectedId] of [["Visible", rootLib.documentId], ["Demo", demoLib.documentId]] as const) {
+      const index = sites.findIndex(statement => statement.name === name);
+      const lookup = resolveSourceLexicalPath(node.artifact.sourceLexicalNamespace, index, parseDslReferenceToken("alias::Shared"), {
+        externalNamespaceResolver: resolve
+      });
+      if (lookup.kind !== "external") throw new Error("missing canonical import declaration");
+      expect(lookup.member.value).toMatchObject({ identity: { documentId: expectedId } });
+      const edge = node.imports.find(edge => edge.targetDocumentId === expectedId)!;
+      expect(lookup.namespace.statementId).toBe(edge.importIdentity.localIdentity);
+      distinct.add(lookup.namespace.statementId);
+    }
+    expect(distinct.size).toBe(2);
+
+    const formal = await build(source, "formal-output");
+    expect(formal.graph.valid).toBe(true);
+    expect(formal.reads).toEqual(["scope|./formal.nui"]);
+    expect(formal.node.publicApi.publicEntriesByName.get("Shared")?.identity.documentId).toBe(rootLib.documentId);
+  });
+
+  it("does not expose an example-only alias at root, in another Module, or through a file re-export", async () => {
+    const source = ["nui 1", ...example, "export alias::Shared", "module WithoutAlias() {",
+      "  instance InModule = alias::Shared()", "}", "instance Outside = alias::Shared()"].join("\n");
+    const { graph, node, reads } = await build(source);
+    expect(reads).toEqual(["scope|./demo.nui"]);
+    expect(graph.valid).toBe(false);
+    const from = source.indexOf("export alias::Shared") + "export ".length;
+    expect(node.publicApi.diagnostics).toContainEqual(expect.objectContaining({
+      code: "invalid-reexport-target", location: expect.objectContaining({ range: { from, to: from + "alias::Shared".length } })
+    }));
+    expect(node.publicApi.publicEntriesByName.has("Shared")).toBe(false);
+    for (const name of ["InModule", "Outside"]) {
+      const index = node.artifact.parsed.statements.findIndex(statement => statement.name === name);
+      expect(resolveSourceLexicalPath(node.artifact.sourceLexicalNamespace, index, parseDslReferenceToken("alias::Shared"), {
+        externalNamespaceResolver: createGraphExternalNamespaceResolver(graph, node.documentId)
+      })).toEqual({ kind: "undefined" });
+    }
+  });
+
+  it.each(["missing", "invalid"] as const)("only direct authoring reads the %s example dependency", async broken => {
+    const text = ["nui 1", rootImport, ...example].join("\n");
+    const inputs = new Map([["scope|./formal.nui", rootLib]]);
+    if (broken === "invalid") inputs.set("scope|./demo.nui", { ...demoLib, normalizedSource: "nui 1\nmodule Broken() {" });
+    const direct = await build(text, "authoring", inputs);
+    expect(direct.reads).toEqual(["scope|./formal.nui", "scope|./demo.nui"]);
+    expect(direct.graph.valid).toBe(false);
+    expect(direct.graph.edges.at(-1)).toMatchObject({ alias: "alias", status: "failed",
+      failureReason: broken === "invalid" ? "invalid-source" : "missing" });
+    const formal = await build(text, "formal-output", inputs);
+    expect(formal.reads).toEqual(["scope|./formal.nui"]);
+    expect(formal.graph.valid).toBe(true);
+    expect([...formal.graph.dependencyFingerprints]).toEqual([[rootLib.documentId, rootLib.savedSourceFingerprint]]);
+    const downstream = rootSource("downstream", 'nui 1\nimport "./scope.nui" as r');
+    const old = savedSource("scope", "sha256:scope", text);
+    const loads: string[] = [];
+    const loader = loaderFrom(new Map([...inputs, ["downstream|./scope.nui", old]]));
+    const third = await buildMultiDocumentImportGraph({ root: downstream, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: (from, path) => { loads.push(`${from}|${path}`); return loader.loadSavedDependency(from, path); } } });
+    expect(third.valid).toBe(true);
+    expect(loads).toEqual(["downstream|./scope.nui", "scope|./formal.nui"]);
+  });
+
+  it("refuses structurally unproved and duplicate examples without loading their directives", async () => {
+    for (const scope of ["example {\n  import \"./demo.nui\" as demo",
+      [...example, ...example].join("\n")]) {
+      const text = ["nui 1", rootImport, scope].join("\n");
+      for (const purpose of ["authoring", "formal-output"] as const) {
+        const { graph, reads } = await build(text, purpose);
+        expect(graph.valid).toBe(false);
+        expect(reads).toEqual(["scope|./formal.nui"]);
+        expect(graph.edges.map(edge => edge.targetDocumentId)).toEqual([rootLib.documentId]);
+      }
+    }
+  });
+
+  it("rejects a duplicate alias inside the example, preserves a private root re-export and rejects traversed cycles", async () => {
+    const duplicate = await build(["nui 1", "example {", 'import "./demo.nui" as d', 'import "./demo.nui" as d', "}"].join("\n"));
+    expect(duplicate.graph.valid).toBe(false);
+    expect(duplicate.node.sourceDiagnostics).toContainEqual(expect.objectContaining({ code: "source-namespace-collision" }));
+    const privateTarget = await build(["nui 1", ...example, rootImport, "export alias::Private"].join("\n"));
+    expect(privateTarget.node.publicApi.diagnostics).toContainEqual(expect.objectContaining({ code: "private-reexport-target" }));
+
+    const cycleRoot = 'nui 1\nexample {\n  import "./demo.nui" as demo\n}';
+    for (const self of [false, true]) {
+      const back = self ? savedSource("scope", "sha256:self", cycleRoot) :
+        savedSource("demo-lib", "sha256:back", 'nui 1\nimport "./scope.nui" as back');
+      const targets = new Map([["scope|./demo.nui", back], ["demo-lib|./scope.nui", savedSource("scope", "sha256:self", cycleRoot)]]);
+      const { graph, reads } = await build(cycleRoot, "authoring", targets);
+      expect(graph.valid).toBe(false);
+      expect(reads).toEqual(self ? ["scope|./demo.nui"] : ["scope|./demo.nui", "demo-lib|./scope.nui"]);
+      expect(graph.edges.map(edge => edge.status)).toEqual(self ? ["cycle"] : ["cycle", "cycle"]);
+      expect(graph.diagnostics.map(row => row.code)).toEqual(self ? ["import-cycle"] : ["import-cycle", "import-cycle"]);
+    }
+  });
+});
+
+it("#2351 keeps same-target aliases separate, with one saved artifact and no repeated parse/contributor pass", async () => {
+  const source = ["nui 1", 'import "./shared.nui" as ordinary', "example {", '  import "./shared.nui" as scoped', "}"].join("\n");
+  const root = rootSource("count", source);
+  const saved = savedSource("shared", "sha256:shared", "nui 1\nexport module Shared() {\n}");
+  const cache = new SavedDocumentArtifactCache<ModuleDocumentationMetadata>();
+  const visits: string[] = [];
+  const reads: string[] = [];
+  const base = { root, cache, declarationContributors: [(input => {
+    visits.push(input.source.documentId);
+    return moduleDeclarationContributor(input);
+  }) as MultiDocumentDeclarationContributor<ModuleDocumentationMetadata>],
+  loader: { loadSavedDependency: async (id: DocumentId, path: string) => {
+    reads.push(`${id}|${path}`);
+    return { status: "loaded" as const, snapshot: saved };
+  } } };
+  const authoring = await buildMultiDocumentImportGraph(base);
+  expect(authoring.valid).toBe(true);
+  expect(visits).toEqual(["count", "shared"]);
+  expect(reads).toEqual(["count|./shared.nui", "count|./shared.nui"]);
+  expect(authoring.nodes.size).toBe(2);
+  expect(authoring.dependencyFingerprints.size).toBe(1);
+  expect(authoring.edges.map(edge => edge.alias)).toEqual(["ordinary", "scoped"]);
+  expect(new Set(authoring.edges.map(edge => edge.importIdentity.localIdentity)).size).toBe(2);
+  reads.length = 0;
+  visits.length = 0;
+  const formal = await buildMultiDocumentImportGraph({ ...base, rootPurpose: "formal-output",
+    rootStatementIdByStatementIndex: authoring.nodes.get(root.documentId)!.artifact.statementIdByStatementIndex });
+  expect(formal.valid).toBe(true);
+  expect(visits).toEqual(["count"]);
+  expect(reads).toEqual(["count|./shared.nui"]);
+  expect(formal.edges.map(edge => edge.importIdentity)).toEqual([authoring.edges[0]!.importIdentity]);
+  expect(formal.dependencyFingerprints).toEqual(authoring.dependencyFingerprints);
+});

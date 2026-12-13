@@ -775,3 +775,33 @@ describe("#2178 authored names and operators", () => {
     expect(errors('nui 1\nconst 手芸_1: string = "A-B + C"\nconst ordinary: number = 3\n')).toEqual([]);
   });
 });
+
+describe("#2351 import placement", () => {
+  it("preserves exact alias and path spans for root and anonymous example imports", () => {
+    const source = ['nui 1', 'import "./formal.nui" as same', "example {", '  import "./demo.nui" as same', "}"].join("\n");
+    const parsed = parseDsl(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const statements = parsed.statements.filter(statement => statement.kind === "import");
+    expect(statements.map(statement => [statement.importPath, statement.enclosing])).toEqual([
+      ["./formal.nui", null], ["./demo.nui", { statementIndex: 2, branch: "then" }]
+    ]);
+    for (const statement of statements) {
+      const [alias] = statement.namePhysicalSpan!.segments;
+      expect(source.slice(alias!.from, alias!.to)).toBe("same");
+    }
+  });
+
+  it.each([
+    'group G {\n  import "./x.nui" as local\n}',
+    'if (true) {\n  import "./x.nui" as local\n}',
+    'for i in range(min: 0, max: 1, step: 1) {\n  import "./x.nui" as local\n}',
+    'module M() {\n  import "./x.nui" as local\n}',
+    'example {\n  group G {\n    import "./x.nui" as local\n  }\n}'
+  ])("rejects imports inside another lexical scope at the keyword", block => {
+    const source = "nui 1\n" + block;
+    const from = source.indexOf("import");
+    expect(errors(source)).toContainEqual(expect.objectContaining({
+      code: "import-top-level-only", physicalSpan: expect.objectContaining({ segments: [{ from, to: from + 6 }] })
+    }));
+  });
+});

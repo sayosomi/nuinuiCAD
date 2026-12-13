@@ -2,10 +2,12 @@ import { collectTransformationPrefixDeclarationsForSource } from "../dsl/dslComp
 import { resolveTransformationStageSelection } from "../dsl/transformationRecipes";
 import { recordDeclarationContributor, bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
+import { directRootExampleImportOwner } from "../dsl/dslMultiDocumentSyntax";
 import { parseDslSnapshot } from "../dsl/dslParser";
 import {
   buildSourceLexicalNamespaceIndex,
   isSourceStyleSelectorDiagnostic,
+  resolveSourceLexicalDeclaration,
   type SourceLexicalDeclaration,
   type SourceLexicalExternalNamespaceResolver,
   type SourceLexicalNamespaceIndex
@@ -323,19 +325,28 @@ export const analyzeMultiDocumentSource = <Metadata = unknown>(
     source.normalizedSource,
     options.statementIdByStatementIndex
   );
-  const projection = source.kind === "dependency-saved" || options.rootPurpose === "formal-output"
-    ? projectSourceWithoutExample(authored)
-    : null;
+  const projectExample = source.kind === "dependency-saved" || options.rootPurpose === "formal-output";
+  const projection = projectExample ? projectSourceWithoutExample(authored) : null;
   const parsed = projection?.parsed ?? authored;
   const statementIdByStatementIndex = projection
     ? projectStatementIndexMap(authoredIds, projection.indexes)!
     : authoredIds;
   const imports: MultiDocumentImportDirective[] = [];
   const reExports: FileReExportDescriptor[] = [];
+  let provenExampleIndex: number | null | undefined;
 
   parsed.statements.forEach((statement, statementIndex) => {
     const localIdentity = statementIdByStatementIndex.get(statementIndex)!;
-    if (statement.kind === "import" && !statement.enclosing) {
+    if (statement.kind === "import") {
+      if (statement.enclosing) {
+        if (projectExample) return;
+        const owner = directRootExampleImportOwner(parsed.statements, statement);
+        if (owner === undefined) return;
+        if (provenExampleIndex === undefined) {
+          provenExampleIndex = provenRootExampleBoundary(authored)?.openerIndex ?? null;
+        }
+        if (owner !== provenExampleIndex) return;
+      }
       imports.push({
         statementIndex,
         identity: qualifySemanticIdentity(source.documentId, localIdentity),
@@ -605,14 +616,23 @@ const buildImportGraph = async <Metadata>(
     }
 
     assertCurrent();
+    const catalogForImportDeclaration = (declaration: SourceLexicalDeclaration) => {
+      const edge = node.imports.find(candidate => candidate.importIdentity.localIdentity === declaration.statementId &&
+        candidate.status === "resolved");
+      return edge?.targetDocumentId ? nodes.get(edge.targetDocumentId)?.publicApi ?? null : null;
+    };
+    const namespace = artifact.sourceLexicalNamespace;
     const publicApi = buildMultiDocumentPublicApiCatalog({
       documentId: node.documentId,
       declarations: artifact.declarations,
       reExports: artifact.reExports,
       resolveImportCatalog: (alias) => {
-        const edge = node.imports.find((candidate) => candidate.alias === alias && candidate.status === "resolved");
-        if (!edge?.targetDocumentId) return null;
-        return nodes.get(edge.targetDocumentId)?.publicApi ?? null;
+        // Re-exports are file-root-only. Resolve from the version
+        // statement's root scope, never from an example or loader order.
+        if (namespace.scopeIndex.scopeOfStatement.get(0) !== namespace.scopeIndex.rootScopeId) return null;
+        const lookup = resolveSourceLexicalDeclaration(namespace, 0, alias);
+        return lookup.kind === "resolved" && lookup.declaration.kind === "import"
+          ? catalogForImportDeclaration(lookup.declaration) : null;
       }
     });
     node.publicApi = publicApi;
@@ -622,10 +642,7 @@ const buildImportGraph = async <Metadata>(
       const target = edge.status === "resolved" && edge.targetDocumentId ? nodes.get(edge.targetDocumentId) : null;
       return target ? [target.artifact] : [];
     });
-    const externalNamespaceResolver = createPublicApiExternalNamespaceResolver((declaration) => {
-      const edge = node.imports.find(candidate => candidate.importIdentity.localIdentity === declaration.statementId && candidate.status === "resolved");
-      return edge?.targetDocumentId ? nodes.get(edge.targetDocumentId)?.publicApi ?? null : null;
-    });
+    const externalNamespaceResolver = createPublicApiExternalNamespaceResolver(catalogForImportDeclaration);
     assertCurrent();
     const sourceLexicalNamespace = artifact.imports.length === 0 ? artifact.sourceLexicalNamespace
       : bindDocumentRecordSemantics(artifact, dependencyArtifacts, externalNamespaceResolver);
@@ -820,4 +837,4 @@ export class MultiDocumentGraphCoordinator<Metadata = unknown> {
     }
   }
 }
-import { projectSourceWithoutExample, projectStatementIndexMap } from "../dsl/exampleSourceProjection";
+import { projectSourceWithoutExample, projectStatementIndexMap, provenRootExampleBoundary } from "../dsl/exampleSourceProjection";
