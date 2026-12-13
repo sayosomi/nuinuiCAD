@@ -5708,6 +5708,34 @@ describe("VS Code production document lifecycle", () => {
     let holdRendererMessage: ((message: VscodeToExtensionMessage) => boolean) | undefined;
     let panel: TestPanel | undefined;
     let mounted: ReturnType<typeof render> | undefined;
+    let sequence = 0;
+    let phase = 0;
+    const trace: Array<{ seq: number; phase: number; event: string; value: unknown }> = [];
+    const record = (event: string, value: unknown) => {
+      // Keep the initial transition and the latest end of the failing phase.
+      if (trace.length === 160) trace.splice(36, 1);
+      trace.push({ seq: ++sequence, phase, event, value });
+    };
+    const observation = (snapshot: Extract<VscodeToExtensionMessage,
+      { type: "canvasObservationPublication" }>["snapshot"]) => snapshot && ({
+      documentVersion: snapshot.documentVersion, compiled: snapshot.compiledDocumentRevision,
+      revision: snapshot.evaluationRevision, request: snapshot.evaluationRequestRevision,
+      state: snapshot.evaluationStatus, current: snapshot.isCurrent, stale: snapshot.isStale,
+      preview: snapshot.previewActive, ids: snapshot.selectedElementIds.slice(0, 4),
+      subject: snapshot.selectionSubject.kind, generation: snapshot.nativeSelection?.generation,
+      errors: snapshot.errorCount
+    });
+    const accept = vscodeObservationState.acceptCanvasPublication.bind(vscodeObservationState);
+    const acceptedPublications = vi.spyOn(vscodeObservationState, "acceptCanvasPublication").mockImplementation(input => {
+      const result = accept(input);
+      const cached = vscodeObservationState.cachedSnapshot();
+      const active = cached.documents.find(row => row.documentUri === cached.activeDocumentUri);
+      record("host.accept", { result, currentSession: input.sessionIsCurrent, version: input.currentDocumentVersion,
+        activeRoot: cached.activeDocumentUri === rootPath || cached.activeDocumentUri === native.uri.toString(),
+        surface: active?.activeSurface, publication: observation(input.snapshot),
+        activeCanvas: observation(active?.canvas ?? null) });
+      return result;
+    });
     try {
       await writeFile(rootPath, source);
       await writeFile(libraryPath, library);
@@ -5717,6 +5745,14 @@ describe("VS Code production document lifecycle", () => {
       const inbound = messageHandlerFor(panel);
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         outgoing.push(message);
+        if (message.type === "rustEvaluationResponse") {
+          const payload = message.payload as EvaluationPayload;
+          record("evaluation.enqueue", { id: message.id,
+            points: payload.computedGeometry.filter(row => row.kind === "point").slice(0, 8)
+              .map(row => ({ id: row.elementId, x: row.x, y: row.y })),
+            errors: payload.errors.length });
+        }
+        if (message.type === "multiDocumentGraphPublication") record("graph.enqueue", { status: message.status });
         onHostMessage?.(message);
         const data = JSON.parse(JSON.stringify(message));
         queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
@@ -5724,11 +5760,22 @@ describe("VS Code production document lifecycle", () => {
       });
       const api: VscodeWebviewApi = { postMessage: message => {
         incoming.push(message);
-        if (holdRendererMessage?.(message)) return;
-        const task = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
-          .catch(error => { errors.push(error); });
+        if (message.type === "canvasFrameDrawn") record("frame", message);
+        const isPublication = message.type === "canvasObservationPublication";
+        if (isPublication) record("publication.enqueue", observation(message.snapshot));
+        if (holdRendererMessage?.(message)) {
+          if (isPublication) record("publication.held", null);
+          return;
+        }
+        const task = Promise.resolve().then(() => {
+          if (isPublication) record("publication.delivery", observation(message.snapshot));
+          return inbound(JSON.parse(JSON.stringify(message)));
+        }).catch(error => { errors.push(error); });
         pending.add(task);
-        void task.then(() => pending.delete(task));
+        void task.then(() => {
+          if (isPublication) record("publication.return", { pending: pending.size });
+          pending.delete(task);
+        });
       } };
       setVscodeWebviewApi(api);
       useCadDocumentStore.setState(initialCadDocumentState());
@@ -5794,6 +5841,25 @@ describe("VS Code production document lifecycle", () => {
       });
       const settleAsync = async () => act(async () => { await Promise.all([...pending]); });
       const chooseTarget = async (point = fixture.point) => {
+        phase += 1;
+        const stateAt = (event: string, position: { x: number; y: number }) => {
+          const ui = useCadUiStore.getState();
+          const matches = (selector: string) => pointNodes(selector).some(node =>
+            Math.abs(node.x - position.x) < 0.1 && Math.abs(node.y - position.y) < 0.1);
+          const calls = mocks.executeCommand.mock.calls;
+          const from = Math.max(0, calls.length - 48);
+          const contexts = calls.slice(from).flatMap(([command, key, value], offset) => {
+            const index = from + offset;
+            return command === "setContext" &&
+              (key === "nuinuiCAD.canvasHasSelection" || key === "nuinuiCAD.canvasCanDefineGeneratedSelection")
+              ? [{ key, value, index, settled: mocks.executeCommand.mock.settledResults[index]?.type ?? "unobserved" }] : [];
+          });
+          record(event, { expected: point, screen: position, fixtureScreen: targetScreen(),
+            visible: matches(drawPoint), ring: matches(selectedRing), selectedId: ui.selectedElementId,
+            ids: ui.selectedElementIds.slice(0, 4), subject: ui.selectionSubject.kind,
+            generatedEligible: ui.generatedCanvasSelectionEligibility?.size, active: panel?.active,
+            version: doc.version, pending: pending.size, errors: errors.length, contexts: contexts.slice(-6) });
+        };
         await vi.waitFor(() => {
           if (fixture.id !== "generated control") {
             expect(renderedPoint(drawPoint)).toBe(true);
@@ -5807,11 +5873,15 @@ describe("VS Code production document lifecycle", () => {
           expect(ready, "generated target is visibly evaluated and eligible").toBe(true);
         });
         const { x, y } = worldToScreen(point, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        stateAt("readiness", { x, y });
         await act(async () => {
+          stateAt("pointer.before", { x, y });
           fireEvent.pointerDown(viewport, { clientX: x, clientY: y, pointerId: 2044, button: 0, buttons: 1 });
           fireEvent.pointerUp(viewport, { clientX: x, clientY: y, pointerId: 2044, button: 0, buttons: 0 });
+          stateAt("pointer.after", { x, y });
           await Promise.all([...pending]);
         });
+        stateAt("pointer.settled", { x, y });
         if (fixture.id === "generated control") {
           await vi.waitFor(() => expect(gates()).toMatchObject({ ordinary: false, generated: true, key: true, palette: true }));
           expect(useCadUiStore.getState().selectionSubject.kind).toBe("generated");
@@ -6255,7 +6325,13 @@ describe("VS Code production document lifecycle", () => {
         expect(evidence().notices).toBe(oldNotices);
         expect(errors).toEqual([]);
       }
+    } catch (error) {
+      record("failure", { name: error instanceof Error ? error.name : "unknown", version: doc.version,
+        pending: pending.size, errors: errors.length, selectedId: useCadUiStore.getState().selectedElementId });
+      console.error("#2278 D01/D02 trace", JSON.stringify({ fixture: fixture.id, trace }));
+      throw error;
     } finally {
+      acceptedPublications.mockRestore();
       mounted?.unmount();
       await Promise.allSettled([...pending]);
       panel?.dispose();
