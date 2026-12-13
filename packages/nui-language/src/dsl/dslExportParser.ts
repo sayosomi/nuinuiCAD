@@ -273,9 +273,13 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     }
     const nameSpan = { start: name.start, end: name.end };
     const targetSpan = trimDslSpan(logicalText, { start: delimiter + 1, end: span.end });
-    const text = logicalText.slice(targetSpan.start, targetSpan.end);
+    const layerKeywordEnd = targetSpan.start + "layer".length;
+    const typedLayer = logicalText.slice(targetSpan.start, layerKeywordEnd) === "layer" &&
+      layerKeywordEnd < targetSpan.end && whitespace.test(logicalText[layerKeywordEnd]!);
+    const referenceStart = typedLayer ? trimSpan(logicalText, layerKeywordEnd, targetSpan.end).start : targetSpan.start;
+    const text = logicalText.slice(referenceStart, targetSpan.end);
     const parsed = parseDslSourceReference(text);
-    const segments = readDslReferencePathSegments(logicalText, targetSpan.start, targetSpan.end);
+    const segments = readDslReferencePathSegments(logicalText, referenceStart, targetSpan.end);
     if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathRange.end !== text.length ||
         segments.kind !== "valid" || segments.end !== targetSpan.end) {
       diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
@@ -287,7 +291,10 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
       continue;
     }
     names.set(name.name, nameSpan);
-    entries.push({ name: name.name, nameSpan, targetSpan, targetSegments: segments.segments });
+    entries.push({
+      name: name.name, nameSpan, targetSpan, targetSegments: segments.segments,
+      ...(typedLayer ? { layerKeywordSpan: { start: targetSpan.start, end: layerKeywordEnd } } : {})
+    });
   }
   return { entries, diagnostics };
 };

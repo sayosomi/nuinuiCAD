@@ -969,3 +969,38 @@ describe("host-neutral multi-document Module language adapter", () => {
     expect(result).toEqual({ status: "rejected", reason: "incomplete-discovery" });
   });
 });
+
+it("#2257 projects an authored Layer slot from its exact defining saved artifact, without a value export", async () => {
+  const library = savedSource("layer-slot-library", "layer-slot-v1", [
+    "nui 1", "export module Piece() {", "  layer Seam",
+    "  line Edge in Seam = segment(start: (0, 0), end: (20, 0))",
+    "  export { publicSeam: layer Seam, publicEdge: Edge }", "}"
+  ].join("\n"));
+  const root = rootSource("layer-slot-caller", [
+    "nui 1", 'import "./library.nui" as lib', "instance A = lib::Piece()"
+  ].join("\n"));
+  const { graph, compiled, analysis } = await buildRoot(root, new Map([[root.documentId + "|./library.nui", library]]),
+    undefined, undefined, true);
+  expect(compiled.diagnostics).toEqual([]);
+  const node = graph.nodes.get(library.documentId)!;
+  const layer = node.artifact.parsed.statements.findIndex(row => row.kind === "layerDeclaration" && row.name === "Seam");
+  const block = node.artifact.parsed.statements.findIndex(row => row.kind === "moduleExportBlock");
+  const layerId = node.artifact.statementIdByStatementIndex.get(layer);
+  const blockId = node.artifact.statementIdByStatementIndex.get(block);
+  expect(layerId).toBeTruthy();
+  expect(blockId).toBeTruthy();
+  expect(layerId).not.toBe(blockId);
+  const definition = analysis.analysesByDocument.get(library.documentId)?.definitions.find(row => row.name === "Piece");
+  expect(definition?.exports.map(row => [row.name, row.kind])).toEqual([["publicEdge", "geometry"]]);
+  const view = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled });
+  const from = library.normalizedSource.indexOf("publicSeam:");
+  expect(view.publicMemberDeclarations?.filter(row => row.sourceSlot?.name === "publicSeam")).toEqual([
+    expect.objectContaining({
+      source: library, range: { from, to: from + "publicSeam".length },
+      identity: { documentId: library.documentId, localIdentity: expect.stringContaining(blockId!) },
+      sourceSlot: { name: "publicSeam", targetStatementId: layerId }
+    })
+  ]);
+  const wrong = projectMultiDocumentModuleSemanticDocumentView({ source: { ...root, sourceRevision: root.sourceRevision + 1 }, compiled });
+  expect(wrong.publicMemberDeclarations).toEqual([]);
+});

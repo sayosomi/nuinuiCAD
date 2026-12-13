@@ -757,7 +757,8 @@ export const buildSourceLexicalNamespaceIndex = (
         }, statements, definitionIndex, definitionId));
       }
       const table = explicitExportsByDefinition.get(definitionIndex);
-      return table ? table.get(name)?.target.statementIndex ?? null : undefined;
+      const slot = table?.get(name);
+      return table ? slot && slot.target.kind !== "layer" ? slot.target.statementIndex : null : undefined;
     },
     resolveGeneratedPart: (head, member) => resolveSourceGeneratedPart(baseIndex, head, member),
     resolveExternalRecordDefinition: options.recordTypes?.resolveExternalDefinition,

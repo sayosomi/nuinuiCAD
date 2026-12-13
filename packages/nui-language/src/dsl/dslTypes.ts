@@ -290,6 +290,8 @@ export type DslModuleExportEntry = {
   nameSpan: DslSpan;
   targetSpan: DslSpan;
   targetSegments: readonly DslReferencePathSegment[];
+  layerKeywordSpan?: DslSpan;
+  layerKeywordPhysicalSpan?: DslPhysicalSpan | null;
   namePhysicalSpan?: DslPhysicalSpan | null;
   targetPhysicalSpan?: DslPhysicalSpan | null;
   targetSegmentPhysicalSpans?: readonly (DslPhysicalSpan | null)[];

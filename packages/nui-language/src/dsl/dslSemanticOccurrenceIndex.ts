@@ -138,6 +138,9 @@ export const semanticIdentityForModuleTarget = (
   if (target.kind === "documentBinding") return { kind: "typed", bindingId: target.bindingId };
   if (target.kind === "moduleSource" && target.documentId === undefined) {
     const statementIndex = statementIndexForId(compiled, target.statementId);
+    if (statementIndex !== undefined && compiled.statements[statementIndex]?.kind === "layerDeclaration") {
+      return { kind: "source", statementId: target.statementId };
+    }
     const elementId = statementIndex === undefined ? null : elementIdForStatementIndex(compiled, statementIndex);
     if (elementId) return { kind: "element", elementId };
   }

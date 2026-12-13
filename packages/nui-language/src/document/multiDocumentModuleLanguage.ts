@@ -272,6 +272,15 @@ const publicModuleMemberDeclarations = (
       const definition = defining.definitionsByStatementId.get(apiEntry.identity.localIdentity);
       if (!definition?.identity || !sameIdentity(definition.identity, apiEntry.identity) ||
           node.artifact.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId) continue;
+      for (const slot of definition.sourceExportEntries ?? []) {
+        if (!slot.layerKeywordSpan || node.artifact.parsed.statements[slot.targetStatementIndex]?.kind !== "layerDeclaration" ||
+            node.artifact.statementIdByStatementIndex.get(slot.targetStatementIndex) !== slot.targetStatementId) continue;
+        const range = exactPublicExportSlotRange(node.artifact, definition, slot);
+        if (range) result.push({
+          source: owner, identity: publicExportSlotIdentity(documentId, definition, slot), range,
+          sourceSlot: { name: slot.name, targetStatementId: slot.targetStatementId }
+        });
+      }
       for (const entry of definition.exports) {
         if (!entry.exportedIdentity || entry.exportedIdentity.documentId !== documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
