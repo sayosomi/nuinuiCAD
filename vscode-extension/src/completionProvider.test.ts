@@ -1563,4 +1563,9 @@ it("#2257 projects native CRLF completion ranges for public selectors and typed 
   const choices = itemsFor(open, 13, at, true);
   expect(choices.map(row => row.label)).toEqual(["publicSeam"]);
   expect(choices[0]?.range).toEqual(new vscode.Range(new vscode.Position(13, at), new vscode.Position(13, at)));
+  const emptyRhs = source.replace("layer Seam, publicLine:", "layer  , publicLine:");
+  const rhs = lines[5]!.indexOf("layer Seam") + "layer ".length;
+  const emptyChoices = itemsFor(emptyRhs, 5, rhs, true);
+  expect(emptyChoices.map(row => row.label)).toEqual(["Seam"]);
+  expect(emptyChoices[0]?.range).toEqual(new vscode.Range(new vscode.Position(5, rhs), new vscode.Position(5, rhs)));
 });

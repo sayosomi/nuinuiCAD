@@ -254,7 +254,15 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument) =
     if (value.kind === "coordinate") return { kind: value.kind, source: value.source };
     return value.kind;
   };
+  const publicLayerSelections = [
+    ...(compiled.document?.printOutputs ?? []), ...(compiled.document?.svgOutputs ?? [])
+  ].map(output => output.layers.flatMap((layer, index) => {
+    const proof = layer.publicLayer;
+    return proof ? [[index, proof.receiverStatementId, proof.instancePath, proof.moduleStatementId,
+      proof.slotBlockStatementId, proof.slotEntryIndex, proof.layerStatementId, proof.documentId ?? null]] : [];
+  }));
   return JSON.stringify({
+    publicLayerSelections,
     definitions: analysis.definitions.map((definition) => ({
       id: definition.statementId,
       body: definition.bodyStatementIds,
@@ -429,7 +437,13 @@ export const analyzeModuleSemanticRename = (
   const targetKey = moduleSemanticTargetKey(target);
   const entries: SourceSemanticRenameSpliceEntry[] = [];
   const seen = new Set<string>();
-  const tokens = parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ?? index.tokens;
+  const isPublicLayerReceiver = target.kind === "moduleInstance" && [
+    ...(compiled.document?.printOutputs ?? []), ...(compiled.document?.svgOutputs ?? [])
+  ].some(output => output.layers.some(layer => layer.publicLayer?.receiverStatementId === target.statementId));
+  const receiverOccurrences = isPublicLayerReceiver ? canonicalModuleOccurrences(compiled, target) : null;
+  if (isPublicLayerReceiver && !receiverOccurrences) return { verdict: "rejected", reason: "span-mismatch" };
+  const tokens = parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ??
+    (receiverOccurrences ? [...index.tokens, ...receiverOccurrences.tokens] : index.tokens);
   for (const token of tokens) {
     if (moduleSemanticTargetKey(token.target) !== targetKey) continue;
     const statementIndex = statementIndexForOffset(compiled, token.from);

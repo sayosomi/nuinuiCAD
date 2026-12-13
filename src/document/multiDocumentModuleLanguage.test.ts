@@ -1067,3 +1067,41 @@ it("#2257 sends an imported Layer selector to the saved public slot, and F2 edit
   expect(offer?.candidates.map(row => [row.kind, row.label])).toEqual([["layer", "publicSeam"]]);
   expect(offer?.replacementRange).toEqual(refRange(starts[0]!));
 });
+
+it.each([false, true])("#2257 completes equal saved public names in their roles (Layer first=%s)", async layerFirst => {
+  const table = layerFirst ? "layer Common: layer Inside, Common: Inside" : "Common: Inside, layer Common: layer Inside";
+  const library = savedSource("2257-equal-saved", "2257-equal-fingerprint", [
+    "nui 1", "export module Piece() {", "  layer Inside", "  point Inside = coordinate(x: 7, y: 8)",
+    "  export { " + table + " }", "}"
+  ].join("\n"));
+  const root = rootSource("2257-equal-root", [
+    "nui 1", 'import "./piece.nui" as p', "group Placed {", "  instance A = p::Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "line Use = segment(start: (0, 0), end: Placed::A.Common)",
+    "svg S(layout: L, layers: [Placed::A.Common], margin: 0)"
+  ].join("\n"));
+  const { compiled, analysis } = await buildRoot(root, new Map([[root.documentId + "|./piece.nui", library]]), undefined, undefined, true);
+  expect(compiled.diagnostics).toEqual([]);
+  const def = analysis.definitions.find(def => def.name === "Piece" && def.documentId === library.documentId)!;
+  expect(def.sourceExportEntries).toHaveLength(2);
+  const layerSlot = def.sourceExportEntries![layerFirst ? 0 : 1]!;
+  const ordinarySlot = def.sourceExportEntries![layerFirst ? 1 : 0]!;
+  const fromOrdinary = root.normalizedSource.indexOf(".Common") + 1;
+  const fromLayer = root.normalizedSource.lastIndexOf(".Common") + 1;
+  const ask = (from: number) => queryDslCompletion({
+    source: root, position: from + 1, semantic: { sourceRevision: root.sourceRevision, compiled }
+  });
+  const ordinary = ask(fromOrdinary), layer = ask(fromLayer);
+  expect(ordinary?.replacementRange).toEqual({ from: fromOrdinary, to: fromOrdinary + 6 });
+  expect(ordinary?.candidates).toEqual([expect.objectContaining({
+    kind: "geometry", label: "Common",
+    identity: "module-export-slot:" + JSON.stringify([library.documentId, def.statementId, ordinarySlot.entryIndex])
+  })]);
+  expect(layer?.replacementRange).toEqual({ from: fromLayer, to: fromLayer + 6 });
+  expect(layer?.candidates).toEqual([expect.objectContaining({
+    kind: "layer", label: "Common",
+    identity: "moduleExportSlot:" + JSON.stringify([
+      library.documentId, def.statementId, layerSlot.blockStatementId, layerSlot.entryIndex, "layer"
+    ])
+  })]);
+});

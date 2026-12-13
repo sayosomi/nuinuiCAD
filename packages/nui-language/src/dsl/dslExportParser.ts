@@ -270,9 +270,13 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
   const spans = splitDslTopLevelSpans(logicalText, { start: open + 1, end: end - 1 }, ",");
   for (const [index, span] of spans.entries()) {
     if (span.start === span.end && index === spans.length - 1) continue;
-    const publicLayerKeywordSpan = layerKeywordAt(logicalText, span.start, span.end);
-    const nameStart = publicLayerKeywordSpan
-      ? trimSpan(logicalText, publicLayerKeywordSpan.end, span.end).start : span.start;
+    const possibleLayerKeyword = layerKeywordAt(logicalText, span.start, span.end);
+    const afterKeyword = possibleLayerKeyword
+      ? trimSpan(logicalText, possibleLayerKeyword.end, span.end).start : span.start;
+    // A colon immediately after the word (with optional whitespace) makes
+    // the word itself the ordinary public name, not a Layer keyword.
+    const publicLayerKeywordSpan = logicalText[afterKeyword] === ":" ? undefined : possibleLayerKeyword;
+    const nameStart = publicLayerKeywordSpan ? afterKeyword : span.start;
     const parsedName = readDslReferencePathSegments(logicalText, nameStart, span.end);
     const name = parsedName.kind === "valid" && !parsedName.absolute && parsedName.segments.length === 1
       ? parsedName.segments[0] : undefined;

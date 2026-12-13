@@ -459,3 +459,13 @@ it("#2257 does not take the next Layer declaration into a genuinely unclosed exp
     kind: "element", line: 6, enclosing: { statementIndex: 1, branch: "then" }
   });
 });
+
+it.each(["layer:", "layer :", "layer\t:"])("#2257 keeps an ordinary public identifier in %j", lhs => {
+  const text = "export { " + lhs + " Edge, layer layer: layer Edge }";
+  const { diagnostics, entries } = parseDslModuleExportBlock(text)!;
+  expect(diagnostics).toEqual([]);
+  expect(entries.map(entry => [entry.name, Boolean(entry.layerKeywordSpan),
+    text.slice(entry.nameSpan.start, entry.nameSpan.end)])).toEqual([
+    ["layer", false, "layer"], ["layer", true, "layer"]
+  ]);
+});

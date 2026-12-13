@@ -662,9 +662,14 @@ const publicLayerContextAt = (code: string, pos: number): DslCompletionContext =
     const itemStart = ([...commas].reverse().find(index => index < pos) ?? open) + 1;
     const itemEnd = commas.find(index => index >= pos) ?? end;
     const text = code.slice(itemStart, itemEnd);
-    const prefix = /^\s*layer\s+([^\s:"']+)\s*:\s*layer\s+/.exec(text);
+    const prefix = /^\s*layer\s+([^\s:"']+)\s*:\s*layer(\s+)/.exec(text);
     if (!prefix || !isAuthoredDslName(prefix[1]!)) return null;
-    const from = itemStart + prefix[0].length;
+    const tokenStart = itemStart + prefix[0].length;
+    const firstInsertion = tokenStart - prefix[2]!.length + 1;
+    if (pos >= firstInsertion && pos <= tokenStart && !code.slice(tokenStart, itemEnd).trim()) {
+      return { kind: "exportLayerTarget", from: pos, to: pos, prefix: "" };
+    }
+    const from = tokenStart;
     const to = Math.max(from, pos, itemStart + text.trimEnd().length);
     if (pos < from || pos > to) return null;
     const target = code.slice(from, to);

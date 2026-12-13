@@ -1790,8 +1790,10 @@ They accept boolean literals or shared boolean references.
 ### Visibility and exports
 
 Module members are private unless listed in the Module’s optional, single
-top-level export block. Each entry maps one unique public identifier to
-an existing named drawable or eligible named const within that Module.
+top-level export block. An ordinary entry maps a public identifier to an
+existing named drawable or eligible named const within that Module. A typed
+Layer entry maps a public Layer identifier to a named Layer owned by that
+Module. Public identifiers are unique within their own namespace.
 
 ```text
 point 頂点 = tangentOffset(...)

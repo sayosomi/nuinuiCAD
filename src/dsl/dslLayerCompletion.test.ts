@@ -352,9 +352,50 @@ describe("#2257 role-specific Layer completion", () => {
     expect(source.slice(result!.replacementRange.from, result!.replacementRange.to)).toBe("Seam");
     const empty = query(prefix.replace("layer Seam, publicLine:", "layer |, publicLine:"));
     expect(empty.result?.candidates.map(row => row.label)).toEqual(["Seam", "Hidden"]);
+    const spaced = query(prefix.replace("layer Seam, publicLine:", "layer | , publicLine:"));
+    expect(spaced.result?.category).toBe("exportLayerTarget");
+    expect(spaced.result?.candidates.map(row => row.label)).toEqual(["Seam", "Hidden"]);
+    const caret = spaced.source.indexOf("layer  , publicLine:") + "layer ".length;
+    expect(spaced.result?.replacementRange).toEqual({ from: caret, to: caret });
+    for (const retired of ["export { publicSeam: layer S|eam", "export { layer publicSeam: S|eam"]) {
+      expect(query(prefix.replace("export { layer publicSeam: layer Seam", retired)).result?.category)
+        .not.toBe("exportLayerTarget");
+    }
     const nested = query(prefix.replace("layer Seam, publicLine:", "layer Inner::M|ark, publicLine:"));
     expect(nested.result?.candidates.map(row => row.label)).toEqual(["Mark"]);
     expect(nested.source.slice(nested.result!.replacementRange.from, nested.result!.replacementRange.to)).toBe("Mark");
     expect(query(prefix.replace("publicLine: Seam", "publicLine: S|eam")).result?.category).not.toBe("exportLayerTarget");
   });
+});
+
+it.each([false, true])("#2257 completes the same public spelling independently (Layer first=%s)", layerFirst => {
+  const table = layerFirst ? "layer Common: layer Inside, Common: Inside" : "Common: Inside, layer Common: layer Inside";
+  const source = [
+    "nui 1", "module Piece() {", "  layer Inside", "  point Inside = coordinate(x: 7, y: 8)",
+    "  export { " + table + " }", "}", "group Placed {", "  instance A = Piece()", "}",
+    "layout L {", "  place Placed(at: (0, 0))", "}",
+    "line Use = segment(start: (0, 0), end: Placed::A.Common)",
+    "svg S(layout: L, layers: [Placed::A.Common], margin: 0)"
+  ].join("\n");
+  const leaf = source.indexOf(".Common") + 1;
+  const output = source.lastIndexOf(".Common") + 1;
+  const ordinary = query(source.slice(0, leaf + 1) + "|" + source.slice(leaf + 1));
+  const layer = query(source.slice(0, output + 1) + "|" + source.slice(output + 1));
+  const definition = ordinary.compiled.moduleSemanticAnalysis?.definitions.find(item => item.name === "Piece");
+  if (!definition) throw new Error("missing local Piece definition");
+  expect(definition.sourceExportEntries).toHaveLength(2);
+  const layerSlot = definition.sourceExportEntries![layerFirst ? 0 : 1]!;
+  const ordinarySlot = definition.sourceExportEntries![layerFirst ? 1 : 0]!;
+  expect(ordinary.result?.replacementRange).toEqual({ from: leaf, to: leaf + 6 });
+  expect(ordinary.result?.candidates).toEqual([expect.objectContaining({
+    label: "Common", kind: "geometry",
+    identity: "module-export-slot:" + JSON.stringify([null, definition.statementId, ordinarySlot.entryIndex])
+  })]);
+  expect(layer.result?.replacementRange).toEqual({ from: output, to: output + 6 });
+  expect(layer.result?.candidates).toEqual([expect.objectContaining({
+    label: "Common", kind: "layer",
+    identity: "moduleExportSlot:" + JSON.stringify([
+      null, definition.statementId, layerSlot.blockStatementId, layerSlot.entryIndex, "layer"
+    ])
+  })]);
 });
