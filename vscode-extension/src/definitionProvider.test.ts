@@ -339,23 +339,24 @@ describe("VS Code native nui definition provider", () => {
     const source = [
       "nui 1",
       "module Producer() {",
-      "  export point Public = coordinate(x: 0, y: 0)",
+      "  point Public = coordinate(x: 0, y: 0)",
+      "  export { Public: Public }",
       "}",
       "instance Source = Producer()",
       "point Use = offset(from: Source.Public, dx: 1, dy: 0)"
     ].join("\n");
-    const referenceLine = source.split("\n")[5]!;
+    const referenceLine = source.split("\n")[6]!;
     const memberOffset = referenceLine.indexOf("Public");
-    const links = definitionFor(source, 5, memberOffset + "Public".length, undefined, true);
+    const links = definitionFor(source, 6, memberOffset + "Public".length, undefined, true);
 
     expect(links).toHaveLength(1);
     expect(links?.[0]?.originSelectionRange).toMatchObject({
-      start: { line: 5, character: memberOffset },
-      end: { line: 5, character: memberOffset + "Public".length }
+      start: { line: 6, character: memberOffset },
+      end: { line: 6, character: memberOffset + "Public".length }
     });
     expect(links?.[0]?.targetSelectionRange).toMatchObject({
-      start: { line: 2, character: "  export point ".length },
-      end: { line: 2, character: "  export point Public".length }
+      start: { line: 3, character: "  export { ".length },
+      end: { line: 3, character: "  export { Public".length }
     });
   });
 

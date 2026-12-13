@@ -1,4 +1,5 @@
 import { modifierConstReference } from "../dsl/dslModifierAuthoring";
+import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { encodeIdentityTuple } from "./identityTuple";
 import * as dslDocument from "../dsl/dslDocument";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
@@ -2717,32 +2718,20 @@ const moduleSourceIdentityForReference = (
   const analysis = semanticAnalysisFor(compiled);
   const instance = analysis?.instancesByStatementId.get(lookup.declaration.statementId);
   const arrayAnalysis = namespace.geometryArraySemanticAnalysis;
-  const exportedArray = instance?.callee && arrayAnalysis
-    ? arrayAnalysis.values.find((candidate) =>
-        candidate.ownerModuleDefinitionStatementIndex === instance.callee?.definitionStatementIndex &&
-        candidate.exported &&
-        candidate.name === memberName &&
-        (!expectedArrayType || isGeometryArrayTypeAssignable(candidate.type, expectedArrayType))
-      )
-    : undefined;
-  if (exportedArray) {
-    return semanticIdentityForModuleTarget(compiled, {
-      kind: "moduleSource",
-      statementId: exportedArray.statementId
-    });
+  const definition = instance?.callee && analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId);
+  const exported = definition?.exports.find(entry => entry.name === memberName);
+  if (expectedArrayType) {
+    if (!definition || exported?.kind !== "collection") return null;
+    const value = arrayAnalysis?.valuesByStatementId.get(exported.exportedStatementId);
+    if (!value || value.statementIndex !== exported.exportedStatementIndex ||
+        value.ownerModuleDefinitionStatementIndex !== definition.statementIndex ||
+        !isGeometryArrayTypeAssignable(value.type, expectedArrayType)) return null;
   }
-  if (expectedArrayType) return null;
-  const exported = instance?.callee
-    ? analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId)?.exports.find((candidate) =>
-        candidate.name === memberName
-      )
-    : undefined;
-  return exported
-    ? semanticIdentityForModuleTarget(compiled, {
-        kind: "moduleSource",
-        statementId: exported.exportedStatementId
-      })
-    : null;
+  if (!definition || !exported) return null;
+  return semanticIdentityForModuleTarget(compiled, exported.sourceSlot
+    ? publicSlotTarget(exported.sourceSlot, definition.statementId)
+    : { kind: "moduleSource", statementId: exported.exportedStatementId });
+
 };
 
 const geometryArrayInitializerOccurrencesFor = (

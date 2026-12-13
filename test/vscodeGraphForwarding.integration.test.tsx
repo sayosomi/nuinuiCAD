@@ -488,7 +488,8 @@ const expectGeometry = (evaluation: EvaluationResult, x = 27.9375) => {
 const issue1751LibrarySource = [
   "nui 1",
   "export module Panel() {",
-  "  export line Waist = segment(start: (3, 9), end: (23, 9))",
+  "  line Waist = segment(start: (3, 9), end: (23, 9))",
+  "  export { Waist: Waist }",
   "}"
 ].join("\n");
 
@@ -3791,7 +3792,8 @@ line Joined = join(paths: ${paths}, closed: false)`;
       sourceText: [
         "nui 1",
         "module Panel() {",
-        "  export line Waist = segment(start: (3, 9), end: (23, 9))",
+        "  line Waist = segment(start: (3, 9), end: (23, 9))",
+        "  export { Waist: Waist }",
         "}",
         "instance Bodice = Panel()",
         "line RootControl = segment(start: (0, 0), end: (8, 0))"

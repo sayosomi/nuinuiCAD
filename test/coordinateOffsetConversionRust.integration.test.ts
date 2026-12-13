@@ -161,7 +161,8 @@ it.each([
     "point Base = coordinate(x: 90, y: 99)",
     "module M(h: number) {",
     "  point Base = coordinate(x: 10, y: 20)",
-    "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
+    "  point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
+    "  export { Target: Target }",
     "}",
     "instance One = M(h: 4)",
     "instance Two = M(h: 8)"
@@ -170,7 +171,8 @@ it.each([
     "module M(h: number) {",
     "  const Origin: point = coordinate(x: 10, y: 20)",
     "  const Base: point = Origin",
-    "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
+    "  point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
+    "  export { Target: Target }",
     "}",
     "instance One = M(h: 4)",
     "instance Two = M(h: 8)"
@@ -185,7 +187,8 @@ it.each([
   ], [[13, 24], [33, 44]]],
   ["point parameter", [
     "module M(Base: point, h: number) {",
-    "  export point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
+    "  point Target = coordinate(x: Base#x + 3, y: Base#y + h)",
+    "  export { Target: Target }",
     "}",
     "instance One = M(Base: (10, 20), h: 4)",
     "instance Two = M(Base: (30, 40), h: 8)"
@@ -206,7 +209,8 @@ it.each([
   ], [[33, 44]]],
   ["Module line parameter start", [
     "module M(Edge: line) {",
-    "  export point Target = coordinate(x: Edge#start#x + 3, y: Edge#start#y + 4)",
+    "  point Target = coordinate(x: Edge#start#x + 3, y: Edge#start#y + 4)",
+    "  export { Target: Target }",
     "}",
     "line First = segment(start: (10, 20), end: (0, 0))",
     "line Second = segment(start: (30, 40), end: (1, 1))",
@@ -215,21 +219,24 @@ it.each([
   ], [[13, 24], [33, 44]]],
   ["Module exported line start", [
     "module M(Base: point) {",
-    "  export line Edge = segment(start: Base, end: (1, 1))",
+    "  line Edge = segment(start: Base, end: (1, 1))",
+    "  export { Edge: Edge }",
     "}",
     "instance One = M(Base: (30, 40))",
     "point Target = coordinate(x: One.Edge#start#x + 3, y: One.Edge#start#y + 4)"
   ], [[33, 44]]],
   ["Module exported immutable point", [
     "module M() {",
-    "  export const Anchor: point = coordinate(x: 10, y: 20)",
+    "  const Anchor: point = coordinate(x: 10, y: 20)",
+    "  export { Anchor: Anchor }",
     "}",
     "instance One = M()",
     "point Target = coordinate(x: One.Anchor#x + 3, y: One.Anchor#y + 4)"
   ], [[13, 24]]],
   ["local export", [
     "module M(Base: point) {",
-    "  export point Anchor = coordinate(x: Base#x, y: Base#y)",
+    "  point Anchor = coordinate(x: Base#x, y: Base#y)",
+    "  export { Anchor: Anchor }",
     "}",
     "instance One = M(Base: (10, 20))",
     "instance Two = M(Base: (30, 40))",

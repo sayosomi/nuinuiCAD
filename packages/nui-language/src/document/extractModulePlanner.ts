@@ -26,6 +26,7 @@ import { DSL_INDENT, formatDslName } from "../dsl/dslTokens";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
 import { resolveSourceLexicalPath, sourceDeclarationsInNamespace } from "../dsl/sourceLexicalNamespaceIndex";
 import { mutationWriteParameterKeysFor } from "../dsl/moduleMutationOwnership";
+import { publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import type { ModuleRecordSourceTarget, ResolvedModuleRecordExport } from "../dsl/moduleSemanticTypes";
 import type { RecordFieldIdentity } from "../dsl/recordSemanticAnalysis";
 import type { ScalarType } from "../scalars/types";
@@ -251,15 +252,20 @@ const authoredRecordInstanceReceiver = (
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (!analysis?.stagedRootScalarReferenceRoles || source[member.from - 1] !== ".") return undefined;
   const identity = member.identity;
+  const slot = identity.kind === "module" && identity.target.kind === "moduleExportSlot" && !identity.target.documentId
+    ? identity.target : undefined;
   const memberId = identity.kind === "recordValue" ? identity.statementId
     : identity.kind === "module" && identity.target.kind === "moduleSource" ? identity.target.statementId : undefined;
-  if (!memberId) return undefined;
+  if (!slot && !memberId) return undefined;
   const receivers = occurrences.filter(candidate => {
     if (candidate.kind !== "reference" || candidate.to !== member.from - 1 ||
         candidate.identity.kind !== "module" || candidate.identity.target.kind !== "moduleInstance") return false;
     const callee = analysis.instancesByStatementId.get(candidate.identity.target.statementId)?.callee;
-    const exports = callee && analysis.definitionsByStatementId.get(callee.definitionStatementId)?.exports;
-    return exports?.some(exported => exported.kind === "record" && exported.exportedStatementId === memberId);
+    const definition = callee && analysis.definitionsByStatementId.get(callee.definitionStatementId);
+    return definition?.exports.some(exported => exported.kind === "record" && (slot
+      ? definition.statementId === slot.moduleStatementId &&
+        exported.sourceSlot?.blockStatementId === slot.statementId && exported.sourceSlot.entryIndex === slot.entryIndex
+      : !exported.sourceSlot && exported.exportedStatementId === memberId));
   });
   return receivers.length === 1 ? receivers[0] : undefined;
 };
@@ -685,6 +691,26 @@ const geometryArrayDependencyDescriptor = (
   };
 };
 
+const publicRecordDependencyDescriptor = (
+  compiled: CompiledDslDocument,
+  index: DslSemanticOccurrenceIndex,
+  identity: DslSemanticIdentity
+): DependencyDescriptor | null => {
+  if (identity.kind !== "module" || identity.target.kind !== "moduleExportSlot" || identity.target.documentId) return null;
+  const slot = identity.target;
+  const definition = compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(slot.moduleStatementId);
+  const entry = definition?.exports.find(candidate => candidate.kind === "record" &&
+    candidate.sourceSlot?.blockStatementId === slot.statementId && candidate.sourceSlot.entryIndex === slot.entryIndex);
+  if (entry?.kind !== "record") return null;
+  const descriptor = moduleSourceDependencyDescriptor(compiled, index, {
+    kind: "module", target: { kind: "moduleSource", statementId: entry.exportedStatementId }
+  });
+  const declarations = declarationRangesFor(index, identity);
+  return descriptor?.recordTypeIdentity === entry.typeIdentity && declarations.length === 1
+    ? { ...descriptor, name: entry.name, declarationFrom: declarations[0]!.from }
+    : null;
+};
+
 const dependencyDescriptor = (
   compiled: CompiledDslDocument,
   index: DslSemanticOccurrenceIndex,
@@ -692,6 +718,7 @@ const dependencyDescriptor = (
 ): DependencyDescriptor | null =>
   moduleParameterDependencyDescriptor(compiled, index, identity) ??
   moduleSourceDependencyDescriptor(compiled, index, identity) ??
+  publicRecordDependencyDescriptor(compiled, index, identity) ??
   recordValueDependencyDescriptor(compiled, index, identity) ??
   moduleIterationDependencyDescriptor(compiled, identity) ??
   scalarDependencyDescriptor(compiled, index, identity) ??
@@ -730,7 +757,7 @@ const recordFieldBaseOccurrenceFor = (
   };
 };
 
-const recordSourceTargetIdentity = (target: ModuleRecordSourceTarget): DslSemanticIdentity | null => {
+const recordSourceTargetIdentity = (compiled: CompiledDslDocument, target: ModuleRecordSourceTarget): DslSemanticIdentity | null => {
   if (target.kind === "recordValue") return { kind: "recordValue", statementId: target.statementId };
   if (target.kind === "recordParameter") {
     return {
@@ -746,6 +773,15 @@ const recordSourceTargetIdentity = (target: ModuleRecordSourceTarget): DslSemant
   }
   if (target.kind === "recordCollectionIndex") return null;
   if (target.kind === "recordValueForBinder") return null;
+  const analysis = compiled.moduleSemanticAnalysis;
+  const instance = analysis?.instancesByStatementId.get(target.instanceStatementId);
+  const definition = instance?.callee && analysis?.definitionsByStatementId.get(instance.callee.definitionStatementId);
+  const entry = definition?.exports.find(candidate => candidate.kind === "record" &&
+    candidate.name === target.exportName && candidate.exportedStatementId === target.exportedStatementId &&
+    candidate.typeIdentity === target.typeIdentity);
+  if (definition && entry?.sourceSlot) {
+    return { kind: "module", target: publicSlotTarget(entry.sourceSlot, definition.statementId) };
+  }
   return {
     kind: "module",
     target: { kind: "moduleSource", statementId: target.exportedStatementId }
@@ -2301,7 +2337,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
       ? binding.value.reference
       : null;
     const recordArgumentTargetIdentity = recordArgument?.target
-      ? recordSourceTargetIdentity(recordArgument.target)
+      ? recordSourceTargetIdentity(nextCompiled, recordArgument.target)
       : null;
     const recordArgumentMatches = recordDependency && recordArgument
       ? recordArgument.resolution === "resolved" &&

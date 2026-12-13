@@ -389,7 +389,8 @@ describe("geometry array source semantic integration", () => {
     const unguardedAlias = compile([
       "nui 1",
       "module M(labels: string[]?) {",
-      "  export const out: string[] = labels",
+      "  const out: string[] = labels",
+      "  export { out: out }",
       "}",
       "instance Use = M()"
     ].join("\n"));
@@ -449,14 +450,16 @@ describe("geometry array source semantic integration", () => {
     ].join("\n"));
     expect(coalescedArgument.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 
-    const { namespace, analysis } = analyze([
+    const projectedSource = [
       "nui 1",
       "module M(values: number[], labels: string[]?) {",
       "  const local: number[] = values",
       "  const resolved: string[] = labels ?? []",
-      "  export const out: string[] = resolved",
+      "  const out: string[] = resolved",
+      "  export { out: out }",
       "}"
-    ].join("\n"));
+    ].join("\n");
+    const { namespace, analysis } = analyze(projectedSource);
 
     expect(namespace.diagnostics).toEqual([]);
     expect(analysis.genericModuleParameters.map((parameter) => [parameter.name, parameter.valueType.elementType.kind, parameter.optional])).toEqual([
@@ -464,7 +467,12 @@ describe("geometry array source semantic integration", () => {
       ["labels", "string", true]
     ]);
     expect(analysis.genericValues.find((value) => value.name === "local")?.value).toMatchObject({ kind: "alias" });
-    expect(analysis.genericValues.find((value) => value.name === "out")?.exported).toBe(true);
+    const out = analysis.genericValues.find((value) => value.name === "out");
+    expect(out?.statementId).toBe("statement:4");
+    expect(compile(projectedSource, true).moduleSemanticAnalysis?.definitions[0]?.exports).toEqual([
+      expect.objectContaining({ name: "out", kind: "collection", exportedStatementId: out?.statementId,
+        sourceSlot: expect.objectContaining({ entryIndex: 0 }) })
+    ]);
   });
 
   it("keeps root collection declarations on the document compilation path", () => {
@@ -930,7 +938,8 @@ describe("geometry array source semantic integration", () => {
       "  const required: number = local.length",
       "  const resolvedLabels: string[] = labels ?? []",
       "  const optional: number = resolvedLabels.length",
-      "  export const out: number = items.length",
+      "  const out: number = items.length",
+      "  export { out: out }",
       "}",
       "instance Use = M(items: values)"
     ].join("\n"), true);
@@ -939,7 +948,8 @@ describe("geometry array source semantic integration", () => {
     const exported = compile([
       "nui 1",
       "module M() {",
-      "  export const values: number[] = [1, 2]",
+      "  const values: number[] = [1, 2]",
+      "  export { values: values }",
       "}",
       "instance Use = M()",
       "const count: number = Use.values.length"
@@ -1054,15 +1064,16 @@ describe("geometry array source semantic integration", () => {
   });
 
   it("checks qualified whole-value collection exports without flattening identity", () => {
-    const { namespace } = analyze([
+    const compiled = compile([
       "nui 1",
       "module M() {",
-      "  export const labels: string[] = [\"a\"]",
+      "  const labels: string[] = [\"a\"]",
+      "  export { labels: labels }",
       "}",
       "instance use = M()",
-      "const bad: number[] = use::labels"
-    ].join("\n"));
-    expect(namespace.diagnostics).toContainEqual(expect.objectContaining({
+      "const bad: number[] = use.labels"
+    ].join("\n"), true);
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
       code: "array-assignability-mismatch",
       exactSpanOnly: true
     }));

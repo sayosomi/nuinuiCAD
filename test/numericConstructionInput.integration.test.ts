@@ -309,7 +309,8 @@ describe("numeric construction inputs", () => {
       "line Polar = polar(start: Origin, angle: 30, length: 12)",
       "arc Quarter = arc(center: Origin, radius: 8, start: 0, end: 90, direction: @counterclockwise)",
       "module Shape() {",
-      "  export point Tip = coordinate(x: 5, y: 0)",
+      "  point Tip = coordinate(x: 5, y: 0)",
+      "  export { Tip: Tip }",
       "}",
       "instance I = Shape()",
       "const Total: number = Mark#input#ratio * 100 + Polar#input#length + I.Tip#x",
@@ -330,8 +331,9 @@ describe("numeric construction inputs", () => {
     const source = [
       "nui 1",
       "module Shape() {",
-      "  export point Tip = coordinate(x: 5, y: 0)",
+      "  point Tip = coordinate(x: 5, y: 0)",
       "  point Private = coordinate(x: 50, y: 0)",
+      "  export { Tip: Tip }",
       "}",
       "instance I = Shape()",
       "point A = coordinate(x: I.Tip#x, y: 0)",
@@ -479,7 +481,8 @@ describe("numeric construction inputs", () => {
       "  point Lower = offset(from: Origin, dx: width * 2, dy: 0, enabled: false)",
       "  point Middle = offset(from: Origin, dx: Lower#input#dx + 1, dy: 0)",
       "  const Read: number = Middle#input#dx + 3",
-      "  export point Upper = coordinate(x: Read, y: Lower#input#dx)",
+      "  point Upper = coordinate(x: Read, y: Lower#input#dx)",
+      "  export { Upper: Upper }",
       "}",
       "instance First = Pattern(width: 5)",
       "instance Second = Pattern(width: 10)",
@@ -587,7 +590,8 @@ describe("numeric construction inputs", () => {
       "      point Other = coordinate(x: i * 10, y: 1)",
       "    }",
       "  }",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Anchor = coordinate(x: 0, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance I = Pattern()"
     ].join("\n"));
@@ -612,7 +616,8 @@ describe("numeric construction inputs", () => {
       "    point Upper = coordinate(x: Lower#input#x + Sibling#x, y: 2)",
       "    point Lower = coordinate(x: i + 5, y: 0, enabled: false)",
       "  }",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Anchor = coordinate(x: 0, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance I = Pattern()"
     ].join("\n"));
@@ -726,8 +731,9 @@ describe("numeric construction inputs", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module Pair() {",
-      "  export point A = coordinate(x: B#input#y, y: 3)",
-      "  export point B = coordinate(x: A#input#y, y: 4)",
+      "  point A = coordinate(x: B#input#y, y: 3)",
+      "  point B = coordinate(x: A#input#y, y: 4)",
+      "  export { A: A, B: B }",
       "}",
       "instance I = Pair()",
       "point Read = coordinate(x: I.A#x, y: I.B#x)"
@@ -769,7 +775,8 @@ describe("numeric construction inputs", () => {
       "    line Gauge = segment(start: (0, 0), end: (6, 8))",
       "    point Mark = coordinate(x: width + Gauge#length, y: 0)",
       "  }",
-      "  export point Public = coordinate(x: Author::Mark#input#x + width, y: 0)",
+      "  point Public = coordinate(x: Author::Mark#input#x + width, y: 0)",
+      "  export { Public: Public }",
       "}",
       "instance Instance = Pattern(width: 7)",
       "point Read = coordinate(x: Instance.Public#x, y: 0)"
@@ -789,7 +796,8 @@ describe("numeric construction inputs", () => {
     const source = [
       "nui 1",
       "module Pattern(width: number) {",
-      "  export point Public = coordinate(x: width, y: 0)",
+      "  point Public = coordinate(x: width, y: 0)",
+      "  export { Public: Public }",
       "}",
       "instance Instance = Pattern(width: 5)",
       "const Read: number = Instance.Public#x"

@@ -925,7 +925,8 @@ describe("host-neutral multi-document Module language adapter", () => {
       "record Pair(x: number)",
       "export module Provider(flag: boolean) {",
       "  const local: Pair = if (flag) { Pair(x: 7) } else { Pair(x: 9) }",
-      "  export const output: Pair = local",
+      "  const output: Pair = local",
+      "  export { output: output }",
       "}"
     ].join("\n"));
     const root = rootSource("record-root", [

@@ -5,7 +5,8 @@ import { rankReferencePickPointHits } from "./referencePickPointRanking";
 
 const source = `nui 1
 export module M() {
-  export point Exported = coordinate(x: 0, y: 0)
+  point Exported = coordinate(x: 0, y: 0)
+  export { Exported: Exported }
 }
 point Root = coordinate(x: 0, y: 0)
 group G {

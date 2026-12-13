@@ -207,7 +207,8 @@ instance Use = Shape(p: B, h: handles)`;
   it("preserves source-owned knot identities and Canvas handle edits in Module instances", () => {
     const source = `nui 1
 module Shape() {
-  export curve C = bezier(start: (0, 0), end: (10, 0), intermediates: [knot(point: (5, 2), angle: 90, incoming: 1, outgoing: 2)])
+  curve C = bezier(start: (0, 0), end: (10, 0), intermediates: [knot(point: (5, 2), angle: 90, incoming: 1, outgoing: 2)])
+  export { C: C }
 }
 instance One = Shape()
 instance Two = Shape()`;

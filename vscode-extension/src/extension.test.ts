@@ -6275,7 +6275,7 @@ describe("VS Code production document lifecycle", () => {
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "library.nui");
     const source = 'nui 1\nimport "./library.nui" as lib\ninstance Root = lib::M()\npoint A = coordinate(x: 0, y: 0)\npoint B = offset(from: A, dx: 10, dy: 0)\n\n';
-    const library = "nui 1\nexport module M() {\n  export line Out = segment(start: (0, 0), end: (10, 0))\n}\n";
+    const library = "nui 1\nexport module M() {\n  line Out = segment(start: (0, 0), end: (10, 0))\n  export { Out: Out }\n}\n";
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), {
@@ -6505,7 +6505,7 @@ describe("VS Code production document lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1761-copy-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "pick_group_lib.nui");
-    const library = "nui 1\nexport module M(y: number) {\n  export line Out = segment(start: (0, y), end: (10, y))\n}\n";
+    const library = "nui 1\nexport module M(y: number) {\n  line Out = segment(start: (0, y), end: (10, y))\n  export { Out: Out }\n}\n";
     const source = [
       "nui 1", 'import "./pick_group_lib.nui" as lib', "instance Root = lib::M(y: 0)",
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
@@ -6647,7 +6647,7 @@ describe("VS Code production document lifecycle", () => {
     const source = issue1743Stage8.replace("Visible.start", "Visible#start").replace("(120, 0)", "(120, 40)");
     const broken = source.replace("Visible#start", "Missing");
     const library = issue1743MiniLib.replace("dy: 0", "dy: 20")
-      .replace("  export point Tip =", "  layer imported_markers\n  export point Tip in imported_markers =");
+      .replace("  point Tip =", "  layer imported_markers\n  point Tip in imported_markers =");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), {
@@ -8473,15 +8473,15 @@ describe("VS Code production document lifecycle", () => {
       "point Inside = offset(from: Base, dx: 1, dy: 2)",
       "point After = offset(from: Inside, dx: 3, dy: 4)"
     ] : [
-      "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
+      "nui 1", "module Stamp() {", "  point Anchor = coordinate(x: 0, y: 0)", "  export { Anchor: Anchor }", "}",
       "instance Copy = Stamp()", "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)"
     ]).join(newline);
     const expected = (extract ? [
       "nui 1", "point Base = coordinate(x: 10, y: 20)", "module PartModule(Base: point) {",
-      "  export point Inside = offset(from: Base, dx: 1, dy: 2)", "}",
+      "  point Inside = offset(from: Base, dx: 1, dy: 2)", "  export {", "    Inside: Inside,", "  }", "}",
       "instance Part = PartModule(Base: Base)", "point After = offset(from: Part.Inside, dx: 3, dy: 4)"
     ] : [
-      "nui 1", "module Stamp() {", "  export point Anchor = coordinate(x: 0, y: 0)", "}",
+      "nui 1", "module Stamp() {", "  point Anchor = coordinate(x: 0, y: 0)", "  export { Anchor: Anchor }", "}",
       "group Copy {", "  point Anchor = coordinate(x: 0, y: 0)", "}",
       "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
     ]).join(newline);
@@ -9952,7 +9952,8 @@ describe("VS Code production document lifecycle", () => {
       await writeFile(join(directory, "dependency.nui"), [
         "nui 1",
         "export module Helper() {",
-        "  export line Base = segment(start: (0, 0), end: (10, 0))",
+        "  line Base = segment(start: (0, 0), end: (10, 0))",
+        "  export { Base: Base }",
         "}"
       ].join("\n"));
       const source = [
@@ -10591,7 +10592,8 @@ describe("VS Code production document lifecycle", () => {
     const dependency = [
       "nui 1",
       "export module DartCenter() {",
-      "  export line center = segment(start: (3, 7), end: (13, 7))",
+      "  line center = segment(start: (3, 7), end: (13, 7))",
+      "  export { center: center }",
       "}"
     ].join("\n");
     const noOutputs = [
@@ -13408,7 +13410,7 @@ describe("VS Code production document lifecycle", () => {
       "style ProbeInk {", "  color: accent,", "}",
       "point Probe[ProbeInk] = coordinate(x: 3, y: 4)"
     ].join("\n");
-    const librarySource = "nui 1\nexport module Stamp() {\n  export point Tip = coordinate(x: 1, y: 2)\n}\n";
+    const librarySource = "nui 1\nexport module Stamp() {\n  point Tip = coordinate(x: 1, y: 2)\n  export { Tip: Tip }\n}\n";
     await Promise.all([writeFile(rootPath, source), writeFile(libPath, librarySource)]);
     const a = documentFor(rootPath, `file://${rootPath}`, source);
     const b = documentFor(libPath, `file://${libPath}`, librarySource);
@@ -18170,10 +18172,11 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       "nui 1",
       "",
       "export module Sample() {",
-      "  export line Side = segment(",
+      "  line Side = segment(",
       "    start: (0, 0),",
       "    end: (10, 10),",
       "  )",
+      "  export { Side: Side }",
       "}"
     ].join("\n");
     const rootSourceFor = (origin: "A::P" | "Q", exportName: "Side" | "Missing" = "Side") => [
@@ -21407,7 +21410,7 @@ it.each([
       return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
     };
     await writeFile(path, source);
-    await writeFile(library, "nui 1\nexport module Marker() {\n  export point Tip = coordinate(x: 0, y: 0)\n}\n");
+    await writeFile(library, "nui 1\nexport module Marker() {\n  point Tip = coordinate(x: 0, y: 0)\n  export { Tip: Tip }\n}\n");
     setup(false, editor, [document], undefined, undefined, activateProductionEntry);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
     const nativeDoc = document as unknown as vscode.TextDocument;
@@ -21525,7 +21528,7 @@ it.each([
     }));
     // #2167 now admits a current imported root, but it may not evaluate
     // after a saved dependency drift the Host has not observed yet.
-    await writeFile(library, "nui 1\nexport module Marker() {\n  export point Tip = coordinate(x: 0, y: 1)\n}\n");
+    await writeFile(library, "nui 1\nexport module Marker() {\n  point Tip = coordinate(x: 0, y: 1)\n  export { Tip: Tip }\n}\n");
     setCaret(imported.lastIndexOf("width"));
     await commandContext.run(true, () => run());
     expect(pickers[2]?.items[0]).toMatchObject({ label: "Close" });
@@ -22194,7 +22197,7 @@ it.each(["round trip", "pending dependency"] as const)(
         host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> },
         "savedFileChanged"
       );
-      await writeFile(libraryPath, "nui 1\nexport module Marker(Base: point) {\n  export point Other = coordinate(x: Base#x, y: Base#y)\n}\n");
+      await writeFile(libraryPath, "nui 1\nexport module Marker(Base: point) {\n  point Other = coordinate(x: Base#x, y: Base#y)\n  export { Other: Other }\n}\n");
       let release!: () => void;
       const gate = new Promise<void>(resolve => { release = resolve; });
       readSavedFile.mockImplementationOnce(async uri => {

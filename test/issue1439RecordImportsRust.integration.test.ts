@@ -158,7 +158,8 @@ it("#1658 resolves a same-document default before a Module caller's shadowing pa
     "record Seam(wide: number = pad + 2)",
     "module Draft(pad: number) {",
     "  const seam: Seam = Seam()",
-    "  export const width: number = seam.wide",
+    "  const width: number = seam.wide",
+    "  export { width: width }",
     "}",
     "instance Front = Draft(pad: 100)",
     "const result: number = Front.width"
@@ -214,7 +215,8 @@ it.each([[7, false], [13, false], [7, true]])("#1658 uses the saved definition t
     "const pad: number = 101",
     ...(module ? [
       "module Draft(seam: F::Seam) {",
-      "  export const width: number = seam.wide",
+      "  const width: number = seam.wide",
+      "  export { width: width }",
       "}",
       "instance Front = Draft(seam: F::Seam())",
       "const result: number = Front.width"
@@ -517,8 +519,9 @@ it("#1659 an imported computed expression closes over its defining Source throug
     "const b: number = second.double",
     "module Draft(value: F::Seam) {",
     "  const local: F::Seam = F::Seam(wide: 20)",
-    "  export const width: number = value.notch + local.notch",
-    "  export const out: F::Seam = local",
+    "  const width: number = value.notch + local.notch",
+    "  const out: F::Seam = local",
+    "  export { width: width, out: out }",
     "}",
     "instance fromRoot = Draft(value: first)",
     "instance fromInline = Draft(value: F::Seam(wide: 10))",
@@ -725,7 +728,8 @@ it("#1678 preserves local numeric dependencies through imported record and Modul
     "nui 1",
     "export record Dimensions(width: number, height: number)",
     "export module Sample(width: number, height: number) {",
-    "  export point Local = coordinate(x: width, y: height)",
+    "  point Local = coordinate(x: width, y: height)",
+    "  export { Local: Local }",
     "}"
   ].join("\n");
   const { graph, analysis, compiled, errors } = await buildRecordImport(root, { "lib.nui": library });

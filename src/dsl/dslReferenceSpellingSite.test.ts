@@ -455,7 +455,7 @@ const compileGraph = async (normalizedSource: string) => {
       ? { status: "loaded", snapshot: {
         kind: "dependency-saved", documentId: documentIdFromHost("file:///spelling/lib.nui"),
         savedSourceFingerprint: savedSourceFingerprintFromHost("site-saved-shape"),
-        normalizedSource: "nui 1\nexport module Shape() {\n  export point A = coordinate(x: 3, y: 4)\n}\n"
+        normalizedSource: "nui 1\nexport module Shape() {\n  point A = coordinate(x: 3, y: 4)\n  export { A: A }\n}\n"
       } }
       : { status: "failed", reason: "missing" } }
   });

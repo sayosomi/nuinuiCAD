@@ -387,7 +387,8 @@ group Outer {
                   savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:reference-pick-module-alias"),
                   normalizedSource: `nui 1
 export module Maker() {
-  export point P = coordinate(x: 5, y: 0)
+  point P = coordinate(x: 5, y: 0)
+  export { P: P }
 }
 `
                 }

@@ -100,7 +100,8 @@ describe("Issue #1663 Module pure construction geometry builtins", () => {
 module Repro(base: point) {
   const tip: point = coordinate(x: 10, y: 0)
   const direction: number = angle(tip, base)
-  export const directionOutput: number = direction
+  const directionOutput: number = direction
+  export { directionOutput: directionOutput }
 }
 point A = coordinate(x: 0, y: 0)
 instance test = Repro(base: A)
@@ -148,8 +149,9 @@ module Repro(base: point) {
   } else {
     coordinate(x: 99, y: 99)
   }
-  export const selectedX: number = selected#x
-  export const selectedY: number = selected#y
+  const selectedX: number = selected#x
+  const selectedY: number = selected#y
+  export { selectedX: selectedX, selectedY: selectedY }
 }
 point A = coordinate(x: 0, y: 0)
 instance test = Repro(base: A)

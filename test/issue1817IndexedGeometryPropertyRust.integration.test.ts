@@ -183,12 +183,13 @@ describe("Issue #1817 indexed geometry collection properties through production 
       "const covarianceSecond: number = covariantPaths[1]#length",
       "module Measure(input: line[], pick: number, maybeLines: line[]?, maybePaths: path[]?, rows: Pair[]) {",
       "  const localPaths: path[] = input",
-      "  export const localSelected: number = localPaths[pick]#length",
-      "  export const paths: path[] = localPaths",
-      "  export const lineMatch: number = match maybeLines { none => 7 some selected => selected[pick]#length }",
-      "  export const pathMatch: number = match maybePaths { none => 8 some selected => selected[pick]#length }",
-      "  export const recordTag: number = rows[1].tag",
-      "  export const recordField: number = rows[1].xs[1]",
+      "  const localSelected: number = localPaths[pick]#length",
+      "  const paths: path[] = localPaths",
+      "  const lineMatch: number = match maybeLines { none => 7 some selected => selected[pick]#length }",
+      "  const pathMatch: number = match maybePaths { none => 8 some selected => selected[pick]#length }",
+      "  const recordTag: number = rows[1].tag",
+      "  const recordField: number = rows[1].xs[1]",
+      "  export { localSelected: localSelected, paths: paths, lineMatch: lineMatch, pathMatch: pathMatch, recordTag: recordTag, recordField: recordField }",
       "}",
       "instance Use = Measure(input: lines, pick: 1, maybeLines: lines, maybePaths: lines, rows: rows)",
       "instance Empty = Measure(input: lines, pick: 3, maybeLines: none, maybePaths: none, rows: rows)",
@@ -283,7 +284,8 @@ describe("Issue #1817 indexed geometry collection properties through production 
     const invalidMatchAngle = compileSource([
       "nui 1",
       "module Measure(values: path[]?) {",
-      "  export const angle: number = match values { none => 0 some selected => selected[0]#startAngleDeg }",
+      "  const angle: number = match values { none => 0 some selected => selected[0]#startAngleDeg }",
+      "  export { angle: angle }",
       "}",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "instance Use = Measure(values: [A])"
@@ -480,7 +482,8 @@ describe("Issue #2304 indexed point collection properties through production Rus
     const library = [
       "nui 1",
       "export module Read(input: point[]) {",
-      "  export const values: point[] = input",
+      "  const values: point[] = input",
+      "  export { values: values }",
       "}"
     ].join("\n");
     const rootId = documentIdFromHost("/issue2304/root.nui");

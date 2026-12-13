@@ -8,7 +8,8 @@ const source = [
   "nui 1",
   "point base = coordinate(x: 0, y: 0)",
   "module Marker(base: point) {",
-  "  export point P = coordinate(x: base#x, y: base#y)",
+  "  point P = coordinate(x: base#x, y: base#y)",
+  "  export { P: P }",
   "}",
   "instance marker = Marker(base)"
 ].join("\n");

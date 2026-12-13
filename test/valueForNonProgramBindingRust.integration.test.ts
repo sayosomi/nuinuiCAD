@@ -298,7 +298,8 @@ describe("SAY-468 root value-for analysis-only binders over Rust stdio", () => {
       "const xs: number[] = [1]",
       "module Mapper(items: number[]) {",
       "  const mapped: number[] = for x in items { x }",
-      "  export const selected: number = mapped[0]",
+      "  const selected: number = mapped[0]",
+      "  export { selected: selected }",
       "}",
       "instance I = Mapper(items: xs)",
       "const result: number = I.selected"

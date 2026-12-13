@@ -532,7 +532,8 @@ move L(from:(0,0),to:(if (use) { Basis#x } else { Dormant#x },0))`);
       "module Make() {",
       "  const seeds: point[] = [(0, 1), (5, 2)]",
       "  const mapped: point[] = for p in seeds { offset(from: p, dx: 10 / p#x, dy: 0) }",
-      "  export point Result = from(source: mapped[1])",
+      "  point Result = from(source: mapped[1])",
+      "  export { Result: Result }",
       "}",
       "instance Use = Make()"
     ].join("\n");

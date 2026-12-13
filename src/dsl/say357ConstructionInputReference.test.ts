@@ -131,7 +131,8 @@ describe("numeric construction-input completion", () => {
       "    point Lower = offset(from: Origin, dx: 5, dy: 0)",
       "  }",
       "  const Pick: number = G::Lower#input#dx",
-      "  export point Result = coordinate(x: G::Lower#input#dy, y: Pick)",
+      "  point Result = coordinate(x: G::Lower#input#dy, y: Pick)",
+      "  export { Result: Result }",
       "}",
       "instance I = M()",
       "const Outside: number = I.Result#input#x"
@@ -178,7 +179,8 @@ describe("numeric construction-input completion", () => {
       "    }",
       "    point Use = coordinate(x: G::Lower#input#x, y: 0)",
       "  }",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Anchor = coordinate(x: 0, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance I = M()"
     ].join("\n");
@@ -203,7 +205,8 @@ describe("numeric construction-input completion", () => {
       "  for i in range(min: 1, max: 2, step: 1) {",
       "    point Mark = coordinate(x: i + 5, y: 0)",
       "  }",
-      "  export point Anchor = coordinate(x: Mark[Pick]#input#x, y: 0)",
+      "  point Anchor = coordinate(x: Mark[Pick]#input#x, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance I = M()"
     ].join("\n");
@@ -238,7 +241,8 @@ describe("numeric construction-input completion", () => {
       "point Outer = coordinate(x: 5, y: 0)",
       "module M(P: point) {",
       "  const Bad: number = Outer#input#x",
-      "  export point Result = coordinate(x: P#input#x, y: 0)",
+      "  point Result = coordinate(x: P#input#x, y: 0)",
+      "  export { Result: Result }",
       "}",
       "instance I = M(P: Outer)"
     ].join("\n");
@@ -272,7 +276,8 @@ describe("numeric construction-input completion", () => {
     const exported = [
       "nui 1",
       "module M() {",
-      "  export point Private = coordinate(x: 5, y: 0)",
+      "  point Private = coordinate(x: 5, y: 0)",
+      "  export { Private: Private }",
       "}",
       "instance I = M()",
       "const Read: number = I.Private#input#x"
@@ -314,7 +319,8 @@ describe("numeric construction-input source navigation", () => {
         "module Pattern(width: number) {",
         "  point Origin = coordinate(x: 0, y: 0)",
         "  point Mark = offset(from: Origin, dx: width * 2, dy: 0)",
-        "  export point Read = coordinate(x: Mark#input#dx, y: 0)",
+        "  point Read = coordinate(x: Mark#input#dx, y: 0)",
+        "  export { Read: Read }",
         "}",
         "instance I = Pattern(width: 5)"
       ],
@@ -350,7 +356,8 @@ describe("numeric construction-input source navigation", () => {
     const source = [
       "nui 1",
       "module Pattern() {",
-      "  export point Private = coordinate(x: 5, y: 0)",
+      "  point Private = coordinate(x: 5, y: 0)",
+      "  export { Private: Private }",
       "}",
       "instance I = Pattern()",
       "line Guide = segment(start: (0, 0), end: (100, 0))",
@@ -531,7 +538,8 @@ describe("SAY-357 construction-input references", () => {
       "nui 1",
       "module M() {",
       "  point P = coordinate(x: 0, y: 0)",
-      "  export line L = segment(start: P, end: (10, 0))",
+      "  line L = segment(start: P, end: (10, 0))",
+      "  export { L: L }",
       "}",
       "instance I = M()",
       "point Root = offset(from: I.L#input#start, dx: 1, dy: 0)"

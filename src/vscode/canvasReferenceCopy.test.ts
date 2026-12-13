@@ -119,7 +119,8 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
       "  }",
       "}",
       "module M() {",
-      "  export line Public = segment(start: (0, 40), end: (20, 40))",
+      "  line Public = segment(start: (0, 40), end: (20, 40))",
+      "  export { Public: Public }",
       "}",
       "instance X = M()"
     ].join("\n"), true);

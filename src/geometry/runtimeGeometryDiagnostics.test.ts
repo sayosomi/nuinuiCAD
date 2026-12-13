@@ -197,7 +197,8 @@ describe("runtimeGeometryDiagnostics", () => {
       "nui 1",
       "module M() {",
       "  const Local: point = coordinate(x: 0, y: 0)",
-      "  export const Exported: point = coordinate(x: 1, y: 1)",
+      "  const Exported: point = coordinate(x: 1, y: 1)",
+      "  export { Exported: Exported }",
       "}",
       "instance One = M()"
     ]);
@@ -216,7 +217,7 @@ describe("runtimeGeometryDiagnostics", () => {
       expect(statement.kind).toBe("typedDeclaration");
       expect(diagnostic).toMatchObject({
         message: errors[index]!.message,
-        column: [9, 16][index],
+        column: 9,
         statementIndex,
         physicalSpan: statement.namePhysicalSpan,
         navigationTarget: { kind: "sourceSpan", physicalSpan: statement.namePhysicalSpan },

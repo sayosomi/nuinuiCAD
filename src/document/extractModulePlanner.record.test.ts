@@ -175,24 +175,25 @@ describe("planExtractModule record-valued interfaces", () => {
       "nui 1",
       "record Config(amount: number)",
       "module Provider() {",
-      "  export const output: Config = Config(amount: 7)",
+      "  const output: Config = Config(amount: 7)",
+      "  export { Public: output }",
       "}",
       "instance Source = Provider()",
-      "const inside: number = Source.output.amount + 1"
+      "const inside: number = Source.Public.amount + 1"
     ].join("\n");
     const result = plan(source, ["inside"]);
 
-    expect(result.status).toBe("planned");
+    expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     expect(result.dependencies.map((dependency) => [dependency.name, dependency.type, dependency.typeText, dependency.argumentSource])).toEqual([
-      ["output", null, "Config", "Source.output"]
+      ["Public", null, "Config", "Source.Public"]
     ]);
     const transformed = expectCleanTransformedSource(source, result);
     expect(transformed).toContain([
-      "module Extracted(output: Config) {",
-      "  const inside: number = output.amount + 1",
+      "module Extracted(Public: Config) {",
+      "  const inside: number = Public.amount + 1",
       "}",
-      "instance Part = Extracted(output: Source.output)"
+      "instance Part = Extracted(Public: Source.Public)"
     ].join("\n"));
   });
 
@@ -201,7 +202,8 @@ describe("planExtractModule record-valued interfaces", () => {
       "nui 1",
       "record Config(amount: number)",
       "module Provider(value: number) {",
-      "  export const output: Config = Config(amount: value)",
+      "  const output: Config = Config(amount: value)",
+      "  export { output: output }",
       "}",
       "instance First = Provider(value: 7)",
       "instance Second = Provider(value: 12)",

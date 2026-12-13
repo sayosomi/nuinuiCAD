@@ -504,7 +504,8 @@ describe("queryDslCompletion", () => {
     const source = [
       "nui 1",
       "module Draft(input: line) {",
-      "  export line Use = offset(sources: [in], distance: 1, side: @left)",
+      "  line Use = offset(sources: [in], distance: 1, side: @left)",
+      "  export { Use: Use }",
       "}"
     ].join("\n");
     const result = exactQuery(source, "in], distance", 2);
@@ -1235,10 +1236,11 @@ describe("queryDslCompletion", () => {
     const definitions = [
       "nui 1",
       "module Producer() {",
-      "  export const value: number = 1",
-      '  export const label: string = ""',
+      "  const value: number = 1",
+      '  const label: string = ""',
       "  const privateValue: number = 2",
-      "  export point P = coordinate(x: 0, y: 0)",
+      "  point P = coordinate(x: 0, y: 0)",
+      "  export { value: value, label: label, P: P }",
       "}",
       "module Consumer(input: number) {",
       "}"
@@ -1412,7 +1414,8 @@ describe("queryDslCompletion", () => {
       "  const member: number = input.x",
       "  const guarded: Pair = optional ?? Pair(x: 0, label: \"fallback\")",
       "  const guardedField: number = optional?.x ?? 0",
-      '  export const output: Pair = copy',
+      '  const output: Pair = copy',
+      "  export { output: output }",
       "}",
       'instance Use = Inner(input: Pair(x: 5, label: "inline"))',
       "const exportedField: number = Use.output.x"
@@ -1448,7 +1451,8 @@ describe("queryDslCompletion", () => {
       "module Inner(required: Pair, optional: Pair?) {",
       "  const guarded: number = optional?.x ?? 0",
       "  const requiredField: number = required.x",
-      "  export const output: Pair = required",
+      "  const output: Pair = required",
+      "  export { output: output }",
       "}",
       "const rootField: number = root.x",
       "instance Use = Inner(required: root)",
@@ -1486,8 +1490,9 @@ describe("queryDslCompletion", () => {
       "record Pair(x: number, label: string)",
       "record Other(x: number, label: string)",
       "module Inner(input: Pair) {",
-      "  export const output: Pair = input",
-      '  export const wrong: Other = Other(x: 2, label: "other")',
+      "  const output: Pair = input",
+      '  const wrong: Other = Other(x: 2, label: "other")',
+      "  export { output: output, wrong: wrong }",
       "}",
       'instance Use = Inner(input: Pair(x: 5, label: "inline"))',
       "const copy: Pair = Use.output"

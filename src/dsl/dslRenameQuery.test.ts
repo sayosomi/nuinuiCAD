@@ -199,7 +199,8 @@ const qualifiedTypedRenameCases: readonly TypedRenameCase[] = [
 
 const unrelatedModuleSource = [
   "module Unrelated() {",
-  "  export const marker: number = 1",
+  "  const marker: number = 1",
+  "  export { marker: marker }",
   "}"
 ].join("\n");
 
@@ -358,7 +359,8 @@ const importedExtractRenameLibrary = {
   normalizedSource: [
     "nui 1",
     "export module Helper() {",
-    "  export point P = coordinate(x: 0, y: 0)",
+    "  point P = coordinate(x: 0, y: 0)",
+    "  export { P: P }",
     "}"
   ].join("\n"),
   savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:issue-1711-library")
@@ -1595,7 +1597,8 @@ describe("host-neutral DSL rename query", () => {
       "module Inner(input: Pair) {",
       "  const copy: Pair = input",
       "  const member: number = input.x",
-      "  export const output: Pair = copy",
+      "  const output: Pair = copy",
+      "  export { output: output }",
       "}",
       "instance Use = Inner(input)",
       "const exported: number = Use.output.x"

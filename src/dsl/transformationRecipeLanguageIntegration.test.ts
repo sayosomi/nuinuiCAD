@@ -56,7 +56,8 @@ describe("declarative transformation language integration", () => {
     const source = [
       "nui 1",
       "module Dress() {",
-      "  export line outline = segment(start: (0, 0), end: (10, 0))",
+      "  line outline = segment(start: (0, 0), end: (10, 0))",
+      "  export { outline: outline }",
       "}",
       "instance front = Dress()",
       "reverse front.outline ()"
@@ -145,7 +146,8 @@ describe("declarative transformation language integration", () => {
     const source = [
       "nui 1",
       "module Dress() {",
-      "  export line outline = segment(start: (0, 0), end: (10, 0))",
+      "  line outline = segment(start: (0, 0), end: (10, 0))",
+      "  export { outline: outline }",
       "}",
       "instance front = Dress()",
       "reverse front::outline ()"
@@ -180,17 +182,24 @@ describe("declarative transformation language integration", () => {
     const source = [
       "nui 1",
       "module Dress() {",
-      "  export line outline = segment(start: (0, 0), end: (10, 0))",
+      "  line outline = segment(start: (0, 0), end: (10, 0))",
+      "  export { outline: outline }",
       "}",
       "instance front = Dress()",
-      "reverse front::outline ()",
-      "reverse front::outline ()"
+      "reverse front.outline ()",
+      "reverse front.outline ()"
     ].join("\n");
-    const session = createNuiLanguageSession(source);
-    const targetOffset = source.indexOf("front::outline") + "front::".length + 2;
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    const targetOffset = source.indexOf("front.outline") + "front.".length + 2;
     expect(session.transformationHover(targetOffset)?.kind).toBe("transformationTarget");
-    expect(session.definition(targetOffset)?.declarationRange).toBeDefined();
-    expect(session.references(targetOffset)?.referenceRanges).toHaveLength(2);
+    const authored = source.indexOf("line outline") + "line ".length;
+    expect(session.definition(targetOffset)?.declarationRange).toEqual({ from: authored, to: authored + "outline".length });
+    const internalTableReference = source.indexOf("outline: outline") + "outline: ".length;
+    const mutationReferences = [...source.matchAll(/front\.outline/g)].map(match => match.index + "front.".length);
+    expect(mutationReferences).toHaveLength(2);
+    expect(session.references(targetOffset)?.referenceRanges).toEqual(
+      [internalTableReference, ...mutationReferences].map(from => ({ from, to: from + "outline".length }))
+    );
   });
 
   it("renames module-local captured values with statement edits only", () => {

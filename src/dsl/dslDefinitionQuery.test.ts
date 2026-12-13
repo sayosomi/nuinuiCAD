@@ -161,7 +161,8 @@ describe("queryDslDefinition", () => {
       "nui 1",
       "const values: number[] = [1, 2]",
       "module Config(offset: number) {",
-      "  export const value: number = offset",
+      "  const value: number = offset",
+      "  export { value: value }",
       "}",
       "instance A = Config(offset: 5)",
       "const mapped: number[] = for x in values { x + A.value }"
@@ -175,7 +176,7 @@ describe("queryDslDefinition", () => {
     expect(result).not.toBeNull();
     expect(sourceSlice(source, result!.referenceRange)).toBe("value");
     expect(sourceSlice(source, result!.declarationRange)).toBe("value");
-    expect(result!.declarationRange.from).toBe(source.indexOf("  export const value") + "  export const ".length);
+    expect(result!.declarationRange.from).toBe(source.indexOf("value: value }"));
   });
 
   it("resolves root immutable geometry aliases to their source declaration", () => {
@@ -488,7 +489,8 @@ describe("queryDslDefinition", () => {
       "module Inner(input: Pair) {",
       "  const copy: Pair = input",
       "  const member: number = input.x",
-      "  export const output: Pair = copy",
+      "  const output: Pair = copy",
+      "  export { output: output }",
       "}",
       "instance Use = Inner(input: input)",
       "const exported: number = Use.output.x",
@@ -517,7 +519,9 @@ describe("queryDslDefinition", () => {
     const instance = query("Use.output.x", "Use".length - 1);
     const member = query("Use.output.x", "Use.output".length - 1);
     expect(instance?.declarationRange.from).toBe(source.indexOf("instance Use") + "instance ".length);
-    expect(member?.declarationRange.from).toBe(source.indexOf("const output") + "const ".length);
+    expect(member?.declarationRange.from).toBe(source.indexOf("output: output }"));
+    expect(query("output: output", "output: ".length + 1)?.declarationRange.from)
+      .toBe(source.indexOf("const output") + "const ".length);
 
     const whole = "const whole: Pair = Use.output";
     const aliasMember = query(whole, whole.length - 1);
@@ -532,7 +536,8 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "module Provider() {",
-      "  export const entries: number[] = [7, 9]",
+      "  const entries: number[] = [7, 9]",
+      "  export { entries: entries }",
       "}",
       "instance Chosen = Provider()",
       "const offset: number = 1",
@@ -543,7 +548,7 @@ describe("queryDslDefinition", () => {
     const member = exactQuery(source, use, 7, 9, true);
     const index = exactQuery(source, use, 7, 17, true);
     expect(instance?.declarationRange.from).toBe(source.indexOf("instance Chosen") + "instance ".length);
-    expect(member?.declarationRange.from).toBe(source.indexOf("const entries") + "const ".length);
+    expect(member?.declarationRange.from).toBe(source.indexOf("entries: entries }"));
     expect(index?.declarationRange.from).toBe(source.indexOf("const offset") + "const ".length);
     expect(member?.referenceRange).toEqual({
       from: source.indexOf(use) + "Chosen.".length,
@@ -591,7 +596,8 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "module Producer() {",
-      "  export point Public = coordinate(x: 0, y: 0)",
+      "  point Public = coordinate(x: 0, y: 0)",
+      "  export { Public: Public }",
       "}",
       "instance Source = Producer()",
       "point Use = offset(from: Source.Public, dx: 1, dy: 0)"
@@ -606,7 +612,7 @@ describe("queryDslDefinition", () => {
     expect(result).not.toBeNull();
     expect(sourceSlice(source, result!.referenceRange)).toBe("Public");
     expect(sourceSlice(source, result!.declarationRange)).toBe("Public");
-    expect(result!.declarationRange.from).toBe(source.indexOf("  export point Public") + "  export point ".length);
+    expect(result!.declarationRange.from).toBe(source.indexOf("Public: Public }"));
   });
 
   it("fails closed for unresolved and ambiguous references", () => {
