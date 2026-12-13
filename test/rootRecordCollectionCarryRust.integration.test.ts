@@ -718,6 +718,49 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     await expect(rustStdio!.evaluateInput(wire)).rejects.toThrow(/invalid type or inactive owner/);
   }, 60_000);
 
+  it.each([false, true])("#2145 ordered direct index only reaches disabled geometry when selected (%s)", async enabled => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Config(amount: number)",
+      "const mark: Config = Config(amount: 12)",
+      "const items: Config?[] = [mark]",
+      `const useGeometry: boolean = ${enabled}`,
+      "const selected: number = if (useGeometry) { items[Unavailable#x]?.amount ?? 99 } else { 17 }",
+      "point Unavailable = coordinate(x: 0, y: 0, enabled: false)"
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const doc = fixture.compiled!.doc;
+    const gateId = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "useGeometry")!.id;
+    const selectedId = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "selected")!.id;
+    const unavailableId = fixture.elements.find(element => element.name === "Unavailable")!.id;
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire.scalarProgram).toBeUndefined();
+    const gateOrder = wire.bindingVersions?.versions.find(version => version.bindingId === gateId)?.sourceOrder;
+    const selectedOrder = wire.bindingVersions?.versions.find(version => version.bindingId === selectedId)?.sourceOrder;
+    if (typeof gateOrder !== "number" || typeof selectedOrder !== "number") throw new Error("missing ordered source positions");
+    expect(gateOrder).toBeLessThan(selectedOrder);
+    const geometryEdges = doc.typedDependencyGraph!.edges.filter(edge =>
+      edge.from.id === selectedId && edge.to.kind === "geometry-stage" && edge.to.ownerId === unavailableId);
+    expect(geometryEdges.length).toBeGreaterThan(0);
+    for (const edge of geometryEdges) {
+      expect(edge.requiredness).toBe("conditional");
+      expect(edge.activation?.guards[0]).toMatchObject({
+        branch: "then", controllerExpression: { kind: "reference", bindingId: gateId }
+      });
+    }
+
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.some(geometry => geometry.elementId === unavailableId)).toBe(false);
+      expect(scalarFor(fixture, payload, "selected")).toMatchObject(enabled
+        ? { status: "error", issueCode: "evaluation-geometry-property-unavailable" }
+        : { status: "ok", value: { kind: "number", value: 17 } });
+    }
+  });
+
   it("#2145 returns the selected optional value before any coalesce", async () => {
     const fixture = fixtureFromSource([
       "nui 1", "record Config(amount: number)",

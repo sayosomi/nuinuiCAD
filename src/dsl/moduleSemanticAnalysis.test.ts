@@ -23,8 +23,18 @@ describe("module semantic analysis", () => {
       "const unknown: number = items[0]?.missing ?? 9"
     ].join("\n");
     const errors = compileWithIds(source, true).diagnostics.filter(diagnostic => diagnostic.severity === "error");
-    expect(errors).toContainEqual(expect.objectContaining({ line: 6, code: "scalar-type-mismatch" }));
-    expect(errors).toContainEqual(expect.objectContaining({ line: 7, code: "module-optional-member-non-optional-receiver" }));
+    const atToken = (token: string, after: string) => {
+      const from = source.indexOf(token, source.indexOf(after));
+      return expect.objectContaining({ segments: [{ from, to: from + token.length }] });
+    };
+    expect(errors).toContainEqual(expect.objectContaining({
+      line: 6, code: "scalar-type-mismatch", exactSpanOnly: true,
+      physicalSpan: atToken("items[0].amount", "const wrongDot")
+    }));
+    expect(errors).toContainEqual(expect.objectContaining({
+      line: 7, code: "module-optional-member-non-optional-receiver", exactSpanOnly: true,
+      physicalSpan: atToken("requiredItems[0]", "const wrongGuard")
+    }));
     const offset = source.indexOf("missing");
     expect(errors).toContainEqual(expect.objectContaining({
       line: 8, code: "module-record-field-unknown",
@@ -38,9 +48,11 @@ describe("module semantic analysis", () => {
       "const wrong: Different = Different(amount: 7)",
       "const items: Config?[] = [wrong]"
     ].join("\n");
-    expect(compileWithIds(source, true).diagnostics).toContainEqual(
-      expect.objectContaining({ severity: "error", line: 5, code: "record-nominal-type-mismatch" })
-    );
+    const from = source.indexOf("wrong", source.indexOf("const items"));
+    expect(compileWithIds(source, true).diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", line: 5, code: "record-nominal-type-mismatch", exactSpanOnly: true,
+      physicalSpan: expect.objectContaining({ segments: [{ from, to: from + "wrong".length }] })
+    }));
   });
 
   it("rejects construction-valued declarations in root and Module control flow", () => {

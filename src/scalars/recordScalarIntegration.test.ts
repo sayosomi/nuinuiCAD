@@ -70,21 +70,57 @@ describe("SAY-128 record scalar integration", () => {
     expect(left.field.field.fieldIndex).toBe(0);
 
     const graph = compiled.typedDependencyGraph!;
-    for (const entry of [first, other]) {
+    const statementId = (name: string) => compiled.statementMap.statementIdByStatementIndex!
+      .get(compiled.statements.findIndex(statement => statement.name === name))!;
+    const expectedFieldId = (owner: string, fieldIndex: number) =>
+      `record-field-binding:${[statementId(owner), statementId("Config"), String(fieldIndex)]
+        .map(part => `${part.length}:${part}`).join("")}`;
+    const pointId = compiled.document.elements.find(element => element.name === "P")!.id;
+    for (const [entry, select, prerequisite, fieldName, fieldIndex] of [
+      [first, left, "i", "amount", 0],
+      [other, right, "j", "amount", 0],
+      [marked, direct, "geometry", "marked", 1]
+    ] as const) {
       const edges = graph.edges.filter(edge => edge.from.id === entry.binding.id);
-      expect(edges).toContainEqual(expect.objectContaining({
-        kind: "initializer", requiredness: "conditional",
-        to: expect.objectContaining({ name: "a.amount" })
-      }));
-      expect(edges).toContainEqual(expect.objectContaining({
-        kind: "initializer", requiredness: "conditional",
-        to: expect.objectContaining({ name: "b.amount" })
-      }));
+      const indexId = catalog.find(binding => binding.name === prerequisite)?.id;
+      const indexEndpoint = prerequisite === "geometry"
+        ? { kind: "geometry-stage", ownerId: pointId, stagePath: ["final"] }
+        : { kind: "binding", id: indexId };
+      const indexEdge = edges.find(edge => prerequisite === "geometry"
+        ? edge.to.kind === "geometry-stage" && edge.to.ownerId === pointId && edge.requiredness === "required"
+        : edge.to.id === indexId && edge.requiredness === "required");
+      expect(indexEdge).toMatchObject({ to: indexEndpoint, requiredness: "required" });
+      expect(indexEdge?.activation).toBeUndefined();
+
+      const selectId = select.field.sourceValueId;
+      const guard = (ordinal: 0 | 1, branch: "then" | "else") => ({
+        controllerId: `binding:${entry.binding.id}\0collection:${selectId}${ordinal === 1 ? ":index:1" : ""}`,
+        branch,
+        controllerExpression: expect.objectContaining({
+          kind: "binary", operator: "==",
+          left: expect.objectContaining({
+            kind: "collectionIndex", collectionValueId: `${selectId}:bounds`, collectionLength: 3,
+            index: prerequisite === "geometry"
+              ? expect.objectContaining({ kind: "geometryProperty", elementId: pointId, property: "x" })
+              : expect.objectContaining({ kind: "reference", bindingId: indexId })
+          }),
+          right: expect.objectContaining({ kind: "numberLiteral", value: ordinal })
+        })
+      });
+      const fieldEdges = edges.filter(edge => edge.to.id.startsWith("record-field-binding:"));
+      expect(fieldEdges).toHaveLength(2);
+      expect(fieldEdges).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "initializer", requiredness: "conditional",
+          to: expect.objectContaining({ id: expectedFieldId("a", fieldIndex), name: `a.${fieldName}` }),
+          activation: { guards: [guard(0, "then")] }
+        }),
+        expect.objectContaining({ kind: "initializer", requiredness: "conditional",
+          to: expect.objectContaining({ id: expectedFieldId("b", fieldIndex), name: `b.${fieldName}` }),
+          activation: { guards: [guard(0, "else"), guard(1, "then")] }
+        })
+      ]));
+      expect(fieldEdges.some(edge => edge.requiredness === "required" || !edge.activation)).toBe(false);
     }
-    expect(graph.edges).toContainEqual(expect.objectContaining({
-      kind: "geometry-property", from: expect.objectContaining({ id: marked.binding.id }),
-      to: expect.objectContaining({ name: "P.final" }), requiredness: "required"
-    }));
   });
 
   it("keeps same-name, same-shape saved record definitions nominally distinct", async () => {
