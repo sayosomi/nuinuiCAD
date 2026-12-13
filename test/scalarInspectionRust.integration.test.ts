@@ -3,6 +3,7 @@ import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
+import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
 import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
@@ -2356,3 +2357,92 @@ it.each([false, true])("#2188 reads selected final reverse and split, not base o
   try { verify(await rust.evaluateInput(input)); }
   finally { await rust.dispose(); }
 }, 90_000);
+
+describe("#2188 multi-knot and closed-path independent result oracles", () => {
+  const bezierFields = ["length", "start", "end", "startAngleDeg", "endAngleDeg"] as const;
+  const authored = [
+    "nui 1",
+    "curve Stationary = bezier(",
+    "  start: (1,2), end: (5,5), startAngle: 0, startLength: 0, endAngle: 0, endLength: 0,",
+    "  intermediates: [",
+    "    knot(point: (1,2), angle: 0, incoming: 0, outgoing: 0),",
+    "    knot(point: (5,2), angle: 0, incoming: 0, outgoing: 0),",
+    "    knot(point: (5,5), angle: 0, incoming: 0, outgoing: 0),",
+    "  ],",
+    ")",
+    "line Bottom = segment(start: (0,0), end: (4,0))",
+    "line Upright = segment(start: (4,0), end: (4,3))",
+    "line Diagonal = segment(start: (4,3), end: (0,0))",
+    "line Triangle = join(paths: [Bottom, Upright, Diagonal], closed: true)"
+  ].join("\n");
+
+  it.each([
+    { title: "existing named-knot corpus after its authored move", source: () =>
+      readFileSync("test/fixtures/evaluation/nui1-bezier-named-knots.nui", "utf8"),
+      cases: [{ name: "Curve", kind: "bezierCurve", segments: 3, fields: bezierFields,
+        // Integral of the three authored cubics' speed ≈19.953; the published
+        // length uses a finite approximation. Endpoint/direction oracles are exact.
+        values: [19.953, [11, -3], [22, -2], 0, 270], lengthTolerance: 0.02 }] },
+    { title: "stationary boundary knots and a closed 3–4–5 triangle", source: () => authored,
+      cases: [
+        { name: "Stationary", kind: "bezierCurve", segments: 4, fields: bezierFields,
+          values: [7, [1, 2], [5, 5], 0, 270], lengthTolerance: 0 },
+        { name: "Triangle", kind: "joinedPath", segments: 3,
+          fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"],
+          values: [12, [0, 0], [0, 0], true, 0, Math.atan2(3, 4) * 180 / Math.PI], lengthTolerance: 0 }
+      ] }
+  ] as const)("$title", async entry => {
+    const source = entry.source();
+    const fixture = fixtureFromSource(source, true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const lines = source.split(/\r?\n/);
+    const targets = entry.cases.map(expected => {
+      const line = lines.findIndex(text => text.split(" ")[1] === expected.name);
+      expect(line).toBeGreaterThan(0);
+      const id = fixture.elements.find(element => element.name === expected.name)?.id;
+      expect(id).toBeTruthy();
+      const target = queryDslDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(expected.name) });
+      expect(target).toMatchObject({ elementId: id, allowedKinds: [expected.kind] });
+      return { expected, target: target! };
+    });
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const input = buildRustEvaluationInput(fixture.elements, options);
+    expect(input).not.toHaveProperty("inspectionSelector");
+    const verify = (payload: ReturnType<typeof evaluateElementsReferencePayload>) => {
+      expect(payload.errors).toEqual([]);
+      const result = evaluationPayloadToResult(payload);
+      for (const { expected, target } of targets) {
+        const geometry = result.computedGeometry.get(target.elementId);
+        expect(geometry?.kind).toBe(expected.kind);
+        if (geometry?.kind !== "bezierCurve" && geometry?.kind !== "joinedPath") throw new Error("missing actual path geometry");
+        expect(geometry.segments).toHaveLength(expected.segments);
+        if (expected.name === "Stationary" && geometry.kind === "bezierCurve") {
+          const [first, , turning, last] = geometry.segments;
+          for (const key of ["start", "control1", "control2", "end"] as const) {
+            expect(first![key]).toMatchObject({ x: 1, y: 2 });
+            expect(last![key]).toMatchObject({ x: 5, y: 5 });
+          }
+          expect(turning!.start).toMatchObject({ x: 5, y: 2 });
+        }
+        const rows = drawableEvaluationResultRows(result, target.elementId, target.allowedKinds);
+        expect(rows?.map(row => row.field)).toEqual(expected.fields);
+        for (const [index, value] of expected.values.entries()) {
+          const actual = rows![index]!.value;
+          if (index === 0 && expected.lengthTolerance) {
+            if (typeof actual !== "number" || typeof value !== "number") throw new Error("length must be a numeric row");
+            expect(Math.abs(actual - value)).toBeLessThan(expected.lengthTolerance);
+          } else if (typeof value === "number") expect(actual).toBeCloseTo(value, 8);
+          else expect(actual).toEqual(value);
+        }
+      }
+    };
+    verify(evaluateElementsReferencePayload(fixture.elements, options));
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try { verify(await rust.evaluateInput(input)); }
+    finally { await rust.dispose(); }
+  }, 90_000);
+});
