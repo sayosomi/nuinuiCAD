@@ -104,6 +104,226 @@ describe("#2167 explicit scalar inspection through a real saved Module graph", (
   });
 });
 
+describe("#2155 ordered array values through the actual inspection route", () => {
+  it("returns selected array reads, nested indices and length without added canonical values", async () => {
+    const lines = [
+      "nui 1", "const items: number[] = [2, 7]", "const slots: number[] = [1]",
+      "const result: number = items[0 + 1]",
+      "const count: number = items.length",
+      "const nested: number = items[slots[0]]"
+    ];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing selected immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      const baselineInput = buildRustEvaluationInput(fixture.elements, options);
+      expect(baselineInput.bindingVersions).toBeDefined();
+      expect(baselineInput.scalarProgram).toBeUndefined();
+      const baselineRust = await rust.evaluateInput(baselineInput);
+      const baselineTs = evaluateElementsReferencePayload(fixture.elements, options);
+      expect(baselineRust).not.toHaveProperty("inspectionResult");
+      expect(baselineTs).not.toHaveProperty("inspectionResult");
+      const index = { role: "index" } as const;
+      const left = { role: "left" } as const;
+      const right = { role: "right" } as const;
+      for (const [line, token, path, value, expression, subtree] of [
+        [3, "items", [], 7, "items[0 + 1]", [[[], 7], [[index], 1], [[index, left], 0], [[index, right], 1]]],
+        [3, "[", [], 7, "items[0 + 1]", [[[], 7], [[index], 1], [[index, left], 0], [[index, right], 1]]],
+        [3, "]", [], 7, "items[0 + 1]", [[[], 7], [[index], 1], [[index, left], 0], [[index, right], 1]]],
+        [3, "+", [index], 1, "0 + 1", [[[], 1], [[left], 0], [[right], 1]]],
+        [3, "0", [index, left], 0, "0", [[[], 0]]],
+        [4, "length", [], 2, "items.length", [[[], 2]]],
+        [5, "slots", [index], 1, "slots[0]", [[[], 1], [[index], 0]]]
+      ] as const) {
+        const selected = queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) });
+        expect(selected?.selector).toMatchObject({ mode: "ordered", targetPath: path });
+        const selector = selected!.selector!;
+        const witness = readDslEvaluationResult(selected!, evaluationPayloadToResult(baselineRust));
+        expect(witness).toMatchObject({ kind: "number", value: line === 4 ? 2 : 7 });
+        const input = buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: selector });
+        expect(input.bindingVersions).toEqual(baselineInput.bindingVersions);
+        const native = await rust.evaluateInput(input);
+        const ts = evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector });
+        for (const [actual, baseline] of [[native, baselineRust], [ts, baselineTs]] as const) {
+          const { inspectionResult, ...ordinary } = actual;
+          expect(ordinary).toEqual(baseline);
+          expect(inspectionResult?.status).toBe("ok");
+          if (inspectionResult?.status !== "ok") throw new Error(`missing selected inspection ${token}`);
+          expect(inspectionResult.nodes.map(node => [node.path, node.value.value])).toEqual(subtree);
+          const rows = readDslScalarInspectionRows(doc, selected!, inspectionResult, witness!);
+          expect(rows?.[0]).toEqual({ expression, value: { kind: "number", value } });
+          const [first, ...rest] = inspectionResult.nodes;
+          const wrong = { ...inspectionResult, nodes: [first!, ...rest.map(node => ({ ...node, path: [{ role: "else" } as const] }))] };
+          if (rest.length) expect(readDslScalarInspectionRows(doc, selected!, wrong, witness!)).toBeNull();
+        }
+        if (token === "+") {
+          const wrong = { ...selector, targetPath: [{ role: "index", index: 0 }] } as unknown as ScalarInspectionSelector;
+          const malformed = await rust.evaluateInput({ ...input, inspectionSelector: wrong });
+          expect(malformed).toEqual(baselineRust);
+        }
+      }
+    } finally { rust.dispose(); }
+  }, 90_000);
+
+  it.each([
+    ["carry", ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
+      "  next count = count + 1", "}", "const result: number = items[0 + 1]"],
+    "items", "items[0 + 1]", [["items[0 + 1]", 7], ["0 + 1", 1], ["0", 0], ["1", 1]]],
+    ["mapped length", ["const mapped: number[] = for item in items { item + 10 }",
+      "const result: number = mapped.length"], "length", "mapped.length", [["mapped.length", 2]]],
+    ["empty length", ["const empty: number[] = []", "const result: number = empty.length"],
+      "length", "empty.length", [["empty.length", 0]]],
+    ["duplicate length", ["const duplicate: number[] = [7, 7, 7]", "const result: number = duplicate.length"],
+      "length", "duplicate.length", [["duplicate.length", 3]]],
+    ...["-1", "0.5", "2", "0 / 0"].map(index => ["invalid " + index,
+      ["const result: number = items[" + index + "]"], "items", "items[" + index + "]", null] as const)
+  ] as const)("keeps the actual ordered route and authored evidence for %s", async (label, tail, token, expression, rows) => {
+    const lines = ["nui 1", "const items: number[] = [2, 7]", ...tail];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const authored = lines.at(-1)!;
+    const character = authored.indexOf(token);
+    const selected = queryDslEvaluationResult(doc, { line: lines.length - 1, character });
+    const start = authored.indexOf(expression);
+    const rootSpan = { start, end: start + expression.length };
+    expect(selected).toMatchObject({
+      token: { from: lines.slice(0, -1).join("\n").length + 1 + character,
+        to: lines.slice(0, -1).join("\n").length + 1 + character + token.length },
+      expression, selector: { mode: "ordered", rootSpan, targetSpan: rootSpan, targetPath: [] }
+    });
+    const selector = selected!.selector!;
+    if (selector.mode !== "ordered") throw new Error("missing executed-version selector");
+    const baselineInput = buildRustEvaluationInput(fixture.elements, options);
+    const captureOptions = { ...options, inspectionSelector: selector };
+    const input = buildRustEvaluationInput(fixture.elements, captureOptions);
+    expect(input).toEqual({ ...baselineInput, inspectionSelector: selector });
+    expect(input.bindingVersions).toBeDefined();
+    expect(input.scalarProgram).toBeUndefined();
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing selected immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      for (const [actual, baseline] of [
+        [evaluateElementsReferencePayload(fixture.elements, captureOptions), evaluateElementsReferencePayload(fixture.elements, options)],
+        [await rust.evaluateInput(input), await rust.evaluateInput(baselineInput)]
+      ] as const) {
+        const { inspectionResult, ...canonical } = actual;
+        expect(canonical).toEqual(baseline);
+        expect(baseline).not.toHaveProperty("inspectionResult");
+        const evaluation = evaluationPayloadToResult(actual);
+        const witness = readDslEvaluationResult(selected!, evaluation);
+        const publication = evaluation.computedScalarBindingVersions?.get(selector.versionId);
+        if (!rows) {
+          expect(witness).toBeNull();
+          expect(inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+          expect(publication).toMatchObject({
+            status: "poisoned", statementId: selector.statementId, bindingId: selector.bindingId,
+            evaluation: { status: "error", type: { kind: "number" },
+              issueCode: label === "invalid 0 / 0" ? "evaluation-divide-by-zero" : "evaluation-collection-index-invalid" }
+          });
+          continue;
+        }
+        expect(actual.errors).toEqual([]);
+        expect(witness).toEqual({ kind: "number", value: rows[0][1] });
+        expect(publication).toMatchObject({ status: "executed", statementId: selector.statementId,
+          bindingId: selector.bindingId, evaluation: { status: "ok", value: witness } });
+        const index = { role: "index" };
+        const paths = [[], [index], [index, { role: "left" }], [index, { role: "right" }]];
+        expect(inspectionResult).toEqual({ selector, status: "ok", ownerRoot: witness,
+          nodes: rows.map(([row, value], i) => {
+            const column = authored.indexOf(row, start);
+            return { path: paths[i], span: { start: column, end: column + row.length }, value: { kind: "number", value } };
+          }) });
+        expect(readDslScalarInspectionRows(doc, selected!, inspectionResult, witness!)).toEqual(
+          rows.map(([expression, value]) => ({ expression, value: { kind: "number", value } })));
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+
+  it.each([["items.length", 2, "geometryProperty"], ["items[1]", 7, "collectionIndex"]] as const)(
+    "never captures the drawable root %s, even when canonical geometry uses it", async (term, y, kind) => {
+      const line = `point Guide = coordinate(x: 1, y: ${term})`;
+      const fixture = fixtureFromSource(["nui 1", "const items: number[] = [2, 7]", line].join("\n"), true);
+      expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      const id = fixture.elements.find(element => element.name === "Guide")!.id;
+      const span = { start: line.indexOf(term), end: line.indexOf(term) + term.length };
+      expect(input.scalarExpressionPayload?.numericBindings).toContainEqual(expect.objectContaining({
+        elementId: id, parameterKey: "y", typedExpression: expect.objectContaining({ kind, span })
+      }));
+      const selector = { mode: "ordered", ownerKind: "drawableNumeric", elementId: id,
+        parameterKey: "y", rootSpan: span, targetSpan: span, targetPath: [] } as const;
+      expect(queryDslDrawableNumericEvaluationResult(fixture.compiled!.doc, { line: 2, character: span.end - 1 })).toBeNull();
+      const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+      if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing selected immutable Rust stdio");
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+      try {
+        for (const [result, baseline] of [
+          [evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector }),
+            evaluateElementsReferencePayload(fixture.elements, options)],
+          [await rust.evaluateInput({ ...input, inspectionSelector: selector }), await rust.evaluateInput(input)]
+        ] as const) {
+          expect(baseline.errors).toEqual([]);
+          expect(baseline.computedGeometry).toContainEqual(expect.objectContaining({ name: "Guide", x: 1, y }));
+          const { inspectionResult, ...canonical } = result;
+          expect(canonical).toEqual(baseline);
+          expect(inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+        }
+      } finally { await rust.dispose(); }
+    }, 90_000
+  );
+
+  it("inspects falsy aliases and a mapped external read, but not an unreached index", async () => {
+    const lines = [
+      "nui 1", "const values: number[] = [1, 5]",
+      "const mapped: number[] = for item in values { item + 10 }",
+      "const chosen: number = mapped[1]", "const never: boolean = false and (values[99] > 0)",
+      "const flags: boolean[] = [true, false]", "const flagAlias: boolean[] = flags",
+      "const off: boolean = flagAlias[1]", 'const texts: string[] = ["x", ""]',
+      "const textAlias: string[] = texts", "const emptyText: string = textAlias[1]"
+    ];
+    const fixture = fixtureFromSource(lines.join("\n"), true);
+    const doc = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing selected immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try {
+      for (const [line, token, value] of [
+        [3, "mapped", { kind: "number", value: 15 }],
+        [7, "flagAlias", { kind: "boolean", value: false }],
+        [10, "textAlias", { kind: "string", value: "" }],
+        [4, "values", null]
+      ] as const) {
+        const selected = queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) })!;
+        expect(selected?.selector?.mode).toBe("ordered");
+        const selector = selected.selector!;
+        const ts = evaluateElementsReferencePayload(fixture.elements, { ...options, inspectionSelector: selector });
+        const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...options, inspectionSelector: selector }));
+        for (const result of [ts, native]) {
+          expect(result.errors).toEqual([]);
+          if (value === null) {
+            expect(result.inspectionResult).toEqual({ selector, status: "unavailable", reason: "not-provable" });
+            const publication = evaluationPayloadToResult(result).computedScalarBindings?.get(selected.owner.bindingId);
+            expect(publication).toMatchObject({ status: "ok", value: { kind: "boolean", value: false } });
+          } else {
+            expect(result.inspectionResult).toMatchObject({ status: "ok", ownerRoot: value, nodes: [
+              { path: [], value }, { path: [{ role: "index" }], value: { kind: "number", value: 1 } }
+            ] });
+          }
+        }
+      }
+    } finally { rust.dispose(); }
+  }, 90_000);
+
+});
+
 describe("#1939 selected scalar inspection through production Rust stdio", () => {
   it.each([false, true])("captures reached typed nodes without changing canonical output (ordered=%s)", async ordered => {
     const lines = [

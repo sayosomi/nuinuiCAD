@@ -6,7 +6,7 @@ import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
-import { isCurrentDrawableNumericInspectionSelector, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -15,6 +15,170 @@ const compiled = (text: string, authored?: true) => {
   if (!result) throw new Error("fixture did not compile");
   return result.compiled;
 };
+
+describe("#2155 exact authored array selection", () => {
+  it("selects the receiver and each belonging bracket, with exact nested child ownership", () => {
+    const lines = [
+      "nui 1", "const items: number[] = [2, 7]", "const slots: number[] = [1]",
+      "const result: number = items[slots[0]]",
+      "const count: number = items.length"
+    ];
+    const source = lines.join("\r\n");
+    const doc = compiled(source, true);
+    const text = lines[3]!;
+    const query = (character: number) => queryDslEvaluationResult(doc, { line: 3, character });
+    const outer = [text.indexOf("items"), text.indexOf("["), text.lastIndexOf("]")];
+    const inner = [text.indexOf("slots"), text.lastIndexOf("["), text.indexOf("]")];
+    // The language session exposes normalized LF offsets after CRLF input.
+    const normalized = lines.join("\n");
+    const start = normalized.indexOf(text);
+    for (const [carets, path, expression] of [
+      [outer, [], "items[slots[0]]"], [inner, [{ role: "index" }], "slots[0]"]
+    ] as const) {
+      for (const at of carets) {
+        expect(query(at)).toMatchObject({
+          selector: { mode: "ordered", targetPath: path }, expression,
+          token: { from: start + at, to: start + at + (at === carets[0] ? 5 : 1) }
+        });
+      }
+    }
+    expect(query(text.lastIndexOf("0"))).toMatchObject({
+      selector: { targetPath: [{ role: "index" }, { role: "index" }] }
+    });
+    const length = lines[4]!;
+    const property = length.indexOf("length");
+    expect(queryDslEvaluationResult(doc, { line: 4, character: property })).toMatchObject({
+      selector: { mode: "ordered", targetPath: [] }, expression: "items.length",
+      token: { from: normalized.indexOf(length) + property, to: normalized.indexOf(length) + property + 6 }
+    });
+    expect(queryDslEvaluationResult(doc, { line: 4, character: length.indexOf("items") })).toBeNull();
+  });
+
+  it("retains an authored multiline pair, spaced receiver and numeric step trivia", () => {
+    const lines = ["nui 1", "const items: number[] = [2, 7]",
+      "const value: number = items [", "  1(step: 1)", "]"];
+    const doc = compiled(lines.join("\r\n"), true);
+    for (const [line, character] of [[2, lines[2]!.indexOf("items")], [2, lines[2]!.indexOf("[")], [4, 0]]) {
+      expect(queryDslEvaluationResult(doc, { line: line!, character: character! })?.selector)
+        .toMatchObject({ mode: "ordered", targetPath: [] });
+    }
+    // An annotated literal retains the existing protected-literal behavior.
+    expect(queryDslEvaluationResult(doc, { line: 3, character: 2 })).toBeNull();
+    const plain = compiled(lines.join("\r\n").replace("(step: 1)", ""), true);
+    expect(queryDslEvaluationResult(plain, { line: 3, character: 2 })?.selector?.targetPath).toEqual([{ role: "index" }]);
+    expect(queryDslEvaluationResult(doc, { line: 3, character: 6 })).toBeNull();
+  });
+
+  it("requires both canonical collection views and each resolved semantic target type", () => {
+    const lines = ["nui 1", "const items: number[] = [2, 7]", "const value: number = items[1]",
+      "const count: number = items.length"];
+    const doc = compiled(lines.join("\n"), true);
+    const points = [{ line: 2, character: lines[2]!.indexOf("items") },
+      { line: 3, character: lines[3]!.indexOf("length") }];
+    const owners = points.map(caret => queryDslEvaluationResult(doc, caret)!.owner);
+    const namespace = doc.sourceLexicalNamespace!;
+    const arrays = namespace.geometryArraySemanticAnalysis!;
+    const [carrier] = arrays.genericValues;
+    if (!carrier) throw new Error("missing authored collection");
+    const refuse = (candidate: typeof doc) => {
+      for (const caret of points) expect(queryDslEvaluationResult(candidate, caret)).toBeNull();
+    };
+    refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
+      ...arrays, genericValuesByStatementIndex: new Map([[carrier.statementIndex, { ...carrier, name: "another" }]])
+    } } });
+    const wrongId = { ...carrier, statementId: "another" };
+    refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
+      ...arrays, genericValuesByStatementIndex: new Map([[carrier.statementIndex, wrongId]]),
+      genericValuesByStatementId: new Map([[carrier.statementId, wrongId]])
+    } } });
+    const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+    const expressions = new Map(semantic.rootScalarExpressionsByStatementId);
+    const valueType = { kind: "array", elementType: { kind: "boolean" } } as const;
+    for (const { statementId } of owners) {
+      const entry = expressions.get(statementId)!;
+      const { expression } = entry;
+      expressions.set(statementId, { ...entry, expression: { ...expression,
+        references: expression.references.map(ref => ref.target?.kind === "collectionValue"
+          ? { ...ref, target: { ...ref.target, valueType } } : ref),
+        geometryProperties: expression.geometryProperties.map(ref => ref.target?.kind === "collectionValueLength"
+          ? { ...ref, target: { ...ref.target, valueType } } : ref)
+      } });
+    }
+    refuse({ ...doc, moduleSemanticAnalysis: { ...semantic, rootScalarExpressionsByStatementId: expressions } });
+  });
+
+  it("refuses truncated, overlapping, synthetic, or cross-paired index roots at all entry points", () => {
+    const lines = ["nui 1", "const items: number[] = [2, 7]", "const slots: number[] = [1, 0]",
+      "const value: number = items[0 + slots[1]] + items[0]"];
+    const doc = compiled(lines.join("\n"), true);
+    const text = lines[3]!;
+    const name = text.indexOf("items");
+    const carets = [name, text.indexOf("["), text.indexOf("]]") + 1, text.lastIndexOf("]")];
+    const query = (candidate: typeof doc, character: number) => queryDslEvaluationResult(candidate, { line: 3, character });
+    for (const caret of carets) expect(query(doc, caret)).not.toBeNull();
+    // Terminal after the outer closing bracket belongs to that exact pair.
+    expect(query(doc, text.indexOf("]]") + 2)?.expression).toBe("items[0 + slots[1]]");
+    const versions = doc.bindingVersions!;
+    const version = versions.versionsById.get(query(doc, name)!.owner.versionId)!;
+    const root = version.initializer;
+    if (root?.kind !== "binary" || root.left.kind !== "collectionIndex" ||
+        root.right.kind !== "collectionIndex" || root.left.index.kind !== "binary" ||
+        root.left.index.right.kind !== "collectionIndex") throw new Error("no exact nested array fixture");
+    const outer = root.left, index = root.left.index, inner = root.left.index.right;
+    for (const next of [
+      { ...outer, index: inner },
+      { ...outer, index: { ...index, span: outer.span } },
+      { ...outer, index: { kind: "numberLiteral" as const, value: 0, type: { kind: "number" as const },
+        span: index.span } },
+      { ...outer, index: { kind: "numberLiteral" as const, value: 0, type: { kind: "number" as const },
+        span: { start: index.span.start, end: index.span.start } } },
+      { ...outer, span: { ...outer.span, end: inner.span.end } },
+      { ...outer, span: root.span },
+      { ...outer, nameSpan: { ...outer.nameSpan, end: outer.nameSpan.end + 1 } }
+    ]) {
+      const candidate = { ...doc, bindingVersions: { ...versions, versionsById: new Map([
+        ...versions.versionsById, [version.id, { ...version, initializer: { ...root, left: next } }]
+      ]) } };
+      for (const caret of carets) expect(query(candidate, caret)).toBeNull();
+    }
+  });
+
+  it("rejects a supplied collection leaf even when the caret selects a retained condition sibling", () => {
+    const text = "if (2 > 1) {";
+    const doc = compiled(["nui 1", text, "  point Guide = coordinate(x: 1, y: 0)", "}"].join("\n"), true);
+    const caret = { line: 1, character: text.indexOf("1") };
+    expect(queryDslConditionEvaluationResult(doc, caret)?.expression).toBe("1");
+    const conditions = doc.conditionalGroupConditions!;
+    const [entry] = conditions;
+    if (!entry) throw new Error("missing compiled condition");
+    const [key, root] = entry;
+    if (root.kind !== "binary") throw new Error("missing condition operands");
+    const span = root.left.span;
+    const leaf = { kind: "geometryProperty", elementName: "items", elementId: null, property: "length",
+      collectionValueId: "items", collectionLength: 2, targetSourceOrder: 0, span, elementNameSpan: span,
+      propertySpan: span, type: { kind: "number" } } as const;
+    expect(queryDslConditionEvaluationResult({ ...doc, conditionalGroupConditions: new Map([
+      ...conditions, [key, { ...root, left: leaf }]
+    ]) }, caret)).toBeNull();
+  });
+
+  it("does not invent an index selection in trivia, collection declarations or unsupported conditions", () => {
+    const source = [
+      "nui 1", "const items: number[] = [2, 7]",
+      "const result: number = items[   0 + 1   ] // items"
+    ];
+    const doc = compiled(source.join("\n"), true);
+    const read = source[2]!;
+    expect(queryDslEvaluationResult(doc, { line: 2, character: read.indexOf("[") + 3 })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 2, character: read.lastIndexOf("items") })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 1, character: source[1]!.indexOf("items") })).toBeNull();
+    const condition = compileFreshCanonicalText([
+      ...source, "if (items[0] > 1) {", "  point Guide = coordinate(x: 1, y: 0)", "}"
+    ].join("\n"), true);
+    expect(condition.status).toBe("fatal");
+    expect(condition.diagnostics).toContainEqual(expect.objectContaining({ line: 4, code: "geometry-property-invalid" }));
+  });
+});
 
 describe("#2167 imported-root scalar result selection", () => {
   it("uses actual saved-import graph compilation for root and ordinary-group primitive selections", async () => {

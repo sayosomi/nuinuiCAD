@@ -137,6 +137,37 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
   };
 }
 
+it("#2155 displays and copies just the selected index or length value from the native command", async () => {
+  const lines = [
+    "nui 1", "const items: number[] = [2, 7]", "const result: number = items[0 + 1]",
+    "const count: number = items.length", "const invalid: number = items[8]"
+  ];
+  const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
+  const inspected = [
+    [2, "items", "7", "items[0 + 1]"], [2, "[", "7", "items[0 + 1]"], [2, "]", "7", "items[0 + 1]"],
+    [2, "+", "1", "0 + 1"], [2, "0", "0", "0"], [3, "length", "2", "items.length"]
+  ] as const;
+  for (const [line, token, value, expression] of inspected) {
+    fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
+    await run();
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toHaveLength(1);
+    expect(picker.items[0]).toMatchObject({ label: value, description: `= ${expression}` });
+    picker.select(0);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+  }
+  expect(request).toHaveBeenCalledTimes(inspected.length);
+  fixture.editor.selection.active = { line: 2, character: lines[2]!.indexOf("+") };
+  await run();
+  pickers.at(-1)!.esc();
+  expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
+  fixture.editor.selection.active = { line: 4, character: lines[4]!.indexOf("items") };
+  await run();
+  expect(pickers.at(-1)!.items[0]?.label).toBe("Close");
+  expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
+});
+
 const graphSetup = async () => {
   const source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5';
   const harness = setup(source);
