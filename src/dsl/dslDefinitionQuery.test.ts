@@ -917,7 +917,7 @@ it("#2320 gives writable member targets separate exact receiver and member defin
     semantic: { sourceRevision, compiled }, position: at });
   for (const [token, offset, name, authoredDeclaration] of [
     ["M.Edge#end", 0, "M", "M = Maker"],
-    ["M.Edge#end", 2, "Edge", "Edge = segment"],
+    ["M.Edge#end", 2, "Edge", "Edge: Edge"],
     ["G::Cut.Part", 0, "G", "G {"],
     ["G::Cut.Part", 3, "Cut", "Cut(source:"],
     ["G::Cut.Part", 7, "Part", "Part: start"]

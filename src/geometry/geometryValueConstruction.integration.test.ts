@@ -1772,7 +1772,12 @@ describe("pure geometry construction runtime", () => {
     for (const entry of values.filter((candidate) => candidate.value.kind === "point")) {
       expect(entry.value).toMatchObject({ x: expect.closeTo(5, 10), y: expect.closeTo(7.5, 10) });
     }
-    expect(result.computedGeometry.has("geometry-value-runtime:7")).toBe(false);
+    const rootIndex = compiled.statements.findIndex(statement =>
+      statement.kind === "typedDeclaration" && statement.bindingKind === "const" && statement.name === "Root"
+    );
+    const rootId = compiled.statementMap.statementIdByStatementIndex?.get(rootIndex);
+    expect(rootId).toBe("geometry-value-runtime:8");
+    expect(result.computedGeometry.has(rootId!)).toBe(false);
     expect(result.computedGeometry.get("geometry-value-runtime:9")).toMatchObject({ kind: "line" });
   });
 
