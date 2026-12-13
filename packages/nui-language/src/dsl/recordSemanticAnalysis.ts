@@ -2,7 +2,7 @@ import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 import type { DslDiagnostic, DslDiagnosticPresentation, DslRecordField, DslRecordTypeReference, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
-import type { SourceLexicalLookupWithExternal, SourceLexicalExternalNamespaceMember } from "./sourceLexicalNamespaceIndex";
+import type { SourceLexicalLookupWithExternal, SourceLexicalExternalNamespaceMember, SourceLexicalExternalLookup } from "./sourceLexicalNamespaceIndex";
 import { isBareDslIdentifierChar } from "./dslTokens";
 import { projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, type ScalarExpressionAst } from "../scalars/expressionAst";
 import type { ScalarExpressionType } from "../scalars/types";
@@ -188,6 +188,33 @@ export type RecordModuleParameterSemantic = {
   valueType?: DslValueType;
 };
 
+export type AuthoredRecordImportUse = {
+  readonly role: "type" | "constructor";
+  readonly statementIndex: number;
+  readonly statementId: string;
+  readonly ownerIndex: number | null;
+  readonly importStatementIndex: number;
+  readonly importStatementId: string;
+  readonly span: DslSpan;
+  readonly name: string;
+  readonly memberName: string;
+  readonly nominalIdentity: RecordTypeIdentity;
+};
+
+export const authoredRecordImportUse = (
+  role: AuthoredRecordImportUse["role"], lookup: SourceLexicalExternalLookup,
+  statementIndex: number, statementId: string, ownerIndex: number | null,
+  span: DslSpan, name: string, nominalIdentity: RecordTypeIdentity
+): AuthoredRecordImportUse => ({
+  role, statementIndex, statementId, ownerIndex, span, name, nominalIdentity, memberName: lookup.member.name,
+  importStatementIndex: lookup.namespace.statementIndex,
+  importStatementId: lookup.namespace.statementId
+});
+
+const authoredRecordImportsByAnalysis = new WeakMap<RecordSemanticAnalysis, readonly AuthoredRecordImportUse[]>();
+export const authoredRecordImportsForAnalysis = (analysis: RecordSemanticAnalysis) =>
+  authoredRecordImportsByAnalysis.get(analysis) ?? [];
+
 export type RecordSemanticAnalysis = {
   definitionsByStatementId: ReadonlyMap<RecordTypeIdentity, RecordDefinitionSemantic>;
   definitionsByStatementIndex: ReadonlyMap<number, RecordDefinitionSemantic>;
@@ -207,6 +234,18 @@ export type RecordSemanticAnalysisInput = {
   resolveExternalDefinition?: (member: SourceLexicalExternalNamespaceMember) => RecordDefinitionSemantic | null;
   deferImportedTypes?: boolean;
   stagedAuthoredEndpoint?: true;
+};
+
+const recordImportCollectors = new WeakMap<RecordSemanticAnalysisInput, AuthoredRecordImportUse[]>();
+const retainRecordImport = (
+  input: RecordSemanticAnalysisInput, role: AuthoredRecordImportUse["role"], lookup: SourceLexicalExternalLookup,
+  index: number, span: DslSpan, name: string, nominal: RecordTypeIdentity
+) => {
+  const rows = recordImportCollectors.get(input);
+  const statementId = input.stableStatementIdByIndex.get(index);
+  if (rows && statementId && lookup.namespace.kind === "import") {
+    rows.push(authoredRecordImportUse(role, lookup, index, statementId, moduleOwnerIndexOf(input.statements, index), span, name, nominal));
+  }
 };
 
 const projectSpan = (statement: DslStatement, span: DslSpan): DslPhysicalSpan | null => {
@@ -273,7 +312,12 @@ const resolveRecordType = (
   const lookup = input.resolveDeclaration(statementIndex, type.name);
   if (lookup.kind === "external") {
     const definition = input.resolveExternalDefinition?.(lookup.member);
-    if (definition) return { sourceName: type.name, span, typeIdentity: definition.statementId, resolution: "resolved" };
+    if (definition) {
+      // Type wrappers follow the nominal name. Preserve the original diagnostic span.
+      retainRecordImport(input, "type", lookup, statementIndex,
+        { start: span.start, end: span.start + type.name.length }, type.name, definition.statementId);
+      return { sourceName: type.name, span, typeIdentity: definition.statementId, resolution: "resolved" };
+    }
   }
   if (input.deferImportedTypes && type.name.includes("::")) return { sourceName: type.name, span, typeIdentity: null, resolution: "undefined" };
   if (lookup.kind === "external") {
@@ -664,6 +708,7 @@ const analyzeRecordValueLeaf = ({
         : "record 値の初期化には `RecordName(field: value, ...)` constructor または同型 record 参照を指定してください。"));
     return { constructor: null, reference: null, collectionIndex: null };
   }
+  const diagnosticStart = diagnostics.length;
   const targetLookup = input.resolveDeclaration(statementIndex, candidate.name);
   let targetDefinition: RecordDefinitionSemantic | null = null;
   if (targetLookup.kind === "external") {
@@ -741,6 +786,10 @@ const analyzeRecordValueLeaf = ({
       }
     }
   }
+  if (targetLookup.kind === "external" && targetDefinition &&
+      targetDefinition.statementId === expectedTypeReference.typeIdentity && diagnostics.length === diagnosticStart) {
+    retainRecordImport(input, "constructor", targetLookup, statementIndex, candidate.nameSpan, candidate.name, targetDefinition.statementId);
+  }
   return {
     constructor: {
       name: candidate.name,
@@ -760,6 +809,12 @@ const analyzeRecordValueLeaf = ({
 };
 
 export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): RecordSemanticAnalysis => {
+  // Own the proof for this strict analysis, never a preliminary or deferred lookup.
+  const rows: AuthoredRecordImportUse[] | undefined = input.resolveExternalDefinition ? [] : undefined;
+  if (rows) {
+    input = { ...input };
+    recordImportCollectors.set(input, rows);
+  }
   const { statements, stableStatementIdByIndex } = input;
   const diagnostics: DslDiagnostic[] = [];
   const definitionsByStatementId = new Map<RecordTypeIdentity, RecordDefinitionSemantic>(input.externalDefinitions);
@@ -839,6 +894,18 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
   const moduleParameterTypeByDefinitionAndIndex = new Map<string, RecordModuleParameterSemantic>();
   for (const [statementIndex, statement] of statements.entries()) {
     if (statement.kind !== "moduleDefinition") continue;
+    if (rows) {
+      // Array parameters are checked by the existing collection owner. Reuse
+      // the nominal type role here only for the exact authored parameter name;
+      // no new parameter semantics or diagnostics are introduced.
+      for (const parameter of statement.parameters) {
+        const type = dslRequiredValueTypeOf(parameter.valueType);
+        const element = isDslArrayValueType(type) ? dslRequiredValueTypeOf(type.elementType) : null;
+        if (element?.kind === "record" && parameter.typeSpan) {
+          resolveRecordType(input, definitionsByStatementIndex, statement, statementIndex, element, parameter.typeSpan, []);
+        }
+      }
+    }
     const recordParameters = statement.parameters
       .map((parameter, parameterIndex) => ({ parameter, parameterIndex }))
       .filter(({ parameter }) => parameter.recordTypeReference && parameter.typeSpan);
@@ -1108,7 +1175,7 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
         `${" ".repeat(field.valueSpan.start)}${field.value}`, field.valueSpan);
     }
   }
-  return {
+  const analysis = {
     definitionsByStatementId,
     definitionsByStatementIndex,
     valuesByStatementId,
@@ -1116,6 +1183,8 @@ export const analyzeRecordSemantics = (input: RecordSemanticAnalysisInput): Reco
     moduleParameters,
     diagnostics
   };
+  if (rows?.length) authoredRecordImportsByAnalysis.set(analysis, rows);
+  return analysis;
 };
 
 export type RecordMemberResolution = {

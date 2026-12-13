@@ -21,6 +21,7 @@ import {
   sourceNamespaceScopeIdForDeclaration,
   type SourceLexicalDeclaration,
   type SourceLexicalLookup,
+  type SourceLexicalExternalLookup,
   type SourceLexicalNamespaceIndex,
   resolveAuthoredSourceGeometryDeclaration,
   sourceDeclarationsInNamespace,
@@ -148,7 +149,7 @@ import type {
   RecordTypeIdentity,
   RecordValueExpressionSemantic
 } from "./recordSemanticAnalysis";
-import { documentRecordTypeIdentity, parseRecordConstructorFields, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
+import { authoredRecordImportUse, documentRecordTypeIdentity, parseRecordConstructorFields, readableRecordFields, resolveRecordMember } from "./recordSemanticAnalysis";
 import {
   qualifySemanticIdentity,
   qualifySourceLocation,
@@ -733,7 +734,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   type ModuleCalleeResolution = {
     callee: ResolvedModuleCallee | null;
     externalTarget: ExternalModuleSemanticTarget | null;
-    lookup: SourceLexicalLookup | { kind: "external"; member: { value: unknown } } | ModuleLexicalLookup;
+    lookup: SourceLexicalExternalLookup | ModuleLexicalLookup;
   };
 
   /** Resolve a Module callee through the normal lexical owner first, then the
@@ -6334,6 +6335,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return fields.map(field => resolved.get(field)!);
   }
 
+  const authoredRecordImports: import("./recordSemanticAnalysis").AuthoredRecordImportUse[] = [];
   const recordReferenceSemantic = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -6654,7 +6656,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (targetDefinition.statementId !== expectedTypeIdentity) {
       return invalid("invalid", `constructor「${constructor.name}」の nominal record 型が expected type と一致しません。`, constructor.nameSpan, [], { key: "diagnostic.module-record-invalid-reference", parameters: { name: constructor.name } });
     }
+    const beforeFields = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;
     const fields = analyzeRecordConstructorFields(statementIndex, ownerIndex, constructor.fields, localBindings);
+    if (input.documentId && targetLookup.kind === "external" && targetLookup.namespace.kind === "import" &&
+        constructor.issues.length === 0 && fields.every(field => field.valueExpression !== null) &&
+        (localDiagnosticsByStatement.get(statementIndex)?.length ?? 0) === beforeFields) {
+      authoredRecordImports.push(authoredRecordImportUse("constructor", targetLookup, statementIndex,
+        statementIdAt(stableStatementIdByIndex, statementIndex), ownerIndex,
+        constructor.nameSpan, constructor.name, targetDefinition.statementId));
+    }
     return {
       source: raw,
       span,
@@ -8551,6 +8561,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           callerModuleDefinitionIdentity: owner ? qualifySemanticIdentity(input.documentId, owner.statementId) : null
         } : {}),
         callee,
+        ...(input.documentId && callee?.definitionIdentity && lookup.kind === "external" &&
+            lookup.namespace.kind === "import" && statement.moduleNameSpan ? {
+          authoredCalleeImport: {
+            statementId: lookup.namespace.statementId,
+            statementIndex: lookup.namespace.statementIndex,
+            memberName: lookup.member.name,
+            span: statement.moduleNameSpan
+          }
+        } : {}),
         calleeResolution,
         parameterBindings
       };
@@ -9582,6 +9601,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     rootElementScalarExpressionsByStatementId,
     rootGeometryReferencesByStatementId,
     rootRecordValuesByStatementId,
+    ...(authoredRecordImports.length ? { authoredRecordImports } : {}),
     ...(recordDefaults.size ? { recordDefaults } : {}),
     geometryValues,
     ...(geometryCarryNextValues.length ? { geometryCarryNextValues } : {}),

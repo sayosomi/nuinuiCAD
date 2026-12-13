@@ -4323,6 +4323,56 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
+  it.each(["normal", "main", "formal-output"] as const)(
+    "#2263 S1 keeps example-only import usage in the %s diagnostic projection",
+    async purpose => {
+      const path = "/workspace/issue2263/";
+      const normalSource = [
+        "nui 1", 'import "./lib.nui" as bangLib', 'import "./other.nui" as unused',
+        "export module Expression() {", "  line L = segment(start: (0, 0), end: (10, 0))", "}",
+        "example {", "  group face {", "    instance bang = bangLib::Bang()", "  }", "}"
+      ].join("\n");
+      const mainSource = ["nui 1", 'import "./normal.nui" as faceParts', "instance expression = faceParts::Expression()"].join("\n");
+      mocks.files.set(path + "normal.nui", encoder.encode(normalSource));
+      mocks.files.set(path + "lib.nui", encoder.encode("nui 1\nexport module Bang() {\n}"));
+      mocks.files.set(path + "other.nui", encoder.encode("nui 1\nexport module Other() {\n}"));
+      const root = purpose === "main" ? documentFor(path + "main.nui", mainSource) :
+        documentFor(path + "normal.nui", normalSource);
+      mocks.textDocuments = [root];
+      const host = createVscodeModuleMultiDocumentHost();
+      host.start();
+      try {
+        await vi.waitFor(() => {
+          expect(host.diagnosticsStateFor(root))
+            .toMatchObject({ status: "current", owner: "multi-document", documentVersion: root.version });
+        });
+        const state = host.diagnosticsStateFor(root);
+        if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing current diagnostics");
+        const snapshot = purpose === "formal-output" ? state.snapshot.formalOutput : state.snapshot;
+        if (!snapshot) throw new Error("missing formal-output snapshot");
+        expect(snapshot.graph.valid).toBe(true);
+        expect(snapshot.documentVersion).toBe(root.version);
+        const node = [...snapshot.graph.nodes.values()].find(item => String(item.documentId).endsWith("/normal.nui"));
+        if (!node) throw new Error("missing normal source node");
+        expect(node.artifact.source.kind).toBe(purpose === "main" ? "dependency-saved" : "root-current");
+        expect(node.artifact.parsed.statements.some(item => item.kind === "example")).toBe(purpose === "normal");
+        const offset = normalSource.indexOf("unused");
+        const warnings = snapshot.diagnostics.filter(item => item.code === "unused-import" &&
+          item.location.source.documentId === node.documentId);
+        expect(warnings).toEqual([expect.objectContaining({
+          severity: "warning",
+          presentation: { key: "diagnostic.unused-import", parameters: { name: "unused" } },
+          location: expect.objectContaining({
+            source: expect.objectContaining({ kind: node.artifact.source.kind, documentId: node.documentId }),
+            range: { from: offset, to: offset + "unused".length }
+          })
+        })]);
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+
   it("projects graph-backed unused imports through the multi-document diagnostic owner", async () => {
     const rootPath = "/workspace/root-unused-import.nui";
     const dependencyPath = "/workspace/library-unused-import.nui";
@@ -8674,4 +8724,147 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
     rust.dispose();
     host.dispose();
   }
+});
+
+const proof2350Library = "nui 1\nexport record Pair(x: number)";
+const proof2350Cases = [
+  ["coalesce", "maybe ?? for item in pairs { ctorLib::Pair(x: item.x + 1) }"],
+  ["direct", "for item in pairs {\n    ctorLib::Pair(x: item.x + 1)\n  }"],
+  ["unused-constructor", "for item in pairs {\n    typeLib::Pair(x: item.x + 1)\n  }"],
+  ["two-branches", "if (true) {\n    for item in pairs { ctorLib::Pair(x: item.x + 1) }\n  } else {\n    for item in pairs { typeLib::Pair(x: item.x + 2) }\n  }"]
+] as const;
+const proof2350Source = (initializer: string) => [
+  "nui 1",
+  'import "./lib.nui" as typeLib',
+  'import "./lib.nui" as ctorLib',
+  'import "./lib.nui" as unusedLib',
+  "export module Anchor() {", "}", "example {",
+  "  const pairs: typeLib::Pair[] = [typeLib::Pair(x: 1)]",
+  "  const maybe: typeLib::Pair[]? = none",
+  "  const mapped: typeLib::Pair[] = " + initializer,
+  "}"
+].join("\n");
+const proof2350Importer = [
+  "nui 1", 'import "./normal.nui" as normal',
+  'import "./lib.nui" as importerUnused', "instance a = normal::Anchor()"
+].join("\n");
+
+it.each(proof2350Cases)("#2350 authored proof probe host %s", async (name, initializer) => {
+  const folder = "/workspace/proof2350-" + name;
+  const source = proof2350Source(initializer);
+  for (const mode of ["direct", "saved"] as const) {
+    const expectedSource = mode === "direct" ? source : proof2350Importer;
+    const fake = documentFor(folder + (mode === "direct" ? "/normal.nui" : "/main.nui"), expectedSource);
+    mocks.textDocuments = [fake];
+    mocks.files.set(folder + "/lib.nui", encoder.encode(proof2350Library));
+    mocks.files.set(folder + "/normal.nui", encoder.encode(source));
+    const host = createVscodeModuleMultiDocumentHost();
+    const { options } = host as unknown as { options: VscodeMultiDocumentHostOptions };
+    const compile = vi.spyOn(options, "semanticRootCompiler");
+    const activate = vi.spyOn(host as unknown as {
+      activateRoot(document: TestDocument): Promise<void>
+    }, "activateRoot");
+    try {
+      host.start();
+      expect(activate).toHaveBeenCalledExactlyOnceWith(fake);
+      const activation = activate.mock.results[0];
+      expect(activation?.type).toBe("return");
+      await activation?.value;
+      expect(compile).toHaveBeenCalledTimes(mode === "direct" ? 2 : 1);
+      expect(latestCurrentPublicationFor(fake.uri.toString())).toMatchObject({
+        status: "current", documentVersion: fake.version
+      });
+      const state = host.diagnosticsStateFor(fake as unknown as vscode.TextDocument);
+      expect(state).toMatchObject({ status: "current", owner: "multi-document" });
+      if (state.status !== "current" || state.owner !== "multi-document") throw new Error("missing host diagnostics");
+      const expectedAliases = [
+        ...(mode === "saved" ? ["importerUnused"] : []),
+        ...(name === "coalesce" ? [] : name === "unused-constructor" ? ["ctorLib", "unusedLib"] : ["unusedLib"])
+      ];
+      const assertWarnings = (snapshot: typeof state.snapshot, graph: typeof state.snapshot.graph) => {
+        expect(snapshot.graph).toBe(graph);
+        expect(snapshot.documentVersion).toBe(fake.version);
+        expect(snapshot.compiled?.spans.sourceMap.sourceRevision).toBe(graph.rootSource.sourceRevision);
+        expect.soft(snapshot.diagnostics.filter(row => row.code === "unused-import")
+          .map(({ code, severity, presentation, location }) => ({ code, severity, presentation, location })))
+          .toEqual(expectedAliases.map(alias => {
+            const own = alias === "importerUnused";
+            const authored = own ? proof2350Importer : source;
+            const from = authored.indexOf(" as " + alias) + 4;
+            const documentId = canonicalVscodeDocumentId(vscode.Uri.file(folder + (own ? "/main.nui" : "/normal.nui")));
+            const authority = mode === "saved" && !own
+              ? { documentId, kind: "dependency-saved",
+                savedSourceFingerprint: `sha256:${createHash("sha256").update(encoder.encode(source)).digest("hex")}` }
+              : { documentId, kind: "root-current", sourceRevision: graph.rootSource.sourceRevision };
+            return { code: "unused-import", severity: "warning",
+              presentation: { key: "diagnostic.unused-import", parameters: { name: alias } },
+              location: { source: authority, range: { from, to: from + alias.length } } };
+          }));
+      };
+      assertWarnings(state.snapshot, compile.mock.calls[0]![0]);
+      if (mode === "direct") {
+        const formal = state.snapshot.formalOutput;
+        if (!formal) throw new Error("missing settled formal diagnostics");
+        assertWarnings(formal, compile.mock.calls[1]![0]);
+      }
+      for (const [i, [graph]] of compile.mock.calls.entries()) {
+        expect(graph.valid).toBe(true);
+        expect(graph.diagnostics).toEqual([]);
+        expect(graph.rootSource.normalizedSource).toBe(expectedSource);
+        const root = graph.nodes.get(graph.rootDocumentId)!;
+        const normal = [...graph.nodes.values()].find(node => node.artifact.source.normalizedSource === source)!;
+        expect(normal.valid).toBe(true);
+        const presented = normal.artifact.parsed.statements.some(statement => statement.name === "mapped");
+        expect(presented).toBe(mode === "direct" && i === 0);
+        if (mode === "saved") expect(normal.artifact.source).toMatchObject({ kind: "dependency-saved",
+          savedSourceFingerprint: expect.any(String) });
+        else expect(normal).toBe(root);
+        const result = compile.mock.results[i];
+        expect(result?.type).toBe("return");
+        const compiled = result?.type === "return" ? result.value : null;
+        expect(compiled?.document).not.toBeNull();
+        expect(compiled).toBeTruthy();
+        expect([...compiled!.diagnostics, ...(compiled!.bindingIssueDiagnostics ?? [])]
+          .filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+        const semantic = analyzeMultiDocumentModuleSemantics(graph);
+        expect(semantic.valid).toBe(true);
+        expect(semantic.analysesByDocument.get(normal.documentId)?.mappedRecordCollectionBodies).toHaveLength(
+          !presented || name === "coalesce" ? 0 : name === "two-branches" ? 2 : 1
+        );
+      }
+    } finally { host.dispose(); compile.mockRestore(); activate.mockRestore(); }
+  }
+});
+
+it("#2350 Problems authority notifies start and settlement and isolates disposed or throwing observers", async () => {
+  const target = vscode.Uri.file("/workspace/unused-observer.nui");
+  mocks.files.set(target.fsPath, encoder.encode("nui 1"));
+  const host = createVscodeModuleMultiDocumentHost();
+  const lifecycle = host as unknown as {
+    savedFileChanged(uri: vscode.Uri, kind: "change" | "delete"): Promise<void>;
+    pendingSavedFileObservations: WeakSet<object>;
+    latestSavedObservationByUri: ReadonlyMap<string, object>;
+  };
+  const pending = () => {
+    const observed = lifecycle.latestSavedObservationByUri.get(target.toString());
+    return observed !== undefined && lifecycle.pendingSavedFileObservations.has(observed);
+  };
+  const seen: unknown[] = [];
+  const discarded = vi.fn();
+  host.onSavedDiagnosticObservationChanged(() => { throw new Error("diagnostic listener failed"); });
+  const removed = host.onSavedDiagnosticObservationChanged(discarded);
+  removed.dispose();
+  host.onSavedDiagnosticObservationChanged(event => seen.push({ event, pending: pending() }));
+  const event = { documentId: target.toString(), previousDocumentId: target.toString(), uriKey: target.toString() };
+  const changed = lifecycle.savedFileChanged(target, "change");
+  expect([...seen]).toEqual([{ event, pending: true }]);
+  await changed;
+  expect(seen).toEqual([{ event, pending: true }, { event, pending: false }]);
+  expect(discarded).not.toHaveBeenCalled();
+  const deleted = lifecycle.savedFileChanged(target, "delete");
+  expect(seen.at(-1)).toEqual({ event, pending: true });
+  host.dispose();
+  await deleted;
+  expect(seen).toHaveLength(3);
+  expect(pending()).toBe(false);
 });
