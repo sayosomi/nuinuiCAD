@@ -1360,3 +1360,110 @@ it("#2197 shares current no-selector work and refuses failed, cancelled or stale
   cancelled.accept();
   expect(mocks.clipboard).not.toHaveBeenCalled();
 });
+
+it("#2188 shows and copies the canonical ordinary line length through the registered command", async () => {
+  const line = "line Edge = segment(start: (0, 0), end: (10, 0))";
+  const { fixture, run, request, pickers } = setup("nui 1\n" + line, "en", true);
+  fixture.editor.selection.active = { line: 1, character: line.indexOf("Edge") };
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[0].inspectionSelector).toBeUndefined();
+  const picker = pickers[0]!;
+  expect(picker.items.map(item => [item.label, item.description])).toEqual([
+    ["10", "Length"], ["(0, 0)", "Start point"], ["(10, 0)", "End point"],
+    ["0", "Start angle"], ["180", "End angle"]
+  ]);
+  picker.select(0);
+  picker.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("10");
+});
+
+it.each(["en", "ja"] as const)("#2188 shows every concrete kind and copies only the active raw row (%s)", async language => {
+  const source = [
+    "nui 1", "group G {",
+    "  line Edge = segment(start: (0, 0), end: (10, 0))",
+    "  arc Round = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+    "  curve Curve = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+    "  line Offset = offset(sources: [Edge], distance: 2, side: @right, closed: false)",
+    "  line Next = segment(start: (10,0), end: (10,10))",
+    "  line Joined = join(paths: [Edge, Next], closed: false)",
+    "  line Poly = polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
+    '  text Caption = label(text: "🧵$(mark)", anchor: (2,3), size: 6, angleDeg: -30)',
+    '  image Image = image(source: "positive.png", origin: (2,3), naturalWidthPx: 300, naturalHeightPx: 150, sourceDpi: 300, targetPixelsPerMm: 10, scale: 2, angleDeg: -30, mirrorX: false)',
+    "}"
+  ];
+  const { fixture, run, request, pickers } = setup(source.join("\r\n"), language, true);
+  const rowLabels = {
+    en: ["Length", "Radius", "Center point", "Start point", "End point", "Start angle", "End angle", "Sweep angle",
+      "Start radius angle", "End radius angle", "Closed", "Text", "Anchor", "Font size", "Angle", "Origin", "Width", "Height"],
+    ja: ["長さ", "半径", "中心点", "始点", "終点", "始点角度", "終点角度", "回転角", "始点半径角度", "終点半径角度",
+      "閉じているか", "文字列", "基準座標", "文字サイズ", "角度", "基準座標", "幅", "高さ"]
+  } as const;
+  const cases = [
+    [2, "Edge", [0, 3, 4, 5, 6], ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    [3, "Round", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      [String(Math.PI * 5), "10", "(0, 0)", "(10, 0)", `(${Math.cos(Math.PI / 2) * 10}, 10)`, "90", "0", "90", "0", "90"]],
+    [4, "Curve", [0, 3, 4, 5, 6], ["10", "(0, 0)", "(10, 0)", "0", "180"]],
+    [5, "Offset", [0, 3, 4, 10, 5, 6], ["10", "(0, -2)", "(10, -2)", "false", "0", "180"]],
+    [7, "Joined", [0, 3, 4, 10, 5, 6], ["20", "(0, 0)", "(10, 10)", "false", "0", "270"]],
+    [8, "Poly", [0, 3, 4, 10, 5, 6], ["7", "(0, 0)", "(4, 3)", "false", "0", "270"]],
+    [9, "Caption", [11, 12, 13, 14], ["🧵$(mark)", "(2, 3)", "6", "-30"]],
+    [10, "Image", [15, 16, 17, 14], ["(2, 3)", "50.8", "25.4", "-30"]]
+  ] as const;
+  let invocations = 0;
+  for (const [line, name, descriptions, copies] of cases) {
+    const start = source[line]!.indexOf(name);
+    for (const [index, copy] of copies.entries()) {
+      fixture.editor.selection.anchor = { line: 0, character: 0 };
+      fixture.editor.selection.active = { line, character: start + [0, 1, name.length][index % 3]! };
+      await run();
+      expect(request).toHaveBeenCalledTimes(++invocations);
+      expect(request.mock.calls.at(-1)?.[0]).not.toHaveProperty("inspectionSelector");
+      const picker = pickers.at(-1)!;
+      expect(picker.items.map(row => row.description)).toEqual(descriptions.map(i => rowLabels[language][i]));
+      expect(picker.activeItems).toEqual([picker.items[0]]);
+      expect(picker.items[index]?.label).toBe(line === 9 && index === 0 ? '"🧵\\u0024(mark)"' : copy);
+      picker.select(index);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(invocations);
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(copy);
+    }
+  }
+});
+
+it("#2188 keeps strict failure and stale/cancelled publications out of the clipboard", async () => {
+  const line = "line Edge = segment(start: (0, 0), end: (10, 0))";
+  const caption = 'text Caption = label(text: "", anchor: (2, 3), size: 6)';
+  const { fixture, run, request, pickers } = setup(["nui 1", line, caption].join("\n"));
+  fixture.editor.selection.active = { line: 1, character: line.indexOf("Edge") + "Edge ".length };
+  await run();
+  expect(request).not.toHaveBeenCalled();
+
+  fixture.editor.selection.active.character = line.indexOf("Edge");
+  request.mockRejectedValueOnce(new Error("Rust failed"));
+  await run();
+  expect(request).toHaveBeenCalledOnce();
+  expect(pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+
+  await run();
+  const stale = pickers.at(-1)!;
+  expect(stale.items).toHaveLength(5);
+  stale.select(0);
+  fixture.doc.version++;
+  stale.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  fixture.editor.selection.active = { line: 2, character: caption.indexOf("Caption") };
+  await run();
+  const empty = pickers.at(-1)!;
+  expect(empty.items[0]?.label).toBe('""');
+  empty.select(0);
+  empty.esc();
+  empty.accept();
+  expect(mocks.clipboard).not.toHaveBeenCalled();
+
+  await run();
+  pickers.at(-1)!.select(0);
+  pickers.at(-1)!.accept();
+  expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("");
+});

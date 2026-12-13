@@ -6,7 +6,7 @@ import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { parseDslSnapshot } from "./dslParser";
-import { isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
+import { isCurrentDrawableNumericInspectionSelector, queryDslConditionEvaluationResult, queryDslDrawableEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, readDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, selectDslEvaluationResultCandidate, preferDslPointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionResult } from "./dslEvaluationResultQuery";
 
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 
@@ -1363,5 +1363,63 @@ describe("#2197 standalone immutable point declarations", () => {
     const prior = { value: { ...value, token: { from: value.offset - 1, to: value.offset } }, label: "terminal" };
     expect(selectDslEvaluationResultCandidate([prior, competing[0]!], value.offset, doc.spans.sourceMap.source.length)?.label)
       .toBe("immutable");
+  });
+});
+
+describe("#2188 Source target proof for ordinary non-point declarations", () => {
+  const lines = [
+    "nui 1", "// UTF-16 🧵", "group G {",
+    "  line Left = segment(", "    start: (0, 0), end: (10, 0)) // Left",
+    "  line Next = segment(start: (10, 0), end: (10, 10))",
+    "  line Split = split(source: Left, at: (4, 0))",
+    "  arc Through = through(point1: (0, 0), point2: (5, 5), point3: (10, 0), start: 0, end: 180)",
+    "  arc Corner = corner(end1: Left#end, end2: Next#start, radius: 2, index: 0)",
+    "  arc Round = arc(center: (30, 30), radius: 5, start: 0, end: 360, direction: @counterclockwise)",
+    "  line Tangent = commonTangent(first: Through, second: Round, kind: @external, side: @left)",
+    "  line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 10), baseLines: [Left])",
+    "  line Copy = from(source: Next)", "  const Value: line = Next",
+    "  reverse Next()", "}",
+    "module M() {", "  export line Public = segment(start: (0, 0), end: (10, 0))", "}",
+    "if (2 < 3) {", "  line Conditional = segment(start: (0, 0), end: (10, 0))", "}",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  line Generated = segment(start: (0, 0), end: (10, 0))", "}",
+    "point Point = coordinate(x: 1, y: 2)"
+  ];
+  const at = (line: number, name: string) => ({ line, character: lines[line]!.indexOf(name) });
+  it("retains exact ordinary identity and closed split / alternate-construction kind sets", () => {
+    const doc = compiled(lines.join("\r\n"), true);
+    for (const [row, name, allowedKinds] of [[3, "Left", ["line"]], [6, "Split",
+      ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]], [7, "Through", ["arcLine"]],
+    [8, "Corner", ["arcLine"]], [10, "Tangent", ["line"]], [25, "Point", ["point"]]] as const) {
+      const site = at(row, name);
+      const sourceIndex = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === name);
+      const elementId = doc.statementMap!.elementIdByStatementIndex.get(sourceIndex)!;
+      expect(elementId).toBeTruthy();
+      const from = lines.slice(0, row).join("\n").length + 1 + site.character;
+      for (const delta of [0, 1, name.length]) expect(queryDslDrawableEvaluationResult(doc, { line: row, character: site.character + delta }))
+        .toEqual({ elementId, statementIndex: sourceIndex, sourceRevision: doc.spans.sourceMap.sourceRevision,
+          token: { from, to: from + name.length }, offset: from + delta, allowedKinds });
+    }
+    expect(queryDslPointEvaluationResult(doc, at(3, "Left"))).toBeNull();
+    for (const [row, name] of [[4, "Left"], [6, "Left"], [11, "Preview"], [12, "Copy"], [13, "Value"],
+      [14, "Next"], [17, "Public"], [20, "Conditional"], [23, "Generated"]] as const) {
+      expect(queryDslDrawableEvaluationResult(doc, at(row, name)), name).toBeNull();
+    }
+    expect(queryDslDrawableEvaluationResult(doc, { line: 3, character: at(3, "Left").character + "Left ".length })).toBeNull();
+    expect(queryDslDrawableEvaluationResult(doc, at(3, "line"))).toBeNull();
+  });
+
+  it("does not treat a tie, stale mapping, or an element of the wrong source type as proof", () => {
+    const doc = compiled(["nui 1", "line Base = segment(start: (0, 0), end: (10, 0))"].join("\n"), true);
+    const caret = { line: 1, character: 5 };
+    const valid = queryDslDrawableEvaluationResult(doc, caret)!;
+    expect(valid.allowedKinds).toEqual(["line"]);
+    const statement = doc.statements[valid.statementIndex]!;
+    const other = compiled("nui 1\npoint P = coordinate(x: 0, y: 0)", true);
+    for (const candidate of [
+      { ...doc, statements: [...doc.statements, { ...statement }] },
+      { ...doc, statementMap: { ...doc.statementMap!, sourceRevision: valid.sourceRevision + 1 } },
+      { ...doc, sourceElementsByStatementIndex: new Map(other.sourceElementsByStatementIndex) }
+    ]) expect(queryDslDrawableEvaluationResult(candidate, caret)).toBeNull();
   });
 });
