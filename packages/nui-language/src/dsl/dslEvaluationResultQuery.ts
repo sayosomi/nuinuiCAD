@@ -862,11 +862,16 @@ const queryDslNamedDrawable = (
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
       mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
-  if (element.type === "materializedPoint") {
+  if (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath") {
+    const category = element.type === "materializedPoint" ? "point" : element.type === "materializedLine" ? "line" : "path";
+    const allowedKinds: readonly DslDrawableEvaluationPublicationKind[] = category === "path"
+      ? ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]
+      : [category];
     const declaration = authored[0]!;
     const statementId = mapping.statementIdByStatementIndex?.get(index);
     const info = mapping.byElementId.get(id);
-    if (!compiled.document || statement.category !== "point" || statement.sourceRevision !== map.sourceRevision ||
+    if (!compiled.document || (pointOnly && category !== "point") || statement.category !== category ||
+        statement.construction !== "from" || statement.sourceRevision !== map.sourceRevision ||
         !namespace || !scope || !statementId || !info || !statement.nameSpan ||
         declaration.statement !== statement || declaration.scopeId !== scope || declaration.name !== statement.name ||
         declaration.nameSpan?.start !== statement.nameSpan.start || declaration.nameSpan.end !== statement.nameSpan.end ||
@@ -884,7 +889,7 @@ const queryDslNamedDrawable = (
       if (ownerId === scopeIndex.rootScopeId) {
         if (owner.kind !== "root" || owner.parentId !== null || owner.openingStatementIndex !== null ||
             compiled.statements[member]?.enclosing !== null) return null;
-        return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds: ["point"] };
+        return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
       }
       const opening = owner.openingStatementIndex;
       const group = opening === null ? undefined : compiled.statements[opening];

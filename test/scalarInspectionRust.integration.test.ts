@@ -2604,3 +2604,186 @@ describe("#2199 materialized point final publication", () => {
     }
   }, 90_000);
 });
+
+describe("#2199 materialized line and path destinations", () => {
+  const lineFields = ["length", "start", "end", "startAngleDeg", "endAngleDeg"] as const;
+  const pathFields = ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"] as const;
+  const arcFields = ["length", "radius", "center", "start", "end", "startAngleDeg", "endAngleDeg",
+    "sweepAngleDeg", "startRadiusAngleDeg", "endRadiusAngleDeg"] as const;
+  const kinds = ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"] as const;
+  const shapes = [
+    ["L", "line", "segment(start: (0,0), end: (10,0))", "line", lineFields, [10, [0, 0], [10, 0], 0, 180]],
+    ["A", "arc", "arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "arcLine", arcFields, [5 * Math.PI, 10, [0, 0], [10, 0], [0, 10], 90, 0, 90, 0, 90]],
+    ["W", "arc", "arc(center: (0,0), radius: 10, start: 0, end: 270, direction: @clockwise)",
+      "arcLine", arcFields, [5 * Math.PI, 10, [0, 0], [10, 0], [0, -10], 270, 0, -90, 0, 270]],
+    ["B", "curve", "bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+      "bezierCurve", lineFields, [10, [0, 0], [10, 0], 0, 180]],
+    ["O", "line", "offset(sources: [Seed], distance: 2, side: @right, closed: false)",
+      "offsetLine", pathFields, [10, [0, -2], [10, -2], false, 0, 180]],
+    ["J", "line", "join(paths: [Seed, Upright], closed: false)",
+      "joinedPath", pathFields, [20, [0, 0], [10, 10], false, 0, 270]],
+    ["P", "line", "polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
+      "polyline", pathFields, [7, [0, 0], [4, 3], false, 0, 270]],
+    ["T", "line", "polyline(points: [(0,0),(4,0),(4,3)], closed: true)",
+      "polyline", pathFields, [12, [0, 0], [0, 0], true, 0, Math.atan2(3, 4) * 180 / Math.PI]]
+  ] as const;
+  const rustForMatrix = () => {
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing selected immutable Rust stdio");
+    return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  };
+  const verifyValues = (actual: readonly unknown[], expected: readonly unknown[]) => {
+    expect(actual).toHaveLength(expected.length);
+    for (const [i, value] of expected.entries()) {
+      if (typeof value === "number") expect(actual[i]).toBeCloseTo(value, 8);
+      else if (Array.isArray(value)) {
+        expect(actual[i]).toHaveLength(value.length);
+        for (const [axis, number] of value.entries()) expect((actual[i] as readonly number[])[axis]).toBeCloseTo(number, 8);
+      } else expect(actual[i]).toEqual(value);
+    }
+  };
+  it.each([false, true])("publishes the closed concrete-kind matrix from authored %s const sources in TS and Rust", async immutable => {
+    const source = ["nui 1", "line Seed = segment(start: (0,0), end: (10,0))",
+      "line Upright = segment(start: (10,0), end: (10,10))"];
+    const expected = shapes.flatMap(([suffix, category, expression, kind, fields, values]) => {
+      const backing = "Backing" + suffix;
+      // Exercise both the strict line interface and the broad path-typed alias.
+      const declaration = immutable ? `const ${backing}: ${kind === "line" ? "line" : "path"}` : `${category} ${backing}`;
+      source.push(`${declaration} = ${expression}`);
+      if (immutable && kind === "line") source.push(`const Wide${suffix}: path = ${backing}`);
+      const broad = "Path" + suffix;
+      const operand = immutable && kind === "line" ? "Wide" + suffix : backing;
+      source.push(`path ${broad} = from(source: ${operand})`);
+      const result = [{ name: broad, operand, kind, fields, values, strict: false }];
+      if (kind === "line") {
+        source.push(`line Straight = from(source: ${backing})`);
+        result.push({ name: "Straight", operand: backing, kind, fields, values, strict: true });
+      }
+      return result;
+    });
+    const f = fixtureFromSource(source.join("\r\n"), true);
+    expect(f.compiled!.diagnostics).toEqual([]);
+    const doc = f.compiled!.doc;
+    const selected = expected.map(entry => {
+      const line = source.findIndex(x => x.split(" ")[1] === entry.name);
+      expect(line).toBeGreaterThan(0);
+      const index = doc.statements.findIndex(x => x.kind === "element" && x.name === entry.name);
+      const id = doc.statementMap.elementIdByStatementIndex.get(index)!;
+      const type = entry.strict ? "materializedLine" : "materializedPath";
+      expect(doc.statements[index]).toMatchObject({ name: entry.name, type, construction: "from" });
+      expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name: entry.name, type });
+      const sourceIndex = doc.statements.findIndex(x => x.name === entry.operand);
+      const sourceId = doc.statementMap.statementIdByStatementIndex?.get(sourceIndex);
+      expect(sourceId).toBeTruthy();
+      expect(doc.geometryInputTargetsByElementId?.get(id)?.get("source")).toMatchObject(immutable
+        ? { kind: "geometryValue", occurrence: { sourceStatementId: sourceId, instancePath: [] } }
+        : { kind: "drawable", elementId: doc.statementMap.elementIdByStatementIndex.get(sourceIndex) });
+      const character = source[line]!.indexOf(entry.name);
+      const target = queryDslDrawableEvaluationResult(doc, { line, character });
+      expect(target).toMatchObject({ elementId: id, statementIndex: index, allowedKinds: entry.strict ? ["line"] : kinds });
+      expect(queryDslDrawableEvaluationResult(doc, { line, character: source[line]!.indexOf(entry.operand) })).toBeNull();
+      return { id, entry, allowed: target!.allowedKinds };
+    });
+    expect(new Set(selected.map(x => x.id)).size).toBe(expected.length);
+    const options = optionsFor(f);
+    expect(canUseRustEvaluationForElements(f.elements, options)).toBe(true);
+    const input = buildRustEvaluationInput(f.elements, options);
+    expect(input).not.toHaveProperty("inspectionSelector");
+    const verify = (payload: ReturnType<typeof evaluateElementsReferencePayload>) => {
+      expect(payload.errors).toEqual([]);
+      expect(payload).not.toHaveProperty("inspectionResult");
+      const result = evaluationPayloadToResult(payload);
+      for (const { id, entry, allowed } of selected) {
+        expect(result.computedGeometry.get(id)).toMatchObject({ kind: entry.kind, elementId: id });
+        const rows = drawableEvaluationResultRows(result, id, allowed);
+        expect(rows?.map(row => row.field)).toEqual(entry.fields);
+        verifyValues(rows!.map(row => row.value), entry.values);
+      }
+    };
+    verify(evaluateElementsReferencePayload(f.elements, options));
+    const rust = rustForMatrix();
+    try { verify(await rust.evaluateInput(input)); }
+    finally { await rust.dispose(); }
+  }, 90_000);
+
+  it("keeps source stages, separate destination transformations, and no-value statuses distinct", async () => {
+    const lines = ["nui 1", "const Zero: number = 0",
+      "line Seed = segment(start: (0,0), end: (10,0))",
+      "const Original: line = Seed", "move Seed(from: (0,0), to: (10,0))",
+      "const Shifted: line = Seed", "line FinalLine = from(source: Shifted)",
+      "path FinalPath = from(source: Shifted, visible: false)",
+      "move FinalLine(from: (0,0), to: (20,0))", "move FinalPath(from: (0,0), to: (20,0))",
+      "reverse Seed()", "line Twin = from(source: Shifted)", "move Twin(from: (0,0), to: (20,0))",
+      "path Earlier = from(source: Original)", "path Disabled = from(source: Original, enabled: false)",
+      "group Off(enabled: false) {", "  line DisabledInGroup = from(source: Original)", "}",
+      "const BadLine: line = segment(start: (0,0), end: (10 / Zero,0))",
+      "const BadArc: path = arc(center: (0,0), radius: 10 / Zero, start: 0, end: 90, direction: @counterclockwise)",
+      "line FailedLine = from(source: BadLine)", "path FailedPath = from(source: BadArc)",
+      "arc SeedArc = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "path FinalArc = from(source: SeedArc)", "move FinalArc(from: (0,0), to: (20,0))"];
+    const f = fixtureFromSource(lines.join("\n"), true);
+    expect(f.compiled!.diagnostics).toEqual([]);
+    const doc = f.compiled!.doc;
+    const idOf = (name: string) => {
+      const index = doc.statements.findIndex(s => s.name === name);
+      const id = doc.statementMap.elementIdByStatementIndex.get(index);
+      expect(id).toBeTruthy();
+      return id!;
+    };
+    const query = (name: string) => {
+      const line = lines.findIndex(text => text.trimStart().split(" ")[1] === name);
+      expect(line).toBeGreaterThan(0);
+      const target = queryDslDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) });
+      expect(target?.elementId).toBe(idOf(name));
+      return target!;
+    };
+    const a = query("FinalLine");
+    const b = query("FinalPath");
+    const twin = query("Twin");
+    const earlier = query("Earlier");
+    const arc = query("FinalArc");
+    const rejected = ["Disabled", "DisabledInGroup", "FailedLine", "FailedPath"].map(query);
+    expect(new Set([a.elementId, b.elementId, twin.elementId, earlier.elementId, arc.elementId]).size).toBe(5);
+    const options = optionsFor(f);
+    expect(canUseRustEvaluationForElements(f.elements, options)).toBe(true);
+    const rust = rustForMatrix();
+    try {
+      const both = async (configured: typeof options) => {
+        const input = buildRustEvaluationInput(f.elements, configured);
+        expect(input).not.toHaveProperty("inspectionSelector");
+        const payloads = [evaluateElementsReferencePayload(f.elements, configured), await rust.evaluateInput(input)];
+        return payloads.map(payload => evaluationPayloadToResult(payload));
+      };
+      for (const result of await both(options)) {
+        expect(result.effectiveVisibleElementIds?.has(b.elementId)).toBe(false);
+        for (const target of [a, b, twin]) {
+          expect(result.computedGeometry.get(target.elementId)).toMatchObject({ elementId: target.elementId, kind: "line" });
+          expect(drawableEvaluationResultRows(result, target.elementId, target.allowedKinds)?.map(row => row.value))
+            .toEqual([10, [30, 0], [40, 0], 0, 180]);
+        }
+        expect(result.computedGeometry.get(idOf("Seed"))).toMatchObject({ start: { x: 20, y: 0 }, end: { x: 10, y: 0 } });
+        expect(result.computedGeometry.get(idOf("SeedArc"))).toMatchObject({ center: { x: 0, y: 0 } });
+        verifyValues(drawableEvaluationResultRows(result, arc.elementId, arc.allowedKinds)!.map(row => row.value),
+          [5 * Math.PI, 10, [20, 0], [30, 0], [20, 10], 90, 0, 90, 0, 90]);
+        for (const [i, target] of rejected.entries()) {
+          expect(result.computedGeometry.has(target.elementId)).toBe(false);
+          expect(drawableEvaluationResultRows(result, target.elementId, target.allowedKinds)).toBeNull();
+          if (i >= 2) expect(result.errors.some(error => error.elementId === target.elementId)).toBe(true);
+        }
+      }
+      for (const result of await both({ ...options, evaluationLimitIndex: 0 })) {
+        for (const target of [a, b]) expect(drawableEvaluationResultRows(result, target.elementId, target.allowedKinds)).toBeNull();
+      }
+      const cutoff = f.elements.findIndex(element => element.id === b.elementId);
+      expect(cutoff).toBeGreaterThan(0);
+      for (const result of await both({ ...options, evaluationLimitIndex: cutoff })) {
+        expect(result.evaluatedElementIds.has(a.elementId)).toBe(true);
+        expect(result.evaluatedElementIds.has(b.elementId)).toBe(false);
+        expect(drawableEvaluationResultRows(result, a.elementId, a.allowedKinds)).not.toBeNull();
+        expect(drawableEvaluationResultRows(result, b.elementId, b.allowedKinds)).toBeNull();
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+
+});
