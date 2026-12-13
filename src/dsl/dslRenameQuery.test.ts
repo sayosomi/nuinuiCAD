@@ -2183,6 +2183,7 @@ it("#1967 keeps the public export slot rename separate from its authored target 
     "line Q = segment(start: (0, 0), end: M.PublicEdge#end)"
   ].join("\n");
   const state = snapshot(source, 39, true);
+  if (!state.semantic?.compiled) throw new Error("expected current Module export snapshot");
   expect(state.semantic.compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
   const publicFrom = [at(source, "PublicEdge:"), at(source, "M.PublicEdge#length", 2), at(source, "M.PublicEdge#end", 2)];
   const internalFrom = [at(source, "Edge ="), at(source, "Inner::Edge", "Inner::".length)];

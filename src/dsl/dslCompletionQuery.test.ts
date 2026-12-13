@@ -1810,3 +1810,32 @@ it("#2320 replaces a lexical Group selector suffix without changing spacing or a
   expect(source.slice(0, from) + dslCompletionInsertionTextFor(candidate, result.category, result.replacementRange, source) + source.slice(to)).toBe(source);
   expect(compileWithIds(source).diagnostics).toEqual([]);
 });
+
+it("#1967 completes the exact public geometry and whole-array aliases in dirty source", () => {
+  const provider = [
+    "nui 1", "module Maker() {", "  group Frame {",
+    "    point PrivatePoint = coordinate(x: 2, y: 3)",
+    "    line PrivateEdge = segment(start: (0, 0), end: (5, 0))", "  }",
+    "  const PrivateSeries: point[] = [(1, 2), (3, 4)]",
+    "  const Unpublished: point[] = [(0, 0)]",
+    "  export { Pin: Frame::PrivatePoint, Edge: Frame::PrivateEdge, Series: PrivateSeries }",
+    "}", "instance M = Maker()"
+  ].join("\n");
+  for (const [line, marker, expected] of [
+    ["const P: point[] = M.", "M.", ["Series"]],
+    ["const P: point[] = M.Series", "M.", ["Series"]],
+    ["const P: point[] = [M.]", "[M.", ["Pin", "Edge#start", "Edge#end"]],
+    ["const P: point[] = [M.Pin]", "[M.", ["Pin", "Edge#start", "Edge#end"]]
+  ] as const) {
+    const source = provider + "\n" + line;
+    const actual = authoredQuery(source, marker);
+    expect.soft(labels(actual).sort(), line).toEqual([...expected].sort());
+    const from = source.lastIndexOf("M.") + 2;
+    expect.soft(actual?.replacementRange, line).toEqual({ from, to: from + (line.endsWith("Series") ? 6 : line.endsWith("Pin]") ? 3 : 0) });
+    expect.soft(actual?.candidates.every(candidate => candidate.identity?.startsWith("module-export-slot:")), line).toBe(true);
+  }
+  for (const table of ["export {}", "export { Series: Outside }", "export { Series: PrivateSeries, Copy: PrivateSeries }"]) {
+    const source = provider.replace(/export \{[^}]*\}/u, table) + "\nconst P: point[] = M.";
+    expect(labels(authoredQuery(source, "M.")), table).toEqual([]);
+  }
+});
