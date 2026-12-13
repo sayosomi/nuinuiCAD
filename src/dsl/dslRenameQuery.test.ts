@@ -2172,3 +2172,37 @@ it("#2320 preserves root element identity and authored endpoint/property selecto
   expect(geometry("Measure")).toMatchObject({ kind: "point", x: 5, y: 0 });
   expect(geometry("Other")).toMatchObject({ kind: "point", x: 10, y: 0 });
 });
+
+it("#1967 keeps the public export slot rename separate from its authored target and refuses public collisions", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  group Inner {",
+    "    line Edge = segment(start: (0, 0), end: (10, 0))",
+    "    line Second = segment(start: (0, 0), end: (8, 0))", "  }",
+    "  export { PublicEdge: Inner::Edge, Occupied: Inner::Second }", "}", "instance M = Maker()",
+    "point P = coordinate(x: M.PublicEdge#length, y: 0)",
+    "line Q = segment(start: (0, 0), end: M.PublicEdge#end)"
+  ].join("\n");
+  const state = snapshot(source, 39, true);
+  expect(state.semantic.compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const publicFrom = [at(source, "PublicEdge:"), at(source, "M.PublicEdge#length", 2), at(source, "M.PublicEdge#end", 2)];
+  const internalFrom = [at(source, "Edge ="), at(source, "Inner::Edge", "Inner::".length)];
+  for (const position of publicFrom) {
+    const plan = planDslRenameEdits(state, position, "Visible");
+    expect(plan?.edits).toEqual(publicFrom.map(from => ({
+      from, to: from + "PublicEdge".length, expectedText: "PublicEdge", newText: "Visible"
+    })));
+    expect(planDslRenameEdits(state, position, "Occupied")).toBeNull();
+    const otherNamespace = planDslRenameEdits(state, position, "Second");
+    expect(otherNamespace?.edits.map(edit => edit.from)).toEqual(publicFrom);
+    const candidate = applyEdits(source, plan!.edits);
+    expect(compile(candidate, 40, true).diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  }
+  for (const position of internalFrom) {
+    const plan = planDslRenameEdits(state, position, "Inside");
+    expect(plan?.edits).toEqual(internalFrom.map(from => ({
+      from, to: from + "Edge".length, expectedText: "Edge", newText: "Inside"
+    })));
+    const candidate = applyEdits(source, plan!.edits);
+    expect(compile(candidate, 40, true).diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  }
+});
