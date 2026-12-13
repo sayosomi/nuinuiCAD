@@ -1641,6 +1641,90 @@ describe("host-neutral DSL rename query", () => {
     });
   });
 
+  const namespaceOccupants = ["layer Taken", "style Taken {", "  width: 2px,", "}",
+    "line Painted[Taken] in Taken = segment(start: (0, 0), end: (8, 0))"];
+  it.each([
+    { family: "Style", identityKind: "modifier", body: [
+      "layer Taken", "point Taken = coordinate(x: 6, y: 4)",
+      "style Old {", "  width: 2px,", "}",
+      "style Blocker {", "  width: 3px,", "}",
+      "line Mark[Old] = segment(start: Taken, end: (10, 0))"
+    ] },
+    { family: "Layer", identityKind: "source", body: [
+      "style Taken {", "  width: 2px,", "}", "point Taken = coordinate(x: 6, y: 4)",
+      "layer Old", "layer Blocker", "line Mark[Taken] in Old = segment(start: Taken, end: (10, 0))"
+    ] },
+    { family: "ordinary geometry", identityKind: "element", body: [
+      ...namespaceOccupants, "point Old = coordinate(x: 1, y: 2)",
+      "point Blocker = coordinate(x: 5, y: 6)",
+      "line Mark = segment(start: Old, end: (10, 0))"
+    ] },
+    { family: "Module", identityKind: "module", body: [
+      ...namespaceOccupants, "module Old() {", "  point PointA = coordinate(x: 1, y: 2)", "}",
+      "module Blocker() {", "  point PointB = coordinate(x: 5, y: 6)", "}", "instance Call = Old()"
+    ] },
+    { family: "Module parameter", identityKind: "module", body: [
+      "module Measure(Old: number, Blocker: number) {",
+      ...namespaceOccupants.map(line => "  " + line),
+      "  point Mark = coordinate(x: Old, y: Blocker)", "}",
+      "instance Call = Measure(Old: 10, Blocker: 20)"
+    ] },
+    { family: "Record type", identityKind: "recordType", body: [
+      ...namespaceOccupants, "record Old(amount: number)", "record Blocker(amount: number)",
+      "const Input: Old = Old(amount: 10)", "const Result: number = Input.amount"
+    ] },
+    { family: "Record value", identityKind: "recordValue", body: [
+      ...namespaceOccupants, "record Config(amount: number)",
+      "const Old: Config = Config(amount: 10)", "const Blocker: Config = Config(amount: 12)",
+      "const Result: number = Old.amount"
+    ] },
+    { family: "carry", identityKind: "typed", body: [
+      ...namespaceOccupants, "const Blocker: number = 10",
+      "for i in range(min: 0, max: 0, step: 1) carry Old: number = 0 {",
+      "  next Old = i", "}", "const Result: number = Old"
+    ] }
+  ])("#2040 $family rename accepts an occupied different namespace but rejects a real collision",
+    ({ identityKind, body }) => {
+      const source = ["nui 1", ...body].join("\n");
+      const original = snapshot(source, 7, true);
+      expect(original.semantic!.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const oldOffsets = Array.from(source.matchAll(/\bOld\b/gu), match => match.index);
+      const occurrenceAt = (compiled: CompiledDslDocument, from: number, length: number) =>
+        createDslSemanticOccurrenceIndex(compiled).occurrences.find(item =>
+          item.from === from && item.to === from + length && item.identity.kind === identityKind);
+      const initial = occurrenceAt(original.semantic!.compiled!, oldOffsets[0]!, 3);
+      expect(initial?.kind).toBe("declaration");
+      expect(oldOffsets).toHaveLength(identityKind === "module" && body[0]?.startsWith("module Measure") ? 3 :
+        ["recordType", "typed"].includes(identityKind) ? 3 : 2);
+      const result = planDslRenameEditsResult(original, oldOffsets[0]!, "Taken");
+      if (!initial || result.status !== "ok") throw new Error(JSON.stringify({ initial, result }));
+      expect(result.plan.edits).toEqual(oldOffsets.map(from => ({
+        from, to: from + 3, expectedText: "Old", newText: "Taken"
+      })));
+      const nextSource = applyEdits(source, result.plan.edits);
+      expect(nextSource).toBe(source.replace(/\bOld\b/gu, "Taken"));
+      const next = compile(nextSource, 7, true);
+      expect(next.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      let identity = initial.identity.kind === "modifier" ? { ...initial.identity, name: "Taken" } : initial.identity;
+      if (identity.kind === "typed" && identity.bindingId.includes(":carry:")) {
+        const owner = original.semantic!.compiled!.statements.findIndex(statement =>
+          source.slice(statement.documentRange.from, statement.documentRange.to).includes(" carry Old:")
+        );
+        expect(identity.bindingId).toBe(`binding:rename-test:${owner}:carry:0:Old`);
+        identity = { kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0:Taken` };
+      }
+      expect(oldOffsets.map((from, offset) => occurrenceAt(next, from + offset * 2, 5)?.identity))
+        .toEqual(oldOffsets.map(() => identity));
+      const collision = planDslRenameEditsResult(original, oldOffsets[0]!, "Blocker");
+      expect(collision).toMatchObject({
+        status: "rejected",
+        rejection: identityKind === "source"
+          ? { reason: "unavailable" } // Existing Layer queries use the generic refusal.
+          : { reason: "same-scope-collision", conflictingName: "Blocker" }
+      });
+    }
+  );
+
   it("renames an optional record member without touching the optional chaining operator", () => {
     const source = [
       "nui 1",

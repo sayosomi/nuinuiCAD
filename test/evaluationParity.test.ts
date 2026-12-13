@@ -177,6 +177,22 @@ it.each([["Outline", "Outline"], ["Ink", "Seam"]])(
     const layerDeclaration = index.layerDeclarations.find(declaration => declaration.statement.line === 5)!;
     const outlineIndex = compiled.statements.findIndex(statement => statement.line === 6);
     const membership = index.layerMembershipsByStatementIndex.get(outlineIndex)!;
+    const probeIndex = compiled.statements.findIndex(statement => statement.line === 7);
+    expect(compiled.statements[outlineIndex]).toMatchObject({ kind: "element", name: "Outline" });
+    expect(compiled.statements[probeIndex]).toMatchObject({ kind: "element", name: "Probe" });
+    expect(compiled.statementMap!.elementIdByStatementIndex.get(outlineIndex)).toBe(outline.id);
+    expect(compiled.statementMap!.elementIdByStatementIndex.get(probeIndex)).toBe(probe.id);
+    const propertyEdges = compiled.typedDependencyGraph!.edges.filter(edge =>
+      edge.kind === "geometry-property" && edge.from.kind === "element" && edge.from.id === probe.id
+    );
+    // The two endpoint-axis reads share one required dependency on Outline.final.
+    expect(propertyEdges).toEqual([expect.objectContaining({
+      from: expect.objectContaining({ kind: "element", id: probe.id, statementIndex: probeIndex }),
+      to: expect.objectContaining({
+        kind: "geometry-stage", ownerId: outline.id, statementIndex: outlineIndex, stagePath: ["final"]
+      }),
+      requiredness: "required"
+    })]);
     expect(new Set([membership.sourceStatementId, styleDeclaration.statementId, layerDeclaration.statementId]).size).toBe(3);
     expect(compiled.document.sourceLayerMembershipsBySourceStatementId?.get(membership.sourceStatementId))
       .toMatchObject({ layerIdentity: layerDeclaration.statementId, layerName: layer, explicit: true });
