@@ -219,8 +219,9 @@ describe("#2158 E3/D4 exact optional-coalesce capture in actual TS and Rust", ()
   }, 90_000);
 });
 
-it("#2158 leaves graph authorization in Source even when the closed engine inputs are identical", async () => {
-  const lines = ["nui 1", 'import "./lib.nui" as lib', "const items: number[]? = []",
+it.each([["[]", "??", 0], ["none", "17", 17]] as const)(
+  "#2158 graph authorization stays in Source for %s, including an unflagged direct target", async (initializer, token, value) => {
+  const lines = ["nui 1", 'import "./lib.nui" as lib', `const items: number[]? = ${initializer}`,
     "const size: number = items?.length ?? 17"];
   const text = lines.join("\n");
   const standaloneText = [lines[0], "record Dummy(x: number)", ...lines.slice(2)].join("\n");
@@ -244,9 +245,12 @@ it("#2158 leaves graph authorization in Source even when the closed engine input
   expect(saved.moduleRuntimeContext).toBeDefined();
   expect(plain.moduleRuntimeContext).toBeUndefined();
   if (!isLastGoodDslDocument(saved) || !isLastGoodDslDocument(plain)) throw new Error("missing current graph or local compilation");
-  const caret = { line: 3, character: lines[3]!.indexOf("??") };
+  const caret = { line: 3, character: lines[3]!.indexOf(token) };
   const selected = queryDslEvaluationResult(plain, caret)!;
   expect(selected.requiresPublicBinding).toBe(true);
+  const direct = { owner: selected.owner, token: selected.token, expression: selected.expression,
+    selector: selected.selector, authored: selected.authored, requiresExecutionOrdering: selected.requiresExecutionOrdering };
+  expect(direct).not.toHaveProperty("requiresPublicBinding");
   expect(queryDslEvaluationResult(saved, caret)).toBeNull();
   const localOptions = { ...buildEvaluationOptions({ compiledDocument: plain }), inspectionSelector: selected.selector };
   const graphOptions = { ...buildEvaluationOptions({ compiledDocument: saved }), inspectionSelector: selected.selector };
@@ -263,12 +267,39 @@ it("#2158 leaves graph authorization in Source even when the closed engine input
       [await rust.evaluateInput(actual), await rust.evaluateInput(graphInput)]
     ] as const) {
       expect(localPayload).toEqual(graphPayload);
-      const proof = readDslEvaluationResult(selected, evaluationPayloadToResult(localPayload));
-      expect(proof).toEqual({ kind: "number", value: 0 });
-      expect(readDslScalarInspectionRows(plain, selected, localPayload.inspectionResult, proof!)).toEqual([
-        { expression: "items?.length ?? 17", value: { kind: "number", value: 0 } }
-      ]);
-      expect(readDslScalarInspectionRows(saved, selected, graphPayload.inspectionResult, proof!)).toBeNull();
+      const evaluation = evaluationPayloadToResult(localPayload);
+      const proof = readDslEvaluationResult(direct, evaluation);
+      const rows = [{ expression: initializer === "none" ? "17" : "items?.length ?? 17", value: { kind: "number", value } }];
+      expect(proof).toEqual({ kind: "number", value });
+      expect(readDslScalarInspectionRows(plain, direct, localPayload.inspectionResult, proof!)).toEqual(rows);
+      // Use the current graph's own token, logical and typed node with the
+      // same valid engine input. Its refusal cannot rely on stale object identity.
+      const selector = direct.selector!;
+      if (selector.mode !== "ordered") throw new Error("missing ordered selector");
+      const graphRoot = saved.bindingVersions!.versionsById.get(selector.versionId)!.initializer!;
+      if (graphRoot.kind !== "binary") throw new Error("missing graph coalesce");
+      const graphLogical = saved.spans.sourceMap.statements.find(s => s.range.startLine === 4)!;
+      const start = lines.slice(0, 3).join("\n").length + 1 + caret.character;
+      const graphTarget = { ...direct, token: { from: start, to: start + token.length },
+        authored: { node: initializer === "none" ? graphRoot.right : graphRoot, logical: graphLogical } };
+      expect(readDslScalarInspectionRows(saved, graphTarget, graphPayload.inspectionResult, proof!)).toBeNull();
+      expect(readDslEvaluationResult(direct, { ...evaluation, computedScalarBindings: undefined })).toBeNull();
+      const conflicting = new Map(evaluation.computedScalarBindings);
+      conflicting.set(direct.owner.bindingId, { status: "ok", type: { kind: "number" }, value: { kind: "number", value: value + 1 } });
+      expect(readDslEvaluationResult(direct, { ...evaluation, computedScalarBindings: conflicting })).toBeNull();
+      expect(readDslScalarInspectionRows(plain, direct, localPayload.inspectionResult, { kind: "number", value })).toBeNull();
+      if (initializer === "none" && localPayload.inspectionResult?.status === "ok") {
+        const wrongSelector = { ...selector, targetPath: [], targetSpan: selector.rootSpan };
+        expect(readDslScalarInspectionRows(plain, { ...direct, selector: wrongSelector }, {
+          ...localPayload.inspectionResult, selector: wrongSelector
+        }, proof!)).toBeNull();
+      }
+      expect(readDslScalarInspectionRows(plain, { ...direct, owner: { ...direct.owner, versionId: "wrong" } },
+        localPayload.inspectionResult, proof!)).toBeNull();
+      expect(readDslScalarInspectionRows(plain, { ...direct, token: { from: direct.token.from + 1, to: direct.token.to } },
+        localPayload.inspectionResult, proof!)).toBeNull();
+      expect(readDslScalarInspectionRows(plain, { ...direct, authored: { ...direct.authored!, logical: { ...direct.authored!.logical } } },
+        localPayload.inspectionResult, proof!)).toBeNull();
     }
   } finally { await rust.dispose(); }
 }, 90_000);

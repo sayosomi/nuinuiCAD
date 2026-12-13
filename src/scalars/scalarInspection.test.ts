@@ -109,7 +109,8 @@ it("#2158 requires the enclosing actual absent witness before reporting a select
     for (const observation of observations) frame!.observe(root.left, observation);
     frame!.observe(root.right, result);
     frame!.observe(root, result);
-    expect(frame!.finish(result)?.nodes ?? null).toEqual(ok
+    const captured = frame!.finish(result);
+    expect(captured?.status === "ok" ? captured.nodes : null).toEqual(ok
       ? [{ path: [], span: root.right.span, value: result.value }] : null);
   }
   const wrongOwner = { ...selector, bindingId: "module-binding:local" };

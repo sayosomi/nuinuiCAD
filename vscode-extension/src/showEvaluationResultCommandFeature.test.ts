@@ -168,8 +168,7 @@ it("#2155 displays and copies just the selected index or length value from the n
   expect(mocks.clipboard).toHaveBeenCalledTimes(inspected.length);
 });
 
-const graphSetup = async () => {
-  const source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5';
+const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Width: number = 7 + 5') => {
   const harness = setup(source);
   harness.fixture.editor.selection.active.line = 2;
   const local = harness.authority();
@@ -1207,6 +1206,22 @@ it("#2158 displays one actual coalesce result and copies only the reached primit
   await run();
   pickers.at(-1)!.esc();
   expect(mocks.clipboard).toHaveBeenCalledTimes(3);
+});
+
+it("#2158 graph coalesce and fallback never dispatch or copy through the registered command", async () => {
+  for (const initializer of ["[]", "none"]) {
+    const line = "const seen: number = items?.length ?? 17";
+    const source = ["nui 1", 'import "./parts.nui" as lib', `const items: number[]? = ${initializer}`, line].join("\n");
+    const harness = await graphSetup(source);
+    for (const token of ["??", "17"]) {
+      harness.fixture.editor.selection.active = { line: 3, character: line.indexOf(token) };
+      await harness.run();
+      expect(harness.pickers.at(-1)!.items[0]?.label).toBe("Close");
+    }
+    expect(harness.request).not.toHaveBeenCalled();
+    expect(harness.rust.get).not.toHaveBeenCalled();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+  }
 });
 
 it.each([false, true])("#2156 shows only the selected authored field result and copies only its value (ordered=%s)", async ordered => {
