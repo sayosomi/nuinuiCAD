@@ -448,6 +448,9 @@ export const analyzeTextTemplate = (
     const isNumericEligible =
       !hole.raw.stringOperand &&
       !builtinResolution &&
+      // Canonical collection reads need their typed lookup even when the
+      // index is reference-free and the ordinary reference list is empty.
+      !hole.collectionIndexResolutions?.size &&
       !hasNumericGeometryProperty &&
       recordPropertySpanStarts.size === 0 &&
       !hasChoiceGeometryProperty &&

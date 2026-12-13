@@ -906,6 +906,41 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     });
 
     it.each([
+      ["literal relative and absolute", "${numbers[1]} ${::numbers[1]}", "20 20",
+        [{ kind: "numberLiteral", value: 1 }, { kind: "numberLiteral", value: 1 }]],
+      ["arithmetic without any binding", "${numbers[1 + 1]}", "30",
+        [{ kind: "binary", operator: "+",
+          left: { kind: "numberLiteral", value: 1 }, right: { kind: "numberLiteral", value: 1 } }]],
+      ["out of range literal", "${numbers[99]} ${::numbers[98]}", null,
+        [{ kind: "numberLiteral", value: 99 }, { kind: "numberLiteral", value: 98 }]]
+    ] as const)("T1 reference-free index: %s", async (_name, value, expected, expectedIndices) => {
+      const fixture = geometryText(["const numbers: number[] = [10, 20, 30]", label(value)]);
+      const doc = fixture.compiled!.doc;
+      expect(fixture.compiled?.diagnostics).toEqual([]);
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      const statement = doc.statements.findIndex(s => s.kind === "typedDeclaration" && s.name === "numbers");
+      const collectionId = doc.statementMap?.statementIdByStatementIndex?.get(statement);
+      expect(collectionId).toBeDefined();
+      const id = fixture.elements.find(e => e.type === "text" && e.name === "T")!.id;
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      const segments = input.textTemplates?.find(template => template.elementId === id)?.segments.filter(s => s.kind === "hole");
+      expect(segments).toMatchObject(expectedIndices.map(index => ({
+        kind: "hole", holeKind: "number", expression: { kind: "collectionIndex", collectionValueId: collectionId, index }
+      })));
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rustStdio!.evaluateInput(input)]) {
+        const result = evaluationPayloadToResult(payload);
+        if (expected === null) {
+          expect(result.computedGeometry.has(id)).toBe(false);
+          expect(result.errors.map(error => error.elementId)).toEqual([id]);
+        } else {
+          expect(result.errors).toEqual([]);
+          expect(result.computedGeometry.get(id)).toMatchObject({ kind: "text", text: expected });
+        }
+      }
+    });
+
+    it.each([
       ["present avoids invalid fallback", true, 99, "7"],
       ["none reaches valid fallback", false, 1, "20"],
       ["none reaches invalid fallback", false, 99, null]
