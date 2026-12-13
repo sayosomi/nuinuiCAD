@@ -5461,6 +5461,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const rootPath = "/workspace/1967-root.nui";
     const libraryPath = "/workspace/1967-library.nui";
     const facadePath = "/workspace/1967-facade.nui";
+    const otherPath = "/workspace/1967-other.nui";
     const rootText = [
       "nui 1", `import "./1967-${facade ? "facade" : "library"}.nui" as lib`,
       "instance B = lib::Marker()",
@@ -5470,16 +5471,19 @@ describe("VS Code multi-document host lifecycle", () => {
       "nui 1", "export module Marker() {",
       "  point Hidden = coordinate(x: 0, y: 0)",
       "  point Other = coordinate(x: 0, y: 0)",
-      "  export { Tip: Hidden }", "}"
+      "  export { Tip: Hidden, OtherTip: Other }", "}"
     ].join("\n");
     const root = documentFor(rootPath, rootText);
     const library = documentFor(libraryPath, libraryText);
+    const otherText = rootText.replace("./1967-facade.nui", "./1967-library.nui").replace("dx: 0", "dx: 10");
+    const other = documentFor(otherPath, otherText);
     mocks.files.set(libraryPath, encoder.encode(libraryText));
+    mocks.files.set(otherPath, encoder.encode(otherText));
     if (facade) mocks.files.set(facadePath, encoder.encode(
       'nui 1\nimport "./1967-library.nui" as nested\nexport nested::Marker'
     ));
     mocks.textDocuments = [root];
-    mocks.findFiles.mockResolvedValue([root.uri, library.uri, ...(facade ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
+    mocks.findFiles.mockResolvedValue([root.uri, library.uri, other.uri, ...(facade ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
     const host = createVscodeModuleMultiDocumentHost(undefined, true);
     host.start();
     try {
@@ -5489,6 +5493,22 @@ describe("VS Code multi-document host lifecycle", () => {
         ?.map(link => [link.targetUri.fsPath, link.targetSelectionRange.start.line,
           link.targetSelectionRange.start.character, link.targetSelectionRange.end.character]);
       expect(await definition()).toEqual([[libraryPath, 4, 11, 14]]);
+      const rename = async (newName: string) => {
+        const result = await host.provideRenameEdits(root, new vscode.Position(3, column), newName);
+        const edit = result.value as unknown as {
+          replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }>;
+        } | undefined;
+        return edit?.replacements.map(replacement => ({
+          path: replacement.uri.fsPath, line: replacement.range.start.line, from: replacement.range.start.character,
+          to: replacement.range.end.character, text: replacement.newText
+        })).sort((a, b) => a.path.localeCompare(b.path));
+      };
+      expect(await rename("OtherTip")).toBeUndefined();
+      expect(await rename("Hidden")).toEqual([
+        { path: libraryPath, line: 4, from: 11, to: 14, text: "Hidden" },
+        { path: otherPath, line: 3, from: column - 1, to: column + 2, text: "Hidden" },
+        { path: rootPath, line: 3, from: column - 1, to: column + 2, text: "Hidden" }
+      ]);
       mocks.textDocuments = [root, library];
       for (const listener of mocks.openListeners) listener(library);
       await vi.waitFor(() => expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true));
@@ -5496,7 +5516,8 @@ describe("VS Code multi-document host lifecycle", () => {
       mocks.textDocuments = [root, shifted];
       mocks.changeListeners[0]?.({ document: shifted });
       await vi.waitFor(async () => expect(await definition()).toEqual([[libraryPath, 4, 13, 16]]));
-      const retargeted = documentFor(libraryPath, libraryText.replace("Tip: Hidden", "Tip: Other"), { version: 3, dirty: true });
+      expect(await rename("NewTip")).toBeUndefined();
+      const retargeted = documentFor(libraryPath, libraryText.replace("Tip: Hidden, OtherTip: Other", "Tip: Other, OtherTip: Hidden"), { version: 3, dirty: true });
       mocks.textDocuments = [root, retargeted];
       mocks.changeListeners[0]?.({ document: retargeted });
       await vi.waitFor(async () => {

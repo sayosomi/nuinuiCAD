@@ -7,7 +7,7 @@ import {
   type DslSemanticIdentity,
   type DslSemanticOccurrenceIndex
 } from "../dsl/dslSemanticOccurrenceIndex";
-import { moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry } from "../dsl/moduleSemanticTypes";
+import { moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry, type ResolvedModuleExport } from "../dsl/moduleSemanticTypes";
 import type { ModuleSemanticTarget } from "../dsl/moduleSemanticEditor";
 import {
   analyzeModuleSemanticRename,
@@ -254,7 +254,7 @@ const exactPublicExportSlotRange = (
   return artifact.source.normalizedSource.slice(range.from, range.to) === slot.name ? range : null;
 };
 
-const publicGeometryMemberDeclarations = (
+const publicModuleMemberDeclarations = (
   compiled: CompiledDslDocument,
   source: MultiDocumentSourceSnapshot
 ): NonNullable<MultiDocumentSemanticDocumentView["publicMemberDeclarations"]> => {
@@ -315,7 +315,7 @@ export const projectMultiDocumentModuleSemanticDocumentView = (input: {
     ...input,
     identityFor: createMultiDocumentModuleIdentityResolver(input.compiled)
   }),
-  publicMemberDeclarations: publicGeometryMemberDeclarations(input.compiled, input.source)
+  publicMemberDeclarations: publicModuleMemberDeclarations(input.compiled, input.source)
 });
 
 const compiledSourceIsExact = (
@@ -734,7 +734,7 @@ type MemberCandidateEdits = ReadonlyMap<DocumentId, MemberCandidateSource>;
 
 /** Clone the existing topology for proof only. A changed dependency is
  * substituted in every graph that consumes it, not promoted to a root. */
-const candidateGraphForGeometryMember = (
+const candidateGraphForPublicMember = (
   graph: MultiDocumentImportGraph,
   candidates: MemberCandidateEdits,
   universe: MultiDocumentRenameUniverse
@@ -798,7 +798,7 @@ const candidateGraphForGeometryMember = (
   return bind(graph.rootDocumentId) && bound.size === nodes.size ? provisional : null;
 };
 
-const geometryMemberRootIsExact = (graph: MultiDocumentImportGraph, compiled: CompiledDslDocument): boolean => {
+const publicMemberRootIsExact = (graph: MultiDocumentImportGraph, compiled: CompiledDslDocument): boolean => {
   if (compiled.moduleRuntimeContext && compiled.moduleRuntimeContext.graph !== graph) return false;
   const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
   const ids = compiled.statementMap?.statementIdByStatementIndex;
@@ -812,7 +812,7 @@ const geometryMemberRootIsExact = (graph: MultiDocumentImportGraph, compiled: Co
     compiled.spans.sourceMap.sourceRevision === graph.rootSource.sourceRevision;
 };
 
-const compileGeometryMemberCandidate = (graph: MultiDocumentImportGraph): CompiledDslDocument | null => {
+const compilePublicMemberCandidate = (graph: MultiDocumentImportGraph): CompiledDslDocument | null => {
   const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
   if (!artifact) return null;
   const stagedRootScalarReferenceRoles = artifact.sourceLexicalNamespace.geometryArraySemanticAnalysis?.stagedAuthoredEndpoint;
@@ -826,7 +826,7 @@ const compileGeometryMemberCandidate = (graph: MultiDocumentImportGraph): Compil
     moduleRuntimeContext: context,
     stagedRootScalarReferenceRoles
   });
-  return geometryMemberRootIsExact(graph, compiled) ? compiled : null;
+  return publicMemberRootIsExact(graph, compiled) ? compiled : null;
 };
 
 const translatedRenameRange = (
@@ -867,7 +867,7 @@ const semanticViewsSurviveMemberRename = (
   return actual.size === expected.size && [...expected].every(entry => actual.has(entry));
 };
 
-const proveGeometryMemberRename = (
+const provePublicMemberRename = (
   input: MultiDocumentModuleRenameProofInput,
   identity: DocumentQualifiedSemanticIdentity<string>,
   newName: string,
@@ -913,7 +913,7 @@ const proveGeometryMemberRename = (
     const before = input.compiledByDocument.get(documentId);
     const source = universe.sourceByDocument.get(documentId);
     if (!before || !source || !sameSourceSnapshot(source, graph.rootSource) ||
-        !geometryMemberRootIsExact(graph, before)) return null;
+        !publicMemberRootIsExact(graph, before)) return null;
     const oldView = projectMultiDocumentModuleSemanticDocumentView({ source, compiled: before });
     const supplied = bySource.get(documentId) ?? [];
     const actual = oldView.occurrences.filter(occurrence => sameIdentity(occurrence.identity, identity));
@@ -921,8 +921,8 @@ const proveGeometryMemberRename = (
       o.kind === occurrence.kind && o.range.from === occurrence.location.range.from &&
       o.range.to === occurrence.location.range.to))) return null;
 
-    const candidateGraph = candidateGraphForGeometryMember(graph, candidates, universe);
-    const after = candidateGraph && compileGeometryMemberCandidate(candidateGraph);
+    const candidateGraph = candidateGraphForPublicMember(graph, candidates, universe);
+    const after = candidateGraph && compilePublicMemberCandidate(candidateGraph);
     if (!after || !candidateGraph || moduleSemanticStableFingerprint(before) !== moduleSemanticStableFingerprint(after)) return null;
     const afterView = projectMultiDocumentModuleSemanticDocumentView({ source: candidateGraph.rootSource, compiled: after });
     if (!semanticViewsSurviveMemberRename(oldView, afterView, candidates.get(documentId)?.edits ?? [])) return null;
@@ -935,18 +935,38 @@ const proveGeometryMemberRename = (
   if (!definingCandidate || [...candidates.keys()].some(documentId => !provedRoots.has(documentId))) return null;
 
   const exactMember = (compiled: CompiledDslDocument) =>
-    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition => definition.exports)
-      .find(entry => entry.kind === "geometry" && entry.exportedIdentity?.documentId === identity.documentId &&
-        sameIdentity(publicGeometryMemberIdentity(identity.documentId, entry.exportedStatementId), identity));
+    compiled.moduleSemanticAnalysis?.definitions.flatMap(definition =>
+      definition.exports.flatMap<{ entry: ResolvedModuleExport; target: ModuleSemanticTarget }>(entry => {
+        if (entry.exportedIdentity?.documentId !== identity.documentId ||
+            entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
+            entry.ownerModuleDefinitionStatementId !== definition.statementId) return [];
+        const slot = entry.sourceSlot;
+        if (slot) {
+          if (!sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
+              slot.targetStatementId !== entry.exportedStatementId || slot.name !== entry.name) return [];
+          return [{ entry, target: {
+            kind: "moduleExportSlot", statementId: slot.blockStatementId,
+            moduleStatementId: definition.statementId, entryIndex: slot.entryIndex
+          } }];
+        }
+        return entry.kind === "geometry" &&
+          sameIdentity(publicGeometryMemberIdentity(identity.documentId, entry.exportedStatementId), identity)
+          ? [{ entry, target: { kind: "moduleSource", statementId: entry.exportedStatementId } }]
+          : [];
+      }))[0];
   const declaration = exactMember(defining);
   const renamed = exactMember(definingCandidate);
   const definingEdits = candidates.get(identity.documentId);
-  if (declaration?.kind !== "geometry" || renamed?.kind !== "geometry" || !definingEdits ||
-      renamed.name !== newName || renamed.ownerModuleDefinitionStatementId !== declaration.ownerModuleDefinitionStatementId ||
-      renamed.category !== declaration.category || renamed.interfaceType !== declaration.interfaceType) return null;
-  const result = analyzeModuleSemanticRename(definingSource.normalizedSource, defining, {
-    kind: "moduleSource", statementId: declaration.exportedStatementId
-  }, newName, { compileCandidate: edited => edited === definingEdits.text ? definingCandidate : null });
+  if (!declaration || !renamed || !definingEdits ||
+      renamed.target.kind !== declaration.target.kind || renamed.entry.kind !== declaration.entry.kind ||
+      renamed.entry.name !== newName ||
+      renamed.entry.exportedStatementId !== declaration.entry.exportedStatementId ||
+      renamed.entry.ownerModuleDefinitionStatementId !== declaration.entry.ownerModuleDefinitionStatementId) return null;
+  if (declaration.entry.kind === "geometry" &&
+      (renamed.entry.kind !== "geometry" || renamed.entry.category !== declaration.entry.category ||
+        renamed.entry.interfaceType !== declaration.entry.interfaceType)) return null;
+  const result = analyzeModuleSemanticRename(definingSource.normalizedSource, defining, declaration.target, newName,
+    { compileCandidate: edited => edited === definingEdits.text ? definingCandidate : null });
   const edits = result.verdict === "ok" ? physicalRenameEdits(result) : null;
   if (!edits || !editsExactlyCover(definingSource, edits, bySource.get(identity.documentId) ?? [], identity)) return null;
   return candidates;
@@ -976,12 +996,12 @@ export const createMultiDocumentModuleRenameDocumentProof = (
       if (!universe) return { status: "rejected", reason: "complete public member occurrence evidence is required" };
       if (!memberProof || memberProof.universe !== universe ||
           !sameIdentity(memberProof.identity, identity) || memberProof.newName !== newName) {
-        memberProof = { universe, identity, newName, candidates: proveGeometryMemberRename(input, identity, newName, universe) };
+        memberProof = { universe, identity, newName, candidates: provePublicMemberRename(input, identity, newName, universe) };
       }
       const candidate = memberProof.candidates?.get(source.documentId);
       if (!candidate || !sameSourceSnapshot(candidate.source, source) ||
           !editsExactlyCover(source, candidate.edits, occurrences, identity)) {
-        return { status: "rejected", reason: "coordinated public geometry rename could not be proved" };
+        return { status: "rejected", reason: "coordinated public member rename could not be proved" };
       }
       return { status: "ok", edits: candidate.edits };
     }

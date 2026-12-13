@@ -191,6 +191,30 @@ describe("#1890 coordinated public member proof", () => {
     });
     expect(references?.references.map(item => [item.source.documentId, item.range]))
       .toEqual([[root.documentId, range(a)], [root.documentId, range(again)]]);
+    const ownerSource = rootSource(left.documentId, memberText);
+    const owner = await buildRoot(ownerSource, new Map(), ids, undefined, true);
+    const ownerIndex = buildMultiDocumentSemanticOccurrenceIndex({
+      graph: owner.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: ownerSource, compiled: owner.compiled })]
+    });
+    const plan = (newName: string, callerIndex = index) => planMultiDocumentRename({
+      index: callerIndex, documentId: root.documentId, position: a + 1, newName,
+      reverseImporters: { status: "complete", indexes: [ownerIndex] },
+      proveDocument: createMultiDocumentModuleRenameDocumentProof({
+        graph: caller.graph, analysis: caller.analysis, graphs: [owner.graph],
+        compiledByDocument: new Map([[root.documentId, caller.compiled], [left.documentId, owner.compiled]])
+      })
+    });
+    const result = plan("Hidden");
+    expect(result).toMatchObject({ status: "ok" });
+    if (result.status !== "ok") throw new Error(result.reason);
+    expect(result.plan.documents.map(document => [document.source.documentId, document.edits])).toEqual([
+      [root.documentId, [a, again].map(from => ({ ...range(from), expectedText: "Tip", newText: "Hidden" }))],
+      [left.documentId, [{ ...range(slot), expectedText: "Tip", newText: "Hidden" }]]
+    ]);
+    expect(plan("Renamed", {
+      ...index, occurrences: index.occurrences.filter(item => item.location.range.from !== again ||
+        item.location.source.documentId !== root.documentId)
+    })).toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
     const dirtyRootIndex = async (source: string, revision: number) => {
       const dirty = rootSource(left.documentId, source, revision);
       const dirtyBundle = await buildRoot(dirty, new Map(), ids, undefined, true);
