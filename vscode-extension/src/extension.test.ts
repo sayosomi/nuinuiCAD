@@ -22449,7 +22449,7 @@ it("#2261 keeps the first dispatched edit's proof after a competing drag and lat
   expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
 });
 
-it.each(["unchanged", "changed", "superseded", "pending-reopen"] as const)(
+it.each(["unchanged", "changed", "superseded", "pending-reopen", "deleted", "unavailable"] as const)(
   "#2350 Problems authority hides closed saved warnings through %s observation",
   async mode => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2350-obs-"));
@@ -22492,11 +22492,13 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen"] as const)(
       expect(warnings()).toEqual(row("Spare"));
 
       const lifecycle = host as unknown as {
-        savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void>;
+        savedFileChanged(uri: vscode.Uri, kind: "change" | "delete" | "create"): Promise<void>;
         readSavedSnapshot(uri: vscode.Uri): Promise<unknown>;
         activateRoot(document: vscode.TextDocument): Promise<void>;
+        retireRootStates(rootIds: readonly string[]): void;
       };
       const processObservation = vi.spyOn(lifecycle, "savedFileChanged");
+      const originalActivate = lifecycle.activateRoot.bind(lifecycle);
       const activate = vi.spyOn(lifecycle, "activateRoot");
       const readActual = lifecycle.readSavedSnapshot.bind(lifecycle);
       let heldOnce = false;
@@ -22512,6 +22514,48 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen"] as const)(
         }
         return snapshot;
       });
+      type Warning = ReturnType<typeof warnings>[number];
+      const project = (items: readonly unknown[]): Warning[] => (items as vscode.Diagnostic[])
+        .filter(item => item.code === "unused-import").map(item => ({
+          text: item.message, severity: item.severity, line: item.range.start.line,
+          from: item.range.start.character, to: item.range.end.character
+        }));
+      const frames: Array<{
+        step: "set" | "delete" | "pending" | "settled" | "retired" | "activated";
+        status: string;
+        graph: unknown;
+        fingerprint: unknown;
+        pending: boolean;
+        rows: Warning[];
+      }> = [];
+      const capture = (step: typeof frames[number]["step"], rows = warnings()) => {
+        const state = host.diagnosticsStateFor(native);
+        const graph = state.status === "current" && state.owner === "multi-document" ? state.snapshot.graph : null;
+        frames.push({ step, status: state.status, graph, rows,
+          fingerprint: graph && [...graph.dependencyFingerprints].find(([id]) => String(id) === normalUri)?.[1],
+          pending: host.hasPendingSavedPickGraphObservation(original) });
+      };
+      const setRows = collection.set.getMockImplementation()!;
+      collection.set.mockImplementation((uri, rows) => {
+        if (uri.toString() === normalUri) capture("set", project(rows));
+        return Reflect.apply(setRows, collection, [uri, rows]);
+      });
+      const deleteRows = collection.delete.getMockImplementation()!;
+      collection.delete.mockImplementation(uri => {
+        if (uri.toString() === normalUri) capture("delete", []);
+        return Reflect.apply(deleteRows, collection, [uri]);
+      });
+      const retireOriginal = lifecycle.retireRootStates.bind(lifecycle);
+      const retire = vi.spyOn(lifecycle, "retireRootStates").mockImplementation(ids => {
+        retireOriginal(ids);
+        if (ids.includes(doc.uri.toString())) capture("retired");
+      });
+      activate.mockImplementation(async document => {
+        await originalActivate(document);
+        if (document === native) capture("activated");
+      });
+      const observe = host.onSavedDiagnosticObservationChanged(() =>
+        capture(host.hasPendingSavedPickGraphObservation(original) ? "pending" : "settled"));
       const writeAtPending = collection.set.mock.calls.length;
       if (mode === "changed") await writeFile(normalPath, changed);
       const watcher = mocks.savedFileWatchers[0]!.change!;
@@ -22531,15 +22575,28 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen"] as const)(
       if (mode === "pending-reopen") {
         const closed = documentFor(normalPath, normalUri, "nui 1\nconst local: number = 1");
         const reopened = documentFor(normalPath, normalUri, "nui 1\nconst local: number = 2");
-        for (const target of [closed, reopened]) {
+        const invalid = documentFor(normalPath, normalUri,
+          'nui 1\nimport "./lib.nui" as broken\ninstance A = broken::NotExported()');
+        for (const target of [closed, invalid, reopened]) {
           target.isDirty = true;
           const start = activate.mock.calls.length;
           mocks.textDocuments = [doc, target];
           emitDocumentOpen(target);
           expect(activate.mock.calls[start]?.[0]).toBe(target);
+          if (target === invalid) {
+            expect(host.diagnosticsStateFor(target as unknown as vscode.TextDocument).status).toBe("building");
+            expect(warnings()).toEqual([]);
+          }
           await activate.mock.results[start]!.value;
+          if (target === invalid) {
+            expect(host.diagnosticsStateFor(target as unknown as vscode.TextDocument)).toMatchObject({
+              status: "current", owner: "multi-document", snapshot: {
+                diagnostics: expect.arrayContaining([expect.objectContaining({ severity: "error" })])
+              }
+            });
+          }
           expect(warnings()).toEqual([]);
-          if (target === closed) {
+          if (target !== reopened) {
             mocks.textDocuments = [doc];
             emitDocumentClose(target);
             expect(warnings()).toEqual([]);
@@ -22554,7 +22611,9 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen"] as const)(
         });
       } else if (mode === "superseded") {
         await writeFile(normalPath, changed);
-        watcher(eventUri);
+        const savingDocument = documentFor(normalPath, normalUri, changed);
+        for (const listener of mocks.documentSaveListeners) listener(savingDocument);
+        expect(processObservation.mock.calls[1]).toEqual([savingDocument.uri, "change"]);
         await processObservation.mock.results[1]!.value;
         expect(current()).not.toBe(original);
         expect(warnings()).toEqual(row("Replacement"));
@@ -22564,6 +22623,20 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen"] as const)(
         expect(current()).toBe(newest);
         expect(warnings()).toEqual(row("Replacement"));
         expect(activate).toHaveBeenCalledTimes(1);
+      } else if (mode === "deleted" || mode === "unavailable") {
+        await rm(normalPath);
+        if (mode === "deleted") mocks.savedFileWatchers[0]!.delete!(eventUri);
+        else watcher(eventUri);
+        await processObservation.mock.results[1]!.value;
+        const unavailable = host.diagnosticsStateFor(native);
+        expect(unavailable).toMatchObject({ status: "current", owner: "multi-document", snapshot: {
+          graph: { valid: false }, diagnostics: expect.arrayContaining([expect.objectContaining({ severity: "error" })])
+        } });
+        expect(warnings()).toEqual([]);
+        release!();
+        await pendingEvent;
+        expect(host.diagnosticsStateFor(native)).toEqual(unavailable);
+        expect(warnings()).toEqual([]);
       } else {
         release!();
         await pendingEvent;
@@ -22577,6 +22650,63 @@ it.each(["unchanged", "changed", "superseded", "pending-reopen"] as const)(
           expect(activate).toHaveBeenCalledExactlyOnceWith(doc);
         }
       }
+      const firstPending = frames.findIndex(frame => frame.step === "pending");
+      expect(firstPending).toBeGreaterThanOrEqual(0);
+      expect(frames[firstPending]?.graph).toBe(original.graph);
+      expect(frames[firstPending]?.rows).toEqual([]);
+      if (mode === "changed" || mode === "superseded" || mode === "deleted" || mode === "unavailable") {
+        const retired = frames.findIndex(frame => frame.step === "retired");
+        const settled = frames.findIndex((frame, index) => index > retired && frame.step === "settled");
+        const installed = frames.findIndex((frame, index) => index > settled && frame.step === "activated");
+        expect(retired).toBeGreaterThan(firstPending);
+        expect(settled).toBeGreaterThan(retired);
+        expect(installed).toBeGreaterThan(settled);
+        expect(frames[retired]).toMatchObject({ status: "invalidated", graph: null, pending: true, rows: [] });
+        expect(frames[settled]).toMatchObject({ status: "invalidated", graph: null, pending: false, rows: [] });
+        expect(frames[installed]?.graph).not.toBe(original.graph);
+        expect(frames.slice(firstPending, settled + 1).every(frame => frame.rows.length === 0)).toBe(true);
+        if (mode === "deleted" || mode === "unavailable") {
+          expect(frames.slice(settled).every(frame => frame.rows.length === 0)).toBe(true);
+        } else {
+          const fingerprint = "sha256:" + createHash("sha256").update(changed).digest("hex");
+          const newRows = frames.slice(settled).filter(frame => frame.rows.length > 0);
+          expect(newRows.length).toBeGreaterThan(0);
+          for (const frame of newRows) {
+            expect(frame.fingerprint).toBe(fingerprint);
+            expect(frame.graph).toBe(current().graph);
+            expect(frame.rows).toEqual(row("Replacement"));
+          }
+        }
+      } else if (mode === "unchanged") {
+        const settled = frames.find(frame => frame.step === "settled");
+        expect(settled?.graph).toBe(original.graph);
+        expect(settled?.rows).toEqual(row("Spare"));
+        expect(frames.filter(frame => frame.step === "retired" || frame.step === "activated")).toEqual([]);
+      } else if (mode === "pending-reopen") {
+        expect(frames.slice(firstPending).every(frame => frame.rows.length === 0)).toBe(true);
+      }
+      if (mode === "deleted" || mode === "unavailable") {
+        const firstRecoveryFrame = frames.length;
+        const firstRecoveryEvent = processObservation.mock.calls.length;
+        await writeFile(normalPath, changed);
+        mocks.savedFileWatchers[0]!.create!(eventUri);
+        expect(processObservation.mock.calls[firstRecoveryEvent]).toEqual([eventUri, "create"]);
+        await processObservation.mock.results[firstRecoveryEvent]!.value;
+        const recovered = current();
+        expect(recovered.graph.valid).toBe(true);
+        expect(recovered.graph).not.toBe(original.graph);
+        expect(warnings()).toEqual(row("Replacement"));
+        const recoveredRows = frames.slice(firstRecoveryFrame).filter(frame => frame.rows.length);
+        expect(recoveredRows.length).toBeGreaterThan(0);
+        const fingerprint = "sha256:" + createHash("sha256").update(changed).digest("hex");
+        for (const frame of recoveredRows) {
+          expect(frame.fingerprint).toBe(fingerprint);
+          expect(frame.graph).toBe(recovered.graph);
+          expect(frame.rows).toEqual(row("Replacement"));
+        }
+      }
+      observe.dispose();
+      retire.mockRestore();
       read.mockRestore();
       activate.mockRestore();
       processObservation.mockRestore();
@@ -22700,6 +22830,109 @@ it("#2350 Problems authority keeps equal alias ranges in distinct saved document
       })]);
     }
   } finally {
+    for (const subscription of context?.subscriptions.splice(0) ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("#2350 Problems authority preserves ordinary and explicit rows during automatic-only saved observation", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2350-mixed-"));
+  let context: ReturnType<typeof setup> | undefined;
+  let release: (() => void) | undefined;
+  let observation: Promise<void> | undefined;
+  try {
+    const rootPath = join(folder, "root.nui");
+    const leafPath = join(folder, "leaf.nui");
+    const leafUri = `file://${leafPath}`;
+    const text = [
+      "nui 1", 'import "./leaf.nui" as Leaf', 'import "./other.nui" as UnusedImport',
+      "const Spare: number = 42", "style StyleUnused {", "  visible: true,", "}",
+      "instance Use = Leaf::Anchor()"
+    ].join("\n");
+    const leaf = ["nui 1", 'import "./other.nui" as LeafSpare', "export module Anchor() {", "}"].join("\n");
+    await Promise.all([writeFile(rootPath, text), writeFile(leafPath, leaf),
+      writeFile(join(folder, "other.nui"), "nui 1\nexport module Other() {\n}")]);
+    const root = documentFor(rootPath, `file://${rootPath}`, text);
+    context = setup(false, editorFor(root), [root], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = root as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "multi-document", snapshot: { graph: { valid: true } }
+    }));
+    const before = host.diagnosticsStateFor(native);
+    const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
+    const items = (key: string) => (collection.entries.get(key) ?? []) as vscode.Diagnostic[];
+    const oracle = (items: readonly vscode.Diagnostic[]) => items.map(d =>
+      [d.code, d.severity, d.range.start.line, d.range.start.character, d.range.end.character]);
+    const rootUri = root.uri.toString();
+    const ordinary = ["unused-drawing-style", 1, 4, 6, 17];
+    const explicit = ["unused-typed-declaration", 1, 3, 6, 11];
+    const automatic = ["unused-import", 1, 2, text.split("\n")[2]!.indexOf("UnusedImport"), text.split("\n")[2]!.length];
+    expect(oracle(items(rootUri))).toEqual([ordinary, automatic]);
+    await commandHandlerFor("nuinuiCAD.findUnusedItems")!();
+    expect(oracle(items(rootUri))).toEqual([ordinary, explicit, automatic]);
+    const exact = [...items(rootUri)];
+    expect(items(leafUri).map(row => row.message)).toEqual(["Import alias 'LeafSpare' is not used anywhere."]);
+
+    const lifecycle = host as unknown as {
+      savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void>;
+      readSavedSnapshot(uri: vscode.Uri): Promise<unknown>;
+      activateRoot(document: vscode.TextDocument): Promise<void>;
+    };
+    const readSaved = lifecycle.readSavedSnapshot.bind(lifecycle);
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let captured!: () => void;
+    const bytesObserved = new Promise<void>(resolve => { captured = resolve; });
+    const saved = vi.spyOn(lifecycle, "readSavedSnapshot").mockImplementationOnce(async uri => {
+      const snapshot = await readSaved(uri);
+      captured();
+      await hold;
+      return snapshot;
+    });
+    const changes = vi.spyOn(lifecycle, "savedFileChanged");
+    const activate = vi.spyOn(lifecycle, "activateRoot");
+    const expensiveProof = vi.spyOn(host, "isSavedGraphSnapshotCurrent");
+    const ordinaryAuthority = vi.spyOn(host, "diagnosticsStateFor");
+    const fromWrite = collection.set.mock.calls.length;
+    const uri = { scheme: "file", fsPath: leafPath, toString: () => leafUri };
+    mocks.savedFileWatchers[0]!.change!(uri);
+    observation = changes.mock.results[0]!.value;
+    await bytesObserved;
+    expect(items(leafUri)).toEqual([]);
+    expect(oracle(items(rootUri))).toEqual([ordinary, explicit, automatic]);
+    release!();
+    await observation;
+    const mixedWrites = collection.set.mock.calls.slice(fromWrite)
+      .filter(([target]) => target.toString() === rootUri).map(([, rows]) => rows as vscode.Diagnostic[]);
+    expect(mixedWrites).toHaveLength(2);
+    for (const rows of mixedWrites) {
+      expect(oracle(rows)).toEqual([ordinary, explicit, automatic]);
+      expect(rows[0]).toBe(exact[0]);
+      expect(rows[1]).toBe(exact[1]);
+    }
+    expect(items(leafUri).map(row => row.message)).toEqual(["Import alias 'LeafSpare' is not used anywhere."]);
+    expect(ordinaryAuthority).not.toHaveBeenCalled();
+    expect(expensiveProof).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+    expect(saved).toHaveBeenCalledExactlyOnceWith(uri);
+    expect(host.diagnosticsStateFor(native)).toEqual(before);
+
+    // A genuine edit still retires the explicit projection through the normal path.
+    root.version++;
+    root.isDirty = true;
+    root.setSourceText(text + "\n// edit");
+    emitDocumentChange(root);
+    expect(activate.mock.calls[0]?.[0]).toBe(root);
+    await activate.mock.results[0]!.value;
+    expect(oracle(items(rootUri))).toEqual([ordinary, automatic]);
+    ordinaryAuthority.mockRestore();
+    expensiveProof.mockRestore();
+    activate.mockRestore();
+    changes.mockRestore();
+    saved.mockRestore();
+  } finally {
+    release?.();
+    await observation;
     for (const subscription of context?.subscriptions.splice(0) ?? []) subscription.dispose();
     await rm(folder, { recursive: true, force: true });
   }
