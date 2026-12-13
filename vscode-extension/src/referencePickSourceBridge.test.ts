@@ -936,7 +936,8 @@ it("#2320 writes the exact published numeric candidate into the authored target"
   const normalized = [
     "nui 1",
     "module Make() {",
-    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "  line Edge = segment(start: (2, 3), end: (12, 3))",
+    "  export { Edge: Edge }",
     "}",
     "instance Use = Make()",
     "line Base = segment(start: (0, 0), end: (4, 0))",

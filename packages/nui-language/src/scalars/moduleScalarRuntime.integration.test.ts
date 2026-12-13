@@ -58,7 +58,8 @@ describe("Module geometry carry source order lowering", () => {
       "nui 1",
       "module M(input: number) {",
       "  const local: number = input + 1",
-      "  export const output: number = local",
+      "  const output: number = local",
+      "  export { output: output }",
       "}",
       "instance One = M(input: 10)",
       "const result: number = One.output"

@@ -322,7 +322,8 @@ describe("indexed immutable geometry collection aliases through Rust", () => {
     const fixture = fixtureFromSource([
       "nui 1",
       "module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y) }",
+      "  const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y) }",
+      "  export { mapped: mapped }",
       "}",
       "const first: point[] = [(1, 2), (3, 4)]",
       "const second: point[] = [(10, 20), (30, 40)]",

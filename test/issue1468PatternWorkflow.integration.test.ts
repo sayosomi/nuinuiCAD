@@ -23,7 +23,7 @@ import recipeReductions from "./fixtures/issue-1468/r2-r3.json";
 import r1Neighbor from "./fixtures/issue-1468/r1-neighbor.json";
 import reductions from "./fixtures/issue-1468/reductions.json";
 import manifest from "./fixtures/issue-1468/visible-manifest.json";
-import { canonicalRegressionSource } from "./canonicalRegressionSource";
+import { canonicalRegressionSource, projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 
 type Shape = Record<string, unknown>;
 type Checkpoint = (typeof manifest.units)[number]["checkpoints"][number];
@@ -512,7 +512,7 @@ describe("Issue #1468 R1 source-scope example controls", () => {
     expect(sha(row.source)).toBe(row.sha256);
     useCadUiStore.setState(initialCadUiState());
     useCadDocumentStore.setState(initialCadDocumentState());
-    const source = canonicalRegressionSource(row.source);
+    const source = projectDedicatedModuleExportSource(canonicalRegressionSource(row.source));
     state().commitText(source,"test");
     expect(diagnostics()).toEqual([]);
     const canonical = await evaluate();
@@ -536,7 +536,7 @@ describe("Issue #1468 R2/R3 recipe ownership", () => {
     expect(sha(row.source)).toBe(row.sha256);
     useCadUiStore.setState(initialCadUiState());
     useCadDocumentStore.setState(initialCadDocumentState());
-    const source = canonicalRegressionSource(row.source);
+    const source = projectDedicatedModuleExportSource(canonicalRegressionSource(row.source));
     state().commitText(source,"test");
     expect(diagnostics()).toEqual([]);
     const doc=state().doc;

@@ -135,11 +135,12 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
     const source = [
       "nui 1",
       "module Outer(input: number) {",
-      "  export const publicValue: number = input",
+      "  const publicValue: number = input",
       "  module Inner() {",
       "    const local: number = 1",
       "  }",
       "  instance nested = Inner()",
+      "  export { publicValue: publicValue }",
       "}"
     ].join("\n");
     const { result } = planAt(source, 1);
@@ -152,11 +153,12 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
       "nui 1",
       "module Extracted() {",
       "  module Outer(input: number) {",
-      "    export const publicValue: number = input",
+      "    const publicValue: number = input",
       "    module Inner() {",
       "      const local: number = 1",
       "    }",
       "    instance nested = Inner()",
+      "    export { publicValue: publicValue }",
       "  }",
       "}",
       "instance Part = Extracted()"
@@ -167,13 +169,14 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
     const source = [
       "nui 1",
       "module M(anchor: point, width: number) {",
-      "  export const result: number = width",
+      "  const result: number = width",
+      "  export { result: result }",
       "}",
       "point Base = coordinate(x: 0, y: 0)",
       "const width: number = 10",
       "instance Source = M(anchor: Base, width: width)"
     ].join("\n");
-    const { result } = planAt(source, 6);
+    const { result } = planAt(source, 7);
 
     expect(result.status).toBe("planned");
     if (result.status !== "planned") return;
@@ -304,12 +307,13 @@ describe("planExtractModule checkpoint 8 Module structures", () => {
     const instanceSource = [
       "nui 1",
       "module M() {",
-      "  export const value: number = 1",
+      "  const value: number = 1",
+      "  export { value: value }",
       "}",
       "instance Use = M()",
       "const outside: number = Use.value"
     ].join("\n");
-    expectRejectedWithoutPatch(planAt(instanceSource, 4, { authored: true }).result, "unrepresentable-export");
+    expectRejectedWithoutPatch(planAt(instanceSource, 5, { authored: true }).result, "unrepresentable-export");
   });
 
   it("rejects generated names colliding with moved Module declarations", () => {

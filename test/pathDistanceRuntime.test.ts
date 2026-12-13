@@ -190,7 +190,8 @@ point Extended = coordinate(x:pathDistance(path:L, point1:L#start, point2:L#end)
   it("accepts onLine/intersection origins, forward dependencies, Module and collection values", () => {
     const { result, named } = run(`point Result = coordinate(x:measured, y:One.d)
 module Measure(p:path, a:point, b:point) {
-  export const d: number = pathDistance(point2:b, path:p, point1:a)
+  const d: number = pathDistance(point2:b, path:p, point1:a)
+  export { d: d }
 }
 line L = segment(start:(0,0), end:(100,0))
 point B = onLine(from:L, distance:20)
@@ -232,7 +233,8 @@ const bad: number = pathDistance(path:L, point1:P, point2:P)`);
 
   it("keeps typed collection arguments scoped to each Module instance", () => {
     const { result, named } = run(`module Measure(p:path, points:point[], pick:number) {
-  export const d: number = pathDistance(point2:points[pick], path:p, point1:points[0])
+  const d: number = pathDistance(point2:points[pick], path:p, point1:points[0])
+  export { d: d }
 }
 line L = segment(start:(0,0),end:(100,0))
 const points: point[] = [(20,0),(70,0),(80,0)]
@@ -351,7 +353,8 @@ point Result = coordinate(x:pathDistance(path:L,point1:points[0],point2:points[1
   it("keeps mapped occurrences and binder sources distinct across Module instances", () => {
     const { result, named } = run(`module Measure(path:path,seeds:point[],shift:number,pick:number) {
   const points: point[] = for p in seeds { offset(from:p,dx:shift + 0 / p#x,dy:0) }
-  export const d: number = pathDistance(path:path,point1:points[1],point2:points[pick])
+  const d: number = pathDistance(path:path,point1:points[1],point2:points[pick])
+  export { d: d }
 }
 line L = segment(start:(0,0),end:(100,0))
 const seeds: point[] = [(0,0),(20,0),(70,0),(80,0)]
@@ -532,7 +535,8 @@ move L(from:(0,0),to:(if (use) { Basis#x } else { Dormant#x },0))`);
       "module Make() {",
       "  const seeds: point[] = [(0, 1), (5, 2)]",
       "  const mapped: point[] = for p in seeds { offset(from: p, dx: 10 / p#x, dy: 0) }",
-      "  export point Result = from(source: mapped[1])",
+      "  point Result = from(source: mapped[1])",
+      "  export { Result: Result }",
       "}",
       "instance Use = Make()"
     ].join("\n");

@@ -1,4 +1,4 @@
-import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, physicalSpanForLogicalRange, readDslEvaluationResult, tokenizeScalarExpression } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, readDslEvaluationResult, tokenizeScalarExpression } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -1108,12 +1108,12 @@ it.each([
 }, 90_000);
 
 it.each([
-  "export point P = coordinate(x: 3, y: 4)",
-  "export const P: point = coordinate(x: 3, y: 4)"
+  "point P = coordinate(x: 3, y: 4)",
+  "const P: point = coordinate(x: 3, y: 4)"
 ])("#2149 excludes same-document Module exports without disabling local geometry (%s)", async declaration => {
   const lines = [
     "nui 1",
-    "module M() {", `  ${declaration}`, "}",
+    "module M() {", `  ${declaration}`, "  export { P: P }", "}",
     "instance Use = M()",
     "point A = coordinate(x: 0, y: 0)",
     "group G {",
@@ -1127,7 +1127,7 @@ it.each([
   expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   const doc = fixture.compiled!.doc;
   expect(doc.moduleRuntimeContext).toBeUndefined();
-  const local = queryDslEvaluationResult(doc, { line: 8, character: lines[8]!.indexOf("distance") });
+  const local = queryDslEvaluationResult(doc, { line: 9, character: lines[9]!.indexOf("distance") });
   expect(local?.selector).toBeDefined();
   const options = optionsFor(fixture);
   const input = buildRustEvaluationInput(fixture.elements, options);
@@ -1138,7 +1138,7 @@ it.each([
   try {
     const base = await rust.evaluateInput(input);
     const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
-    const selectors = [[10, "distance", 5], [11, "#x", 3]] as const;
+    const selectors = [[11, "distance", 5], [12, "#x", 3]] as const;
     for (const [line, token, value] of selectors) {
       const at = lines[line]!.indexOf(token) + (token === "#x" ? 1 : 0);
       expect(queryDslEvaluationResult(doc, { line, character: at })).toBeNull();
@@ -1494,7 +1494,7 @@ it.each([false, true])("#2148 inspects static drawable properties and call value
 }, 90_000);
 
 it.each([
-  ["Module", ["module M() {", "  export point P = coordinate(x: 3, y: 4)", "}", "instance Use = M()"], "Use.P#y"],
+  ["Module", ["module M() {", "  point P = coordinate(x: 3, y: 4)", "  export { P: P }", "}", "instance Use = M()"], "Use.P#y"],
   ["immutable", ["const Imm: point = coordinate(x: 3, y: 4)"], "Imm#y"]
 ] as const)("#2148 rejects direct forged inspection of a %s operand without changing actual geometry", async (kind, definitions, operand) => {
   const point = `point C = coordinate(x: 3, y: ${operand})`;
@@ -1679,10 +1679,11 @@ it.each(["no-program", "ordinary", "ordered"] as const)("#2187 reads canonical p
 describe("#2171 explicit Module primitive inspection", () => {
   const sample = [
     'module Sample(val: number = 77, flag: boolean = true, word: string = "default") {',
-    "  export const answer: number = val + 1",
-    "  export const active: boolean = flag",
-    "  export const label: string = word",
+    "  const InternalAnswer: number = val + 1",
+    "  const InternalActive: boolean = flag",
+    "  const InternalLabel: string = word",
     "  const secret: number = 999",
+    "  export { answer: InternalAnswer, active: InternalActive, label: InternalLabel }",
     "}"
   ];
   it.each([false, true] as const)(
@@ -2445,4 +2446,386 @@ describe("#2188 multi-knot and closed-path independent result oracles", () => {
     try { verify(await rust.evaluateInput(input)); }
     finally { await rust.dispose(); }
   }, 90_000);
+});
+
+describe("#2199 materialized point final publication", () => {
+  it("uses the materialized destination, not an immutable source or a different transformation stage", async () => {
+    const source = [
+      "nui 1", "const P: point = coordinate(x: 3, y: 4)", "const Q: point = coordinate(x: 3, y: 4)",
+      "point Observed = from(source: P)",
+      "line Seed = segment(start: (3, 4), end: (9, 4))",
+      "const Prefix: point = Seed#start",
+      "move Seed(from: (0, 0), to: (8, -2))",
+      "point Transformed = from(source: Seed#start)",
+      "move Seed(from: (0, 0), to: (100, 200))",
+      "group Details {", "  point Twin = from(source: Q, visible: false)",
+      "  point Disabled = from(source: Q, enabled: false)", "}"
+    ];
+    const fixture = fixtureFromSource(source.join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    const identity = (name: string) => {
+      const index = doc.statements.findIndex(statement => statement.name === name && statement.kind === "element");
+      const id = doc.statementMap!.elementIdByStatementIndex.get(index)!;
+      expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name, type: "materializedPoint" });
+      return id;
+    };
+    const queried = (name: string) => {
+      const id = identity(name);
+      const line = source.findIndex(text => text.includes("point " + name + " ="));
+      expect(line).toBeGreaterThanOrEqual(0);
+      const value = queryDslDrawableEvaluationResult(doc, { line, character: source[line]!.indexOf(name) });
+      expect(value).toMatchObject({ elementId: id, allowedKinds: ["point"] });
+      return value!;
+    };
+    const observed = queried("Observed").elementId;
+    const twin = queried("Twin").elementId;
+    const transformed = queried("Transformed").elementId;
+    const disabled = queried("Disabled").elementId;
+    expect(new Set([observed, twin, transformed, disabled]).size).toBe(4);
+    const occurrence = (line: number, character: number) =>
+      queryDslLocalImmutablePointEvaluationResult(doc, { line, character })!.occurrence;
+    const p = occurrence(1, 6);
+    const q = occurrence(2, 6);
+    const prefix = { sourceStatementId: doc.statementMap!.statementIdByStatementIndex!.get(5)!, instancePath: [] };
+    expect(doc.statements[5]?.name).toBe("Prefix");
+    expect(prefix.sourceStatementId).toBeTruthy();
+    expect(new Set([p.sourceStatementId, q.sourceStatementId, prefix.sourceStatementId]).size).toBe(3);
+    expect(queryDslPointEvaluationResult(doc, { line: 3, character: 6 })?.elementId).toBe(observed);
+    expect(queryDslPointEvaluationResult(doc, { line: 10, character: 8 })?.elementId).toBe(twin);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    for (const [id, sourceOccurrence] of [[observed, p], [twin, q]] as const) {
+      expect(wire.geometryInputTargets?.find(entry => entry.elementId === id)?.parameters).toContainEqual(
+        expect.objectContaining({ parameterKey: "source", target: expect.objectContaining({
+          kind: "geometryValue", occurrence: sourceOccurrence
+        }) })
+      );
+    }
+    const seedIndex = doc.statements.findIndex(statement => statement.name === "Seed" && statement.kind === "element");
+    const seedId = doc.statementMap!.elementIdByStatementIndex.get(seedIndex)!;
+    const transformTarget = wire.geometryInputTargets?.find(entry => entry.elementId === transformed)
+      ?.parameters.find(parameter => parameter.parameterKey === "source")?.target;
+    const [firstMove, secondMove] = options.transformationRecipes ?? [];
+    expect(firstMove?.stageName).toBeTruthy();
+    expect(secondMove?.stageName).toBeTruthy();
+    expect(firstMove?.stageName).not.toBe(secondMove?.stageName);
+    expect(transformTarget).toMatchObject({
+      kind: "drawable", elementId: seedId, pointKey: "start", stagePath: [firstMove!.stageName]
+    });
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const rows = (x: number, y: number) => [
+      { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
+    ];
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload).not.toHaveProperty("inspectionResult");
+        const result = evaluationPayloadToResult(payload);
+        for (const sourceOccurrence of [p, q, prefix]) {
+          expect(result.computedGeometryValues?.get(geometryValueOccurrenceKey(sourceOccurrence))?.value)
+            .toEqual({ kind: "point", x: 3, y: 4 });
+        }
+        for (const [id, name, x, y] of [[observed, "Observed", 3, 4], [twin, "Twin", 3, 4], [transformed, "Transformed", 11, 2]] as const) {
+          expect(result.computedGeometry.get(id)).toMatchObject({ kind: "point", elementId: id, name, x, y });
+          expect(drawableEvaluationResultRows(result, queried(name).elementId, queried(name).allowedKinds)).toEqual(rows(x, y));
+        }
+        expect(result.computedGeometry.get(seedId)).toMatchObject({ kind: "line", start: { x: 111, y: 202 }, end: { x: 117, y: 202 } });
+        expect(result.effectiveVisibleElementIds?.has(twin)).toBe(false);
+        expect(result.computedGeometry.has(disabled)).toBe(false);
+        expect(pointEvaluationResultRows(result, disabled)).toBeNull();
+      }
+      const cutoff = fixture.elements.findIndex(element => element.id === transformed);
+      const earlier = fixture.elements.findIndex(element => element.id === observed);
+      expect(earlier).toBeGreaterThanOrEqual(0);
+      expect(cutoff).toBeGreaterThan(earlier);
+      const partial = { ...options, evaluationLimitIndex: cutoff };
+      const partialWire = buildRustEvaluationInput(fixture.elements, partial);
+      expect(partialWire.elements.slice(0, cutoff).map(element => element.id)).toContain(observed);
+      expect(partialWire.elements.slice(0, cutoff).map(element => element.id)).not.toContain(transformed);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, partial), await rust.evaluateInput(partialWire)]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.evaluatedElementIds.has(observed)).toBe(true);
+        expect(result.evaluatedElementIds.has(transformed)).toBe(false);
+        expect(drawableEvaluationResultRows(result, queried("Observed").elementId, queried("Observed").allowedKinds)).toEqual(rows(3, 4));
+        expect(drawableEvaluationResultRows(result, queried("Transformed").elementId, queried("Transformed").allowedKinds)).toBeNull();
+      }
+      const limited = { ...options, evaluationLimitIndex: 0 };
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, limited),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, limited))]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.computedGeometry.has(observed)).toBe(false);
+        expect(pointEvaluationResultRows(result, observed)).toBeNull();
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }, 90_000);
+
+  it("does not substitute a healthy sibling when the source fails", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "const zero: number = 0", "const Bad: point = coordinate(x: 3 / zero, y: 4)",
+      "const Good: point = coordinate(x: 3, y: 4)",
+      "point Failed = from(source: Bad)", "point Surviving = from(source: Good)"
+    ].join("\n"), true);
+    expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const target = (name: string) => {
+      const index = doc.statements.findIndex(statement => statement.kind === "element" && statement.name === name);
+      expect(doc.sourceElementsByStatementIndex.get(index)?.type).toBe("materializedPoint");
+      return doc.statementMap!.elementIdByStatementIndex.get(index)!;
+    };
+    const bad = target("Failed");
+    const good = target("Surviving");
+    expect(bad).not.toBe(good);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options),
+        await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options))]) {
+        const result = evaluationPayloadToResult(payload);
+        expect(result.errors.some(error => error.elementId === bad)).toBe(true);
+        expect(result.computedGeometry.has(bad)).toBe(false);
+        expect(pointEvaluationResultRows(result, bad)).toBeNull();
+        expect(result.errors.some(error => error.elementId === good)).toBe(false);
+        expect(pointEvaluationResultRows(result, good)).toEqual([
+          { field: "coordinates", value: [3, 4] }, { field: "x", value: 3 }, { field: "y", value: 4 }
+        ]);
+      }
+    } finally {
+      await rust.dispose();
+    }
+  }, 90_000);
+});
+
+describe("#2199 materialized line and path destinations", () => {
+  const lineFields = ["length", "start", "end", "startAngleDeg", "endAngleDeg"] as const;
+  const pathFields = ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"] as const;
+  const arcFields = ["length", "radius", "center", "start", "end", "startAngleDeg", "endAngleDeg",
+    "sweepAngleDeg", "startRadiusAngleDeg", "endRadiusAngleDeg"] as const;
+  const kinds = ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"] as const;
+  const shapes = [
+    ["L", "line", "segment(start: (0,0), end: (10,0))", "line", lineFields, [10, [0, 0], [10, 0], 0, 180]],
+    ["A", "arc", "arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "arcLine", arcFields, [5 * Math.PI, 10, [0, 0], [10, 0], [0, 10], 90, 0, 90, 0, 90]],
+    ["W", "arc", "arc(center: (0,0), radius: 10, start: 0, end: 270, direction: @clockwise)",
+      "arcLine", arcFields, [5 * Math.PI, 10, [0, 0], [10, 0], [0, -10], 270, 0, -90, 0, 270]],
+    ["B", "curve", "bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+      "bezierCurve", lineFields, [10, [0, 0], [10, 0], 0, 180]],
+    ["O", "line", "offset(sources: [Seed], distance: 2, side: @right, closed: false)",
+      "offsetLine", pathFields, [10, [0, -2], [10, -2], false, 0, 180]],
+    ["J", "line", "join(paths: [Seed, Upright], closed: false)",
+      "joinedPath", pathFields, [20, [0, 0], [10, 10], false, 0, 270]],
+    ["P", "line", "polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
+      "polyline", pathFields, [7, [0, 0], [4, 3], false, 0, 270]],
+    ["T", "line", "polyline(points: [(0,0),(4,0),(4,3)], closed: true)",
+      "polyline", pathFields, [12, [0, 0], [0, 0], true, 0, Math.atan2(3, 4) * 180 / Math.PI]]
+  ] as const;
+  const rustForMatrix = () => {
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing selected immutable Rust stdio");
+    return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  };
+  const verifyValues = (actual: readonly unknown[], expected: readonly unknown[]) => {
+    expect(actual).toHaveLength(expected.length);
+    for (const [i, value] of expected.entries()) {
+      if (typeof value === "number") expect(actual[i]).toBeCloseTo(value, 8);
+      else if (Array.isArray(value)) {
+        expect(actual[i]).toHaveLength(value.length);
+        for (const [axis, number] of value.entries()) expect((actual[i] as readonly number[])[axis]).toBeCloseTo(number, 8);
+      } else expect(actual[i]).toEqual(value);
+    }
+  };
+  it.each([false, true])("publishes the closed concrete-kind matrix from authored %s const sources in TS and Rust", async immutable => {
+    const source = ["nui 1", "line Seed = segment(start: (0,0), end: (10,0))",
+      "line Upright = segment(start: (10,0), end: (10,10))"];
+    const expected = shapes.flatMap(([suffix, category, expression, kind, fields, values]) => {
+      const backing = "Backing" + suffix;
+      // Exercise both the strict line interface and the broad path-typed alias.
+      const declaration = immutable ? `const ${backing}: ${kind === "line" ? "line" : "path"}` : `${category} ${backing}`;
+      source.push(`${declaration} = ${expression}`);
+      if (immutable && kind === "line") source.push(`const Wide${suffix}: path = ${backing}`);
+      const broad = "Path" + suffix;
+      const operand = immutable && kind === "line" ? "Wide" + suffix : backing;
+      source.push(`path ${broad} = from(source: ${operand})`);
+      const sourceInterface: "line" | "path" = kind === "line" && !immutable ? "line" : "path";
+      const result = [{ name: broad, operand, kind, fields, values, strict: false, sourceInterface }];
+      if (kind === "line") {
+        source.push(`line Straight = from(source: ${backing})`);
+        result.push({ name: "Straight", operand: backing, kind, fields, values, strict: true, sourceInterface: "line" });
+      }
+      return result;
+    });
+    const f = fixtureFromSource(source.join("\r\n"), true);
+    expect(f.compiled!.diagnostics).toEqual([]);
+    const doc = f.compiled!.doc;
+    const selected = expected.map(entry => {
+      const line = source.findIndex(x => x.split(" ")[1] === entry.name);
+      expect(line).toBeGreaterThan(0);
+      const index = doc.statements.findIndex(x => x.kind === "element" && x.name === entry.name);
+      const id = doc.statementMap.elementIdByStatementIndex.get(index)!;
+      const type = entry.strict ? "materializedLine" : "materializedPath";
+      expect(doc.statements[index]).toMatchObject({ name: entry.name, type, construction: "from" });
+      expect(doc.sourceElementsByStatementIndex.get(index)).toMatchObject({ id, name: entry.name, type });
+      const sourceIndex = doc.statements.findIndex(x => x.name === entry.operand);
+      const sourceId = doc.statementMap.statementIdByStatementIndex?.get(sourceIndex);
+      expect(sourceId).toBeTruthy();
+      const sourceTarget = doc.geometryInputTargetsByElementId?.get(id)?.get("source");
+      const occurrence = { sourceStatementId: sourceId!, instancePath: [] };
+      expect(sourceTarget).toMatchObject(immutable
+        ? { kind: "geometryValue", geometryType: entry.sourceInterface, occurrence }
+        : { kind: "drawable", elementId: doc.statementMap.elementIdByStatementIndex.get(sourceIndex) });
+      if (immutable) {
+        const semantic = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!;
+        const owner = semantic.geometryValuesByStatementIndex.get(sourceIndex);
+        expect(owner).toMatchObject({ statementId: sourceId, declaredInterfaceType: entry.sourceInterface });
+        expect(semantic.geometryValuesByStatementId.get(sourceId!)).toBe(owner);
+        expect(doc.geometryValueProgram!.filter(row => row.sourceStatementId === sourceId)).toEqual([
+          expect.objectContaining({ sourceStatementIndex: sourceIndex, occurrence, declaredInterfaceType: entry.sourceInterface })
+        ]);
+      } else {
+        // The drawable target's wire geometryType is not the static
+        // construction interface: an arc is a drawable but only a path.
+        expect(moduleGeometryInterfaceTypeOfElement(doc.statements[sourceIndex])).toBe(entry.sourceInterface);
+      }
+      const character = source[line]!.indexOf(entry.name);
+      const target = queryDslDrawableEvaluationResult(doc, { line, character });
+      expect(target).toMatchObject({ elementId: id, statementIndex: index, allowedKinds: entry.strict ? ["line"] : kinds });
+      expect(queryDslDrawableEvaluationResult(doc, { line, character: source[line]!.indexOf(entry.operand) })).toBeNull();
+      return { id, entry, allowed: target!.allowedKinds };
+    });
+    expect(new Set(selected.map(x => x.id)).size).toBe(expected.length);
+    const options = optionsFor(f);
+    expect(canUseRustEvaluationForElements(f.elements, options)).toBe(true);
+    const input = buildRustEvaluationInput(f.elements, options);
+    expect(input).not.toHaveProperty("inspectionSelector");
+    const verify = (payload: ReturnType<typeof evaluateElementsReferencePayload>) => {
+      expect(payload.errors).toEqual([]);
+      expect(payload).not.toHaveProperty("inspectionResult");
+      const result = evaluationPayloadToResult(payload);
+      for (const { id, entry, allowed } of selected) {
+        expect(result.computedGeometry.get(id)).toMatchObject({ kind: entry.kind, elementId: id });
+        const rows = drawableEvaluationResultRows(result, id, allowed);
+        expect(rows?.map(row => row.field)).toEqual(entry.fields);
+        verifyValues(rows!.map(row => row.value), entry.values);
+      }
+    };
+    verify(evaluateElementsReferencePayload(f.elements, options));
+    const rust = rustForMatrix();
+    try { verify(await rust.evaluateInput(input)); }
+    finally { await rust.dispose(); }
+  }, 90_000);
+
+  it("keeps source stages, separate destination transformations, and no-value statuses distinct", async () => {
+    const lines = ["nui 1", "const Zero: number = 0",
+      "line Seed = segment(start: (0,0), end: (10,0))",
+      "const Original: line = Seed", "move Seed(from: (0,0), to: (10,0))",
+      "const Shifted: line = Seed", "line FinalLine = from(source: Shifted)",
+      "path FinalPath = from(source: Shifted, visible: false)",
+      "move FinalLine(from: (0,0), to: (20,0))", "move FinalPath(from: (0,0), to: (20,0))",
+      "reverse Seed()", "line Twin = from(source: Shifted)", "move Twin(from: (0,0), to: (20,0))",
+      "path Earlier = from(source: Original)", "path Disabled = from(source: Original, enabled: false)",
+      "group Off(enabled: false) {", "  line DisabledInGroup = from(source: Original)", "}",
+      "const BadLine: line = segment(start: (0,0), end: (10 / Zero,0))",
+      "const BadArc: path = arc(center: (0,0), radius: 10 / Zero, start: 0, end: 90, direction: @counterclockwise)",
+      "line FailedLine = from(source: BadLine)", "path FailedPath = from(source: BadArc)",
+      "arc SeedArc = arc(center: (0,0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "path FinalArc = from(source: SeedArc)", "move FinalArc(from: (0,0), to: (20,0))"];
+    const f = fixtureFromSource(lines.join("\n"), true);
+    expect(f.compiled!.diagnostics).toEqual([]);
+    const doc = f.compiled!.doc;
+    const idOf = (name: string) => {
+      const index = doc.statements.findIndex(s => s.name === name);
+      const id = doc.statementMap.elementIdByStatementIndex.get(index);
+      expect(id).toBeTruthy();
+      return id!;
+    };
+    const query = (name: string) => {
+      const line = lines.findIndex(text => text.trimStart().split(" ")[1] === name);
+      expect(line).toBeGreaterThan(0);
+      const target = queryDslDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(name) });
+      expect(target?.elementId).toBe(idOf(name));
+      return target!;
+    };
+    const a = query("FinalLine");
+    const b = query("FinalPath");
+    const twin = query("Twin");
+    const earlier = query("Earlier");
+    const stages = ["Original", "Shifted"].map((name, i) => {
+      const index = doc.statements.findIndex(row => row.name === name);
+      const sourceStatementId = doc.statementMap.statementIdByStatementIndex?.get(index);
+      expect(sourceStatementId).toBeTruthy();
+      const occurrence = { sourceStatementId: sourceStatementId!, instancePath: [] };
+      expect(doc.geometryValueProgram!.filter(row => row.sourceStatementId === sourceStatementId)).toEqual([
+        expect.objectContaining({ sourceStatementIndex: index, occurrence, declaredInterfaceType: "line" })
+      ]);
+      const consumers = i === 0 ? [earlier] : [a, b, twin];
+      for (const target of consumers) expect(doc.geometryInputTargetsByElementId?.get(target.elementId)?.get("source"))
+        .toMatchObject({ kind: "geometryValue", occurrence });
+      return { occurrence, start: { x: i * 10, y: 0 }, end: { x: (i + 1) * 10, y: 0 } };
+    });
+    expect(stages[0]!.occurrence).not.toEqual(stages[1]!.occurrence);
+    const arc = query("FinalArc");
+    const rejected = ["Disabled", "DisabledInGroup", "FailedLine", "FailedPath"].map(query);
+    expect(new Set([a.elementId, b.elementId, twin.elementId, earlier.elementId, arc.elementId]).size).toBe(5);
+    const options = optionsFor(f);
+    expect(canUseRustEvaluationForElements(f.elements, options)).toBe(true);
+    const rust = rustForMatrix();
+    try {
+      const both = async (configured: typeof options) => {
+        const input = buildRustEvaluationInput(f.elements, configured);
+        expect(input).not.toHaveProperty("inspectionSelector");
+        const payloads = [evaluateElementsReferencePayload(f.elements, configured), await rust.evaluateInput(input)];
+        return payloads.map(payload => evaluationPayloadToResult(payload));
+      };
+      for (const result of await both(options)) {
+        expect(result.effectiveVisibleElementIds?.has(b.elementId)).toBe(false);
+        for (const target of [a, b, twin]) {
+          expect(result.computedGeometry.get(target.elementId)).toMatchObject({ elementId: target.elementId, kind: "line" });
+          expect(drawableEvaluationResultRows(result, target.elementId, target.allowedKinds)?.map(row => row.value))
+            .toEqual([10, [30, 0], [40, 0], 0, 180]);
+        }
+        for (const { occurrence, start, end } of stages) {
+          expect(result.computedGeometryValues?.get(geometryValueOccurrenceKey(occurrence)))
+            .toMatchObject({ occurrence, value: { kind: "line", start, end } });
+        }
+        expect(result.computedGeometry.get(earlier.elementId)).toMatchObject({
+          elementId: earlier.elementId, kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 }
+        });
+        expect(drawableEvaluationResultRows(result, earlier.elementId, earlier.allowedKinds)?.map(row => row.value))
+          .toEqual([10, [0, 0], [10, 0], 0, 180]);
+        const seed = idOf("Seed");
+        expect(result.computedGeometry.get(seed)).toMatchObject({ elementId: seed, start: { x: 20, y: 0 }, end: { x: 10, y: 0 } });
+        expect(drawableEvaluationResultRows(result, seed, ["line"])?.map(row => row.value))
+          .toEqual([10, [20, 0], [10, 0], 180, 0]);
+        expect(result.computedGeometry.get(idOf("SeedArc"))).toMatchObject({ center: { x: 0, y: 0 } });
+        verifyValues(drawableEvaluationResultRows(result, arc.elementId, arc.allowedKinds)!.map(row => row.value),
+          [5 * Math.PI, 10, [20, 0], [30, 0], [20, 10], 90, 0, 90, 0, 90]);
+        for (const [i, target] of rejected.entries()) {
+          expect(result.computedGeometry.has(target.elementId)).toBe(false);
+          expect(drawableEvaluationResultRows(result, target.elementId, target.allowedKinds)).toBeNull();
+          if (i >= 2) expect(result.errors.some(error => error.elementId === target.elementId)).toBe(true);
+        }
+      }
+      for (const result of await both({ ...options, evaluationLimitIndex: 0 })) {
+        for (const target of [a, b]) expect(drawableEvaluationResultRows(result, target.elementId, target.allowedKinds)).toBeNull();
+      }
+      const cutoff = f.elements.findIndex(element => element.id === b.elementId);
+      expect(cutoff).toBeGreaterThan(0);
+      for (const result of await both({ ...options, evaluationLimitIndex: cutoff })) {
+        expect(result.evaluatedElementIds.has(a.elementId)).toBe(true);
+        expect(result.evaluatedElementIds.has(b.elementId)).toBe(false);
+        expect(drawableEvaluationResultRows(result, a.elementId, a.allowedKinds)).not.toBeNull();
+        expect(drawableEvaluationResultRows(result, b.elementId, b.allowedKinds)).toBeNull();
+      }
+    } finally { await rust.dispose(); }
+  }, 90_000);
+
 });

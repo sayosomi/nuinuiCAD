@@ -123,7 +123,8 @@ describe("geometry array expected-type completion", () => {
       "  point A = coordinate(x: 0, y: 0)",
       "  point B = coordinate(x: 10, y: 0)",
       "  line L = segment(start: A, end: B)",
-      "  export const edges: line[] = [L]",
+      "  const edges: line[] = [L]",
+      "  export { edges: edges }",
       "}",
       "instance made = Maker()",
       "const copy: path[] = made."
@@ -143,9 +144,10 @@ describe("geometry array expected-type completion", () => {
     const base = [
       "nui 1",
       "module Make() {",
-      "  export line Edge = segment(start: (0, 0), end: (6, 0))",
-      "  export point Pin = coordinate(x: 2, y: 0)",
-      "  export const pins: point[] = [Pin]",
+      "  line Edge = segment(start: (0, 0), end: (6, 0))",
+      "  point Pin = coordinate(x: 2, y: 0)",
+      "  const pins: point[] = [Pin]",
+      "  export { Edge: Edge, Pin: Pin, pins: pins }",
       "}",
       "module Take(points: point[]) {",
       "}",
@@ -183,4 +185,23 @@ describe("geometry array expected-type completion", () => {
     expect(labels(queryAt(constSource, "pa"))).toEqual(expect.arrayContaining(["point[]", "path[]"]));
 
   });
+});
+
+it("#1967 completes immutable public geometry by canonical interface, not backing name", () => {
+  const base = [
+    "nui 1", "module Provider() {",
+    "  const G: line = segment(start: (0, 0), end: (6, 0))",
+    "  point P = coordinate(x: 2, y: 0)",
+    "  line Hidden = segment(start: (0, 1), end: (6, 1))",
+    "  export { fixed: G, tip: P }", "}",
+    "module Take(edge: line) {", "}",
+    "instance A = Provider()"
+  ].join("\n");
+  for (const [tail, marker, expected] of [
+    ["const Members: point[] = [A.]", "[A.", ["fixed#end", "fixed#start", "tip"]],
+    ["const Members: path[] = [A.]", "[A.", ["fixed"]],
+    ["instance X = Take(edge: A.)", "edge: A.", ["fixed"]]
+  ] as const) {
+    expect(labels(queryAt(base + "\n" + tail, marker)).sort()).toEqual(expected);
+  }
 });

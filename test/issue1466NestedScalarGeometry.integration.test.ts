@@ -16,6 +16,7 @@ import extensionsReducers from "./fixtures/issue-1466/extensions-reducers.json";
 import referenceOracles from "./fixtures/issue-1466/reference-oracles.json";
 import supplementalOracles from "./fixtures/issue-1466/supplemental-oracles.json";
 import implementationFiles from "./fixtures/issue-1466/implementation-files.json";
+import { expectedModuleReplaySlot } from "./moduleExportReplayOracle";
 import { canonicalRegressionSource } from "./canonicalRegressionSource";
 
 type NumericShape = { [key: string]: number | string | NumericShape };
@@ -98,15 +99,16 @@ const assertIdentities = (doc: LastGoodDslDocument, source: string, unitId: stri
       ? moduleScalarBindingIdFor([viaId], doc.statementMap.statementIdByStatementIndex!.get(definitionIndex)!, targetId)
       : `binding:${targetId}`;
     const typed = refs.some(o => o.identity.kind === "typed" && o.identity.bindingId === typedId);
-    expect(typed || (ids.includes(targetId) && (!viaId || ids.includes(viaId))), `${oracle.consumer} -> ${oracle.reference} exact authored identity`).toBe(true);
+    if (!viaId) expect(typed || ids.includes(targetId), `${oracle.consumer} -> ${oracle.reference} exact authored identity`).toBe(true);
     if (viaId) {
       const dot = reference.lastIndexOf(".");
       const receiver = reference.slice(0, dot).split("::").at(-1)!;
+      const slot = expectedModuleReplaySlot(doc, viaId, targetIndex, reference.slice(dot + 1));
       expect(refs).toEqual(expect.arrayContaining([
         expect.objectContaining({ from: from + dot - receiver.length, to: from + dot,
           identity: { kind: "module", target: { kind: "moduleInstance", statementId: viaId } } }),
         expect.objectContaining({ from: from + dot + 1, to: from + reference.length,
-          identity: { kind: "module", target: { kind: "moduleSource", statementId: targetId } } })
+          identity: { kind: "module", target: slot } })
       ]));
     }
   }
@@ -223,11 +225,16 @@ describe("Issue #1466 frozen nested scalar geometry", () => {
         if (legal && unit.id === "D06") {
           const original = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1, true), source, { stagedRootScalarReferenceRoles: true });
           record.originalInvalidDiagnostics = original.diagnostics;
+          const rejectedToken = "L#endPoint#y";
+          const tokenFrom = source.indexOf(rejectedToken);
+          expect(tokenFrom).toBeGreaterThanOrEqual(0);
+          expect(source.indexOf(rejectedToken, tokenFrom + 1)).toBe(-1);
           const refusal = original.diagnostics.find(d =>
-            d.code === "module-geometry-property-reference" && d.severity === "error" && d.line === 9);
+            d.code === "module-geometry-property-reference" && d.severity === "error" &&
+            d.line === source.slice(0, tokenFrom).split("\n").length);
           expect(refusal).toBeDefined();
           const span = refusal?.physicalSpan?.segments[0];
-          expect(span ? source.slice(span.from, span.to) : "").toBe("L#endPoint#y");
+          expect(span).toMatchObject({ from: tokenFrom, to: tokenFrom + rejectedToken.length });
           record.legalVariant = legal;
           source = canonicalRegressionSource(legal.source);
         } else if (legal) {

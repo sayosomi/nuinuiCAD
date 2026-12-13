@@ -41,8 +41,9 @@ describe("module materialization", () => {
   it("mutates only the exact public geometry instance and named generated part", () => {
     const source = `nui 1
 module Shape() {
-  export line Edge = segment(start: (1, 2), end: (8, 2))
+  line Edge = segment(start: (1, 2), end: (8, 2))
   line Private = segment(start: (2, 5), end: (9, 5))
+  export { Edge: Edge }
 }
 instance First = Shape()
 instance Second = Shape()
@@ -630,7 +631,8 @@ point Holder = offset(from: Root, dx: 20, dy: 0)
 point Read = offset(from: Holder#input#from, dx: 2, dy: 3)
 module M(Base: point) {
   point Holder = offset(from: Base, dx: 50, dy: 0)
-  export point Read = offset(from: Holder#input#from, dx: 1, dy: 2)
+  point Read = offset(from: Holder#input#from, dx: 1, dy: 2)
+  export { Read: Read }
 }
 instance Use = M(Base: Root)`;
   const compiled = runtimeNames(source);
@@ -694,7 +696,8 @@ module M(width: number) {
     point Mark = coordinate(x: 0, y: width + i)
   }
   const Index: number = 1
-  export point Read = coordinate(x: Holder#input#x, y: Mark[Index]#input#y)
+  point Read = coordinate(x: Holder#input#x, y: Mark[Index]#input#y)
+  export { Read: Read }
 }
 instance First = M(width: 5)
 instance Second = M(width: 8)`;
@@ -733,9 +736,10 @@ group G {
 text ChoiceLabel = label(text: "clockwise=\${IsClockwise}, direct=\${Arc#direction == @clockwise}, radius=\${Arc#length > 0}, group=\${G::Arc#direction == @clockwise}", anchor: none, size: 3)
 arc RootRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: RootDirection)
 module Maker() {
-  export arc Exported = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @counterclockwise)
+  arc Exported = arc(center: (0, 0), radius: 40, start: 15, end: 155, direction: @counterclockwise)
   const LocalDirection: choice(counterclockwise, clockwise) = Exported#direction
-  export arc LocalRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: LocalDirection)
+  arc LocalRead = arc(center: (0, 0), radius: 20, start: 15, end: 155, direction: LocalDirection)
+  export { Exported: Exported, LocalRead: LocalRead }
 }
 instance Use = Maker()
 const PublicDirection: choice(counterclockwise, clockwise) = Use.Exported#direction
@@ -773,8 +777,9 @@ record Bundle(xs: number[])
 const values: Bundle[] = [Bundle(xs: [3, 5]), Bundle(xs: [13, 15])]
 module Read(items: Bundle[]) {
   const mapped: Bundle[] = for item in items { item }
-  export const first: number = mapped[0].xs[1]
-  export const second: number = mapped[1].xs[0]
+  const first: number = mapped[0].xs[1]
+  const second: number = mapped[1].xs[0]
+  export { first: first, second: second }
 }
 instance Use = Read(items: values)
 point Result = coordinate(x: Use.first, y: Use.second)`;

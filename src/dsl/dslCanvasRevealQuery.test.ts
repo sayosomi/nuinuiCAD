@@ -109,7 +109,8 @@ describe("queryDslCanvasRevealSourceTarget", () => {
     const source = [
       "nui 1",
       "module Producer() {",
-      "  export point Public = coordinate(x: 0, y: 0)",
+      "  point Public = coordinate(x: 0, y: 0)",
+      "  export { Public: Public }",
       "}",
       "instance Source = Producer()",
       "point Use = offset(from: Source.Public, dx: 1, dy: 0)"

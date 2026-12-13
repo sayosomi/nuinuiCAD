@@ -17,8 +17,9 @@ describe("module source-semantic rename analysis", () => {
   const source = [
     "nui 1",
     "module M(width: number) {",
-    "  export point Public = coordinate(x: width, y: 0)",
+    "  point Public = coordinate(x: width, y: 0)",
     "  point Private = coordinate(x: width, y: 0)",
+    "  export { Public: Public }",
     "}",
     "instance I = M(width: 1)",
     "instance J = M(width: 2)",
@@ -94,12 +95,13 @@ describe("module source-semantic rename analysis", () => {
     }
   });
 
-  it("renames exported scalar declarations and all instance members without crossing segments", () => {
+  it("renames internal scalars and their public slots independently", () => {
     const scalarSource = [
       "nui 1",
       "module M() {",
-      "  export const value: number = 1",
-      "  export const label: string = \"\"",
+      "  const value: number = 1",
+      "  const label: string = \"\"",
+      "  export { value: value, label: label }",
       "}",
       "instance a = M()",
       "instance b = M()",
@@ -114,17 +116,26 @@ describe("module source-semantic rename analysis", () => {
     const declarationRename = analyzeModuleSemanticRename(scalarSource, compiled, { kind: "moduleSource", statementId: "statement:test:2" }, "height");
     expect(declarationRename.verdict).toBe("ok");
     if (declarationRename.verdict === "ok") {
-      expect(declarationRename.entries.map((entry) => entry.oldName)).toEqual(["value", "value", "value", "value"]);
+      const internal = scalarSource.indexOf("const value") + "const ".length;
+      const rhs = scalarSource.indexOf("value: value, label") + "value: ".length;
+      expect(declarationRename.entries.map(({ physicalSpan, oldName }) => [physicalSpan?.segments[0]?.from, physicalSpan?.segments[0]?.to, oldName]))
+        .toEqual([[internal, internal + 5, "value"], [rhs, rhs + 5, "value"]]);
     }
 
     const referenceOffset = scalarSource.indexOf("value", scalarSource.indexOf("a."));
     const referenceTarget = createModuleSemanticRangeIndex(compiled).tokens.find((token) => token.from === referenceOffset)?.target;
-    expect(referenceTarget).toEqual({ kind: "moduleSource", statementId: "statement:test:2" });
+    expect(referenceTarget).toEqual({ kind: "moduleExportSlot", statementId: "statement:test:4", moduleStatementId: "statement:test:1", entryIndex: 0 });
     const referenceRename = analyzeModuleSemanticRename(scalarSource, compiled, referenceTarget!, "height");
     expect(referenceRename.verdict).toBe("ok");
-    if (referenceRename.verdict === "ok") expect(referenceRename.entries.map((entry) => entry.oldName)).toEqual(["value", "value", "value", "value"]);
+    if (referenceRename.verdict === "ok") {
+      const expected = ["value: value, label", "a.value", "b.value", "child.value"].map((text, index) => {
+        const from = scalarSource.indexOf(text) + (index ? text.indexOf(".") + 1 : 0);
+        return [from, from + 5, "value"];
+      });
+      expect(referenceRename.entries.map(({ physicalSpan, oldName }) => [physicalSpan?.segments[0]?.from, physicalSpan?.segments[0]?.to, oldName])).toEqual(expected);
+    }
 
-    const instanceRename = analyzeModuleSemanticRename(scalarSource, compiled, { kind: "moduleInstance", statementId: "statement:test:5" }, "renamedA");
+    const instanceRename = analyzeModuleSemanticRename(scalarSource, compiled, { kind: "moduleInstance", statementId: "statement:test:6" }, "renamedA");
     expect(instanceRename.verdict).toBe("ok");
     if (instanceRename.verdict === "ok") {
       expect(instanceRename.entries.map((entry) => entry.oldName)).toEqual(["a", "a"]);

@@ -168,7 +168,8 @@ move Curve(from: (0, 0), to: (10, -5))`;
 const handles: Handles = Handles(angle: 90, incoming: 2, outgoing: 4)
 module Shape(p: point, h: Handles) {
   const pathValue: path = bezier(start: (1, 2), end: (12, 3), startAngle: 0, startLength: 2, endAngle: 90, endLength: 3, intermediates: [knot(outgoing: h.outgoing, point: p, incoming: h.incoming, angle: h.angle)])
-  export path Result = from(source: pathValue)
+  path Result = from(source: pathValue)
+  export { Result: Result }
 }
 instance Use = Shape(p: B, h: handles)`;
     const { result } = evaluate(source);
@@ -207,7 +208,8 @@ instance Use = Shape(p: B, h: handles)`;
   it("preserves source-owned knot identities and Canvas handle edits in Module instances", () => {
     const source = `nui 1
 module Shape() {
-  export curve C = bezier(start: (0, 0), end: (10, 0), intermediates: [knot(point: (5, 2), angle: 90, incoming: 1, outgoing: 2)])
+  curve C = bezier(start: (0, 0), end: (10, 0), intermediates: [knot(point: (5, 2), angle: 90, incoming: 1, outgoing: 2)])
+  export { C: C }
 }
 instance One = Shape()
 instance Two = Shape()`;

@@ -89,18 +89,24 @@ describe("Module documentation extraction", () => {
       "  /// Altura.",
       "  height: number = 10",
       ") {",
-      "  /// @ja",
-      "  /// 公開点。",
-      "  /// @en",
-      "  /// Public point.",
-      "  export point Public = coordinate(x: 0, y: 0)",
+      "  point Public = coordinate(x: 0, y: 0)",
       "",
       "  /// @ja",
       "  /// Private declaration consumes this documentation.",
       "  point Private = coordinate(x: 1, y: 1)",
-      "  export point AfterPrivate = coordinate(x: 2, y: 2)",
-      "  export point Trailing = coordinate(x: 3, y: 3) /// @ja",
-      "  export point AfterTrailing = coordinate(x: 4, y: 4)",
+      "  point AfterPrivate = coordinate(x: 2, y: 2)",
+      "  point Trailing = coordinate(x: 3, y: 3) /// @ja",
+      "  point AfterTrailing = coordinate(x: 4, y: 4)",
+      "  export {",
+      "    /// @ja",
+      "    /// 公開点。",
+      "    /// @en",
+      "    /// Public point.",
+      "    Public: Public,",
+      "    AfterPrivate: AfterPrivate,",
+      "    Trailing: Trailing,",
+      "    AfterTrailing: AfterTrailing,",
+      "  }",
       "}",
       "instance Root = Pocket(width: 20)"
     ].join("\n");
@@ -150,7 +156,8 @@ describe("Module documentation extraction", () => {
 
     expect(index.definitions.has(definition.statementId)).toBe(true);
     expect(index.parameters.get(definition.statementId)?.has(width.parameterIndex)).toBe(true);
-    expect(index.exports.get(definition.statementId)?.has(publicExport.exportedStatementId)).toBe(true);
+    expect(index.sourceSlots.get(definition.statementId)?.size).toBe(1);
+    expect(index.exports.get(definition.statementId)?.has(publicExport.exportedStatementId) ?? false).toBe(false);
   });
 
   it("treats malformed or locale-less documentation as metadata absence without changing DSL validity", () => {
@@ -160,7 +167,11 @@ describe("Module documentation extraction", () => {
       "/// @",
       "module Plain() {",
       "  /// @en",
-      "  export point P = coordinate(x: 0, y: 0)",
+      "  point P = coordinate(x: 0, y: 0)",
+      "  export {",
+      "    /// @en",
+      "    P: P,",
+      "  }",
       "}",
       "instance Root = Plain()"
     ].join("\n");
@@ -174,4 +185,27 @@ describe("Module documentation extraction", () => {
     // Empty explicit sections are ignored rather than becoming invalid metadata.
     expect(documentationForModuleExport(index, exported)).toBeNull();
   });
+});
+
+it("#1967 attaches forward locale documentation to the authored public entry, not its target", () => {
+  const source = [
+    "nui 1", "module Pocket() {",
+    "  /// @en", "  /// Private implementation.", "  point Internal = coordinate(x: 0, y: 0)",
+    "  /// @en", "  /// Not public documentation.", "  point Other = coordinate(x: 1, y: 0)",
+    "  /// @en", "  /// This is a table header, not a slot.", "  export {",
+    "    /// @ja", "    /// 公開点。", "", "    // ordinary comment",
+    "    /// @en", "    /// Public entry.", "    Visible: Internal,",
+    "    Quiet: Other, // /// @en trailing is not a forward attachment",
+    "  }", "}", "instance Root = Pocket()"
+  ].join("\n");
+  const { compiled, semantic, index } = compileSource(source);
+  expect(errorsOf(compiled)).toEqual([]);
+  const definition = semantic.definitions[0]!;
+  const [visible, quiet] = definition.exports;
+  expect(visible?.name).toBe("Visible");
+  expect(quiet?.name).toBe("Quiet");
+  expect(documentationForModuleExport(index, visible!)).toEqual({
+    variants: [{ locale: "ja", markdown: "公開点。" }, { locale: "en", markdown: "Public entry." }]
+  });
+  expect(documentationForModuleExport(index, quiet!)).toBeNull();
 });

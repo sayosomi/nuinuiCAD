@@ -89,8 +89,9 @@ describe("referencePickCandidates source scope", () => {
     const source = [
       "nui 1",
       "module M(width: number) {",
-      "  export line Out = segment(start: (0, 0), end: (width, 0))",
+      "  line Out = segment(start: (0, 0), end: (width, 0))",
       "  line Private = segment(start: (0, 5), end: (width, 5))",
+      "  export { Out: Out }",
       "}",
       "group G {",
       "  group Nested {",
@@ -174,7 +175,8 @@ describe("referencePickCandidates source scope", () => {
     const source = [
       "nui 1",
       "module M(width: number) {",
-      "  export line Out = segment(start: (0, 0), end: (width, 0))",
+      "  line Out = segment(start: (0, 0), end: (width, 0))",
+      "  export { Out: Out }",
       "}",
       "group G {",
       "  instance I = M(width: 10)",
@@ -208,7 +210,8 @@ describe("referencePickCandidates source scope", () => {
     const source = [
       "nui 1",
       "module Child() {",
-      "  export line Out = segment(start: (0, 0), end: (10, 0))",
+      "  line Out = segment(start: (0, 0), end: (10, 0))",
+      "  export { Out: Out }",
       "}",
       "module Parent() {",
       "  instance C1 = Child()",
@@ -230,8 +233,9 @@ describe("referencePickCandidates source scope", () => {
 it("Browse proves root Module exports and grouped lexical paths without a destination", () => {
   const source = `nui 1
 module M() {
- export line Public = segment(start: (0,0), end: (20,0))
+ line Public = segment(start: (0,0), end: (20,0))
  line Private = segment(start: (0,10), end: (20,10))
+  export { Public: Public }
 }
 instance X = M()
 group G {
@@ -249,8 +253,9 @@ it("Browse qualifies group-local Module exports and preserves target-bound relat
   const source = [
     "nui 1",
     "module M() {",
-    "  export line Out = segment(start: (0, 0), end: (20, 0))",
+    "  line Out = segment(start: (0, 0), end: (20, 0))",
     "  line Private = segment(start: (0, 10), end: (20, 10))",
+    "  export { Out: Out }",
     "}",
     "instance Root = M()",
     "group G1 {",
@@ -374,7 +379,8 @@ describe("#1760 example Canvas picks", () => {
     const source = [
       "nui 1",
       "module Draft() {",
-      "  export line Edge = segment(start: (0, 0), end: (20, 0))",
+      "  line Edge = segment(start: (0, 0), end: (20, 0))",
+      "  export { Edge: Edge }",
       "}",
       "line Base = segment(start: (0, 0), end: (100, 0))",
       "instance Actual = Draft()",
@@ -673,7 +679,8 @@ group Local {
 }
 module M() {
   point Root = coordinate(x: 40, y: 0)
-  export line Inside = segment(start: Root, end: (50, 0))
+  line Inside = segment(start: Root, end: (50, 0))
+  export { Inside: Inside }
 }
 instance I = M()`;
   const compiled = compileSource(source);

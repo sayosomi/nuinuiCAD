@@ -81,7 +81,7 @@ describe("#1743 stale Canvas reference proof", () => {
       expect(id).toBeDefined();
       return id!;
     };
-    const exportId = statementAt(libArtifact, "export point Tip");
+    const exportId = statementAt(libArtifact, "point Tip");
     const callerId = statementAt(rootArtifact, "instance N =");
     const hits = [...current.compiled.moduleMaterialization!.originByRuntimeElementId].filter(([, origin]) =>
       origin.sourceDocumentId === libraryId && origin.sourceStatementId === exportId &&
@@ -242,7 +242,9 @@ describe("#1743 stale Canvas reference proof", () => {
     const currentExact = exactStaleReferenceCompile(current.compiled)!;
     const tipId = old.compiled.document!.elements.find(element => element.name === "Tip")!.id;
     expect(hasUnchangedStaleReferenceDependencies(oldExact, currentExact, tipId)).toBe(true);
-    for (const library of [miniLib.replace("export point Tip", "point Tip"), miniLib.replace("dx: 10", "dx: 99")]) {
+    const privateLibrary = miniLib.replace("    Tip: Tip,\n", "");
+    expect(privateLibrary).not.toBe(miniLib);
+    for (const library of [privateLibrary, miniLib.replace("dx: 10", "dx: 99")]) {
       const edited = await compileStage8(source, 2, ids, library);
       const next = exactStaleReferenceCompile(edited.compiled);
       expect(next).not.toBeNull();

@@ -336,8 +336,9 @@ module M(source: path) {
 }
 instance Use = M(source: Alias)
 module Provider() {
-  export line Edge = segment(start: (0, 0), end: (10, 0))
+  line Edge = segment(start: (0, 0), end: (10, 0))
   move Edge(from: (0, 0), to: (0, 20))
+  export { Edge: Edge }
 }
 instance ProviderInstance = Provider()
 const ExportedStart: point = onLine(from: ProviderInstance.Edge#start, ratio: 0)
@@ -762,8 +763,9 @@ const ExportedStart: point = onLine(from: ProviderInstance.Edge#start, ratio: 0)
       "  const localX: number = localPoint#x",
       "  const localLine: line = edge",
       "  const localPath: path = localLine",
-      "  export const output: point = localPoint",
-      "  export const outputPath: path = localPath",
+      "  const output: point = localPoint",
+      "  const outputPath: path = localPath",
+      "  export { output: output, outputPath: outputPath }",
       "}",
       "point Origin = coordinate(x: 3, y: 4)",
       "line Base = segment(start: (0, 0), end: (10, 0))",
@@ -788,8 +790,9 @@ const ExportedStart: point = onLine(from: ProviderInstance.Edge#start, ratio: 0)
     const valid = compile([
       "nui 1",
       "module M() {",
-      "  export line Edge = segment(start: (0, 0), end: (10, 0))",
+      "  line Edge = segment(start: (0, 0), end: (10, 0))",
       "  line Private = segment(start: (0, 0), end: (5, 0))",
+      "  export { Edge: Edge }",
       "}",
       "instance I = M()",
       "const Valid: path = I.Edge",
@@ -801,8 +804,9 @@ const ExportedStart: point = onLine(from: ProviderInstance.Edge#start, ratio: 0)
     const invalid = compile([
       "nui 1",
       "module M() {",
-      "  export line Edge = segment(start: (0, 0), end: (10, 0))",
+      "  line Edge = segment(start: (0, 0), end: (10, 0))",
       "  line Private = segment(start: (0, 0), end: (5, 0))",
+      "  export { Edge: Edge }",
       "}",
       "instance I = M()",
       "const Invalid: point = I.Edge",

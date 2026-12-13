@@ -101,8 +101,9 @@ it.each([
   const source = [
     "nui 1",
     "module M() {",
-    "  export point P = coordinate(x: 3, y: 4)",
-    "  export line Edge = segment(start: (0, 0), end: (0, 17))",
+    "  point P = coordinate(x: 3, y: 4)",
+    "  line Edge = segment(start: (0, 0), end: (0, 17))",
+    "  export { P: P, Edge: Edge }",
     "}",
     "instance I = M()",
     "point A = coordinate(x: 0, y: 0)",
@@ -113,7 +114,7 @@ it.each([
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `invalid-point-selector-${index}`])) });
   expect(compiled.document).toBeNull();
   expect(compiled.diagnostics).toContainEqual(expect.objectContaining({
-    severity: "error", code: "text-template-hole-invalid", line: 8
+    severity: "error", code: "text-template-hole-invalid", line: 9
   }));
 });
 
@@ -145,8 +146,9 @@ it.each([
     "}",
     ...(expression.includes("Saved#") ? ["const Saved: line = segment(start: (0, 0), end: (9, 12))"] : []),
     ...(expression.includes("m.") ? [
-      "module M() {", "  export point P = coordinate(x: 3, y: 4)",
-      "  export line Edge = segment(start: (0, 0), end: (0, 17))", "}", "instance m = M()"
+      "module M() {", "  point P = coordinate(x: 3, y: 4)",
+      "  line Edge = segment(start: (0, 0), end: (0, 17))",
+      "  export { P: P, Edge: Edge }", "}", "instance m = M()"
     ] : []),
     `text T = label(text: "value=\${${expression}}", anchor: (0, 10), size: 3)`
   ].join("\n");
@@ -165,7 +167,7 @@ it.each([
   }
   if (expression.includes("m.Edge")) {
     for (const invalid of ["m::Edge", "m.Private", "m.Missing"]) {
-      const wrong = source.replace("  export line Edge", "  line Private = segment(start: (0, 0), end: (0, 90))\n  export line Edge")
+      const wrong = source.replace("  line Edge", "  line Private = segment(start: (0, 0), end: (0, 90))\n  line Edge")
         .replace("m.Edge", invalid);
       const invalidParsed = parseDslSnapshot({ normalizedSource: wrong, sourceRevision: 0 }, true);
       const rejected = compileDslDocument(wrong, { preparsed: invalidParsed, stagedRootScalarReferenceRoles: true,

@@ -163,7 +163,8 @@ reverse L()`);
     const document = compile([
       "nui 1",
       "module Maker() {",
-      "  export point Generated = coordinate(x: 10, y: 5)",
+      "  point Generated = coordinate(x: 10, y: 5)",
+      "  export { Generated: Generated }",
       "}",
       "instance Root = Maker()"
     ].join("\n"));
@@ -219,7 +220,8 @@ reverse L()`);
     const document = compile([
       "nui 1",
       "module Maker() {",
-      "  export line Out = segment(start: (0, 0), end: (10, 0))",
+      "  line Out = segment(start: (0, 0), end: (10, 0))",
+      "  export { Out: Out }",
       "}",
       "instance Root = Maker()",
       "point Target = coordinate(x: 8, y: -6)"

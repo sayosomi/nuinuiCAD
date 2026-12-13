@@ -152,8 +152,9 @@ describe("planInlineModule Checkpoint 1", () => {
       "  /// Anchor documentation",
       "  // keep this body note",
       "",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Anchor = coordinate(x: 0, y: 0)",
       "  point Other = offset(from: Anchor, dx: 1, dy: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance Copy = Stamp() // keep instance note",
       "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)"
@@ -171,7 +172,7 @@ describe("planInlineModule Checkpoint 1", () => {
         generatedGroupName: "Copy"
       }
     ]);
-    expect(result.splices.map(splice => [splice.startLine, splice.endLine])).toEqual([[9, 9], [10, 10]]);
+    expect(result.splices.map(splice => [splice.startLine, splice.endLine])).toEqual([[10, 10], [11, 11]]);
 
     const next = applyLineSplices(source, result.splices);
     expect(next).toBe([
@@ -180,8 +181,9 @@ describe("planInlineModule Checkpoint 1", () => {
       "  /// Anchor documentation",
       "  // keep this body note",
       "",
-      "  export point Anchor = coordinate(x: 0, y: 0)",
+      "  point Anchor = coordinate(x: 0, y: 0)",
       "  point Other = offset(from: Anchor, dx: 1, dy: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "group Copy { // keep instance note",
       "  /// Anchor documentation",
@@ -192,7 +194,7 @@ describe("planInlineModule Checkpoint 1", () => {
       "}",
       "point User = offset(from: Copy::Anchor, dx: 1, dy: 0)"
     ].join("\n"));
-    expect(next.match(/export point Anchor/g)).toHaveLength(1);
+    expect(next.match(/export { Anchor: Anchor }/g)).toHaveLength(1);
   });
 
   it("skips hidden and disabled instances by default and preserves included activity", () => {
@@ -1072,7 +1074,8 @@ describe("planInlineModule Checkpoint 1", () => {
       "nui 1",
       "record Pair(x: number)",
       "module Provider() {",
-      "  export const output: Pair = Pair(x: 3)",
+      "  const output: Pair = Pair(x: 3)",
+      "  export { output: output }",
       "}",
       "module Consumer(settings: Pair) {",
       "  point P = coordinate(x: settings.x, y: 0)",
@@ -1122,9 +1125,11 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(sourceReference && dslSemanticIdentityKey(sourceReference.identity)).toBe(
       `module:moduleInstance:${sourceInstance.statementId}`
     );
-    expect(exportReference && dslSemanticIdentityKey(exportReference.identity)).toBe(
-      `recordValue:${exported.exportedStatementId}`
-    );
+    expect(exported.sourceSlot?.targetStatementId).toBe(exported.exportedStatementId);
+    expect(exportReference?.identity).toEqual({ kind: "module", target: {
+      kind: "moduleExportSlot", statementId: exported.sourceSlot!.blockStatementId,
+      moduleStatementId: definition.statementId, entryIndex: 0
+    } });
   });
 
   it("composes a qualified record export with scalar, singular geometry, and array lowering", () => {
@@ -1134,7 +1139,8 @@ describe("planInlineModule Checkpoint 1", () => {
       "point Anchor = coordinate(x: 1, y: 2)",
       "point A = coordinate(x: 3, y: 4)",
       "module Provider() {",
-      "  export const output: Pair = Pair(x: 7)",
+      "  const output: Pair = Pair(x: 7)",
+      "  export { output: output }",
       "}",
       "module Mixed(width: number, anchor: point, points: point[], settings: Pair) {",
       "  group G {",
@@ -1192,9 +1198,11 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(sourceReference && dslSemanticIdentityKey(sourceReference.identity)).toBe(
       `module:moduleInstance:${sourceInstance.statementId}`
     );
-    expect(exportReference && dslSemanticIdentityKey(exportReference.identity)).toBe(
-      `recordValue:${exported.exportedStatementId}`
-    );
+    expect(exported.sourceSlot?.targetStatementId).toBe(exported.exportedStatementId);
+    expect(exportReference?.identity).toEqual({ kind: "module", target: {
+      kind: "moduleExportSlot", statementId: exported.sourceSlot!.blockStatementId,
+      moduleStatementId: definition.statementId, entryIndex: 0
+    } });
 
   });
 
@@ -1443,7 +1451,8 @@ describe("planInlineModule Checkpoint 1", () => {
       "module Outer() {",
       "  module Inner(p: number) {",
       "    const q: number = p + 1",
-      "    export point P = coordinate(x: q, y: 0)",
+      "    point P = coordinate(x: q, y: 0)",
+      "    export { P: P }",
       "  }",
       "  instance Child = Inner(p: 1)",
       "}",
@@ -1453,7 +1462,8 @@ describe("planInlineModule Checkpoint 1", () => {
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
     const nextSource = applyLineSplices(source, result.splices);
-    expect(nextSource).toContain("export point P = coordinate(x: q, y: 0)");
+    expect(nextSource).toContain("point P = coordinate(x: q, y: 0)");
+    expect(nextSource).toContain("export { P: P }");
     const next = compileCurrent(nextSource, "inline-nested-module-next");
     const index = createDslSemanticOccurrenceIndex(next);
     const useIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
@@ -1523,7 +1533,8 @@ describe("planInlineModule Checkpoint 1", () => {
     const source = [
       "nui 1",
       "module Inner() {",
-      "  export point P = coordinate(x: 1, y: 0)",
+      "  point P = coordinate(x: 1, y: 0)",
+      "  export { P: P }",
       "}",
       "module Outer() {",
       "  point Before = coordinate(x: 0, y: 0)",
@@ -1611,7 +1622,8 @@ describe("planInlineModule Checkpoint 1", () => {
     const source = [
       "nui 1",
       "module Stamp(width: number) {",
-      "  export point Anchor = coordinate(x: width, y: 0)",
+      "  point Anchor = coordinate(x: width, y: 0)",
+      "  export { Anchor: Anchor }",
       "}",
       "instance Copy = Stamp(width: 10)",
       "point User = offset(from: Copy.Anchor, dx: 1, dy: 0)",
@@ -1949,24 +1961,28 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
       "nui 1",
       "module Producer() {",
       "  line Edge = segment(start: (0, 0), end: (10, 0))",
-      "  export const exportedPaths: path[] = [Edge]",
+      "  const exportedPaths: path[] = [Edge]",
+      "  export { PublicPaths: exportedPaths }",
       "}",
       "module Consumer(paths: path[]) {",
       "}",
       "instance producer = Producer()",
-      "instance Use = Consumer(paths: producer.exportedPaths)"
+      "instance Use = Consumer(paths: producer.PublicPaths)"
     ].join("\n");
     const { compiled, result } = plan(source, ["Use"], {}, true);
     const exported = compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find((value) =>
-      value.name === "exportedPaths" && value.exported
+      value.name === "exportedPaths"
     );
     expect(exported?.type.elementType).toBe("path");
+    expect(compiled.moduleSemanticAnalysis?.definitions.find(def => def.name === "Producer")?.exports)
+      .toEqual([expect.objectContaining({ kind: "collection", name: "PublicPaths",
+        exportedStatementId: exported?.statementId, sourceSlot: expect.objectContaining({ entryIndex: 0 }) })]);
     expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
     if (result.status !== "planned") return;
 
     const nextSource = applyLineSplices(source, result.splices);
-    expect(nextSource).toContain("const paths: path[] = producer.exportedPaths");
-    expect(nextSource.match(/const paths: path\[\] = producer.exportedPaths/g)).toHaveLength(1);
+    expect(nextSource).toContain("const paths: path[] = producer.PublicPaths");
+    expect(nextSource.match(/const paths: path\[\] = producer.PublicPaths/g)).toHaveLength(1);
     const next = compileCurrent(nextSource, "inline-array-export-next", true);
     const groupIndex = next.statements.findIndex((statement) => statement.kind === "group" && statement.name === "Use");
     const generated = next.statements.find((statement) =>
@@ -1987,17 +2003,16 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
     );
     const producerId = next.statementMap?.statementIdByStatementIndex?.get(producerIndex);
     expect(producerId).toBeDefined();
-    expect(arrayValue.value.targetValueId).toBe(JSON.stringify(["module-array-export", producerId, "exportedPaths"]));
+    expect(arrayValue.value.targetValueId).toBe(JSON.stringify(["module-array-export", producerId, "PublicPaths"]));
     const producer = producerId
       ? next.moduleSemanticAnalysis?.instancesByStatementId.get(producerId)
       : undefined;
-    const resolvedExport = producer?.callee
-      ? next.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.values.find((value) =>
-          value.ownerModuleDefinitionStatementIndex === producer.callee?.definitionStatementIndex &&
-          value.exported &&
-          value.name === "exportedPaths"
-        )
-      : undefined;
+    const publicEntry = producer?.callee && next.moduleSemanticAnalysis?.definitionsByStatementId
+      .get(producer.callee.definitionStatementId)?.exports.find(entry => entry.name === "PublicPaths");
+    const resolvedExport = publicEntry && next.sourceLexicalNamespace?.geometryArraySemanticAnalysis
+      ?.valuesByStatementId.get(publicEntry.exportedStatementId);
+    expect(publicEntry?.sourceSlot?.targetStatementId).toBe(resolvedExport?.statementId);
+    expect(resolvedExport?.name).toBe("exportedPaths");
     expect(resolvedExport?.statementId).toBeDefined();
     expect(resolvedExport?.type.elementType).toBe("path");
   });
@@ -2133,7 +2148,7 @@ describe("planInlineModule Checkpoint 5 geometry-array parameters", () => {
 it("#2320 inlines a Record provider by exact receiver and export identities", () => {
   const source = [
     "nui 1", "record Pair(x: number)",
-    "module Provider(input: number) {", "  export const output: Pair = Pair(x: input)", "}",
+    "module Provider(input: number) {", "  const output: Pair = Pair(x: input)", "  export { output: output }", "}",
     "instance Source = Provider(input: 3)",
     "instance Other = Provider(input: 8)",
     "const Local: Pair = Pair(x: 17)",
@@ -2173,4 +2188,30 @@ it("#2320 inlines a Record provider by exact receiver and export identities", ()
       expect(point("Q")).toMatchObject({ kind: "point", x: 8, y: 17 });
     }
   }
+});
+
+it("#1967 inlines a grouped public alias to its proven internal path and retains entry comments", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  group Frame {",
+    "    line Edge = segment(start: (0, 0), end: (8, 0))", "  }",
+    "  export {", "    // Keep this authored note.", "    Visible: Frame::Edge, // Keep this trailing note.",
+    "  }", "}", "instance Part = Maker()",
+    "point P = offset(from: Part.Visible#end, dx: 1, dy: 0)"
+  ].join("\n");
+  const { result } = plan(source, ["Part"], {}, true);
+  expect(result.status, result.status === "rejected" ? result.message : undefined).toBe("planned");
+  if (result.status !== "planned") return;
+  const next = applyLineSplices(source, result.splices);
+  expect(next).toContain("group Part {");
+  expect(next).toContain("offset(from: Part::Frame::Edge#end, dx: 1, dy: 0)");
+  expect(next.match(/export \{/gu)).toHaveLength(1);
+  expect(next.match(/Keep this authored note\./gu)).toHaveLength(2);
+  expect(next.match(/Keep this trailing note\./gu)).toHaveLength(2);
+  const compiled = compileCurrent(next, "inlined-export-slot", true);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected exact compiled inline result");
+  const point = compiled.document.elements.find(element => element.name === "P");
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+  expect(point).toBeDefined();
+  expect(evaluateElements(compiled.document.elements, options).computedGeometry.get(point!.id))
+    .toMatchObject({ kind: "point", x: 9, y: 0 });
 });

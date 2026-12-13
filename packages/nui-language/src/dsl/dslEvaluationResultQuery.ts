@@ -725,13 +725,29 @@ const selectionForInitializer = (
       } else if ((node.kind === "valueIf" || node.kind === "valueMatch") && token.kind === "literal" && token.literal.kind === "choice" &&
           token.literal.raw === (node.kind === "valueIf" ? "if" : "match") && token.literal.span.start === node.span.start) {
         span = token.literal.span;
+      } else if (node.kind === "geometryProperty" && token.kind === "reference" && isInspectionCollectionLength(node)) {
+        if (token.name === node.elementName && sameSpan(token.nameSpan, node.elementNameSpan) &&
+            sameSpan(token.span, node.elementNameSpan) && token.span.start === node.span.start) {
+          const i = lowerBound(tokens.length, index => spanOf(tokens[index]!).start < token.span.start);
+          const member = tokens[i + 1];
+          if (tokens[i] === token && member?.kind === "rolePostfixProperty" && member.role === "member" &&
+              !member.optional && member.property === "length" && sameSpan(member.propertySpan, node.propertySpan) &&
+              member.span.end === node.span.end && token.span.end <= member.operatorSpan.start &&
+              proveCollection?.(node)) span = token.nameSpan;
+        }
       } else if (node.kind === "geometryProperty" && token.kind === "geometryProperty") {
         if (sameSpan(token.span, node.span) && sameSpan(token.elementNameSpan, node.elementNameSpan) &&
             sameSpan(token.propertySpan, node.propertySpan) && token.elementName === node.elementName &&
-            token.property === node.property) span = node.propertySpan;
+            token.property === node.property) {
+          // Legacy lexing returns one token for both parts. Add only the
+          // proven collection receiver, not a new target for the dot.
+          span = isInspectionCollectionLength(node) &&
+            classifyDslCaretHit(caretSpan(token.elementNameSpan), local, length) !== "none" &&
+            logicalText.slice(token.elementNameSpan.end, token.propertySpan.start).trim() === "." &&
+            proveCollection?.(node) ? token.elementNameSpan : node.propertySpan;
+        }
       } else if (node.kind === "geometryProperty" && token.kind === "rolePostfixProperty") {
-        // The compiled node proves the receiver and read. Only a geometry
-        // selector inside its property span can select that numeric value.
+        // Match the authored member or geometry selector to the compiled read.
         if (token.role === "member" && !token.optional && token.property === "length" &&
             sameSpan(token.propertySpan, node.propertySpan) && proveCollection?.(node)) {
           span = token.propertySpan;
@@ -862,6 +878,46 @@ const queryDslNamedDrawable = (
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
       mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
+  if (element.type === "materializedPoint" || element.type === "materializedLine" || element.type === "materializedPath") {
+    const category = element.type === "materializedPoint" ? "point" : element.type === "materializedLine" ? "line" : "path";
+    const allowedKinds: readonly DslDrawableEvaluationPublicationKind[] = category === "path"
+      ? ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"]
+      : [category];
+    const declaration = authored[0]!;
+    const statementId = mapping.statementIdByStatementIndex?.get(index);
+    const info = mapping.byElementId.get(id);
+    if (!compiled.document || (pointOnly && category !== "point") || statement.category !== category ||
+        statement.construction !== "from" || statement.sourceRevision !== map.sourceRevision ||
+        !namespace || !scope || !statementId || !info || !statement.nameSpan ||
+        declaration.statement !== statement || declaration.scopeId !== scope || declaration.name !== statement.name ||
+        declaration.nameSpan?.start !== statement.nameSpan.start || declaration.nameSpan.end !== statement.nameSpan.end ||
+        element.name !== statement.name || mapping.statementIndexByStatementId?.get(statementId) !== index ||
+        mapping.statements[index] !== info || mapping.statementRangeById.get(statementId) !== info) return null;
+    // The selected declaration must be inside actual authored Groups all
+    // the way to the canonical root, not just a chain labeled "group".
+    const { scopeIndex } = namespace;
+    let ownerId = scope;
+    let member = index;
+    for (let remaining = maxInspectionNodes; remaining > 0; remaining--) {
+      const owner = scopeIndex.scopes.get(ownerId);
+      if (!owner || owner.id !== ownerId || scopeIndex.scopeOfStatement.get(member) !== ownerId ||
+          member < owner.entryStatementIndex || member >= owner.exitStatementIndex) return null;
+      if (ownerId === scopeIndex.rootScopeId) {
+        if (owner.kind !== "root" || owner.parentId !== null || owner.openingStatementIndex !== null ||
+            compiled.statements[member]?.enclosing !== null) return null;
+        return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
+      }
+      const opening = owner.openingStatementIndex;
+      const group = opening === null ? undefined : compiled.statements[opening];
+      if (owner.kind !== "group" || !owner.parentId || opening === null || opening >= member ||
+          group?.kind !== "group" || !group.opensBlock || group.sourceRevision !== map.sourceRevision ||
+          compiled.statements[member]?.enclosing?.statementIndex !== opening ||
+          compiled.statements[member]?.enclosing?.branch !== "then") return null;
+      member = opening;
+      ownerId = owner.parentId;
+    }
+    return null;
+  }
   const allowedKinds = drawablePublicationKinds(element);
   if (!allowedKinds || (pointOnly && allowedKinds[0] !== "point")) return null;
   return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
@@ -1086,22 +1142,31 @@ const proveModuleExport = (compiled: CompiledDslDocument, node: TypedScalarExpre
   // The public pre-resolved catalog seed is attached to the call site; the
   // declaration identity encoded in the runtime binding and version is foreign/local definition-owned.
   const exported = selected.definition.exports.find(item => item.kind === "scalar" &&
-    item.exportedStatementId === target.exportedStatementId && item.exportedStatementIndex === target.exportedStatementIndex);
+    item.name === target.exportName && item.exportedStatementId === target.exportedStatementId &&
+    item.exportedStatementIndex === target.exportedStatementIndex);
   if (!exported || exported.kind !== "scalar" || exported.declaredType.kind !== target.declaredType.kind) return null;
-  // As in the scalar lowerer, the already resolved callee owns the export's
-  // document. A root semantic projection can qualify the deferred local ID
-  // with its own root document, which does not own the declaration.
   const runtime = compiled.moduleRuntimeContext;
   if (runtime) {
     const definitionIdentity = instance.callee?.definitionIdentity;
     const definingDocument = runtime.documentFor(definitionIdentity?.documentId);
     const declaration = definingDocument?.statements[target.exportedStatementIndex];
-    if (!definitionIdentity || target.exportedIdentity?.documentId !== definitionIdentity.documentId &&
-          target.exportedIdentity?.documentId !== runtime.rootDocumentId ||
-        declaration?.kind !== "typedDeclaration" || !declaration.exported ||
-        definingDocument?.statementIdByStatementIndex.get(target.exportedStatementIndex) !== target.exportedStatementId ||
+    if (!definitionIdentity || !definingDocument || declaration?.kind !== "typedDeclaration" ||
+        definingDocument.statementIdByStatementIndex.get(target.exportedStatementIndex) !== target.exportedStatementId ||
         exported.exportedIdentity && (exported.exportedIdentity.documentId !== definitionIdentity.documentId ||
           exported.exportedIdentity.localIdentity !== target.exportedStatementId)) return null;
+    const slot = exported.sourceSlot;
+    if (slot) {
+      const block = definingDocument.statements[slot.blockStatementIndex];
+      const authored = block?.kind === "moduleExportBlock" ? block.entries[slot.entryIndex] : undefined;
+      if (target.exportedIdentity?.documentId !== definitionIdentity.documentId ||
+          exported.exportedIdentity?.documentId !== definitionIdentity.documentId ||
+          slot.targetStatementId !== target.exportedStatementId || slot.targetStatementIndex !== target.exportedStatementIndex ||
+          selected.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
+          definingDocument.statementIdByStatementIndex.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+          block?.enclosing?.statementIndex !== selected.definition.statementIndex || authored?.name !== exported.name) return null;
+    } else if (!declaration.exported ||
+        (target.exportedIdentity?.documentId !== definitionIdentity.documentId &&
+          target.exportedIdentity?.documentId !== runtime.rootDocumentId)) return null;
   }
   const binding = proveModuleScalarBinding(compiled, bindingId, versionId, target.declaredType.kind, instance.statementIndex);
   return binding ? { proof: binding.proof, instanceId: selected.id } : null;

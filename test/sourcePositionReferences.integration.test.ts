@@ -11,11 +11,12 @@ describe("source-position geometry references (#1567)", () => {
   it("preserves exported const prefixes in caller recipe arguments", () => {
     const fixture = fixtureFromSource(`nui 1
 module Source() {
- export line L = segment(start: (0, 0), end: (10, 0))
- export const original: line = L
+ line L = segment(start: (0, 0), end: (10, 0))
+ const original: line = L
  move L(from: (0, 0), to: (5, 0))
- export const shifted: line = L
+ const shifted: line = L
  reverse L()
+  export { L: L, original: original, shifted: shifted }
 }
 instance I = Source()
 line Caller = segment(start: (0, 0), end: (2, 0))

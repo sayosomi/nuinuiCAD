@@ -428,12 +428,13 @@ export const inspectNuiDocument = async (
   ) ?? [];
   let currentCompiled = localCompiled;
   let graphCompileUnavailable = false;
+  let moduleAnalysis: ReturnType<typeof analyzeMultiDocumentModuleSemantics> | undefined;
   // Use the existing authoring graph and its already-parsed exact root.
   // Do not construct a second graph or change the edit/evaluate snapshot API.
   if (root?.imports.length) {
     if (graph.valid && root.valid && root.artifact.source === graph.rootSource) {
-      const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
-      const context = createModuleRuntimeContext(graph, analysis);
+      moduleAnalysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
+      const context = createModuleRuntimeContext(graph, moduleAnalysis);
       if (context.valid || context.isolatedRootTransformCopyDiagnostic) {
         currentCompiled = compileDslDocument(source.normalizedSource, {
           preparsed: root.artifact.parsed,
@@ -463,7 +464,7 @@ export const inspectNuiDocument = async (
       physicalSpan: { sourceRevision: source.sourceRevision, segments: [location.range] }, exactSpanOnly: true
     }, source.sourceRevision, source.normalizedSource, lineStarts)];
   }) : [];
-  const rootLintDiagnostics = analyzeMultiDocumentLintDiagnostics({ graph })
+  const rootLintDiagnostics = analyzeMultiDocumentLintDiagnostics({ graph, moduleAnalysis })
     .filter((diagnostic) =>
       diagnostic.location.source.kind === "root-current" &&
       diagnostic.location.source.documentId === rootDocumentId &&

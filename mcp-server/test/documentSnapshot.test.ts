@@ -311,6 +311,36 @@ describe("#2351 example-scoped imports in document_inspect", () => {
       .toEqual(["changedB", "fromA"]);
   });
 
+  it("reports only exact unused root aliases when an example shadows a root import", async () => {
+    const source = [
+      "nui 1", 'import "./root.nui" as shared', "example {",
+      '  import "./used.nui" as shared', '  import "./spare.nui" as previewOnly',
+      "  instance Sample = shared::Used()", "}"
+    ].join("\r\n");
+    const files = await makeTempWorkspace({
+      "main.nui": source,
+      "root.nui": ['nui 1', 'import "./spare.nui" as savedOnly', "export module Root() {", "}"].join("\n"),
+      "used.nui": ["nui 1", "export module Used() {",
+        "  line Visible = segment(start: (0, 0), end: (12, 0))", "}"].join("\n"),
+      "spare.nui": ["nui 1", "export module Spare() {", "}"].join("\n")
+    });
+    const result = await inspectNuiDocument(files.get("main.nui")!);
+    expect(result.compileStatus).toBe("valid");
+    expect(result.diagnostics.compile).toEqual([]);
+    expect(result.summary.elements.filter(element => element.type === "line").map(element => element.name))
+      .toEqual(["Visible"]);
+    const rows = result.diagnostics.lint.filter(diagnostic => diagnostic.code === "unused-import");
+    expect(rows.map(row => [
+      row.severity, row.presentation, row.sourceRevision, row.range?.segments[0]?.from.line,
+      rangeText(source, row.range!)
+    ])).toEqual([
+      ["warning", { key: "diagnostic.unused-import", parameters: { name: "shared" } },
+        result.lifecycle.sourceRevision, 2, "shared"],
+      ["warning", { key: "diagnostic.unused-import", parameters: { name: "previewOnly" } },
+        result.lifecycle.sourceRevision, 5, "previewOnly"]
+    ]);
+  });
+
   it("reports an example-only missing dependency on the authored import and refuses geometry", async () => {
     const source = ["nui 1", "example {", '  import "./missing.nui" as missing',
       "  point local = coordinate(x: 3, y: 4)", "}"].join("\r\n");

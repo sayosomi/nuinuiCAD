@@ -245,28 +245,30 @@ describe("logicalStatementSourceMap", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  export const amount: number =",
+      "  const amount: number =",
       "    if (true) {",
       "    10",
       "  } else {",
       "    20",
       "  }",
-      "  export const side: choice(left, right) =",
+      "  const side: choice(left, right) =",
       "    if (true) {",
       "    @left",
       "  } else {",
       "    @right",
       "  }",
       "  const after: number = 30",
+      "  export { amount: amount, side: side }",
       "}"
     ].join("\n");
     const map = createLogicalStatementSourceMap({ normalizedSource: source, sourceRevision: 11 });
     expect(map.statements.map((statement) => statement.logicalText)).toEqual([
       "nui 1",
       "module M() {",
-      "export const amount: number = if (true) { 10 } else { 20 }",
-      "export const side: choice(left, right) = if (true) { @left } else { @right }",
+      "const amount: number = if (true) { 10 } else { 20 }",
+      "const side: choice(left, right) = if (true) { @left } else { @right }",
       "const after: number = 30",
+      "export { amount: amount, side: side }",
       "}"
     ]);
   });

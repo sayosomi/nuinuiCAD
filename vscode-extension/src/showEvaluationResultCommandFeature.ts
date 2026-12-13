@@ -55,7 +55,12 @@ const sameCapture = (a: Capture, b: Capture) =>
   (!a.graphAuthority || a.graphAuthority.isCurrent()) &&
   sameSemantic(a.semantic, b.semantic);
 
-type Item = vscode.QuickPickItem & { copy?: string };
+type ResultItem = vscode.QuickPickItem & { copy: string };
+type ReasonItem = vscode.QuickPickItem & { copy?: never };
+type Item = ResultItem | ReasonItem;
+
+// Success producers never construct native picker items or add a prefix.
+type SuccessRow = { valueLabel: string; explanation: string; rawCopy: string };
 
 const displayText = (text: string): string => text
   .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, character => {
@@ -66,16 +71,19 @@ const displayText = (text: string): string => text
 
 const numberText = (number: number): string => Object.is(number, -0) ? "-0" : String(number);
 
-const resultItemFor = (
+const publishableResult = (row: SuccessRow): ResultItem => ({
+  label: row.valueLabel, description: "= " + displayText(row.explanation), copy: row.rawCopy
+});
+
+const successRowFor = (
   value: { kind: "number"; value: number } | { kind: "boolean"; value: boolean } | { kind: "string"; value: string },
   description: { expression: string } | { field: string }
-): Item => {
+): SuccessRow => {
   const copy = value.kind === "number" ? numberText(value.value) : String(value.value);
   return {
-    label: value.kind === "string" ? displayText(JSON.stringify(value.value)) : copy,
-    description: "expression" in description
-      ? "= " + displayText(description.expression) : displayText(description.field),
-    copy
+    valueLabel: value.kind === "string" ? displayText(JSON.stringify(value.value)) : copy,
+    explanation: "expression" in description ? description.expression : description.field,
+    rawCopy: copy
   };
 };
 
@@ -91,14 +99,14 @@ const drawableFields = {
     text: "文字列", fontSize: "文字サイズ", angleDeg: "角度", widthMm: "幅", heightMm: "高さ" }
 } satisfies Record<"en" | "ja", Record<DrawableResultRow["field"], string>>;
 
-const resultItemForDrawable = (row: DrawableResultRow, fields: Record<DrawableResultRow["field"], string>): Item => {
+const successRowForDrawable = (row: DrawableResultRow, fields: Record<DrawableResultRow["field"], string>): SuccessRow => {
   const description = fields[row.field];
   const value = row.value;
-  if (typeof value === "number") return resultItemFor({ kind: "number", value }, { field: description });
-  if (typeof value === "boolean") return resultItemFor({ kind: "boolean", value }, { field: description });
-  if (typeof value === "string") return resultItemFor({ kind: "string", value }, { field: description });
+  if (typeof value === "number") return successRowFor({ kind: "number", value }, { field: description });
+  if (typeof value === "boolean") return successRowFor({ kind: "boolean", value }, { field: description });
+  if (typeof value === "string") return successRowFor({ kind: "string", value }, { field: description });
   const copy = `(${numberText(value[0])}, ${numberText(value[1])})`;
-  return { label: copy, description, copy };
+  return { valueLabel: copy, explanation: description, rawCopy: copy };
 };
 
 const messages = {
@@ -244,7 +252,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     let closed = false;
     let accepting = false;
     let ready: ReadonlySet<Item> | undefined;
-    let reason: Item | undefined;
+    let reason: ReasonItem | undefined;
     let proof: Capture | null = null;
 
     const close = () => {
@@ -265,15 +273,25 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const cancelIfStale = () => {
       if (!selectionIsCurrent() || (proof && !proofIsCurrent(proof))) close();
     };
-    const setItems = (items: readonly Item[], successful = false) => {
-      ready = successful ? new Set(items) : undefined;
-      reason = successful ? undefined : items[0];
+    const publish = (publication: { kind: "success"; rows: readonly SuccessRow[] } |
+      { kind: "reason"; detail: string }) => {
+      let items: readonly Item[];
+      if (publication.kind === "success") {
+        items = publication.rows.map(publishableResult);
+        ready = new Set(items);
+        reason = undefined;
+      } else {
+        ready = undefined;
+        reason = { label: text.close, detail: publication.detail };
+        items = [reason];
+      }
       picker.busy = false;
       picker.placeholder = undefined;
       picker.items = items;
       picker.activeItems = items.slice(0, 1);
     };
-    const setReason = (detail: string) => setItems([{ label: text.close, detail }]);
+    const setResults = (rows: readonly SuccessRow[]) => publish({ kind: "success", rows });
+    const setReason = (detail: string) => publish({ kind: "reason", detail });
     listeners.push(
       picker.onDidHide(close),
       picker.onDidAccept(() => {
@@ -359,30 +377,30 @@ export const registerVscodeShowEvaluationResultFeature = ({
       const rows = target.kind === "namedDrawable"
         ? drawableEvaluationResultRows(evaluated.evaluation, target.value.elementId, target.value.allowedKinds)
         : immutablePointEvaluationResultRows(evaluated.evaluation, target.value.occurrence);
-      return rows ? setItems(rows.map(row => resultItemForDrawable(row, drawableFields[locale])), true) : setReason(text.noValue);
+      return rows ? setResults(rows.map(row => successRowForDrawable(row, drawableFields[locale]))) : setReason(text.noValue);
     }
     if (target.kind === "condition") {
       const value = readDslConditionEvaluationResult(target.value, evaluated.evaluation.conditionEvaluationTraces);
-      return value ? setItems([resultItemFor(value, { expression: target.value.expression })], true) : setReason(text.noValue);
+      return value ? setResults([successRowFor(value, { expression: target.value.expression })]) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumericLiteral") {
       const rows = readDslDrawableNumericLiteralInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
       const selected = rows?.[0];
-      return selected ? setItems([resultItemFor(selected.value, { expression: selected.expression })], true) : setReason(text.noValue);
+      return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumeric") {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
       const selected = rows?.[0];
-      return selected ? setItems([resultItemFor(selected.value, { expression: selected.expression })], true) : setReason(text.noValue);
+      return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
     }
     const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
     if (selector) {
       const rows = readDslScalarInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult, value);
       const selected = rows?.[0];
-      return selected ? setItems([resultItemFor(selected.value, { expression: selected.expression })], true) : setReason(text.noValue);
+      return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
     }
-    return setItems([resultItemFor(value, { expression: target.value.expression })], true);
+    return setResults([successRowFor(value, { expression: target.value.expression })]);
   });
   return { dispose() {
     disposed = true;

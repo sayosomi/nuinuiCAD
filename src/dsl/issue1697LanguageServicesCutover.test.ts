@@ -274,7 +274,8 @@ const invalidQuoted: number = front::"edge"#length`;
     const source = `nui 1
 point base = coordinate(x: 0, y: 0)
 module Marker(base: point) {
-  export point P = coordinate(x: base#x, y: 0)
+  point P = coordinate(x: base#x, y: 0)
+  export { P: P }
 }
 instance marker = Marker(base)`;
     const snapshot = compile(source);
@@ -378,7 +379,8 @@ move A(from: B#start, to: (0, 0))`;
   it("proves imported Module ownership while retaining the local caller shorthand identity", async () => {
     const libraryText = `nui 1
 export module Pocket(幅: number) {
-  export const measure: number = 幅
+  const measure: number = 幅
+  export { measure: measure }
 }`;
     const source = `nui 1
 import "./@library.nui" as library
@@ -474,11 +476,11 @@ const copied: number = Use.measure`;
 
   it("keeps a local Module export separate from an explicitly spelled same-name argument", () => {
     const source = shorthandSource
-      .replace("const copied:", "export const copied:")
+      .replace("\n}\n", "\n  export { copied: copied }\n}\n")
       .replace("Foo(width)", "Foo(width: width)") + "\nconst result: number = Use.copied";
     const snapshot = compile(source);
     expect(errors(snapshot)).toEqual([]);
-    const declarationRange = range(source, "export const copied", "copied");
+    const declarationRange = range(source, "export { copied:", "copied");
     const referenceRange = range(source, "Use.copied", "copied");
     expect(queryDslDefinition({ ...snapshot, position: referenceRange.from })).toEqual({ declarationRange, referenceRange });
     expect(queryDslReferences({ ...snapshot, position: declarationRange.from })).toEqual({

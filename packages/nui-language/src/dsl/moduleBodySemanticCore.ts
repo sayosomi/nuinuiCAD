@@ -5,8 +5,7 @@ import {
   bareConstructionFor,
   commonArgSpecs,
   constructionFor,
-  isGeometryDeclarationCategory,
-  type DslGeometryDeclarationCategory
+  isGeometryDeclarationCategory
 } from "./dslConstructions";
 import { isElementDslStatement } from "./dslParser";
 import { splitDslList, unquoteDslString } from "./dslTokens";
@@ -34,8 +33,7 @@ import type {
   ModuleImmutableCarrySemantic,
   ModuleScalarExpressionSemantic,
   ModuleSemanticAnalysisInput,
-  ModuleTextTemplateHoleSite,
-  ResolvedModuleExport
+  ModuleTextTemplateHoleSite
 } from "./moduleSemanticTypes";
 import type {
   ModuleGeometryBuiltinReferenceInput,
@@ -45,9 +43,8 @@ import type {
   ModuleScalarLocalDiagnostic,
   ModuleScalarReferenceResolution
 } from "./moduleScalarExpression";
-import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
-import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { geometryValueConstructionControlFlowUnsupported } from "./geometryValueConstructionScope";
 
 export type ModuleBodyDefinition = {
@@ -107,7 +104,6 @@ export type ModuleBodySemanticResult = {
   localGeometryValues: ModuleGeometryValueSemantic[];
   immutableCarries: ModuleImmutableCarrySemantic[];
   bodyStatements: ModuleBodyStatementSemantic[];
-  exports: ResolvedModuleExport[];
 };
 
 const isAllowedModuleBodyStatement = (statement: DslStatement): boolean => {
@@ -123,8 +119,7 @@ const isAllowedModuleBodyStatement = (statement: DslStatement): boolean => {
   return statement.category === "mutation" && bareConstructionFor(statement.construction) !== null;
 };
 
-const isDirectModuleChild = (statement: DslStatement, moduleIndex: number) =>
-  statement.enclosing?.statementIndex === moduleIndex;
+
 
 const getParameterDefinitionsForType = (type: string) =>
   // The registry is the source of truth. This object is only a shape carrier;
@@ -190,8 +185,6 @@ export const analyzeModuleBody = ({
   const localGeometryValues: ModuleGeometryValueSemantic[] = [];
   const immutableCarries: ModuleImmutableCarrySemantic[] = [];
   const bodyStatements: ModuleBodyStatementSemantic[] = [];
-  const exports: ResolvedModuleExport[] = [];
-  const exportByName = new Map<string, ResolvedModuleExport>();
   const conditionSemantics = new Map<number, ModuleScalarExpressionSemantic>();
 
   const analyzeExpression = (
@@ -215,20 +208,6 @@ export const analyzeModuleBody = ({
     geometryPropertyResolver,
     geometryBuiltinResolver
   );
-
-  const registerExport = (entry: ResolvedModuleExport, span: DslSpan) => {
-    if (exportByName.has(entry.name)) {
-      addLocal(entry.exportedStatementIndex, {
-        code: "module-duplicate-export",
-        span,
-        message: `module export「${entry.name}」が重複しています。`,
-        presentation: { key: "diagnostic.module-duplicate-export", parameters: { name: entry.name } }
-      });
-      return;
-    }
-    exportByName.set(entry.name, entry);
-    exports.push(entry);
-  };
 
   const sourceTextFor = (statementIndex: number) => input.logicalTextByStatementIndex?.get(statementIndex) ?? "";
   const addScalar = (
@@ -493,6 +472,7 @@ export const analyzeModuleBody = ({
 
   for (const statementIndex of definition.bodyStatementIndexes) {
     const statement = statements[statementIndex];
+    if (statement.kind === "moduleExportBlock") continue;
     const statementId = stableStatementIdByIndex.get(statementIndex) ??
       (statement.kind === "transformation" ? `transformation:${statementIndex}` : undefined);
     if (!isAllowedModuleBodyStatement(statement)) {
@@ -938,36 +918,6 @@ export const analyzeModuleBody = ({
         };
         localGeometryValues.push(value);
         registerGeometryValue(value);
-        if (statement.exported) {
-          if (!isDirectModuleChild(statement, definition.statementIndex) || !statement.name) {
-            addLocal(statementIndex, {
-              code: "module-invalid-export",
-              span: statement.exportSpan ?? statement.nameSpan ?? statement.keywordSpan,
-              message: "export は module 直下の名前付き geometry または scalar declaration にのみ指定できます。",
-              presentation: { key: "diagnostic.module-invalid-export" }
-            });
-          } else if (initializer || construction || valueExpression) {
-            registerExport({
-              kind: "geometry",
-              ownerModuleDefinitionStatementId: definition.statementId,
-              exportedStatementId: statementId,
-              exportedStatementIndex: statementIndex,
-              sourceOrder: statementIndex,
-              name: statement.name,
-              category: null,
-              interfaceType: geometryInterfaceType,
-              backingTarget: {
-                kind: "geometryValue",
-                statementId,
-                statementIndex,
-                declaredInterfaceType: geometryInterfaceType,
-                backingTarget: initializer?.target ?? null,
-                ownerModuleDefinitionStatementId: definition.statementId,
-                ownerModuleDefinitionStatementIndex: definition.statementIndex
-              }
-            }, statement.exportSpan ?? statement.nameSpan ?? statement.keywordSpan);
-          }
-        }
       } else if (!isDslArrayValueType(requiredValueType)) {
         const declaredType = scalarExpressionTypeOfDslValueType(statement.valueType);
         const initializerSpan = statement.payloadSpans.initializer;
@@ -986,28 +936,6 @@ export const analyzeModuleBody = ({
           : null;
         localScalars.push({ statementId, statementIndex, name: statement.name, type: declaredType, bindingKind: statement.bindingKind, initializer });
         if (initializer && initializerSpan) bodySemantic.scalarExpressions = [{ parameterKey: null, span: initializerSpan, expression: initializer }];
-        const exportedDeclaredType = scalarTypeOfDslValueType(dslRequiredValueTypeOf(statement.valueType));
-        if (statement.exported) {
-          if (!isDirectModuleChild(statement, definition.statementIndex) || !statement.name || !declaredType) {
-            addLocal(statementIndex, {
-              code: "module-invalid-export",
-              span: statement.exportSpan ?? statement.nameSpan ?? statement.keywordSpan,
-              message: "export は module 直下の名前付き geometry または scalar declaration にのみ指定できます。",
-              presentation: { key: "diagnostic.module-invalid-export" }
-            });
-          } else if (statementId) {
-            registerExport({
-              kind: "scalar",
-              ownerModuleDefinitionStatementId: definition.statementId,
-              exportedStatementId: statementId,
-              exportedStatementIndex: statementIndex,
-              sourceOrder: statementIndex,
-              name: statement.name,
-              declaredType: exportedDeclaredType!,
-              bindingKind: statement.bindingKind
-            }, statement.exportSpan ?? statement.nameSpan ?? statement.keywordSpan);
-          }
-        }
       }
     } else if (statement.kind === "transformation") {
       const source = sourceTextFor(statementIndex);
@@ -1027,29 +955,6 @@ export const analyzeModuleBody = ({
       }
       if (bodySemantic) bodySemantic.scalarExpressions = [...bodySemantic.scalarExpressions].sort((left, right) => left.span.start - right.span.start);
     } else if (statement.kind === "group" || statement.kind === "element") {
-      if (statement.kind === "element" && statement.exported) {
-        const category: DslGeometryDeclarationCategory | null = isGeometryDeclarationCategory(statement.category) ? statement.category : null;
-        if (!isDirectModuleChild(statement, definition.statementIndex) || !statement.name || !category) {
-          addLocal(statementIndex, {
-            code: "module-invalid-export",
-            span: statement.exportSpan ?? statement.nameSpan ?? statement.keywordSpan,
-            message: "export は module 直下の名前付き geometry または scalar declaration にのみ指定できます。",
-            presentation: { key: "diagnostic.module-invalid-export" }
-          });
-        } else if (statementId) {
-          registerExport({
-            kind: "geometry",
-            ownerModuleDefinitionStatementId: definition.statementId,
-            exportedStatementId: statementId,
-            exportedStatementIndex: statementIndex,
-            sourceOrder: statementIndex,
-            name: statement.name,
-            category,
-            interfaceType: moduleGeometryInterfaceTypeOfElement(statement)
-              ?? (category === "point" ? "point" : "path")
-          }, statement.exportSpan ?? statement.nameSpan ?? statement.keywordSpan);
-        }
-      }
       const spec = statement.kind === "group" ? constructionFor("group", "") : constructionFor(statement.category, statement.construction);
       if (spec) {
         const specialArgs = [...(spec.args ?? []), ...commonArgSpecs].filter((arg) => arg.special);
@@ -1183,5 +1088,5 @@ export const analyzeModuleBody = ({
     }
     if (bodySemantic) bodyStatements.push(bodySemantic);
   }
-  return { localScalars, localGeometryValues, immutableCarries, bodyStatements, exports };
+  return { localScalars, localGeometryValues, immutableCarries, bodyStatements };
 };

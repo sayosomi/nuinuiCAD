@@ -79,7 +79,8 @@ describe("headless MCP semantic document queries", () => {
     const source = [
       "nui 1",
       "module Panel() {",
-      "  export line Edge = segment(start: (0, 0), end: (10, 5))",
+      "  line Edge = segment(start: (0, 0), end: (10, 5))",
+      "  export { Edge: Edge }",
       "}",
       "group G {",
       "  instance M = Panel()",
@@ -92,7 +93,7 @@ describe("headless MCP semantic document queries", () => {
     const normalized = normalizedSourceFor(source);
     const memberOffset = normalized.indexOf("G::M.Edge") + "G::M.".length;
     const finalMemberOffset = normalized.lastIndexOf("G::M.Edge") + "G::M.".length;
-    const declarationOffset = normalized.indexOf("export line Edge") + "export line ".length;
+    const declarationOffset = normalized.indexOf("Edge: Edge }");
     const primary = AutomationDocument.fromSource(source, true).getState().currentCompiled;
     expect(primary.diagnostics.filter(d => d.severity === "error"), "initial compile").toEqual([]);
     const mcp = await loadFreshNuiDocumentSnapshot(filePath, "document_definition", true);

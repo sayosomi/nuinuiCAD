@@ -16,10 +16,12 @@ export type NuiHoverFeatureSessionFor = (
 
 export const registerNuiHoverFeature = ({
   rustProcessOwner,
-  sessionFor
+  sessionFor,
+  displayLanguageFor
 }: {
   rustProcessOwner: Pick<RustEvaluationProcessOwner, "get">;
   sessionFor: NuiHoverFeatureSessionFor;
+  displayLanguageFor?: () => string;
 }): vscode.Disposable => {
   // Some focused Extension Host tests provide only the language APIs they
   // exercise. Production VS Code always supplies registerHoverProvider.
@@ -40,7 +42,7 @@ export const registerNuiHoverFeature = ({
   const hoverProvider = registerHoverProvider.call(
     vscode.languages,
     nuiHoverSelector,
-    createNuiHoverProvider(sessionFor, runtimeEvaluation)
+    createNuiHoverProvider(sessionFor, runtimeEvaluation, displayLanguageFor)
   );
 
   const registerCommand = (vscode.commands as typeof vscode.commands & {

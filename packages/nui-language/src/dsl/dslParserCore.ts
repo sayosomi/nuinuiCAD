@@ -44,7 +44,7 @@ import {
   type DslModuleParsedStatement,
   type DslModuleParseResult
 } from "./dslModuleParser";
-import { parseDslExportStatement } from "./dslExportParser";
+import { parseDslExportStatement, parseDslModuleExportBlock } from "./dslExportParser";
 import {
   directRootExampleImportOwner,
   parseDslFileReExportStatement,
@@ -985,6 +985,30 @@ const parseLine = (
       diagnostics: [removedProfileSyntax]
     };
   }
+  const exportBlock = /^export\s*\{/.test(logicalText) ? parseDslModuleExportBlock(logicalText) : null;
+  if (exportBlock) {
+    return {
+      statement: {
+        ...baseFrom({ name: "", nameSpan: null, keywordSpan: { start: 0, end: 6 },
+          opensBlock: false, payloadSpans: {}, attrs: [] }, line, endLine),
+        kind: "moduleExportBlock",
+        // Partial syntax is not authority for dirty Source completion or lowering.
+        entries: exportBlock.diagnostics.length ? [] : exportBlock.entries
+      },
+      diagnostics: exportBlock.diagnostics.map(item => {
+        const primary = project(item.span);
+        const first = item.firstNameSpan ? project(item.firstNameSpan) : null;
+        return {
+          ...diagnostic(line, item.message, item.code, primary ?? undefined, item.presentation),
+          exactSpanOnly: true,
+          ...(first ? { relatedInformation: [{
+            message: "First export with this name", physicalSpan: first,
+            presentation: { key: "diagnostic.related.first-export" }
+          }] } : {})
+        };
+      })
+    };
+  }
   if (keyword === dslStatementKeywords.export) {
     const target = splitDslTerms(logicalText)[1]?.text;
     if (target && (target.startsWith("@") || target.includes("::"))) {
@@ -1076,6 +1100,7 @@ export const blockFrameKind = (statement: DslStatement): BlockFrame["kind"] | nu
 const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnostic[]) => {
   const stack: BlockFrame[] = [];
   let hasExample = false;
+  const modulesWithExportBlock = new Set<number>();
   const enclosingOf = () => {
     const top = stack.at(-1);
     return top ? { statementIndex: top.statementIndex, branch: top.branch } : null;
@@ -1150,6 +1175,28 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
     }
     if (statement.kind === "fileReExport" && statement.enclosing) {
       diagnostics.push(diagnostic(statement.line, "file re-export は文書のトップレベルにのみ書けます。", "file-reexport-top-level-only"));
+    }
+    if ((statement.kind === "typedDeclaration" || statement.kind === "element") &&
+        statement.exported && stack.some(frame => frame.kind === "moduleDefinition")) {
+      diagnostics.push({
+        ...diagnostic(statement.line,
+          "Module 内の宣言に export 修飾子は使用できません。export { 公開名: 内部名 } を使用してください。",
+          "module-declaration-export-retired", statement.exportPhysicalSpan ?? undefined),
+        exactSpanOnly: true
+      });
+      // Invalid Source must not publish a member to dirty completion or any other semantic consumer.
+      statement.exported = false;
+    }
+    if (statement.kind === "moduleExportBlock") {
+      if (top?.kind !== "moduleDefinition") {
+        diagnostics.push(diagnostic(statement.line, "export ブロックは Module 定義の直下にのみ書けます。",
+          "module-export-block-scope", statement.keywordPhysicalSpan ?? undefined));
+      } else if (modulesWithExportBlock.has(top.statementIndex)) {
+        diagnostics.push(diagnostic(statement.line, "Module 内の export ブロックは1つだけです。",
+          "module-export-block-duplicate", statement.keywordPhysicalSpan ?? undefined));
+      } else {
+        modulesWithExportBlock.add(top.statementIndex);
+      }
     }
     if (statement.kind === "moduleDefinition" && statement.exported && statement.enclosing) {
       diagnostics.push(diagnostic(statement.line, "export module は文書のトップレベルにのみ書けます。", "module-export-top-level-only"));
@@ -1302,6 +1349,12 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
     keywordPhysicalSpan: project(statement.keywordSpan),
     payloadPhysicalSpans: Object.fromEntries(Object.entries(statement.payloadSpans).map(([key, span]) => [key, project(span)]))
   });
+  if (statement.kind === "moduleExportBlock") {
+    statement.entries = statement.entries.map(entry => ({
+      ...entry, namePhysicalSpan: project(entry.nameSpan), targetPhysicalSpan: project(entry.targetSpan),
+      targetSegmentPhysicalSpans: entry.targetSegments.map(segment => project(segment))
+    }));
+  }
   if (statement.kind === "example" && statement.modifierNameSpans) {
     statement.modifierNamePhysicalSpans = statement.modifierNameSpans.map(span => project(span));
   }

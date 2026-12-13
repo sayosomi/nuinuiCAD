@@ -62,7 +62,9 @@ describe("#1535 closed 188-cell conformance matrix", () => {
   });
   for (const cell of matrix) it(cell.id, async () => {
     const authored = cell.id === "R1/module" ? true : undefined;
-    const source = authored ? cell.source.replace("item::value", "item.value") : cell.source;
+    const source = authored ? cell.source
+      .replace("export const value: number = 3\n}", "const value: number = 3\nexport { value: value }\n}")
+      .replace("item::value", "item.value") : cell.source;
     const compiled = compile(source, initial, authored);
     let actualValue: number | boolean | undefined;
     if (cell.rejected) {

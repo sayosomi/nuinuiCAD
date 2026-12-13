@@ -88,8 +88,9 @@ group Notch in seam_layer {
 }
 
 module Sleeve() {
-  export line center = segment(start: (0, 0), end: (0, 8))
-  export line side = segment(start: (0, 8), end: (5, 0))
+  line center = segment(start: (0, 0), end: (0, 8))
+  line side = segment(start: (0, 8), end: (5, 0))
+  export { center: center, side: side }
 }
 instance SleevePiece(enabled: true, visible: true) in outline_layer = Sleeve()
 ```

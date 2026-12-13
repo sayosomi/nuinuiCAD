@@ -251,8 +251,9 @@ describe("Rust geometry-value if/match scalar selectors", () => {
       "module M(x: number) {",
       "  const flag: boolean = L#length > 5",
       "  const chosen: line = if (flag) { segment(start: (0, 0), end: (10, 0)) } else { segment(start: (0, 0), end: (5, 0)) }",
-      "  export line Use = from(source: chosen)",
+      "  line Use = from(source: chosen)",
       "  line L = segment(start: (0, 0), end: (x, 0))",
+      "  export { Use: Use }",
       "}",
       "instance A = M(x: 4)",
       "instance B = M(x: 9)"
@@ -334,8 +335,9 @@ describe("Rust geometry-value if/match scalar selectors", () => {
       "module M() {",
       "  const flag: boolean = L#length > 5",
       "  const chosen: line = if (flag) { segment(start: (0, 0), end: (10, 0)) } else { segment(start: (0, 0), end: (5, 0)) }",
-      "  export line Use = from(source: chosen)",
+      "  line Use = from(source: chosen)",
       "  line L = segment(start: (0, 0), end: (1 / 0, 0))",
+      "  export { Use: Use }",
       "}",
       "instance A = M()"
     ].join("\n"));

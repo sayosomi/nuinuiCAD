@@ -34,7 +34,10 @@ record Size(width: number)
 const SizeValue: Size = Size(width: 30(step: 0.5))
 const RecordWidth: number = SizeValue.width
 module Local(width: number) {
-  export point Tip = coordinate(x: width, y: 0)
+  point Tip = coordinate(x: width, y: 0)
+  export {
+    Tip: Tip,
+  }
 }
 instance LocalOne = Local(width: 5(step: 0.1))
 instance Default = lib::Triangle(base: Base)

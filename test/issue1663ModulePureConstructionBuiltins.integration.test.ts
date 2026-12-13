@@ -84,7 +84,7 @@ describe("Issue #1663 Module pure construction geometry builtins", () => {
   it("accepts geometry builtin operands in the exact pure polar reproduction and evaluates (-3, 0)", () => {
     const { fixture, result } = evaluateValidSource(purePolarAngleSource.replace(
       "  )\n}\n\npoint A",
-      "  )\n  export const reverseX: number = tip_reverse#x\n  export const reverseY: number = tip_reverse#y\n}\n\npoint A"
+      "  )\n  const reverseX: number = tip_reverse#x\n  const reverseY: number = tip_reverse#y\n  export { reverseX: reverseX, reverseY: reverseY }\n}\n\npoint A"
     ).replace(
       "instance test = Repro(base: A)",
       "instance test = Repro(base: A)\npoint Observed = coordinate(x: test.reverseX, y: test.reverseY)"
@@ -100,7 +100,8 @@ describe("Issue #1663 Module pure construction geometry builtins", () => {
 module Repro(base: point) {
   const tip: point = coordinate(x: 10, y: 0)
   const direction: number = angle(tip, base)
-  export const directionOutput: number = direction
+  const directionOutput: number = direction
+  export { directionOutput: directionOutput }
 }
 point A = coordinate(x: 0, y: 0)
 instance test = Repro(base: A)
@@ -148,8 +149,9 @@ module Repro(base: point) {
   } else {
     coordinate(x: 99, y: 99)
   }
-  export const selectedX: number = selected#x
-  export const selectedY: number = selected#y
+  const selectedX: number = selected#x
+  const selectedY: number = selected#y
+  export { selectedX: selectedX, selectedY: selectedY }
 }
 point A = coordinate(x: 0, y: 0)
 instance test = Repro(base: A)

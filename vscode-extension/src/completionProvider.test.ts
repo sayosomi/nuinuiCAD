@@ -580,7 +580,8 @@ describe("VS Code native nui completion provider", () => {
       "const Paths: path[] = [Axis, Diagonal]",
       "const selected: number = 1",
       "module Forward(paths: path[]) {",
-      "  export const out: path[] = paths",
+      "  const out: path[] = paths",
+      "  export { out: out }",
       "}",
       "instance Use = Forward(paths: Paths)",
       "const result: number = lineAngle(Use.out[1]#start, Axis#end)"
@@ -591,11 +592,11 @@ describe("VS Code native nui completion provider", () => {
     const candidatesFor = (receiver: string) => {
       const source = validSource.replace(terminal, receiver);
       session.replaceSource(source);
-      const line = source.split("\n")[9]!;
+      const line = source.split("\n")[10]!;
       const position = line.indexOf(receiver) + receiver.length;
       expect(line.indexOf(receiver)).toBeGreaterThan(0);
       const raw = provider.provideCompletionItems(
-        documentFor(source) as vscode.TextDocument, new vscode.Position(9, position), undefined as never, undefined as never
+        documentFor(source) as vscode.TextDocument, new vscode.Position(10, position), undefined as never, undefined as never
       ) as vscode.CompletionItem[] | vscode.CompletionList;
       return { source, position, items: Array.isArray(raw) ? raw : raw.items };
     };
@@ -605,9 +606,9 @@ describe("VS Code native nui completion provider", () => {
       const start = items.find(item => item.label === "start");
       expect(start).toMatchObject({
         insertText: "start",
-        range: { start: { line: 9, character: position }, end: { line: 9, character: position } }
+        range: { start: { line: 10, character: position }, end: { line: 10, character: position } }
       });
-      const offset = normalizedOffsetAt(source, new vscode.Position(9, position));
+      const offset = normalizedOffsetAt(source, new vscode.Position(10, position));
       const completed = source.slice(0, offset) + start!.insertText + source.slice(offset);
       expect(completed).toBe(validSource.replace(terminal, receiver + "start"));
       session.replaceSource(completed);
@@ -623,18 +624,19 @@ describe("VS Code native nui completion provider", () => {
     const source = [
       "nui 1",
       "module Maker() {",
-      "  export line Output = segment(start: (0, 0), end: (10, 0))",
+      "  line Output = segment(start: (0, 0), end: (10, 0))",
+      "  export { Output: Output }",
       "}",
       "instance use = Maker()",
       "const value: number = lineAngle(use.Output#start, use.Output#end)"
     ].join("\n");
     const session = createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true });
     const provider = createNuiCompletionProvider(() => session);
-    const line = source.split("\n")[5]!;
+    const line = source.split("\n")[6]!;
     const position = line.indexOf("use.Output#") + "use.Output#".length;
     const items = provider.provideCompletionItems(
       documentFor(source) as vscode.TextDocument,
-      new vscode.Position(5, position),
+      new vscode.Position(6, position),
       undefined as never,
       undefined as never
     ) as vscode.CompletionItem[];

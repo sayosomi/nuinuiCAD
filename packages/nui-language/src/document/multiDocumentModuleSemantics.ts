@@ -17,6 +17,7 @@ import {
   createGraphExternalNamespaceResolver,
   type MultiDocumentDeclarationContributor,
   type MultiDocumentGraphNode,
+  type MultiDocumentSourceArtifact,
   type MultiDocumentImportGraph
 } from "./multiDocumentImportGraph";
 import {
@@ -29,8 +30,10 @@ import {
 } from "./multiDocumentPrimitives";
 import type { MultiDocumentPublicApiEntry } from "./multiDocumentPublicApi";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "../dsl/dslReferenceTokens";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
+import { buildSourceLexicalNamespaceIndex, resolveSourceGeneratedPart, resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
 import type { DslDiagnostic, DslDiagnosticPresentation } from "../dsl/dslTypes";
+import { bindDocumentRecordSemantics } from "./multiDocumentRecordSemantics";
+import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { scalarExpressionTypeOfDslValueType } from "../dsl/dslValueTypes";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import {
@@ -71,6 +74,7 @@ export const moduleDeclarationContributor: MultiDocumentDeclarationContributor<M
           ? [{ statementIndex: candidateIndex, statementId: candidateId }]
           : [];
       }),
+      statementIdByStatementIndex,
       lineStarts
     });
     return [{
@@ -237,6 +241,62 @@ const isolatedRootTransformCopySourceLocation = (
   return qualifySourceLocation(sourceIdentityOf(source), range);
 };
 
+type ModuleRecordDefaults = ReadonlyMap<import("../scalars/bindingCatalog").BindingId, import("../dsl/moduleSemanticTypes").ModuleRecordDefaultSemantic>;
+
+const analyzeExactModuleNode = (
+  graph: MultiDocumentImportGraph, node: MultiDocumentGraphNode,
+  analysesByDocument: ReadonlyMap<DocumentId, ModuleSemanticAnalysis>, recordDefaults: ModuleRecordDefaults,
+  stagedRootScalarReferenceRoles: true = true
+) => {
+  const externalNamespaceResolver = createGraphExternalNamespaceResolver(graph, node.documentId);
+  const externalModuleResolver = (member: { value: unknown }): ExternalModuleSemanticTarget | null => {
+    const entry = member.value as MultiDocumentPublicApiEntry<ModuleDocumentationMetadata> | null;
+    if (!entry || entry.family !== "module") return null;
+    const defining = analysesByDocument.get(entry.identity.documentId);
+    const definition = defining?.definitionsByStatementId.get(localIdentity(entry.identity));
+    if (!defining || !definition) return null;
+    return {
+      identity: entry.identity as DocumentQualifiedSemanticIdentity<import("../document/statementIdentity").StatementIdentity>,
+      declaration: entry.declaration,
+      definitionStatementId: definition.statementId,
+      definitionStatementIndex: definition.statementIndex,
+      name: definition.name,
+      parameters: definition.parameters,
+      definition,
+      ...(entry.metadata ? { documentation: entry.metadata } : {})
+    };
+  };
+  const prefixes = collectTransformationPrefixDeclarationsForSource({
+    statements: node.artifact.parsed.statements,
+    stableStatementIdByIndex: node.artifact.statementIdByStatementIndex,
+    sourceNamespace: node.artifact.sourceLexicalNamespace,
+    stagedAuthoredEndpoint: stagedRootScalarReferenceRoles
+  });
+  return analyzeModuleSemantics({
+    statements: node.artifact.parsed.statements,
+    stableStatementIdByIndex: node.artifact.statementIdByStatementIndex,
+    sourceNamespace: node.artifact.sourceLexicalNamespace,
+    stagedRootScalarReferenceRoles,
+    spans: {
+      sourceMap: node.artifact.parsed.sourceMap,
+      logicalStatementByRangeFrom: node.artifact.parsed.logicalStatementByRangeFrom
+    },
+    logicalTextByStatementIndex: logicalTextByStatementIndex(node),
+    documentScalarBindings: documentScalarBindingsFor(node),
+    documentId: node.documentId,
+    source: sourceIdentityOf(node.artifact.source),
+    externalNamespaceResolver,
+    externalModuleResolver,
+    resolveGeometryStageSelection: ({ statementId, members, useStatementIndex }) => resolveTransformationStageSelection({
+      ownerId: statementId, members, useStatementIndex, recipes: [],
+      stageDeclarations: prefixes.get(statementId)
+    }),
+    externalRecordDefaultResolver: key => recordDefaults.get(key),
+    externalRecordDefinitionResolver: (documentId, identity) => graph.nodes.get(documentId)
+      ?.artifact.sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId.get(identity)
+  });
+};
+
 /** Analyze every exact graph artifact with its own lexical namespace and
  * external resolver. Dependencies are analyzed first so imported call
  * parameter slots are supplied by the defining document's semantic result. */
@@ -249,55 +309,10 @@ export const analyzeMultiDocumentModuleSemantics = (
   const recordDefaults = new Map<import("../scalars/bindingCatalog").BindingId, import("../dsl/moduleSemanticTypes").ModuleRecordDefaultSemantic>();
   const diagnostics: MultiDocumentModuleSemanticDiagnostic[] = [];
 
-  for (const node of postOrderNodes(graph)) {
+  const orderedNodes = postOrderNodes(graph);
+  for (const node of orderedNodes) {
     if (!node.valid) continue;
-    const externalNamespaceResolver = createGraphExternalNamespaceResolver(graph, node.documentId);
-    const externalModuleResolver = (member: { value: unknown }): ExternalModuleSemanticTarget | null => {
-      const entry = member.value as MultiDocumentPublicApiEntry<ModuleDocumentationMetadata> | null;
-      if (!entry || entry.family !== "module") return null;
-      const defining = analysesByDocument.get(entry.identity.documentId);
-      const definition = defining?.definitionsByStatementId.get(localIdentity(entry.identity));
-      if (!defining || !definition) return null;
-      return {
-        identity: entry.identity as DocumentQualifiedSemanticIdentity<import("../document/statementIdentity").StatementIdentity>,
-        declaration: entry.declaration,
-        definitionStatementId: definition.statementId,
-        definitionStatementIndex: definition.statementIndex,
-        name: definition.name,
-        parameters: definition.parameters,
-        definition,
-        ...(entry.metadata ? { documentation: entry.metadata } : {})
-      };
-    };
-    const prefixes = collectTransformationPrefixDeclarationsForSource({
-      statements: node.artifact.parsed.statements,
-      stableStatementIdByIndex: node.artifact.statementIdByStatementIndex,
-      sourceNamespace: node.artifact.sourceLexicalNamespace,
-      stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
-    });
-    const analysis = analyzeModuleSemantics({
-      statements: node.artifact.parsed.statements,
-      stableStatementIdByIndex: node.artifact.statementIdByStatementIndex,
-      sourceNamespace: node.artifact.sourceLexicalNamespace,
-      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles,
-      spans: {
-        sourceMap: node.artifact.parsed.sourceMap,
-        logicalStatementByRangeFrom: node.artifact.parsed.logicalStatementByRangeFrom
-      },
-      logicalTextByStatementIndex: logicalTextByStatementIndex(node),
-      documentScalarBindings: documentScalarBindingsFor(node),
-      documentId: node.documentId,
-      source: sourceIdentityOf(node.artifact.source),
-      externalNamespaceResolver,
-      externalModuleResolver,
-      resolveGeometryStageSelection: ({ statementId, members, useStatementIndex }) => resolveTransformationStageSelection({
-        ownerId: statementId, members, useStatementIndex, recipes: [],
-        stageDeclarations: prefixes.get(statementId)
-      }),
-      externalRecordDefaultResolver: key => recordDefaults.get(key),
-      externalRecordDefinitionResolver: (documentId, identity) => graph.nodes.get(documentId)
-        ?.artifact.sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementId.get(identity)
-    });
+    const analysis = analyzeExactModuleNode(graph, node, analysesByDocument, recordDefaults, options.stagedRootScalarReferenceRoles);
     analysesByDocument.set(node.documentId, analysis);
     for (const [key, definition] of analysis.recordDefaults ?? []) recordDefaults.set(key, definition);
   }
@@ -373,7 +388,7 @@ export const analyzeMultiDocumentModuleSemantics = (
       analysis.diagnostics.every(diagnostic => diagnostic.severity !== "error" || diagnostic === isolatedRootTransformCopyDiagnostic)
     );
 
-  return {
+  const result: MultiDocumentModuleSemanticAnalysis = {
     graph,
     valid: graph.valid && diagnostics.length === 0,
     ...(evaluationOnly ? { isolatedRootTransformCopyDiagnostic } : {}),
@@ -384,6 +399,144 @@ export const analyzeMultiDocumentModuleSemantics = (
     callEdges,
     diagnostics
   };
+  authoredLintAuthorityByAnalysis.set(result, { graph, orderedNodes, byDocument: new Map() });
+  return result;
+};
+
+export type AuthoredModuleSemanticsForLint =
+  | Readonly<{
+      status: "available";
+      mode: "authoring" | "projected";
+      source: MultiDocumentSourceArtifact["source"];
+      parsed: MultiDocumentSourceArtifact["parsed"];
+      statementIdByStatementIndex: MultiDocumentSourceArtifact["statementIdByStatementIndex"];
+      sourceLexicalNamespace: MultiDocumentSourceArtifact["sourceLexicalNamespace"];
+      analysis: ModuleSemanticAnalysis;
+    }>
+  | Readonly<{ status: "unavailable" | "incomplete" }>;
+
+const authoredLintAuthorityByAnalysis = new WeakMap<MultiDocumentModuleSemanticAnalysis, {
+  graph: MultiDocumentImportGraph;
+  orderedNodes: readonly MultiDocumentGraphNode[];
+  byDocument: Map<DocumentId, AuthoredModuleSemanticsForLint>;
+}>();
+
+const availableLintSemantics = (
+  artifact: Pick<MultiDocumentSourceArtifact, "source" | "parsed" | "statementIdByStatementIndex" | "sourceLexicalNamespace">,
+  analysis: ModuleSemanticAnalysis,
+  mode: "authoring" | "projected"
+): AuthoredModuleSemanticsForLint => ({
+  status: "available", mode, source: artifact.source, parsed: artifact.parsed,
+  statementIdByStatementIndex: artifact.statementIdByStatementIndex,
+  sourceLexicalNamespace: artifact.sourceLexicalNamespace, analysis
+});
+
+const authoredProjectionIsExact = (artifact: MultiDocumentSourceArtifact) => {
+  const view = artifact.authoredLintSource;
+  if (!view || view.source !== artifact.source || view.statementIdByStatementIndex !== artifact.authoredStatementIds ||
+      view.parsed.sourceMap !== artifact.parsed.sourceMap ||
+      view.projectedIndexByAuthoredIndex.size !== artifact.parsed.statements.length) return false;
+  const retained = new Set<number>();
+  let retainedIdentities = 0;
+  for (const [authored, projected] of view.projectedIndexByAuthoredIndex) {
+    const authoredId = view.statementIdByStatementIndex.get(authored);
+    const from = view.parsed.statements[authored];
+    const to = artifact.parsed.statements[projected];
+    if (!from || !to || retained.has(projected) ||
+        artifact.statementIdByStatementIndex.get(projected) !== authoredId ||
+        from.kind !== to.kind || from.documentRange.from !== to.documentRange.from ||
+        from.documentRange.to !== to.documentRange.to) return false;
+    retained.add(projected);
+    if (authoredId !== undefined) retainedIdentities++;
+  }
+  return retainedIdentities === artifact.statementIdByStatementIndex.size;
+};
+
+/** Lint-only semantics for one exact node. Never replaces a graph artifact or
+ * turns an incomplete authored view into evidence of unused imports. */
+export const analyzeAuthoredModuleSemanticsForLint = (
+  graph: MultiDocumentImportGraph,
+  analysis: MultiDocumentModuleSemanticAnalysis,
+  documentId: DocumentId
+): AuthoredModuleSemanticsForLint => {
+  const authority = authoredLintAuthorityByAnalysis.get(analysis);
+  if (!authority || authority.graph !== graph || analysis.graph !== graph || !graph.valid || !analysis.valid) {
+    return { status: "unavailable" };
+  }
+  const node = graph.nodes.get(documentId);
+  const original = analysis.analysesByDocument.get(documentId);
+  if (!node?.valid || !original?.source || node.documentId !== documentId ||
+      !authority.orderedNodes.includes(node) || node.artifact.source.documentId !== documentId) return { status: "unavailable" };
+  const artifact = node.artifact;
+  const source = artifact.source;
+  const owner = original.source;
+  if (owner.documentId !== documentId || artifact.parsed.sourceMap.source !== source.normalizedSource ||
+      artifact.parsed.sourceMap.sourceRevision !== (source.kind === "root-current" ? source.sourceRevision : 0) ||
+      !(source.kind === "root-current"
+        ? source === graph.rootSource && owner.kind === "root-current" && owner.sourceRevision === source.sourceRevision
+        : owner.kind === "dependency-saved" && owner.savedSourceFingerprint === source.savedSourceFingerprint &&
+          graph.dependencyFingerprints.get(documentId) === source.savedSourceFingerprint)) return { status: "unavailable" };
+  const memo = authority.byDocument.get(documentId);
+  if (memo) return memo;
+  const retain = (result: AuthoredModuleSemanticsForLint) => {
+    authority.byDocument.set(documentId, result);
+    return result;
+  };
+  if (!artifact.authoredStatementIds) return retain(availableLintSemantics(artifact, original, "authoring"));
+  const view = artifact.authoredLintSource;
+  if (!view) return retain({ status: "unavailable" });
+  if (!authoredProjectionIsExact(artifact) || view.parsed.diagnostics.some(d => d.severity === "error")) {
+    return retain({ status: "incomplete" });
+  }
+  const retainedImports = new Map(artifact.imports.map(directive => [directive.statementIndex, directive]));
+  for (const [authoredIndex, projectedIndex] of view.projectedIndexByAuthoredIndex) {
+    const statement = view.parsed.statements[authoredIndex];
+    if (statement?.kind !== "import") continue;
+    const directive = retainedImports.get(projectedIndex);
+    if (!directive ||
+        directive.identity.localIdentity !== view.statementIdByStatementIndex.get(authoredIndex) ||
+        directive.alias !== statement.alias || directive.importPath !== statement.importPath) {
+      return retain({ status: "incomplete" });
+    }
+    retainedImports.delete(projectedIndex);
+  }
+  if (retainedImports.size) return retain({ status: "incomplete" });
+  const dependencies = new Set<MultiDocumentSourceArtifact>();
+  for (const edge of node.imports) {
+    const dependency = edge.status === "resolved" && edge.targetDocumentId
+      ? graph.nodes.get(edge.targetDocumentId)?.artifact : undefined;
+    if (!dependency) return retain({ status: "incomplete" });
+    dependencies.add(dependency);
+  }
+  const preliminary = buildSourceLexicalNamespaceIndex(view.parsed.statements, view.statementIdByStatementIndex, {
+    stagedAuthoredEndpoint: true,
+    recordTypes: { deferImportedTypes: true, identityForDefinition: id => documentRecordTypeIdentity(documentId, id) }
+  });
+  const prefixes = collectTransformationPrefixDeclarationsForSource({
+    statements: view.parsed.statements, stableStatementIdByIndex: view.statementIdByStatementIndex,
+    sourceNamespace: preliminary, stagedAuthoredEndpoint: true
+  });
+  const authoredArtifact = { ...artifact, parsed: view.parsed, statementIdByStatementIndex: view.statementIdByStatementIndex,
+    sourceLexicalNamespace: preliminary };
+  const namespace = bindDocumentRecordSemantics(authoredArtifact, [...dependencies],
+    createGraphExternalNamespaceResolver(graph, documentId), {
+      resolveGeometryStageSelection: ({ statementId, members, useStatementIndex }) => resolveTransformationStageSelection({
+        ownerId: statementId, members, useStatementIndex, recipes: [], stageDeclarations: prefixes.get(statementId)
+      })
+    });
+  if (namespace.diagnostics.some(d => d.severity === "error")) return retain({ status: "incomplete" });
+  // Reuse the already-computed defining-document defaults in the same order.
+  const recordDefaults = new Map<import("../scalars/bindingCatalog").BindingId, import("../dsl/moduleSemanticTypes").ModuleRecordDefaultSemantic>();
+  for (const dependency of authority.orderedNodes) {
+    if (dependency === node) break;
+    for (const [key, value] of analysis.analysesByDocument.get(dependency.documentId)?.recordDefaults ?? []) {
+      recordDefaults.set(key, value);
+    }
+  }
+  const strictArtifact = { ...authoredArtifact, sourceLexicalNamespace: namespace };
+  const authoredAnalysis = analyzeExactModuleNode(graph, { ...node, artifact: strictArtifact }, analysis.analysesByDocument, recordDefaults);
+  if (authoredAnalysis.diagnostics.some(d => d.severity === "error")) return retain({ status: "incomplete" });
+  return retain(availableLintSemantics(strictArtifact, authoredAnalysis, "projected"));
 };
 
 /** Backward-friendly verb for callers that already call local analysis

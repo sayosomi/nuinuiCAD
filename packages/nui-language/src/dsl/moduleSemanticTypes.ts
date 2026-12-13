@@ -1,5 +1,5 @@
 import type { DslGeometryDeclarationCategory } from "./dslConstructions";
-import type { DslDiagnostic, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
+import type { DslDiagnostic, DslModuleExportEntry, DslModuleParameterType, DslSpan, DslStatement } from "./dslTypes";
 import type { DslArrayValueType, DslValueType } from "./dslValueTypes";
 import type { DslArrayLiteralValue, DslArraySemanticValue } from "./geometryArraySemantics";
 import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
@@ -959,6 +959,7 @@ export type ResolvedModuleParameterBinding = {
 
 type ResolvedModuleExportBase = {
   ownerModuleDefinitionStatementId: StatementIdentity;
+  sourceSlot?: ModuleSourceExportEntry;
   exportedStatementId: StatementIdentity;
   exportedStatementIndex: number;
   sourceOrder: number;
@@ -1098,6 +1099,17 @@ export type ExternalModuleSemanticTarget = {
   documentation?: ModuleDocumentationMetadata;
 };
 
+/** The source slot is distinct from the declaration whose value it exposes.
+ * Neither identity is the instance-specific runtime identity. */
+export type ModuleSourceExportEntry = DslModuleExportEntry & {
+  blockStatementId: StatementIdentity;
+  blockStatementIndex: number;
+  entryIndex: number;
+  declarationStatementIds: readonly StatementIdentity[];
+  targetStatementId: StatementIdentity;
+  targetStatementIndex: number;
+};
+
 export type ModuleDefinitionSemantic = {
   statementId: StatementIdentity;
   statementIndex: number;
@@ -1184,6 +1196,7 @@ export type ModuleDefinitionSemantic = {
   immutableCarries?: readonly ModuleImmutableCarrySemantic[];
   bodyStatements: readonly ModuleBodyStatementSemantic[];
   exports: readonly ResolvedModuleExport[];
+  sourceExportEntries?: readonly ModuleSourceExportEntry[];
   bodyStatementIds: readonly StatementIdentity[];
 };
 
@@ -1197,6 +1210,13 @@ export type ModuleInstanceSemantic = {
   callerModuleDefinitionStatementId: StatementIdentity | null;
   callerModuleDefinitionIdentity?: DocumentQualifiedSemanticIdentity<StatementIdentity> | null;
   callee: ResolvedModuleCallee | null;
+  /** Final checked external callee; the local import is not the defining identity. */
+  authoredCalleeImport?: {
+    statementId: string;
+    statementIndex: number;
+    memberName: string;
+    span: DslSpan;
+  };
   calleeResolution: "resolved" | "undefined" | "forward" | "notModule" | "ambiguous";
   parameterBindings: readonly ResolvedModuleParameterBinding[];
 };
@@ -1233,6 +1253,8 @@ export type ModuleSemanticAnalysis = {
   rootGeometryReferencesByStatementId: ReadonlyMap<StatementIdentity, readonly ModuleGeometryReferenceSite[]>;
   /** Source-only nominal-record values, including projected control flow. */
   rootRecordValuesByStatementId: ReadonlyMap<StatementIdentity, ModuleRecordValueSemantic>;
+  /** Lint-only evidence from checked authored constructors. */
+  authoredRecordImports?: readonly import("./recordSemanticAnalysis").AuthoredRecordImportUse[];
   recordDefaults?: ReadonlyMap<BindingId, ModuleRecordDefaultSemantic>;
   /** Source-only immutable single-geometry values, including Module locals. */
   geometryValues: readonly ModuleGeometryValueSemantic[];
