@@ -5840,6 +5840,48 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
+  it("#1967 hovers the saved public entry with locale selection without evaluating", async () => {
+    const rootSource = [
+      "nui 1", 'import "./library.nui" as lib', "instance A = lib::Provider()",
+      "const Copy: number = A.Visible", "const Quiet: number = A.Quiet"
+    ].join("\r\n");
+    const root = documentFor("/workspace/slot-doc/main.nui", rootSource);
+    const libraryPath = "/workspace/slot-doc/library.nui";
+    mocks.files.set(libraryPath, encoder.encode([
+      "nui 1", "export module Provider() {",
+      "  /// @en", "  /// Private implementation.", "  const Hidden: number = 10", "  const Other: number = 20",
+      "  export {", "    /// @ja", "    /// 公開名。", "    /// @en", "    /// Public label.",
+      "    Visible: Hidden,", "    Quiet: Other", "  }", "}"
+    ].join("\n")));
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    host.start();
+    try {
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(root).status).toBe("current"));
+      const session = createLanguageAnalysisSession(rootSource, { stagedRootScalarReferenceRoles: true });
+      const evaluateCurrent = vi.fn();
+      let locale = "ja";
+      const provider = createNuiHoverProvider(() => session, { evaluateCurrent }, () => locale);
+      const from = rootSource.indexOf("A.Visible") + 2;
+      const position = root.positionAt(from + 1);
+      const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
+      const hover = () => provider.provideHover(asTextDocument(root), position, cancellation);
+      expect(await hover()).toMatchObject({
+        range: { start: root.positionAt(from), end: root.positionAt(from + "Visible".length) },
+        contents: { value: "公開名。" }
+      });
+      locale = "ja-JP";
+      expect(await hover()).toMatchObject({ contents: { value: "Public label." } });
+      const quiet = root.positionAt(rootSource.indexOf("A.Quiet") + 3);
+      expect(await provider.provideHover(asTextDocument(root), quiet, cancellation)).toBeUndefined();
+      mocks.files.delete(libraryPath);
+      expect(await hover()).toBeUndefined();
+      expect(evaluateCurrent).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("hovers a numeric input whose authored value depends on the current saved import graph", async () => {
     const rootSource = [
       "nui 1",

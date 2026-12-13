@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { canvasReferenceCopyLeavesForCandidate } from "../vscode/canvasReferenceCopy";
 import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
@@ -683,4 +684,55 @@ it("Browse separates compiler reference identity from display names and excludes
   const unknown = referencePickCandidates({ compiled: { ...compiled, sourceLexicalNamespace: { ...compiled.sourceLexicalNamespace!, allDeclarations: [] } }, evaluation, target: null });
   expect(unknown).toContainEqual(expect.objectContaining({ options: [], authority: { status: "unidentifiable", reason: expect.any(String) } }));
   expect(unknown.flatMap(c => c.options)).toEqual([]);
+});
+
+it("#1967 Pick and Copy use the public alias of the exact grouped runtime origin, never the private spelling", () => {
+  const source = [
+    "nui 1", "module Maker(n: number) {",
+    "  group Internal {", "    line Edge = segment(start: (0, 0), end: (n, 0))", "  }",
+    "  line Hidden = segment(start: (0, 5), end: (n, 5))",
+    "  export { Visible: Internal::Edge }", "}",
+    "instance First = Maker(n: 10)", "instance Second = Maker(n: 20)",
+    "line Use = offset(sources: [First.Visible], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)"
+  ].join("\n");
+  const compiled = compileSource(source, true);
+  expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected exact compiled public slots");
+  const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  expect(evaluation.errors).toEqual([]);
+  const target = targetAt(source, compiled, "sources: [First.Visible]", "sources: [");
+  const candidates = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true });
+  const references = candidates.flatMap(candidate => candidate.options.map(option => option.reference));
+  const authored = (reference: typeof references[number]) => referencePickAuthoredText(reference, undefined, true);
+  expect(references.map(authored)).toEqual(expect.arrayContaining(["First.Visible", "Second.Visible"]));
+  expect(references.map(authored).some(text => /Hidden|Internal|\.Edge/u.test(text))).toBe(false);
+  const first = references.find(reference => authored(reference) === "First.Visible")!;
+  const second = references.find(reference => authored(reference) === "Second.Visible")!;
+  const firstIdentity = referencePickSourceIdentityAtTarget(compiled, target, first);
+  const secondIdentity = referencePickSourceIdentityAtTarget(compiled, target, second);
+  expect(firstIdentity?.declarationStatementId).toBe(secondIdentity?.declarationStatementId);
+  expect(firstIdentity?.moduleInstanceStatementIds).toHaveLength(1);
+  expect(firstIdentity?.moduleInstanceStatementIds).not.toEqual(secondIdentity?.moduleInstanceStatementIds);
+  expect(referencePickSourceIdentityAtTarget(compiled, target, {
+    base: "First::Edge", authoredMember: { receiver: "First", name: "Edge" }
+  })).toBeNull();
+  const secondPick = candidates.find(candidate => candidate.options.some(option => authored(option.reference) === "Second.Visible"));
+  if (!secondPick) throw new Error("Expected Second.Visible to select its own runtime line");
+  const copyCandidate = referencePickCandidateForSelectedElement({ compiled, evaluation,
+    selectedElementId: secondPick.elementId, canvasEligibleElementIds: new Set([secondPick.elementId]), stagedAuthoredMembers: true });
+  const leaves = canvasReferenceCopyLeavesForCandidate(copyCandidate, true);
+  expect(leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
+    "Second.Visible", "Second.Visible#end", "Second.Visible#length"
+  ]));
+  expect(leaves.every(leaf => leaf.sourceText.startsWith("Second.Visible"))).toBe(true);
+  const hidden = compiled.document.elements.find(element => element.name === "Hidden");
+  if (!hidden) throw new Error("Private fixture must include a real materialized line");
+  expect(evaluation.computedGeometry.has(hidden.id)).toBe(true);
+  const privateCandidate = referencePickCandidateForSelectedElement({ compiled, evaluation, selectedElementId: hidden.id,
+    canvasEligibleElementIds: new Set([hidden.id]), stagedAuthoredMembers: true });
+  expect(canvasReferenceCopyLeavesForCandidate(privateCandidate, true)).toEqual([]);
+  const rewritten = source.replace("sources: [First.Visible]", `sources: [${authored(second)}]`);
+  expect(compileSource(rewritten, true).diagnostics.filter(row => row.severity === "error")).toEqual([]);
 });

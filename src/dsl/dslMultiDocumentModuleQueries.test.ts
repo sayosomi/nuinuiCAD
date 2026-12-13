@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "@nuinuicad/nui-language";
-import { queryDslCompletion, type DslCompletionQueryResult } from "@nuinuicad/nui-language";
+import { queryDslModuleExportDocumentationHoverTarget, queryDslCompletion, type DslCompletionQueryResult } from "@nuinuicad/nui-language";
 import { queryDslSignatureHelp, type DslSignatureHelpQueryResult } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -440,6 +440,40 @@ describe("multi-document Module completion and Signature Help", () => {
         ]
       }
     });
+  });
+
+  it("#1967 transports exact public-entry documentation through a facade", async () => {
+    const source = [
+      "nui 1", 'import "./facade.nui" as lib', "instance use = lib::Panel()",
+      "const copied: number = use.Amount", "const quiet: number = use.Quiet"
+    ].join("\n");
+    const library = savedSource("slot-doc-library", "sha256:slot-doc-library", [
+      "nui 1", "export module Panel() {", "  /// @en", "  /// Internal only.",
+      "  const hidden: number = 11", "  const unused: number = 12", "  export {",
+      "    /// @ja", "    /// 金額。", "    /// @en", "    /// Public amount.",
+      "    Amount: hidden, Quiet: unused", "  }", "}"
+    ].join("\n"));
+    const facade = savedSource("slot-doc-facade", "sha256:slot-doc-facade",
+      'nui 1\nimport "./library.nui" as lib\nexport lib::Panel');
+    const { compiled } = await compileImported(source, new Map([
+      [`${documentIdFromHost("query-root")}|./facade.nui`, facade],
+      [`${facade.documentId}|./library.nui`, library]
+    ]));
+    const documentation = {
+      variants: [{ locale: "ja", markdown: "金額。" }, { locale: "en", markdown: "Public amount." }]
+    };
+    expect(completionAt(source, compiled, "use.Am")?.candidates.find(candidate => candidate.label === "Amount")?.documentation)
+      .toEqual(documentation);
+    expect(completionAt(source, compiled, "use.Qu")?.candidates.find(candidate => candidate.label === "Quiet")?.documentation)
+      .toBeUndefined();
+    const from = source.indexOf("use.Amount") + "use.".length;
+    const sourceSnapshot = { normalizedSource: source, sourceRevision: 1 };
+    const semantic = { sourceRevision: 1, compiled };
+    expect(queryDslModuleExportDocumentationHoverTarget({ source: sourceSnapshot, position: from + 1, semantic }))
+      .toEqual({ range: { from, to: from + "Amount".length }, documentation });
+    expect(queryDslModuleExportDocumentationHoverTarget({ source: { ...sourceSnapshot, sourceRevision: 2 }, position: from + 1, semantic }))
+      .toBeNull();
+    expect(queryDslModuleExportDocumentationHoverTarget({ source: sourceSnapshot, position: from - 2, semantic })).toBeNull();
   });
 
   it("transports imported scalar and geometry export documentation", async () => {

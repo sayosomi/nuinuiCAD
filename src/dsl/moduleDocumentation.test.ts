@@ -175,3 +175,26 @@ describe("Module documentation extraction", () => {
     expect(documentationForModuleExport(index, exported)).toBeNull();
   });
 });
+
+it("#1967 attaches forward locale documentation to the authored public entry, not its target", () => {
+  const source = [
+    "nui 1", "module Pocket() {",
+    "  /// @en", "  /// Private implementation.", "  point Internal = coordinate(x: 0, y: 0)",
+    "  /// @en", "  /// Not public documentation.", "  point Other = coordinate(x: 1, y: 0)",
+    "  /// @en", "  /// This is a table header, not a slot.", "  export {",
+    "    /// @ja", "    /// 公開点。", "", "    // ordinary comment",
+    "    /// @en", "    /// Public entry.", "    Visible: Internal,",
+    "    Quiet: Other, // /// @en trailing is not a forward attachment",
+    "  }", "}", "instance Root = Pocket()"
+  ].join("\n");
+  const { compiled, semantic, index } = compileSource(source);
+  expect(errorsOf(compiled)).toEqual([]);
+  const definition = semantic.definitions[0]!;
+  const [visible, quiet] = definition.exports;
+  expect(visible?.name).toBe("Visible");
+  expect(quiet?.name).toBe("Quiet");
+  expect(documentationForModuleExport(index, visible!)).toEqual({
+    variants: [{ locale: "ja", markdown: "公開点。" }, { locale: "en", markdown: "Public entry." }]
+  });
+  expect(documentationForModuleExport(index, quiet!)).toBeNull();
+});

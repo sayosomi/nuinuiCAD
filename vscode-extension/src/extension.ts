@@ -3114,7 +3114,8 @@ export const activate = (
 
   const hoverFeature = registerNuiHoverFeature({
     rustProcessOwner,
-    sessionFor: languageAnalysisSessionFor
+    sessionFor: languageAnalysisSessionFor,
+    displayLanguageFor: extensionDisplayLanguage
   });
 
   const observationHostFacts = (

@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import type { NuiLanguageSession } from "@nuinuicad/nui-language";
-import { mayHaveDslLocalArgumentAt, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { mayHaveDslLocalArgumentAt, queryDslModuleExportDocumentationHoverTarget, selectModuleDocumentationMarkdown, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor } from "@nuinuicad/nui-language/workspace";
 import {
   geometryHoverMarkdown,
@@ -145,7 +145,8 @@ export const revealNuiHoverSourceReference = async (
 
 export const createNuiHoverProvider = (
   sessionFor: NuiHoverSessionFor,
-  runtimeEvaluation: NuiHoverRuntimeEvaluationService
+  runtimeEvaluation: NuiHoverRuntimeEvaluationService,
+  displayLanguageFor: () => string = () => vscode.env?.language ?? "en"
 ): vscode.HoverProvider => ({
   provideHover: async (document, position, token) => {
     if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return undefined;
@@ -210,6 +211,30 @@ export const createNuiHoverProvider = (
       return new vscode.Hover(
         new vscode.MarkdownString(numericInput.markdown),
         vscodeRangeForNormalized(document, rawSource, numericInput.range)
+      );
+    }
+
+    // Only a member-shaped caret routes to static Module documentation.
+    // This lexical check does not authorize a hover or evaluate its value.
+    const normalizedSource = normalizedSourceFor(rawSource);
+    const lineStart = normalizedSource.lastIndexOf("\n", normalizedOffset - 1) + 1;
+    const memberPrefix = normalizedSource.slice(lineStart, normalizedOffset);
+    if (/\.[\p{L}\p{N}\p{M}_]*$/u.test(memberPrefix)) {
+      const documentVersion = document.version;
+      const semantic = currentCompiledSemanticSnapshotFor(session);
+      const graphHost = !semantic || semantic.compiled.statements.some(statement => statement.kind === "import")
+        ? activeVscodeMultiDocumentHost() : null;
+      const result = graphHost
+        ? (await graphHost.moduleExportDocumentationHoverFor(document, normalizedOffset)).value
+        : semantic && queryDslModuleExportDocumentationHoverTarget({
+            source: { normalizedSource, sourceRevision: semantic.sourceRevision },
+            position: normalizedOffset, semantic
+          });
+      if (token.isCancellationRequested || document.version !== documentVersion || document.getText() !== rawSource) return undefined;
+      const markdown = result && selectModuleDocumentationMarkdown(result.documentation, displayLanguageFor());
+      if (result && markdown) return new vscode.Hover(
+        new vscode.MarkdownString(markdown),
+        vscodeRangeForNormalized(document, rawSource, result.range)
       );
     }
 

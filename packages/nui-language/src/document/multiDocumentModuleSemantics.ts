@@ -74,6 +74,7 @@ export const moduleDeclarationContributor: MultiDocumentDeclarationContributor<M
           ? [{ statementIndex: candidateIndex, statementId: candidateId }]
           : [];
       }),
+      statementIdByStatementIndex,
       lineStarts
     });
     return [{
