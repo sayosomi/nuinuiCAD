@@ -1247,7 +1247,8 @@ describe("VSCodeReferencePickOverlay", () => {
   it("#2039 previews the exact overlapping reference row without changing the draft", () => {
     const source = `nui 1
 module M(width: number) {
-  export line Out = segment(start: (0, 0), end: (width, 0))
+  line Out = segment(start: (0, 0), end: (width, 0))
+  export { Out: Out }
 }
 group G {
   group Nested {

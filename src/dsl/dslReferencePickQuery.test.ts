@@ -39,7 +39,7 @@ const expectNoCompilerErrors = (compiled: CompiledDslDocument) => {
 };
 
 describe("exported geometry construction target contrast", () => {
-  const ordinarySource = generatedInputFixture.replace("  export line Use =", "  line Use =");
+  const ordinarySource = generatedInputFixture.replace("    Use: Use,\n", "");
 
   const resolutionAtInput = (source: string, sourceRevision = 17) => {
     const compiled = compileWithIds(source, sourceRevision);
@@ -90,7 +90,8 @@ describe("exported geometry construction target contrast", () => {
 
   it("resolves the non-exported declaration as a positive control", () => {
     expect(generatedInputFixture).toContain("showGenerated: true");
-    expect(ordinarySource.replace("  line Use =", "  export line Use =")).toBe(generatedInputFixture);
+    expect(ordinarySource).not.toBe(generatedInputFixture);
+    expect(ordinarySource.replace("  export {\n", "  export {\n    Use: Use,\n")).toBe(generatedInputFixture);
     expectExactModuleInputTarget(ordinarySource);
   });
 
@@ -916,7 +917,8 @@ it.each([
     "point P = coordinate(x: 2, y: 3)",
     "const paths: path[] = [Guide]",
     "module Make() {",
-    "  export line Edge = segment(start: (0, 0), end: (6, 0))",
+    "  line Edge = segment(start: (0, 0), end: (6, 0))",
+    "  export { Edge: Edge }",
     "}",
     "instance Use = Make()",
     `const selected: number = 1 + ${operand} + 2`,
@@ -950,7 +952,7 @@ it.each([["values[0]", 7], ["Use.paths[0]#length", 6]] as const)(
     const source = [
       "nui 1", "const values: number[] = [7, 9]",
       "module Make() {", "  line Edge = segment(start: (0, 0), end: (6, 0))",
-      "  export const paths: path[] = [Edge]", "}", "instance Use = Make()",
+      "  const paths: path[] = [Edge]", "  export { paths: paths }", "}", "instance Use = Make()",
       `const selected: number = ${operand}`, `point Result = coordinate(x: selected, y: 0)`
     ].join("\n");
     const compiled = compileWithIds(source);

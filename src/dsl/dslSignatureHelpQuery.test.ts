@@ -78,7 +78,8 @@ describe("DSL Signature Help query", () => {
     const source = [
       "nui 1",
       "module Draft(input: line) {",
-      "  export line Use = offset(sources: [input], distance: 1, side: @left)",
+      "  line Use = offset(sources: [input], distance: 1, side: @left)",
+      "  export { Use: Use }",
       "}"
     ].join("\n");
     const result = queryAt(source, source.indexOf("distance: ") + "distance: ".length);

@@ -90,7 +90,7 @@ describe("#1661 Source tooling through the production language session", () => {
     (args: string) => receiver(args),
     (args: string) => receiver(args).replace("curve Probe", "const Probe: path"),
     (args: string) => `module M() {\n  ${receiver(args)}\n}\n`,
-    (args: string) => `module M(L: number) {\n  export const Probe: path = if (L > 0) { ${receiver(args).split(" = ")[1]} } else { bezier(${endpoints}) }\n}\n`
+    (args: string) => `module M(L: number) {\n  const Probe: path = if (L > 0) { ${receiver(args).split(" = ")[1]} } else { bezier(${endpoints}) }\n  export { Probe: Probe }\n}\n`
   ])("offers authored earlier numeric labels and navigates within the owning call", makeDeclaration => {
     const source = `nui 1\n${makeDeclaration("endAngle: 45, startLength: 6, endLength: (.startLength * 0.8), startAngle: 0")}`;
     const session = createNuiLanguageSession(source);
@@ -229,7 +229,7 @@ describe("#1677 authored-order construction lowering", () => {
 describe("#1677 typed construction scopes", () => {
   it.each([
     ["const P: point = coordinate(x: 30, y: .x * 2)\nline Probe = segment(start: P, end: (100, 100))", "line", { start: { x: 30, y: 60 } }],
-    ["module M() {\n  export point P = coordinate(x: 30, y: .x * 2)\n}\ninstance I = M()", "point", { x: 30, y: 60 }]
+    ["module M() {\n  point P = coordinate(x: 30, y: .x * 2)\n  export { P: P }\n}\ninstance I = M()", "point", { x: 30, y: 60 }]
   ] as const)("evaluates %s", (source, kind, expected) => {
     const compiled = compile(source);
     expect(compiled.status, JSON.stringify(compiled.diagnostics)).toBe("valid");
@@ -249,10 +249,10 @@ describe("#2268 authored parent Bezier slots", () => {
     const call = `bezier(start: (0, 0), end: (0, 0), startAngle: 90, startLength: ${length}, ` +
       `endAngle: 90, endLength: ${length}, intermediates: [` +
       `knot(point: (10, 0), angle: 270, incoming: ${reference}, outgoing: .incoming)])`;
-    if (kind === "module") return `module M() {\n  export curve Probe = ${call}\n}\ninstance I = M()`;
+    if (kind === "module") return `module M() {\n  curve Probe = ${call}\n  export { Probe: Probe }\n}\ninstance I = M()`;
     if (kind === "value") return `const Probe: path = ${call}`;
-    if (kind === "module value branch") return `module M() {\n  export const Probe: path = if (true) { ${call} } else { ` +
-      "bezier(start: (0, 0), end: (1, 0)) }\n}\ninstance I = M()";
+    if (kind === "module value branch") return `module M() {\n  const Probe: path = if (true) { ${call} } else { ` +
+      "bezier(start: (0, 0), end: (1, 0)) }\n  export { Probe: Probe }\n}\ninstance I = M()";
     return `curve Probe = ${call}`;
   };
 
@@ -359,7 +359,7 @@ describe("#1677 knot scopes", () => {
     "knot(point: (75, 10), angle: 0, incoming: 8, outgoing: .incoming)]";
   it.each([
     (args: string) => receiver(args),
-    (args: string) => "module M() {\n  export " + receiver(args) + "\n}\ninstance I = M()",
+    (args: string) => "module M() {\n  " + receiver(args) + "\n  export { Probe: Probe }\n}\ninstance I = M()",
     (args: string) => receiver(args).replace("curve Probe", "const Probe: path")
   ] as const)("uses each knot's own earlier input", make => {
     // Compare independently authored literal handles, never other local-scope results.
@@ -594,7 +594,8 @@ describe("#1678 named-only builtin argument scope", () => {
 
 describe("#1678 Module instance argument scope", () => {
   const declaration = (expression: string) => `module Sample(width: number, height: number) {
-  export point P = coordinate(x: width, y: height)
+  point P = coordinate(x: width, y: height)
+  export { P: P }
 }
 instance sample = Sample(${expression})`;
   it.each(["width: 100, height: .width * 0.5", "height: 50, width: .height * 2"])("accepts authored order: %s", expression => {
@@ -611,8 +612,8 @@ describe("#1678 builtin-local inputs are not outer geometry references", () => {
   it.each([
     [`point Probe = coordinate(x: ${call}, y: 0)`],
     [`const Probe: point = coordinate(x: ${call}, y: 0)`],
-    [`module M() {\n  export point Probe = coordinate(x: ${call}, y: 0)\n}\ninstance I = M()`],
-    [`module M() {\n  export const Probe: point = coordinate(x: ${call}, y: 0)\n}\ninstance I = M()`]
+    [`module M() {\n  point Probe = coordinate(x: ${call}, y: 0)\n  export { Probe: Probe }\n}\ninstance I = M()`],
+    [`module M() {\n  const Probe: point = coordinate(x: ${call}, y: 0)\n  export { Probe: Probe }\n}\ninstance I = M()`]
   ])("compiles the admitted numeric input in %s", source => {
     const result = compile(source);
     expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");
@@ -636,7 +637,8 @@ describe("#1678 Module-local record constructor", () => {
     const result = compile(`record Dimensions(width: number, height: number)
 module M() {
   const Size: Dimensions = Dimensions(${args})
-  export point Probe = coordinate(x: Size.width, y: Size.height)
+  point Probe = coordinate(x: Size.width, y: Size.height)
+  export { Probe: Probe }
 }
 instance Use = M()`);
     expect(result.status, JSON.stringify(result.diagnostics)).toBe("valid");

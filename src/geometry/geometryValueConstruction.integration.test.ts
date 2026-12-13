@@ -519,17 +519,18 @@ describe("pure geometry construction runtime", () => {
       "point B = coordinate(x: 5, y: 0)",
       "point C = coordinate(x: 0, y: 7)",
       "module M(flag: boolean, side: choice(left, right), start: point, leftEnd: point, rightEnd: point) {",
-      "  export const Point: point =",
+      "  const Point: point =",
       "    if (flag) {",
       "      coordinate(x: 1, y: 2)",
       "    } else {",
       "      coordinate(x: 10, y: 20)",
       "    }",
-      "  export const Edge: path =",
+      "  const Edge: path =",
       "    match side {",
       "      @left => segment(start: start, end: leftEnd)",
       "      @right => segment(start: start, end: rightEnd)",
       "    }",
+      "  export { Point: Point, Edge: Edge }",
       "}",
       "instance First = M(flag: true, side: @left, start: A, leftEnd: B, rightEnd: C)",
       "instance Second = M(flag: false, side: @right, start: A, leftEnd: B, rightEnd: C)",
@@ -670,7 +671,8 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "module M(source: path) {",
       "  transformCopy Copies_copied(startPoint: (0, 0), endPoint: (20, 10), visible: false, parts: [copied: source])",
-      "  export const output: path = Copies_copied.copied",
+      "  const output: path = Copies_copied.copied",
+      "  export { output: output }",
       "}",
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "instance I = M(source: Base)",
@@ -808,7 +810,8 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "module M(source: point) {",
       "  const Local: point = polar(from: source, angle: 90, distance: 10)",
-      "  export const Output: line = polar(start: Local, angle: 0, length: 5)",
+      "  const Output: line = polar(start: Local, angle: 0, length: 5)",
+      "  export { Output: Output }",
       "}",
       "point Base = coordinate(x: 1, y: 2)",
       "instance One = M(source: Base)",
@@ -833,7 +836,8 @@ describe("pure geometry construction runtime", () => {
       "  const FirstArc: path = arc(center: first, radius: 20, start: 0, end: 90)",
       "  const SecondArc: path = arc(center: second, radius: 10, start: 0, end: 90)",
       "  const Local: line = commonTangent(first: FirstArc, second: SecondArc, kind: @external, side: @left)",
-      "  export const Output: line = Local",
+      "  const Output: line = Local",
+      "  export { Output: Output }",
       "}",
       "point C1 = coordinate(x: 0, y: 0)",
       "point C2 = coordinate(x: 60, y: 0)",
@@ -901,7 +905,8 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "module M(source: path) {",
       "  const Local: path = offset(sources: [source], distance: 1, side: @right, closed: false, suppressTrimWarnings: false)",
-      "  export const Output: path = offset(sources: [source], distance: 2, side: @right, closed: false, suppressTrimWarnings: false)",
+      "  const Output: path = offset(sources: [source], distance: 2, side: @right, closed: false, suppressTrimWarnings: false)",
+      "  export { Output: Output }",
       "}",
       "line Base = segment(start: (0, 0), end: (10, 0))",
       "instance One = M(source: Base)",
@@ -915,7 +920,7 @@ describe("pure geometry construction runtime", () => {
     expect(values.filter((entry) => entry.occurrence.instancePath.length === 1 && entry.value.kind === "offsetLine")).toHaveLength(2);
     expect(values.some((entry) => entry.occurrence.instancePath.length === 1 && entry.value.kind === "offsetLine" && entry.value.start?.y === -2)).toBe(true);
     expect(values.some((entry) => entry.occurrence.instancePath.length === 0 && entry.value.kind === "offsetLine" && entry.value.start?.y === -3)).toBe(true);
-    expect(result.computedGeometry.get("geometry-value-runtime:8")).toMatchObject({ kind: "line", start: { x: 0, y: -3 }, end: { x: 10, y: -2 } });
+    expect(result.computedGeometry.get("geometry-value-runtime:9")).toMatchObject({ kind: "line", start: { x: 0, y: -3 }, end: { x: 10, y: -2 } });
   });
 
   it("supports segment values, aliases, properties, point access, and geometry builtins", () => {
@@ -1675,7 +1680,8 @@ describe("pure geometry construction runtime", () => {
       "const Root: path = polyline(points: vertices, closed: false)",
       "module M() {",
       "  const Local: path = polyline(points: [(0, 0), (10, 0)], closed: false)",
-      "  export const Output: path = polyline(points: [(0, 0), (0, 10), (10, 10)], closed: true)",
+      "  const Output: path = polyline(points: [(0, 0), (0, 10), (10, 10)], closed: true)",
+      "  export { Output: Output }",
       "}",
       "instance One = M()",
       "const Length: number = One.Output#length",
@@ -1688,7 +1694,7 @@ describe("pure geometry construction runtime", () => {
     expect(values).toHaveLength(3);
     expect(values.some((entry) => entry.occurrence.sourceStatementId === "geometry-value-runtime:2" && entry.occurrence.instancePath.length === 0)).toBe(true);
     expect(values.some((entry) => entry.occurrence.instancePath.length === 1 && entry.value.kind === "polyline" && entry.value.closed)).toBe(true);
-    expect(result.computedGeometry.get("geometry-value-runtime:9")).toMatchObject({ kind: "line" });
+    expect(result.computedGeometry.get("geometry-value-runtime:10")).toMatchObject({ kind: "line" });
   });
 
   it("reports invalid pure polyline inputs through the occurrence-owned channel", () => {
@@ -1728,7 +1734,8 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "module M(startAngle: number) {",
       "  const Local: path = bezier(start: (0, 0), end: (10, 0), startAngle: startAngle, startLength: 2, endAngle: 180, endLength: 2)",
-      "  export const Output: path = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 3, endAngle: 270, endLength: 3)",
+      "  const Output: path = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 3, endAngle: 270, endLength: 3)",
+      "  export { Output: Output }",
       "}",
       "instance One = M(startAngle: 90)",
       "const Length: number = One.Output#length",
@@ -1740,7 +1747,7 @@ describe("pure geometry construction runtime", () => {
     expect(values.filter((entry) => entry.value.kind === "bezierCurve")).toHaveLength(2);
     expect(values.filter((entry) => entry.occurrence.instancePath.length === 1 && entry.value.kind === "bezierCurve")).toHaveLength(2);
     expect(values.filter((entry) => entry.occurrence.instancePath.length === 1 && entry.value.kind === "bezierCurve").map((entry) => entry.value.kind === "bezierCurve" ? entry.value.segments[0]?.control1.y : undefined)).toEqual(expect.arrayContaining([2, 3]));
-    expect(result.computedGeometry.get("geometry-value-runtime:7")).toMatchObject({ kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 } });
+    expect(result.computedGeometry.get("geometry-value-runtime:8")).toMatchObject({ kind: "line", start: { x: 0, y: 0 }, end: { x: 10, y: 0 } });
   });
 
   it("evaluates Module-local Bezier feature points and qualified exports", () => {
@@ -1749,7 +1756,8 @@ describe("pure geometry construction runtime", () => {
       "module M() {",
       "  const Curve: path = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 10, endAngle: -90, endLength: 10)",
       "  const LocalExtreme: point = bezierExtremePoint(source: Curve, direction: 90)",
-      "  export const Output: point = bezierBulgePoint(source: Curve)",
+      "  const Output: point = bezierBulgePoint(source: Curve)",
+      "  export { Output: Output }",
       "}",
       "instance One = M()",
       "const Root: point = One.Output",
@@ -1764,8 +1772,13 @@ describe("pure geometry construction runtime", () => {
     for (const entry of values.filter((candidate) => candidate.value.kind === "point")) {
       expect(entry.value).toMatchObject({ x: expect.closeTo(5, 10), y: expect.closeTo(7.5, 10) });
     }
-    expect(result.computedGeometry.has("geometry-value-runtime:7")).toBe(false);
-    expect(result.computedGeometry.get("geometry-value-runtime:8")).toMatchObject({ kind: "line" });
+    const rootIndex = compiled.statements.findIndex(statement =>
+      statement.kind === "typedDeclaration" && statement.bindingKind === "const" && statement.name === "Root"
+    );
+    const rootId = compiled.statementMap.statementIdByStatementIndex?.get(rootIndex);
+    expect(rootId).toBe("geometry-value-runtime:8");
+    expect(result.computedGeometry.has(rootId!)).toBe(false);
+    expect(result.computedGeometry.get("geometry-value-runtime:9")).toMatchObject({ kind: "line" });
   });
 
   it("reports invalid pure bezier runtime inputs through the occurrence-owned channel", () => {
@@ -1791,7 +1804,8 @@ describe("pure geometry construction runtime", () => {
       "line Base = segment(start: (10, 0), end: (0, 10))",
       "const Through: path = through(point1: Base#start, point2: Base#end, point3: P3)",
       "module M() {",
-      "  export const Through: path = through(point1: (10, 0), point2: (0, 10), point3: (-10, 0))",
+      "  const Through: path = through(point1: (10, 0), point2: (0, 10), point3: (-10, 0))",
+      "  export { Through: Through }",
       "}",
       "instance One = M()",
       "line Use = segment(start: One.Through#start, end: One.Through#end)"
@@ -1802,7 +1816,7 @@ describe("pure geometry construction runtime", () => {
     const values = [...(result.computedGeometryValues?.values() ?? [])];
     expect(values.filter((entry) => entry.value.kind === "arcLine")).toHaveLength(2);
     expect(values.some((entry) => entry.occurrence.instancePath.length === 1)).toBe(true);
-    const use = result.computedGeometry.get("geometry-value-runtime:8");
+    const use = result.computedGeometry.get("geometry-value-runtime:9");
     expect(use).toMatchObject({ kind: "line", start: { x: 10, y: 0 } });
     if (use?.kind !== "line") throw new Error("expected a line consumer");
     expect(use.end.x).toBeCloseTo(0);
@@ -2041,7 +2055,8 @@ describe("pure geometry construction runtime", () => {
       "  const B: point = coordinate(x: 10, y: 0)",
       "  const L: line = segment(start: A, end: B)",
       "  point T = tangentOffset(line: L, base: A, angle: 0, distance: 1)",
-      "  export const Out: line = L",
+      "  const Out: line = L",
+      "  export { Out: Out }",
       "}",
       "instance One = M()",
     ].join("\n"));
@@ -2079,7 +2094,8 @@ describe("pure geometry construction runtime", () => {
       "module M() {",
       "  const A: point = coordinate(x: 0, y: 0)",
       "  const B: point = coordinate(x: 10, y: 0)",
-      "  export const Out: line = segment(start: A, end: B)",
+      "  const Out: line = segment(start: A, end: B)",
+      "  export { Out: Out }",
       "}",
       "const C: point = coordinate(x: 5, y: -5)",
       "const D: point = coordinate(x: 5, y: 5)",
@@ -2090,7 +2106,7 @@ describe("pure geometry construction runtime", () => {
 
     expect(compiled.diagnostics).toEqual([]);
     expect(result.errors).toEqual([]);
-    expect(result.computedGeometry.get("geometry-value-runtime:10")).toMatchObject({ kind: "point", x: 5, y: 0 });
+    expect(result.computedGeometry.get("geometry-value-runtime:11")).toMatchObject({ kind: "point", x: 5, y: 0 });
     expect([...result.computedGeometryValues!.values()].every(({ value }) => !("elementId" in value))).toBe(true);
   });
 
@@ -2143,8 +2159,9 @@ describe("pure geometry construction runtime", () => {
       "module M(source: point, x: number) {",
       "  const Local: point = coordinate(x: x, y: source#y)",
       "  const Edge: line = segment(start: Local, end: source)",
-      "  export const Out: point = Local",
-      "  export const OutEdge: line = Edge",
+      "  const Out: point = Local",
+      "  const OutEdge: line = Edge",
+      "  export { Out: Out, OutEdge: OutEdge }",
       "}",
       "point Base = coordinate(x: 0, y: 5)",
       "instance One = M(source: Base, x: 10)",
@@ -2160,7 +2177,7 @@ describe("pure geometry construction runtime", () => {
     expect(occurrences.length).toBeGreaterThanOrEqual(4);
     expect(new Set(occurrences.map((entry) => entry.occurrence.instancePath.join("/"))).size).toBeGreaterThan(1);
     expect(occurrences.every((entry) => !("elementId" in entry.value))).toBe(true);
-    expect(result.computedGeometry.get("geometry-value-runtime:10")).toMatchObject({ kind: "line", start: { x: 10, y: 5 }, end: { x: 20, y: 5 } });
+    expect(result.computedGeometry.get("geometry-value-runtime:11")).toMatchObject({ kind: "line", start: { x: 10, y: 5 }, end: { x: 20, y: 5 } });
   });
 
   it("evaluates pure between and onLine points without drawable identity", () => {
@@ -2201,8 +2218,9 @@ describe("pure geometry construction runtime", () => {
     const { compiled, result } = evaluate([
       "nui 1",
       "module M(source: path) {",
-      "  export const Local: point = onLine(from: source#start, ratio: 0.25)",
-      "  export const Output: point = between(start: source#start, end: source#end, distance: 5)",
+      "  const Local: point = onLine(from: source#start, ratio: 0.25)",
+      "  const Output: point = between(start: source#start, end: source#end, distance: 5)",
+      "  export { Local: Local, Output: Output }",
       "}",
       "line Base = segment(start: (0, 0), end: (100, 0))",
       "instance One = M(source: Base)",
@@ -2212,7 +2230,7 @@ describe("pure geometry construction runtime", () => {
     expect(compiled.diagnostics).toEqual([]);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
-    expect(result.computedGeometry.get("geometry-value-runtime:7")).toMatchObject({
+    expect(result.computedGeometry.get("geometry-value-runtime:8")).toMatchObject({
       kind: "line",
       start: { x: 25, y: 0 },
       end: { x: 5, y: 0 }
@@ -2383,7 +2401,8 @@ describe("pure geometry construction runtime", () => {
       "nui 1",
       "module M(first: path, second: path) {",
       "  const Local: point = intersection(line1: first, line2: second)",
-      "  export const Output: point = intersection(line1: first, line2: second, index: 0, extensions: false)",
+      "  const Output: point = intersection(line1: first, line2: second, index: 0, extensions: false)",
+      "  export { Output: Output }",
       "}",
       "line Horizontal = segment(start: (0, 0), end: (100, 0))",
       "line Vertical = segment(start: (50, -50), end: (50, 50))",
@@ -2404,7 +2423,7 @@ describe("pure geometry construction runtime", () => {
       { kind: "point", x: 50, y: 0 }
     ]);
     expect(values.every(({ value }) => !("elementId" in value) && !("name" in value))).toBe(true);
-    expect(result.computedGeometry.get("geometry-value-runtime:9")).toMatchObject({
+    expect(result.computedGeometry.get("geometry-value-runtime:10")).toMatchObject({
       kind: "line",
       start: { x: 50, y: 0 },
       end: { x: 50, y: 0 }

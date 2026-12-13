@@ -642,7 +642,8 @@ describe("VS Code Extract Module command feature", () => {
       expect(next).toBe([
         "nui 1", "point Base = coordinate(x: 10, y: 20)", "// keep this note",
         "module PartModule(Base: point) {",
-        "  export point Inside = offset(from: Base, dx: 1, dy: 2)", "}",
+        "  point Inside = offset(from: Base, dx: 1, dy: 2)",
+        "  export {", "    Inside: Inside,", "  }", "}",
         "instance Part = PartModule(Base: Base)", "point After = offset(from: Part.Inside, dx: 3, dy: 4)"
       ].join("\n"));
       const compiled = compileDslDocument(next, { stagedRootScalarReferenceRoles: true });

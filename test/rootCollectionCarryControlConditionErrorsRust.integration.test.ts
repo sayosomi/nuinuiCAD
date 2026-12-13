@@ -162,7 +162,8 @@ const cases: CarryCase[] = [
       "    const branch: number[] = match localSelector { none => [31] some value => [value] }",
       "    next selected = branch",
       "  }",
-      "  export const first: number = selected[0]",
+      "  const first: number = selected[0]",
+      "  export { first: first }",
       "}",
       "instance Example = Select()",
       "const result: number = Example.first"
@@ -179,7 +180,8 @@ const cases: CarryCase[] = [
       "    const branch: number[] = match localSelector { none => [0] some value => [value] }",
       "    next selected = branch",
       "  }",
-      "  export const first: number = selected[0]",
+      "  const first: number = selected[0]",
+      "  export { first: first }",
       "}",
       "instance Example = Select(p: 17)",
       "const result: number = Example.first"

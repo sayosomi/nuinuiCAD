@@ -397,7 +397,8 @@ describe("#1891 local References in a document using an external Module", () => 
     "nui 1",
     "",
     "export module Marker(base: point) {",
-    "  export point Tip = offset(from: base, dx: 10, dy: 0)",
+    "  point Tip = offset(from: base, dx: 10, dy: 0)",
+    "  export { Tip: Tip }",
     "}"
   ].join("\n");
   const header = ["nui 1", 'import "./library.nui" as lib', ""];
@@ -540,7 +541,7 @@ describe("#1891 local References in a document using an external Module", () => 
       const expectedIdentities = [
         [[root.uri.toString(), 3, 6, 3, 7]],
         [[root.uri.toString(), 3, 6, 3, 7]],
-        [[libraryUri.toString(), 3, 15, 3, 18]]
+        [[libraryUri.toString(), 4, 11, 4, 14]]
       ];
       const libraryIdentity = async () => {
         const graph = await currentGraph();
@@ -689,7 +690,8 @@ describe("VS Code completion with the active Module host", () => {
       "nui 1",
       "",
       "export module Marker(base: point) {",
-      "  export point Tip = offset(from: base, dx: 10, dy: 0)",
+      "  point Tip = offset(from: base, dx: 10, dy: 0)",
+      "  export { Tip: Tip }",
       "}"
     ].join("\n");
     const mainSource = [
@@ -1048,7 +1050,7 @@ describe("VS Code completion with the active Module host", () => {
     const directory = "/workspace/issue-1841";
     const libraryPath = `${directory}/library.nui`;
     const librarySource = (end: number) =>
-      `nui 1\nexport module Panel() {\n  export line Waist = segment(start: (0, 0), end: (${end}, 0))\n}`;
+      `nui 1\nexport module Panel() {\n  line Waist = segment(start: (0, 0), end: (${end}, 0))\n  export { Waist: Waist }\n}`;
     const rootSource = (end: number, large: boolean) => [
       "nui 1",
       'import "./library.nui" as lib',
@@ -1180,7 +1182,7 @@ describe("VS Code completion with the active Module host", () => {
 
   it("#1841 shares one exact search index across language and Canvas requests and finds open and saved importers", async () => {
     const directory = "/workspace/issue-1841-search";
-    const librarySource = "nui 1\nexport module Panel() {\n  export point Tip = coordinate(x: 10, y: 0)\n}\nexport module Blocked() {\n}";
+    const librarySource = "nui 1\nexport module Panel() {\n  point Tip = coordinate(x: 10, y: 0)\n  export { Tip: Tip }\n}\nexport module Blocked() {\n}";
     const facadeSource = 'nui 1\nimport "./library.nui" as lib\nexport lib::Panel';
     const mainSource = [
       "nui 1", 'import "./library.nui" as lib', 'import "./facade.nui" as facade',
@@ -1352,7 +1354,7 @@ describe("VS Code completion with the active Module host", () => {
 
   it("#1841 retries a search after the dirty dependency's graph settles", async () => {
     const libraryPath = "/workspace/issue-1841-loading-library.nui";
-    const original = "nui 1\nexport module Panel() {\n  export point Tip = coordinate(x: 10, y: 0)\n}";
+    const original = "nui 1\nexport module Panel() {\n  point Tip = coordinate(x: 10, y: 0)\n  export { Tip: Tip }\n}";
     const library = documentFor(libraryPath, original);
     const root = documentFor("/workspace/issue-1841-loading.nui",
       'nui 1\nimport "./issue-1841-loading-library.nui" as lib\ninstance Bodice = lib::Panel()');
@@ -1459,7 +1461,7 @@ describe("VS Code completion with the active Module host", () => {
   });
 
   it("#1841 publishes partial Canvas geometry and blocks source edits without building a search index", async () => {
-    const savedLibrary = "nui 1\nexport module Marker() {\n  export point Tip = coordinate(x: 10, y: 0)\n}";
+    const savedLibrary = "nui 1\nexport module Marker() {\n  point Tip = coordinate(x: 10, y: 0)\n  export { Tip: Tip }\n}";
     const source = [
       "nui 1", 'import "./issue-1841-partial-library.nui" as lib', "instance N = lib::Marker()",
       "line L = segment(start: (0, 0), end: (100, 0))",
@@ -1796,7 +1798,7 @@ describe("VS Code completion with the active Module host", () => {
 
   it("coalesces concurrent saved-graph checks and retires the exact stale graph once", async () => {
     const dependencyPath = "/workspace/freshness-library.nui";
-    const dependency = "nui 1\nexport module Panel() {\n  export line A = segment(start: (0, 0), end: (3, 0))\n}";
+    const dependency = "nui 1\nexport module Panel() {\n  line A = segment(start: (0, 0), end: (3, 0))\n  export { A: A }\n}";
     const root = documentFor("/workspace/freshness-root.nui",
       'nui 1\nimport "./freshness-library.nui" as library\ninstance N = library::Panel()');
     mocks.files.set(dependencyPath, encoder.encode(dependency));
@@ -1835,7 +1837,8 @@ describe("VS Code completion with the active Module host", () => {
     mocks.files.set("/workspace/output-library.nui", encoder.encode([
       "nui 1",
       "export module Panel() {",
-      "  export line center = segment(start: (3, 7), end: (13, 7))",
+      "  line center = segment(start: (3, 7), end: (13, 7))",
+      "  export { center: center }",
       "}"
     ].join("\n")));
     mocks.textDocuments = [root];
@@ -2139,7 +2142,8 @@ describe("VS Code completion with the active Module host", () => {
   it("retains canonical knot IDs when the graph recompiles a current Source revision (#1537)", async () => {
     let text = `nui 1
 module Shape() {
-  export curve C = bezier(start: (0, 0), end: (10, 0), intermediates: [knot(point: (5, 2), angle: 90, incoming: 1, outgoing: 2)])
+  curve C = bezier(start: (0, 0), end: (10, 0), intermediates: [knot(point: (5, 2), angle: 90, incoming: 1, outgoing: 2)])
+  export { C: C }
 }
 instance One = Shape()`;
     const root = documentFor("/workspace/knot-identity.nui", text);
@@ -2381,8 +2385,9 @@ describe("VS Code multi-document host lifecycle", () => {
     const libraryPath = "/workspace/1890-provider/library.nui";
     const librarySource = [
       "nui 1", "", point ? "export module Marker(base: point) {" : "export module Marker() {",
-      point ? "  export point Tip = offset(from: base, dx: 10, dy: 0)"
-        : "  export line Edge = segment(start: (0, 0), end: (20, 0))", "}"
+      point ? "  point Tip = offset(from: base, dx: 10, dy: 0)"
+        : "  line Edge = segment(start: (0, 0), end: (20, 0))",
+      point ? "  export { Tip: Tip }" : "  export { Edge: Edge }", "}"
     ].join("\n");
     const mainSource = [
       "nui 1", 'import "./library.nui" as lib', "",
@@ -2417,13 +2422,13 @@ describe("VS Code multi-document host lifecycle", () => {
       const position = (line: number, column: number) => new vscode.Position(line, column);
       const range = (path: string, span: vscode.Range) =>
         [path, span.start.line, span.start.character, span.end.line, span.end.character];
-      const memberDecl = point ? [libraryPath, 3, 15, 3, 18] : [libraryPath, 3, 14, 3, 18];
+      const memberDecl = point ? [libraryPath, 4, 11, 4, 14] : [libraryPath, 4, 11, 4, 15];
       const memberColumnDelta = member.length - "::".length;
       const memberUses = point ? [[mainPath, 5, 26 + memberColumnDelta, 5, 29 + memberColumnDelta]]
         : [[mainPath, 4, 25 + memberColumnDelta, 4, 29 + memberColumnDelta], [mainPath, 5, 26 + memberColumnDelta, 5, 30 + memberColumnDelta]];
       const usePositions = point ? [position(5, 26 + memberColumnDelta)]
         : [position(4, 25 + memberColumnDelta), position(5, 26 + memberColumnDelta)];
-      const declPos = point ? position(3, 15) : position(3, 14);
+      const declPos = position(4, 11);
       const instanceDecl = point ? [mainPath, 4, 9, 4, 10] : [mainPath, 3, 9, 3, 10];
       const instanceUse = point ? position(5, 23) : position(4, 22);
       const token = undefined as never;
@@ -2476,7 +2481,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const librarySource = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      `  line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const rootSource = [
@@ -2767,7 +2773,7 @@ describe("VS Code multi-document host lifecycle", () => {
 
   it("#1811 keeps an importing root current through a request-scoped index failure and retries", async () => {
     const libraryPath = "/workspace/issue-1811-b3-dependency.nui";
-    const savedSource = "nui 1\nexport module Panel() {\n  export line Waist = segment(start: (0, 0), end: (10, 0))\n}";
+    const savedSource = "nui 1\nexport module Panel() {\n  line Waist = segment(start: (0, 0), end: (10, 0))\n  export { Waist: Waist }\n}";
     const root = documentFor("/workspace/issue-1811-b3-root.nui",
       'nui 1\nimport "./issue-1811-b3-dependency.nui" as lib\ninstance Bodice = lib::Panel()');
     const dependency = documentFor(libraryPath, savedSource);
@@ -2838,7 +2844,8 @@ describe("VS Code multi-document host lifecycle", () => {
       const moduleSource = (endX: number) => [
         "nui 1",
         "export module Panel() {",
-        `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+        `  line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+        "  export { Waist: Waist }",
         "}"
       ].join("\n");
       const rootSource = [
@@ -3319,7 +3326,8 @@ describe("VS Code multi-document host lifecycle", () => {
       "nui 1",
       `line Draft = segment(start: (0, 0), end: (${endX}, 0))`,
       "export module Panel() {",
-      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      `  line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const rootBefore = librarySourceFor(10);
@@ -3772,7 +3780,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const librarySourceFor = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      `  line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const oldLibrary = librarySourceFor(10);
@@ -3878,7 +3887,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const librarySourceFor = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      `  line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const oldLibrary = librarySourceFor(10);
@@ -3984,7 +3994,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const librarySourceFor = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      `  line Waist = segment(start: (0, 0), end: (${endX}, 0))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const oldLibrary = librarySourceFor(10);
@@ -4426,7 +4437,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const library = (exportName: string) => [
       "nui 1",
       "export module Sample() {",
-      `  export line ${exportName} = segment(start: (0, 0), end: (10, 10))`,
+      `  line ${exportName} = segment(start: (0, 0), end: (10, 10))`,
+      `  export { ${exportName}: ${exportName} }`,
       "}"
     ].join("\n");
     const rootSource = (member: string) => [
@@ -4523,7 +4535,7 @@ describe("VS Code multi-document host lifecycle", () => {
 
   it("#1849 verifies the rebuilt root while another importer is still rebuilding", async () => {
     const libraryPath = "/workspace/pick-shared-save/library.nui";
-    const library = (x: number) => `nui 1\nexport module Panel() {\n  export line Waist = segment(start: (0, 0), end: (${x}, 0))\n}`;
+    const library = (x: number) => `nui 1\nexport module Panel() {\n  line Waist = segment(start: (0, 0), end: (${x}, 0))\n  export { Waist: Waist }\n}`;
     const source = 'nui 1\nimport "./library.nui" as lib\ninstance Body = lib::Panel()';
     const roots = ["a", "b"].map(name => documentFor(`/workspace/pick-shared-save/${name}.nui`, source));
     const dependency = documentFor(libraryPath, library(10));
@@ -4657,7 +4669,8 @@ describe("VS Code multi-document host lifecycle", () => {
       "/// @en",
       "/// Original documentation.",
       "export module Panel() {",
-      "  export line Waist = segment(start: (0, 0), end: (10, 0))",
+      "  line Waist = segment(start: (0, 0), end: (10, 0))",
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const newLibrary = oldLibrary.replace("Original documentation.", "Updated documentation.");
@@ -4736,7 +4749,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const oldLibrary = [
       "nui 1",
       "export module Panel() {",
-      "  export line Waist = segment(start: (3, 9), end: (13, 9))",
+      "  line Waist = segment(start: (3, 9), end: (13, 9))",
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const newLibrary = oldLibrary.replace("(13, 9)", "(23, 9)");
@@ -4854,7 +4868,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const librarySource = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (3, 9), end: (${endX}, 9))`,
+      `  line Waist = segment(start: (3, 9), end: (${endX}, 9))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const oldLibrary = librarySource(13);
@@ -4993,7 +5008,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const panel = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (3, 9), end: (${endX}, 9))`,
+      `  line Waist = segment(start: (3, 9), end: (${endX}, 9))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const oldFirst = panel(13);
@@ -5187,7 +5203,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const librarySource = (endX: number) => [
       "nui 1",
       "export module Panel() {",
-      `  export line Waist = segment(start: (3, 9), end: (${endX}, 9))`,
+      `  line Waist = segment(start: (3, 9), end: (${endX}, 9))`,
+      "  export { Waist: Waist }",
       "}"
     ].join("\n");
     const oldLibrary = librarySource(13);
@@ -5457,6 +5474,82 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
+  it.each([false, true])("#1967 navigates from saved geometry to the current public export slot (facade=%s)", async facade => {
+    const rootPath = "/workspace/1967-root.nui";
+    const libraryPath = "/workspace/1967-library.nui";
+    const facadePath = "/workspace/1967-facade.nui";
+    const otherPath = "/workspace/1967-other.nui";
+    const rootText = [
+      "nui 1", `import "./1967-${facade ? "facade" : "library"}.nui" as lib`,
+      "instance B = lib::Marker()",
+      "point P = offset(from: B.Tip, dx: 0, dy: 10)"
+    ].join("\n");
+    const libraryText = [
+      "nui 1", "export module Marker() {",
+      "  point Hidden = coordinate(x: 0, y: 0)",
+      "  point Other = coordinate(x: 0, y: 0)",
+      "  export { Tip: Hidden, OtherTip: Other }", "}"
+    ].join("\n");
+    const root = documentFor(rootPath, rootText);
+    const library = documentFor(libraryPath, libraryText);
+    const otherText = rootText.replace("./1967-facade.nui", "./1967-library.nui").replace("dx: 0", "dx: 10");
+    const other = documentFor(otherPath, otherText);
+    mocks.files.set(libraryPath, encoder.encode(libraryText));
+    mocks.files.set(otherPath, encoder.encode(otherText));
+    if (facade) mocks.files.set(facadePath, encoder.encode(
+      'nui 1\nimport "./1967-library.nui" as nested\nexport nested::Marker'
+    ));
+    mocks.textDocuments = [root];
+    mocks.findFiles.mockResolvedValue([root.uri, library.uri, other.uri, ...(facade ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    host.start();
+    try {
+      await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(true));
+      const column = rootText.split("\n")[3]!.indexOf("Tip") + 1;
+      const definition = async () => {
+        const result = await host.provideDefinition(asTextDocument(root), new vscode.Position(3, column));
+        return result.handled ? result.value?.map(link => {
+          const range = link.targetSelectionRange;
+          return range ? [link.targetUri.fsPath, range.start.line, range.start.character, range.end.character] : null;
+        }) : undefined;
+      };
+      expect(await definition()).toEqual([[libraryPath, 4, 11, 14]]);
+      const rename = async (newName: string) => {
+        const result = await host.provideRenameEdits(asTextDocument(root), new vscode.Position(3, column), newName);
+        const edit = (result.handled ? result.value : undefined) as unknown as {
+          replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }>;
+        } | undefined;
+        return edit?.replacements.map(replacement => ({
+          path: replacement.uri.fsPath, line: replacement.range.start.line, from: replacement.range.start.character,
+          to: replacement.range.end.character, text: replacement.newText
+        })).sort((a, b) => a.path.localeCompare(b.path));
+      };
+      expect(await rename("OtherTip")).toBeUndefined();
+      expect(await rename("Hidden")).toEqual([
+        { path: libraryPath, line: 4, from: 11, to: 14, text: "Hidden" },
+        { path: otherPath, line: 3, from: column - 1, to: column + 2, text: "Hidden" },
+        { path: rootPath, line: 3, from: column - 1, to: column + 2, text: "Hidden" }
+      ]);
+      mocks.textDocuments = [root, library];
+      for (const listener of mocks.openListeners) listener(library);
+      await vi.waitFor(() => expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true));
+      const shifted = documentFor(libraryPath, libraryText.replace("  export", "    export"), { version: 2, dirty: true });
+      mocks.textDocuments = [root, shifted];
+      mocks.changeListeners[0]?.({ document: shifted });
+      await vi.waitFor(async () => expect(await definition()).toEqual([[libraryPath, 4, 13, 16]]));
+      expect(await rename("NewTip")).toBeUndefined();
+      const retargeted = documentFor(libraryPath, libraryText.replace("Tip: Hidden, OtherTip: Other", "Tip: Other, OtherTip: Hidden"), { version: 3, dirty: true });
+      mocks.textDocuments = [root, retargeted];
+      mocks.changeListeners[0]?.({ document: retargeted });
+      await vi.waitFor(async () => {
+        expect(await host.languageSemanticSnapshotFor(asTextDocument(retargeted))).not.toBeNull();
+        expect(await definition()).toBeUndefined();
+      });
+    } finally {
+      host.dispose();
+    }
+  });
+
   it.each([false, true])("#1890 navigates and finds public geometry across documents (re-export=%s)", async reexport => {
     const roles = true;
     const member = ".";
@@ -5467,11 +5560,13 @@ describe("VS Code multi-document host lifecycle", () => {
     const unopenedPath = "/workspace/1890-unopened.nui";
     const librarySource = [
       "nui 1", "export module Marker() {",
-      "  export point Tip = coordinate(x: 0, y: 0)",
-      "  export line Edge = segment(start: (0, 0), end: (20, 0))",
-      "  export const Value: line = Edge", "}",
+      "  point Tip = coordinate(x: 0, y: 0)",
+      "  line Edge = segment(start: (0, 0), end: (20, 0))",
+      "  const Value: line = Edge",
+      "  export { Tip: Tip, Edge: Edge, Value: Value }", "}",
       "export module Unrelated() {",
-      "  export line Edge = segment(start: (0, 10), end: (20, 10))", "}",
+      "  line Edge = segment(start: (0, 10), end: (20, 10))",
+      "  export { Edge: Edge }", "}",
       "module Internal() {", "  line Hidden = segment(start: (0, 20), end: (20, 20))",
       "  const Copy: line = Hidden", "}"
     ].join("\n");
@@ -5533,16 +5628,15 @@ describe("VS Code multi-document host lifecycle", () => {
       };
       expect.soft(await definition(new vscode.Position(4, memberPos.character - ("B" + member).length))).toEqual([location(rootPath, 2, 9, 10)]);
       for (const line of [3, 13]) {
-        expect.soft(await definition(origin(line, `B${member}Tip`))).toEqual([location(libraryPath, 2, 15, 18)]);
+        expect.soft(await definition(origin(line, `B${member}Tip`))).toEqual([location(libraryPath, 5, 11, 14)]);
       }
       for (const line of [4, 5, 6, 11]) {
-        expect.soft(await definition(origin(line, `B${member}Edge`))).toEqual([location(libraryPath, 3, 14, 18)]);
+        expect.soft(await definition(origin(line, `B${member}Edge`))).toEqual([location(libraryPath, 5, 21, 25)]);
       }
-      expect.soft(await definition(origin(7, `B${member}Value`))).toEqual([location(libraryPath, 4, 15, 20)]);
+      expect.soft(await definition(origin(7, `B${member}Value`))).toEqual([location(libraryPath, 5, 33, 38)]);
       expect.soft(await definition(new vscode.Position(6, lines[6]!.indexOf("length")))).toBeUndefined();
 
-      const declEdge = location(libraryPath, 3, 14, 18);
-      const internalEdge = location(libraryPath, 4, 29, 33);
+      const declEdge = location(libraryPath, 5, 21, 25);
       const usages = [4, 5, 6, 11].map(line => {
         const position = origin(line, `B${member}Edge`);
         return location(rootPath, line, position.character, position.character + 4);
@@ -5551,7 +5645,7 @@ describe("VS Code multi-document host lifecycle", () => {
         const column = unopenedSource.split("\n")[line]!.indexOf(member + "Edge") + member.length;
         return location(unopenedPath, line, column, column + 4);
       });
-      const allUses = [internalEdge, ...usages, ...unopenedUsages];
+      const allUses = [...usages, ...unopenedUsages];
       const sort = (values: (typeof usages)[number][]) => [...values].sort((a, b) =>
         a.path.localeCompare(b.path) || a.line - b.line || a.from - b.from);
       const references = async (document: typeof root, position: vscode.Position, includeDeclaration: boolean) => {
@@ -5585,7 +5679,7 @@ describe("VS Code multi-document host lifecycle", () => {
       mocks.textDocuments.push(library);
       for (const listener of mocks.openListeners) listener(library);
       await vi.waitFor(() => expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true));
-      const declarationPosition = new vscode.Position(3, 14);
+      const declarationPosition = new vscode.Position(5, 21);
       expect.soft(await references(library, declarationPosition, true)).toEqual(sort([declEdge, ...allUses]));
       await expectEdits(library, declarationPosition);
       expect(await renamed(library, declarationPosition, "Value")).toBeUndefined();
@@ -5596,15 +5690,15 @@ describe("VS Code multi-document host lifecycle", () => {
       mocks.changeListeners[0]?.({ document: shifted });
       await vi.waitFor(async () => {
         expect(await host.languageSemanticSnapshotFor(shifted)).not.toBeNull();
-        expect(await definition(memberPos)).toEqual([location(libraryPath, 4, 14, 18)]);
+        expect(await definition(memberPos)).toEqual([location(libraryPath, 6, 21, 25)]);
       });
       expect(await references(root, memberPos, true)).toEqual(sort([
-        location(libraryPath, 4, 14, 18), location(libraryPath, 5, 29, 33), ...usages, ...unopenedUsages
+        location(libraryPath, 6, 21, 25), ...usages, ...unopenedUsages
       ]));
 
       expect(await renamed(root, memberPos, "Renamed")).toBeUndefined();
 
-      const privateSource = shiftedSource.replace("export line Edge", "line Edge");
+      const privateSource = shiftedSource.replace("Edge: Edge, ", "");
       const privateLibrary = documentFor(libraryPath, privateSource, { version: 3, dirty: true });
       mocks.textDocuments = [root, privateLibrary];
       mocks.changeListeners[0]?.({ document: privateLibrary });
@@ -5614,19 +5708,36 @@ describe("VS Code multi-document host lifecycle", () => {
       });
       expect(await references(root, memberPos, true)).toEqual([]);
       const privatePosition = new vscode.Position(4, 7);
-      expect.soft(await host.prepareRename(privateLibrary, privatePosition)).toEqual({ handled: true, value: undefined });
-      expect.soft(await host.provideRenameEdits(privateLibrary, privatePosition, "Renamed")).toEqual({ handled: true, value: undefined });
+      expect(await host.prepareRename(privateLibrary, privatePosition)).toEqual({ handled: false });
+      expect(await host.provideRenameEdits(privateLibrary, privatePosition, "Renamed")).toEqual({ handled: false });
       expect(await host.provideRenameEdits(root, memberPos, "Renamed")).toEqual({ handled: true, value: undefined });
-      const fallback = vi.fn(() => createLanguageAnalysisSession(privateSource, { stagedRootScalarReferenceRoles: roles }));
+      const fallback = vi.fn((document: vscode.TextDocument) =>
+        createLanguageAnalysisSession(document.getText(), { stagedRootScalarReferenceRoles: roles }));
       const provider = createNuiRenameProvider(fallback);
-      await expect.soft(provider.provideRenameEdits!(
-        privateLibrary as unknown as vscode.TextDocument, privatePosition, "Renamed", undefined as never
+      // Removed public slots are refused without trying standalone Source.
+      await expect(provider.provideRenameEdits!(
+        root as unknown as vscode.TextDocument, memberPos, "Renamed", undefined as never
       )).rejects.toThrow();
-      expect.soft(fallback).not.toHaveBeenCalled();
+      // Prepare only identifies the authored token. Actual edit dispatch is
+      // refused above and must never fall back to the standalone Source.
+      await expect(provider.prepareRename!(
+        root as unknown as vscode.TextDocument, memberPos, undefined as never
+      )).resolves.toMatchObject({ placeholder: "Edge",
+        range: { start: memberPos, end: new vscode.Position(4, memberPos.character + 4) } });
+      expect(fallback).not.toHaveBeenCalled();
+      // The backing name is now genuinely private and can be renamed locally
+      // without touching any importer or the unrelated Module's Edge.
       await expect(provider.prepareRename!(
         privateLibrary as unknown as vscode.TextDocument, privatePosition, undefined as never
-      )).rejects.toThrow();
-      expect(fallback).not.toHaveBeenCalled();
+      )).resolves.toMatchObject({ placeholder: "Edge" });
+      const formerlyPublicBacking = await provider.provideRenameEdits!(
+        privateLibrary as unknown as vscode.TextDocument, privatePosition, "PrivateEdge", undefined as never
+      ) as unknown as { replacements: Array<{ uri: TestUri; range: vscode.Range; newText: string }> };
+      expect(formerlyPublicBacking.replacements.map(edit => [
+        edit.uri.fsPath, edit.range.start.line, edit.range.start.character, edit.range.end.character, edit.newText
+      ])).toEqual([
+        [libraryPath, 4, 7, 11, "PrivateEdge"], [libraryPath, 5, 22, 26, "PrivateEdge"]
+      ]);
 
       const internalPosition = normalizedPositionAt(privateSource, privateSource.indexOf("Hidden"));
       await expect(provider.prepareRename!(
@@ -5638,14 +5749,14 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(internal.replacements.map(edit => [
         edit.uri.fsPath, edit.range.start.line, edit.range.start.character, edit.range.end.character, edit.newText
       ])).toEqual([
-        [libraryPath, 11, 7, 13, "StillHidden"], [libraryPath, 12, 21, 27, "StillHidden"]
+        [libraryPath, 13, 7, 13, "StillHidden"], [libraryPath, 14, 21, 27, "StillHidden"]
       ]);
 
       // Apply the returned source edits to a fresh graph and compare against
       // authored expected source, not an oracle derived from the proof.
       const expectedSources = new Map([
         [rootPath, rootSource.replaceAll(`B${member}Edge`, `B${member}Renamed`)],
-        [libraryPath, librarySource.replace("export line Edge", "export line Renamed").replace("Value: line = Edge", "Value: line = Renamed")],
+        [libraryPath, librarySource.replace("Edge: Edge", "Renamed: Edge")],
         [unopenedPath, unopenedSource.replace(`X${member}Edge`, `X${member}Renamed`).replace(`Y${member}Edge`, `Y${member}Renamed`)]
       ]);
       const apply = (document: typeof root) => (fromUse ?? []).filter(edit => edit.uri.fsPath === document.fileName)
@@ -5686,7 +5797,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const libraryPath = "/workspace/1890-group-library.nui";
     const librarySource = [
       "nui 1", "export module Marker() {",
-      "  export point Tip = coordinate(x: 0, y: 0)", "}"
+      "  point Tip = coordinate(x: 0, y: 0)", "  export { Tip: Tip }", "}"
     ].join("\n");
     const memberSeparator = ".";
     const useLine = `point C = offset(from: G::H::B${memberSeparator}${publicMember ? "Tip" : "Missing"}, dx: 0, dy: 10)`;
@@ -5709,7 +5820,7 @@ describe("VS Code multi-document host lifecycle", () => {
         { start: 0, file: rootPath, line: 2, column: 6, width: 1 },
         { start: 3, file: rootPath, line: 3, column: 8, width: 1 },
         { start: 6, file: rootPath, line: 4, column: 13, width: 1 },
-        { start: 7 + memberSeparator.length, file: libraryPath, line: 2, column: 15, width: 3 }
+        { start: 7 + memberSeparator.length, file: libraryPath, line: 3, column: 11, width: 3 }
       ];
       for (const { start, file, line, column, width } of expected) {
         const definition = await host.provideDefinition(root, new vscode.Position(7, pathStart + start));
@@ -5768,6 +5879,48 @@ describe("VS Code multi-document host lifecycle", () => {
     }
   });
 
+  it("#1967 hovers the saved public entry with locale selection without evaluating", async () => {
+    const rootSource = [
+      "nui 1", 'import "./library.nui" as lib', "instance A = lib::Provider()",
+      "const Copy: number = A.Visible", "const Quiet: number = A.Quiet"
+    ].join("\r\n");
+    const root = documentFor("/workspace/slot-doc/main.nui", rootSource);
+    const libraryPath = "/workspace/slot-doc/library.nui";
+    mocks.files.set(libraryPath, encoder.encode([
+      "nui 1", "export module Provider() {",
+      "  /// @en", "  /// Private implementation.", "  const Hidden: number = 10", "  const Other: number = 20",
+      "  export {", "    /// @ja", "    /// 公開名。", "    /// @en", "    /// Public label.",
+      "    Visible: Hidden,", "    Quiet: Other", "  }", "}"
+    ].join("\n")));
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    host.start();
+    try {
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(asTextDocument(root)).status).toBe("current"));
+      const session = createLanguageAnalysisSession(rootSource, { stagedRootScalarReferenceRoles: true });
+      const evaluateCurrent = vi.fn();
+      let locale = "ja";
+      const provider = createNuiHoverProvider(() => session, { evaluateCurrent }, () => locale);
+      const from = rootSource.indexOf("A.Visible") + 2;
+      const position = root.positionAt(from + 1);
+      const cancellation = { isCancellationRequested: false } as vscode.CancellationToken;
+      const hover = () => provider.provideHover(asTextDocument(root), position, cancellation);
+      expect(await hover()).toMatchObject({
+        range: { start: root.positionAt(from), end: root.positionAt(from + "Visible".length) },
+        contents: { value: "公開名。" }
+      });
+      locale = "ja-JP";
+      expect(await hover()).toMatchObject({ contents: { value: "Public label." } });
+      const quiet = root.positionAt(rootSource.indexOf("A.Quiet") + 3);
+      expect(await provider.provideHover(asTextDocument(root), quiet, cancellation)).toBeUndefined();
+      mocks.files.delete(libraryPath);
+      expect(await hover()).toBeUndefined();
+      expect(evaluateCurrent).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("hovers a numeric input whose authored value depends on the current saved import graph", async () => {
     const rootSource = [
       "nui 1",
@@ -5775,7 +5928,8 @@ describe("VS Code multi-document host lifecycle", () => {
       "module Pattern() {",
       "  instance I = lib::Other(width: 5)",
       "  point A = coordinate(x: I.P#x, y: 0)",
-      "  export point B = coordinate(x: A#input#x, y: 0)",
+      "  point B = coordinate(x: A#input#x, y: 0)",
+      "  export { B: B }",
       "}",
       "instance Use = Pattern()"
     ].join("\n");
@@ -5785,7 +5939,8 @@ describe("VS Code multi-document host lifecycle", () => {
     mocks.files.set(libraryPath, encoder.encode([
       "nui 1",
       "export module Other(width: number) {",
-      "  export point P = coordinate(x: width, y: 0)",
+      "  point P = coordinate(x: width, y: 0)",
+      "  export { P: P }",
       "}"
     ].join("\n")));
     mocks.textDocuments = [root];
@@ -6281,7 +6436,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const probeSource = [
       "nui 1",
       "export module Probe() {",
-      "  export point P = coordinate(x: 0, y: 0)",
+      "  point P = coordinate(x: 0, y: 0)",
+      "  export { P: P }",
       "}"
     ].join("\n");
     mocks.files.set(probePath, encoder.encode(probeSource));
@@ -6534,10 +6690,11 @@ describe("VS Code multi-document host lifecycle", () => {
       "nui 1",
       "",
       "export module Sample() {",
-      "  export line Side = segment(",
+      "  line Side = segment(",
       "    start: (0, 0),",
       "    end: (10, 10),",
       "  )",
+      "  export { Side: Side }",
       "}"
     ].join("\n");
     const rootSourceFor = (origin: "A::P" | "Q", exportName: "Side" | "Missing" = "Side") => [
@@ -6738,7 +6895,8 @@ describe("VS Code multi-document host lifecycle", () => {
     const librarySource = [
       "nui 1",
       "export module Direct() {",
-      "  export point Outline = coordinate(x: 0, y: 0)",
+      "  point Outline = coordinate(x: 0, y: 0)",
+      "  export { Outline: Outline }",
       "}"
     ].join("\n");
     mocks.files.set(libraryPath, encoder.encode(librarySource));
@@ -6763,8 +6921,8 @@ describe("VS Code multi-document host lifecycle", () => {
       expect(definition.value).toHaveLength(1);
       expect(definition.value?.[0]?.targetUri.toString()).toBe(`file://${libraryPath}`);
       expect(definition.value?.[0]?.targetSelectionRange).toMatchObject({
-        start: { line: 2, character: "  export point ".length },
-        end: { line: 2, character: "  export point Outline".length }
+        start: { line: 3, character: "  export { ".length },
+        end: { line: 3, character: "  export { Outline".length }
       });
     } finally {
       host.dispose();
@@ -7249,7 +7407,7 @@ describe("VS Code multi-document host lifecycle", () => {
     const openedPath = join(alias, "root.nui");
     const canonicalUri = vscode.Uri.file(canonicalPath).toString();
     const libraryUri = vscode.Uri.file(libraryPath).toString();
-    const librarySource = "nui 1\nexport module Panel() {\n  export line Edge = segment(start: (1, 2), end: (3, 4))\n}";
+    const librarySource = "nui 1\nexport module Panel() {\n  line Edge = segment(start: (1, 2), end: (3, 4))\n  export { Edge: Edge }\n}";
     const source = [
       "nui 1", 'import "./library.nui" as lib', "instance I = lib::Panel()",
       "line L = segment(start: (0, 10), end: (20, 10))",
@@ -7283,7 +7441,7 @@ describe("VS Code multi-document host lifecycle", () => {
         { name: "ordinary local name", offset: source.indexOf("L#start, dx"), text: source, token: "L", declaration: source.indexOf("line L") + 5, uri: openedUri },
         { name: "qualified root operand", offset: source.indexOf("C.local#start") + 2, text: source, token: "local", declaration: source.indexOf("local: L"), uri: openedUri },
         { name: "saved imported Module", offset: source.indexOf("Panel()"), text: librarySource, token: "Panel", declaration: librarySource.indexOf("Panel"), uri: libraryUri },
-        { name: "saved imported part", offset: source.indexOf("I.Edge#start") + 2, text: librarySource, token: "Edge", declaration: librarySource.indexOf("Edge"), uri: libraryUri }
+        { name: "saved imported part", offset: source.indexOf("I.Edge#start") + 2, text: librarySource, token: "Edge", declaration: librarySource.indexOf("Edge: Edge"), uri: libraryUri }
       ];
       for (const item of cases) {
         const result = await host.provideDefinition(native, root.positionAt(item.offset));
@@ -7333,7 +7491,8 @@ describe("VS Code multi-document host lifecycle", () => {
       const libraryPath = join(directory, "copy-lib.nui");
       const librarySource = `nui 1
 export module Helper(x: number) {
-  export line Edge = segment(start: (x, 0), end: (x, 20))
+  line Edge = segment(start: (x, 0), end: (x, 20))
+  export { Edge: Edge }
 }`;
       const imported = variant !== "local";
       const instances = variant === "unrelated-instances" || variant === "imported-parts";
@@ -7556,7 +7715,7 @@ export module Helper(x: number) {
             expect(links).toHaveLength(1);
             expect(links[0]?.targetUri.fsPath).toBe(libraryPath);
             const library = documentFor(libraryPath, librarySource);
-            expect(library.offsetAt(links[0]!.targetSelectionRange!.start)).toBe(librarySource.indexOf("Edge"));
+            expect(library.offsetAt(links[0]!.targetSelectionRange!.start)).toBe(librarySource.indexOf("Edge: Edge"));
           }
           await expect(rename.provideRenameEdits!(editorDocument, root.positionAt(head), "L", undefined as never)).rejects.toThrow();
           await expect(rename.provideRenameEdits!(editorDocument, root.positionAt(local), importedParts ? "first" : "L", undefined as never)).rejects.toThrow();
@@ -7713,7 +7872,7 @@ export module Helper(x: number) {
     async mode => {
       const rootPath = "/workspace/record-rename/test.nui";
       const libraryPath = "/workspace/record-rename/library.nui";
-      const librarySource = "nui 1\n\nexport module Part() {\n  export point A = coordinate(x: 0, y: 0)\n}";
+      const librarySource = "nui 1\n\nexport module Part() {\n  point A = coordinate(x: 0, y: 0)\n  export { A: A }\n}";
       const prefix = mode === "no-import" ? "nui 1\n\n" :
         'nui 1\nimport "./library.nui" as lib\n\n' + (mode === "instance" ? "instance P = lib::Part()\n\n" : "");
       const source = prefix + "record seamSize(wide: number = 7)\nconst S: seamSize = seamSize()";
@@ -7810,7 +7969,8 @@ export module Helper(x: number) {
     const librarySource = [
       "nui 1",
       "export module Helper() {",
-      "  export point P = coordinate(x: 0, y: 0)",
+      "  point P = coordinate(x: 0, y: 0)",
+      "  export { P: P }",
       "}"
     ].join("\n");
     mocks.files.set(libraryPath, encoder.encode(librarySource));
@@ -8594,7 +8754,7 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
   const dependencyPath = "/workspace/conversion-library.nui";
   const initial = [
     "nui 1", "export module Marker(base: point) {",
-    "  export point Tip = offset(from: base, dx: 10, dy: 0)", "}"
+    "  point Tip = offset(from: base, dx: 10, dy: 0)", "  export { Tip: Tip }", "}"
   ].join("\n");
   const source = [
     "nui 1", 'import "./conversion-library.nui" as lib',
@@ -8637,7 +8797,7 @@ it("#1624 proves both conversions on the same saved Marker graph and rejects cha
     const libraryId = canonicalVscodeDocumentId(vscode.Uri.file(dependencyPath));
     const library = candidate.before.moduleRuntimeContext?.documentFor(libraryId);
     const tipStatement = library?.statements.findIndex(statement =>
-      initial.slice(statement.documentRange.from, statement.documentRange.to).trim().startsWith("export point Tip =")
+      initial.slice(statement.documentRange.from, statement.documentRange.to).trim().startsWith("point Tip =")
     );
     const tipIdentity = tipStatement !== undefined && library?.statementIdByStatementIndex.get(tipStatement);
     expect(tipIdentity).toBeTruthy();

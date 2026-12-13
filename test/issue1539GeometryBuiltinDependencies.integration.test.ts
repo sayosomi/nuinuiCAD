@@ -250,11 +250,12 @@ point Cycle = coordinate(x: d, y: 20)`);
   it("retains Module instance and immutable geometry occurrence identities", async () => {
     const fixture = fixtureFromSource(`nui 1
 module Draft(x: number) {
-  export const A: point = coordinate(x: 0, y: 0)
-  export const B: point = coordinate(x: x, y: 4)
-  export const d: number = distance(A, B)
-  export const a: number = angle(A, B)
+  const A: point = coordinate(x: 0, y: 0)
+  const B: point = coordinate(x: x, y: 4)
+  const d: number = distance(A, B)
+  const a: number = angle(A, B)
   point Probe = polar(from: A, angle: a, distance: d)
+  export { A: A, B: B, d: d, a: a }
 }
 instance One = Draft(x: 3)
 instance Two = Draft(x: 30)
@@ -408,7 +409,8 @@ const Paths: path[] = [Axis, Diagonal]
 const selectors: number[] = [1]
 const selected: number = 0
 module Forward(paths: path[]) {
-  export const out: path[] = paths
+  const out: path[] = paths
+  export { out: out }
 }
 instance Use = Forward(paths: Paths)
 const Unused: point = coordinate(x: 1, y: 2)

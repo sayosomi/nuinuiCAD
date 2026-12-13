@@ -1,5 +1,5 @@
 import { encodeIdentityTuple } from "../document/identityTuple";
-import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath } from "./moduleLexicalResolution";
+import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets } from "./moduleLexicalResolution";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
 import { parseDslReferenceToken } from "./dslReferenceTokens";
@@ -741,12 +741,24 @@ export const buildSourceLexicalNamespaceIndex = (
         ? lookup.declaration.statementIndex : null;
     }
   });
+  const explicitExportsByDefinition = new Map<number, ReturnType<typeof moduleExplicitExportTargets>>();
   const geometryArraySemanticAnalysis = analyzeGeometryArraySemantics({
     stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
     statements,
     stableStatementIdByIndex,
     resolvePath: (statementIndex, path) => resolveRecordPath(statementIndex, path,
       { ...options, authoredRolePath: options.stagedAuthoredEndpoint }),
+    explicitModuleExport: (definitionIndex, name) => {
+      if (!explicitExportsByDefinition.has(definitionIndex)) {
+        const definitionId = stableStatementIdByIndex.get(definitionIndex);
+        if (!definitionId) return undefined;
+        explicitExportsByDefinition.set(definitionIndex, moduleExplicitExportTargets({
+          sourceNamespace: baseIndex, stableStatementIdByIndex, parameterOverlays: recordTypeParameterOverlays
+        }, statements, definitionIndex, definitionId));
+      }
+      const table = explicitExportsByDefinition.get(definitionIndex);
+      return table ? table.get(name)?.target.statementIndex ?? null : undefined;
+    },
     resolveGeneratedPart: (head, member) => resolveSourceGeneratedPart(baseIndex, head, member),
     resolveExternalRecordDefinition: options.recordTypes?.resolveExternalDefinition,
     deferImportedTypes: options.recordTypes?.deferImportedTypes,

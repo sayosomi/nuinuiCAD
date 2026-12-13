@@ -579,16 +579,16 @@ it("#2187 strict point requests use the reference evaluator when Rust is ineligi
 
 it("#2171 does not share an explicit inspection across different selected Module terminal identities", async () => {
   const source = [
-    "nui 1", "module Sample(value: number) {", "  export const answer: number = value", "}",
+    "nui 1", "module Sample(value: number) {", "  const answer: number = value", "  export { answer: answer }", "}",
     "instance A = Sample(value: 10)", "instance B = Sample(value: 20)"
   ].join("\n");
   const session = createLanguageAnalysisSession(source);
   const compiled = session.runtimeEvaluationSnapshot()!.compiled;
   const choose = (line: number) => queryDslEvaluationResult(compiled, {
-    line, character: source.split("\n")[line]!.lastIndexOf(line === 4 ? "10" : "20")
+    line, character: source.split("\n")[line]!.lastIndexOf(line === 5 ? "10" : "20")
   })!;
-  const a = choose(4);
-  const b = choose(5);
+  const a = choose(5);
+  const b = choose(6);
   expect(a.selectedModuleInstanceIds).not.toEqual(b.selectedModuleInstanceIds);
   const current = requestFor({ source, session, sourceRevision: session.getSourceRevision() });
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });

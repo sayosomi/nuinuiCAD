@@ -23,7 +23,8 @@ line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
 const selectors: number[] = [1]
 module Forward(paths: path[]) {
-  export const out: path[] = paths
+  const out: path[] = paths
+  export { out: out }
 }
 instance Use = Forward(paths: Paths)`;
 
@@ -33,7 +34,8 @@ line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
 const selectors: number[] = [1]
 module Forward(paths: path[]) {
-  export const out: path[] = paths
+  const out: path[] = paths
+  export { out: out }
 }
 instance Use = Forward(paths: Paths)
 const result: number = lineAngle(Use.out[selectors[0]]#start, Axis#end)`;
@@ -45,7 +47,8 @@ line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
 const selectors: number[] = [1]
 module Forward(paths: path[]) {
-  export const out: path[] = paths
+  const out: path[] = paths
+  export { out: out }
 }
 instance Use = Forward(paths: Paths)
 const selector: number = 1`;
@@ -57,7 +60,8 @@ line Diagonal = segment(start: (0, 0), end: (10, 10))
 const Paths: path[] = [Axis, Diagonal]
 const selectors: number[] = [1]
 module Forward(paths: path[]) {
-  export const out: path[] = paths
+  const out: path[] = paths
+  export { out: out }
 }
 instance Use = Forward(paths: Paths)
 const chosen: number = selectors[0]`;

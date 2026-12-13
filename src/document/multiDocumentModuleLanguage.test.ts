@@ -143,15 +143,169 @@ const directFixture = async () => {
   return { library, root, rootBundle, libraryRoot, libraryBundle, rootView, libraryView, rootIndex, libraryIndex, proof };
 };
 
+it("#1967 uses the defining saved slots for typed public names and keeps Record field identity", async () => {
+  const library = savedSource("typed-export-library", "typed-export-v1", [
+    "nui 1", "export record Box(x: number)", "export module Maker(n: number) {",
+    "  const Hidden: number = n + 1", "  const PrivateBox: Box = Box(x: n)",
+    "  const PrivateList: number[] = [n, n + 1]",
+    "  export { Amount: Hidden, Data: PrivateBox, Values: PrivateList }", "}"
+  ].join("\n"));
+  const root = rootSource("typed-export-caller", [
+    "nui 1", 'import "./library.nui" as lib', "instance M = lib::Maker(n: 9)",
+    "const R: lib::Box = M.Data",
+    "point A = coordinate(x: M.Amount, y: M.Data.x)",
+    "point B = coordinate(x: M.Values[0], y: M.Values.length)"
+  ].join("\n"));
+  const { graph, compiled, analysis } = await buildRoot(root, new Map([[root.documentId + "|./library.nui", library]]),
+    undefined, undefined, true);
+  expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const view = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled });
+  const index = buildMultiDocumentSemanticOccurrenceIndex({ graph, documentViews: [view] });
+  for (const [selector, name] of [
+    ["M.Amount", "Amount"], ["M.Data\n", "Data"], ["M.Data.x", "Data"], ["M.Values[0]", "Values"], ["M.Values.length", "Values"]
+  ] as const) {
+    const from = root.normalizedSource.indexOf(selector) + 2;
+    const left = library.normalizedSource.indexOf(name + ":");
+    expect.soft(queryMultiDocumentDefinition({ index, documentId: root.documentId, position: from + 1 }), selector)
+      .toMatchObject({
+        reference: { range: { from, to: from + name.length } },
+        target: { source: { documentId: library.documentId }, range: { from: left, to: left + name.length } }
+      });
+  }
+  const field = root.normalizedSource.indexOf("M.Data.x") + "M.Data.".length;
+  const fieldIdentity = view.occurrences.find(row => row.kind === "reference" && row.range.from === field &&
+    row.range.to === field + 1)?.identity;
+  expect(fieldIdentity?.localIdentity).toMatch(/^recordField:/);
+  const makerSource = rootSource(library.documentId, library.normalizedSource);
+  const maker = await buildRoot(makerSource, new Map(),
+    graph.nodes.get(library.documentId)?.artifact.statementIdByStatementIndex, undefined, true);
+  const makerIndex = buildMultiDocumentSemanticOccurrenceIndex({
+    graph: maker.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: makerSource, compiled: maker.compiled })]
+  });
+  for (const [name, selectors] of [
+    ["Amount", ["M.Amount"]], ["Data", ["M.Data\n", "M.Data.x"]],
+    ["Values", ["M.Values[0]", "M.Values.length"]]
+  ] as const) {
+    const offsets = selectors.map(selector => root.normalizedSource.indexOf(selector) + 2);
+    const left = library.normalizedSource.indexOf(name + ":");
+    const newName = "New" + name;
+    const rename = planMultiDocumentRename({
+      index, documentId: root.documentId, position: offsets[0]! + 1, newName,
+      reverseImporters: { status: "complete", indexes: [makerIndex] },
+      proveDocument: createMultiDocumentModuleRenameDocumentProof({
+        graph, analysis, graphs: [maker.graph],
+        compiledByDocument: new Map([[root.documentId, compiled], [library.documentId, maker.compiled]])
+      })
+    });
+    if (rename.status !== "ok") {
+      expect.soft(rename, name).toMatchObject({ status: "ok" });
+      continue;
+    }
+    const edit = (from: number) => ({ from, to: from + name.length, expectedText: name, newText: newName });
+    expect.soft(rename.plan.documents.map(document => [document.source.documentId, document.edits]), name).toEqual([
+      [root.documentId, offsets.map(edit)], [library.documentId, [edit(left)]]
+    ]);
+  }
+});
+
 describe("#1890 coordinated public member proof", () => {
+  it("#1967 follows only the exact saved public slot, not a same-named foreign slot or the internal target", async () => {
+    const memberText = [
+      "nui 1", "export module Marker() {",
+      "  group Inner {", "    point Hidden = coordinate(x: 2, y: 3)", "  }",
+      "  export { Tip: Inner::Hidden }", "}"
+    ].join("\n");
+    const left = savedSource("slot-left", "left-slot-v1", memberText);
+    const right = savedSource("slot-right", "right-slot-v1", memberText.replace("x: 2", "x: 8"));
+    const root = rootSource("slot-caller", [
+      "nui 1", 'import "./left.nui" as left', 'import "./right.nui" as right',
+      "instance A = left::Marker()", "instance B = right::Marker()",
+      "line Use = segment(start: A.Tip, end: B.Tip)",
+      "point Again = from(source: A.Tip)"
+    ].join("\n"));
+    const ids = new Map([0, 1, 2, 3, 4, 5, 6].map(index => [index, `shared-slot:${index}`]));
+    const cache = new SavedDocumentArtifactCache();
+    for (const source of [left, right]) cache.set(analyzeMultiDocumentSource(source, {
+      declarationContributors: [moduleDeclarationContributor], statementIdByStatementIndex: ids, stagedAuthoredEndpoint: true
+    }), true);
+    const caller = await buildRoot(root, new Map([
+      [`${root.documentId}|./left.nui`, left], [`${root.documentId}|./right.nui`, right]
+    ]), undefined, cache, true);
+    expect(caller.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const callerView = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: caller.compiled });
+    const index = buildMultiDocumentSemanticOccurrenceIndex({ graph: caller.graph, documentViews: [callerView] });
+    const range = (from: number) => ({ from, to: from + 3 });
+    const a = root.normalizedSource.indexOf("A.Tip") + 2;
+    const b = root.normalizedSource.indexOf("B.Tip") + 2;
+    const again = root.normalizedSource.lastIndexOf("A.Tip") + 2;
+    const slot = memberText.indexOf("Tip:");
+    const leftDefinition = queryMultiDocumentDefinition({ index, documentId: root.documentId, position: a + 1 });
+    const rightDefinition = queryMultiDocumentDefinition({ index, documentId: root.documentId, position: b + 1 });
+    expect(leftDefinition).toMatchObject({
+      identity: { documentId: left.documentId },
+      target: { source: { documentId: left.documentId, savedSourceFingerprint: left.savedSourceFingerprint }, range: range(slot) }
+    });
+    expect(rightDefinition).toMatchObject({
+      identity: { documentId: right.documentId },
+      target: { source: { documentId: right.documentId, savedSourceFingerprint: right.savedSourceFingerprint }, range: range(slot) }
+    });
+    expect(leftDefinition?.identity.localIdentity).toBe(rightDefinition?.identity.localIdentity);
+    expect(queryMultiDocumentReferences({ index, documentId: root.documentId, position: a + 1 })).toBeNull();
+    const references = queryMultiDocumentReferences({
+      index, documentId: root.documentId, position: a + 1, reverseImporters: { status: "complete", indexes: [] }
+    });
+    expect(references?.references.map(item => [item.source.documentId, item.range]))
+      .toEqual([[root.documentId, range(a)], [root.documentId, range(again)]]);
+    const ownerSource = rootSource(left.documentId, memberText);
+    const owner = await buildRoot(ownerSource, new Map(), ids, undefined, true);
+    const ownerIndex = buildMultiDocumentSemanticOccurrenceIndex({
+      graph: owner.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: ownerSource, compiled: owner.compiled })]
+    });
+    const plan = (newName: string, callerIndex = index) => planMultiDocumentRename({
+      index: callerIndex, documentId: root.documentId, position: a + 1, newName,
+      reverseImporters: { status: "complete", indexes: [ownerIndex] },
+      proveDocument: createMultiDocumentModuleRenameDocumentProof({
+        graph: caller.graph, analysis: caller.analysis, graphs: [owner.graph],
+        compiledByDocument: new Map([[root.documentId, caller.compiled], [left.documentId, owner.compiled]])
+      })
+    });
+    const result = plan("Hidden");
+    expect(result).toMatchObject({ status: "ok" });
+    if (result.status !== "ok") throw new Error(result.reason);
+    expect(result.plan.documents.map(document => [document.source.documentId, document.edits])).toEqual([
+      [root.documentId, [a, again].map(from => ({ ...range(from), expectedText: "Tip", newText: "Hidden" }))],
+      [left.documentId, [{ ...range(slot), expectedText: "Tip", newText: "Hidden" }]]
+    ]);
+    expect(plan("Renamed", {
+      ...index, occurrences: index.occurrences.filter(item => item.location.range.from !== again ||
+        item.location.source.documentId !== root.documentId)
+    })).toEqual({ status: "rejected", reason: "unsafe-edit-proof" });
+    const dirtyRootIndex = async (source: string, revision: number) => {
+      const dirty = rootSource(left.documentId, source, revision);
+      const dirtyBundle = await buildRoot(dirty, new Map(), ids, undefined, true);
+      return buildMultiDocumentSemanticOccurrenceIndex({
+        graph: caller.graph, documentViews: [callerView,
+          projectMultiDocumentModuleSemanticDocumentView({ source: dirty, compiled: dirtyBundle.compiled })]
+      });
+    };
+    const relocated = await dirtyRootIndex(memberText.replace("Tip:", "  Tip:"), 2);
+    expect(queryMultiDocumentDefinition({ index: relocated, documentId: root.documentId, position: a + 1 }))
+      .toMatchObject({ identity: leftDefinition?.identity,
+        target: { source: { documentId: left.documentId, sourceRevision: 2 }, range: range(slot + 2) } });
+    const dirtyIndex = await dirtyRootIndex(memberText.replace("Tip:", "Moved:"), 3);
+    expect(queryMultiDocumentDefinition({ index: dirtyIndex, documentId: root.documentId, position: a + 1 })).toBeNull();
+    expect(queryMultiDocumentDefinition({ index: dirtyIndex, documentId: root.documentId, position: b + 1 }))
+      .toEqual(rightDefinition);
+  });
+
   it("preserves document ownership and rejects truncated or forged occurrence universes", async () => {
     const authored = true;
     const member = ".";
     const memberText = [
       "nui 1", "export module Marker() {",
-      "  export point Tip = coordinate(x: 2, y: 3)", "}"
+      "  point Tip = coordinate(x: 2, y: 3)", "  export { Tip: Tip }", "}"
     ].join("\n");
-    const ids = new Map([[0, "shared:version"], [1, "shared:module"], [2, "shared:tip"]]);
+    const ids = new Map([[0, "shared:version"], [1, "shared:module"], [2, "shared:tip"], [3, "shared:public-table"]]);
     const left = savedSource("member-left", "left-fingerprint", memberText);
     const right = savedSource("member-right", "right-fingerprint", memberText.replace("x: 2", "x: 20"));
     const cache = new SavedDocumentArtifactCache();
@@ -181,7 +335,7 @@ describe("#1890 coordinated public member proof", () => {
       compiledByDocument: new Map([[root.documentId, caller.compiled], [left.documentId, owner.compiled]])
     });
     const use = root.normalizedSource.indexOf(`A${member}Tip`) + 1 + member.length;
-    const declaration = left.normalizedSource.indexOf("Tip");
+    const declaration = left.normalizedSource.indexOf("Tip:");
     const doPlan = (index = callerIndex, reverseOwner = ownerIndex) => planMultiDocumentRename({
       index, documentId: root.documentId, position: use, newName: "Renamed", proveDocument: makeProof(),
       reverseImporters: { status: "complete", indexes: [reverseOwner] }
@@ -392,7 +546,7 @@ describe("host-neutral multi-document Module language adapter", () => {
     const root = rootSource("2256-root", text);
     const library = savedSource("2256-library", "2256-library-v1", [
       "nui 1", "record seamSize(wide: number = 22)",
-      "export module Part() {", "  export point A = coordinate(x: 0, y: 0)", "}"
+      "export module Part() {", "  point A = coordinate(x: 0, y: 0)", "  export { A: A }", "}"
     ].join("\n"));
     const dependencies = new Map([["2256-root|./library.nui", library]]);
     const cache = new SavedDocumentArtifactCache();
@@ -771,7 +925,8 @@ describe("host-neutral multi-document Module language adapter", () => {
       "record Pair(x: number)",
       "export module Provider(flag: boolean) {",
       "  const local: Pair = if (flag) { Pair(x: 7) } else { Pair(x: 9) }",
-      "  export const output: Pair = local",
+      "  const output: Pair = local",
+      "  export { output: output }",
       "}"
     ].join("\n"));
     const root = rootSource("record-root", [

@@ -10,11 +10,12 @@ describe("exported Module construction call authoring", () => {
     const source = [
       "nui 1",
       "module Draft(input: line) {",
-      "  export line Use = offset(",
+      "  line Use = offset(",
       "    sources: [input],",
       "    distance: 1,",
       "    side: @left",
       "  )",
+      "  export { Use: Use }",
       "}"
     ].join("\n");
     const sourceRevision = 31;
@@ -33,7 +34,7 @@ describe("exported Module construction call authoring", () => {
     expect(source.slice(context!.argument.label!.from, context!.argument.label!.to)).toBe("sources");
     expect(source.slice(context!.argument.value!.from, context!.argument.value!.to)).toBe("[in");
     expect(source.slice(context!.sourceOrderAnchor.statementRange.from, context!.sourceOrderAnchor.statementRange.to).trimStart())
-      .toContain("export line Use = offset(");
+      .toContain("line Use = offset(");
     expect(context!.logicalSourceSegments.some((segment) =>
       segment.physicalFrom <= position && position <= segment.physicalTo
     )).toBe(true);
@@ -43,7 +44,7 @@ describe("exported Module construction call authoring", () => {
     const source = [
       "nui 1",
       "module Draft(input: line) {",
-      "  export line Use = offset(",
+      "  line Use = offset(",
       "    sources: [input],",
       "    distance: "
     ].join("\n");

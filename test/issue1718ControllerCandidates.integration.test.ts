@@ -67,6 +67,24 @@ const authoredPreparedInput = (archived: string): string => {
   initializer.span.end -= 1;
   initializer.nameSpan.end -= 1;
   edge.span.end -= 1;
+  const measured = input.bindingVersions?.versions[1];
+  const measuredInit = measured?.initializer;
+  assert.ok(measuredInit?.kind === "geometryProperty");
+  expect(measured?.bindingId).toBe("module-binding:5:local16:issue1718:root:219:issue1718:library:119:issue1718:library:3");
+  expect(measuredInit).toMatchObject({
+    elementName: "Outline", property: "length", targetSourceOrder: 2,
+    span: { start: 32, end: 46 }, elementNameSpan: { start: 32, end: 39 }, propertySpan: { start: 40, end: 46 }
+  });
+  const authoredRead = input.scalarExpressionPayload?.conditionalDependencyGraph?.edges[1450];
+  assert.ok(authoredRead?.span);
+  expect(authoredRead).toMatchObject({
+    kind: "geometry-property", from: { id: measured?.bindingId }, to: { name: "Outline.final" },
+    span: { start: 32, end: 46 }
+  });
+  measuredInit.span = { start: 25, end: 39 };
+  measuredInit.elementNameSpan = { start: 25, end: 32 };
+  measuredInit.propertySpan = { start: 33, end: 39 };
+  authoredRead.span = { start: 25, end: 39 };
   return `${JSON.stringify(input, null, 2)}\n`;
 };
 
@@ -78,7 +96,10 @@ it("reaches Rust controller candidates from a saved-import source and preserves 
   const rootSource = authored
     ? archivedRoot.replace("Body::measured", "Body.measured").replaceAll("Anchor.x", "Anchor#x")
     : archivedRoot;
-  const librarySource = authored ? archivedLibrary.replace("Outline.length", "Outline#length") : archivedLibrary;
+  const legacyDeclaration = "  export const measured: number = Outline.length\n}\n";
+  expect(archivedLibrary.split(legacyDeclaration)).toHaveLength(2);
+  const librarySource = authored ? archivedLibrary.replace(legacyDeclaration,
+    "  const measured: number = Outline#length\n  export {\n    measured: measured,\n  }\n}\n") : archivedLibrary;
   expect(rootSource.split("\n")).toHaveLength(2001);
 
   const rootId = documentIdFromHost("/issue-1718/root.nui");

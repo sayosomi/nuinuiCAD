@@ -9,7 +9,8 @@ const seam = `nui 1
 export record SeamSettings(width: number, cornerAngle: number)
 export module Forward(s: SeamSettings) {
   const local: SeamSettings = s
-  export const out: SeamSettings = local
+  const out: SeamSettings = local
+  export { out: out }
 }`;
 const facade = `nui 1
 import "./seam.nui" as seam
@@ -181,10 +182,12 @@ it("rejects same-shaped records across Module and array argument boundaries", as
   const lib = `nui 1
 export record R(x: number)
 export module Read(value: R) {
-  export const out: R = value
+  const out: R = value
+  export { out: out }
 }
 export module Rows(values: R[]) {
-  export const out: R[] = values
+  const out: R[] = values
+  export { out: out }
 }`;
   for (const call of ["instance bad = other::Read(value: x)", "instance bad = other::Rows(values: [x])"]) {
     const result = await buildRecordImport(`nui 1
@@ -205,7 +208,8 @@ const x: number = make.out.inner.x`, { "lib.nui": `nui 1
 record Hidden(x: number)
 export record Public(inner: Hidden)
 export module Make() {
-  export const out: Public = Public(inner: Hidden(x: 73))
+  const out: Public = Public(inner: Hidden(x: 73))
+  export { out: out }
 }` }, undefined, true);
   expect(result.graph.valid).toBe(true);
   expect(result.analysis.valid).toBe(true);
@@ -218,7 +222,8 @@ it("checks original nominal identity when a Module forwards an array parameter",
   const exported = `nui 1
 export record R(x: number)
 export module Rows(values: R[]) {
-  export const out: R[] = values
+  const out: R[] = values
+  export { out: out }
 }`;
   const source = `nui 1
 import "./one.nui" as one
@@ -270,7 +275,8 @@ const xs: lib::R[]? = none
 instance bad = lib::Read(xs: xs)`, { "lib.nui": `nui 1
 export record R(x: number)
 export module Read(xs: R[]) {
-  export const out: R[] = xs
+  const out: R[] = xs
+  export { out: out }
 }` });
   expect(result.analysis.valid).toBe(false);
   expect(result.analysis.diagnostics.length).toBeGreaterThan(0);
@@ -295,7 +301,8 @@ it("requires optional imported Module collections to be resolved before required
   const saved = { "lib.nui": `nui 1
 export record R(x: number)
 export module Maybe(xs: R[]?) {
-  export const out: R[]? = xs
+  const out: R[]? = xs
+  export { out: out }
 }` };
   for (const use of ["const n: number = m.out.length", "const r: lib::R = m.out[0]"]) {
     const result = await buildRecordImport(`nui 1

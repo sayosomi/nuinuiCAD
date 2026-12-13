@@ -10,6 +10,8 @@ import { buildEvaluationOptions } from "../src/geometry/productionEvaluationCont
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import manifest from "./fixtures/issue-1511/manifest.json";
+import { applyModuleExportProjection, type ModuleExportProjection } from "./canonicalRegressionSource";
+import moduleExportProjections from "./fixtures/issue-1511/module-export-projections.json";
 import authoredReferenceSources from "./fixtures/issue-1511/authored-reference-sources.json";
 
 type Expected = Record<string, unknown>;
@@ -101,8 +103,9 @@ describe("#1511 independently sealed edge/extend conformance", () => {
       expect(createHash("sha256").update(archived).digest("hex")).toBe(checkpoint.sha256);
       const authored = (authoredReferenceSources as Readonly<Record<string, { source: string; sha256: string } | undefined>>)[checkpoint.sha256];
       if (!authored) throw new Error(`Missing authored reference fixture for ${checkpoint.file}`);
-      const source = authored.source;
-      expect(createHash("sha256").update(source).digest("hex")).toBe(authored.sha256);
+      expect(createHash("sha256").update(authored.source).digest("hex")).toBe(authored.sha256);
+      const projection = (moduleExportProjections as Readonly<Record<string, ModuleExportProjection | undefined>>)[checkpoint.sha256];
+      const source = projection ? applyModuleExportProjection(authored.source, projection) : authored.source;
       const compiled = compileCanonicalText(current, source, { stagedRootScalarReferenceRoles: true });
       observations.push({ id: unit.id, file: checkpoint.file, phase: "compile", diagnostics: compiled.diagnostics, sourceRevision: compiled.doc.statementMap.sourceRevision });
       expect(compiled.status).not.toBe("fatal");

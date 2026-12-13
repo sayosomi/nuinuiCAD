@@ -157,7 +157,8 @@ export module Pick(width: number) {
   point Far = coordinate(x: 20, y: 0)
   line Probe = segment(start: (0, 0), end: (width, 0))
   const Chosen: point[] = if (width > 0) { if (Probe#length > 8) { [Far] } else { [Near] } } else { [Near] }
-  export point Result = offset(from: Chosen[0], dx: 1, dy: 2)
+  point Result = offset(from: Chosen[0], dx: 1, dy: 2)
+  export { Result: Result }
 }`;
   const root = rootSource("file:///issue-2320/main.nui", `nui 1
 import "./library.nui" as Lib
@@ -283,7 +284,7 @@ describe("M2 imported materialized path recipe scopes", () => {
   }, 20_000);
 });
 
-const issue1702Library = savedSource("issue-1702-copy2-library", "sha256:issue-1702-copy2-library", `nui 1\nexport module Copy2() {\n  point Origin = coordinate(x: 0, y: 0)\n  line Source = segment(start: (0, 0), end: (10, 0))\n  transformCopy Copy(startPoint: Origin, visible: false, parts: [transformed: Source])\n  export path copy2 = from(source: Copy.transformed)\n}`);
+const issue1702Library = savedSource("issue-1702-copy2-library", "sha256:issue-1702-copy2-library", `nui 1\nexport module Copy2() {\n  point Origin = coordinate(x: 0, y: 0)\n  line Source = segment(start: (0, 0), end: (10, 0))\n  transformCopy Copy(startPoint: Origin, visible: false, parts: [transformed: Source])\n  path copy2 = from(source: Copy.transformed)\n  export { copy2: copy2 }\n}`);
 
 const issue1702Root = (copy2Target: string) => rootSource("issue-1702-copy2-root", `nui 1\nimport "./copy2_lib.nui" as lib\ngroup body_front {\n  line unrelated = segment(start: (30, 30), end: (40, 30))\n  group seam {\n    line upper = segment(start: (5, -10), end: (5, 10))\n    instance corner = lib::Copy2()\n    edge [\n      ${copy2Target},\n      upper#start\n    ](index: 0)\n  }\n}`);
 
@@ -456,7 +457,7 @@ describe("multi-document module runtime", () => {
   it("keeps geometry and palettes independently swappable across saved Module documents", async () => {
     const shape = (length: number) => [
       "nui 1", "export module Shape() {",
-      `  export line Edge = segment(start: (0, 0), end: (${length}, 0))`, "}"
+      `  line Edge = segment(start: (0, 0), end: (${length}, 0))`, "  export { Edge: Edge }", "}"
     ].join("\n");
     const palette = (color: string) => [
       "nui 1", "export module Paint(edge: line) {",
@@ -537,7 +538,7 @@ describe("multi-document module runtime", () => {
     ].join("\n");
     const shape = (length: number) => [
       "nui 1", "export module Shape() {",
-      `  export line Edge = segment(start: (2, 3), end: (${length}, 3))`, "}"
+      `  line Edge = segment(start: (2, 3), end: (${length}, 3))`, "  export { Edge: Edge }", "}"
     ].join("\n");
     const palette = (stroke: string, fill: string) => [
       "nui 1", 'import "./helper.nui" as helper', "export module Paint(edge: line) {",
@@ -930,7 +931,7 @@ describe("multi-document module runtime", () => {
     expect(ambiguous.compiled.diagnostics.some(diagnostic => diagnostic.code === "duplicate-element-name")).toBe(true);
     expectRejectedEdge(ambiguous.compiled);
 
-    const privateLibrary = savedSource("issue-1702-private-library", "sha256:issue-1702-private-library", `nui 1\nexport module Public() {\n  export line Visible = segment(start: (0, 0), end: (10, 0))\n  line Private = segment(start: (0, 10), end: (10, 10))\n}`);
+    const privateLibrary = savedSource("issue-1702-private-library", "sha256:issue-1702-private-library", `nui 1\nexport module Public() {\n  line Visible = segment(start: (0, 0), end: (10, 0))\n  line Private = segment(start: (0, 10), end: (10, 10))\n  export { Visible: Visible }\n}`);
     const privateRoot = (selector: string, id: string) => rootSource(id, `nui 1\nimport "./private_lib.nui" as lib\ngroup G {\n  line upper = segment(start: (5, -10), end: (5, 10))\n  instance corner = lib::Public()\n  edge [${selector}, upper#start](index: 0)\n}`);
     for (const [selector, id] of [["corner.Private#end", "issue-1702-private-root"], ["corner.Missing#end", "issue-1702-missing-root"]]) {
       const rootForExport = privateRoot(selector, id);
@@ -951,10 +952,11 @@ describe("multi-document module runtime", () => {
       "nui 1",
       "",
       "export module ExportLine() {",
-      "  export line side = segment(",
+      "  line side = segment(",
       "    start: (0, 0),",
       "    end: (10, 0),",
       "  )",
+      "  export { side: side }",
       "}"
     ].join("\n"));
     const root = rootSource("edge-export-root", [
@@ -1290,9 +1292,10 @@ export module Probe(x: number) {
     const library = savedSource("pick-library", "sha256:pick-library", `nui 1
 const padding: number = 9
 export module M(width: number) {
- export line Out = segment(start: (0, 0), end: (width, 0))
+ line Out = segment(start: (0, 0), end: (width, 0))
  move Out(from: (0, 0), to: (10, 0))
  reverse Out()
+  export { Out: Out }
 }`);
     const root = rootSource("pick-root", `nui 1
 import "./library.nui" as lib
@@ -1338,9 +1341,10 @@ point P = from(source: Use.Out#end)`);
   it("#1789 offers a proven imported Module export to a target in another group", async () => {
     const library = savedSource("issue-1789-library", "sha256:issue-1789-library", `nui 1
 export module M() {
-  export line Out = segment(start: (0, 0), end: (60, 0))
-  export point Mark = coordinate(x: 15, y: 12)
+  line Out = segment(start: (0, 0), end: (60, 0))
+  point Mark = coordinate(x: 15, y: 12)
   line Private = segment(start: (0, 10), end: (60, 10))
+  export { Out: Out, Mark: Mark }
 }`);
     const root = rootSource("issue-1789-root", `nui 1
 import "./pick_lib.nui" as lib
@@ -1440,8 +1444,9 @@ group Later {
   it("Browse qualifies imported Module exports from named groups without changing target-bound paths (#1671)", async () => {
     const library = savedSource("pick-group-library", "sha256:pick-group-library", `nui 1
 export module M() {
-  export line Out = segment(start: (0, 0), end: (20, 0))
+  line Out = segment(start: (0, 0), end: (20, 0))
   line Private = segment(start: (0, 10), end: (20, 10))
+  export { Out: Out }
 }`);
     const root = rootSource("pick-group-root", `nui 1
 import "./pick_group_lib.nui" as lib
@@ -1531,16 +1536,17 @@ instance Disabled(enabled: false) = lib::M()`);
     const library = savedSource("prefix-library", "sha256:prefix-library", `nui 1
 export module Prefix(width: number) {
   line L = segment(start: (0, 0), end: (width, 0))
-  export const original: line = L
+  const original: line = L
   const originals: line[] = [L]
   move L(from: L#start, to: (10, 0))
-  export const shifted: line = L
+  const shifted: line = L
   const shifts: line[] = [L]
   reverse L()
-  export line Original = from(source: original)
-  export line Shifted = from(source: shifted)
-  export line ArrayOriginal = from(source: originals[0])
-  export line ArrayShifted = from(source: shifts[0])
+  line Original = from(source: original)
+  line Shifted = from(source: shifted)
+  line ArrayOriginal = from(source: originals[0])
+  line ArrayShifted = from(source: shifts[0])
+  export { original: original, shifted: shifted, Original: Original, Shifted: Shifted, ArrayOriginal: ArrayOriginal, ArrayShifted: ArrayShifted }
 }`);
     const root = rootSource("prefix-root", `nui 1
 import "./library.nui" as lib
@@ -1610,7 +1616,8 @@ line CallerPreview = from(source: callerCapture)
     const library = savedSource("knot-library", "sha256:knot-library", `nui 1
 export record Handles(angle: number, incoming: number, outgoing: number)
 export module Shape(p: point, h: Handles) {
-  export const Curve: path = bezier(start: (1, 2), end: (12, 3), startAngle: 0, startLength: 2, endAngle: 90, endLength: 3, intermediates: [knot(point: p, angle: h.angle, incoming: h.incoming, outgoing: h.outgoing)])
+  const Curve: path = bezier(start: (1, 2), end: (12, 3), startAngle: 0, startLength: 2, endAngle: 90, endLength: 3, intermediates: [knot(point: p, angle: h.angle, incoming: h.incoming, outgoing: h.outgoing)])
+  export { Curve: Curve }
 }`);
     const root = rootSource("knot-root", `nui 1
 import "./knots.nui" as lib
@@ -1631,8 +1638,9 @@ path Rendered = from(source: Use.Curve)`);
       "nui 1",
       "export module Feature() {",
       "  const Curve: path = bezier(start: (0, 0), end: (10, 0), startAngle: 90, startLength: 10, endAngle: -90, endLength: 10)",
-      "  export const Extreme: point = bezierExtremePoint(source: Curve, direction: 90)",
-      "  export const Bulge: point = bezierBulgePoint(source: Curve)",
+      "  const Extreme: point = bezierExtremePoint(source: Curve, direction: 90)",
+      "  const Bulge: point = bezierBulgePoint(source: Curve)",
+      "  export { Extreme: Extreme, Bulge: Bulge }",
       "}"
     ].join("\n"));
     const root = rootSource("feature-root", [
@@ -1675,7 +1683,8 @@ path Rendered = from(source: Use.Curve)`);
     const library = savedSource("map-library", "sha256:map-library", [
       "nui 1",
       "export module MapPoints(input: point[]) {",
-      "  export const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y - 1) }",
+      "  const mapped: point[] = for item in input { coordinate(x: item#x + 1, y: item#y - 1) }",
+      "  export { mapped: mapped }",
       "}"
     ].join("\n"));
     const root = rootSource("map-root", [
@@ -2266,7 +2275,8 @@ path Rendered = from(source: Use.Curve)`);
     const library = savedSource("scalar-library", "sha256:scalar-library", [
       "nui 1",
       "export module Measure(input: number) {",
-      "  export const value: number = input + 1",
+      "  const value: number = input + 1",
+      "  export { value: value }",
       "}"
     ].join("\n"));
     const root = rootSource("scalar-root", [
@@ -2310,7 +2320,8 @@ path Rendered = from(source: Use.Curve)`);
     const library = savedSource("indexed-collection-library", "sha256:indexed-collection-library", [
       "nui 1",
       "export module Collection() {",
-      "  export const values: number[] = [3, 8]",
+      "  const values: number[] = [3, 8]",
+      "  export { values: values }",
       "}"
     ].join("\n"));
     const root = rootSource("indexed-collection-root", [
@@ -2346,9 +2357,10 @@ path Rendered = from(source: Use.Curve)`);
     const libraryText = (x: number) => [
       "nui 1",
       "export module Marker() {",
-      `  export point Tip = coordinate(x: ${x}, y: 4)`,
-      `  export line Edge = segment(start: (${x}, 0), end: (${x + 3}, 0))`,
-      "  export const Value: line = Edge",
+      `  point Tip = coordinate(x: ${x}, y: 4)`,
+      `  line Edge = segment(start: (${x}, 0), end: (${x + 3}, 0))`,
+      "  const Value: line = Edge",
+      "  export { Tip: Tip, Edge: Edge, Value: Value }",
       "}"
     ].join("\n");
     const first = savedSource("issue-1890-first", "sha256:1890-first", libraryText(1));
@@ -2415,7 +2427,8 @@ path Rendered = from(source: Use.Curve)`);
     for (const [prefix, defining] of [["A", first], ["B", second]] as const) {
       const use = `${prefix}.Edge#length`;
       const position = root.normalizedSource.indexOf(use) + prefix.length + 1;
-      const declaration = defining.normalizedSource.indexOf("Edge =");
+      const declaration = defining.normalizedSource.indexOf("Edge: Edge");
+      expect(defining.normalizedSource.slice(declaration, declaration + 10)).toBe("Edge: Edge");
       const result = queryMultiDocumentDefinition({ index, documentId: root.documentId, position });
       expect(result?.target).toMatchObject({
         source: { documentId: defining.documentId },
@@ -2428,8 +2441,9 @@ path Rendered = from(source: Use.Curve)`);
     const library = savedSource("geometry-export-library", "sha256:geometry-export-library", [
       "nui 1",
       "export module Geometry() {",
-      "  export point P = coordinate(x: 3, y: 4)",
-      "  export line L = segment(start: (0, 0), end: (3, 0))",
+      "  point P = coordinate(x: 3, y: 4)",
+      "  line L = segment(start: (0, 0), end: (3, 0))",
+      "  export { P: P, L: L }",
       "}"
     ].join("\n"));
     const root = rootSource("geometry-export-root", [
@@ -2473,8 +2487,9 @@ path Rendered = from(source: Use.Curve)`);
     const library = savedSource("division-library", "sha256:division-library", [
       "nui 1",
       "export module Division(source: path) {",
-      "  export const Mid: point = between(start: source#start, end: source#end, ratio: 0.5)",
-      "  export const FromEnd: point = onLine(from: source#end, distance: 25)",
+      "  const Mid: point = between(start: source#start, end: source#end, ratio: 0.5)",
+      "  const FromEnd: point = onLine(from: source#end, distance: 25)",
+      "  export { Mid: Mid, FromEnd: FromEnd }",
       "}"
     ].join("\n"));
     const root = rootSource("division-root", [
@@ -2515,7 +2530,8 @@ path Rendered = from(source: Use.Curve)`);
       "nui 1",
       "export module Cross(first: path, second: path) {",
       "  const Local: point = intersection(line1: first, line2: second, index: 0, extensions: false)",
-      "  export const Output: point = Local",
+      "  const Output: point = Local",
+      "  export { Output: Output }",
       "}"
     ].join("\n"));
     const root = rootSource("intersection-root", [
@@ -2560,8 +2576,9 @@ path Rendered = from(source: Use.Curve)`);
       "nui 1",
       "export module Tangent(line: path, base: point) {",
       "  const LocalAngle: point = tangentOffset(line: line, base: base, angle: 90, distance: 2)",
-      "  export const Convex: point = tangentOffset(line: line, base: base, curveSide: @convex, distance: 1)",
-      "  export const DefaultAngle: point = tangentOffset(line: line, base: base, distance: 2)",
+      "  const Convex: point = tangentOffset(line: line, base: base, curveSide: @convex, distance: 1)",
+      "  const DefaultAngle: point = tangentOffset(line: line, base: base, distance: 2)",
+      "  export { Convex: Convex, DefaultAngle: DefaultAngle }",
       "}"
     ].join("\n"));
     const root = rootSource("tangent-root", [
@@ -2609,12 +2626,14 @@ path Rendered = from(source: Use.Curve)`);
       "nui 1",
       "record Pair(x: number)",
       "module Inner(input: Pair) {",
-      "  export const output: Pair = input",
+      "  const output: Pair = input",
+      "  export { output: output }",
       "}",
       "export module Outer(input: number) {",
       "  const local: Pair = Pair(x: input)",
       "  instance child = Inner(input: local)",
-      "  export const result: Pair = child.output",
+      "  const result: Pair = child.output",
+      "  export { result: result }",
       "}"
     ].join("\n"));
     const root = rootSource("record-root", [
@@ -3339,8 +3358,9 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
     "nui 1",
     'import "./library.nui" as saved',
     "module Marker() {",
-    "  export line Edge = segment(start: (0, 0), end: (4, 0))",
-    "  export const Width: number = 7",
+    "  line Edge = segment(start: (0, 0), end: (4, 0))",
+    "  const Width: number = 7",
+    "  export { Edge: Edge, Width: Width }",
     "}",
     "instance Local = Marker()",
     "instance External = saved::Marker()",
@@ -3352,9 +3372,10 @@ it("#2320 keeps authored members tied to the saved Module definition and caller 
   const library = savedSource("reference-role-library", "reference-role-library-r1", [
     "nui 1",
     "export module Marker() {",
-    "  export line Edge = segment(start: (0, 0), end: (29, 0))",
-    "  export const Width: number = 31",
+    "  line Edge = segment(start: (0, 0), end: (29, 0))",
+    "  const Width: number = 31",
     "  line Hidden = segment(start: (0, 0), end: (99, 0))",
+    "  export { Edge: Edge, Width: Width }",
     "}"
   ].join("\n"));
   const { compiled } = await compileImported(root, new Map([[root.documentId + "|./library.nui", library]]), undefined, undefined, true);
@@ -3395,7 +3416,8 @@ it("#2320 resolves authored nested public geometry in the exact saved defining g
     "nui 1",
     'import "./owner.nui" as saved',
     "module Part() {",
-    "  export line Edge = segment(start: (0, 0), end: (4, 0))",
+    "  line Edge = segment(start: (0, 0), end: (4, 0))",
+    "  export { Edge: Edge }",
     "}",
     "instance Use = saved::Owner()"
   ].join("\n"));
@@ -3404,14 +3426,16 @@ it("#2320 resolves authored nested public geometry in the exact saved defining g
     'import "./part.nui" as child',
     "export module Owner() {",
     "  instance Nested = child::Part()",
-    "  export const Measured: number = Nested.Edge#length + 1",
+    "  const Measured: number = Nested.Edge#length + 1",
+    "  export { Measured: Measured }",
     "}"
   ].join("\n"));
   const part = savedSource("authored-export-part", "authored-export-part-r1", [
     "nui 1",
     "export module Part() {",
-    "  export line Edge = segment(start: (0, 0), end: (29, 0))",
+    "  line Edge = segment(start: (0, 0), end: (29, 0))",
     "  line Hidden = segment(start: (0, 0), end: (91, 0))",
+    "  export { Edge: Edge }",
     "}"
   ].join("\n"));
   const { graph, compiled, semantics } = await compileImported(root, new Map([
@@ -3444,9 +3468,10 @@ it("#2320 carries authored endpoint recipes through a saved Module graph without
   const library = savedSource("authored-recipe-library", "authored-recipe-library-r1", [
     "nui 1",
     "export module Maker() {",
-    "  export line Edge = segment(start: (0, 0), end: (10, 0))",
+    "  line Edge = segment(start: (0, 0), end: (10, 0))",
     "  line Guide = segment(start: (12, 0), end: (21, 0))",
     "  extend Edge#end(to: Guide#end)",
+    "  export { Edge: Edge }",
     "}"
   ].join("\n"));
   const dependencies = new Map([[root.documentId + "|./library.nui", library]]);

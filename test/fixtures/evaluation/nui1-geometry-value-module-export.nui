@@ -1,7 +1,11 @@
 nui 1
 module M() {
-  export const P: point = coordinate(x: 10, y: 20)
-  export const L: line = segment(start: P, end: (30, 20))
+  const P: point = coordinate(x: 10, y: 20)
+  const L: line = segment(start: P, end: (30, 20))
+  export {
+    P: P,
+    L: L,
+  }
 }
 instance I = M()
 line Use = segment(start: I.P, end: I.L#end)

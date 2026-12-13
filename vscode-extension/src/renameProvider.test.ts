@@ -145,7 +145,8 @@ const qualifiedProviderRenameCases: readonly QualifiedProviderRenameCase[] = [
 
 const unrelatedModuleSource = [
   "module Unrelated() {",
-  "  export const marker: number = 1",
+  "  const marker: number = 1",
+  "  export { marker: marker }",
   "}"
 ].join("\n");
 

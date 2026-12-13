@@ -101,9 +101,10 @@ point Result = coordinate(x: distance(original#start, L#end), y: lineAngle(origi
 point A = coordinate(x: 0, y: 0)
 point B = coordinate(x: 30, y: 40)
 module Measure(a: point, b: point) {
-  export point Q = coordinate(x: distance(a, b), y: angle(a, b))
-  export line Inline = segment(start: (distance(a, b), angle(a, b)), end: b)
-  export curve C = bezier(start: a, end: b, intermediates: [knot(point: a, angle: angle(a, b), incoming: distance(a, b) / 5, outgoing: 10)])
+  point Q = coordinate(x: distance(a, b), y: angle(a, b))
+  line Inline = segment(start: (distance(a, b), angle(a, b)), end: b)
+  curve C = bezier(start: a, end: b, intermediates: [knot(point: a, angle: angle(a, b), incoming: distance(a, b) / 5, outgoing: 10)])
+  export { Q: Q, Inline: Inline, C: C }
 }
 instance Use = Measure(a: A, b: B)
 point Result = coordinate(x: distance(A, Use.Q), y: 0)

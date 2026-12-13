@@ -27,7 +27,8 @@ const reproductions = [
       "  for n in ticks carry pts: point[] = seed {",
       "    next pts = pts",
       "  }",
-      "  export line Out = segment(start: pts[0], end: (0,0))",
+      "  line Out = segment(start: pts[0], end: (0,0))",
+      "  export { Out: Out }",
       "}",
       "instance A = M()"
     ].join("\n"),
@@ -46,7 +47,8 @@ const reproductions = [
       "    next a = b",
       "    next b = a",
       "  }",
-      "  export line Out = segment(start: a[0], end: b[1])",
+      "  line Out = segment(start: a[0], end: b[1])",
+      "  export { Out: Out }",
       "}",
       "instance A = M()"
     ].join("\n"),
@@ -151,7 +153,8 @@ describe("SAY-512 Module geometry collection carries through persistent Rust std
       "  for n in ticks carry pts: point[] = seed {",
       "    next pts = pts",
       "  }",
-      "  export line Out = segment(start: pts[0], end: (0,0))",
+      "  line Out = segment(start: pts[0], end: (0,0))",
+      "  export { Out: Out }",
       "}",
       "instance A = M(dx: 3)",
       "instance B = M(dx: 8)"

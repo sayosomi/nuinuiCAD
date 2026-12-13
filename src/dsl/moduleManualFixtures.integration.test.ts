@@ -286,8 +286,8 @@ describe("Module v1 manual fixtures", () => {
     const source = [
       "nui 1",
       "module Inner() {",
-      "  export line Out_dot = segment(start: (0, 0), end: (10, 0))",
-      "  export point Point_dot = coordinate(x: 0, y: 0)",
+      "  line Out_dot = segment(start: (0, 0), end: (10, 0))",
+      "  point Point_dot = coordinate(x: 0, y: 0)",
       "  point PrivateStart_dot = coordinate(x: 0, y: 0)",
       "  point PrivateEnd_dot = coordinate(x: 5, y: 0)",
       "  line ForwardTarget = segment(start: (0, 0), end: (3, 0))",
@@ -303,6 +303,7 @@ describe("Module v1 manual fixtures", () => {
       "    line SiblingPrivate = segment(start: (0, 0), end: (5, 0))",
       "    line SiblingUse = segment(start: (0, 0), end: (3, 0))",
       "  }",
+      "  export { Out_dot: Out_dot, Point_dot: Point_dot }",
       "}",
       "module Outer() {",
       "  instance First_dot = Inner()",
@@ -387,7 +388,8 @@ describe("Module v1 manual fixtures", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  export line Out = segment(start: (0, 0), end: (10, 0))",
+      "  line Out = segment(start: (0, 0), end: (10, 0))",
+      "  export { Out: Out }",
       "}",
       "instance I = M()",
       "line Base = segment(start: (0, 0), end: (5, 0))",
@@ -422,8 +424,9 @@ describe("Module v1 manual fixtures", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  export line Out = segment(start: (0, 0), end: (10, 0))",
-      "  export point P = coordinate(x: 0, y: 0)",
+      "  line Out = segment(start: (0, 0), end: (10, 0))",
+      "  point P = coordinate(x: 0, y: 0)",
+      "  export { Out: Out, P: P }",
       "}",
       "instance I = M()",
       "line LineUse = offset(sources: [I.Out], distance: 1, side: @left, closed: false, suppressTrimWarnings: false)",
@@ -470,9 +473,10 @@ describe("Module v1 manual fixtures", () => {
   it("lowers point-list members to the exact visible instance without admitting the private point", () => {
     const source = `nui 1
 module M(x: number) {
-  export point P = coordinate(x: x, y: 0)
+  point P = coordinate(x: x, y: 0)
   point Private = coordinate(x: x, y: 50)
-  export line L = segment(start: P, end: (x, 20))
+  line L = segment(start: P, end: (x, 20))
+  export { P: P, L: L }
 }
 instance First = M(x: 5)
 instance Second = M(x: 20)
@@ -498,8 +502,9 @@ line Trace = polyline(points: [First.P, Second.L#end], closed: false)`;
     const source = [
       "nui 1",
       "module M_dot() {",
-      "  export line Out_dot = segment(start: (0, 0), end: (10, 0))",
-      "  export point Point_dot = coordinate(x: 0, y: 0)",
+      "  line Out_dot = segment(start: (0, 0), end: (10, 0))",
+      "  point Point_dot = coordinate(x: 0, y: 0)",
+      "  export { Out_dot: Out_dot, Point_dot: Point_dot }",
       "}",
       "instance I_dot = M_dot()",
       "line Base = segment(start: (0, 0), end: (5, 0))",

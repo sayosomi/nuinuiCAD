@@ -1086,22 +1086,31 @@ const proveModuleExport = (compiled: CompiledDslDocument, node: TypedScalarExpre
   // The public pre-resolved catalog seed is attached to the call site; the
   // declaration identity encoded in the runtime binding and version is foreign/local definition-owned.
   const exported = selected.definition.exports.find(item => item.kind === "scalar" &&
-    item.exportedStatementId === target.exportedStatementId && item.exportedStatementIndex === target.exportedStatementIndex);
+    item.name === target.exportName && item.exportedStatementId === target.exportedStatementId &&
+    item.exportedStatementIndex === target.exportedStatementIndex);
   if (!exported || exported.kind !== "scalar" || exported.declaredType.kind !== target.declaredType.kind) return null;
-  // As in the scalar lowerer, the already resolved callee owns the export's
-  // document. A root semantic projection can qualify the deferred local ID
-  // with its own root document, which does not own the declaration.
   const runtime = compiled.moduleRuntimeContext;
   if (runtime) {
     const definitionIdentity = instance.callee?.definitionIdentity;
     const definingDocument = runtime.documentFor(definitionIdentity?.documentId);
     const declaration = definingDocument?.statements[target.exportedStatementIndex];
-    if (!definitionIdentity || target.exportedIdentity?.documentId !== definitionIdentity.documentId &&
-          target.exportedIdentity?.documentId !== runtime.rootDocumentId ||
-        declaration?.kind !== "typedDeclaration" || !declaration.exported ||
-        definingDocument?.statementIdByStatementIndex.get(target.exportedStatementIndex) !== target.exportedStatementId ||
+    if (!definitionIdentity || !definingDocument || declaration?.kind !== "typedDeclaration" ||
+        definingDocument.statementIdByStatementIndex.get(target.exportedStatementIndex) !== target.exportedStatementId ||
         exported.exportedIdentity && (exported.exportedIdentity.documentId !== definitionIdentity.documentId ||
           exported.exportedIdentity.localIdentity !== target.exportedStatementId)) return null;
+    const slot = exported.sourceSlot;
+    if (slot) {
+      const block = definingDocument.statements[slot.blockStatementIndex];
+      const authored = block?.kind === "moduleExportBlock" ? block.entries[slot.entryIndex] : undefined;
+      if (target.exportedIdentity?.documentId !== definitionIdentity.documentId ||
+          exported.exportedIdentity?.documentId !== definitionIdentity.documentId ||
+          slot.targetStatementId !== target.exportedStatementId || slot.targetStatementIndex !== target.exportedStatementIndex ||
+          selected.definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
+          definingDocument.statementIdByStatementIndex.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+          block?.enclosing?.statementIndex !== selected.definition.statementIndex || authored?.name !== exported.name) return null;
+    } else if (!declaration.exported ||
+        (target.exportedIdentity?.documentId !== definitionIdentity.documentId &&
+          target.exportedIdentity?.documentId !== runtime.rootDocumentId)) return null;
   }
   const binding = proveModuleScalarBinding(compiled, bindingId, versionId, target.declaredType.kind, instance.statementIndex);
   return binding ? { proof: binding.proof, instanceId: selected.id } : null;

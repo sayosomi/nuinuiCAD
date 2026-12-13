@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { compileDslDocument } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslCompletion } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { referencePickSourceForReference } from "../vscode/referencePickProtocol";
 import { evaluateElements } from "../geometry/evaluate";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
-const compile = (source: string) => {
+const compile = (source: string, authored?: true) => {
   const sourceRevision = 41;
-  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, authored);
   const compiled = compileDslDocument(source, {
     preparsed: parsed,
+    stagedRootScalarReferenceRoles: authored,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `recipe-language:${index}`]))
   });
   return { sourceRevision, compiled };
@@ -56,7 +59,8 @@ describe("declarative transformation language integration", () => {
     const source = [
       "nui 1",
       "module Dress() {",
-      "  export line outline = segment(start: (0, 0), end: (10, 0))",
+      "  line outline = segment(start: (0, 0), end: (10, 0))",
+      "  export { outline: outline }",
       "}",
       "instance front = Dress()",
       "reverse front.outline ()"
@@ -145,7 +149,8 @@ describe("declarative transformation language integration", () => {
     const source = [
       "nui 1",
       "module Dress() {",
-      "  export line outline = segment(start: (0, 0), end: (10, 0))",
+      "  line outline = segment(start: (0, 0), end: (10, 0))",
+      "  export { outline: outline }",
       "}",
       "instance front = Dress()",
       "reverse front::outline ()"
@@ -176,21 +181,66 @@ describe("declarative transformation language integration", () => {
     expect([...evaluation.transformationStageGeometry!.keys()].some((key) => key.endsWith(compiled.runtimeTransformationRecipes![0]!.stageName!))).toBe(true);
   });
 
-  it("navigates module-qualified mutation owners", () => {
+  it("uses the public slot for external mutation navigation without changing runtime ownership", () => {
     const source = [
       "nui 1",
       "module Dress() {",
-      "  export line outline = segment(start: (0, 0), end: (10, 0))",
+      "  line Edge = segment(start: (0, 0), end: (10, 0))",
+      "  line Internal = from(source: Edge)",
+      "  export { Visible: Edge }",
       "}",
       "instance front = Dress()",
-      "reverse front::outline ()",
-      "reverse front::outline ()"
+      "instance back = Dress()",
+      "reverse front.Visible ()",
+      "line ReadFront = from(source: front.Visible)",
+      "line ReadBack = from(source: back.Visible)"
     ].join("\n");
-    const session = createNuiLanguageSession(source);
-    const targetOffset = source.indexOf("front::outline") + "front::".length + 2;
+    const session = createNuiLanguageSession(source, { stagedRootScalarReferenceRoles: true });
+    const range = (from: number, word: string) => ({ from, to: from + word.length });
+    const publicSite = range(source.indexOf("Visible:"), "Visible");
+    const backingSite = range(source.indexOf("line Edge") + "line ".length, "Edge");
+    const internalSites = [
+      range(source.indexOf("source: Edge") + "source: ".length, "Edge"),
+      range(source.indexOf("Visible: Edge") + "Visible: ".length, "Edge")
+    ];
+    const externalSites = [...source.matchAll(/(?:front|back)\.Visible/g)].map(match =>
+      range(match.index + match[0].indexOf(".") + 1, "Visible"));
+    expect(externalSites).toHaveLength(3);
+    const targetOffset = externalSites[0]!.from + 2;
     expect(session.transformationHover(targetOffset)?.kind).toBe("transformationTarget");
-    expect(session.definition(targetOffset)?.declarationRange).toBeDefined();
-    expect(session.references(targetOffset)?.referenceRanges).toHaveLength(2);
+    for (const referenceRange of externalSites) {
+      expect(session.definition(referenceRange.from + 2)).toMatchObject({ referenceRange, declarationRange: publicSite });
+    }
+    expect(session.references(targetOffset)?.referenceRanges).toEqual(externalSites);
+    expect(session.references(backingSite.from + 2)?.referenceRanges).toEqual(internalSites);
+    for (const [position, sites, previous, newText] of [
+      [targetOffset, [publicSite, ...externalSites], "Visible", "PublicEdge"],
+      [backingSite.from + 2, [backingSite, ...internalSites], "Edge", "BackingEdge"]
+    ] as const) {
+      const renamed = session.rename(position, newText);
+      expect(renamed.status).toBe("ok");
+      if (renamed.status !== "ok") throw new Error("expected exact rename plan");
+      expect(renamed.plan.edits).toEqual(sites.map(site => ({ ...site, expectedText: previous, newText })));
+    }
+
+    const { compiled } = compile(source, true);
+    expect(compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+    const backing = "recipe-language:2";
+    const occurrences = compiled.moduleMaterialization?.executionStatements.filter(item => item.sourceStatementId === backing);
+    expect(occurrences).toHaveLength(2);
+    expect(occurrences?.[0]?.runtimeElementId).not.toBe(occurrences?.[1]?.runtimeElementId);
+    expect(compiled.transformationRecipes?.[0]?.targets.map(item => item.ownerId)).toEqual([backing]);
+    expect(compiled.runtimeTransformationRecipes?.[0]?.targets.map(item => item.ownerId))
+      .toEqual([occurrences?.[0]?.runtimeElementId]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("expected compiled geometry");
+    const evaluation = evaluateElements(compiled.document.elements,
+      buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+    expect(evaluation.errors).toEqual([]);
+    const geometry = (name: string) => evaluation.computedGeometry.get(
+      compiled.document!.elements.find(element => element.name === name)!.id
+    );
+    expect(geometry("ReadFront")).toMatchObject({ start: { x: 10, y: 0 }, end: { x: 0, y: 0 } });
+    expect(geometry("ReadBack")).toMatchObject({ start: { x: 0, y: 0 }, end: { x: 10, y: 0 } });
   });
 
   it("renames module-local captured values with statement edits only", () => {

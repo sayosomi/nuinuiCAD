@@ -512,7 +512,8 @@ describe("module geometry runtime", () => {
         `  for i in empty carry p: ${testCase.geometryType} = input {`,
         "    next p = p",
         "  }",
-        `  export const output: number = p#${testCase.property}`,
+        `  const output: number = p#${testCase.property}`,
+        "  export { output: output }",
         "}",
         "instance A = M(input: seed)",
         "const result: number = A.output"
@@ -643,7 +644,8 @@ describe("module geometry runtime", () => {
       "nui 1",
       "const Seed: point = coordinate(x: 2, y: 3)",
       "module Producer() {",
-      "  export const Published: point = coordinate(x: 7, y: 8)",
+      "  const Published: point = coordinate(x: 7, y: 8)",
+      "  export { Published: Published }",
       "}",
       "module M(anchor: point, x: number) {",
       "  const Local: point = coordinate(x: x, y: 4)",
@@ -1068,9 +1070,10 @@ describe("module geometry runtime", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module Producer() {",
-      "  export line Straight = segment(start: (0, 0), end: (10, 0))",
-      "  export curve Bezier = bezier(start: (0, 0), end: (10, 0))",
-      "  export arc Arc = arc(center: (0, 0), radius: 5, start: 0, end: 90)",
+      "  line Straight = segment(start: (0, 0), end: (10, 0))",
+      "  curve Bezier = bezier(start: (0, 0), end: (10, 0))",
+      "  arc Arc = arc(center: (0, 0), radius: 5, start: 0, end: 90)",
+      "  export { Straight: Straight, Bezier: Bezier, Arc: Arc }",
       "}",
       "module Strict(input: line) {",
       "}",
@@ -1095,11 +1098,13 @@ describe("module geometry runtime", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module Inner() {",
-      "  export point P = coordinate(x: 3, y: 4)",
+      "  point P = coordinate(x: 3, y: 4)",
+      "  export { P: P }",
       "}",
       "module Outer() {",
       "  instance Child = Inner()",
-      "  export line L = segment(start: Child.P, end: (10, 4))",
+      "  line L = segment(start: Child.P, end: (10, 4))",
+      "  export { L: L }",
       "}",
       "instance First = Outer()",
       "instance Second = Outer()",
@@ -1148,7 +1153,8 @@ describe("module geometry runtime", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module Inner() {",
-      "  export line L = segment(start: (0, 0), end: (9, 0))",
+      "  line L = segment(start: (0, 0), end: (9, 0))",
+      "  export { L: L }",
       "}",
       "module Outer() {",
       "  instance Child = Inner()",
@@ -1168,9 +1174,10 @@ describe("module geometry runtime", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module Inner() {",
-      "  export point P = coordinate(x: 3, y: 4)",
-      "  export line L = segment(start: (0, 0), end: (10, 0))",
-      "  export arc A = arc(center: (5, 6), radius: 2, start: 0, end: 90)",
+      "  point P = coordinate(x: 3, y: 4)",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "  arc A = arc(center: (5, 6), radius: 2, start: 0, end: 90)",
+      "  export { P: P, L: L, A: A }",
       "}",
       "module Outer() {",
       "  instance Child = Inner()",
@@ -1194,14 +1201,15 @@ describe("module geometry runtime", () => {
   });
 
   it.each([
-    ["ordinary line center", "export line L = segment(start: (0, 0), end: (10, 0))", "X.L#center"],
-    ["curve center", "export curve C = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 2, endAngle: 180, endLength: 2)", "X.C#center"],
-    ["point start", "export point P = coordinate(x: 3, y: 4)", "X.P#start"]
-  ])("rejects invalid exported derived point accessor: %s", (_label, exported, reference) => {
+    ["ordinary line center", "L", "line L = segment(start: (0, 0), end: (10, 0))", "X.L#center"],
+    ["curve center", "C", "curve C = bezier(start: (0, 0), end: (10, 0), startAngle: 0, startLength: 2, endAngle: 180, endLength: 2)", "X.C#center"],
+    ["point start", "P", "point P = coordinate(x: 3, y: 4)", "X.P#start"]
+  ])("rejects invalid exported derived point accessor: %s", (_label, publicName, declaration, reference) => {
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      `  ${exported}`,
+      `  ${declaration}`,
+      `  export { ${publicName}: ${publicName} }`,
       "}",
       "instance X = M()",
       `point Root = offset(from: ${reference}, dx: 1, dy: 1)`
@@ -1223,19 +1231,20 @@ describe("module geometry runtime", () => {
       "line RootBase = from(source: Root_base)",
       "line RootNamed = from(source: Root_rootShifted)",
       "module Producer() {",
-      "  export line L = segment(start: (0, 0), end: (9, 12))",
-      "  export const L_base: line = L",
+      "  line L = segment(start: (0, 0), end: (9, 12))",
+      "  const L_base: line = L",
       "  move L(from: (0, 0), to: (5, 7))",
-      "export const L_shifted: line = L",
+      "const L_shifted: line = L",
       "  move L(from: (5, 7), to: (8, 11))",
-      "export const L_finish: line = L",
-      "  export curve P = bezier(start: (1, 2), end: (7, 2), startAngle: 45, startLength: 2, endAngle: 135, endLength: 2)",
-      "  export const P_base: path = P",
+      "const L_finish: line = L",
+      "  curve P = bezier(start: (1, 2), end: (7, 2), startAngle: 45, startLength: 2, endAngle: 135, endLength: 2)",
+      "  const P_base: path = P",
       "  move P(from: (1, 2), to: (3, 4))",
-      "export const P_pathShifted: path = P",
+      "const P_pathShifted: path = P",
       "  move P(from: (3, 4), to: (6, 8))",
-      "export const P_pathFinish: path = P",
-      "  export const Selected: line = L_shifted",
+      "const P_pathFinish: path = P",
+      "  const Selected: line = L_shifted",
+      "  export { L: L, L_base: L_base, L_shifted: L_shifted, L_finish: L_finish, P: P, P_base: P_base, P_pathShifted: P_pathShifted, P_pathFinish: P_pathFinish, Selected: Selected }",
       "}",
       "instance I = Producer()",
       "line PlainLine = from(source: I.L)",
@@ -1343,7 +1352,8 @@ describe("module geometry runtime", () => {
     }) => [
       "nui 1",
       `module ${moduleName}() {`,
-      "  export const Published: point = coordinate(x: 11, y: 23)",
+      "  const Published: point = coordinate(x: 11, y: 23)",
+      "  export { Published: Published }",
       "}",
       ...(padded ? ["", "// SAY-445 padding", "const Padding: number = 5", ""] : []),
       `instance ${instanceName} = ${moduleName}()`,
@@ -1411,7 +1421,8 @@ describe("module geometry runtime", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  export line B = segment(start: (0, 0), end: (9, 12))",
+      "  line B = segment(start: (0, 0), end: (9, 12))",
+      "  export { B: B }",
       "}",
       "instance I = M()",
       "point P = coordinate(x: I.B#length, y: 0)"
@@ -1517,7 +1528,8 @@ describe("module geometry runtime", () => {
     const undefinedMember = compileWithIds([
       "nui 1",
       "module M() {",
-      "  export point Public = coordinate(x: 1, y: 2)",
+      "  point Public = coordinate(x: 1, y: 2)",
+      "  export { Public: Public }",
       "}",
       "instance X = M()",
       "point Root = offset(from: X.Missing, dx: 1, dy: 1)"
@@ -1527,7 +1539,8 @@ describe("module geometry runtime", () => {
     const mismatch = compileWithIds([
       "nui 1",
       "module M() {",
-      "  export line Public = segment(start: (0, 0), end: (1, 0))",
+      "  line Public = segment(start: (0, 0), end: (1, 0))",
+      "  export { Public: Public }",
       "}",
       "instance X = M()",
       "point Root = offset(from: X.Public, dx: 1, dy: 1)"

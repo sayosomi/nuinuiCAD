@@ -387,7 +387,8 @@ group Outer {
                   savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:reference-pick-module-alias"),
                   normalizedSource: `nui 1
 export module Maker() {
-  export point P = coordinate(x: 5, y: 0)
+  point P = coordinate(x: 5, y: 0)
+  export { P: P }
 }
 `
                 }
@@ -1985,8 +1986,8 @@ group Face {
 it("#2320 preserves an authored transformation seed and writes the published public member", () => {
   const source = [
     "nui 1", "module Maker() {",
-    "  export line Edge = segment(start: (0, 5), end: (10, 5))",
-    "  line Private = segment(start: (0, 10), end: (10, 10))", "}",
+    "  line Edge = segment(start: (0, 5), end: (10, 5))",
+    "  line Private = segment(start: (0, 10), end: (10, 10))", "  export { Edge: Edge }", "}",
     "instance Use = Maker()", "line A = segment(start: (0, 0), end: (20, 0))",
     "extend A#end(to: (25, 0))"
   ].join("\n");

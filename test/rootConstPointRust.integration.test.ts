@@ -248,7 +248,8 @@ describe("Issue #1541 root immutable point production", () => {
       "nui 1",
       "module M(Origin: point, Shift: number) {",
       "  const P: point = (Origin - (Shift * 2, -10))",
-      "  export point Result = from(source: P + (0, 1))",
+      "  point Result = from(source: P + (0, 1))",
+      "  export { Result: Result }",
       "}",
       "point Origin = coordinate(x: 100, y: 50)",
       "instance Use = M(Origin: Origin + (0, 2), Shift: 5)",
@@ -339,7 +340,8 @@ describe("Issue #1541 root immutable point production", () => {
     const library = [
       "nui 1",
       "export module M(Origin: point) {",
-      "  export point Result = from(source: Origin + (1, 2))",
+      "  point Result = from(source: Origin + (1, 2))",
+      "  export { Result: Result }",
       "}"
     ].join("\n");
     const source = [

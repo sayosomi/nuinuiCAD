@@ -63,7 +63,10 @@ describe("planExtractModule checkpoint 3 geometry arrays", () => {
       "line A = segment(start: (0, 0), end: (10, 0))",
       "const source: line[] = [A]",
       "module Extracted(source: line[]) {",
-      "  export const moved: path[] = source",
+      "  const moved: path[] = source",
+      "  export {",
+      "    moved: moved,",
+      "  }",
       "}",
       "instance Part = Extracted(source: source)",
       "const after: path[] = Part.moved"
@@ -75,13 +78,17 @@ describe("planExtractModule checkpoint 3 geometry arrays", () => {
     expect(part?.statementId).toBeDefined();
     expect(moved?.statementId).toBeDefined();
     expect(after?.value).toMatchObject({ kind: "alias", targetValueId: JSON.stringify(["module-array-export", part?.statementId, "moved"]) });
+    const extracted = next.moduleSemanticAnalysis?.definitions.find(definition => definition.name === "Extracted");
+    const slot = extracted?.sourceExportEntries?.[0];
+    expect(slot).toMatchObject({ name: "moved", targetStatementId: moved?.statementId, entryIndex: 0 });
     const receiverStart = nextSource.indexOf("Part.moved");
     const occurrences = createDslSemanticOccurrenceIndex(next).occurrences;
     expect(occurrences).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "reference", from: receiverStart, to: receiverStart + 4,
         identity: { kind: "module", target: { kind: "moduleInstance", statementId: part?.statementId } } }),
       expect.objectContaining({ kind: "reference", from: receiverStart + 5, to: receiverStart + 10,
-        identity: { kind: "module", target: { kind: "moduleSource", statementId: moved?.statementId } } })
+        identity: { kind: "module", target: { kind: "moduleExportSlot", statementId: slot?.blockStatementId,
+          moduleStatementId: extracted?.statementId, entryIndex: 0 } } })
     ]));
     for (const bad of ["Part::moved", "Part#moved", "Part?.moved", "Part.missing"]) {
       const text = nextSource.replace("Part.moved", bad);

@@ -87,6 +87,20 @@ const sameScopeCollision = (
     return { conflictingName: conflictingDeclaration.name, ...(conflictingRange ? { conflictingRange } : {}) };
   }
   if (target.kind === "documentBinding") return unavailable();
+  if (target.kind === "moduleExportSlot") {
+    if (target.documentId !== undefined) return unavailable();
+    const definition = analysis.definitionsByStatementId.get(target.moduleStatementId);
+    const slots = definition?.sourceExportEntries;
+    const current = slots?.find(slot =>
+      slot.blockStatementId === target.statementId && slot.entryIndex === target.entryIndex);
+    if (!current) return unavailable();
+    const conflict = slots?.find(slot => slot !== current && slot.name === newName);
+    if (!conflict) return null;
+    const conflictingRange = moduleSemanticDeclarationRange(rangeIndex, {
+      ...target, statementId: conflict.blockStatementId, entryIndex: conflict.entryIndex
+    });
+    return { conflictingName: conflict.name, ...(conflictingRange ? { conflictingRange } : {}) };
+  }
   if (target.kind === "moduleParameter") {
     const definition = analysis.definitionsByStatementId.get(target.slot.definitionStatementId);
     if (!definition) return unavailable();
@@ -384,7 +398,8 @@ export const analyzeModuleSemanticRename = (
     compiled.sourceLexicalNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.has(target.statementId)
     ? canonicalModuleOccurrences(compiled, target)
     : null;
-  const parameterOccurrences = target.kind === "moduleParameter" ? canonicalModuleOccurrences(compiled, target) : null;
+  const parameterOccurrences = target.kind === "moduleParameter" || target.kind === "moduleExportSlot"
+    ? canonicalModuleOccurrences(compiled, target) : null;
   const authoredGeometryOccurrences = target.kind === "moduleSource" && compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles &&
     compiled.moduleSemanticAnalysis.definitions.some(definition => definition.exports.some(member =>
       member.kind === "geometry" && member.exportedStatementId === target.statementId))

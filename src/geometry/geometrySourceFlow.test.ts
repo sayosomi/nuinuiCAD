@@ -137,7 +137,8 @@ describe("geometry source flow", () => {
     const compiled = compileWithIds([
       "nui 1",
       "module M() {",
-      "  export line L = segment(start: (0, 0), end: (10, 0))",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "  export { L: L }",
       "}",
       "instance First = M()",
       "instance Second = M()"

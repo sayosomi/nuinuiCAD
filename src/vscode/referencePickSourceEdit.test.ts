@@ -395,7 +395,8 @@ it.each([
   const text = [
     "nui 1",
     "module Make() {",
-    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "  line Edge = segment(start: (2, 3), end: (12, 3))",
+    "  export { Edge: Edge }",
     "}",
     "instance Use = Make()",
     "line Base = segment(start: (0, 0), end: (4, 0))",
@@ -429,7 +430,8 @@ it.each([
   const text = [
     "nui 1",
     "module Make() {",
-    "  export line Edge = segment(start: (2, 3), end: (12, 3))",
+    "  line Edge = segment(start: (2, 3), end: (12, 3))",
+    "  export { Edge: Edge }",
     "}",
     "instance Use = Make()",
     "line Base = segment(start: (0, 0), end: (4, 0))",
@@ -468,7 +470,7 @@ it.each([
   const head = [
     "nui 1", "line A = segment(start: (0, 0), end: (4, 0))", "line B = segment(start: (4, 0), end: (8, 0))",
     "group G {", "  line Edge = segment(start: (8, 0), end: (12, 0))", "}",
-    "module Make() {", "  export line Edge = segment(start: (8, 0), end: (12, 0))", "}",
+    "module Make() {", "  line Edge = segment(start: (8, 0), end: (12, 0))", "  export { Edge: Edge }", "}",
     "instance I = Make()", "extract E(source: A, parts: [Whole: start..end])"
   ].join("\n");
   const ordinary = { base: "B" };

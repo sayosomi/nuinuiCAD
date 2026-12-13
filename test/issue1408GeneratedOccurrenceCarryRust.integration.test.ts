@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +21,7 @@ const sourceFor = (id: string) => {
   if (!canonical) throw new Error(`Missing canonical fixture for ${id}`);
   expect(sha256(original), id).toBe(canonical.originalSha256);
   expect(sha256(canonical.source), id).toBe(canonical.sha256);
-  return canonical.source;
+  return projectDedicatedModuleExportSource(canonical.source);
 };
 type Target = ScalarExpressionResolvedGeometryTarget | GeometryInputTarget |
   { kind: "geometryInputTarget"; target: GeometryInputTarget };

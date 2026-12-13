@@ -1108,12 +1108,12 @@ it.each([
 }, 90_000);
 
 it.each([
-  "export point P = coordinate(x: 3, y: 4)",
-  "export const P: point = coordinate(x: 3, y: 4)"
+  "point P = coordinate(x: 3, y: 4)",
+  "const P: point = coordinate(x: 3, y: 4)"
 ])("#2149 excludes same-document Module exports without disabling local geometry (%s)", async declaration => {
   const lines = [
     "nui 1",
-    "module M() {", `  ${declaration}`, "}",
+    "module M() {", `  ${declaration}`, "  export { P: P }", "}",
     "instance Use = M()",
     "point A = coordinate(x: 0, y: 0)",
     "group G {",
@@ -1127,7 +1127,7 @@ it.each([
   expect(fixture.compiled!.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
   const doc = fixture.compiled!.doc;
   expect(doc.moduleRuntimeContext).toBeUndefined();
-  const local = queryDslEvaluationResult(doc, { line: 8, character: lines[8]!.indexOf("distance") });
+  const local = queryDslEvaluationResult(doc, { line: 9, character: lines[9]!.indexOf("distance") });
   expect(local?.selector).toBeDefined();
   const options = optionsFor(fixture);
   const input = buildRustEvaluationInput(fixture.elements, options);
@@ -1138,7 +1138,7 @@ it.each([
   try {
     const base = await rust.evaluateInput(input);
     const tsBase = evaluateElementsReferencePayload(fixture.elements, options);
-    const selectors = [[10, "distance", 5], [11, "#x", 3]] as const;
+    const selectors = [[11, "distance", 5], [12, "#x", 3]] as const;
     for (const [line, token, value] of selectors) {
       const at = lines[line]!.indexOf(token) + (token === "#x" ? 1 : 0);
       expect(queryDslEvaluationResult(doc, { line, character: at })).toBeNull();
@@ -1494,7 +1494,7 @@ it.each([false, true])("#2148 inspects static drawable properties and call value
 }, 90_000);
 
 it.each([
-  ["Module", ["module M() {", "  export point P = coordinate(x: 3, y: 4)", "}", "instance Use = M()"], "Use.P#y"],
+  ["Module", ["module M() {", "  point P = coordinate(x: 3, y: 4)", "  export { P: P }", "}", "instance Use = M()"], "Use.P#y"],
   ["immutable", ["const Imm: point = coordinate(x: 3, y: 4)"], "Imm#y"]
 ] as const)("#2148 rejects direct forged inspection of a %s operand without changing actual geometry", async (kind, definitions, operand) => {
   const point = `point C = coordinate(x: 3, y: ${operand})`;
@@ -1679,10 +1679,11 @@ it.each(["no-program", "ordinary", "ordered"] as const)("#2187 reads canonical p
 describe("#2171 explicit Module primitive inspection", () => {
   const sample = [
     'module Sample(val: number = 77, flag: boolean = true, word: string = "default") {',
-    "  export const answer: number = val + 1",
-    "  export const active: boolean = flag",
-    "  export const label: string = word",
+    "  const InternalAnswer: number = val + 1",
+    "  const InternalActive: boolean = flag",
+    "  const InternalLabel: string = word",
     "  const secret: number = 999",
+    "  export { answer: InternalAnswer, active: InternalActive, label: InternalLabel }",
     "}"
   ];
   it.each([false, true] as const)(

@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { projectDedicatedModuleExportSource } from "./canonicalRegressionSource";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { emptyDocument } from "@nuinuicad/nui-language";
@@ -126,7 +127,7 @@ it("materializes indexed immutable point values with ordinary Rust eligibility",
 
     const canonical = (sealedSources as Readonly<Record<string, { source: string; sha256: string } | undefined>>)[hash(scenario.source)];
     if (canonical) expect(hash(canonical.source)).toBe(canonical.sha256);
-    const compileResult = compileCanonicalText(blank, canonical?.source ?? scenario.source);
+    const compileResult = compileCanonicalText(blank, projectDedicatedModuleExportSource(canonical?.source ?? scenario.source));
     const compiled = compileResult.currentCompiled;
     const diagnostics = [
       ...compiled.diagnostics,

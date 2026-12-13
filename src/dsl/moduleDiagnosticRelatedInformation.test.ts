@@ -41,24 +41,31 @@ describe("Module diagnostic related source information", () => {
     const source = [
       "nui 1",
       "module M() {",
-      "  export const Output: number = 1",
-      "  export point Output = coordinate(x: 0, y: 0)",
+      "  const Amount: number = 1",
+      "  point Anchor = coordinate(x: 0, y: 0)",
+      "  export {",
+      "    Output: Amount, // authoritative first slot",
+      "    Output: Anchor,",
+      "  }",
       "}"
     ].join("\n");
     const diagnostics = compileWithIds(source).diagnostics;
-    const diagnostic = byCode(diagnostics, "source-namespace-collision");
+    const diagnostic = byCode(diagnostics, "module-export-name-duplicate");
 
     expect(spanText(source, diagnostic)).toBe("Output");
-    expect(diagnostic.message).toBe("同じlexical scopeで名前「Output」が衝突しています: typedDeclaration(行 3) と geometry。");
+    const last = source.lastIndexOf("Output:");
+    const first = source.indexOf("Output:");
+    expect(diagnostic.physicalSpan?.segments).toEqual([{ from: last, to: last + 6 }]);
     expect(diagnostic.severity).toBe("error");
-    expect(diagnostic.presentation).toEqual({
-      key: "diagnostic.source-namespace-collision",
-      parameters: { name: "Output", firstKind: "typedDeclaration", firstLine: 3, secondKind: "geometry" }
-    });
+    expect(diagnostic.presentation).toEqual({ key: "diagnostic.module-export-name-duplicate" });
     expect(relatedTexts(source, diagnostic)).toEqual(["Output"]);
-    expect(diagnostic.relatedInformation?.map((related) => related.message)).toEqual(["First export with this name"]);
-    expect(diagnostic.relatedInformation?.[0]?.presentation).toEqual({ key: "diagnostic.related.first-export" });
-    expect(diagnostics.filter((candidate) => candidate.code === "module-duplicate-export")).toHaveLength(0);
+    expect(diagnostic.relatedInformation).toHaveLength(1);
+    expect(diagnostic.relatedInformation?.[0]).toMatchObject({
+      message: "First export with this name",
+      physicalSpan: { segments: [{ from: first, to: first + 6 }] },
+      presentation: { key: "diagnostic.related.first-export" }
+    });
+    expect(diagnostics.filter(candidate => candidate.severity === "error")).toHaveLength(1);
 
     const ordinarySource = [
       "nui 1",

@@ -14,10 +14,13 @@ module Example(
 ) {
   const measured: number = distance(baseline#start, p)
 
-  export point Q = coordinate(
+  point Q = coordinate(
     x: measured + delta,
     y: lineDistance(p, baseline)
   )
+  export {
+    Q: Q,
+  }
 }
 
 instance Use = Example(

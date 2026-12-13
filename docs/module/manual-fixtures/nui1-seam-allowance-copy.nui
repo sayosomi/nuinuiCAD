@@ -24,7 +24,7 @@ module 縫い代写し(基準点: point, 写し元縫い線: path, 合わせ先�
     visible: false,
     parts: [part: 写し元先に縫う縫い代線]
   )
-  export path 先に縫う = from(source: 写し_先に縫う.part)
+  path 先に縫う = from(source: 写し_先に縫う.part)
 
   transformCopy 写し_後で縫う(
     startPoint: 基準点,
@@ -35,7 +35,11 @@ module 縫い代写し(基準点: point, 写し元縫い線: path, 合わせ先�
     visible: false,
     parts: [part: 写し元後で縫う縫い代線]
   )
-  export path 後で縫う = from(source: 写し_後で縫う.part)
+  path 後で縫う = from(source: 写し_後で縫う.part)
+  export {
+    先に縫う: 先に縫う,
+    後で縫う: 後で縫う,
+  }
 }
 
 group 前身頃 {

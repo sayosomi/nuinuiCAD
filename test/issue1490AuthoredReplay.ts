@@ -1,4 +1,12 @@
-import { canonicalRegressionRanges, canonicalRegressionSource } from "./canonicalRegressionSource";
+import { createHash } from "node:crypto";
+import { applyModuleExportProjection, canonicalRegressionRanges, canonicalRegressionSource, type ModuleExportProjection } from "./canonicalRegressionSource";
+import archiveProjections from "./fixtures/issue-1490/module-export-projections.json";
+
+const archiveProjectionByHash: Readonly<Record<string, ModuleExportProjection | undefined>> = archiveProjections;
+const projectModuleExports = (source: string): string => {
+  const projection = archiveProjectionByHash[createHash("sha256").update(source).digest("hex")];
+  return projection ? applyModuleExportProjection(source, projection) : source;
+};
 
 // #1490's sealed authored sources only need the public Record export's
 // instance separator projected. Qualified type, callee and re-export names
@@ -7,7 +15,7 @@ const publicRecordSeparators = (canonical: string) =>
   [...canonical.matchAll(/\bprovider(::)(?=out\.[xy]\b)/g)].map(match => match.index + "provider".length);
 
 export const authored1490Source = (archived: string): string => {
-  const canonical = canonicalRegressionSource(archived);
+  const canonical = projectModuleExports(canonicalRegressionSource(archived));
   return publicRecordSeparators(canonical).reduceRight((source, from) =>
     source.slice(0, from) + "." + source.slice(from + 2), canonical);
 };
@@ -18,7 +26,11 @@ export const authored1490Files = (files: Record<string, string>) =>
 export const authored1490Ranges = <T extends { from: number; to: number }>(
   archived: string, ranges: readonly T[]
 ): T[] => {
-  const separators = publicRecordSeparators(canonicalRegressionSource(archived));
+  const canonical = canonicalRegressionSource(archived);
+  if (ranges.length && projectModuleExports(canonical) !== canonical) {
+    throw new Error("The #1490 dependency projections have no sealed rename edits");
+  }
+  const separators = publicRecordSeparators(canonical);
   const authored = authored1490Source(archived);
   const project = (offset: number) => offset - separators.filter(from => from + 2 <= offset).length;
   return canonicalRegressionRanges(archived, ranges).map((range, index) => {

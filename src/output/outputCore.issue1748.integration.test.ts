@@ -294,7 +294,8 @@ describe("#1796 source paint and semantic closed fill", () => {
         `    fill: ${color},`,
         `    fillOpacity: ${opacity},`,
         "  }",
-        `  export line Ear [EarPaint] = polyline(points: [(${sourceX}, 3), (6, 3), (6, 7), (${sourceX}, 7)], closed: true)`,
+        `  line Ear [EarPaint] = polyline(points: [(${sourceX}, 3), (6, 3), (6, 7), (${sourceX}, 7)], closed: true)`,
+        "  export { Ear: Ear }",
         "}"
       ].join("\n");
       const root = [

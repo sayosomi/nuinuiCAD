@@ -38,7 +38,7 @@ describe("queryDslDefinition", () => {
   it("#2165 resolves an annotated exported const to its definition-local Layer", () => {
     const source = [
       "nui 1", "layer Ink", "module Piece() {", "  layer Ink",
-      "  export const Anchor: point in Ink = coordinate(x: 3, y: 4)", "}",
+      "  const Anchor: point in Ink = coordinate(x: 3, y: 4)", "  export { Anchor: Anchor }", "}",
       "instance A = Piece()", "point B = offset(from: A.Anchor, dx: 1, dy: 0)"
     ].join("\n");
     const compiled = compileWithIds(source, 7);
@@ -161,7 +161,8 @@ describe("queryDslDefinition", () => {
       "nui 1",
       "const values: number[] = [1, 2]",
       "module Config(offset: number) {",
-      "  export const value: number = offset",
+      "  const value: number = offset",
+      "  export { value: value }",
       "}",
       "instance A = Config(offset: 5)",
       "const mapped: number[] = for x in values { x + A.value }"
@@ -175,7 +176,7 @@ describe("queryDslDefinition", () => {
     expect(result).not.toBeNull();
     expect(sourceSlice(source, result!.referenceRange)).toBe("value");
     expect(sourceSlice(source, result!.declarationRange)).toBe("value");
-    expect(result!.declarationRange.from).toBe(source.indexOf("  export const value") + "  export const ".length);
+    expect(result!.declarationRange.from).toBe(source.indexOf("value: value }"));
   });
 
   it("resolves root immutable geometry aliases to their source declaration", () => {
@@ -488,7 +489,8 @@ describe("queryDslDefinition", () => {
       "module Inner(input: Pair) {",
       "  const copy: Pair = input",
       "  const member: number = input.x",
-      "  export const output: Pair = copy",
+      "  const output: Pair = copy",
+      "  export { output: output }",
       "}",
       "instance Use = Inner(input: input)",
       "const exported: number = Use.output.x",
@@ -517,7 +519,9 @@ describe("queryDslDefinition", () => {
     const instance = query("Use.output.x", "Use".length - 1);
     const member = query("Use.output.x", "Use.output".length - 1);
     expect(instance?.declarationRange.from).toBe(source.indexOf("instance Use") + "instance ".length);
-    expect(member?.declarationRange.from).toBe(source.indexOf("const output") + "const ".length);
+    expect(member?.declarationRange.from).toBe(source.indexOf("output: output }"));
+    expect(query("output: output", "output: ".length + 1)?.declarationRange.from)
+      .toBe(source.indexOf("const output") + "const ".length);
 
     const whole = "const whole: Pair = Use.output";
     const aliasMember = query(whole, whole.length - 1);
@@ -532,7 +536,8 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "module Provider() {",
-      "  export const entries: number[] = [7, 9]",
+      "  const entries: number[] = [7, 9]",
+      "  export { entries: entries }",
       "}",
       "instance Chosen = Provider()",
       "const offset: number = 1",
@@ -543,7 +548,7 @@ describe("queryDslDefinition", () => {
     const member = exactQuery(source, use, 7, 9, true);
     const index = exactQuery(source, use, 7, 17, true);
     expect(instance?.declarationRange.from).toBe(source.indexOf("instance Chosen") + "instance ".length);
-    expect(member?.declarationRange.from).toBe(source.indexOf("const entries") + "const ".length);
+    expect(member?.declarationRange.from).toBe(source.indexOf("entries: entries }"));
     expect(index?.declarationRange.from).toBe(source.indexOf("const offset") + "const ".length);
     expect(member?.referenceRange).toEqual({
       from: source.indexOf(use) + "Chosen.".length,
@@ -591,7 +596,8 @@ describe("queryDslDefinition", () => {
     const source = [
       "nui 1",
       "module Producer() {",
-      "  export point Public = coordinate(x: 0, y: 0)",
+      "  point Public = coordinate(x: 0, y: 0)",
+      "  export { Public: Public }",
       "}",
       "instance Source = Producer()",
       "point Use = offset(from: Source.Public, dx: 1, dy: 0)"
@@ -606,7 +612,7 @@ describe("queryDslDefinition", () => {
     expect(result).not.toBeNull();
     expect(sourceSlice(source, result!.referenceRange)).toBe("Public");
     expect(sourceSlice(source, result!.declarationRange)).toBe("Public");
-    expect(result!.declarationRange.from).toBe(source.indexOf("  export point Public") + "  export point ".length);
+    expect(result!.declarationRange.from).toBe(source.indexOf("Public: Public }"));
   });
 
   it("fails closed for unresolved and ambiguous references", () => {
@@ -852,7 +858,7 @@ describe("queryDslDefinition", () => {
 it("#2320 separates a Module member, its receiver, and its computed selector in native definition", () => {
   const source = [
     "nui 1", "group G {", " line Edge = segment(start: (0, 0), end: (7, 0))", "}",
-    "module Maker() {", " export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "module Maker() {", " line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "point P = coordinate(x: M.Edge#length, y: G::Edge#length)",
     "line Q = segment(start: (0, 0), end: M.Edge#end)"
   ].join("\n");
@@ -861,7 +867,7 @@ it("#2320 separates a Module member, its receiver, and its computed selector in 
   const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `authored-definition-${index}`])) });
   expect(compiled.diagnostics).toEqual([]);
-  const declaration = source.indexOf("Edge", source.indexOf(" export line"));
+  const declaration = source.indexOf("Edge:", source.indexOf("export {"));
   const groupUse = source.indexOf("G::Edge#length") + 3;
   const groupDeclaration = source.indexOf("Edge");
   const current = { normalizedSource: source, sourceRevision };
@@ -896,7 +902,7 @@ it("#2320 separates a Module member, its receiver, and its computed selector in 
 
 it("#2320 gives writable member targets separate exact receiver and member definitions", () => {
   const source = [
-    "nui 1", "module Maker() {", "  export line Edge = segment(start: (0, 0), end: (10, 0))", "}",
+    "nui 1", "module Maker() {", "  line Edge = segment(start: (0, 0), end: (10, 0))", "  export { Edge: Edge }", "}",
     "instance M = Maker()", "group G {",
     "  line Edge = segment(start: (0, 0), end: (18, 0))",
     "  extract Cut(source: Edge, parts: [Part: start..end])", "}",
@@ -911,7 +917,7 @@ it("#2320 gives writable member targets separate exact receiver and member defin
     semantic: { sourceRevision, compiled }, position: at });
   for (const [token, offset, name, authoredDeclaration] of [
     ["M.Edge#end", 0, "M", "M = Maker"],
-    ["M.Edge#end", 2, "Edge", "Edge = segment"],
+    ["M.Edge#end", 2, "Edge", "Edge: Edge"],
     ["G::Cut.Part", 0, "G", "G {"],
     ["G::Cut.Part", 3, "Cut", "Cut(source:"],
     ["G::Cut.Part", 7, "Part", "Part: start"]
@@ -924,4 +930,80 @@ it("#2320 gives writable member targets separate exact receiver and member defin
     });
   }
   expect(find(source.indexOf("M.Edge#end") + 8)).toBeNull();
+});
+
+it("#1967 sends public use to its slot and each table target segment to its internal declaration", () => {
+  const source = [
+    "nui 1", "module Maker() {", "  group Inner {",
+    "    line Edge = segment(start: (0, 0), end: (10, 0))", "  }",
+    "  export { PublicEdge: Inner::Edge }", "}", "instance M = Maker()",
+    "point P = coordinate(x: M.PublicEdge#length, y: 0)",
+    "line Q = segment(start: (0, 0), end: M.PublicEdge#end)"
+  ].join("\n");
+  const sourceRevision = 27;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `export-definition-${index}`])) });
+  expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const publicDeclaration = source.indexOf("PublicEdge:");
+  const innerDeclaration = source.indexOf("Inner {");
+  const edgeDeclaration = source.indexOf("Edge =");
+  const publicUse = source.indexOf("M.PublicEdge#length") + 2;
+  const endpointUse = source.indexOf("M.PublicEdge#end") + 2;
+  const rhs = source.indexOf("Inner::Edge");
+  const range = (from: number, token: string) => ({ from, to: from + token.length });
+  const semantic = { sourceRevision, compiled };
+  const current = { normalizedSource: source, sourceRevision };
+  const definition = (from: number) => queryDslDefinition({ source: current, semantic, position: from + 1 });
+  expect(definition(publicUse)).toEqual({
+    referenceRange: range(publicUse, "PublicEdge"), declarationRange: range(publicDeclaration, "PublicEdge")
+  });
+  expect(definition(rhs)).toEqual({
+    referenceRange: range(rhs, "Inner"), declarationRange: range(innerDeclaration, "Inner")
+  });
+  expect(definition(rhs + "Inner::".length)).toEqual({
+    referenceRange: range(rhs + "Inner::".length, "Edge"), declarationRange: range(edgeDeclaration, "Edge")
+  });
+  expect(queryDslReferences({ source: current, semantic, position: publicUse + 1 })).toEqual({
+    declarationRange: range(publicDeclaration, "PublicEdge"),
+    referenceRanges: [range(publicUse, "PublicEdge"), range(endpointUse, "PublicEdge")]
+  });
+  expect(queryDslDefinition({ source: { ...current, sourceRevision: sourceRevision + 1 }, semantic,
+    position: publicUse + 1 })).toBeNull();
+});
+
+it("#1967 follows typed public scalar, Record and collection selectors to their authored left slots", () => {
+  const source = [
+    "nui 1", "record Box(x: number)",
+    "module Maker(n: number) {", "  const PrivateNumber: number = n + 1",
+    "  const PrivateBox: Box = Box(x: n)", "  const PrivateList: number[] = [n, n + 1]",
+    "  export { Amount: PrivateNumber, Data: PrivateBox, Values: PrivateList }", "}",
+    "instance M = Maker(n: 9)",
+    "const A: number = M.Amount", "const R: Box = M.Data",
+    "const X: number = M.Data.x",
+    "const Y: number = M.Values[0]", "const L: number = M.Values.length"
+  ].join("\n");
+  const sourceRevision = 18;
+  const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision });
+  const compiled = compileDslDocument(source, { preparsed: parsed, stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `typed-slot-${index}`])) });
+  expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+  const semantic = { sourceRevision, compiled };
+  const current = { normalizedSource: source, sourceRevision };
+  const definition = (from: number) => queryDslDefinition({ source: current, semantic, position: from + 1 });
+  const ref = (from: number, token: string) => ({ from, to: from + token.length });
+  for (const [selector, publicName] of [
+    ["M.Amount", "Amount"], ["M.Data\n", "Data"], ["M.Data.x", "Data"], ["M.Values[0]", "Values"], ["M.Values.length", "Values"]
+  ] as const) {
+    const from = source.indexOf(selector) + 2;
+    expect.soft(definition(from), selector).toEqual({
+      referenceRange: ref(from, publicName), declarationRange: ref(source.indexOf(publicName + ":"), publicName)
+    });
+  }
+  for (const name of ["PrivateNumber", "PrivateBox", "PrivateList"]) {
+    expect.soft(definition(source.lastIndexOf(name)), name).toEqual({
+      referenceRange: ref(source.lastIndexOf(name), name),
+      declarationRange: ref(source.indexOf(name), name)
+    });
+  }
 });

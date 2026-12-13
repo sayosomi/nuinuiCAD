@@ -66,9 +66,10 @@ import {
   mayHaveDslLocalArgumentAt,
   queryDslLocalArgumentHoverTarget,
   queryDslLocalArgumentUse,
+  queryDslModuleExportDocumentationHoverTarget,
   queryDslNumericConstructionInputHoverTarget,
   queryDslReferences,
-  type DslPlaceMirrorHoverTarget,
+  type DslGeometryHoverQueryInput,
   type NormalizedSourceRange
 } from "@nuinuicad/nui-language";
 import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "../../src/vscode/multiDocumentGraphTransport";
@@ -1365,11 +1366,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return this.staticSourceHoverFor(document, normalizedPosition, queryDslLocalArgumentHoverTarget);
   }
 
-  private async staticSourceHoverFor(
+  moduleExportDocumentationHoverFor(document: vscode.TextDocument, normalizedPosition: number) {
+    return this.staticSourceHoverFor(document, normalizedPosition, queryDslModuleExportDocumentationHoverTarget);
+  }
+
+  private async staticSourceHoverFor<T>(
     document: vscode.TextDocument,
     normalizedPosition: number,
-    query: typeof queryDslNumericConstructionInputHoverTarget
-  ): Promise<VscodeMultiDocumentHandled<DslPlaceMirrorHoverTarget | null>> {
+    query: (input: DslGeometryHoverQueryInput) => T | null
+  ): Promise<VscodeMultiDocumentHandled<T | null>> {
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current") return { handled: true, value: null };
     if (state.owner === "local") return { handled: false };

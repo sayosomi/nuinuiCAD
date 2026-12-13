@@ -737,7 +737,7 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     },
     {
       name: "Module-qualified geometry",
-      sourceText: "nui 1\nmodule M() {\n  export line outline = segment(start: (0, 0), end: (20, 0))\n}\ninstance front = M()\nreverse ()",
+      sourceText: "nui 1\nmodule M() {\n  line outline = segment(start: (0, 0), end: (20, 0))\n  export { outline: outline }\n}\ninstance front = M()\nreverse ()",
       reference: { base: "front::outline", authoredMember: { receiver: "front", name: "outline" } }
     },
     {

@@ -173,11 +173,14 @@ module Pocket(
   /// Pocket **width**.
   width: number,
 ) {
-  /// @ja
-  /// 公開された基準点。
-  /// @en
-  /// Exported **reference point**.
-  export point Public = coordinate(x: 0, y: 0)
+  point Reference = coordinate(x: 0, y: 0)
+  export {
+    /// @ja
+    /// 公開された基準点。
+    /// @en
+    /// Exported **reference point**.
+    Public: Reference,
+  }
 }
 ```
 
@@ -202,7 +205,7 @@ existing physical source information and semantic identity owners.
 
 - Documentation before a Module definition attaches to that Module definition.
 - Documentation inside a Module parameter list attaches to the next parameter.
-- Documentation inside a Module body attaches to the next exported declaration.
+- Documentation inside a Module export block attaches to the next public entry, not its target declaration.
 - Blank lines do not break attachment.
 - Ordinary `//` / `/* ... */` comments do not break attachment.
 - Multiple documentation groups before one target are combined in source order
@@ -214,8 +217,8 @@ existing physical source information and semantic identity owners.
 
 Documentation does not introduce textual `@param` / `@export` tags and does not
 create a second Module name registry. Parameter identity remains the existing
-semantic parameter slot identity, and export identity remains the existing
-owner-definition / exported-statement semantic identity.
+semantic parameter slot identity. Export documentation belongs to the defining
+Module and its public entry, independently of the internal declaration.
 
 ### Locale selection
 
@@ -234,11 +237,9 @@ nuinuiCAD-owned UI localization.
 
 ### Scope boundary
 
-SAY-18 v1 covers same-file Module definition / parameter / export documentation
-and the source-semantic metadata needed by local language-service consumers.
-Cross-file/imported Module documentation transport is outside this contract;
-the metadata may be transported later by the downstream multi-document
-owner without changing the same-file authoring semantics above.
+Completion and Hover use the defining Module’s documentation. For an imported
+or re-exported Module the saved defining source supplies the same metadata;
+the importing name does not create or replace documentation.
 
 ## References and names
 
@@ -1243,7 +1244,7 @@ The clause applies to drawable declarations, including a drawable created by
 carry a Source-only Layer selection: `const NAME: point in LAYER = ...`, with
 the same rule for `line` and `path`. The clause follows the type and precedes
 the initializer. Existing Layer syntax, lexical identity, diagnostics and
-`default` rules apply, including for legal `export const` declarations. Other
+`default` rules apply, including for eligible consts published in a Module export block. Other
 types, including optional and array geometry types, do not accept the clause.
 An omitted const clause creates no implicit selection. The const remains
 non-drawable and has no runtime membership; a drawable that uses the const has
@@ -1788,29 +1789,50 @@ They accept boolean literals or shared boolean references.
 
 ### Visibility and exports
 
-Module members are private by default. `export` is a visibility modifier on the
-member declaration itself and is valid for geometry, scalars, records, and
-immutable collections:
+Module members are private unless listed in the Module’s optional, single
+top-level export block. Each entry maps one unique public identifier to
+an existing named drawable or eligible named const within that Module.
 
 ```text
-export point 頂点 = tangentOffset(
-  ...
-)
+point 頂点 = tangentOffset(...)
+const 実高さ: number = サイド#length
+const 輪郭: path[] = [サイド, 裾]
 
-export const 実高さ: number = サイド#length
-export const 輪郭: path[] = [サイド, 裾]
+export {
+  角: 頂点,
+  実高さ: 実高さ,
+  輪郭: 輪郭,
+}
 ```
 
-An exported member is referenced from outside through the instance/container:
+Each entry must use `PublicName: InternalTarget`. The colon and both sides are
+required; shorthand such as `export { Corner }` is invalid.
 
-```text
-foo.頂点
-foo.実高さ
-foo.輪郭
-```
+A relative path such as `Outline::Corner` can traverse ordinary Groups owned
+by the Module. The target cannot be a Group itself, a parameter, a nested
+instance’s member, an index or property, an expression, or a declaration
+inside a conditional or loop. The same declaration cannot be published
+twice. Placement within the Module is independent of declaration order;
+same-name mapping and a trailing comma are allowed. An absent or empty
+block publishes nothing.
 
-An explicit reference to a private member is a dedicated visibility diagnostic.
-`export` is not a statement that aliases an existing member under another name.
+Callers use the public name, for example `foo.角`. An explicit reference to
+a private member gets the dedicated `module-private-member` visibility
+diagnostic rather than treating it as a missing name.
+
+The public entry and its internal target have separate source identities.
+Go to Definition from an external use lands on the entry’s left side; the
+right-side path segments resolve to their internal declarations. Find
+References and Rename on a public name use the public slot and its external
+uses, including external mutation selectors, not the backing name. Find
+References and Rename on an internal declaration use its internal references,
+including the relevant right-side export path segment, and never change the
+public slot or its external uses.
+An export entry is not an executable declaration and does not create a new
+value, drawable, or runtime identity.
+
+The old Module member declaration modifier is not supported. File-level
+`export module`, `export record`, and `export alias::Name` are unchanged.
 
 ### Immutable single-geometry reference values
 
@@ -2379,8 +2401,8 @@ conversion are invalid.
 Module signatures may declare required or optional collection parameters.
 They have no defaults under the existing eligibility rules; optionality does not
 change those rules. Module bodies may
-create local immutable arrays and may export them with `export const`; private
-and instance-member visibility rules are unchanged. Collection
+create local immutable arrays and may publish them through their export block;
+private and instance-member visibility rules still apply. Collection
 members remain values: pure geometry members are not converted into drawable
 identities.
 
@@ -2579,17 +2601,23 @@ module Panel(
 ) {
   const halfSeam: number = seam / 2
 
-  export point top = coordinate(
+  point top = coordinate(
     x: base#x,
     y: base#y + seam,
   )
 
-  export const actualHeight: number = seam + halfSeam
+  const actualHeight: number = seam + halfSeam
 
-  export line outline = segment(
+  line outline = segment(
     start: base,
     end: top,
   )
+
+  export {
+    top: top,
+    actualHeight: actualHeight,
+    outline: outline,
+  }
 
   line detail = segment(
     start: base,

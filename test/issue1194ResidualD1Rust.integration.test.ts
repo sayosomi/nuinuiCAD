@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { projectDedicatedModuleExportBundle } from "./canonicalRegressionSource";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { posix, join } from "node:path";
@@ -168,8 +169,9 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RES
     expect(Object.keys(fixture.saved ?? {}).sort()).toEqual(Object.keys(c.saved ?? {}).sort());
     expect(bundleHash(fixture)).toBe(current.sha256);
   }
-  const canonicalSha256 = bundleHash(fixture);
-  try { output = await compile(fixture, current ? true : undefined); }
+  const active = current ? projectDedicatedModuleExportBundle(fixture) : fixture;
+  const canonicalSha256 = bundleHash(active);
+  try { output = await compile(active, current ? true : undefined); }
   catch (e) {
     if (e instanceof RangeError || /out of memory|stack overflow|allocation failed/i.test(String(e))) lifecycle.recordFailure("compiler-resource-error", e, { caseId: c.id });
     const row = { id: c.id, sha256, canonicalSha256, status: lifecycle.primaryError ? "BLOCKED" : "UNRESOLVED", boundary: "compiler-exception", exception: String(e), stack: e instanceof Error ? e.stack : undefined };

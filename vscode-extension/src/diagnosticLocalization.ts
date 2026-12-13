@@ -201,6 +201,10 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.module-recursion": { en: "A Module recursion cycle was detected for '{name}'.", ja: "「{name}」のModule recursion cycleを検出しました。" },
   "diagnostic.module-semantic-invalid": { en: "The Module semantics are invalid.", ja: "Moduleの意味解析が不正です。" },
   "diagnostic.module-duplicate-export": { en: "The Module export name '{name}' is duplicated.", ja: "Module export名「{name}」が重複しています。" },
+  "diagnostic.module-declaration-export-retired": {
+    en: "Module declarations cannot use the export modifier. Use export { publicName: internalName } instead.",
+    ja: "Module 内の宣言に export 修飾子は使用できません。export { 公開名: 内部名 } を使用してください。"
+  },
   "diagnostic.module-invalid-export": { en: "The Module export is invalid.", ja: "Module exportが不正です。" },
   "diagnostic.module-forbidden-body-statement": { en: "The '{statement}' statement is not allowed in a Module body.", ja: "「{statement}」文はModule bodyでは使用できません。" },
   "diagnostic.module-optional-value-required": { en: "Resolve optional Module value '{name}' before using it.", ja: "optional Module value「{name}」を解決してから使用してください。" },

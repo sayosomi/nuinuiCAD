@@ -387,7 +387,8 @@ const importedRootUri = "file:///workspace/probe.nui";
 const importedDependency = [
   "nui 1",
   "export module DartCenter() {",
-  "  export line center = segment(start: (3, 7), end: (13, 7))",
+  "  line center = segment(start: (3, 7), end: (13, 7))",
+  "  export { center: center }",
   "}"
 ].join("\n");
 const importedRoot = [
@@ -439,9 +440,10 @@ const importedTwoPlaceTwoSvgOutputRoot = importedTwoPlaceOutputRoot + "\nsvg Bac
 const drawableIdentityDependency = [
   "nui 1",
   "export module DartCenter() {",
-  "  export line centerline = segment(start: (0, 0), end: (0, 10))",
-  "  export line segmented = polyline(points: [(5, 0), (5, 10), (10, 10)])",
-  "  export text notch = label(text: \"notch\", anchor: (0, 5), size: 3)",
+  "  line centerline = segment(start: (0, 0), end: (0, 10))",
+  "  line segmented = polyline(points: [(5, 0), (5, 10), (10, 10)])",
+  "  text notch = label(text: \"notch\", anchor: (0, 5), size: 3)",
+  "  export { centerline: centerline, segmented: segmented, notch: notch }",
   "}"
 ].join("\n");
 
@@ -4169,8 +4171,9 @@ describe("Output Preview application", () => {
       "  point AxisB = coordinate(x: 10, y: 0)",
       "  point Start = coordinate(x: 0, y: 3)",
       "  point End = coordinate(x: 10, y: 3)",
-      "  export line Base in seam = segment(start: Start, end: End)",
-      "  export line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Base])",
+      "  line Base in seam = segment(start: Start, end: End)",
+      "  line Preview = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Base])",
+      "  export { Base: Base, Preview: Preview }",
       "}"
     ].join("\n");
     const root = [

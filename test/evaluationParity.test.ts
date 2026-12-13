@@ -352,7 +352,8 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       "  line Edge = segment(start: (0, 0), end: (7, 0))",
       "}",
       "module Maker(offset: number) {",
-      "  export line Edge = segment(start: (offset, 1), end: (offset + 30, 1))",
+      "  line Edge = segment(start: (offset, 1), end: (offset + 30, 1))",
+      "  export { Edge: Edge }",
       "}",
       "instance Right = Maker(offset: 20)",
       "const localLength: number = Pattern::Edge#length",
@@ -361,7 +362,7 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
     ].join("\n");
     const editor = createNuiLanguageSession(source);
     const importedMember = source.indexOf("Right.Edge#length") + "Right.".length;
-    const declaredEdge = source.indexOf("export line Edge") + "export line ".length;
+    const declaredEdge = source.indexOf("export { Edge: Edge }") + "export { ".length;
     expect(editor.definition(importedMember + 1)).toEqual({
       referenceRange: { from: importedMember, to: importedMember + 4 },
       declarationRange: { from: declaredEdge, to: declaredEdge + 4 }
@@ -403,9 +404,9 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       ["edited root drawable", "const L: number = 10\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)", 10, 92],
       ["inherited root geometry property", "line startLength = segment(start: (0, 0), end: (12, 0))\ncurve Probe = bezier(start: (0, 0), end: (100, 0), startLength: (startLength#length), endLength: .startLength)", 12, 88],
       ["reversed root value", "const Probe: path = bezier(start: (0, 0), end: (100, 0), endLength: 10, startLength: (.endLength * 0.6))", 6, 90],
-      ["Module drawable", "module Build(L: number) {\n  export curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n}\ninstance Use = Build(L: 6)", 6, 95.2],
-      ["Module value", "module Build(L: number) {\n  export const Probe: path = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n}\ninstance Use = Build(L: 6)", 6, 95.2],
-      ["Module value branch", "module Build(L: number) {\n  export const Probe: path = if (L > 0) { bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8) } else { bezier(start: (0, 0), end: (100, 0)) }\n}\ninstance Use = Build(L: 6)", 6, 95.2]
+      ["Module drawable", "module Build(L: number) {\n  curve Probe = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n  export { Probe: Probe }\n}\ninstance Use = Build(L: 6)", 6, 95.2],
+      ["Module value", "module Build(L: number) {\n  const Probe: path = bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8)\n  export { Probe: Probe }\n}\ninstance Use = Build(L: 6)", 6, 95.2],
+      ["Module value branch", "module Build(L: number) {\n  const Probe: path = if (L > 0) { bezier(start: (0, 0), end: (100, 0), startLength: L, endLength: .startLength * 0.8) } else { bezier(start: (0, 0), end: (100, 0)) }\n  export { Probe: Probe }\n}\ninstance Use = Build(L: 6)", 6, 95.2]
     ] as const;
     for (const [name, source, x1, x2] of cases) {
       const fixture = fixtureFromSource(`nui 1\n${source}`, true);
@@ -442,9 +443,9 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       const line = `line G = segment(start: (0, 0), end: (${2 * length}, 0))`;
       const mixedKnot = ".startLength / 2 + G#length / 4";
       const rootDependency = `${line}\ncurve Probe = ${call("G#length / 2", mixedKnot)}`;
-      const moduleCurve = `module M(L: number) {\n  ${line}\n  export curve Probe = ${call("L", mixedKnot)}\n}\ninstance I = M(L: ${length})`;
-      const branch = `module M(L: number) {\n  ${line}\n  export const Probe: path = if (L > 0) { ${call("L", mixedKnot)} } else { ` +
-        `bezier(start: (0, 0), end: (1, 0)) }\n}\ninstance I = M(L: ${length})`;
+      const moduleCurve = `module M(L: number) {\n  ${line}\n  curve Probe = ${call("L", mixedKnot)}\n  export { Probe: Probe }\n}\ninstance I = M(L: ${length})`;
+      const branch = `module M(L: number) {\n  ${line}\n  const Probe: path = if (L > 0) { ${call("L", mixedKnot)} } else { ` +
+        `bezier(start: (0, 0), end: (1, 0)) }\n  export { Probe: Probe }\n}\ninstance I = M(L: ${length})`;
       for (const source of [rootControl, rootDependency, moduleCurve, branch]) {
         const fixture = fixtureFromSource("nui 1\n" + source, true);
         expect(fixture.compiled?.diagnostics, source).toEqual([]);
@@ -507,12 +508,12 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       ["const N: number = 7\npoint Base = coordinate(x: 5, y: 7)\npoint Probe = offset(from: Base, dx: N, dy: .dx * 2)", "point", { x: 12, y: 21 }],
       ["const N: number = 9\npoint Base = coordinate(x: 5, y: 7)\npoint Probe = offset(from: Base, dx: N, dy: .dx * 2)", "point", { x: 14, y: 25 }],
       ["const Probe: point = coordinate(x: 10, y: .x * 2)", "point", { x: 10, y: 20 }],
-      ["module M() {\n  export point Probe = coordinate(x: 30, y: .x * 2)\n}\ninstance I = M()", "point", { x: 30, y: 60 }],
-      ["module M() {\n  export const Probe: point = coordinate(x: 30, y: .x * 2)\n}\ninstance I = M()", "point", { x: 30, y: 60 }],
+      ["module M() {\n  point Probe = coordinate(x: 30, y: .x * 2)\n  export { Probe: Probe }\n}\ninstance I = M()", "point", { x: 30, y: 60 }],
+      ["module M() {\n  const Probe: point = coordinate(x: 30, y: .x * 2)\n  export { Probe: Probe }\n}\ninstance I = M()", "point", { x: 30, y: 60 }],
       ["curve Probe = " + knotCurve, "bezierCurve", { segments: [
         { control2: { x: 21, y: expect.closeTo(10, 9) } }, { control1: { x: 29, y: expect.closeTo(10, 9) }, control2: { x: 67, y: expect.closeTo(10, 9) } }, { control1: { x: 83, y: expect.closeTo(10, 9) } }
       ] }],
-      ["module M() {\n  export curve Probe = " + knotCurve + "\n}\ninstance I = M()", "bezierCurve", { segments: [
+      ["module M() {\n  curve Probe = " + knotCurve + "\n  export { Probe: Probe }\n}\ninstance I = M()", "bezierCurve", { segments: [
         { control2: { x: 21, y: expect.closeTo(10, 9) } }, { control1: { x: 29, y: expect.closeTo(10, 9) }, control2: { x: 67, y: expect.closeTo(10, 9) } }, { control1: { x: 83, y: expect.closeTo(10, 9) } }
       ] }],
       ["const Probe: path = " + knotCurve, "bezierCurve", { segments: [
@@ -546,7 +547,8 @@ describe.skipIf(!runRustParity)("TypeScript/Rust evaluation parity fixtures", ()
       const fixture = fixtureFromSource(`nui 1
 const Input: number = ${width}
 module Sample(width: number, height: number) {
-  export point Probe = coordinate(x: width, y: height)
+  point Probe = coordinate(x: width, y: height)
+  export { Probe: Probe }
 }
 instance sample = Sample(${args})
 `);
@@ -1093,7 +1095,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       const from = source.indexOf(prefix) + prefix.length;
       return { from, to: from + "title".length };
     };
-    const declarationRange = titleRangeAt("export const ");
+    const slotStart = source.indexOf("    title: title,") + 4;
+    expect(source.slice(slotStart, slotStart + 12)).toBe("title: title");
+    const declarationRange = { from: slotStart, to: slotStart + "title".length };
     const referenceRanges = [titleRangeAt("P."), titleRangeAt("Q.")];
     for (const referenceRange of referenceRanges) {
       expect(editor.definition(referenceRange.from + 1)).toEqual({ referenceRange, declarationRange });
@@ -2535,8 +2539,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const moduleFixture = fixtureFromSource([
       "nui 1",
       "module M() {",
-      "  export const P: point = between(start: Target#start, end: Target#end, ratio: 0.5)",
+      "  const P: point = between(start: Target#start, end: Target#end, ratio: 0.5)",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
+      "  export { P: P }",
       "}",
       "instance I = M()",
       "line Use = segment(start: I.P, end: (0, 0))"
@@ -2886,7 +2891,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry n: number = 7 {",
       "    next n = n + 1",
       "  }",
-      "  export const output: number = n",
+      "  const output: number = n",
+      "  export { output: output }",
       "}",
       "instance A = M()",
       "const result: number = A.output"
@@ -3096,7 +3102,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry last: line = Seed {",
       "    next last = Seed",
       "  }",
-      "  export const output: number = last#length",
+      "  const output: number = last#length",
+      "  export { output: output }",
       "}",
       "instance A = M()",
       "const result: number = A.output"
@@ -3113,7 +3120,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry last: line = Seed {",
       "    next last = Seed",
       "  }",
-      "  export const output: number = last#length",
+      "  const output: number = last#length",
+      "  export { output: output }",
       "}",
       "instance Renamed = M()",
       "const result: number = Renamed.output"
@@ -3209,7 +3217,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "module M() {",
       "  line Seed = segment(start: (0, 0), end: (1, 0))",
-      "  export const output: number = Seed#length",
+      "  const output: number = Seed#length",
+      "  export { output: output }",
       "}",
       "instance A = M()",
       "const result: number = A.output"
@@ -3272,7 +3281,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       `  for i in range(min: 0, max: 0, step: 1) carry p: ${type} = input {`,
       "    next p = p",
       "  }",
-      `  export const output: number = p#${property}`,
+      `  const output: number = p#${property}`,
+      "  export { output: output }",
       "}",
       "instance A = M(input: seed)",
       "const result: number = A.output"
@@ -3309,7 +3319,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry p: line = input {",
       "    next p = p",
       "  }",
-      "  export const output: number = p#length",
+      "  const output: number = p#length",
+      "  export { output: output }",
       "}",
       "instance A = M(input: seed)",
       "const result: number = A.output"
@@ -3362,7 +3373,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry p: point = input {",
       "    next p = p",
       "  }",
-      "  export const output: number = p#x",
+      "  const output: number = p#x",
+      "  export { output: output }",
       "}",
       ...(bFirst
         ? ["instance B = M(input: SeedB)", "instance A = M(input: SeedA)"]
@@ -3425,7 +3437,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  for i in range(min: 0, max: 0, step: 1) carry p: line = input {",
       "    next p = p",
       "  }",
-      "  export const output: number = p#length",
+      "  const output: number = p#length",
+      "  export { output: output }",
       "}",
       "instance Selected = M(input: A_stretched)",
       "const result: number = Selected.output"
@@ -3532,7 +3545,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "record R(x: number)",
       "module M(v: R?) {",
-      "  export const answer: number = v?.x ?? 11",
+      "  const answer: number = v?.x ?? 11",
+      "  export { answer: answer }",
       "}",
       "const callerPresent: R? = R(x: 9)",
       "const callerAbsent: R? = none",
@@ -3572,14 +3586,16 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "record Bundle(scalar: number, xs: number[])",
       "module Leaf(input: Bundle) {",
       "  const childAlias: Bundle = input",
-      "  export const childScalar: number = childAlias.scalar",
-      "  export const childLength: number = childAlias.xs.length",
+      "  const childScalar: number = childAlias.scalar",
+      "  const childLength: number = childAlias.xs.length",
+      "  export { childScalar: childScalar, childLength: childLength }",
       "}",
       "module Parent(input: Bundle) {",
       "  const alias: Bundle = input",
       "  instance Child = Leaf(input: alias)",
-      "  export const childScalar: number = Child.childScalar",
-      "  export const childLength: number = Child.childLength",
+      "  const childScalar: number = Child.childScalar",
+      "  const childLength: number = Child.childLength",
+      "  export { childScalar: childScalar, childLength: childLength }",
       "}",
       "instance Small = Parent(input: Bundle(scalar: 101, xs: [5, 11]))",
       "instance Large = Parent(input: Bundle(scalar: 203, xs: [3, 7, 13, 19]))",
@@ -3614,34 +3630,37 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "record Bundle(scalar: number, xs: number[])",
       "module Grandchild(input: Bundle) {",
-      "  export const scalar: number = input.scalar",
-      "  export const length: number = input.xs.length",
-      "  export const first: number = input.xs[0]",
-      "  export const second: number = input.xs[1]",
+      "  const scalar: number = input.scalar",
+      "  const length: number = input.xs.length",
+      "  const first: number = input.xs[0]",
+      "  const second: number = input.xs[1]",
+      "  export { scalar: scalar, length: length, first: first, second: second }",
       "}",
       "module Child(input: Bundle) {",
       "  const alias: Bundle = input",
       "  instance Direct = Grandchild(input: input)",
       "  instance FromAlias = Grandchild(input: alias)",
-      "  export const directScalar: number = Direct.scalar",
-      "  export const directLength: number = Direct.length",
-      "  export const directFirst: number = Direct.first",
-      "  export const directSecond: number = Direct.second",
-      "  export const aliasScalar: number = FromAlias.scalar",
-      "  export const aliasLength: number = FromAlias.length",
-      "  export const aliasFirst: number = FromAlias.first",
-      "  export const aliasSecond: number = FromAlias.second",
+      "  const directScalar: number = Direct.scalar",
+      "  const directLength: number = Direct.length",
+      "  const directFirst: number = Direct.first",
+      "  const directSecond: number = Direct.second",
+      "  const aliasScalar: number = FromAlias.scalar",
+      "  const aliasLength: number = FromAlias.length",
+      "  const aliasFirst: number = FromAlias.first",
+      "  const aliasSecond: number = FromAlias.second",
+      "  export { directScalar: directScalar, directLength: directLength, directFirst: directFirst, directSecond: directSecond, aliasScalar: aliasScalar, aliasLength: aliasLength, aliasFirst: aliasFirst, aliasSecond: aliasSecond }",
       "}",
       "module Parent(input: Bundle) {",
       "  instance ChildLevel = Child(input: input)",
-      "  export const directScalar: number = ChildLevel.directScalar",
-      "  export const directLength: number = ChildLevel.directLength",
-      "  export const directFirst: number = ChildLevel.directFirst",
-      "  export const directSecond: number = ChildLevel.directSecond",
-      "  export const aliasScalar: number = ChildLevel.aliasScalar",
-      "  export const aliasLength: number = ChildLevel.aliasLength",
-      "  export const aliasFirst: number = ChildLevel.aliasFirst",
-      "  export const aliasSecond: number = ChildLevel.aliasSecond",
+      "  const directScalar: number = ChildLevel.directScalar",
+      "  const directLength: number = ChildLevel.directLength",
+      "  const directFirst: number = ChildLevel.directFirst",
+      "  const directSecond: number = ChildLevel.directSecond",
+      "  const aliasScalar: number = ChildLevel.aliasScalar",
+      "  const aliasLength: number = ChildLevel.aliasLength",
+      "  const aliasFirst: number = ChildLevel.aliasFirst",
+      "  const aliasSecond: number = ChildLevel.aliasSecond",
+      "  export { directScalar: directScalar, directLength: directLength, directFirst: directFirst, directSecond: directSecond, aliasScalar: aliasScalar, aliasLength: aliasLength, aliasFirst: aliasFirst, aliasSecond: aliasSecond }",
       "}",
       "instance Small = Parent(input: Bundle(scalar: 101, xs: [5, 11]))",
       "const smallDirectScalar: number = Small.directScalar",
@@ -3724,31 +3743,36 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "record Bundle(scalar: number, xs: number[])",
       "module Grandchild(input: Bundle) {",
-      "  export const scalar: number = input.scalar",
-      "  export const length: number = input.xs.length",
-      "  export const first: number = input.xs[0]",
-      "  export const second: number = input.xs[1]",
+      "  const scalar: number = input.scalar",
+      "  const length: number = input.xs.length",
+      "  const first: number = input.xs[0]",
+      "  const second: number = input.xs[1]",
+      "  export { scalar: scalar, length: length, first: first, second: second }",
       "}",
       "module Child(input: Bundle) {",
       "  const alias: Bundle = input",
       "  instance Direct = Grandchild(input: input)",
       "  instance FromAlias = Grandchild(input: alias)",
-      "  export const directScalar: number = Direct.scalar",
-      "  export const directLength: number = Direct.length",
-      "  export const directFirst: number = Direct.first",
-      "  export const directSecond: number = Direct.second",
-      "  export const aliasScalar: number = FromAlias.scalar",
-      "  export const aliasLength: number = FromAlias.length",
-      "  export const aliasFirst: number = FromAlias.first",
-      "  export const aliasSecond: number = FromAlias.second",
+      "  const directScalar: number = Direct.scalar",
+      "  const directLength: number = Direct.length",
+      "  const directFirst: number = Direct.first",
+      "  const directSecond: number = Direct.second",
+      "  const aliasScalar: number = FromAlias.scalar",
+      "  const aliasLength: number = FromAlias.length",
+      "  const aliasFirst: number = FromAlias.first",
+      "  const aliasSecond: number = FromAlias.second",
+      "  export { directScalar: directScalar, directLength: directLength, directFirst: directFirst, directSecond: directSecond, aliasScalar: aliasScalar, aliasLength: aliasLength, aliasFirst: aliasFirst, aliasSecond: aliasSecond }",
       "}",
       "module Parent(input: Bundle) {",
       "  const alias: Bundle = input",
       "  instance Direct = Child(input: input)",
       "  instance FromAlias = Child(input: alias)",
       ...routes.flatMap((route) => fields.map((field) =>
-        `  export const ${route.name}${field}: number = ${route.childInstance}.${route.childRoute}${field}`
+        `  const ${route.name}${field}: number = ${route.childInstance}.${route.childRoute}${field}`
       )),
+      `  export { ${routes.flatMap((route) => fields.map((field) =>
+        `${route.name}${field}: ${route.name}${field}`
+      )).join(", ")} }`,
       "}",
       ...topLevels.map((instance) => `instance ${instance.name} = Parent(input: ${instance.input})`),
       ...topLevels.flatMap((instance) => routes.flatMap((route) => fields.map((field) =>
@@ -3784,11 +3808,12 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "record Bundle(xs: number[])",
       "module Read(input: Bundle) {",
       "  const alias: Bundle = input",
-      "  export const first: number = input.xs[0]",
-      "  export const second: number = input.xs[1]",
-      "  export const aliasFirst: number = alias.xs[0]",
-      "  export const aliasSecond: number = alias.xs[1]",
-      "  export const inputLength: number = input.xs.length",
+      "  const first: number = input.xs[0]",
+      "  const second: number = input.xs[1]",
+      "  const aliasFirst: number = alias.xs[0]",
+      "  const aliasSecond: number = alias.xs[1]",
+      "  const inputLength: number = input.xs.length",
+      "  export { first: first, second: second, aliasFirst: aliasFirst, aliasSecond: aliasSecond, inputLength: inputLength }",
       "}",
       "instance Short = Read(input: Bundle(xs: [5, 11]))",
       "instance Long = Read(input: Bundle(xs: [2, 17, 31]))",
@@ -3883,7 +3908,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "    next alias = 3",
       "    next observed = state ?? -1",
       "  }",
-      "  export const output: number = (state ?? -1) + (alias ?? 0) + observed",
+      "  const output: number = (state ?? -1) + (alias ?? 0) + observed",
+      "  export { output: output }",
       "}",
       "instance A = M(seed: 8)",
       "const result: number = A.output"
@@ -3908,8 +3934,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "  const echoed: number? = v",
       "  const first: number? = echoed",
       "  const second: number? = first",
-      "  export const directOutput: number = echoed ?? 11",
-      "  export const aliasOutput: number = second ?? 13",
+      "  const directOutput: number = echoed ?? 11",
+      "  const aliasOutput: number = second ?? 13",
+      "  export { directOutput: directOutput, aliasOutput: aliasOutput }",
       "}",
       "instance Present = OptionalAlias(v: 7)",
       "instance Absent = OptionalAlias(v: none)",
@@ -3919,7 +3946,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "const absentAliasResult: number = Absent.aliasOutput",
       "module RequiredScalar(v: number) {",
       "  const echoed: number = v",
-      "  export const output: number = echoed + 1",
+      "  const output: number = echoed + 1",
+      "  export { output: output }",
       "}",
       "instance Required = RequiredScalar(v: 4)",
       "const requiredResult: number = Required.output",
@@ -4016,7 +4044,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "      some item => [item]",
       "    }",
       "  }",
-      "  export const output: number = selected[0]",
+      "  const output: number = selected[0]",
+      "  export { output: output }",
       "}",
       "instance ModulePresent = M(value: 13)",
       "instance ModuleAbsent = M(value: none)",
@@ -4046,8 +4075,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const fixture = fixtureFromSource([
       "nui 1",
       "module AliasProvider(input: point) {",
-      "  export const Output: point = input",
+      "  const Output: point = input",
       "  line DirectConsumer = segment(start: Output, end: (0, 0))",
+      "  export { Output: Output }",
       "}",
       "point SourceA = coordinate(x: 11, y: 2)",
       "point SourceB = coordinate(x: 20, y: 5)",
@@ -4251,13 +4281,14 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "module StageProvider() {",
       "  line Internal = segment(start: (2, 7), end: (12, 7))",
-      "  export const Output: line = Internal",
+      "  const Output: line = Internal",
       "  move Internal (from: (2, 7), to: (12, 7))",
       "  move Internal (from: (12, 7), to: (22, 7))",
       "  curve InternalPath = bezier(start: (3, 9), end: (13, 9), startAngle: 45, startLength: 3, endAngle: 135, endLength: 3)",
-      "  export const OutputPath: path = InternalPath",
+      "  const OutputPath: path = InternalPath",
       "  move InternalPath (from: (3, 9), to: (13, 9))",
       "  move InternalPath (from: (13, 9), to: (23, 9))",
+      "  export { Output: Output, OutputPath: OutputPath }",
       "}",
       "line A = segment(start: (0, 0), end: (10, 0))",
       "const BaseLine: line = A",
@@ -4605,7 +4636,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const moduleSource = (moduleName: string, instanceName: string, padded: boolean, aliasFirst: boolean) => [
       "nui 1",
       `module ${moduleName}() {`,
-      "  export const Published: point = coordinate(x: 11, y: 23)",
+      "  const Published: point = coordinate(x: 11, y: 23)",
+      "  export { Published: Published }",
       "}",
       ...(padded ? ["", "// SAY-445 Module padding", "const PaddingBefore: number = 13", ""] : []),
       `instance ${instanceName} = ${moduleName}()`,
@@ -4819,7 +4851,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "module M(input: number) {",
       "  const local: number = input + 1",
-      "  export const output: number = local",
+      "  const output: number = local",
+      "  export { output: output }",
       "}",
       "instance One = M(input: 10)",
       "const result: number = One.output"
@@ -4888,14 +4921,16 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
   it("schedules forward Module geometry-property reads without changing append ownership", async () => {
     const forwardModule = [
       "module M() {",
-      "  export const value: number = Target#length",
+      "  const value: number = Target#length",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
+      "  export { value: value }",
       "}"
     ];
     const producerFirstModule = [
       "module M() {",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
-      "  export const value: number = Target#length",
+      "  const value: number = Target#length",
+      "  export { value: value }",
       "}"
     ];
     const ordinaryTail = [
@@ -4946,9 +4981,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
           "",
           "module M() {",
           "  const unrelatedLocal: number = 505",
-          "  export const value: number = Target#length",
+          "  const value: number = Target#length",
           "  line Target = segment(start: (20, 0), end: (40, 0))",
           "  const unrelatedAfter: number = 606",
+          "  export { value: value }",
           "}",
           "",
           ...ordinaryTail
@@ -4981,9 +5017,10 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     const twoInstances = fixtureFromSource([
       "nui 1",
       "module M(distance: number) {",
-      "  export const value: number = Target#length",
+      "  const value: number = Target#length",
       "  line Target = segment(start: (0, 0), end: (distance, 0))",
       "  point Use = coordinate(x: value, y: 0)",
+      "  export { value: value }",
       "}",
       "instance First = M(distance: 20)",
       "instance Second = M(distance: 35)",
@@ -5018,7 +5055,8 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "module M() {",
       "  const localValue: number = Target#length",
       "  line Target = segment(start: (20, 0), end: (40, 0))",
-      "  export const value: number = Target#length",
+      "  const value: number = Target#length",
+      "  export { value: value }",
       "}",
       "instance I = M()",
       "const exported: number = I.value",
@@ -5051,8 +5089,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
       "nui 1",
       "module Plain() {",
       "  const local: number = 7",
-      "  export const value: number = local + 1",
+      "  const value: number = local + 1",
       "  point Use = coordinate(x: value, y: 0)",
+      "  export { value: value }",
       "}",
       "instance I = Plain()",
       "const exported: number = I.value"
@@ -5084,8 +5123,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
         source: [
           "nui 1",
           "module M() {",
-          "  export const value: number = Target#length",
+          "  const value: number = Target#length",
           "  line Target = segment(start: (20, 0), end: (40, 0), enabled: false)",
+          "  export { value: value }",
           "}",
           "instance I = M()"
         ].join("\n"),
@@ -5096,8 +5136,9 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
           "nui 1",
           "module M() {",
           "  const invalid: number = sqrt(-1)",
-          "  export const value: number = Target#length",
+          "  const value: number = Target#length",
           "  line Target = segment(start: (20, 0), end: (invalid, 0))",
+          "  export { value: value }",
           "}",
           "instance I = M()"
         ].join("\n"),
@@ -7140,7 +7181,8 @@ line Extended = from(source: extended)`, true);
       "module M(x: number) {",
       "  const flag: boolean = true",
       "  const chosen: point = if (flag) { coordinate(x: x, y: 2) } else { coordinate(x: 7, y: 8) }",
-      "  export point Use = from(source: chosen)",
+      "  point Use = from(source: chosen)",
+      "  export { Use: Use }",
       "}",
       "instance A = M(x: 4)",
       "instance B = M(x: 9)"
@@ -7227,7 +7269,8 @@ line Extended = from(source: extended)`, true);
       "module M(x: number) {",
       "  const side: choice(left, right) = if (x > 5) { @right } else { @left }",
       "  const chosen: point = match side { @left => coordinate(x: 7, y: 8) @right => coordinate(x: x, y: 2) }",
-      "  export point Use = from(source: chosen)",
+      "  point Use = from(source: chosen)",
+      "  export { Use: Use }",
       "}",
       "instance A = M(x: 4)",
       "instance B = M(x: 9)"
@@ -7303,7 +7346,8 @@ line Extended = from(source: extended)`, true);
         "nui 1",
         "module Plain() {",
         "  const chosen: point = if (true) { coordinate(x: 2, y: 3) } else { coordinate(x: 7, y: 8) }",
-        "  export point Use = from(source: chosen)",
+        "  point Use = from(source: chosen)",
+        "  export { Use: Use }",
         "}",
         "instance Only = Plain()"
       ].join("\n")),
@@ -7350,7 +7394,8 @@ line Extended = from(source: extended)`, true);
       "module M() {",
       "  const invalid: boolean = (1 / 0) > 0",
       "  const chosen: point = if (invalid) { coordinate(x: 1, y: 2) } else { coordinate(x: 7, y: 8) }",
-      "  export point Use = from(source: chosen)",
+      "  point Use = from(source: chosen)",
+      "  export { Use: Use }",
       "}",
       "instance Only = M()"
     ].join("\n"));
@@ -7374,7 +7419,8 @@ line Extended = from(source: extended)`, true);
       "const values: number[] = [1, 2, 2]",
       "module M(items: number[]) {",
       "  const localLength: number = items.length",
-      "  export const output: number[] = items",
+      "  const output: number[] = items",
+      "  export { output: output }",
       "}",
       "instance Use = M(items: values)",
       "const exportLength: number = Use.output.length"
@@ -7394,9 +7440,10 @@ line Extended = from(source: extended)`, true);
       "nui 1",
       "const values: number[] = [12]",
       "module M(items: number[], optionalItems: number[]?) {",
-      "  export const selected: number = items[0]",
+      "  const selected: number = items[0]",
       "  const resolvedOptional: number[] = optionalItems ?? [17]",
-      "  export const optionalSelected: number = resolvedOptional[0]",
+      "  const optionalSelected: number = resolvedOptional[0]",
+      "  export { selected: selected, optionalSelected: optionalSelected }",
       "}",
       "instance RequiredLiteral = M(items: [7])",
       "instance OptionalLiteral = M(items: [8], optionalItems: [9])",
@@ -7462,8 +7509,9 @@ line Extended = from(source: extended)`, true);
       "const first: number[] = [2]",
       "const second: number[] = [0]",
       "module M(items: number[]) {",
-      "  export const selected: number[] = if (items[0] > 0) { [10] } else { [20, 30] }",
-      "  export const count: number = selected.length",
+      "  const selected: number[] = if (items[0] > 0) { [10] } else { [20, 30] }",
+      "  const count: number = selected.length",
+      "  export { selected: selected, count: count }",
       "}",
       "instance A = M(items: first)",
       "instance B = M(items: second)",
@@ -7619,7 +7667,8 @@ line Extended = from(source: extended)`, true);
       "const rootMapped: Pair[] = for item in left { item }",
       "module Mapper(items: Pair[], offset: number) {",
       "  const mapped: Pair[] = for item in items { Pair(amount: item.amount + offset, label: item.label) }",
-      "  export const output: Pair = mapped[0]",
+      "  const output: Pair = mapped[0]",
+      "  export { output: output }",
       "}",
       "instance A = Mapper(items: left, offset: 10)",
       "instance B = Mapper(items: right, offset: 20)",
@@ -7731,11 +7780,12 @@ line Extended = from(source: extended)`, true);
       "  const absent: number? = none",
       "  const selectedLazy: R = match absent { none => R(x: 11) some dormant => R(x: 1 / 0) }",
       "  const result: number = chosen.x",
-      "  export const output: number = result",
+      "  const output: number = result",
       "  const boundResult: number = selectedBound.x",
-      "  export const boundOutput: number = boundResult",
+      "  const boundOutput: number = boundResult",
       "  const lazyResult: number = selectedLazy.x",
-      "  export const lazyOutput: number = lazyResult",
+      "  const lazyOutput: number = lazyResult",
+      "  export { output: output, boundOutput: boundOutput, lazyOutput: lazyOutput }",
       "}",
       "instance Present = M(input: 7)",
       "instance Absent = M(input: none)",
@@ -7927,7 +7977,8 @@ line Extended = from(source: extended)`, true);
       "  const length: number = match alias { none => 0 some values => values.length }",
       "  const first: number = match optional { none => 0 some items => items[0] }",
       "  const copied: number[] = match alias { none => [3] some collection => collection }",
-      "  export const result: number = unused + length + first + copied[0]",
+      "  const result: number = unused + length + first + copied[0]",
+      "  export { result: result }",
       "}",
       "instance Present = M(optional: [7, 8])",
       "instance Absent = M(optional: none)",
@@ -7955,7 +8006,8 @@ line Extended = from(source: extended)`, true);
       "point B = coordinate(x: 3, y: 4)",
       "module M(optional: point[]?) {",
       "  const binderLength: number = match optional { none => 0 some items => items.length }",
-      "  export const result: number = binderLength",
+      "  const result: number = binderLength",
+      "  export { result: result }",
       "}",
       "instance Present = M(optional: [A, B])",
       "instance Absent = M(optional: none)",
@@ -8827,7 +8879,8 @@ line Extended = from(source: extended)`, true);
       "    next total = total + 1",
       "    point Mark = coordinate(x: 0, y: 0)",
       "  }",
-      "  export const output: number = total",
+      "  const output: number = total",
+      "  export { output: output }",
       "}",
       "instance A = M()",
       "const result: number = A.output"
@@ -8884,7 +8937,8 @@ line Extended = from(source: extended)`, true);
       "    next total = total + 1",
       "    point Mark = coordinate(x: start, y: 0)",
       "  }",
-      "  export const output: number = total",
+      "  const output: number = total",
+      "  export { output: output }",
       "}",
       "instance A = M(start: 5)",
       "instance B = M(start: 20)",
@@ -9874,7 +9928,8 @@ const Control: number = spreadAngle(length: 100, spread: 10)
     const fixture = fixtureFromSource([
       "nui 1",
       "module M() {",
-      "  export const value: number = 2",
+      "  const value: number = 2",
+      "  export { value: value }",
       "}",
       "instance I = M()",
       "point Origin = coordinate(x: 0, y: 0)",
@@ -10158,15 +10213,18 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "nui 1",
       "record Bundle(amount: number, xs: number[])",
       "module M() {",
-      "  export const output: Bundle = Bundle(amount: 3, xs: [5, 11])",
+      "  const output: Bundle = Bundle(amount: 3, xs: [5, 11])",
+      "  export { output: output }",
       "}",
       "module Direct(start: number, xs: number[]) {",
-      "  export const output: Bundle = Bundle(amount: start, xs: xs)",
-      "  export const ordinary: number[] = [1, 2]",
+      "  const output: Bundle = Bundle(amount: start, xs: xs)",
+      "  const ordinary: number[] = [1, 2]",
+      "  export { output: output, ordinary: ordinary }",
       "}",
       "module Alias(start: number, xs: number[]) {",
       "  const local: Bundle = Bundle(amount: start, xs: xs)",
-      "  export const output: Bundle = local",
+      "  const output: Bundle = local",
+      "  export { output: output }",
       "}",
       "instance Use = M()",
       "instance A = Direct(start: 5, xs: [5, 11])",
@@ -10268,11 +10326,12 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "  const mapped: Bundle[] = for item in items { item }",
       "  const recordIndex: number = 0",
       "  const fieldIndex: number = 1",
-      "  export const first: number = mapped[0].xs[0]",
-      "  export const second: number = mapped[0].xs[1]",
-      "  export const ordinaryFirst: number = items[0].xs[0]",
-      "  export const ordinarySecond: number = items[0].xs[1]",
-      "  export const dynamic: number = items[recordIndex].xs[fieldIndex]",
+      "  const first: number = mapped[0].xs[0]",
+      "  const second: number = mapped[0].xs[1]",
+      "  const ordinaryFirst: number = items[0].xs[0]",
+      "  const ordinarySecond: number = items[0].xs[1]",
+      "  const dynamic: number = items[recordIndex].xs[fieldIndex]",
+      "  export { first: first, second: second, ordinaryFirst: ordinaryFirst, ordinarySecond: ordinarySecond, dynamic: dynamic }",
       "}",
       "instance Use = M(items: values)",
       "const rootFirstResult: number = rootFirst",
@@ -10342,14 +10401,15 @@ const Control: number = spreadAngle(length: 100, spread: 10)
       "  const oneLengthValue: number = mapped[1].xs.length",
       "  const multiLengthValue: number = mapped[2].xs.length",
       "  const transformedLengthValue: number = transformed[2].xs.length",
-      "  export const selectedAmount: number = mapped[2].amount",
-      "  export const selectedLabel: string = mapped[2].label",
-      "  export const emptyLength: number = emptyLengthValue",
-      "  export const oneLength: number = oneLengthValue",
-      "  export const multiLength: number = multiLengthValue",
-      "  export const transformedAmount: number = transformed[2].amount",
-      "  export const transformedLabel: string = transformed[2].label",
-      "  export const transformedLength: number = transformedLengthValue",
+      "  const selectedAmount: number = mapped[2].amount",
+      "  const selectedLabel: string = mapped[2].label",
+      "  const emptyLength: number = emptyLengthValue",
+      "  const oneLength: number = oneLengthValue",
+      "  const multiLength: number = multiLengthValue",
+      "  const transformedAmount: number = transformed[2].amount",
+      "  const transformedLabel: string = transformed[2].label",
+      "  const transformedLength: number = transformedLengthValue",
+      "  export { selectedAmount: selectedAmount, selectedLabel: selectedLabel, emptyLength: emptyLength, oneLength: oneLength, multiLength: multiLength, transformedAmount: transformedAmount, transformedLabel: transformedLabel, transformedLength: transformedLength }",
       "}",
       "instance A = Mapper(items: inputA)",
       "instance B = Mapper(items: inputB)",

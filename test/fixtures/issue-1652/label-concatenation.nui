@@ -13,9 +13,12 @@ text StartRef = label(text: Word + "!", anchor: (0, 18), size: 3)
 text Plain = label(text: Word, anchor: (0, 24), size: 3)
 
 module Captions(word: string, count: number, passed: boolean, y: number) {
-  export const title: string = word
+  const title: string = word
   text Inner = label(text: word + ":${count}\n" + "${passed}", anchor: (30, y), size: 3)
   text LiteralOnly = label(text: "X" + "Y", anchor: (45, y), size: 3)
+  export {
+    title: title,
+  }
 }
 instance P = Captions(word: "甲", count: 5, passed: false, y: 0)
 instance Q = Captions(word: "乙", count: 9, passed: true, y: 12)

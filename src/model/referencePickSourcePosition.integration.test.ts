@@ -223,7 +223,8 @@ module M(width: number) {
  move L(from: (0, 0), to: (10, 0))
  point P = from(source: L#start)
  reverse L()
- export line Out = from(source: L)
+ line Out = from(source: L)
+  export { Out: Out }
 }
 instance One = M(width: 100)
 instance Two = M(width: 200)

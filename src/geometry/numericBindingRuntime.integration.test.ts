@@ -455,7 +455,8 @@ describe("general numeric typed binding runtime", () => {
     const compiled = compileWithStatementIds([
       "nui 1",
       "module M() {",
-      "  export line B = segment(start: (0, 0), end: (9, 12))",
+      "  line B = segment(start: (0, 0), end: (9, 12))",
+      "  export { B: B }",
       "}",
       "instance I = M()",
       "point P = coordinate(x: I.B#length, y: 0)"
@@ -503,7 +504,8 @@ describe("general numeric typed binding runtime", () => {
     const viaScalar = compileWithStatementIds([
       "nui 1",
       "module M() {",
-      "  export line B = segment(start: (0, 0), end: (9, 12))",
+      "  line B = segment(start: (0, 0), end: (9, 12))",
+      "  export { B: B }",
       "}",
       "instance I = M()",
       "const n: number = I.B#length",
