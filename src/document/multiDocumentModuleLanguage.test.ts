@@ -156,7 +156,7 @@ it("#1967 uses the defining saved slots for typed public names and keeps Record 
     "point A = coordinate(x: M.Amount, y: M.Data.x)",
     "point B = coordinate(x: M.Values[0], y: M.Values.length)"
   ].join("\n"));
-  const { graph, compiled } = await buildRoot(root, new Map([[root.documentId + "|./library.nui", library]]),
+  const { graph, compiled, analysis } = await buildRoot(root, new Map([[root.documentId + "|./library.nui", library]]),
     undefined, undefined, true);
   expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
   const view = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled });
@@ -176,6 +176,36 @@ it("#1967 uses the defining saved slots for typed public names and keeps Record 
   const fieldIdentity = view.occurrences.find(row => row.kind === "reference" && row.range.from === field &&
     row.range.to === field + 1)?.identity;
   expect(fieldIdentity?.localIdentity).toMatch(/^recordField:/);
+  const makerSource = rootSource(library.documentId, library.normalizedSource);
+  const maker = await buildRoot(makerSource, new Map(),
+    graph.nodes.get(library.documentId)?.artifact.statementIdByStatementIndex, undefined, true);
+  const makerIndex = buildMultiDocumentSemanticOccurrenceIndex({
+    graph: maker.graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: makerSource, compiled: maker.compiled })]
+  });
+  for (const [name, selectors] of [
+    ["Amount", ["M.Amount"]], ["Data", ["M.Data\n", "M.Data.x"]],
+    ["Values", ["M.Values[0]", "M.Values.length"]]
+  ] as const) {
+    const offsets = selectors.map(selector => root.normalizedSource.indexOf(selector) + 2);
+    const left = library.normalizedSource.indexOf(name + ":");
+    const newName = "New" + name;
+    const rename = planMultiDocumentRename({
+      index, documentId: root.documentId, position: offsets[0]! + 1, newName,
+      reverseImporters: { status: "complete", indexes: [makerIndex] },
+      proveDocument: createMultiDocumentModuleRenameDocumentProof({
+        graph, analysis, graphs: [maker.graph],
+        compiledByDocument: new Map([[root.documentId, compiled], [library.documentId, maker.compiled]])
+      })
+    });
+    if (rename.status !== "ok") {
+      expect.soft(rename, name).toMatchObject({ status: "ok" });
+      continue;
+    }
+    const edit = (from: number) => ({ from, to: from + name.length, expectedText: name, newText: newName });
+    expect.soft(rename.plan.documents.map(document => [document.source.documentId, document.edits]), name).toEqual([
+      [root.documentId, offsets.map(edit)], [library.documentId, [edit(left)]]
+    ]);
+  }
 });
 
 describe("#1890 coordinated public member proof", () => {
