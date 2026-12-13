@@ -9,7 +9,7 @@ import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTy
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { isPointElement } from "../model/pointAnchors";
-import { argNameForParameter } from "./dslConstructions";
+import { argNameForParameter, isGeometryDeclarationCategory } from "./dslConstructions";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { indexedRecordValueCollectionIdFor, recordFieldCollectionValueIdFor, recordValueCollectionIdFor,
@@ -802,9 +802,28 @@ export type DslPointEvaluationResultTarget = {
   offset: number;
 };
 
-export const queryDslPointEvaluationResult = (
-  compiled: CompiledDslDocument, caret: { line: number; character: number }
-): DslPointEvaluationResultTarget | null => {
+export type DslDrawableEvaluationPublicationKind =
+  | "point" | "line" | "arcLine" | "bezierCurve" | "offsetLine" | "joinedPath" | "polyline" | "text" | "image";
+
+export type DslDrawableEvaluationResultTarget = DslPointEvaluationResultTarget & {
+  allowedKinds: readonly DslDrawableEvaluationPublicationKind[];
+};
+
+const drawablePublicationKinds = (element: CadElement): readonly DslDrawableEvaluationPublicationKind[] | null => {
+  if (element.type !== "materializedPoint" && isPointElement(element)) return ["point"];
+  switch (element.type) {
+    case "line": case "angleLengthLine": case "commonTangentLine": return ["line"];
+    case "arcLine": case "threePointArcLine": case "cornerRadiusArcLine": return ["arcLine"];
+    case "bezierCurve": case "offsetLine": case "joinedPath": case "polyline": case "text": case "image":
+      return [element.type];
+    case "splitLine": return ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"];
+    default: return null;
+  }
+};
+
+const queryDslNamedDrawable = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }, pointOnly: boolean
+): DslDrawableEvaluationResultTarget | null => {
   if (compiled.moduleRuntimeContext) return null;
   const site = locateCaret(compiled, caret);
   const mapping = compiled.statementMap;
@@ -816,7 +835,7 @@ export const queryDslPointEvaluationResult = (
   const hits: Array<{ index: number; span: DslPointEvaluationResultTarget["token"] }> = [];
   for (let index = start; index < end; index++) {
     const statement = compiled.statements[index];
-    if (statement?.kind !== "element" || statement.category !== "point" || statement.exported || statement.extractPart ||
+    if (statement?.kind !== "element" || (pointOnly ? statement.category !== "point" : !isGeometryDeclarationCategory(statement.category)) || statement.exported || statement.extractPart ||
         !statement.name || statement.name.includes("::") || !statement.nameSpan ||
         compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from) !== logical ||
         logical.logicalText.slice(statement.nameSpan.start, statement.nameSpan.end) !== statement.name) continue;
@@ -842,9 +861,24 @@ export const queryDslPointEvaluationResult = (
   const id = mapping.elementIdByStatementIndex.get(index);
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (statement.kind !== "element" || !id || !element || element.id !== id || element.type !== statement.type ||
-      element.type === "materializedPoint" || !isPointElement(element) ||
       mapping.byElementId.get(id)?.statementIndex !== index || !sourceDrawableProof(compiled)(id)) return null;
-  return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset };
+  const allowedKinds = drawablePublicationKinds(element);
+  if (!allowedKinds || (pointOnly && allowedKinds[0] !== "point")) return null;
+  return { elementId: id, statementIndex: index, sourceRevision: map.sourceRevision, token, offset, allowedKinds };
+};
+
+export const queryDslDrawableEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslDrawableEvaluationResultTarget | null => queryDslNamedDrawable(compiled, caret, false);
+
+/** Compatibility entry point for consumers asking specifically for a point. */
+export const queryDslPointEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslPointEvaluationResultTarget | null => {
+  const target = queryDslNamedDrawable(compiled, caret, true);
+  if (!target) return null;
+  const { elementId, statementIndex, sourceRevision, token, offset } = target;
+  return { elementId, statementIndex, sourceRevision, token, offset };
 };
 
 export type DslImmutablePointEvaluationResultTarget = Omit<DslPointEvaluationResultTarget, "elementId"> & {

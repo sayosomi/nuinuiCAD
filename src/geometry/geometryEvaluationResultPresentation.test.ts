@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
-import { immutablePointEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
-import type { ComputedPoint, EvaluationResult } from "./evaluationTypes";
+import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, pointEvaluationResultRows } from "./geometryEvaluationResultPresentation";
+import type { ComputedGeometry, ComputedPoint, EvaluationResult } from "./evaluationTypes";
 
 const point: ComputedPoint = { kind: "point", elementId: "id", name: "Same", x: -0, y: -2.125 };
 const errorFor = (elementId: string) => ({ elementId, elementName: "Same", missingDependencyId: "dep", message: "missing" });
@@ -84,5 +84,112 @@ describe("#2197 exact immutable root publication", () => {
     expect(immutablePointEvaluationResultRows({ ...published(),
       computedGeometryValues: new Map([[key, { occurrence, value: { kind: "line", start: { x: 0, y: 0 }, end: { x: 1, y: 0 }, length: 1,
         startAngleDeg: 0, endAngleDeg: 0, startTangentAngleDeg: 0, endTangentAngleDeg: 0 } }]]) }, occurrence)).toBeNull();
+  });
+});
+
+describe("#2188 bounded final drawable projection", () => {
+  const at = (x: number, y: number): ComputedPoint => ({ ...point, x, y });
+  const a = at(0, 0), b = at(4, 0);
+  const flat = { kind: "line", start: a, end: a, length: 0 } as const;
+  const straight = { kind: "line", start: a, end: b, length: 4 } as const;
+  const identity = { elementId: "id", name: "Drawable" } as const;
+  const finalLine = { ...identity, ...straight, startAngleDeg: 9, endAngleDeg: 9,
+    startTangentAngleDeg: 9, endTangentAngleDeg: 9, startPointId: null, endPointId: null } as const;
+  const text = { ...identity, kind: "text", text: "", anchor: null, fontSize: -0, angleDeg: 0 } as const;
+  const result = (shape: ComputedGeometry) => ({ ...published(), computedGeometry: new Map([["id", shape]]) });
+  const read = (shape: ComputedGeometry) => drawableEvaluationResultRows(result(shape), "id", [shape.kind]);
+
+  it("uses kind, final identity, currentness and known status without reading stages or hidden visibility", () => {
+    const value = result(finalLine);
+    const get = vi.spyOn(value.computedGeometry, "get");
+    expect(drawableEvaluationResultRows(value, "id", ["line"])).toEqual([
+      { field: "length", value: 4 }, { field: "start", value: [0, 0] }, { field: "end", value: [4, 0] },
+      { field: "startAngleDeg", value: 0 }, { field: "endAngleDeg", value: 180 }
+    ]);
+    expect(get).toHaveBeenCalledExactlyOnceWith("id");
+    expect(drawableEvaluationResultRows(value, "id", ["arcLine"])).toBeNull();
+    for (const candidate of [
+      { ...value, computedGeometry: new Map([["id", { ...finalLine, elementId: "other" }]]) },
+      { ...value, computedGeometry: new Map(), preMutationGeometry: value.computedGeometry },
+      { ...value, evaluatedElementIds: new Set<string>() },
+      { ...value, effectiveEnabledElementIds: new Set<string>() },
+      { ...value, conditionInactiveElementIds: new Set(["id"]) },
+      { ...value, conditionInactiveElementIds: undefined },
+      { ...value, errors: [errorFor("id")] }
+    ]) expect(drawableEvaluationResultRows(candidate, "id", ["line"])).toBeNull();
+    expect(drawableEvaluationResultRows({ ...value, errors: Array(20_000).fill(errorFor("other")) }, "id", ["line"])).not.toBeNull();
+    expect(drawableEvaluationResultRows({ ...value, errors: Array(20_001).fill(errorFor("other")) }, "id", ["line"])).toBeNull();
+    expect(read({ ...finalLine, length: Infinity })).toBeNull();
+    expect(read({ ...finalLine, start: at(0, NaN) })).toBeNull();
+  });
+
+  it("keeps zero, false, empty text and signed precision, but not absent or oversized values", () => {
+    expect(read(text)).toEqual([
+      { field: "text", value: "" }, { field: "fontSize", value: -0 }, { field: "angleDeg", value: 0 }
+    ]);
+    expect(read({ ...text, angleDeg: undefined })?.map(row => row.field)).toEqual(["text", "fontSize"]);
+    expect(read({ ...text, angleDeg: NaN })).toBeNull();
+    expect(read({ ...text, text: "🧵".repeat(524_288) })).toHaveLength(3);
+    expect(read({ ...text, text: "🧵".repeat(524_288) + "a" })).toBeNull();
+    const clockwise = { ...identity, kind: "arcLine", centerPointId: null, center: a, start: b, end: at(0, -4),
+      radius: 4, length: 2 * Math.PI, startAngleDeg: 0, endAngleDeg: -90,
+      sweepAngleDeg: -90, startTangentAngleDeg: 270, endTangentAngleDeg: 0 } as const;
+    expect(read(clockwise)?.map(row => row.value)).toEqual([
+      2 * Math.PI, 4, [0, 0], [4, 0], [0, -4], 270, 0, -90, 0, 270
+    ]);
+    for (const sweepAngleDeg of [360, -360]) expect(read({ ...clockwise, end: b, sweepAngleDeg })?.[7]?.value)
+      .toBe(sweepAngleDeg);
+  });
+
+  it.each(["bezierCurve", "offsetLine", "polyline"] as const)(
+    "bounds %s canonical segment work including degenerate endpoints", kind => {
+      let reads = 0;
+      const array = <T,>(entries: T[]) => new Proxy(entries, { get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      } });
+      const segmentBezier = { start: a, end: a, control1: a, control2: a, startPointId: null, endPointId: null };
+      const shape = (count: number, active: boolean): ComputedGeometry => {
+        if (kind === "bezierCurve") {
+          const entries = Array<typeof segmentBezier>(count).fill(segmentBezier);
+          if (active) entries[count / 2] = { ...segmentBezier, end: b, control2: b };
+          return { ...identity, kind, segments: array(entries), length: active ? 4 : 0, startPointId: null, endPointId: null,
+            intermediatePointIds: [], intermediateSlotIds: [], startTangentAngleDeg: null, endTangentAngleDeg: null,
+            startHandleAngleDeg: 0, startHandleLength: 0, endHandleAngleDeg: 0, endHandleLength: 0 };
+        }
+        const entries = Array<typeof flat | typeof straight>(count).fill(flat);
+        if (active) entries[count / 2] = straight;
+        const common = { ...identity, start: a, end: a, segments: array(entries), closed: false, length: active ? 4 : 0,
+          startTangentAngleDeg: null, endTangentAngleDeg: null };
+        return kind === "offsetLine"
+          ? { ...common, kind, baseLineIds: [] }
+          : { ...common, kind };
+      };
+      expect(read(shape(20_001, false))).toBeNull();
+      expect(reads).toBe(0);
+      expect(read(shape(20_000, true))?.slice(-2)).toEqual([
+        { field: "startAngleDeg", value: 0 }, { field: "endAngleDeg", value: 180 }
+      ]);
+      expect(reads).toBeGreaterThan(20_000);
+      expect(reads).toBeLessThanOrEqual(80_010);
+      reads = 0;
+      const allDegenerate = read(shape(20_000, false));
+      expect(allDegenerate?.map(row => row.field)).toEqual(
+        kind === "bezierCurve" ? ["length", "start", "end"] : ["length", "start", "end", "closed"]
+      );
+      expect(reads).toBeGreaterThanOrEqual(80_000);
+      expect(reads).toBeLessThanOrEqual(80_010);
+    }
+  );
+
+  it("leaves large joined paths O(1) and omits only genuinely nullable endpoints", () => {
+    const segments = new Proxy(Array<typeof straight>(20_001).fill(straight), { get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) throw new Error("joined path segments must not be scanned");
+      return Reflect.get(target, key, receiver);
+    } });
+    expect(read({ ...identity, kind: "joinedPath", pathIds: [], start: null, end: null, segments,
+      length: 0, closed: true, startTangentAngleDeg: null, endTangentAngleDeg: null })).toEqual([
+      { field: "length", value: 0 }, { field: "closed", value: true }
+    ]);
   });
 });

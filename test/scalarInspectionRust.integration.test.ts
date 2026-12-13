@@ -5,13 +5,13 @@ import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, doc
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
 import { isAbsolute } from "node:path";
 import { describe, expect, inject, it } from "vitest";
-import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
+import { queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslDrawableEvaluationResult, queryDslEvaluationResult, queryDslPointEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslDrawableNumericLiteralInspectionRows, readDslScalarInspectionRows, type ScalarInspectionSelector, type ScalarInspectionResult } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { canUseRustEvaluationForElements } from "../src/geometry/rustEvaluationEligibility";
 import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
-import { immutablePointEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
+import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, pointEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
 describe("#2167 explicit scalar inspection through a real saved Module graph", () => {
@@ -2232,3 +2232,127 @@ it.each([false, true])("#2156 captures the actual record slot in TS and persiste
     await runtime.dispose();
   }
 });
+
+describe("#2188 canonical final drawable publications in TypeScript and Rust", () => {
+  it("reads all eight concrete non-point kinds by the authored selection identity with no selector", async () => {
+    const source = [
+      "nui 1", "line L = segment(start: (0, 0), end: (10, 0))",
+      "line P = polar(start: (0, 0), angle: 0, length: 10)",
+      "arc R = arc(center: (0, 0), radius: 10, start: 0, end: 90, direction: @counterclockwise)",
+      "curve B = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 3, endAngle: 0, endLength: 3)",
+      "line O = offset(sources: [L], distance: 2, side: @right, closed: false)",
+      "line N = segment(start: (10,0), end: (10,10))",
+      "line J = join(paths: [L, N], closed: false)",
+      "line Q = polyline(points: [(0,0),(0,0),(4,0),(4,3)], closed: false)",
+      'text T = label(text: "probe", anchor: (2,3), size: 6, angleDeg: -30)',
+      'image I = image(source: "positive.png", origin: (2,3), naturalWidthPx: 300, naturalHeightPx: 150, sourceDpi: 300, targetPixelsPerMm: 10, scale: 2, angleDeg: -30, mirrorX: false)'
+    ];
+    const fixtures = [
+      { name: "L", kind: "line", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
+      { name: "P", kind: "line", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
+      { name: "R", kind: "arcLine", fields: ["length", "radius", "center", "start", "end", "startAngleDeg", "endAngleDeg",
+        "sweepAngleDeg", "startRadiusAngleDeg", "endRadiusAngleDeg"], values: [5 * Math.PI, 10, [0, 0], [10, 0], [0, 10], 90, 0, 90, 0, 90] },
+      { name: "B", kind: "bezierCurve", fields: ["length", "start", "end", "startAngleDeg", "endAngleDeg"], values: [10, [0, 0], [10, 0], 0, 180] },
+      { name: "O", kind: "offsetLine", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [10, [0, -2], [10, -2], false, 0, 180] },
+      { name: "J", kind: "joinedPath", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [20, [0, 0], [10, 10], false, 0, 270] },
+      { name: "Q", kind: "polyline", fields: ["length", "start", "end", "closed", "startAngleDeg", "endAngleDeg"], values: [7, [0, 0], [4, 3], false, 0, 270] },
+      { name: "T", kind: "text", fields: ["text", "anchor", "fontSize", "angleDeg"], values: ["probe", [2, 3], 6, -30] },
+      { name: "I", kind: "image", fields: ["origin", "widthMm", "heightMm", "angleDeg"], values: [[2, 3], 50.8, 25.4, -30] }
+    ] as const;
+    const fixture = fixtureFromSource(source.join("\r\n"), true);
+    expect(fixture.compiled!.diagnostics).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const targets = fixtures.map(expected => {
+      const line = source.findIndex(text => text.split(" ")[1] === expected.name);
+      const character = source[line]!.indexOf(" ") + 1;
+      const declared = doc.document.elements.find(element => element.name === expected.name);
+      expect(declared).toBeDefined();
+      const target = queryDslDrawableEvaluationResult(doc, { line, character });
+      expect(target).toMatchObject({ elementId: declared!.id, allowedKinds: [expected.kind] });
+      return { expected, target: target! };
+    });
+    expect(new Set(targets.map(({ target }) => target.elementId)).size).toBe(fixtures.length);
+    const options = optionsFor(fixture);
+    expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire).not.toHaveProperty("inspectionSelector");
+    const verify = (payload: ReturnType<typeof evaluateElementsReferencePayload>) => {
+      expect(payload.errors).toEqual([]);
+      expect(payload).not.toHaveProperty("inspectionResult");
+      const evaluation = evaluationPayloadToResult(payload);
+      for (const { expected, target } of targets) {
+        expect(evaluation.computedGeometry.get(target.elementId)).toMatchObject({ elementId: target.elementId, kind: expected.kind });
+        const rows = drawableEvaluationResultRows(evaluation, target.elementId, target.allowedKinds);
+        expect(rows?.map(row => row.field)).toEqual(expected.fields);
+        const splitKinds = ["line", "arcLine", "bezierCurve", "offsetLine", "joinedPath", "polyline"] as const;
+        const splitRows = drawableEvaluationResultRows(evaluation, target.elementId, splitKinds);
+        expect(splitRows).toEqual(expected.kind === "text" || expected.kind === "image" ? null : rows);
+        for (const [index, value] of expected.values.entries()) {
+          const actual = rows![index]!.value;
+          if (Array.isArray(value)) {
+            expect(actual).toHaveLength(2);
+            for (const axis of [0, 1] as const) expect((actual as readonly number[])[axis]).toBeCloseTo(value[axis], 8);
+          } else if (typeof value === "number") {
+            expect(actual).toBeCloseTo(value, 8);
+          } else expect(actual).toBe(value);
+        }
+      }
+    };
+    verify(evaluateElementsReferencePayload(fixture.elements, options));
+    const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+    try { verify(await rust.evaluateInput(wire)); }
+    finally { await rust.dispose(); }
+  }, 90_000);
+});
+
+it.each([false, true])("#2188 reads selected final reverse and split, not base or the other split identity (ordered=%s)", async ordered => {
+  const source = [
+    "nui 1", ...(ordered ? ["for i in range(min: 0, max: 0, step: 1) carry count: number = 0 {",
+      "  next count = count + 1", "}"] : []),
+    "line Final = segment(start: (0,0), end: (10,0))", "reverse Final()",
+    "line Near = segment(start: (0,0), end: (10,0))", "line Far = split(source: Near, at: (4,0))",
+    "line Closed = polyline(points: [(0,0),(4,0),(4,3)], closed: true)",
+    "const CaptionText: string = \"案内\"",
+    'text Caption = label(text: "${CaptionText} 長さ${Final#length} 起点x${Final#start#x}", anchor: (0,0), size: 4)'
+  ];
+  const fixture = fixtureFromSource(source.join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const options = optionsFor(fixture);
+  expect(options.bindingVersions?.requiresExecutionOrdering ?? false).toBe(ordered);
+  expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+  const input = buildRustEvaluationInput(fixture.elements, options);
+  expect(input).not.toHaveProperty("inspectionSelector");
+  const verify = (payload: ReturnType<typeof evaluateElementsReferencePayload>) => {
+    expect(payload.errors).toEqual([]);
+    const evaluation = evaluationPayloadToResult(payload);
+    const cases = [
+      ["Final", [10, [10, 0], [0, 0], 180, 0]],
+      ["Near", [4, [0, 0], [4, 0], 0, 180]],
+      ["Far", [6, [4, 0], [10, 0], 0, 180]],
+      ["Closed", [12, [0, 0], [0, 0], true, 0]],
+      ["Caption", ["案内 長さ10 起点x10", [0, 0], 4, 0]]
+    ] as const;
+    for (const [name, values] of cases) {
+      const line = source.findIndex(text => text.split(" ")[1] === name);
+      const id = fixture.elements.find(element => element.name === name)!.id;
+      const selected = queryDslDrawableEvaluationResult(doc, { line, character: source[line]!.indexOf(name) })!;
+      expect(selected.elementId).toBe(id);
+      const actual = drawableEvaluationResultRows(evaluation, id, selected.allowedKinds)?.map(row => row.value);
+      if (name !== "Closed") expect(actual).toEqual(values);
+      else {
+        expect(actual?.slice(0, 5)).toEqual(values);
+        expect(actual?.[5]).toBeCloseTo(Math.atan2(3, 4) * 180 / Math.PI, 8);
+      }
+    }
+    const reverseLine = source.indexOf("reverse Final()");
+    expect(queryDslDrawableEvaluationResult(doc, { line: reverseLine, character: "reverse ".length })).toBeNull();
+  };
+  verify(evaluateElementsReferencePayload(fixture.elements, options));
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try { verify(await rust.evaluateInput(input)); }
+  finally { await rust.dispose(); }
+}, 90_000);

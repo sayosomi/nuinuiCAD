@@ -1,5 +1,6 @@
-import { geometryValueOccurrenceKey, type GeometryValueOccurrence } from "@nuinuicad/nui-language";
-import type { EvaluationResult } from "./evaluationTypes";
+import { geometryValueOccurrenceKey, type GeometryValueOccurrence, type DslDrawableEvaluationPublicationKind } from "@nuinuicad/nui-language";
+import { computedReferencePathValue } from "./numericExpressionsRuntime";
+import type { ComputedGeometry, EvaluationResult } from "./evaluationTypes";
 
 type PointResultRow =
   | { field: "coordinates"; value: readonly [number, number] }
@@ -11,20 +12,129 @@ const pointRows = (x: number, y: number): readonly PointResultRow[] => [
   { field: "coordinates", value: [x, y] }, { field: "x", value: x }, { field: "y", value: y }
 ];
 
+type NumericField = "x" | "y" | "length" | "radius" | "startAngleDeg" | "endAngleDeg" | "sweepAngleDeg" |
+  "startRadiusAngleDeg" | "endRadiusAngleDeg" | "fontSize" | "angleDeg" | "widthMm" | "heightMm";
+type CoordinateField = "coordinates" | "start" | "end" | "center" | "anchor" | "origin";
+type XY = { x: number; y: number };
+type NumericCellValue = number | null | undefined | (() => number | undefined);
+type ProjectionCell =
+  | { field: NumericField; value: NumericCellValue; optional?: true }
+  | { field: CoordinateField; value: XY | null | undefined; optional?: true }
+  | { field: "closed"; value: boolean; optional?: never }
+  | { field: "text"; value: string; optional?: never };
+
+export type DrawableResultRow =
+  | { field: CoordinateField; value: readonly [number, number] }
+  | { field: NumericField; value: number }
+  | { field: "closed"; value: boolean }
+  | { field: "text"; value: string };
+
+const maximumSegments = 20_000;
+const maximumTextUnits = 1_048_576;
+
+const pointField = (field: CoordinateField, value: XY | null | undefined, optional?: true): ProjectionCell =>
+  ({ field, value, optional });
+const numberField = (field: NumericField, value: NumericCellValue, optional?: true): ProjectionCell =>
+  ({ field, value, optional });
+
+const pathDirections = (geometry: ComputedGeometry): ProjectionCell[] => [
+  numberField("startAngleDeg", () => computedReferencePathValue(geometry, "startAngleDeg"), true),
+  numberField("endAngleDeg", () => computedReferencePathValue(geometry, "endAngleDeg"), true)
+];
+
+const projectionFor = (geometry: Exclude<ComputedGeometry, { kind: "point" }>): ProjectionCell[] | null => {
+  switch (geometry.kind) {
+    case "line":
+      return [numberField("length", geometry.length), pointField("start", geometry.start),
+        pointField("end", geometry.end), ...pathDirections(geometry)];
+    case "arcLine":
+      return [numberField("length", geometry.length), numberField("radius", geometry.radius),
+        pointField("center", geometry.center), pointField("start", geometry.start), pointField("end", geometry.end),
+        ...pathDirections(geometry), numberField("sweepAngleDeg", geometry.sweepAngleDeg),
+        numberField("startRadiusAngleDeg", () => computedReferencePathValue(geometry, "startRadiusAngleDeg"), true),
+        numberField("endRadiusAngleDeg", () => computedReferencePathValue(geometry, "endRadiusAngleDeg"), true)];
+    case "bezierCurve": {
+      const segments = geometry.segments;
+      if (segments.length > maximumSegments) return null;
+      const mayBeAbsent = segments.length === 0 ? true : undefined;
+      return [numberField("length", geometry.length), pointField("start", segments[0]?.start, mayBeAbsent),
+        pointField("end", segments.at(-1)?.end, mayBeAbsent), ...pathDirections(geometry)];
+    }
+    case "offsetLine": case "joinedPath": case "polyline": {
+      if (geometry.kind !== "joinedPath" && geometry.segments.length > maximumSegments) return null;
+      const mayBeAbsent = geometry.kind === "polyline" ? undefined : true;
+      return [numberField("length", geometry.length), pointField("start", geometry.start, mayBeAbsent),
+        pointField("end", geometry.end, mayBeAbsent), { field: "closed", value: geometry.closed },
+        ...pathDirections(geometry)];
+    }
+    case "text":
+      return [{ field: "text", value: geometry.text }, pointField("anchor", geometry.anchor, true),
+        numberField("fontSize", geometry.fontSize), numberField("angleDeg", geometry.angleDeg, true)];
+    case "image":
+      return [pointField("origin", geometry.origin), numberField("widthMm", geometry.widthMm),
+        numberField("heightMm", geometry.heightMm), numberField("angleDeg", geometry.angleDeg)];
+  }
+};
+
+const validatedRows = (cells: readonly ProjectionCell[]): DrawableResultRow[] | null => {
+  const rows: DrawableResultRow[] = [];
+  for (const { field, value, optional } of cells) {
+    if (value == null && optional) continue;
+    switch (field) {
+      case "coordinates": case "start": case "end": case "center": case "anchor": case "origin":
+        if (!value || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return null;
+        rows.push({ field, value: [value.x, value.y] });
+        break;
+      case "text":
+        if (typeof value !== "string" || value.length > maximumTextUnits) return null;
+        rows.push({ field, value });
+        break;
+      case "closed":
+        if (typeof value !== "boolean") return null;
+        rows.push({ field, value });
+        break;
+      default: {
+        // Evaluate canonical directions only after required direct fields
+        // have passed validation; malformed publications cannot fall through.
+        const resolved = typeof value === "function" ? value() : value;
+        if (resolved == null && optional) break;
+        if (typeof resolved !== "number" || !Number.isFinite(resolved)) return null;
+        rows.push({ field, value: resolved });
+      }
+    }
+  }
+  return rows;
+};
+
+const currentDrawable = (
+  evaluation: EvaluationResult, elementId: string, allowedKinds: readonly DslDrawableEvaluationPublicationKind[]
+): ComputedGeometry | null => {
+  const geometry = evaluation.computedGeometry.get(elementId);
+  return geometry && geometry.elementId === elementId && allowedKinds.includes(geometry.kind) &&
+    evaluation.evaluatedElementIds?.has(elementId) && evaluation.effectiveEnabledElementIds?.has(elementId) &&
+    evaluation.conditionInactiveElementIds && !evaluation.conditionInactiveElementIds.has(elementId) &&
+    evaluation.errors.length <= maximumErrors && !evaluation.errors.some(error => error.elementId === elementId)
+    ? geometry : null;
+};
+
+export const drawableEvaluationResultRows = (
+  evaluation: EvaluationResult, elementId: string, allowedKinds: readonly DslDrawableEvaluationPublicationKind[]
+): readonly DrawableResultRow[] | null => {
+  const geometry = currentDrawable(evaluation, elementId, allowedKinds);
+  if (!geometry) return null;
+  if (geometry.kind === "point") {
+    return Number.isFinite(geometry.x) && Number.isFinite(geometry.y) ? pointRows(geometry.x, geometry.y) : null;
+  }
+  const fields = projectionFor(geometry);
+  return fields ? validatedRows(fields) : null;
+};
+
 /** Only the current canonical publication can answer a point-declaration request. */
 export const pointEvaluationResultRows = (
   evaluation: EvaluationResult, elementId: string
 ): readonly PointResultRow[] | null => {
-  const point = evaluation.computedGeometry.get(elementId);
-  if (point?.kind !== "point" || point.elementId !== elementId ||
-      !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
-      !evaluation.evaluatedElementIds?.has(elementId) ||
-      !evaluation.effectiveEnabledElementIds?.has(elementId) ||
-      !evaluation.conditionInactiveElementIds || evaluation.conditionInactiveElementIds.has(elementId) ||
-      evaluation.errors.length > maximumErrors || evaluation.errors.some(error => error.elementId === elementId)) {
-    return null;
-  }
-  return pointRows(point.x, point.y);
+  const point = currentDrawable(evaluation, elementId, ["point"]);
+  return point?.kind === "point" && Number.isFinite(point.x) && Number.isFinite(point.y) ? pointRows(point.x, point.y) : null;
 };
 
 const isExactRootOccurrence = (occurrence: GeometryValueOccurrence, sourceStatementId: string): boolean =>

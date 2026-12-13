@@ -4,7 +4,7 @@ import {
   queryDslDrawableNumericEvaluationResult,
   queryDslDrawableNumericLiteralEvaluationResult,
   queryDslEvaluationResult,
-  queryDslPointEvaluationResult,
+  queryDslDrawableEvaluationResult,
   queryDslLocalImmutablePointEvaluationResult,
   selectDslEvaluationResultCandidate,
   readDslConditionEvaluationResult,
@@ -15,7 +15,7 @@ import {
   type NuiEvaluableDocumentSnapshot,
   type NuiLanguageSession
 } from "@nuinuicad/nui-language";
-import { immutablePointEvaluationResultRows, pointEvaluationResultRows } from "../../src/geometry/geometryEvaluationResultPresentation";
+import { drawableEvaluationResultRows, immutablePointEvaluationResultRows, type DrawableResultRow } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
 import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
@@ -79,17 +79,39 @@ const resultItemFor = (
   };
 };
 
+const drawableFields = {
+  en: { coordinates: "Coordinates", x: "x", y: "y", length: "Length", radius: "Radius", start: "Start point",
+    end: "End point", center: "Center point", anchor: "Anchor", origin: "Origin", startAngleDeg: "Start angle",
+    endAngleDeg: "End angle", sweepAngleDeg: "Sweep angle", startRadiusAngleDeg: "Start radius angle",
+    endRadiusAngleDeg: "End radius angle", closed: "Closed", text: "Text", fontSize: "Font size",
+    angleDeg: "Angle", widthMm: "Width", heightMm: "Height" },
+  ja: { coordinates: "座標", x: "x", y: "y", length: "長さ", radius: "半径", start: "始点", end: "終点",
+    center: "中心点", anchor: "基準座標", origin: "基準座標", startAngleDeg: "始点角度", endAngleDeg: "終点角度",
+    sweepAngleDeg: "回転角", startRadiusAngleDeg: "始点半径角度", endRadiusAngleDeg: "終点半径角度", closed: "閉じているか",
+    text: "文字列", fontSize: "文字サイズ", angleDeg: "角度", widthMm: "幅", heightMm: "高さ" }
+} satisfies Record<"en" | "ja", Record<DrawableResultRow["field"], string>>;
+
+const resultItemForDrawable = (row: DrawableResultRow, fields: Record<DrawableResultRow["field"], string>): Item => {
+  const description = fields[row.field];
+  const value = row.value;
+  if (typeof value === "number") return resultItemFor({ kind: "number", value }, { field: description });
+  if (typeof value === "boolean") return resultItemFor({ kind: "boolean", value }, { field: description });
+  if (typeof value === "string") return resultItemFor({ kind: "string", value }, { field: description });
+  const copy = `(${numberText(value[0])}, ${numberText(value[1])})`;
+  return { label: copy, description, copy };
+};
+
 const messages = {
   en: {
-    title: "Show Evaluation Result", busy: "Calculating…", close: "Close", coordinates: "Coordinates",
+    title: "Show Evaluation Result", busy: "Calculating…", close: "Close",
     unavailable: "The current Source document is not ready for evaluation.",
-    unsupported: "Place the cursor on a supported const name, point name, or expression token, such as a coordinate argument.",
+    unsupported: "Place the cursor on a supported const name, drawable name, or expression token, such as a coordinate argument.",
     noValue: "No current evaluated value is available."
   },
   ja: {
-    title: "計算結果を表示", busy: "計算中…", close: "閉じる", coordinates: "座標",
+    title: "計算結果を表示", busy: "計算中…", close: "閉じる",
     unavailable: "現在のソースは計算できる状態ではありません。",
-    unsupported: "対応する点やconstの名前、または座標引数などの式のトークンにカーソルを置いてください。",
+    unsupported: "対応する図形やconstの名前、または座標引数などの式のトークンにカーソルを置いてください。",
     noValue: "現在の計算結果を取得できませんでした。"
   }
 } as const;
@@ -213,7 +235,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const { document } = editor;
     const { line, character } = editor.selection.active;
     const version = document.version;
-    const text = language().startsWith("ja") ? messages.ja : messages.en;
+    const locale = language().startsWith("ja") ? "ja" : "en";
+    const text = messages[locale];
     const picker = nativeCreateQuickPick<Item>();
     picker.title = text.title;
     picker.canSelectMany = false;
@@ -301,19 +324,19 @@ export const registerVscodeShowEvaluationResultFeature = ({
       : condition ? { kind: "condition" as const, value: condition }
       : drawable ? { kind: "drawableNumeric" as const, value: drawable }
       : literal ? { kind: "drawableNumericLiteral" as const, value: literal } : null;
-    const point = graph ? null : queryDslPointEvaluationResult(semantic, caret);
+    const namedDrawable = graph ? null : queryDslDrawableEvaluationResult(semantic, caret);
     // Only the current local diagnostics owner can supply standalone Source.
     const immutable = graph ? null : queryDslLocalImmutablePointEvaluationResult(semantic, caret);
-    const pointOffset = point?.offset ?? immutable?.offset;
-    const target = pointOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
-      ...(point ? [{ kind: "point" as const, value: point }] : []),
+    const geometryOffset = namedDrawable?.offset ?? immutable?.offset;
+    const target = geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
+      ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
       ...(immutable ? [{ kind: "immutablePoint" as const, value: immutable }] : []),
       ...(scalarTarget ? [scalarTarget] : [])
-    ], pointOffset, proof.semantic.sourceText.length);
+    ], geometryOffset, proof.semantic.sourceText.length);
     if (!target) return setReason(text.unsupported);
-    const pointTarget = target.kind === "point" || target.kind === "immutablePoint";
-    const allowRustFallback = !graph && !pointTarget;
-    const selector = pointTarget ? undefined : target.value.selector;
+    const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint";
+    const allowRustFallback = !graph && !geometryTarget;
+    const selector = geometryTarget ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
@@ -332,15 +355,11 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
-    if (target.kind === "point" || target.kind === "immutablePoint") {
-      const rows = target.kind === "point"
-        ? pointEvaluationResultRows(evaluated.evaluation, target.value.elementId)
+    if (target.kind === "namedDrawable" || target.kind === "immutablePoint") {
+      const rows = target.kind === "namedDrawable"
+        ? drawableEvaluationResultRows(evaluated.evaluation, target.value.elementId, target.value.allowedKinds)
         : immutablePointEvaluationResultRows(evaluated.evaluation, target.value.occurrence);
-      return rows ? setItems(rows.map((row): Item => {
-        if (row.field !== "coordinates") return resultItemFor({ kind: "number", value: row.value }, { field: row.field });
-        const copy = `(${numberText(row.value[0])}, ${numberText(row.value[1])})`;
-        return { label: copy, description: text.coordinates, copy };
-      }), true) : setReason(text.noValue);
+      return rows ? setItems(rows.map(row => resultItemForDrawable(row, drawableFields[locale])), true) : setReason(text.noValue);
     }
     if (target.kind === "condition") {
       const value = readDslConditionEvaluationResult(target.value, evaluated.evaluation.conditionEvaluationTraces);
