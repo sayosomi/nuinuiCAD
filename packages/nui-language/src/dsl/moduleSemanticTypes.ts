@@ -44,6 +44,8 @@ export type ModuleRecordSourceTarget =
       targetSourceOrder: number;
       typeIdentity: RecordTypeIdentity;
       index: ModuleScalarExpressionSemantic;
+      /** Exact consumer identity for a direct optional Record field read. */
+      directOptionalRead?: { statementId: StatementIdentity; statementIndex: number };
       /** The declaration-backed collection binding whose member is selected. */
       collectionTarget: ModuleScalarSourceTarget;
       source: string;

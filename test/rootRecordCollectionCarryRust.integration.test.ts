@@ -44,6 +44,81 @@ const normalizePersistentParityPayload = (payload: EvaluationPayload): unknown =
 
 const successfulCases = [
   {
+    name: "#2145 original D4 selects present and absent records without losing the index",
+    source: [
+      "nui 1",
+      "record Config(amount: number)",
+      "record Wrapper(inner: Config?)",
+      "const a: Config = Config(amount: 12)",
+      "const b: Config = Config(amount: 4)",
+      "const items: Config?[] = [a, b, none]",
+      "const holder: Wrapper = Wrapper(inner: a)",
+      "const empty: Wrapper = Wrapper(inner: none)",
+      "const indexedFirst: number = items[0]?.amount ?? 0",
+      "const indexedSecond: number = items[1]?.amount ?? 0",
+      "const indexedNone: number = items[2]?.amount ?? 0",
+      "const nestedPresent: number = holder.inner?.amount ?? 0",
+      "const nestedNone: number = empty.inner?.amount ?? 0"
+    ].join("\n"),
+    expectedValues: { indexedFirst: 12, indexedSecond: 4, indexedNone: 0, nestedPresent: 12, nestedNone: 0 }
+  },
+  {
+    name: "#2145 array aliases use the authored dynamic index and direct geometry index",
+    source: [
+      "nui 1",
+      "record Config(amount: number)",
+      "const a: Config = Config(amount: 12)",
+      "const b: Config = Config(amount: 4)",
+      "const items: Config?[] = [a, b, none]",
+      "const alias: Config?[] = items",
+      "const i: number = 0",
+      "const j: number = P#x",
+      "const first: number = alias[i]?.amount ?? 0",
+      "const other: number = alias[j]?.amount ?? 0",
+      "const absent: number = alias[j + 1]?.amount ?? 0",
+      "const pointRead: number = items[P#x]?.amount ?? 0",
+      "const reversed: Config?[] = [b, a, none]",
+      "const chosen: Config?[] = if (P#x == 1) { reversed } else { items }",
+      "group Piece {",
+      "  const branchRead: number = chosen[j]?.amount ?? 0",
+      "  point C = coordinate(x: pointRead, y: branchRead)",
+      "}",
+      "point P = coordinate(x: 1, y: 0)"
+    ].join("\n"),
+    expectedValues: { first: 12, other: 4, absent: 0, pointRead: 4, branchRead: 12 },
+    expectedPoint: { name: "C", x: 4, y: 12 }
+  },
+  {
+    name: "#2145 equal amounts do not collapse distinct selected record fields",
+    source: [
+      "nui 1", "record Config(amount: number, marker: number)",
+      "const a: Config = Config(amount: 12, marker: 101)",
+      "const b: Config = Config(amount: 12, marker: 202)",
+      "const items: Config?[] = [a, b]",
+      "const i: number = 0", "const j: number = 1",
+      "const amtA: number = items[i]?.amount ?? 0",
+      "const amtB: number = items[j]?.amount ?? 0",
+      "const tagA: number = items[i]?.marker ?? 0",
+      "const tagB: number = items[j]?.marker ?? 0"
+    ].join("\n"),
+    expectedValues: { amtA: 12, amtB: 12, tagA: 101, tagB: 202 }
+  },
+  {
+    name: "#2145 preserves present zero and lazy optional selection",
+    source: [
+      "nui 1",
+      "record Config(amount: number)",
+      "const a: Config = Config(amount: 0)",
+      "const b: Config = Config(amount: 4)",
+      "const items: Config?[] = [a, b, none]",
+      "const zero: number = 0",
+      "const preserved: number = items[zero]?.amount ?? (1 / zero)",
+      "const recovered: number = items[2]?.amount ?? 17",
+      "const live: number = if (true) { items[1]?.amount ?? 0 } else { items[100 + zero]?.amount ?? 9 }"
+    ].join("\n"),
+    expectedValues: { preserved: 0, recovered: 17, live: 4 }
+  },
+  {
     name: "nested record field selected from an ordinary collection index",
     source: [
       "nui 1",
@@ -643,6 +718,132 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     await expect(rustStdio!.evaluateInput(wire)).rejects.toThrow(/invalid type or inactive owner/);
   }, 60_000);
 
+  it.each([false, true])("#2145 ordered direct index only reaches disabled geometry when selected (%s)", async enabled => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Config(amount: number)",
+      "const mark: Config = Config(amount: 12)",
+      "const items: Config?[] = [mark]",
+      `const useGeometry: boolean = ${enabled}`,
+      "const selected: number = if (useGeometry) { items[Unavailable#x]?.amount ?? 99 } else { 17 }",
+      "point Unavailable = coordinate(x: 0, y: 0, enabled: false)"
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const doc = fixture.compiled!.doc;
+    const gateId = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "useGeometry")!.id;
+    const selectedId = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "selected")!.id;
+    const unavailableId = fixture.elements.find(element => element.name === "Unavailable")!.id;
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    expect(wire.scalarProgram).toBeUndefined();
+    const gateOrder = wire.bindingVersions?.versions.find(version => version.bindingId === gateId)?.sourceOrder;
+    const selectedOrder = wire.bindingVersions?.versions.find(version => version.bindingId === selectedId)?.sourceOrder;
+    if (typeof gateOrder !== "number" || typeof selectedOrder !== "number") throw new Error("missing ordered source positions");
+    expect(gateOrder).toBeLessThan(selectedOrder);
+    const geometryEdges = doc.typedDependencyGraph!.edges.filter(edge =>
+      edge.from.id === selectedId && edge.to.kind === "geometry-stage" && edge.to.ownerId === unavailableId);
+    expect(geometryEdges.length).toBeGreaterThan(0);
+    for (const edge of geometryEdges) {
+      expect(edge.requiredness).toBe("conditional");
+      expect(edge.activation?.guards[0]).toMatchObject({
+        branch: "then", controllerExpression: { kind: "reference", bindingId: gateId }
+      });
+    }
+
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.some(geometry => geometry.elementId === unavailableId)).toBe(false);
+      expect(scalarFor(fixture, payload, "selected")).toMatchObject(enabled
+        ? { status: "error", issueCode: "evaluation-geometry-property-unavailable" }
+        : { status: "ok", value: { kind: "number", value: 17 } });
+    }
+  });
+
+  it("#2145 returns the selected optional value before any coalesce", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Config(amount: number)",
+      "const a: Config = Config(amount: 12)",
+      "const b: Config = Config(amount: 4)",
+      "const items: Config?[] = [a, b, none]",
+      "const first: number? = items[0]?.amount",
+      "const other: number? = items[1]?.amount",
+      "const absent: number? = items[2]?.amount"
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      for (const [name, value] of [
+        ["first", { kind: "number", value: 12 }], ["other", { kind: "number", value: 4 }],
+        ["absent", { kind: "none" }]
+      ] as const) {
+        expect(scalarFor(fixture, payload, name)).toMatchObject({
+          status: "ok", type: { kind: "optional", valueType: { kind: "number" } }, value
+        });
+      }
+    }
+  });
+
+  it("#2145 distinguishes present false, empty text and one optional field from absent receivers", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      'record Config(amount: number, enabled: boolean, textValue: string, optionalAmount: number?)',
+      'const a: Config = Config(amount: 0, enabled: false, textValue: "", optionalAmount: 4)',
+      "const items: Config?[] = [a, none]",
+      "const zero: number = items[0]?.amount ?? 9",
+      "const disabled: boolean = items[0]?.enabled ?? true",
+      'const emptyText: string = items[0]?.textValue ?? "fallback"',
+      "const optionalAmount: number? = items[0]?.optionalAmount",
+      "const missing: boolean = items[1]?.enabled ?? true"
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    for (const result of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      expect(result.errors).toEqual([]);
+      for (const [name, kind, value] of [
+        ["zero", "number", 0], ["disabled", "boolean", false], ["emptyText", "string", ""],
+        ["optionalAmount", "number", 4], ["missing", "boolean", true]
+      ] as const) {
+        expect(scalarFor(fixture, result, name)).toMatchObject({ status: "ok", value: { kind, value } });
+      }
+      expect(scalarFor(fixture, result, "optionalAmount")).toMatchObject({
+        type: { kind: "optional", valueType: { kind: "number" } }
+      });
+    }
+  });
+
+  it.each([
+    ["negative", "[recordOne]", "-1", "evaluation-collection-index-invalid"],
+    ["fractional", "[recordOne]", "0.5", "evaluation-collection-index-invalid"],
+    ["out of range", "[recordOne]", "9", "evaluation-collection-index-invalid"],
+    ["empty", "[]", "0", "evaluation-collection-index-invalid"],
+    ["numeric failure", "[recordOne]", "1 / 0", "evaluation-divide-by-zero"]
+  ] as const)("#2145 refuses %s index instead of reaching the fallback", async (_mode, array, index, issueCode) => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Config(amount: number)",
+      "const recordOne: Config = Config(amount: 12)",
+      `const items: Config?[] = ${array}`,
+      `const i: number = ${index}`,
+      "const result: number = items[i]?.amount ?? 99"
+    ].join("\n"));
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    for (const result of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rustStdio!.evaluate(fixture.elements, options)
+    ]) {
+      expect(scalarFor(fixture, result, "result")).toMatchObject({ status: "error", issueCode });
+    }
+  });
+
   it.each(successfulCases)("$name", async (testCase) => {
     const fixture = fixtureFromSource(testCase.source);
     const compiled = fixture.compiled?.doc;
@@ -651,6 +852,37 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     expect(isRustEligibleFixture(fixture), testCase.name).toBe(true);
 
     const options = optionsFor(fixture);
+    if ("expectedPoint" in testCase) {
+      const wire = buildRustEvaluationInput(fixture.elements, options);
+      const collections = wire.bindingVersions?.collectionValues ?? wire.scalarProgram?.collectionValues;
+      const statementId = (name: string) => {
+        const index = compiled.statements.findIndex(statement => statement.name === name);
+        const id = compiled.statementMap.statementIdByStatementIndex?.get(index);
+        if (!id) throw new Error(`missing authored ${name}`);
+        return id;
+      };
+      const collection = statementId("alias");
+      for (const [consumer, indexName] of [["first", "i"], ["other", "j"]] as const) {
+        const line = testCase.source.split("\n").find(candidate => candidate.startsWith(`const ${consumer}:`))!;
+        const indexStart = line.indexOf(`[${indexName}]`) + 1;
+        const selector = `index:direct:${JSON.stringify([statementId(consumer), indexStart, indexStart + 1])}`;
+        const selectedId = `record-value:${JSON.stringify([[collection, selector], collection])}`;
+        const fieldId = `record-field-collection:${JSON.stringify([selectedId, statementId("Config"), 0])}`;
+        const bindingId = compiled.bindingAnalysis?.catalog.bindings.find(binding => binding.name === indexName)?.id;
+        expect(bindingId).toBeDefined();
+        expect(collections).toContainEqual(expect.objectContaining({
+          valueId: selectedId, kind: "if",
+          condition: expect.objectContaining({
+            left: expect.objectContaining({ kind: "collectionIndex", collectionLength: 3,
+              index: expect.objectContaining({ kind: "reference", bindingId }) })
+          })
+        }));
+        expect(collections).toContainEqual(expect.objectContaining({
+          valueId: fieldId, kind: "recordField", sourceValueId: selectedId,
+          field: expect.objectContaining({ recordStatementId: statementId("Config"), fieldIndex: 0 })
+        }));
+      }
+    }
     const tsPayload = evaluateElementsReferencePayload(fixture.elements, options);
     const rustPayload = await rustStdio!.evaluate(fixture.elements, options);
     expect(normalizePersistentParityPayload(rustPayload), testCase.name).toEqual(
@@ -660,6 +892,11 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     for (const payload of [tsPayload, rustPayload]) {
       const result = evaluationPayloadToResult(payload);
       expect(result.errors, testCase.name).toEqual([]);
+      if ("expectedPoint" in testCase) {
+        expect(payload.computedGeometry).toContainEqual(expect.objectContaining({
+          kind: "point", ...testCase.expectedPoint
+        }));
+      }
       expect(JSON.stringify(payload), testCase.name).not.toContain("evaluation-collection-index-unavailable");
       for (const [name, expected] of Object.entries(testCase.expectedValues)) {
         expect(scalarFor(fixture, payload, name), `${testCase.name}: ${name}`).toMatchObject({

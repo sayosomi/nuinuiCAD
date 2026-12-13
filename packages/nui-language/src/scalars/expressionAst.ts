@@ -325,6 +325,17 @@ export const projectAuthoredGuardedScalarAccess = (
   recordGeometry?: { field: string; fieldSpan: ScalarSpan; property: string };
   publicRecordPath?: readonly string[] } | null => {
   const [first, second] = node.postfix;
+  if (node.postfix.length === 2 && first?.kind === "index" && second?.kind === "member" && second.optional) {
+    const receiver = projectAuthoredCollectionIndex({
+      ...node,
+      span: { start: node.span.start, end: first.range.end },
+      postfix: [first]
+    });
+    if (receiver) return { role: "member", access: {
+      kind: "optionalMember", span: node.span, receiver,
+      operatorSpan: second.markerRange, memberSpan: second.nameRange, member: second.name
+    } };
+  }
   if (node.postfix.length === 2 && first?.kind === "member" && !first.optional &&
       second && second.kind !== "index" && second.optional && node.receiver.kind === "reference" &&
       !node.receiver.localArgumentDotSpan) {

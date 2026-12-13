@@ -24,6 +24,105 @@ const statementIndexOfElementType = (
 ) => compiled.statements.findIndex((statement) => statement.kind === "element" && statement.type === type);
 
 describe("SAY-128 record scalar integration", () => {
+  it("#2145 keeps equal-valued records, same-span consumers and their lazy field dependencies distinct", () => {
+    const compiled = compileCanonical([
+      "nui 1", "record Config(amount: number, marked: number)",
+      "const a: Config = Config(amount: 12, marked: 101)",
+      "const b: Config = Config(amount: 12, marked: 202)",
+      "const items: Config?[] = [a, b, none]",
+      "const i: number = P#x", "const j: number = 1",
+      "const first: number = items[i]?.amount ?? 0",
+      "const other: number = items[j]?.amount ?? 0",
+      "const marked: number = items[P#x]?.marked ?? 0",
+      "point P = coordinate(x: 0, y: 0)"
+    ].join("\n"), true);
+    const program = compiled.scalarProgram!;
+    const catalog = compiled.bindingAnalysis!.catalog.bindings;
+    const typed = (name: string) => {
+      const binding = catalog.find(entry => entry.name === name)!;
+      const initializer = program.statements.find(entry => entry.bindingId === binding.id)!.declaration.initializer;
+      if (initializer.kind !== "binary" || initializer.left.kind !== "optionalMember" ||
+          initializer.left.target?.kind !== "recordField") throw new Error(`missing Record field on ${name}`);
+      return { binding, node: initializer.left, target: initializer.left.target };
+    };
+    const first = typed("first"), other = typed("other"), marked = typed("marked");
+    expect(first.node.receiverSpan).toEqual(other.node.receiverSpan);
+    const collections = new Map(program.collectionValues?.map(entry => [entry.valueId, entry]));
+    const singletonFor = (entry: ReturnType<typeof typed>) => {
+      const field = collections.get(entry.target.collectionValueId);
+      if (field?.kind !== "recordField") throw new Error("missing field projection");
+      const selected = collections.get(field.sourceValueId);
+      if (selected?.kind !== "if" || selected.condition.kind !== "binary" ||
+          selected.condition.left.kind !== "collectionIndex") throw new Error("missing checked selection");
+      return { field, selected, index: selected.condition.left.index };
+    };
+    const left = singletonFor(first), right = singletonFor(other), direct = singletonFor(marked);
+    expect(first.target.collectionLength).toBe(1);
+    expect(other.target.collectionLength).toBe(1);
+    expect(left.field.sourceValueId).not.toBe(right.field.sourceValueId);
+    expect(left.selected.sourceOrder).toBe(first.target.targetSourceOrder);
+    expect(right.selected.sourceOrder).toBe(other.target.targetSourceOrder);
+    expect(left.selected.sourceOrder).toBeLessThan(right.selected.sourceOrder);
+    expect(left.index).toMatchObject({ kind: "reference", bindingId: catalog.find(entry => entry.name === "i")!.id });
+    expect(right.index).toMatchObject({ kind: "reference", bindingId: catalog.find(entry => entry.name === "j")!.id });
+    expect(direct.index).toMatchObject({ kind: "geometryProperty", property: "x" });
+    expect(direct.field.field.fieldIndex).toBe(1);
+    expect(left.field.field.fieldIndex).toBe(0);
+
+    const graph = compiled.typedDependencyGraph!;
+    const statementId = (name: string) => compiled.statementMap.statementIdByStatementIndex!
+      .get(compiled.statements.findIndex(statement => statement.name === name))!;
+    const expectedFieldId = (owner: string, fieldIndex: number) =>
+      `record-field-binding:${[statementId(owner), statementId("Config"), String(fieldIndex)]
+        .map(part => `${part.length}:${part}`).join("")}`;
+    const pointId = compiled.document.elements.find(element => element.name === "P")!.id;
+    for (const [entry, select, prerequisite, fieldName, fieldIndex] of [
+      [first, left, "i", "amount", 0],
+      [other, right, "j", "amount", 0],
+      [marked, direct, "geometry", "marked", 1]
+    ] as const) {
+      const edges = graph.edges.filter(edge => edge.from.id === entry.binding.id);
+      const indexId = catalog.find(binding => binding.name === prerequisite)?.id;
+      const indexEndpoint = prerequisite === "geometry"
+        ? { kind: "geometry-stage", ownerId: pointId, stagePath: ["final"] }
+        : { kind: "binding", id: indexId };
+      const indexEdge = edges.find(edge => prerequisite === "geometry"
+        ? edge.to.kind === "geometry-stage" && edge.to.ownerId === pointId && edge.requiredness === "required"
+        : edge.to.id === indexId && edge.requiredness === "required");
+      expect(indexEdge).toMatchObject({ to: indexEndpoint, requiredness: "required" });
+      expect(indexEdge?.activation).toBeUndefined();
+
+      const selectId = select.field.sourceValueId;
+      const guard = (ordinal: 0 | 1, branch: "then" | "else") => ({
+        controllerId: `binding:${entry.binding.id}\0collection:${selectId}${ordinal === 1 ? ":index:1" : ""}`,
+        branch,
+        controllerExpression: expect.objectContaining({
+          kind: "binary", operator: "==",
+          left: expect.objectContaining({
+            kind: "collectionIndex", collectionValueId: `${selectId}:bounds`, collectionLength: 3,
+            index: prerequisite === "geometry"
+              ? expect.objectContaining({ kind: "geometryProperty", elementId: pointId, property: "x" })
+              : expect.objectContaining({ kind: "reference", bindingId: indexId })
+          }),
+          right: expect.objectContaining({ kind: "numberLiteral", value: ordinal })
+        })
+      });
+      const fieldEdges = edges.filter(edge => edge.to.id.startsWith("record-field-binding:"));
+      expect(fieldEdges).toHaveLength(2);
+      expect(fieldEdges).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "initializer", requiredness: "conditional",
+          to: expect.objectContaining({ id: expectedFieldId("a", fieldIndex), name: `a.${fieldName}` }),
+          activation: { guards: [guard(0, "then")] }
+        }),
+        expect.objectContaining({ kind: "initializer", requiredness: "conditional",
+          to: expect.objectContaining({ id: expectedFieldId("b", fieldIndex), name: `b.${fieldName}` }),
+          activation: { guards: [guard(0, "else"), guard(1, "then")] }
+        })
+      ]));
+      expect(fieldEdges.some(edge => edge.requiredness === "required" || !edge.activation)).toBe(false);
+    }
+  });
+
   it("keeps same-name, same-shape saved record definitions nominally distinct", async () => {
     const library = "nui 1\nexport record Inner(value: number)\nexport record Pair(size: Inner)";
     const dependencies = { "first.nui": library, "second.nui": library };
