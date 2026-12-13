@@ -307,6 +307,35 @@ describe("Canvas layer panel", () => {
       expect(await checkbox.isChecked()).toBe(false);
       expect(await root.getAttribute("data-toggles")).toBe("5");
       expect(await root.getAttribute("data-focus-transfers")).toBe("3");
+
+      // Focus can also leave after the panel captured the originating label
+      // click, but before Chromium performs its native forwarding.
+      await checkbox.focus();
+      await page.evaluate(() => {
+        document.addEventListener("click", event => {
+          if (event.target instanceof Element && event.target.matches("label span")) {
+            document.getElementById("outside")?.focus();
+          }
+        }, { once: true });
+      });
+      await labelText.click();
+      expect(await outside.evaluate(el => document.activeElement === el)).toBe(true);
+      expect(await checkbox.isChecked()).toBe(false);
+      expect(await root.getAttribute("data-toggles")).toBe("5");
+      expect(await root.getAttribute("data-focus-transfers")).toBe("3");
+
+      // A cancelled label click must not authorize a subsequent Space or a
+      // non-pointer checkbox activation, even while the same control remains.
+      await checkbox.focus();
+      await page.keyboard.press("Space");
+      expect(await checkbox.evaluate(el => document.activeElement === el)).toBe(true);
+      expect(await checkbox.isChecked()).toBe(true);
+      expect(await root.getAttribute("data-toggles")).toBe("6");
+      await checkbox.evaluate(el => (el as HTMLInputElement).click());
+      expect(await checkbox.evaluate(el => document.activeElement === el)).toBe(true);
+      expect(await checkbox.isChecked()).toBe(false);
+      expect(await root.getAttribute("data-toggles")).toBe("7");
+      expect(await root.getAttribute("data-focus-transfers")).toBe("3");
     } finally {
       await browser.close();
     }
