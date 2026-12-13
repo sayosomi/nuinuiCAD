@@ -41,6 +41,8 @@ export type MultiDocumentSemanticDocumentView = {
   publicMemberDeclarations?: readonly {
     source: MultiDocumentSourceSnapshot;
     identity: DocumentQualifiedSemanticIdentity<string>;
+    /** Slot identity survives rename; saved caller authority must still match the current name and target. */
+    sourceSlot?: { name: string; targetStatementId: string };
     range: DocumentTextRange;
   }[];
   occurrences: readonly {
@@ -268,6 +270,13 @@ export const buildMultiDocumentSemanticOccurrenceIndex = (input: {
 
   const publicMemberIdentityKeys = new Set<string>();
   const currentPublicMemberIdentityKeys = new Set<string>();
+  const graphSlots = new Map<string, { name: string; targetStatementId: string }>();
+  for (const member of suppliedViews.get(input.graph.rootDocumentId)?.publicMemberDeclarations ?? []) {
+    const graphSource = input.graph.nodes.get(member.identity.documentId)?.artifact.source;
+    if (member.sourceSlot && graphSource && sameSourceOwner(graphSource, member.source)) {
+      graphSlots.set(identityKey(member.identity), member.sourceSlot);
+    }
+  }
   for (const view of suppliedViews.values()) {
     if (!view.valid) continue;
     for (const member of view.publicMemberDeclarations ?? []) {
@@ -281,6 +290,11 @@ export const buildMultiDocumentSemanticOccurrenceIndex = (input: {
         publicMemberIdentityKeys.add(identityKey(member.identity));
       }
       if (!activeMember) continue;
+      if (member.sourceSlot && graphSource && !sameSourceOwner(graphSource, member.source)) {
+        const saved = graphSlots.get(identityKey(member.identity));
+        if (!saved || saved.name !== member.sourceSlot.name ||
+            saved.targetStatementId !== member.sourceSlot.targetStatementId) continue;
+      }
       currentPublicMemberIdentityKeys.add(identityKey(member.identity));
       const occurrence: MultiDocumentSemanticOccurrence = {
         kind: "declaration",

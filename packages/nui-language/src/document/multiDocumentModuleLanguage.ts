@@ -7,7 +7,7 @@ import {
   type DslSemanticIdentity,
   type DslSemanticOccurrenceIndex
 } from "../dsl/dslSemanticOccurrenceIndex";
-import { moduleSemanticIdentityKey, type ModuleDefinitionSemantic } from "../dsl/moduleSemanticTypes";
+import { moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry } from "../dsl/moduleSemanticTypes";
 import type { ModuleSemanticTarget } from "../dsl/moduleSemanticEditor";
 import {
   analyzeModuleSemanticRename,
@@ -168,6 +168,12 @@ export const createMultiDocumentModuleIdentityResolver = (
         }
       }
     }
+    if (identity.kind === "module" && identity.target.kind === "moduleExportSlot") {
+      const { documentId: declaringDocument, ...target } = identity.target;
+      return declaringDocument ? qualifySemanticIdentity(declaringDocument, dslSemanticIdentityKey({
+        kind: "module", target
+      })) : defaultIdentity(identity);
+    }
     if (identity.kind === "module" && identity.target.kind === "moduleSource" && identity.target.documentId !== undefined) {
       return publicGeometryMemberIdentity(identity.target.documentId, identity.target.statementId);
     }
@@ -226,6 +232,28 @@ export const queryMultiDocumentCopyOperandDefinition = (
 const publicGeometryMemberIdentity = (documentId: DocumentId, statementId: string) =>
   qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: { kind: "moduleSource", statementId } }));
 
+const publicExportSlotIdentity = (documentId: DocumentId, definition: ModuleDefinitionSemantic, slot: ModuleSourceExportEntry) =>
+  qualifySemanticIdentity(documentId, dslSemanticIdentityKey({ kind: "module", target: {
+    kind: "moduleExportSlot", statementId: slot.blockStatementId, moduleStatementId: definition.statementId,
+    entryIndex: slot.entryIndex
+  } }));
+
+const exactPublicExportSlotRange = (
+  artifact: MultiDocumentGraphNode<unknown>["artifact"],
+  definition: ModuleDefinitionSemantic,
+  slot: ModuleSourceExportEntry
+) => {
+  const block = artifact.parsed.statements[slot.blockStatementIndex];
+  if (block?.kind !== "moduleExportBlock" || block.enclosing?.statementIndex !== definition.statementIndex ||
+      artifact.statementIdByStatementIndex.get(slot.blockStatementIndex) !== slot.blockStatementId ||
+      definition.sourceExportEntries?.[slot.entryIndex] !== slot) return null;
+  const authored = block.entries[slot.entryIndex];
+  const spans = authored?.namePhysicalSpan?.segments;
+  if (authored?.name !== slot.name || spans?.length !== 1) return null;
+  const range = spans[0]!;
+  return artifact.source.normalizedSource.slice(range.from, range.to) === slot.name ? range : null;
+};
+
 const publicGeometryMemberDeclarations = (
   compiled: CompiledDslDocument,
   source: MultiDocumentSourceSnapshot
@@ -245,11 +273,22 @@ const publicGeometryMemberDeclarations = (
       if (!definition?.identity || !sameIdentity(definition.identity, apiEntry.identity) ||
           node.artifact.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId) continue;
       for (const entry of definition.exports) {
-        if (entry.kind !== "geometry" || !entry.exportedIdentity ||
-            entry.exportedIdentity.documentId !== documentId ||
+        if (!entry.exportedIdentity || entry.exportedIdentity.documentId !== documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
             entry.ownerModuleDefinitionStatementId !== definition.statementId ||
             node.artifact.statementIdByStatementIndex.get(entry.exportedStatementIndex) !== entry.exportedStatementId) continue;
+        if (entry.sourceSlot) {
+          const slot = entry.sourceSlot;
+          if (slot.targetStatementId !== entry.exportedStatementId ||
+              slot.targetStatementIndex !== entry.exportedStatementIndex || slot.name !== entry.name) continue;
+          const range = exactPublicExportSlotRange(node.artifact, definition, slot);
+          if (range) result.push({
+            source: owner, identity: publicExportSlotIdentity(documentId, definition, slot), range,
+            sourceSlot: { name: slot.name, targetStatementId: slot.targetStatementId }
+          });
+          continue;
+        }
+        if (entry.kind !== "geometry") continue;
         const declaration = node.artifact.parsed.statements[entry.exportedStatementIndex];
         if (!declaration || (declaration.kind !== "element" && declaration.kind !== "typedDeclaration") ||
             !declaration.exported || declaration.name !== entry.name ||

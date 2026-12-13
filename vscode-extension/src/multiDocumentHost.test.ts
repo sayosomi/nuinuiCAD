@@ -5457,6 +5457,57 @@ describe("VS Code multi-document host lifecycle", () => {
     host.dispose();
   });
 
+  it.each([false, true])("#1967 navigates from saved geometry to the current public export slot (facade=%s)", async facade => {
+    const rootPath = "/workspace/1967-root.nui";
+    const libraryPath = "/workspace/1967-library.nui";
+    const facadePath = "/workspace/1967-facade.nui";
+    const rootText = [
+      "nui 1", `import "./1967-${facade ? "facade" : "library"}.nui" as lib`,
+      "instance B = lib::Marker()",
+      "point P = offset(from: B.Tip, dx: 0, dy: 10)"
+    ].join("\n");
+    const libraryText = [
+      "nui 1", "export module Marker() {",
+      "  point Hidden = coordinate(x: 0, y: 0)",
+      "  point Other = coordinate(x: 0, y: 0)",
+      "  export { Tip: Hidden }", "}"
+    ].join("\n");
+    const root = documentFor(rootPath, rootText);
+    const library = documentFor(libraryPath, libraryText);
+    mocks.files.set(libraryPath, encoder.encode(libraryText));
+    if (facade) mocks.files.set(facadePath, encoder.encode(
+      'nui 1\nimport "./1967-library.nui" as nested\nexport nested::Marker'
+    ));
+    mocks.textDocuments = [root];
+    mocks.findFiles.mockResolvedValue([root.uri, library.uri, ...(facade ? [vscode.Uri.file(facadePath) as unknown as TestUri] : [])]);
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    host.start();
+    try {
+      await vi.waitFor(() => expect(latestCurrentGraphFor(root.uri.toString())?.valid).toBe(true));
+      const column = rootText.split("\n")[3]!.indexOf("Tip") + 1;
+      const definition = async () => (await host.provideDefinition(root, new vscode.Position(3, column))).value
+        ?.map(link => [link.targetUri.fsPath, link.targetSelectionRange.start.line,
+          link.targetSelectionRange.start.character, link.targetSelectionRange.end.character]);
+      expect(await definition()).toEqual([[libraryPath, 4, 11, 14]]);
+      mocks.textDocuments = [root, library];
+      for (const listener of mocks.openListeners) listener(library);
+      await vi.waitFor(() => expect(latestCurrentGraphFor(library.uri.toString())?.valid).toBe(true));
+      const shifted = documentFor(libraryPath, libraryText.replace("  export", "    export"), { version: 2, dirty: true });
+      mocks.textDocuments = [root, shifted];
+      mocks.changeListeners[0]?.({ document: shifted });
+      await vi.waitFor(async () => expect(await definition()).toEqual([[libraryPath, 4, 13, 16]]));
+      const retargeted = documentFor(libraryPath, libraryText.replace("Tip: Hidden", "Tip: Other"), { version: 3, dirty: true });
+      mocks.textDocuments = [root, retargeted];
+      mocks.changeListeners[0]?.({ document: retargeted });
+      await vi.waitFor(async () => {
+        expect(await host.languageSemanticSnapshotFor(retargeted)).not.toBeNull();
+        expect(await definition()).toBeUndefined();
+      });
+    } finally {
+      host.dispose();
+    }
+  });
+
   it.each([false, true])("#1890 navigates and finds public geometry across documents (re-export=%s)", async reexport => {
     const roles = true;
     const member = ".";

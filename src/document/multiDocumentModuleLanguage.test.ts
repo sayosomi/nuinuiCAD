@@ -144,6 +144,71 @@ const directFixture = async () => {
 };
 
 describe("#1890 coordinated public member proof", () => {
+  it("#1967 follows only the exact saved public slot, not a same-named foreign slot or the internal target", async () => {
+    const memberText = [
+      "nui 1", "export module Marker() {",
+      "  group Inner {", "    point Hidden = coordinate(x: 2, y: 3)", "  }",
+      "  export { Tip: Inner::Hidden }", "}"
+    ].join("\n");
+    const left = savedSource("slot-left", "left-slot-v1", memberText);
+    const right = savedSource("slot-right", "right-slot-v1", memberText.replace("x: 2", "x: 8"));
+    const root = rootSource("slot-caller", [
+      "nui 1", 'import "./left.nui" as left', 'import "./right.nui" as right',
+      "instance A = left::Marker()", "instance B = right::Marker()",
+      "line Use = segment(start: A.Tip, end: B.Tip)",
+      "point Again = from(source: A.Tip)"
+    ].join("\n"));
+    const ids = new Map([0, 1, 2, 3, 4, 5, 6].map(index => [index, `shared-slot:${index}`]));
+    const cache = new SavedDocumentArtifactCache();
+    for (const source of [left, right]) cache.set(analyzeMultiDocumentSource(source, {
+      declarationContributors: [moduleDeclarationContributor], statementIdByStatementIndex: ids, stagedAuthoredEndpoint: true
+    }), true);
+    const caller = await buildRoot(root, new Map([
+      [`${root.documentId}|./left.nui`, left], [`${root.documentId}|./right.nui`, right]
+    ]), undefined, cache, true);
+    expect(caller.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const callerView = projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled: caller.compiled });
+    const index = buildMultiDocumentSemanticOccurrenceIndex({ graph: caller.graph, documentViews: [callerView] });
+    const range = (from: number) => ({ from, to: from + 3 });
+    const a = root.normalizedSource.indexOf("A.Tip") + 2;
+    const b = root.normalizedSource.indexOf("B.Tip") + 2;
+    const again = root.normalizedSource.lastIndexOf("A.Tip") + 2;
+    const slot = memberText.indexOf("Tip:");
+    const leftDefinition = queryMultiDocumentDefinition({ index, documentId: root.documentId, position: a + 1 });
+    const rightDefinition = queryMultiDocumentDefinition({ index, documentId: root.documentId, position: b + 1 });
+    expect(leftDefinition).toMatchObject({
+      identity: { documentId: left.documentId },
+      target: { source: { documentId: left.documentId, savedSourceFingerprint: left.savedSourceFingerprint }, range: range(slot) }
+    });
+    expect(rightDefinition).toMatchObject({
+      identity: { documentId: right.documentId },
+      target: { source: { documentId: right.documentId, savedSourceFingerprint: right.savedSourceFingerprint }, range: range(slot) }
+    });
+    expect(leftDefinition?.identity.localIdentity).toBe(rightDefinition?.identity.localIdentity);
+    expect(queryMultiDocumentReferences({ index, documentId: root.documentId, position: a + 1 })).toBeNull();
+    const references = queryMultiDocumentReferences({
+      index, documentId: root.documentId, position: a + 1, reverseImporters: { status: "complete", indexes: [] }
+    });
+    expect(references?.references.map(item => [item.source.documentId, item.range]))
+      .toEqual([[root.documentId, range(a)], [root.documentId, range(again)]]);
+    const dirtyRootIndex = async (source: string, revision: number) => {
+      const dirty = rootSource(left.documentId, source, revision);
+      const dirtyBundle = await buildRoot(dirty, new Map(), ids, undefined, true);
+      return buildMultiDocumentSemanticOccurrenceIndex({
+        graph: caller.graph, documentViews: [callerView,
+          projectMultiDocumentModuleSemanticDocumentView({ source: dirty, compiled: dirtyBundle.compiled })]
+      });
+    };
+    const relocated = await dirtyRootIndex(memberText.replace("Tip:", "  Tip:"), 2);
+    expect(queryMultiDocumentDefinition({ index: relocated, documentId: root.documentId, position: a + 1 }))
+      .toMatchObject({ identity: leftDefinition?.identity,
+        target: { source: { documentId: left.documentId, sourceRevision: 2 }, range: range(slot + 2) } });
+    const dirtyIndex = await dirtyRootIndex(memberText.replace("Tip:", "Moved:"), 3);
+    expect(queryMultiDocumentDefinition({ index: dirtyIndex, documentId: root.documentId, position: a + 1 })).toBeNull();
+    expect(queryMultiDocumentDefinition({ index: dirtyIndex, documentId: root.documentId, position: b + 1 }))
+      .toEqual(rightDefinition);
+  });
+
   it("preserves document ownership and rejects truncated or forged occurrence universes", async () => {
     const authored = true;
     const member = ".";
