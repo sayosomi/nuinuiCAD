@@ -1796,10 +1796,12 @@ export const readDslConditionEvaluationResult = (
 
 /** Consumes the canonical evaluation; never evaluates an expression in the UI. */
 export const readDslEvaluationResult = (target: DslEvaluationResultTarget, result: RuntimeScalarResults): EvaluationValue | null => {
+  const selector = target.selector;
+  const ordered = selector?.mode === "ordered" || target.requiresExecutionOrdering;
   const read = (binding: BindingProof, allowHistoryOnly: boolean) => {
     const published = result.computedScalarBindings?.get(binding.bindingId);
     const current = matchingValue(published, binding.type);
-    if (!target.requiresExecutionOrdering) return current;
+    if (!ordered) return current;
     const history = result.computedScalarBindingVersions?.get(binding.versionId);
     if (history?.status !== "executed" || history.versionId !== binding.versionId ||
         history.bindingId !== binding.bindingId || history.statementId !== binding.statementId) return null;
@@ -1810,7 +1812,6 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
   if (target.selectedModuleInstanceIds?.some(id => !result.instanceBaseGeometry?.has(id) ||
       !result.evaluatedElementIds?.has(id) || !result.effectiveEnabledElementIds?.has(id) ||
       result.conditionInactiveElementIds?.has(id))) return null;
-  const selector = target.selector;
   const canonicalLocal = selector !== undefined && isLocalOptionalInspectionAddress(selector);
   const owner = read(target.owner, selector?.mode === "ordered" && !target.reference &&
     (!canonicalLocal || target[legacyLocalHistory] === true));
@@ -1822,8 +1823,8 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
   }
   if (!owner) return null;
   if (!target.reference) {
-    if (canonicalLocal && selector && result.computedScalarBindings?.has(target.owner.bindingId) &&
-        selector.bindingId === target.owner.bindingId && selector.mode === "ordered" &&
+    if (canonicalLocal && selector?.mode === "ordered" && read(target.owner, false) &&
+        selector.bindingId === target.owner.bindingId &&
         selector.statementId === target.owner.statementId && selector.versionId === target.owner.versionId) {
       // This is a value-local attestation, not a cache or a new wire field.
       // A history-only value cannot acquire it by passing through this reader.
@@ -1910,21 +1911,27 @@ export const readDslScalarInspectionRows = (
   const proveOptional = !drawable && "owner" in target && isLocalOptionalInspectionAddress(selector)
     ? sourceOptionalInspectionProof(compiled, target.owner.statementId) : undefined;
   if ("owner" in target && selector.ownerKind === undefined) {
-    // Locate the compiler-owned statement, not the caller's selected-node
-    // shape or opt-in flag: a fallback literal carries neither the graph
-    // boundary nor its enclosing optional witness by itself.
-    const mappedIndex = lowerBound(map.statements.length, i => map.statements[i]!.range.to <= target.token.from);
-    const currentLogical = map.statements[mappedIndex];
-    const start = currentLogical && lowerBound(compiled.statements.length,
-      i => compiled.statements[i]!.documentRange.from < currentLogical.range.from);
-    const statement = start === undefined ? undefined : compiled.statements[start];
-    const statementId = start === undefined ? undefined : compiled.statementMap?.statementIdByStatementIndex?.get(start);
-    const semantic = statementId && (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)
-      ?.rootScalarExpressionsByStatementId.get(statementId)?.expression;
-    if (semantic && semantic.optionalMembers?.length && statement?.kind === "typedDeclaration" &&
-        statement.bindingKind === "const" && primitive(statement.valueType?.kind) && currentLogical &&
-        statement.documentRange.from === currentLogical.range.from) {
-      if (currentLogical !== logical || selector.mode !== "ordered" || !isLocalOptionalInspectionAddress(selector) ||
+    // Classify by the current declaration identities and Source carrier.
+    // An invalid physical token is a reason to refuse, not to fall back to
+    // the legacy literal reader. Independently check the carrier's statement
+    // so a mismatched supplied owner ID cannot hide the optional declaration.
+    const statementMap = compiled.statementMap;
+    const carrierIndex = lowerBound(compiled.statements.length,
+      i => compiled.statements[i]!.documentRange.from < logical.range.from);
+    const mappedCarrier = compiled.statements[carrierIndex]?.documentRange.from === logical.range.from
+      ? statementMap?.statementIdByStatementIndex?.get(carrierIndex) : undefined;
+    const semantics = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.rootScalarExpressionsByStatementId;
+    const statementId = [target.owner.statementId, selector.mode === "ordered" ? selector.statementId : undefined, mappedCarrier]
+      .find(id => id !== undefined && Boolean(semantics?.get(id)?.expression.optionalMembers?.length));
+    if (statementId !== undefined) {
+      const start = statementMap?.statementIndexByStatementId?.get(statementId);
+      const statement = start === undefined ? undefined : compiled.statements[start];
+      const currentLogical = statement && compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+      if (!statement || statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
+          !primitive(statement.valueType?.kind) || !currentLogical || currentLogical !== logical ||
+          mappedCarrier !== statementId || !Number.isSafeInteger(target.token.from) || !Number.isSafeInteger(target.token.to) ||
+          target.token.from < currentLogical.range.from || target.token.to > currentLogical.range.to ||
+          target.token.to <= target.token.from || selector.mode !== "ordered" || !isLocalOptionalInspectionAddress(selector) ||
           selector.statementId !== statementId || selector.statementId !== target.owner.statementId ||
           selector.bindingId !== target.owner.bindingId || selector.versionId !== target.owner.versionId ||
           target.owner.type !== statement.valueType?.kind) return null;

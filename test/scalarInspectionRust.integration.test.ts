@@ -283,6 +283,30 @@ it.each([["[]", "??", 0], ["none", "17", 17]] as const)(
       const graphTarget = { ...direct, token: { from: start, to: start + token.length },
         authored: { node: initializer === "none" ? graphRoot.right : graphRoot, logical: graphLogical } };
       expect(readDslScalarInspectionRows(saved, graphTarget, graphPayload.inspectionResult, proof!)).toBeNull();
+      if (initializer === "none") {
+        const wrongTokens = [
+          { from: graphLogical.range.from - 4, to: graphLogical.range.from - 3 },
+          { from: 6, to: 12 },
+          { from: -1, to: 0 },
+          { from: text.length + 1, to: text.length + 2 }
+        ];
+        const wrongTokenValues = wrongTokens.flatMap(badToken => [
+          readDslScalarInspectionRows(saved, { ...graphTarget, token: badToken }, graphPayload.inspectionResult, proof!),
+          readDslScalarInspectionRows(plain, { ...direct, token: badToken }, localPayload.inspectionResult, proof!)
+        ]);
+        const contradictory = new Map(evaluation.computedScalarBindingVersions);
+        const executed = contradictory.get(selector.versionId)!;
+        contradictory.set(selector.versionId, { ...executed,
+          evaluation: { status: "ok", type: { kind: "number" }, value: { kind: "number", value: value + 1 } } });
+        const missing = { ...evaluation, computedScalarBindingVersions: undefined };
+        const mismatch = { ...evaluation, computedScalarBindingVersions: contradictory };
+        const wrongProofs = [true, false].flatMap(requiresExecutionOrdering =>
+          [missing, mismatch].map(state => readDslEvaluationResult({ ...direct, requiresExecutionOrdering }, state)));
+        expect({ wrongTokenValues, wrongProofs }).toEqual({
+          wrongTokenValues: Array(wrongTokenValues.length).fill(null),
+          wrongProofs: Array(wrongProofs.length).fill(null)
+        });
+      }
       expect(readDslEvaluationResult(direct, { ...evaluation, computedScalarBindings: undefined })).toBeNull();
       const conflicting = new Map(evaluation.computedScalarBindings);
       conflicting.set(direct.owner.bindingId, { status: "ok", type: { kind: "number" }, value: { kind: "number", value: value + 1 } });
