@@ -136,7 +136,37 @@ describe("#2155 exact authored array selection", () => {
       selector: { mode: "ordered", targetPath: [] }, expression: "items.length",
       token: { from: normalized.indexOf(length) + property, to: normalized.indexOf(length) + property + 6 }
     });
-    expect(queryDslEvaluationResult(doc, { line: 4, character: length.indexOf("items") })).toBeNull();
+    const receiver = length.indexOf("items");
+    const propertyTarget = queryDslEvaluationResult(doc, { line: 4, character: property })!;
+    for (const [from, width] of [[receiver, 5], [property, 6]] as const) {
+      for (const character of [from, from + 2, from + width]) {
+        expect(queryDslEvaluationResult(doc, { line: 4, character })).toEqual({
+          ...propertyTarget, token: { from: normalized.indexOf(length) + from, to: normalized.indexOf(length) + from + width }
+        });
+      }
+    }
+    expect(queryDslEvaluationResult(doc, { line: 4, character: receiver - 2 })).toBeNull();
+    expect(queryDslEvaluationResult(doc, { line: 1, character: lines[1]!.indexOf("items") })).toBeNull();
+  });
+
+  it.each([true, undefined] as const)("#2361 pairs the two length tokens without claiming unrelated carets (rolePostfix=%s)", authored => {
+    const line = "const count: number = items.length + 1  // items.length";
+    const lines = ["nui 1", "const items: number[] = [2, 7]", line];
+    const doc = compiled(lines.join("\r\n"), authored);
+    const query = (character: number) => queryDslEvaluationResult(doc, { line: 2, character });
+    const receiver = line.indexOf("items");
+    const property = line.indexOf("length");
+    const start = lines.join("\n").indexOf(line);
+    const selected = query(property)!;
+    expect(selected).toMatchObject({
+      selector: { mode: "ordered", targetPath: [{ role: "left" }] }, expression: "items.length",
+      token: { from: start + property, to: start + property + 6 }
+    });
+    expect(query(receiver)).toEqual({ ...selected, token: { from: start + receiver, to: start + receiver + 5 } });
+    expect(query(receiver + 5)).toEqual(query(receiver)); // exact receiver terminal
+    expect(query(line.indexOf("+"))).toMatchObject({ expression: "+", selector: { targetPath: [] } });
+    expect(query(line.indexOf("//") - 1)).toBeNull();
+    expect(query(line.lastIndexOf("length"))).toBeNull();
   });
 
   it("retains an authored multiline pair, spaced receiver and numeric step trivia", () => {
@@ -161,15 +191,21 @@ describe("#2155 exact authored array selection", () => {
     const points = [{ line: 2, character: lines[2]!.indexOf("items") },
       { line: 3, character: lines[3]!.indexOf("length") }];
     const owners = points.map(caret => queryDslEvaluationResult(doc, caret)!.owner);
+    const lengthReceiver = { line: 3, character: lines[3]!.indexOf("items") };
     const namespace = doc.sourceLexicalNamespace!;
     const arrays = namespace.geometryArraySemanticAnalysis!;
     const [carrier] = arrays.genericValues;
     if (!carrier) throw new Error("missing authored collection");
     const refuse = (candidate: typeof doc) => {
-      for (const caret of points) expect(queryDslEvaluationResult(candidate, caret)).toBeNull();
+      for (const caret of [...points, lengthReceiver]) expect(queryDslEvaluationResult(candidate, caret)).toBeNull();
     };
     refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
       ...arrays, genericValuesByStatementIndex: new Map([[carrier.statementIndex, { ...carrier, name: "another" }]])
+    } } });
+    const withoutIdentity = new Map(arrays.genericValuesByStatementId);
+    expect(withoutIdentity.delete(carrier.statementId)).toBe(true);
+    refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {
+      ...arrays, genericValuesByStatementId: withoutIdentity
     } } });
     const wrongId = { ...carrier, statementId: "another" };
     refuse({ ...doc, sourceLexicalNamespace: { ...namespace, geometryArraySemanticAnalysis: {

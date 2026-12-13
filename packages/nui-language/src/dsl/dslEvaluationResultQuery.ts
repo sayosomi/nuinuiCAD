@@ -725,13 +725,29 @@ const selectionForInitializer = (
       } else if ((node.kind === "valueIf" || node.kind === "valueMatch") && token.kind === "literal" && token.literal.kind === "choice" &&
           token.literal.raw === (node.kind === "valueIf" ? "if" : "match") && token.literal.span.start === node.span.start) {
         span = token.literal.span;
+      } else if (node.kind === "geometryProperty" && token.kind === "reference" && isInspectionCollectionLength(node)) {
+        if (token.name === node.elementName && sameSpan(token.nameSpan, node.elementNameSpan) &&
+            sameSpan(token.span, node.elementNameSpan) && token.span.start === node.span.start) {
+          const i = lowerBound(tokens.length, index => spanOf(tokens[index]!).start < token.span.start);
+          const member = tokens[i + 1];
+          if (tokens[i] === token && member?.kind === "rolePostfixProperty" && member.role === "member" &&
+              !member.optional && member.property === "length" && sameSpan(member.propertySpan, node.propertySpan) &&
+              member.span.end === node.span.end && token.span.end <= member.operatorSpan.start &&
+              proveCollection?.(node)) span = token.nameSpan;
+        }
       } else if (node.kind === "geometryProperty" && token.kind === "geometryProperty") {
         if (sameSpan(token.span, node.span) && sameSpan(token.elementNameSpan, node.elementNameSpan) &&
             sameSpan(token.propertySpan, node.propertySpan) && token.elementName === node.elementName &&
-            token.property === node.property) span = node.propertySpan;
+            token.property === node.property) {
+          // Legacy lexing returns one token for both parts. Add only the
+          // proven collection receiver, not a new target for the dot.
+          span = isInspectionCollectionLength(node) &&
+            classifyDslCaretHit(caretSpan(token.elementNameSpan), local, length) !== "none" &&
+            logicalText.slice(token.elementNameSpan.end, token.propertySpan.start).trim() === "." &&
+            proveCollection?.(node) ? token.elementNameSpan : node.propertySpan;
+        }
       } else if (node.kind === "geometryProperty" && token.kind === "rolePostfixProperty") {
-        // The compiled node proves the receiver and read. Only a geometry
-        // selector inside its property span can select that numeric value.
+        // Match the authored member or geometry selector to the compiled read.
         if (token.role === "member" && !token.optional && token.property === "length" &&
             sameSpan(token.propertySpan, node.propertySpan) && proveCollection?.(node)) {
           span = token.propertySpan;

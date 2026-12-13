@@ -140,12 +140,15 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
 it("#2155 displays and copies just the selected index or length value from the native command", async () => {
   const lines = [
     "nui 1", "const items: number[] = [2, 7]", "const result: number = items[0 + 1]",
-    "const count: number = items.length", "const invalid: number = items[8]"
+    "const count: number = items.length", "const invalid: number = items[8]",
+    "const empty: number[] = []", "const zero: number = empty.length"
   ];
   const { fixture, run, pickers, request } = setup(lines.join("\n"), "en", true);
   const inspected = [
     [2, "items", "7", "items[0 + 1]"], [2, "[", "7", "items[0 + 1]"], [2, "]", "7", "items[0 + 1]"],
-    [2, "+", "1", "0 + 1"], [2, "0", "0", "0"], [3, "length", "2", "items.length"]
+    [2, "+", "1", "0 + 1"], [2, "0", "0", "0"],
+    [3, "items", "2", "items.length"], [3, "length", "2", "items.length"],
+    [6, "empty", "0", "empty.length"], [6, "length", "0", "empty.length"]
   ] as const;
   for (const [line, token, value, expression] of inspected) {
     fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
