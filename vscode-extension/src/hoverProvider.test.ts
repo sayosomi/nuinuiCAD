@@ -158,6 +158,36 @@ describe("VS Code native nui Hover provider", () => {
     expect(evaluateCurrent).not.toHaveBeenCalled();
   });
 
+  it("#2040 does not evaluate Style or Layer names collocated with geometry", async () => {
+    const lines = [
+      "nui 1", "style A {", "  width: 2px,", "}", "layer A",
+      "point A[A] in A = coordinate(x: 1, y: 2)",
+      "point B = offset(from: A, dx: 1, dy: 0)",
+      "layout L {", "}", "svg Preview(layout: L, layers: [::A])"
+    ];
+    const source = lines.join("\r\n");
+    const document = documentFor(source);
+    const session = createLanguageAnalysisSession(source);
+    const snapshot = runtimeSnapshotFor(session);
+    const evaluateCurrent = vi.fn(async () => snapshot);
+    const provider = createNuiHoverProvider(() => session, { evaluateCurrent } as NuiHoverRuntimeEvaluationService);
+    const hoverAt = (line: number, character: number) =>
+      provider.provideHover(document as vscode.TextDocument, new vscode.Position(line, character), tokenFor());
+
+    for (const [line, character] of [
+      [1, "style ".length], [4, "layer ".length], [5, "point A[".length],
+      [5, "point A[A] in ".length], [9, lines[9].indexOf("::A") + 2]
+    ]) {
+      expect(await hoverAt(line, character)).toBeUndefined();
+    }
+    expect(evaluateCurrent).not.toHaveBeenCalled();
+    const character = lines[6].indexOf("from: A") + "from: ".length;
+    const hover = await hoverAt(6, character) as vscode.Hover | undefined;
+    expect(hover?.range).toMatchObject({ start: { line: 6, character }, end: { line: 6, character: character + 1 } });
+    expect((hover?.contents as vscode.MarkdownString | undefined)?.value).toContain("A · free point");
+    expect(evaluateCurrent).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the file-scoped nui selector", () => {
     expect(nuiHoverSelector).toEqual({ language: "nui", scheme: "file" });
   });

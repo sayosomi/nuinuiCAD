@@ -18,6 +18,7 @@ import {
 } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
+import { effectiveDrawingModifierResolutionsFromResult } from "../src/model/drawingModifierInspection";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import type { ComputedJoinedPath, GeometryInputTarget } from "../src/types/geometry";
 import {
@@ -158,6 +159,65 @@ beforeAll(() => {
   if (runRustParity) rustStdio = createRustStdioParityClient(repoRoot);
 });
 afterAll(() => rustStdio?.dispose());
+
+it.each([["Outline", "Outline"], ["Ink", "Seam"]])(
+  "#2040 uses the authored geometry, Style and Layer identities (%s, %s)",
+  async (ink, layer) => {
+    const source = [
+      "nui 1", `style ${ink} {`, "  width: 4px,", "}", `layer ${layer}`,
+      `line Outline[${ink}] in ${layer} = segment(start: (2, 3), end: (14, 8))`,
+      "point Probe = coordinate(x: Outline#end#x, y: Outline#start#y)"
+    ].join("\n");
+    const fixture = fixtureFromSource(source);
+    const compiled = fixture.compiled!.doc;
+    const outline = fixture.elements.find(element => element.name === "Outline")!;
+    const probe = fixture.elements.find(element => element.name === "Probe")!;
+    const index = compiled.sourceLexicalNamespace!;
+    const styleDeclaration = index.styleDeclarations.find(declaration => declaration.statement.line === 2)!;
+    const layerDeclaration = index.layerDeclarations.find(declaration => declaration.statement.line === 5)!;
+    const outlineIndex = compiled.statements.findIndex(statement => statement.line === 6);
+    const membership = index.layerMembershipsByStatementIndex.get(outlineIndex)!;
+    const probeIndex = compiled.statements.findIndex(statement => statement.line === 7);
+    expect(compiled.statements[outlineIndex]).toMatchObject({ kind: "element", name: "Outline" });
+    expect(compiled.statements[probeIndex]).toMatchObject({ kind: "element", name: "Probe" });
+    expect(compiled.statementMap!.elementIdByStatementIndex.get(outlineIndex)).toBe(outline.id);
+    expect(compiled.statementMap!.elementIdByStatementIndex.get(probeIndex)).toBe(probe.id);
+    const propertyEdges = compiled.typedDependencyGraph!.edges.filter(edge =>
+      edge.kind === "geometry-property" && edge.from.kind === "element" && edge.from.id === probe.id
+    );
+    // The two endpoint-axis reads share one required dependency on Outline.final.
+    expect(propertyEdges).toEqual([expect.objectContaining({
+      from: expect.objectContaining({ kind: "element", id: probe.id, statementIndex: probeIndex }),
+      to: expect.objectContaining({
+        kind: "geometry-stage", ownerId: outline.id, statementIndex: outlineIndex, stagePath: ["final"]
+      }),
+      requiredness: "required"
+    })]);
+    expect(new Set([membership.sourceStatementId, styleDeclaration.statementId, layerDeclaration.statementId]).size).toBe(3);
+    expect(compiled.document.sourceLayerMembershipsBySourceStatementId?.get(membership.sourceStatementId))
+      .toMatchObject({ layerIdentity: layerDeclaration.statementId, layerName: layer, explicit: true });
+    const identity = `source-style:0:${styleDeclaration.statementId.length}:${styleDeclaration.statementId}`;
+    expect(outline.modifierSourceIdentities).toEqual([identity]);
+
+    const options = optionsFor(fixture);
+    const payloads = [evaluateElementsReferencePayload(fixture.elements, options)];
+    if (runRustParity) {
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      payloads.push(await rustStdio!.evaluate(fixture.elements, options));
+    }
+    for (const payload of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect(result.computedGeometry.get(outline.id)).toMatchObject({
+        kind: "line", start: { x: 2, y: 3 }, end: { x: 14, y: 8 }
+      });
+      expect(result.computedGeometry.get(probe.id)).toMatchObject({ kind: "point", x: 14, y: 3 });
+      expect(effectiveDrawingModifierResolutionsFromResult(result).get(outline.id)?.widthPx).toEqual({
+        value: 4, winner: { ownerElementId: outline.id, modifierName: ink, modifierSourceIdentity: identity }
+      });
+    }
+  }, runRustParity ? 30000 : undefined
+);
 
 it("preserves selected stages through immutable geometry aliases", async () => {
   const cases = buildSay433TypeScriptCases();

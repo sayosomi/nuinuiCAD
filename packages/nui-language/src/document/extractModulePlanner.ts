@@ -23,7 +23,7 @@ import { parseDslSourceReference } from "../dsl/dslReferenceTokens";
 import type { DslModuleParameterType, DslStatement } from "../dsl/dslTypes";
 import { DSL_INDENT, formatDslName } from "../dsl/dslTokens";
 import type { SourceSnapshot } from "../dsl/logicalStatementSourceMap";
-import { resolveSourceLexicalPath } from "../dsl/sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, sourceDeclarationsInNamespace } from "../dsl/sourceLexicalNamespaceIndex";
 import { mutationWriteParameterKeysFor } from "../dsl/moduleMutationOwnership";
 import type { ModuleRecordSourceTarget, ResolvedModuleRecordExport } from "../dsl/moduleSemanticTypes";
 import type { RecordFieldIdentity } from "../dsl/recordSemanticAnalysis";
@@ -1406,7 +1406,7 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
   const { statementMap, namespace, source, ordered, first, firstScope, firstModuleOwnerIndex, containingModuleDefinition, selectedIndexSet } = admission;
 
   for (const generatedName of [moduleName, instanceName]) {
-    if ((namespace.declarationsByScopeAndName.get(firstScope)?.get(generatedName) ?? []).length > 0) {
+    if (sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(firstScope)?.get(generatedName) ?? []).length > 0) {
       return reject(
         "name-collision",
         `生成名「${generatedName}」は対象 lexical scope の既存 declaration と衝突します。`
@@ -1703,7 +1703,9 @@ export const planExtractModule = (input: ExtractModulePlanInput): ExtractModuleP
 
   const generatedParameterNameByIdentity = new Map<string, string>();
   const occupiedGeneratedNames = new Set(selectedDeclarationNames);
-  for (const name of namespace.declarationsByScopeAndName.get(firstScope)?.keys() ?? []) occupiedGeneratedNames.add(name);
+  for (const declaration of sourceDeclarationsInNamespace(namespace.declarationsByScope.get(firstScope) ?? [])) {
+    occupiedGeneratedNames.add(declaration.name);
+  }
   for (const dependency of dependencies) {
     let generatedName = dependency.name;
     if (dependency.recordTypeIdentity && firstModuleOwnerIndex !== null) {

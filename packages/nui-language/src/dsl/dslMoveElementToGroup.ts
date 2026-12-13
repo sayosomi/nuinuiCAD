@@ -10,7 +10,7 @@ import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import { parseDslSnapshot } from "./dslParser";
 import { formatDslReferencePath, readDslReferencePathSegments } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
-import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 import { DSL_INDENT } from "./dslTokens";
 import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import type { DslDiagnostic } from "./dslTypes";
@@ -668,7 +668,8 @@ export const planMoveElementReferenceProof = (
     : [...namespaceBefore?.scopeIndex.scopes.values() ?? []]
       .find(scope => scope.kind === "group" && scope.openingStatementIndex === destinationIndex)?.id;
   if (!destinationScopeId || !name) return reject("source-boundary");
-  if (namespaceBefore?.declarationsByScopeAndName.get(destinationScopeId)?.has(name)) return reject("collision");
+  const destinationDeclarations = namespaceBefore?.declarationsByScopeAndName.get(destinationScopeId)?.get(name) ?? [];
+  if (sourceDeclarationsInNamespace(destinationDeclarations).length > 0) return reject("collision");
   if (destinationIndex !== undefined) {
     for (const index of [destinationIndex, ...(ordinaryGroups(compiled, destinationIndex) ?? []).map(group => group.statementIndex)]) {
       affectedStatements.add(index);

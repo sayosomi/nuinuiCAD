@@ -30,6 +30,7 @@ import {
   resolveAuthoredSourceGeometryDeclaration,
   resolveSourceLexicalPath,
   resolveSourceLexicalPathSegments,
+  resolveSourceOutputLayerPath,
   resolveSourceLexicalDeclaration,
   type SourceLexicalDeclaration
 } from "./sourceLexicalNamespaceIndex";
@@ -532,7 +533,8 @@ const addQualifiedPathOccurrences = (
   statementIndex: number,
   nameSpan: { start: number; end: number },
   finalTarget: DslSemanticIdentity | null,
-  authoredRolePath?: true
+  authoredRolePath?: true,
+  outputLayer?: true
 ) => {
   const physical = physicalRange(compiled, statementIndex, nameSpan);
   const namespace = compiled.sourceLexicalNamespace;
@@ -541,7 +543,9 @@ const addQualifiedPathOccurrences = (
   const pathText = source.slice(physical.from, physical.to);
   const path = parseDslReferenceToken(pathText);
   const lookupIndex = extractOperandLookupIndex(compiled.statements, statementIndex);
-  const resolved = resolveSourceLexicalPathSegments(namespace, lookupIndex, path, { authoredRolePath });
+  const resolved = outputLayer
+    ? resolveSourceOutputLayerPath(namespace, compiled.statements, lookupIndex, path)
+    : resolveSourceLexicalPathSegments(namespace, lookupIndex, path, { authoredRolePath });
   if (resolved.segments.length !== path.segments.length) return;
   // A caller prefix can end immediately before another :: in the full
   // source. Read the exact proved slice so that separator is not consumed.
@@ -2228,7 +2232,7 @@ const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccur
       addQualifiedPathOccurrences(compiled, add, statementIndex, {
         start: valueStart + start + parsed.reference.pathRange.start,
         end: valueStart + start + parsed.reference.pathRange.end
-      }, null);
+      }, null, undefined, true);
     }
   }
 };

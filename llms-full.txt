@@ -99,6 +99,14 @@ receiver. Choice literals use `@option`; declarations such as
 `choice(left, right)` leave their option names unprefixed. See
 [Expressions](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/expressions.md) for the rules that make a reference available.
 
+## Lexical namespaces
+
+Ordinary declarations, Styles, and Layers have separate names within the same
+lexical scope. A line, Style, and Layer may all be named `Outline`. In
+`line Outline[Outline] in Outline`, the brackets select the Style, `in Outline`
+selects the Layer, and an ordinary geometry reference selects the line.
+Only declarations in the same namespace shadow or collide with one another.
+
 ## Statement spellings
 
 The following table lists the statement words currently recognized by the
@@ -3032,9 +3040,9 @@ blocks are rejected.
 ## Scope and instance presentation
 
 Declare a Style at the root, inside a Group, or inside a Module. A bare
-selector resolves to the nearest declaration, even if that declaration
-appears later. Another kind of declaration with the same name blocks lookup;
-lookup in a Module does not reach the document root. A Group header uses
+selector resolves to the nearest Style declaration, even if it appears later.
+Ordinary declarations and Layers with the same name do not shadow a Style.
+Style lookup in a Module does not reach the document root. A Group header uses
 its parent scope.
 
 A named instance can use Styles after its name, before its options and Layer.
@@ -3183,8 +3191,10 @@ placement and preserves legal overlapping geometry.
 Print supports paper sizes `a4` and `a3`, orientations `portrait` and
 `landscape`, and a required finite,
 non-negative `overlap`. Both print and SVG require a nonempty `layers: [layer,
-...]` selector. Layer references resolve through the ordinary lexical namespace
-to declaration identities; `default` is selectable explicitly. A drawable is
+...]` selector. Selectors resolve to Layer declaration identities. A bare name
+uses the Layer namespace, `::Outline` selects a root Layer, and
+`Detail::Outline` traverses the ordinary Group `Detail` before selecting its
+Layer `Outline`. `default` is selectable explicitly. A drawable is
 included only when its source layer is selected, independently of Canvas
 visibility. A valid selector that matches no drawable produces an explicit
 empty output. Missing, malformed, empty, unresolved, inaccessible, ambiguous,

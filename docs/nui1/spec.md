@@ -448,10 +448,12 @@ properties startAngleDeg and endAngleDeg.
 
 ## Namespace and scope
 
-Named declarations participate in one lexical namespace within their scope.
-This includes scalars, geometry, layers, groups, module definitions, and module
-instances. A name may be declared only once in one scope. Nested scopes may
-reuse a name without changing the meaning of an already-resolved outer binding.
+Each lexical scope has separate namespaces for ordinary declarations, Styles,
+and Layers. Ordinary declarations include scalars, geometry, Groups, Module
+definitions, and Module instances. A Style, a Layer, and an ordinary declaration
+may have the same name in one scope. Duplicate or ambiguous declarations in
+the same namespace still follow that namespace's existing rules. A nearer
+declaration only shadows a name in its own namespace.
 
 Declarations are resolved in their legal lexical scope regardless of source
 position. The compiler's canonical dependency graph schedules required nodes;
@@ -1180,7 +1182,7 @@ Saved `.nui` text remains canonical, including comments and authored layout.
 
 `layer NAME` declares one source layer without opening a block. It is allowed
 at document root and inside `group`, Module, and `example` bodies. Layer
-declarations use the ordinary lexical namespace and have stable source identities.
+declarations use the Layer namespace and have stable source identities.
 Same-name declarations in distinct legal scopes remain distinct. A Module body
 does not resolve an outer layer implicitly. Declarations may appear before or
 after their uses when ordinary lexical scope permits the reference. A layer
@@ -1233,8 +1235,8 @@ Style selection remains independent from layer membership. A drawable without
 `in` belongs to the built-in `default` layer; an explicit `in default` is also
 valid. Layer references resolve to declaration identities rather than names
 alone. Undefined, inaccessible, ambiguous, duplicate, and non-layer targets
-are diagnostics. A name shadowed by a nearer lexical declaration resolves to
-that declaration, which must itself be a layer.
+are diagnostics. A nearer Layer shadows an outer Layer. An ordinary
+declaration or Style with the same name does not participate in membership lookup.
 
 The clause applies to drawable declarations, including a drawable created by
 `from(source: value)`. A singular immutable geometry declaration may instead
@@ -1248,7 +1250,7 @@ non-drawable and has no runtime membership; a drawable that uses the const has
 its own independent membership. Every concrete runtime drawable has exactly one
 effective membership. Repeated instances keep distinct runtime drawable and
 geometry identities, even when their Module-body source declaration is shared.
-An instance's Layer resolves in the instance caller's ordinary lexical scope;
+An instance's Layer resolves in the Layer namespace of the instance caller's lexical scope;
 it changes only descendant presentation membership, not geometry construction,
 evaluation, or Module argument binding. Module bodies do not capture caller
 layers. An explicitly assigned Module-body drawable retains its definition-
@@ -1526,7 +1528,7 @@ of `print` and `svg` outputs.
 Nested groups may contain members with names that exist in an outer group. The
 same lexical-scope and dependency-graph resolution rules apply in every group.
 Groups may declare layers in their lexical scope; nested group declarations
-shadow outer layers by ordinary lexical resolution. A Group header may select
+shadow outer layers in the Layer namespace. A Group header may select
 one Layer with `in NAME` after an optional `[Style]` selector. Its resolved
 assignment is inherited by unannotated drawable descendants, including through
 unannotated nested Groups and existing unannotated Module instances. The
@@ -1584,10 +1586,10 @@ retain their meaning even if a const has the same name. Computed
 initializers, aliases, and non-const targets are not accepted.
 
 A Style may be declared at the document root, in a Group, or in a Module
-body. A selector is a single bare name. It resolves to the nearest declaration
-of that name, including forward declarations. Same-scope collisions are
-errors. A nearer non-Style declaration blocks lookup, even if an outer
-Style has the same name. A Module body cannot look outside its own Module,
+body. A selector is a single bare name. It resolves to the nearest Style
+of that name, including forward declarations. Same-scope Style duplicates
+are errors. Other kinds of declaration do not shadow a Style. A Module body
+cannot look outside its own Module,
 not even to the same document's root. A Group header resolves its selectors
 in its parent scope, not in the Group body.
 
@@ -2198,8 +2200,10 @@ svg 型紙SVG(
 Defaults are `layout.scale = 1`, target-group local origin, inherited place
 scale, `place.angle = 0`, `place.mirror = false`, portrait orientation, and
 0 mm SVG margin. Both `print` and `svg` require a nonempty `layers: [layer,
-...]` selector. References use the ordinary lexical source namespace and resolve
-to layer declaration identities. `default` is selectable explicitly. Paper
+...]` selector. A bare selector resolves in the Layer namespace; `::Outline`
+selects a root Layer. In `Detail::Outline`, the prefix traverses an ordinary
+container and the terminal name resolves in that scope's Layer namespace.
+Selectors identify Layer declarations, not spelling alone. `default` is selectable explicitly. Paper
 sizes `a4` and `a3` and orientations `portrait` and `landscape` are dedicated
 print syntax and do not use choice-literal spelling. Only
 drawables whose source membership is selected are included; Canvas visibility

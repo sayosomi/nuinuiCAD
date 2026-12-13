@@ -301,13 +301,24 @@ describe("#1776 lexical Style authoring", () => {
     expect(completionAt(unrelated, caret)?.category).not.toBe("modifierReference");
   });
 
-  it("does not introduce references for an unresolved selector or a shadowing non-Style", () => {
+  it("does not allow a non-Style declaration to shadow Style source queries", () => {
     const text = scoped.replace("  style Ink {\n    width: 2px,\n  }", "  point Ink = coordinate(x: 2, y: 2)");
     const snapshot = snapshotFor(text);
     const ref = rangeAfter(text, "instance Draw[", "Ink");
-    expect(queryDslDefinition({ ...snapshot, position: ref.from + 1 })).toBeNull();
-    expect(queryDslReferences({ ...snapshot, position: ref.from + 1 })).toBeNull();
-    expect(completion(text, "instance Draw[I")?.candidates).toEqual([]);
+    expect(queryDslDefinition({ ...snapshot, position: ref.from + 1 })).toEqual({
+      declarationRange: rangeAfter(text, "\nstyle ", "Ink"), referenceRange: ref
+    });
+    expect(queryDslReferences({ ...snapshot, position: ref.from + 1 })?.referenceRanges).toEqual([
+      rangeAfter(text, "group Front[", "Ink"), ref, rangeAfter(text, "point Surface[", "Ink")
+    ]);
+    expect(completion(text, "instance Draw[I")?.candidates.map(item => item.label)).toEqual(["Ink"]);
+
+    const missing = text.replace("instance Draw[Ink]", "instance Draw[Missing]");
+    const missingRef = rangeAfter(missing, "instance Draw[", "Missing");
+    const unresolved = snapshotFor(missing);
+    expect(queryDslDefinition({ ...unresolved, position: missingRef.from + 1 })).toBeNull();
+    expect(queryDslReferences({ ...unresolved, position: missingRef.from + 1 })).toBeNull();
+    expect(completion(missing, "instance Draw[Miss")?.candidates.map(item => item.label)).toEqual(["Ink"]);
   });
 });
 

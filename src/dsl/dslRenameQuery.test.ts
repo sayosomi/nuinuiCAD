@@ -43,6 +43,32 @@ const applyEdits = (source: string, edits: readonly { from: number; to: number; 
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((text, edit) => `${text.slice(0, edit.from)}${edit.newText}${text.slice(edit.to)}`, source);
 
+it("#2040 renames only the chosen declaration and the exact qualified segment", () => {
+  const lines = [
+    "nui 1", "style Outline {", "  width: 2px,", "}", "layer Outline",
+    "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
+    "line Copy = segment(start: Outline#start, end: (0, 10))",
+    "group Detail {", "  layer Outline", "}",
+    "layout L {", "}", "svg Preview(layout: L, layers: [Detail::Outline, ::Outline])"
+  ];
+  const source = lines.join("\n");
+  const cases = [
+    ["style Outline", 6, "Ink", [[1, "style Ink {"], [5, lines[5].replace("[Outline]", "[Ink]")]]],
+    ["in Outline", 3, "Seam", [[4, "layer Seam"], [5, lines[5].replace("in Outline", "in Seam")], [12, lines[12].replace(", ::Outline", ", ::Seam")]]],
+    ["start: Outline#start", 7, "Edge", [[5, lines[5].replace("line Outline", "line Edge")], [6, lines[6].replace("Outline#start", "Edge#start")]]],
+    ["Detail::Outline", 0, "Details", [[7, "group Details {"], [12, lines[12].replace("Detail::Outline", "Details::Outline")]]],
+    ["Detail::Outline", 8, "LocalLayer", [[8, "  layer LocalLayer"], [12, lines[12].replace("Detail::Outline", "Detail::LocalLayer")]]]
+  ] as const;
+  for (const [token, within, replacement, replacements] of cases) {
+    const result = planDslRenameEditsResult(snapshot(source), at(source, token, within + 1), replacement);
+    expect(result.status, token + " → " + replacement).toBe("ok");
+    if (result.status !== "ok") continue;
+    const expected = [...lines];
+    for (const [line, text] of replacements) expected[line] = text;
+    expect(applyEdits(source, result.plan.edits)).toBe(expected.join("\n"));
+  }
+});
+
 it("#2165 edits only the selected Layer declaration and its const and drawable references", () => {
   const source = [
     "nui 1", "layer Ink", "point Origin = coordinate(x: 3, y: 4)",
@@ -576,13 +602,23 @@ describe("host-neutral DSL rename query", () => {
     expect(moduleSemanticStableFingerprint(candidate)).toBe(moduleSemanticStableFingerprint(compiled));
   });
 
-  it("rejects imported extract name collisions and source-reference capture", async () => {
-    const collisionSource = `${importedExtractRenameSource}\nlayer Renamed`;
+  it("allows a Layer name but rejects ordinary same-scope collision and capture during imported extract rename", async () => {
+    const layerSource = `${importedExtractRenameSource}\nlayer Renamed`;
+    const layerFixture = await importedExtractRenameSnapshot(layerSource);
+    const offset = layerSource.indexOf("extract E") + "extract ".length;
+    expect(layerFixture.graph.valid).toBe(true);
+    expect(layerFixture.compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
+    const renamed = planDslRenameEditsResult(layerFixture.renameSnapshot, offset, "Renamed");
+    if (renamed.status !== "ok") throw new Error("Cross-namespace rename rejected");
+    expect(applyEdits(layerSource, renamed.plan.edits)).toBe(layerSource
+      .replace("extract E(", "extract Renamed(")
+      .replace("reverse E::part()", "reverse Renamed::part()"));
+
+    const collisionSource = `${importedExtractRenameSource}\nconst Renamed: number = 99`;
     const collisionFixture = await importedExtractRenameSnapshot(collisionSource);
-    const collisionOffset = collisionSource.indexOf("extract E") + "extract ".length;
     expect(collisionFixture.graph.valid).toBe(true);
     expect(collisionFixture.compiled.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
-    expect(planDslRenameEditsResult(collisionFixture.renameSnapshot, collisionOffset, "Renamed").status).toBe("rejected");
+    expect(planDslRenameEditsResult(collisionFixture.renameSnapshot, offset, "Renamed").status).toBe("rejected");
 
     const captureSource = [
       importedExtractRenameSource,
@@ -1604,6 +1640,93 @@ describe("host-neutral DSL rename query", () => {
       rejection: { reason: "same-scope-collision", conflictingName: "label", conflictingLine: 2 }
     });
   });
+
+  const namespaceOccupants = ["layer Taken", "style Taken {", "  width: 2px,", "}",
+    "line Painted[Taken] in Taken = segment(start: (0, 0), end: (8, 0))"];
+  it.each([
+    { family: "Style", identityKind: "modifier", body: [
+      "layer Taken", "point Taken = coordinate(x: 6, y: 4)",
+      "style Old {", "  width: 2px,", "}",
+      "style Blocker {", "  width: 3px,", "}",
+      "line Mark[Old] = segment(start: Taken, end: (10, 0))"
+    ] },
+    { family: "Layer", identityKind: "source", body: [
+      "style Taken {", "  width: 2px,", "}", "point Taken = coordinate(x: 6, y: 4)",
+      "layer Old", "layer Blocker", "line Mark[Taken] in Old = segment(start: Taken, end: (10, 0))"
+    ] },
+    { family: "ordinary geometry", identityKind: "element", body: [
+      ...namespaceOccupants, "point Old = coordinate(x: 1, y: 2)",
+      "point Blocker = coordinate(x: 5, y: 6)",
+      "line Mark = segment(start: Old, end: (10, 0))"
+    ] },
+    { family: "Module", identityKind: "module", body: [
+      ...namespaceOccupants, "module Old() {", "  point PointA = coordinate(x: 1, y: 2)", "}",
+      "module Blocker() {", "  point PointB = coordinate(x: 5, y: 6)", "}", "instance Call = Old()"
+    ] },
+    { family: "Module parameter", identityKind: "module", body: [
+      "module Measure(Old: number, Blocker: number) {",
+      ...namespaceOccupants.map(line => "  " + line),
+      "  point Mark = coordinate(x: Old, y: Blocker)", "}",
+      "instance Call = Measure(Old: 10, Blocker: 20)"
+    ] },
+    { family: "Record type", identityKind: "recordType", body: [
+      ...namespaceOccupants, "record Old(amount: number)", "record Blocker(amount: number)",
+      "const Input: Old = Old(amount: 10)", "const Result: number = Input.amount"
+    ] },
+    { family: "Record value", identityKind: "recordValue", body: [
+      ...namespaceOccupants, "record Config(amount: number)",
+      "const Old: Config = Config(amount: 10)", "const Blocker: Config = Config(amount: 12)",
+      "const Result: number = Old.amount"
+    ] },
+    { family: "carry", identityKind: "typed", body: [
+      ...namespaceOccupants, "const Blocker: number = 10",
+      "for i in range(min: 0, max: 0, step: 1) carry Old: number = 0 {",
+      "  next Old = i", "}", "const Result: number = Old"
+    ] }
+  ])("#2040 $family rename accepts an occupied different namespace but rejects a real collision",
+    ({ family, identityKind, body }) => {
+      const source = ["nui 1", ...body].join("\n");
+      const original = snapshot(source, 7, true);
+      expect(original.semantic!.compiled!.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      const oldOffsets = Array.from(source.matchAll(/\bOld\b/gu), match => match.index);
+      const occurrenceAt = (compiled: CompiledDslDocument, from: number, length: number) =>
+        createDslSemanticOccurrenceIndex(compiled).occurrences.find(item =>
+          item.from === from && item.to === from + length && item.identity.kind === identityKind);
+      const initial = occurrenceAt(original.semantic!.compiled!, oldOffsets[0]!, 3);
+      expect(initial?.kind).toBe("declaration");
+      expect(oldOffsets).toHaveLength(identityKind === "module" && body[0]?.startsWith("module Measure") ? 3 :
+        ["recordType", "typed"].includes(identityKind) ? 3 : 2);
+      const result = planDslRenameEditsResult(original, oldOffsets[0]!, "Taken");
+      if (!initial || result.status !== "ok") throw new Error(JSON.stringify({ initial, result }));
+      expect(result.plan.edits).toEqual(oldOffsets.map(from => ({
+        from, to: from + 3, expectedText: "Old", newText: "Taken"
+      })));
+      const nextSource = applyEdits(source, result.plan.edits);
+      expect(nextSource).toBe(source.replace(/\bOld\b/gu, "Taken"));
+      const next = compile(nextSource, 7, true);
+      expect(next.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+      let identity = initial.identity.kind === "modifier" ? { ...initial.identity, name: "Taken" } : initial.identity;
+      if (family === "carry") {
+        const owner = original.semantic!.compiled!.statements.findIndex(statement => {
+          const { from, to } = statement.documentRange;
+          return from <= oldOffsets[0]! && to > oldOffsets[0]! &&
+            source.slice(from, to).includes(" carry Old: number = 0");
+        });
+        expect(owner).toBeGreaterThanOrEqual(0);
+        expect(initial.identity).toEqual({ kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0:Old` });
+        identity = { kind: "typed", bindingId: `binding:rename-test:${owner}:carry:0:Taken` };
+      }
+      expect(oldOffsets.map((from, offset) => occurrenceAt(next, from + offset * 2, 5)?.identity))
+        .toEqual(oldOffsets.map(() => identity));
+      const collision = planDslRenameEditsResult(original, oldOffsets[0]!, "Blocker");
+      expect(collision).toMatchObject({
+        status: "rejected",
+        rejection: identityKind === "source"
+          ? { reason: "unavailable" } // Existing Layer queries use the generic refusal.
+          : { reason: "same-scope-collision", conflictingName: "Blocker" }
+      });
+    }
+  );
 
   it("renames an optional record member without touching the optional chaining operator", () => {
     const source = [

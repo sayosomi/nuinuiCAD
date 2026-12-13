@@ -38,8 +38,10 @@ placement and preserves legal overlapping geometry.
 Print supports paper sizes `a4` and `a3`, orientations `portrait` and
 `landscape`, and a required finite,
 non-negative `overlap`. Both print and SVG require a nonempty `layers: [layer,
-...]` selector. Layer references resolve through the ordinary lexical namespace
-to declaration identities; `default` is selectable explicitly. A drawable is
+...]` selector. Selectors resolve to Layer declaration identities. A bare name
+uses the Layer namespace, `::Outline` selects a root Layer, and
+`Detail::Outline` traverses the ordinary Group `Detail` before selecting its
+Layer `Outline`. `default` is selectable explicitly. A drawable is
 included only when its source layer is selected, independently of Canvas
 visibility. A valid selector that matches no drawable produces an explicit
 empty output. Missing, malformed, empty, unresolved, inaccessible, ambiguous,

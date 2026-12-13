@@ -12,6 +12,55 @@ const parseWithStableIds = (source: string) => {
 };
 
 describe("source lexical namespace index", () => {
+  it("#2040 resolves three same-name declarations in their separate selector contexts", () => {
+    const source = [
+      "nui 1",
+      "style Outline {", "  width: 2px,", "}",
+      "layer Outline",
+      "line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))",
+      "line Copy = segment(start: Outline#start, end: (0, -10))"
+    ].join("\n");
+    const { parsed, stableIds } = parseWithStableIds(source);
+    const index = buildSourceLexicalNamespaceIndex(parsed.statements, stableIds);
+    expect(parsed.diagnostics).toEqual([]);
+    expect.soft(index.diagnostics).toEqual([]);
+    expect(index.allDeclarations.filter(item => item.name === "Outline").map(item => [item.kind, item.statementId]))
+      .toEqual([["style", "stable-1"], ["layer", "stable-4"], ["geometry", "stable-5"]]);
+    const lineIndex = parsed.statements.findIndex(stmt => stmt.kind === "element" && stmt.name === "Outline");
+    const copyIndex = parsed.statements.findIndex(stmt => stmt.kind === "element" && stmt.name === "Copy");
+    expect.soft(index.styleSelectorsByStatementIndex.get(lineIndex)?.[0]?.declaration?.statementId).toBe("stable-1");
+    expect.soft(index.layerMembershipsByStatementIndex.get(lineIndex)).toMatchObject({ layerIdentity: "stable-4", explicit: true });
+    expect.soft(resolveSourceLexicalPath(index, copyIndex, { absolute: false, segments: ["Outline"] }))
+      .toMatchObject({ kind: "resolved", declaration: { kind: "geometry", statementId: "stable-5" } });
+    const compiled = compileDslDocument(source, { preparsed: parsed, assignedStatementIds: stableIds });
+    expect.soft(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  });
+
+  it("#2040 distinguishes inaccessible drawing declarations from wrong-kind and missing names", () => {
+    const source = [
+      "nui 1",
+      "style HiddenStyle {", "  width: 2px,", "}",
+      "layer HiddenLayer",
+      "module M(HiddenStyle: number, HiddenLayer: number, Wrong: number) {",
+      "  point Hidden[HiddenStyle] in HiddenLayer = coordinate(x: 0, y: 0)",
+      "  point NotDrawing[Wrong] in Wrong = coordinate(x: 0, y: 1)",
+      "  point Unknown[Missing] in Missing = coordinate(x: 0, y: 2)",
+      "}"
+    ].join("\n");
+    const { parsed, stableIds } = parseWithStableIds(source);
+    expect(parsed.diagnostics).toEqual([]);
+    const diagnostics = buildSourceLexicalNamespaceIndex(parsed.statements, stableIds).diagnostics;
+    const outcomes = diagnostics.map(item => [item.line, item.code, item.physicalSpan?.segments.map(span => source.slice(span.from, span.to)).join("")]);
+    expect(outcomes).toEqual([
+      [7, "style-reference-inaccessible", "HiddenStyle"],
+      [8, "style-reference-not-style", "Wrong"],
+      [9, "undefined-drawing-style", "Missing"],
+      [7, "layer-membership-inaccessible", "HiddenLayer"],
+      [8, "layer-membership-not-layer", "Wrong"],
+      [9, "layer-membership-undefined", "Missing"]
+    ]);
+  });
+
   it("resolves exact Style declarations in lexical scope, including Group headers and forward references", () => {
     const source = [
       "nui 1", "style Guide {", "  width: 1px,", "}",
@@ -36,7 +85,7 @@ describe("source lexical namespace index", () => {
     ]);
   });
 
-  it("rejects a shadowing non-Style and a Style outside a closed Module, but uses the caller's Style on the instance", () => {
+  it("ignores a non-Style shadow but keeps a closed Module boundary and caller Style", () => {
     const source = [
       "nui 1", "style Guide {", "  width: 1px,", "}",
       "group Outer {", "  point Guide = coordinate(x: 0, y: 0)",
@@ -48,8 +97,10 @@ describe("source lexical namespace index", () => {
     const index = buildSourceLexicalNamespaceIndex(parsed.statements, stableIds);
     expect(parsed.diagnostics).toEqual([]);
     expect(index.diagnostics.map(item => [item.line, item.code])).toEqual([
-      [7, "style-reference-not-style"], [10, "style-reference-inaccessible"]
+      [10, "style-reference-inaccessible"]
     ]);
+    const pointIndex = parsed.statements.findIndex(statement => statement.name === "A");
+    expect(index.styleSelectorsByStatementIndex.get(pointIndex)?.[0]?.declaration?.statementId).toBe("stable-1");
     for (const item of index.diagnostics) {
       const from = source.indexOf("[Guide]", source.split("\n").slice(0, item.line - 1).join("\n").length) + 1;
       expect(item.physicalSpan?.segments).toEqual([{ from, to: from + "Guide".length }]);

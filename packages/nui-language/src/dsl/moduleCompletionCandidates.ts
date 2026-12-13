@@ -37,7 +37,7 @@ import {
   type GeometryArrayCompletionContext
 } from "./dslGeometryArrayCompletionContext";
 import { isGeometryArrayTypeAssignable, type GeometryArrayType } from "./geometryArrayTypes";
-import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { numericGeometryPropertiesForStaticTarget, type NumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import type { DocumentQualifiedSemanticIdentity } from "../document/multiDocumentPrimitives";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
@@ -784,8 +784,11 @@ export const currentEmptyModuleNumericInitializerBindings = (
   const declared = namespace.allDeclarations.find(declaration => declaration.statementIndex === owner.openingStatementIndex);
   if (header?.kind !== "moduleDefinition" || declared?.kind !== "moduleDefinition" ||
       owner.id !== `module:${declared.statementId}` ||
-      namespace.declarationsByScopeAndName.get(declared.scopeId)?.get(header.name)?.length !== 1 ||
       new Set(header.parameters.map(parameter => parameter.name)).size !== header.parameters.length) return [];
+  const ordinary = sourceDeclarationsInNamespace(
+    namespace.declarationsByScopeAndName.get(declared.scopeId)?.get(header.name) ?? []
+  );
+  if (ordinary.length !== 1 || ordinary[0]?.statementId !== declared.statementId) return [];
 
   const ids = new Map(namespace.allDeclarations.map(declaration => [declaration.statementIndex, declaration.statementId]));
   const input = {

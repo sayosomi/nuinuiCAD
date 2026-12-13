@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
-import { createDslSemanticOccurrenceIndex } from "@nuinuicad/nui-language";
+import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { planExtractModule } from "@nuinuicad/nui-language/document";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
@@ -66,6 +66,71 @@ const expectCleanTransformedSource = (
 };
 
 describe("planExtractModule checkpoint 8 Module structures", () => {
+  const namespaceFixture = (sameNames: boolean, ordinary?: string) => [
+    "nui 1", "record Config(amount: number)", "module Outer(config: Config) {",
+    `  style ${sameNames ? "Extracted" : "Ink"} {`, "    width: 2px,", "  }",
+    `  layer ${sameNames ? "Part" : "Seam"}`,
+    `  layer ${sameNames ? "config__extract" : "GuideLayer"}`,
+    `  line Guide[${sameNames ? "Extracted" : "Ink"}] in ${sameNames ? "Part" : "Seam"} = segment(start: (0, 0), end: (8, 0))`,
+    ...(ordinary ? [`  const ${ordinary}: number = 2`] : []),
+    "  const inside: number = config.amount + 1", "}"
+  ].join("\n");
+
+  const planNamespaceFixture = (source: string) => {
+    const prepared = compileCurrent(source, undefined, true);
+    const selection = prepared.statements.findIndex(statement => statement.name === "inside");
+    expect(selection).toBeGreaterThan(0);
+    return planAt(source, selection, { authored: true });
+  };
+
+  it.each([
+    ["distinct names", false, undefined, "config__extract"],
+    ["same Style and Layer names", true, undefined, "config__extract"],
+    ["same names plus an ordinary parameter-name occupant", true, "config__extract", "config__extract2"]
+  ] as const)("#2040 generates exact Module, instance and Record parameter identities with %s",
+    (_case, sameNames, ordinary, parameter) => {
+      const source = namespaceFixture(sameNames, ordinary);
+      const { compiled, result } = planNamespaceFixture(source);
+      if (result.status !== "planned") throw new Error(JSON.stringify(result));
+      const outer = compiled.statements.findIndex(statement => statement.kind === "moduleDefinition" && statement.name === "Outer");
+      const outerSlot = { kind: "module", target: { kind: "moduleParameter", slot: {
+        definitionStatementId: statementIdAt(compiled, outer), parameterIndex: 0
+      } } } as const;
+      const record = compiled.statements.findIndex(statement => statement.name === "Config");
+      expect(result.dependencies).toEqual([expect.objectContaining({
+        name: "config", typeText: "Config", argumentSource: "config", identityKey: dslSemanticIdentityKey(outerSlot),
+        recordTypeIdentity: statementIdAt(compiled, record)
+      })]);
+      expect(result.generatedInstance).toMatchObject({ name: "Part", moduleName: "Extracted" });
+      const transformed = applyLineSplices(source, result.splices);
+      expect(transformed).toBe(source.replace("  const inside: number = config.amount + 1", [
+        `  module Extracted(${parameter}: Config) {`,
+        `    const inside: number = ${parameter}.amount + 1`,
+        "  }",
+        `  instance Part = Extracted(${parameter}: config)`
+      ].join("\n")));
+      const next = compileCurrent(transformed, "extract-2040-next", true);
+      const nextOuter = next.statements.findIndex(statement => statement.kind === "moduleDefinition" && statement.name === "Outer");
+      const nextExtracted = next.statements.findIndex(statement => statement.kind === "moduleDefinition" && statement.name === "Extracted");
+      const occurrences = createDslSemanticOccurrenceIndex(next).occurrences;
+      const configArg = transformed.lastIndexOf(": config)") + ": ".length;
+      const fieldOwner = transformed.indexOf(`${parameter}.amount`);
+      expect(occurrences.find(item => item.kind === "reference" && item.from === configArg)?.identity)
+        .toEqual({ ...outerSlot, target: { ...outerSlot.target, slot: {
+          definitionStatementId: statementIdAt(next, nextOuter), parameterIndex: 0
+        } } });
+      expect(occurrences.find(item => item.kind === "reference" && item.from === fieldOwner)?.identity)
+        .toEqual({ ...outerSlot, target: { ...outerSlot.target, slot: {
+          definitionStatementId: statementIdAt(next, nextExtracted), parameterIndex: 0
+        } } });
+    }
+  );
+
+  it.each(["Extracted", "Part"])("#2040 refuses ordinary occupancy of generated name %s", (ordinary) => {
+    const { result } = planNamespaceFixture(namespaceFixture(true, ordinary));
+    expectRejectedWithoutPatch(result, "name-collision");
+  });
+
   it("extracts a complete root module definition without leaking its parameters or public interface", () => {
     const source = [
       "nui 1",

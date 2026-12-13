@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, planSourceOutputSection, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { buildOutputPlan } from "../output/outputCore";
+import { projectEffectiveDrawableLayers } from "../model/effectiveDrawableLayer";
 
 const validSource = [
   "nui 1",
@@ -68,6 +73,69 @@ describe("SAY-63 output layers DSL v1", () => {
       { name: "标记", reference: "标记" }
     ]);
   });
+
+  it.each([
+    ["same names", "Outline", "Outline", "Outline", "Outline"],
+    ["distinct names", "RootInk", "DetailInk", "RootStroke", "DetailStroke"]
+  ])("#2040 selects the actual placed drawables by qualified Layer identity with %s",
+    (_variant, rootLayer, detailLayer, rootStyle, detailStyle) => {
+      const source = [
+        "nui 1", "const Outline: number = 7", `layer ${rootLayer}`,
+        `style ${rootStyle} {`, "  width: 2px,", "}",
+        "group Panel {",
+        `  line RootSeam[${rootStyle}] in ${rootLayer} = segment(start: (0, 0), end: (15, 0))`,
+        "  line Background = segment(start: (0, 3), end: (15, 3))",
+        "}",
+        "group Detail {",
+        `  layer ${detailLayer}`, `  style ${detailStyle} {`, "    width: 4px,", "  }",
+        `  line Outline[${detailStyle}] in ${detailLayer} = segment(start: (0, 0), end: (20, 0))`,
+        "}",
+        "layout L {", "  place Panel(at: (0, 0))", "  place Detail(at: (30, 0))", "}",
+        `print P(layout: L, layers: [::${rootLayer}], paper: a4, orientation: portrait, overlap: 10)`,
+        `svg S(layout: L, layers: [Detail::${detailLayer}])`
+      ].join("\n");
+      const result = compileFreshCanonicalText(source);
+      if (result.status === "fatal") throw new Error(JSON.stringify(result.diagnostics));
+      const compiled = result.doc;
+      const { document, sourceLexicalNamespace: index } = compiled;
+      const atLine = (line: number) => compiled.statements.findIndex(statement => statement.line === line);
+      const layerAt = (line: number) => index!.layerDeclarations.find(item => item.statementIndex === atLine(line))!;
+      const sourceDrawable = (line: number) => {
+        const statementIndex = atLine(line);
+        const id = compiled.statementMap!.elementIdByStatementIndex.get(statementIndex)!;
+        const sourceStatementId = compiled.statementMap!.statementIdByStatementIndex!.get(statementIndex)!;
+        return { id, sourceStatementId };
+      };
+      const root = sourceDrawable(8);
+      const detail = sourceDrawable(16);
+      const backgroundId = compiled.statementMap!.elementIdByStatementIndex.get(atLine(9))!;
+      expect(document.elements.filter(element => [root.id, detail.id, backgroundId].includes(element.id))
+        .map(element => element.name)).toEqual(["RootSeam", "Background", "Outline"]);
+      expect(new Set([root.id, detail.id, backgroundId]).size).toBe(3);
+      expect(layerAt(3).statementId).not.toBe(layerAt(12).statementId);
+      const assignments = document.sourceLayerMembershipsBySourceStatementId!;
+      const rootAssignment = assignments.get(root.sourceStatementId)!;
+      const detailAssignment = assignments.get(detail.sourceStatementId)!;
+      expect(rootAssignment).toMatchObject({ layerName: rootLayer, layerIdentity: layerAt(3).statementId, explicit: true });
+      expect(detailAssignment).toMatchObject({ layerName: detailLayer, layerIdentity: layerAt(12).statementId, explicit: true });
+      const effective = projectEffectiveDrawableLayers({
+        elements: document.elements, assignmentByElementId: new Map([
+          [root.id, rootAssignment], [detail.id, detailAssignment]
+        ])
+      });
+      expect(effective.get(root.id)).toEqual({ layerName: rootLayer, layerIdentity: layerAt(3).statementId });
+      expect(effective.get(detail.id)).toEqual({ layerName: detailLayer, layerIdentity: layerAt(12).statementId });
+      expect(effective.get(backgroundId)?.layerName).toBe("default");
+      const evaluation = evaluateElementsReference(document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: document.evaluationLimitIndex
+      }));
+      expect(evaluation.errors).toEqual([]);
+      const print = buildOutputPlan({ compiledDocument: compiled, output: document.printOutputs[0]!, evaluation });
+      const svg = buildOutputPlan({ compiledDocument: compiled, output: document.svgOutputs[0]!, evaluation });
+      expect(print.drawables.map(drawable => [drawable.elementId, drawable.name])).toEqual([[root.id, "RootSeam"]]);
+      expect(svg.drawables.map(drawable => [drawable.elementId, drawable.name])).toEqual([[detail.id, "Outline"]]);
+    }
+  );
 
   it("accepts omitted layout parentheses and empty layouts", () => {
     const compiled = compileDslDocument([
@@ -380,6 +448,37 @@ describe("SAY-63 output layers DSL v1", () => {
     const reopened = compileDslDocument(serialized);
     expect(reopened.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
     expect(reopened.document?.printOutputs[0].layers.map(({ name }) => name)).toEqual(["finished", "default"]);
+  });
+
+  it("#2040 resolves ordinary prefixes and exact Layer terminals independently", () => {
+    const compiled = compileWithStatementIds([
+      "nui 1",
+      "style Detail {",
+      "  width: 2px,",
+      "}",
+      "layer Outline",
+      "point Outline = coordinate(x: 1, y: 2)",
+      "group Detail {",
+      "  layer Outline",
+      "  point Outline in Outline = coordinate(x: 3, y: 4)",
+      "}",
+      "layout L {",
+      "}",
+      "print Paper(layout: L, layers: [::Outline], paper: a4, overlap: 0)",
+      "svg Vector(layout: L, layers: [Detail::Outline], margin: 0)"
+    ].join("\n"));
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    const document = compiled.document!;
+    const declarations = document.sourceLayerDeclarations!.filter(layer => layer.name === "Outline");
+    expect(declarations).toHaveLength(2);
+    const [root, nested] = declarations;
+    expect(root.identity).not.toEqual(nested.identity);
+    expect(document.printOutputs[0].layers).toEqual([
+      expect.objectContaining({ identity: root.identity, reference: "::Outline" })
+    ]);
+    expect(document.svgOutputs[0].layers).toEqual([
+      expect.objectContaining({ identity: nested.identity, reference: "Detail::Outline" })
+    ]);
   });
 
   it("resolves qualified nested placement targets and origins for both output kinds", () => {
